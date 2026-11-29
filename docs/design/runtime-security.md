@@ -170,8 +170,15 @@ The chart's DaemonSet ran on `kind-olympos-edge` (both nodes), in least-privileg
   ```
 
   There is no `exec`, no `create` and no cluster-wide addition. A golden-file test checks both states.
-- **Collection.** The agent follows the logs of every Falco pod with `follow=true`, one stream per node. On a
-  restart or reconnect it continues from the last timestamp it read for that pod (`sinceTime`).
+- **Collection.** The agent follows the logs of every Falco pod with `follow=true`, one stream per node, through
+  an informer on the Falco pods of the runtime namespace.
+  - When a stream ends, it continues from the timestamp of the last line it read (`sinceTime`, with
+    `timestamps=true`).
+  - A container that started after the agent is read from its start. For one that started before (after an agent
+    restart), the agent reads the first 64 KiB for the startup lines, and the events from 30 s before the agent
+    started. The server drops the events it already has.
+  - For a container that is not running, the agent reads the previous container's log (`previous=true`) for the
+    sensor state.
 - **Capabilities.** `Hello` advertises `runtime`, and `runtime_baseline` when the baseline is on.
 
 ## The pipeline in the agent
@@ -203,8 +210,11 @@ Every step happens before anything leaves the cluster, in this order.
    its 60 s window ends, the latest of the identical events that followed is sent with their number as `count`.
 6. **Cap.** The default cap is 600 events per minute per cluster (`runtime.maxEventsPerMinute`). Events over the
    cap are counted per rule (`dropped`) and sent as a counter, never as events.
-7. **Send** a `RuntimeEventBatch` on the control stream. During a disconnect the agent keeps batches in a bounded
-   buffer of 8 MiB, dropping the oldest and counting them. It re-sends after the reconnect (§4.5).
+7. **Send** a `RuntimeEventBatch` on the control stream, every 2 s and at most 500 events per batch. During a
+   disconnect the agent keeps batches in a bounded buffer of 8 MiB (an outbox of their own), dropping the oldest
+   and counting them (`buffer_dropped`). It re-sends after the reconnect (§4.5).
+   - Counters without events go with the next batch that has events, or after 30 s. Host events and the other
+     nodes' copies would otherwise make a batch every 2 s.
 
 ### Mapping events to workloads
 

@@ -318,3 +318,31 @@ func TestRuntimeKyvernoExceptionsOptIn(t *testing.T) {
 		t.Fatalf("want both PolicyException kinds, got %d", n)
 	}
 }
+
+func TestRuntimeAgentEnv(t *testing.T) {
+	env := func(extra ...string) map[string]string {
+		d := decode[appsv1.Deployment](t, find(render(t, extra...), "Deployment", "olympos-agent"))
+		out := map[string]string{}
+		for _, e := range d.Spec.Template.Spec.Containers[0].Env {
+			if strings.HasPrefix(e.Name, "OLYMPOS_RUNTIME_") {
+				out[e.Name] = e.Value
+			}
+		}
+		return out
+	}
+	if got := env(); len(got) != 1 || got["OLYMPOS_RUNTIME_ENABLED"] != "false" {
+		t.Fatalf("default env %v", got)
+	}
+	got := env("--set", "runtime.enabled=true", "--set", "runtime.hostEvents=true", "--set", "runtime.maxEventsPerMinute=50")
+	if got["OLYMPOS_RUNTIME_ENABLED"] != "true" || got["OLYMPOS_RUNTIME_NAMESPACE"] != "olympos-runtime" ||
+		got["OLYMPOS_RUNTIME_HOST_EVENTS"] != "true" || got["OLYMPOS_RUNTIME_MAX_EVENTS_PER_MINUTE"] != "50" {
+		t.Fatalf("env %v", got)
+	}
+	// Old values (no runtime section), then --set runtime.enabled=true.
+	d := decode[appsv1.Deployment](t, find(renderChart(t, oldValuesChart(t, "runtime"), "--set", "runtime.enabled=true"), "Deployment", "olympos-agent"))
+	for _, e := range d.Spec.Template.Spec.Containers[0].Env {
+		if e.Name == "OLYMPOS_RUNTIME_MAX_EVENTS_PER_MINUTE" && e.Value != "600" {
+			t.Fatalf("old values: %s=%s", e.Name, e.Value)
+		}
+	}
+}

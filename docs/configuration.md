@@ -507,7 +507,9 @@ variables that the chart renders; the chart has no `extraEnv`.
 | `bench.imagePattern` | `""` | Image match in the legacy Kyverno PolicyException only; `""` follows `bench.imageRepository` (`<repository>:*@sha256:*`). |
 | `bench.kyverno.legacyException` | `false` | Render a `kyverno.io/v2` PolicyException for all policies (Kyverno ≤ 1.19 with `kyverno.io` policies; Kyverno 1.20 rejects this kind). |
 | `bench.kyverno.policyRefs` | `[]` | Render a `policies.kyverno.io/v1` PolicyException naming these policies (Kyverno CEL policies), e.g. `[{name: require-run-as-nonroot, kind: ValidatingPolicy}]`. |
-| `runtime.enabled` | `false` | Runtime detection with Falco (planned for v0.5, [design](design/runtime-security.md); the agent does not read the events yet). Renders the runtime Namespace (Pod Security `privileged`), the Falco DaemonSet and its ConfigMaps, and one Role/RoleBinding there that lets the agent get, list and watch pods and read `pods/log`. Nothing cluster-wide. |
+| `runtime.enabled` | `false` | Runtime detection with Falco (planned for v0.5, [design](design/runtime-security.md); the server does not store the events yet). Renders the runtime Namespace (Pod Security `privileged`), the Falco DaemonSet and its ConfigMaps, and one Role/RoleBinding there that lets the agent get, list and watch pods and read `pods/log`. Nothing cluster-wide. The agent follows the Falco pods' logs (`OLYMPOS_RUNTIME_ENABLED`). |
+| `runtime.hostEvents` | `false` | Keep events of processes on the node itself (`container.id=host`) as events of the workload `Node/<name>` (`OLYMPOS_RUNTIME_HOST_EVENTS`). `false`: the agent drops and counts them. |
+| `runtime.maxEventsPerMinute` | `600` | Events the agent sends per minute (`OLYMPOS_RUNTIME_MAX_EVENTS_PER_MINUTE`). More are counted per rule and not sent. |
 | `runtime.namespace` | `olympos-runtime` | Namespace for Falco. |
 | `runtime.imageRepository` | `""` (Docker Hub) | Pull the pinned Falco digest from a mirror, e.g. `ghcr.io/warewave-technology/falco`, signed by each release. A repository only. The tag and digest stay the ones in the chart. See [Installing › The Falco image](install.md#the-falco-image). |
 | `runtime.customRulesConfigMap` | `""` | A ConfigMap of yours in the runtime namespace with Falco rules files. Falco loads them last, after its default rules and the Olympos rules. The DaemonSet does not start while the ConfigMap is missing. |
@@ -574,6 +576,10 @@ defaults.
 | `OLYMPOS_SENSITIVE_DATA_EXCLUDE` | the five system namespaces | Comma-separated globs. Unset: the default list. Set but empty: nothing excluded. |
 | `OLYMPOS_SECRETS_INVENTORY` | off | On only when `true`. |
 | `OLYMPOS_PROBE_ENABLED` | off | On only when `true` (`probe.enabled`): the agent enrolls and renews the probe's identity. |
+| `OLYMPOS_RUNTIME_ENABLED` | off | On only when `true` (`runtime.enabled`): the agent follows the logs of the Falco pods, redacts their events and sends them. |
+| `OLYMPOS_RUNTIME_NAMESPACE` | `olympos-runtime` | Where the Falco pods run (`runtime.namespace`). |
+| `OLYMPOS_RUNTIME_HOST_EVENTS` | off | `runtime.hostEvents`. |
+| `OLYMPOS_RUNTIME_MAX_EVENTS_PER_MINUTE` | `600` | `runtime.maxEventsPerMinute`; at least 1. |
 | `OLYMPOS_PROBE_IDENTITY_SECRET` | `olympos-probe-identity` | Secret the agent keeps the probe's identity in. The chart's Role allows only the default name. |
 | `OLYMPOS_HEALTH_ADDR` | `127.0.0.1:8081` | Health endpoint used by `olympos-agent health` (the liveness probe). Must start with `127.0.0.1:` or `localhost:`. |
 

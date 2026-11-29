@@ -44,6 +44,13 @@ spec:
         - {name: OLYMPOS_BENCH_IMAGE_REPOSITORY, value: {{ .Values.bench.imageRepository | quote }}}
         - {name: OLYMPOS_PROBE_ENABLED, value: {{ include "olympos-probe.enabled" . | quote }}}
         - {name: OLYMPOS_PROBE_IDENTITY_SECRET, value: olympos-probe-identity}
+        {{- $rt := .Values.runtime | default dict }}
+        - {name: OLYMPOS_RUNTIME_ENABLED, value: {{ $rt.enabled | default false | quote }}}
+        {{- if $rt.enabled }}
+        - {name: OLYMPOS_RUNTIME_NAMESPACE, value: {{ $rt.namespace | default "olympos-runtime" | quote }}}
+        - {name: OLYMPOS_RUNTIME_HOST_EVENTS, value: {{ $rt.hostEvents | default false | quote }}}
+        - {name: OLYMPOS_RUNTIME_MAX_EVENTS_PER_MINUTE, value: {{ $rt.maxEventsPerMinute | default 600 | quote }}}
+        {{- end }}
         - name: POD_NAMESPACE
           valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
         securityContext:

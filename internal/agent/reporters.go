@@ -50,6 +50,7 @@ const (
 func init() {
 	registerExtender(func(a *Agent, cfg Config, rc *rest.Config) {
 		shared := newKubeInformers(a.kube)
+		a.shared = shared
 		a.Reporters = append(a.Reporters,
 			newNetpolReporter(shared, a.log),
 			newImageReporter(shared, a.log),
@@ -178,8 +179,8 @@ func (k *kubeInformers) start(ctx context.Context) error {
 	}
 }
 
-// stripPod reduces a Pod to metadata, container names/images and container
-// statuses. Everything else (env, volumes, imagePullSecrets, ...) is dropped.
+// stripPod reduces a Pod to metadata, its node, container names/images and
+// container statuses (names, images, IDs). Everything else (env, volumes, imagePullSecrets, ...) is dropped.
 func stripPod(obj any) (any, error) {
 	p, ok := obj.(*corev1.Pod)
 	if !ok {
@@ -210,11 +211,19 @@ func stripPod(obj any) (any, error) {
 		out.Spec.InitContainers = append(out.Spec.InitContainers, corev1.Container{Name: c.Name, Image: c.Image})
 	}
 	out.Status.Phase = p.Status.Phase
+	// The node and the container IDs map runtime events to pods.
+	out.Spec.NodeName = p.Spec.NodeName
+	status := func(s corev1.ContainerStatus) corev1.ContainerStatus {
+		return corev1.ContainerStatus{Name: s.Name, Image: s.Image, ImageID: s.ImageID, ContainerID: s.ContainerID}
+	}
 	for _, s := range p.Status.ContainerStatuses {
-		out.Status.ContainerStatuses = append(out.Status.ContainerStatuses, corev1.ContainerStatus{Name: s.Name, Image: s.Image, ImageID: s.ImageID})
+		out.Status.ContainerStatuses = append(out.Status.ContainerStatuses, status(s))
 	}
 	for _, s := range p.Status.InitContainerStatuses {
-		out.Status.InitContainerStatuses = append(out.Status.InitContainerStatuses, corev1.ContainerStatus{Name: s.Name, Image: s.Image, ImageID: s.ImageID})
+		out.Status.InitContainerStatuses = append(out.Status.InitContainerStatuses, status(s))
+	}
+	for _, s := range p.Status.EphemeralContainerStatuses {
+		out.Status.EphemeralContainerStatuses = append(out.Status.EphemeralContainerStatuses, status(s))
 	}
 	return out, nil
 }
