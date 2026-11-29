@@ -8,6 +8,7 @@ decisions taken in review below. Mockups (Gruvbox palette, A4 sample pages in th
 - [`report-executive.html`](report-executive.html), [`report-backups.html`](report-backups.html),
   [`report-security.html`](report-security.html): sample report pages;
 - [`report-email.html`](report-email.html): the sample email.
+- [`settings-email.html`](settings-email.html): Settings › Email, the SMTP settings (decision 15).
 
 ## Decisions after review
 
@@ -69,6 +70,35 @@ These change or settle parts of the spec below. Where they conflict, they win. T
 14. **Team ownership.** A `team` label on namespaces needs the agent to report namespace labels. This must stay
     within the agent's current RBAC (SPEC: no new RBAC); if it does not, reports group by the cluster's `team`
     label only.
+15. **Email via SMTP, see local-auth [decided, 2026-11-29].** The owner's local-accounts spec
+    ([`local-auth.md`](local-auth.md), spec §6) settles the email design, and the owner's revised §7.1 below
+    points to it. Where it differs from decision 4, it wins. Local accounts ship in v0.5 without any email
+    (setup links are handed over by an admin), so all of it lands here, in milestone G.
+    - **Config:** SMTP is set in **Settings › Email** (admin only, [`settings-email.html`](settings-email.html)),
+      also settable in the config file, and shared by everything that sends email, not a `reports.smtp`
+      block. Encryption `starttls` (the default, port 587) or implicit `tls` (465), never plain. The
+      certificate is always verified, against the system CAs plus an optional private CA (PEM), with no
+      "skip verify". Auth `password` (envelope-encrypted, write-only in the UI) or `none` (relay by source
+      address). *Send test* shows the server's reply code. A change emits `smtp.config_changed`.
+    - **Recipients:** email addresses in the **allowed recipient domains** (Settings › Email; exact match,
+      subdomains listed one by one), checked when a definition is saved and again at send time. In local mode
+      the picker also offers local users that have an email. There is no Entra people search, so email needs
+      no Graph permission at all; this replaces decision 4's Graph picker and its guest rule.
+    - **Delivery state:** per recipient `accepted` (a 2xx on `RCPT`/`DATA`) or `failed`, with the reply code.
+      The UI and docs say "accepted by mail server", never "delivered"; bounces are not tracked. A 4xx is
+      retried three times (after 1, 5 and 15 min); a 5xx fails at once with `report.failed`. This replaces
+      decision 4's *refused*.
+    - **Headers:** recipient and subject values with CR or LF are refused; addresses are parsed with
+      `net/mail`.
+    - **Size:** above the attachment limit (default 10 MB) the email goes without the PDF and says the PDF is
+      in the Olympos archive. The archive needs an Olympos sign-in; there are no public links.
+    - **Sender domain:** DKIM, SPF and DMARC are the mail server's job; `docs/install.md` says so.
+    - **Tests:** the SMTP tests of the local-accounts spec §10 move to milestone G, against an in-test SMTP
+      server: STARTTLS required (a server without it is refused), a bad certificate refused, 4xx retried, 5xx
+      failed, an attachment over the limit, CR/LF injection refused, the domain allowlist at save and at
+      send. The e2e send through an SMTP test server is milestone H.
+    - **Mockups:** `reports-list.html` shows recipients as addresses and a failed delivery as "1 failed";
+      `reports-editor.html` takes an address or a local user.
 
 ## Top actions: the rule table (draft)
 
@@ -137,7 +167,7 @@ Runtime (Falco, #63) rules are added with the Runtime area.
 | D | PDF | Typst pinned in `fetch-tools.sh`, server image, packages; Typst templates; fonts | identical PDF text for a snapshot; image size noted |
 | E | Sign and archive | key `olympos-report-signing` (Bicep, install docs, olympos-ansible); manifest signing and verification; archive to a destination under `reports/<id>/<period>/` with a `report` tier; viewing from the archive only | a changed `report.json` is refused; a view after the data changed shows the archived numbers |
 | F | UI | Reports in the sidebar: Schedules and Archive tabs, the editor, the archived report view; role `report-admin` with its scope rule | UI tests; scope test (`team=payments` cannot make an all-cluster report) |
-| G | Delivery | Slack (summary blocks + PDF) first, then SMTP email (decision 4): allowed domains, guests refused, attachment limit with archive link above it | SMTP test server tests; canary test (no secrets in JSON, PDF, email or Slack) |
+| G | Delivery | Slack (summary blocks + PDF) first, then SMTP email (decisions 4 and 15): Settings › Email, allowed domains at save and send, retries, attachment limit with the archive note above it | the SMTP tests of decision 15; canary test (no secrets in JSON, PDF, email or Slack) |
 | H | Lab and release | e2e: monthly executive report with a shortened period in the lab, PDF + SMTP (Mailpit) + Slack + archive; docs tour screenshots; security review; RC; focused lab test plan | release rule (#60) passes |
 
 Order: A → B → C → D and E (parallel) → F → G → H. Runtime is added once #63 has landed.
@@ -146,7 +176,7 @@ SPEC (§8, §14, §15, §18), `docs/spec-changes.md` and `docs/security-model.md
 
 ## The owner's spec (as received)
 
-> Owner decisions **[decided]**: audience **CTO and management**; reports in **English**; email via **Microsoft Graph**.
+> Owner decisions **[decided]**: audience **CTO and management**; reports in **English**; email via **SMTP** (changed Nov 29 2026 — see `docs/design/local-auth.md` §6; Graph `Mail.Send` is no longer used).
 > Mockups: `docs/design/reports-list.html`, `reports-editor.html`, sample pages `report-executive.html`, `report-backups.html`, `report-security.html`, and `report-email.html`. Same rules as SPEC §15. Sample report pages are A4 and use the light (print) palette below.
 
 ---
@@ -218,12 +248,10 @@ metrics_daily(day, cluster_id, metric, value numeric, dims jsonb)               
 - "vs previous period" uses the previous snapshot's JSON when available, else `metrics_daily`.
 
 ### 7. Delivery
-#### 7.1 Email via Microsoft Graph [decided]
-- Send as a dedicated mailbox (e.g. `olympos@contoso.com`) with `POST /users/{mailbox}/sendMail`, using the server's Managed Identity (or the app registration) with Graph application permission **`Mail.Send`**.
-- **MUST:** restrict that permission to the Olympos mailbox only (Exchange Online *RBAC for Applications* management scope, or an *ApplicationAccessPolicy*). Without it, `Mail.Send` can send as any mailbox in the tenant. `docs/install.md` gives the exact PowerShell; `check-config -db` warns when a test send as a second mailbox succeeds (optional check, documented).
-- Recipients: Entra users and mail-enabled groups picked in the UI via Graph search, stored by object ID; resolved to addresses at send time. **External addresses are refused** (tenant domains only).
-- Message: HTML body with inline CSS and no remote resources (sample: `report-email.html`), plain-text alternative, PDF attachment; ≤ 3 MB attached directly, larger via a draft + upload session. Subject pattern: `Olympos · <period> <report name> — <N> areas need action` (or "all on track").
-- Delivery status: "accepted by Graph" per recipient. Bounce tracking (reading NDRs) is optional and off by default (would need `Mail.ReadBasic` on the same mailbox, also scoped).
+#### 7.1 Email via SMTP [decided]
+- **Superseded:** the Graph `sendMail` design is removed. Email is sent over SMTP as specified in `docs/design/local-auth.md` §6 (STARTTLS/TLS only, verified certificate, allowed recipient domains, per-recipient "accepted by mail server" status, 10 MB attachment limit with archive fallback).
+- Recipients are email addresses (plus local users with an email in local mode). External domains are refused.
+- Message format, subject pattern and plain-text alternative are unchanged.
 
 #### 7.2 Slack (optional per report)
 Summary blocks (area, status, one line each) + PDF upload (`files.uploadV2`; adds the `files:write` scope to the Slack app; documented).
@@ -237,7 +265,7 @@ Summary blocks (area, status, one line each) + PDF upload (`files.uploadV2`; add
 | File | Screen |
 |---|---|
 | `reports-list.html` | Sidebar **Reports** (after Monitoring). Tabs *Schedules* / *Archive*. Schedules: name, type, scope, schedule, recipients (people, groups, Slack), last sent (with delivery state), next, edit. Recent reports: generated, report, period, **signature verified**, size, delivery, View / PDF. |
-| `reports-editor.html` | Type cards (Executive, Backups, Security; Availability and Platform "Later"), name, scope (label chips, live cluster count), schedule (weekly/monthly/quarterly, day/time, timezone, covered period, next run), thresholds table, recipients (Entra people/groups), email + PDF / Slack toggles, sender note, archive destination and signing, live preview thumbnail, *Send test to me*, *Preview*. |
+| `reports-editor.html` | Type cards (Executive, Backups, Security; Availability and Platform "Later"), name, scope (label chips, live cluster count), schedule (weekly/monthly/quarterly, day/time, timezone, covered period, next run), thresholds table, recipients (email addresses, allowed domains), email + PDF / Slack toggles, sender note, archive destination and signing, live preview thumbnail, *Send test to me*, *Preview*. |
 | `report-executive.html` | Sample page 1 (A4). |
 | `report-backups.html` | Sample page 2. |
 | `report-security.html` | Sample page 3. |
@@ -249,9 +277,9 @@ Print palette (light Gruvbox): paper `#fbf1c7`, panels `#f2e5bc`, text `#3c3836`
 - **Metrics:** table-driven tests per definition in §5 on fixture data (edge cases: missed runs, partial, retried copies, restore from another target, probe offline).
 - **Determinism:** same snapshot → byte-identical HTML and identical PDF text; lead sentence and actions stable.
 - **Snapshot integrity:** viewing an archived report after changing underlying data shows the archived numbers; a modified `report.json` fails signature verification and is not shown.
-- **Graph:** integration against a Graph mock: attachment ≤ 3 MB and > 3 MB paths, external recipient refused, retries; docs-tested PowerShell for the mailbox scope.
+- **SMTP:** see `docs/design/local-auth.md` §10.
 - **Scope:** a `report-admin` scoped to `team=payments` cannot create an all-cluster report; report contains no data from other clusters.
 - **Content safety:** canary values (secrets, command lines) in the lab never appear in report JSON, PDF, email or Slack payloads.
 - **Late runs:** server down at send time → report generated on start, marked late, covers the right period.
-- e2e: monthly executive report for the lab generated with a shortened period, PDF + email (Graph mock) + Slack + archive verified.
-- Update SPEC: §8 tables, §14 events (`report.sent`, `report.failed`), §15 screens, §18 checklist lines above; `docs/security-model.md` (Graph `Mail.Send` scoping).
+- e2e: monthly executive report for the lab generated with a shortened period, PDF + email (SMTP test server) + Slack + archive verified.
+- Update SPEC: §8 tables, §14 events (`report.sent`, `report.failed`), §15 screens, §18 checklist lines above; `docs/security-model.md` (SMTP credentials).
