@@ -23,6 +23,9 @@ param monthlyDays int = 372
 @minValue(1)
 @description('Lifecycle: delete the objects of a native run that never completed (olympos-state=incomplete) after N days.')
 param incompleteDays int = 7
+@minValue(0)
+@description('Lifecycle: delete previous blob versions N days after they were written (a version counts its age from its write, not from the delete or overwrite that made it previous). A tier rule\'s delete makes the current version a previous one, which this rule then removes, and so does an overwrite. Azure cannot filter versions by blob index tag, so it is one rule for every tier; soft delete keeps a deleted version 30 days more. A long value keeps every expired backup that long.')
+param previousVersionDays int = 1
 param logAnalyticsWorkspaceId string = ''
 
 // 4. Version-level immutability support on the container only, and only with a policy. On the account only with
@@ -88,35 +91,54 @@ resource immutability 'Microsoft.Storage/storageAccounts/blobServices/containers
 // olympos-state=incomplete until the run's signed manifest is written, and are retagged complete after it.
 // A run that completed is not touched: its objects are retagged olympos-state=complete, so the filter
 // no longer matches them. Every rule uses daysAfterCreationGreaterThan, as the tier rules do.
+// Azure refuses a rule that has a blob index tag filter together with a version or snapshot action
+// (InvalidManagementPolicyRule, #79), so the tag rules delete current versions only (versioning makes the
+// deleted one a previous version) and one rule without a tag filter deletes previous versions.
 // With a container default immutability policy (defaultImmutabilityDays > 0), a delete waits until the
 // immutability period of that version ends, for every rule alike.
 // With soft delete on, a version a rule deletes stays soft-deleted for 30 days and can be restored.
+var tagRules = [for r in [
+  { name: 'olympos-daily', tag: 'olympos-tier', value: 'daily', days: dailyDays }
+  { name: 'olympos-weekly', tag: 'olympos-tier', value: 'weekly', days: weeklyDays }
+  { name: 'olympos-monthly', tag: 'olympos-tier', value: 'monthly', days: monthlyDays }
+  { name: 'olympos-test', tag: 'olympos-tier', value: 'test', days: 2 }
+  { name: 'olympos-incomplete', tag: 'olympos-state', value: 'incomplete', days: incompleteDays }
+]: {
+  name: r.name
+  enabled: true
+  type: 'Lifecycle'
+  definition: {
+    filters: {
+      blobTypes: [ 'blockBlob' ]
+      blobIndexMatch: [ { name: r.tag, op: '==', value: r.value } ]
+    }
+    actions: {
+      baseBlob: { delete: { daysAfterCreationGreaterThan: r.days } }
+    }
+  }
+}]
+
+var previousVersionsRule = {
+  name: 'olympos-previous-versions'
+  enabled: true
+  type: 'Lifecycle'
+  definition: {
+    filters: {
+      blobTypes: [ 'blockBlob' ]
+      prefixMatch: [ '${containerName}/' ]
+    }
+    actions: {
+      version: { delete: { daysAfterCreationGreaterThan: previousVersionDays } }
+    }
+  }
+}
+
 resource lifecycle 'Microsoft.Storage/storageAccounts/managementPolicies@2023-05-01' = {
   parent: sa
   name: 'default'
   properties: {
     policy: {
-      rules: [for r in [
-        { name: 'olympos-daily', tag: 'olympos-tier', value: 'daily', days: dailyDays }
-        { name: 'olympos-weekly', tag: 'olympos-tier', value: 'weekly', days: weeklyDays }
-        { name: 'olympos-monthly', tag: 'olympos-tier', value: 'monthly', days: monthlyDays }
-        { name: 'olympos-test', tag: 'olympos-tier', value: 'test', days: 2 }
-        { name: 'olympos-incomplete', tag: 'olympos-state', value: 'incomplete', days: incompleteDays }
-      ]: {
-        name: r.name
-        enabled: true
-        type: 'Lifecycle'
-        definition: {
-          filters: {
-            blobTypes: [ 'blockBlob' ]
-            blobIndexMatch: [ { name: r.tag, op: '==', value: r.value } ]
-          }
-          actions: {
-            baseBlob: { delete: { daysAfterCreationGreaterThan: r.days } }
-            version: { delete: { daysAfterCreationGreaterThan: r.days } }
-          }
-        }
-      }]
+      rules: concat(tagRules, [ previousVersionsRule ])
     }
   }
 }

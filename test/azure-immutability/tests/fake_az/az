@@ -201,6 +201,19 @@ def emit(value, opts):
         print(json.dumps(value, indent=2))
 
 
+def rule_definitions(template):
+    """The text of each lifecycle rule's `definition: { ... }` block in a Bicep template (brace matched)."""
+    out = []
+    for m in re.finditer(r"\bdefinition\s*:\s*\{", template):
+        depth, i = 0, m.end() - 1
+        for j in range(i, len(template)):
+            depth += {"{": 1, "}": -1}.get(template[j], 0)
+            if depth == 0:
+                out.append(template[i:j + 1])
+                break
+    return out
+
+
 class Az:
     def __init__(self, path):
         self.path = path
@@ -640,7 +653,7 @@ class Az:
             raise Fail("ERROR: template file not found", 2)
         with open(o["--template-file"]) as f:
             template = f.read()
-        if re.search(r"blobIndexMatch[\s\S]{0,400}?version:\s*\{\s*delete", template):
+        if any("blobIndexMatch" in d and re.search(r"\b(version|snapshot)\s*:", d) for d in rule_definitions(template)):
             # The rule shape Azure refused on a real account (2026-11-29), here in a template's lifecycle rules.
             raise Fail('ERROR: {"status":"Failed","error":{"code":"DeploymentFailed","message":"At least one resource deployment '
                        'operation failed.","details":[{"code":"InvalidManagementPolicyRule","message":"Invalid rule, poperties '

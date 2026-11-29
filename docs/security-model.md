@@ -136,8 +136,9 @@ that gap. It is the storage owner's choice, off in the Bicep module by default
   The server has none of these permissions.
 - **With it off**, the server still cannot delete, but a re-tag or an overwrite leads to a deletion through
   the lifecycle rules: a backup re-tagged `test` at the rules' next runs, usually within a day or two (the
-  rules count from when the backup was written); an overwritten version when the version rules reach it, or
-  sooner if the old version is re-tagged too (on S3, 1 day after the overwrite in the documented rules). On
+  rules count from when the backup was written); an overwritten version at the next runs of the rule for previous
+  versions (Azure: `previousVersionDays` after the version was written, 1 by default; S3: 1 day after the
+  overwrite in the documented rules). On
   Azure the deleted version stays soft-deleted for the soft-delete period (30 days in the module) and can be
   restored in that time; S3 has no soft delete. A new Azure install without a policy has a plain container;
   an account deployed with the module before v0.4.0 keeps version-level support on the account and the

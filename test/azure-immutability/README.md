@@ -130,7 +130,7 @@ Numbers as on #79.
 | 10a, 10b | Set a version policy with a container SAS `rcwt`, then `rcwti` | refused, then succeeds |
 | 11 | The lifecycle rule against a version under the default only | deleted after its lock ends |
 | 12 | The same against a version extended by a day | kept while locked, deleted after; where the blocked delete shows up (event `errorList`, logs) |
-| 13 | The module deployed, its policy locked, then deployed again with the same value and with 2 days | a question: no-op or failure? The module's own tier rules have the shape Azure refuses (a `version` action with a tag filter), so the first deployment is expected to fail with `InvalidManagementPolicyRule` until the module is fixed. The check then records that, and skips the rest. |
+| 13 | The module deployed, its policy locked, then deployed again with the same value and with 2 days | a question: no-op or failure? (A module from before the fix of `olympos-previous-versions` fails the first deployment with `InvalidManagementPolicyRule`; the check records that and skips the rest.) |
 | 14 | An overwrite under the locked default | a new version; the old one still there, still locked |
 
 Every check is recorded with:
