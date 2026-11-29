@@ -31,6 +31,7 @@ import (
 	"github.com/Warewave-Technology/olympos/internal/gateway"
 	"github.com/Warewave-Technology/olympos/internal/ingest"
 	"github.com/Warewave-Technology/olympos/internal/inventory"
+	"github.com/Warewave-Technology/olympos/internal/localauth"
 	"github.com/Warewave-Technology/olympos/internal/metrics"
 	"github.com/Warewave-Technology/olympos/internal/pki"
 	"github.com/Warewave-Technology/olympos/internal/secrets"
@@ -351,6 +352,13 @@ func Run(cfgPath string) error {
 	if srv.TenantID == "" && cfg.DevMode {
 		srv.TenantID = "00000000-0000-0000-0000-000000000000"
 	}
+	srv.DirectTLS = cfg.Listen.TLSCertFile != ""
+	if cfg.Auth.Mode == config.AuthLocal {
+		if srv.Local, err = d.localAuth(); err != nil {
+			return err
+		}
+		srv.SessionAbsolute, srv.SessionIdle = cfg.Auth.Local.SessionAbsolute.D(), cfg.Auth.Local.SessionIdle.D()
+	}
 	if cfg.Auth.Mode == config.AuthEntra && cfg.Entra.ClientID != "" {
 		srv.OIDC = &server.OIDC{TenantID: srv.TenantID, ClientID: cfg.Entra.ClientID, ClientSecretRef: cfg.Entra.ClientSecretRef,
 			AuthorityHost: cfg.Entra.AuthorityHost, RedirectURL: strings.TrimRight(cfg.PublicURL, "/") + "/auth/callback", KV: d.KV}
@@ -598,6 +606,17 @@ func (d *Deps) gatewayTLS() (*tls.Config, *certFile, error) {
 	c.Certificates = nil
 	c.GetCertificate = get
 	return c, nil, nil
+}
+
+// localAuth builds the local-accounts service (local mode, and the CLI).
+func (d *Deps) localAuth() (*localauth.Service, error) {
+	l := d.Cfg.Auth.Local
+	h, err := localauth.NewHasher(localauth.DefaultParams, l.MaxConcurrentHashes, 0)
+	if err != nil {
+		return nil, err
+	}
+	return localauth.New(localauth.Service{DB: d.DB, Log: d.Log.With("component", "localauth"), Hasher: h, Envelope: d.Envelope,
+		HMAC: d.HMAC, Cfg: localauth.Config{PublicURL: d.Cfg.PublicURL, InviteTTL: l.InviteTTL.D(), InactivityStale: l.InactivityStale.D()}}), nil
 }
 
 // warnEntraIgnored logs the upgrade warning at start and every hour, so it

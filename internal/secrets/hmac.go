@@ -28,3 +28,15 @@ func (f *Fingerprinter) Fingerprint(value []byte) string {
 	h := hex.EncodeToString(m.Sum(nil))[:12]
 	return "hm:" + h[0:4] + "·" + h[4:8] + "·" + h[8:12]
 }
+
+// Sum returns the full HMAC-SHA256 of value in domain, hex-encoded: a
+// lookup key for one-time tokens and recovery codes, which must not be
+// truncated like a display fingerprint. The domain keeps one kind of value
+// from matching another kind's rows.
+func (f *Fingerprinter) Sum(domain string, value []byte) string {
+	m := hmac.New(sha256.New, f.key)
+	m.Write([]byte(domain))
+	m.Write([]byte{0})
+	m.Write(value)
+	return hex.EncodeToString(m.Sum(nil))
+}

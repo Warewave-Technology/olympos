@@ -193,7 +193,85 @@ const (
 // Auth configures sign-in.
 type Auth struct {
 	// Mode is local (default since v0.5, owner decision) or entra.
-	Mode string `yaml:"mode"`
+	Mode  string    `yaml:"mode"`
+	Local LocalAuth `yaml:"local"`
+}
+
+// LocalAuth configures local accounts (docs/design/local-auth.md §1). Read
+// only in local mode. Zero values take the defaults.
+type LocalAuth struct {
+	SessionAbsolute Duration `yaml:"sessionAbsolute"` // default 8h
+	SessionIdle     Duration `yaml:"sessionIdle"`     // default 30m
+	InactivityStale Duration `yaml:"inactivityStale"` // default 90d
+	InviteTTL       Duration `yaml:"inviteTTL"`       // default 24h
+	// MaxConcurrentHashes bounds the argon2id hashes running at once, 64
+	// MiB each (default 4, decision 13).
+	MaxConcurrentHashes int `yaml:"maxConcurrentHashes"`
+	// BreachCheck is reserved for the HIBP check (decision 16).
+	BreachCheck string `yaml:"breachCheck"`
+}
+
+func (l *LocalAuth) defaults() {
+	dur := func(p *Duration, v time.Duration) {
+		if *p == 0 {
+			*p = Duration(v)
+		}
+	}
+	dur(&l.SessionAbsolute, 8*time.Hour)
+	dur(&l.SessionIdle, 30*time.Minute)
+	dur(&l.InactivityStale, 90*24*time.Hour)
+	dur(&l.InviteTTL, 24*time.Hour)
+	if l.MaxConcurrentHashes == 0 {
+		l.MaxConcurrentHashes = 4
+	}
+}
+
+func (l *LocalAuth) validate() []string {
+	var errs []string
+	if l.SessionAbsolute.D() < 5*time.Minute || l.SessionAbsolute.D() > 24*time.Hour {
+		errs = append(errs, "auth.local.sessionAbsolute must be between 5m and 24h")
+	}
+	if l.SessionIdle.D() < time.Minute || l.SessionIdle > l.SessionAbsolute {
+		errs = append(errs, "auth.local.sessionIdle must be at least 1m and not longer than sessionAbsolute")
+	}
+	if l.InactivityStale.D() < 7*24*time.Hour {
+		errs = append(errs, "auth.local.inactivityStale must be at least 7d")
+	}
+	if l.InviteTTL.D() < 10*time.Minute || l.InviteTTL.D() > 7*24*time.Hour {
+		errs = append(errs, "auth.local.inviteTTL must be between 10m and 7d")
+	}
+	if l.MaxConcurrentHashes < 1 || l.MaxConcurrentHashes > 64 {
+		errs = append(errs, "auth.local.maxConcurrentHashes must be between 1 and 64")
+	}
+	if l.BreachCheck != "" {
+		errs = append(errs, "auth.local.breachCheck is not available yet (planned); remove it")
+	}
+	return errs
+}
+
+// Duration is a time.Duration that also takes days, "90d".
+type Duration time.Duration
+
+// D is the duration.
+func (d Duration) D() time.Duration { return time.Duration(d) }
+
+// UnmarshalYAML takes a Go duration ("8h", "30m") or whole days ("90d").
+func (d *Duration) UnmarshalYAML(n *yaml.Node) error {
+	s := strings.TrimSpace(n.Value)
+	if days, ok := strings.CutSuffix(s, "d"); ok {
+		var v int
+		if _, err := fmt.Sscanf(days, "%d", &v); err != nil || fmt.Sprint(v) != days || v < 0 {
+			return fmt.Errorf("invalid duration %q", s)
+		}
+		*d = Duration(time.Duration(v) * 24 * time.Hour)
+		return nil
+	}
+	v, err := time.ParseDuration(s)
+	if err != nil {
+		return err
+	}
+	*d = Duration(v)
+	return nil
 }
 
 // EntraIgnored reports whether Entra settings are configured although the
@@ -348,6 +426,7 @@ func (c *Server) defaults() {
 	def(&c.Listen.Metrics, ":9090")
 	def(&c.Listen.Ingest, ":9444")
 	def(&c.Auth.Mode, AuthLocal)
+	c.Auth.Local.defaults()
 	def(&c.Entra.AuthorityHost, "https://login.microsoftonline.com")
 	def(&c.Entra.GraphURL, "https://graph.microsoft.com")
 	def(&c.KeyVault.Provider, "azure")
@@ -467,6 +546,9 @@ func (c *Server) Validate() error {
 		errs = append(errs, "set database.dsn or database.dsnRef, not both")
 	}
 	errs = append(errs, c.Synthetic.validate()...)
+	if c.Auth.Mode == AuthLocal {
+		errs = append(errs, c.Auth.Local.validate()...)
+	}
 	if len(errs) > 0 {
 		return errors.New("invalid config: " + strings.Join(errs, "; "))
 	}

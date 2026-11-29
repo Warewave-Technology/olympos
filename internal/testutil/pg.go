@@ -22,6 +22,14 @@ const DefaultDSN = "postgres://olympos:olympos@127.0.0.1:55432/postgres?sslmode=
 // Tests are skipped when no Postgres is reachable, unless OLYMPOS_REQUIRE_DB=1.
 func DB(t testing.TB) *store.DB {
 	t.Helper()
+	db, _ := DBWithDSN(t)
+	return db
+}
+
+// DBWithDSN is DB, with the database's DSN (for a command under test that
+// opens it itself).
+func DBWithDSN(t testing.TB) (*store.DB, string) {
+	t.Helper()
 	ctx := context.Background()
 	dsn := os.Getenv("OLYMPOS_TEST_PG_DSN")
 	if dsn == "" {
@@ -54,5 +62,5 @@ func DB(t testing.TB) *store.DB {
 		_, _ = admin.Exec(ctx, fmt.Sprintf("DROP DATABASE %s WITH (FORCE)", name))
 		admin.Close(ctx)
 	})
-	return pool
+	return pool, u.String()
 }

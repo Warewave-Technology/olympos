@@ -88,12 +88,20 @@ them.
     - the grant dialog takes an Entra object ID typed in (with a link to where Entra shows it) instead of a
       search. The name and guest flag come from the ID token at the person's next sign-in, and the guest rules
       are enforced at check time as today (`authz.permAllowed`), so a guest typed in by object ID still never
-      approves;
+      approves. Without Graph the guest flag comes from the ID token: a B2B guest's and a personal account's
+      token carries an `idp` claim other than its issuer;
     - the daily stale job is skipped (and says so in the log).
+
+    `bootstrapAdmins` apply while no principal of the tenant's issuer has ever held a grant (SPEC §3.2 said:
+    while the grants table is empty). Grants of local users do not count, so an install that switches to entra
+    mode can bootstrap its first Entra admin.
 
     The OIDC routes (`/auth/login`, `/auth/callback`) exist only in entra mode.
 
 ### Implementation choices (Claude Code)
+
+The code is in `internal/localauth` (users, links, sign-in, lockout; the common list in `commonpw/`),
+`internal/server/auth_local.go` (the `/auth/local/*` routes) and `internal/app/usercli.go` (the CLI).
 
 13. **argon2id, with a concurrency limit.** `golang.org/x/crypto/argon2`, `m=64 MiB, t=3, p=2`, 16-byte
     salt, 32-byte key, stored as a PHC string (`$argon2id$v=19$m=65536,t=3,p=2$<salt>$<hash>`). A hash with
@@ -126,10 +134,22 @@ them.
     shows a QR code the server renders as a PNG data URL (the CSP allows `data:` images), with
     [`rsc.io/qr`](https://pkg.go.dev/rsc.io/qr) (BSD-3-Clause, no dependencies), plus the base32 key. The
     secret leaves the server only during that setup step.
-18. **One-time links.** 32 random bytes, base64url, stored as an HMAC with the server's HMAC key (domain
-    `local-setup:`), bound to one purpose and one user, single use. Issuing a link voids every unused link of
-    that user. The token travels in the URL fragment; the setup page posts it. The access log logs the path
-    only, so even a token sent as a query string would not be logged; a test checks it.
+18. **One-time links.** 32 random bytes, base64url, stored as a full HMAC-SHA256 with the server's HMAC key
+    (domain `local-setup`; display fingerprints are truncated, lookup keys are not), bound to one purpose and
+    one user, single use. Issuing a link voids every unused link of that user. The token travels in the URL
+    fragment; the setup page posts it. The access log logs the path only, so even a token sent as a query
+    string would not be logged; a test checks it.
+    - **Claimed by one browser.** The setup flow has several steps, so the first `POST` of the token claims
+      the link: it binds it to a random `olympos_setup` cookie (`HttpOnly; Path=/auth/local/setup`) and
+      shortens its life to 30 min. Later steps go by the cookie. Another browser with the same link is
+      refused, so a link that leaks after its owner opened it is worthless; the owner's own reload works.
+    - **A reset makes the old factor stop at once.** *Reset password* clears the password hash (kept as the
+      previous one, which the new password must differ from); *Reset two-step verification* deletes the TOTP
+      secret and the recovery codes. A leaked password or a lost phone is useless from the moment of the
+      reset, not from the moment the link is used.
+    - **Steps.** Invite: password, authenticator (the secret is sealed in the link's row until a code
+      confirms it, then moves to the user), recovery codes, *I saved them*; only then is the user `active`.
+      Password reset: the password only. MFA reset: the authenticator and the codes.
 19. **The pending sign-in.** After the password step the server stores a pending row (5 min) keyed by the
     hash of a random cookie `olympos_pending` (`HttpOnly; Secure; SameSite=Strict; Path=/auth/local`). It
     allows 5 code attempts; each failure counts toward the lockout. The session cookie is created fresh at the
@@ -138,6 +158,8 @@ them.
     (`SameSite=Strict`, readable by the SPA). Every `POST /auth/local/*` sends it back in `X-CSRF-Token` and
     is refused (403) without a match; a request whose `Origin` is not `publicURL` is refused too.
 21. **Lockout and per-IP limits.**
+    - *Locked* is not a stored status: it is `locked_until > now()`, so a lock ends by itself. The stored
+      statuses are `invited`, `active`, `stale` and `disabled`.
     - Per account: `failed_count`, `lock_count` and `locked_until` on `local_users`. The fifth consecutive
       failure (password or code) locks the account for 15 min × 2^`lock_count`, at most 24 h, and raises
       `lock_count`. A successful sign-in resets both counters; Unlock clears them.
