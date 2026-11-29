@@ -563,9 +563,9 @@ describe('Add cluster and Access', () => {
 
   it('lists synthetic-editor among the roles guests cannot hold', async () => {
     const user = userEvent.setup();
-    expect(guestRolesText(GUEST_FORBIDDEN_ROLES)).toBe('vault-approver, synthetic-editor and admin');
+    expect(guestRolesText(GUEST_FORBIDDEN_ROLES)).toBe('vault-approver, synthetic-editor, security-admin and admin');
     await renderApp('/settings');
-    expect(await screen.findByText(/vault-approver, synthetic-editor and admin cannot be given to guest \(#EXT#\) accounts/, {}, T)).toBeInTheDocument();
+    expect(await screen.findByText(/vault-approver, synthetic-editor, security-admin and admin cannot be given to guest \(#EXT#\) accounts/, {}, T)).toBeInTheDocument();
     await user.click(await screen.findByRole('button', { name: 'Grant access' }, T));
     const dlg = screen.getByRole('dialog', { name: 'Grant access to a person' });
     const role = within(dlg).getByRole('checkbox', { name: /synthetic-editor/ });

@@ -12,6 +12,8 @@ import { DataTable, type Column } from '../ui/DataTable';
 import { CopyButton, ErrorState, Field, FormError, Loading, Modal, aria, fieldError, useAction, useToast } from '../ui/kit';
 import { PageHead } from '../ui/status';
 import { IncidentStateBadge, RedactedCommand, SeverityBadge, workloadLabel } from '../ui/runtime';
+import { ExceptionDialog } from '../ui/runtimeExceptions';
+import { useCan } from '../auth/me';
 
 function shortDigest(d: string): string {
   return d.startsWith('sha256:') && d.length > 19 ? `${d.slice(0, 13)}…${d.slice(-4)}` : d || '—';
@@ -96,6 +98,8 @@ function ActionDialog({ incident, action, onClose }: { incident: RuntimeIncident
 export function RuntimeIncidentPage() {
   const { id } = runtimeIncidentRoute.useParams();
   const [action, setAction] = useState<Action | null>(null);
+  const [excepting, setExcepting] = useState(false);
+  const canExcept = useCan('runtime_exceptions');
   const q = useQuery({
     queryKey: ['runtime', 'incident', id],
     queryFn: () => api.get<RuntimeIncidentDetail>(`/security/runtime/incidents/${id}`),
@@ -133,16 +137,21 @@ export function RuntimeIncidentPage() {
           </>
         }
         actions={
-          can_operate && (
+          (can_operate || canExcept) && (
             <div className="inline">
-              {i.state === 'open' && (
+              {can_operate && i.state === 'open' && (
                 <button type="button" className="btn pri" onClick={() => setAction('acknowledge')}>
                   Acknowledge
                 </button>
               )}
-              {i.state !== 'resolved' && (
+              {can_operate && i.state !== 'resolved' && (
                 <button type="button" className="btn" onClick={() => setAction('resolve')}>
                   Resolve with note
+                </button>
+              )}
+              {canExcept && (
+                <button type="button" className="btn" onClick={() => setExcepting(true)}>
+                  Create exception
                 </button>
               )}
             </div>
@@ -292,6 +301,22 @@ export function RuntimeIncidentPage() {
         </aside>
       </div>
       {action && <ActionDialog incident={i} action={action} onClose={() => setAction(null)} />}
+      {excepting && (
+        <ExceptionDialog
+          initial={{
+            rule: i.rule,
+            // This cluster only; widen it in the form.
+            cluster_selector: `olympos.io/cluster=${i.cluster_name}`,
+            namespace: i.namespace || '*',
+            workload_kind: i.workload_kind,
+            workload_name: i.workload_name,
+            exe_path: '',
+            reason: '',
+            expires_at: null,
+          }}
+          onClose={() => setExcepting(false)}
+        />
+      )}
     </>
   );
 }
