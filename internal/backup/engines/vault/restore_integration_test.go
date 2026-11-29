@@ -288,7 +288,18 @@ func TestRestoreIntegration(t *testing.T) {
 			}
 			restored := itClient(t, dst.addr, src.root)
 			dst.waitActive(t, restored)
-			kv, err := restored.KVv2("secret").Get(ctx, "app/db")
+			// After the unseal the KV v2 mount upgrades its data and
+			// answers 400 "Upgrading from non-versioned to versioned
+			// data" for a moment.
+			var kv *vaultapi.KVSecret
+			deadline = time.Now().Add(60 * time.Second)
+			for {
+				kv, err = restored.KVv2("secret").Get(ctx, "app/db")
+				if err == nil || !strings.Contains(err.Error(), "Upgrading from non-versioned to versioned data") || time.Now().After(deadline) {
+					break
+				}
+				time.Sleep(300 * time.Millisecond)
+			}
 			if err != nil {
 				t.Fatalf("read the restored secret: %v", err)
 			}
