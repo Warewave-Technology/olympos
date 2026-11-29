@@ -81,7 +81,7 @@ Olympos refuses to revoke the last `admin` grant with scope `all`; grant admin t
 olympos-server user create --username yigit --display-name "Yiğit Başalma" --admin
 ```
 
-(with Helm: `kubectl -n olympos exec deploy/olympos -- olympos-server user create …`). It grants `admin` with
+(with Helm: `kubectl -n olympos exec deploy/olympos -- /olympos-server user create …`). It grants `admin` with
 scope `all` and prints a one-time setup link. There is no default password.
 
 **Entra ID**: the object IDs in `bootstrapAdmins` (server configuration) get `admin` with scope `all` the
@@ -96,12 +96,16 @@ Find your object ID in the Entra admin center (*Users › your user › Object I
 Only admins (scope `all`) manage local users, in **Settings › Users**. There is no self-registration and no
 email: Olympos never sends a link, so a stolen mailbox is never a way in.
 
+![Settings › Users in local mode](images/local-settings-users.png)
+
 - **Invite user** asks for a username (lowercase, 2–32 characters; it never changes and is never reused), a
   display name and an optional email, and shows a **one-time setup link** once. Pass it on through a channel
   you trust. The link works once, in one browser, for 24 hours (`auth.local.inviteTTL`); once opened it must
   be completed within 30 minutes. On it the person sets a password, scans a QR code into an authenticator app
-  (Microsoft Authenticator, Google Authenticator, 1Password, Aegis…) and saves 10 recovery codes. Then grant
-  roles in *Settings › Access*.
+  (Microsoft Authenticator, Google Authenticator, 1Password, Aegis…) and saves 10 recovery codes
+  ([the screens](install.md#the-first-local-admin)). Then grant roles in *Settings › Access*.
+
+  ![The one-time setup link, shown once](images/local-invite-link.png)
 - **Passwords**: 14 to 128 characters, any characters, no composition rules; not one of 100,000 common
   passwords, not containing the username or name, not the previous one. Password managers work.
 - **Signing in** takes the password, then a 6-digit code (or a recovery code, each usable once). Five
@@ -117,6 +121,8 @@ email: Olympos never sends a link, so a stolen mailbox is never a way in.
 - **Your account** (click your name at the bottom of the sidebar): change your password (current password and
   a code; your other sessions end), make new recovery codes, see and end your sessions, change your display
   name.
+
+  ![Your account](images/local-account.png)
 
 Every account change is in the activity log and sends an event (`user.created`, `user.password_reset`,
 `auth.locked`, …) to the channel that gets `grant.changed`, unless you route it elsewhere in *Settings ›

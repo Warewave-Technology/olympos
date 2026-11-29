@@ -97,8 +97,10 @@ func TestUserCommand(t *testing.T) {
 	if _, err = run("unlock", "--username", "ghost"); err == nil || err.Error() != "no such user" {
 		t.Fatalf("unknown user: %v", err)
 	}
+	// In entra mode the CLI still works (a local admin before a switch),
+	// and says that the users cannot sign in yet.
 	write("entra")
-	if _, err = run("list"); err == nil || !strings.Contains(err.Error(), "auth.mode is entra") {
-		t.Fatalf("entra mode: %v", err)
+	if out, err = run("list"); err != nil || !strings.Contains(out, "Local users can sign in once it is local") {
+		t.Fatalf("entra mode: %v %s", err, out)
 	}
 }

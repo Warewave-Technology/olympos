@@ -76,6 +76,7 @@ const (
 	UserStale                    = "user.stale"
 	UserRecoveryCodesRegenerated = "user.recovery_codes_regenerated"
 	UserRecoveryCodeUsed         = "user.recovery_code_used"
+	AuthModeChanged              = "auth.mode_changed"
 )
 
 // Catalog lists every event type, in display order. backup.succeeded is
@@ -88,7 +89,7 @@ var Catalog = []string{
 	SyntheticCredentialBroken, SyntheticCredentialRestored, SyntheticAllowlistChanged,
 	RuntimeIncidentOpened, RuntimeIncidentEscalated, RuntimeSensorDegraded, RuntimeSensorRecovered, RuntimeExceptionChanged, RuntimeBaselineReady,
 	AuthLogin, AuthLoginFailed, AuthLocked, UserCreated, UserInviteReissued, UserPasswordReset, UserMFAReset,
-	UserDisabled, UserEnabled, UserUnlocked, UserStale, UserRecoveryCodesRegenerated, UserRecoveryCodeUsed,
+	UserDisabled, UserEnabled, UserUnlocked, UserStale, UserRecoveryCodesRegenerated, UserRecoveryCodeUsed, AuthModeChanged,
 }
 
 // Event is what modules emit. Payload MUST NOT contain secret values;

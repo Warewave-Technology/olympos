@@ -303,6 +303,9 @@ func Run(cfgPath string) error {
 	if err := store.Migrate(ctx, d.DB); err != nil {
 		return err
 	}
+	if err := RecordAuthMode(ctx, d.DB, cfg.Auth.Mode, log); err != nil {
+		return fmt.Errorf("record the sign-in mode: %w", err)
+	}
 	if err := targettls.Configure(cfg.TargetTLS.CABundleFile, cfg.TargetTLS.SystemRoots); err != nil {
 		return err
 	}

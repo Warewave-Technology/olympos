@@ -10,10 +10,11 @@ distributions: the static tarball.
 
 ## 1. Prerequisites
 
-Everything in `docs/install.md` §1 applies (Entra app registration, Key Vault with **soft delete and purge
-protection**, backup storage). The VM needs:
+Everything in `docs/install.md` §1 applies (the [sign-in mode](install.md#choosing-a-sign-in-mode), Key Vault with
+**soft delete and purge protection**, backup storage, and for Entra ID sign-in the app registration). The VM
+needs:
 
-- outbound HTTPS to Entra ID, Key Vault and your backup destinations;
+- outbound HTTPS to Key Vault and your backup destinations, and to Entra ID with `auth.mode: entra`;
 - inbound `:8443` from every agent (gRPC, mTLS — do not put a TLS-terminating proxy in front of it) and the UI
   port from users;
 - **Key Vault access:** on an Azure VM assign a user-assigned managed identity and set
@@ -22,9 +23,10 @@ protection**, backup storage). The VM needs:
   certificate: put `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and `AZURE_CLIENT_CERTIFICATE_PATH` (PEM, readable by the
   `olympos` user, e.g. `/etc/olympos/sp.pem` 0640 root:olympos) in `/etc/olympos/environment` and leave
   `managedIdentityClientID` empty.
-- **Microsoft Graph:** the same identity (the VM's managed identity or the service principal, not the Entra
-  app registration) needs the Graph app role `User.ReadBasic.All` for the person search and the daily
-  principal sync; [Azure prerequisites › Microsoft Graph](azure.md#microsoft-graph) has the commands.
+- **Microsoft Graph** (`auth.mode: entra` only, optional): the same identity (the VM's managed identity or the
+  service principal, not the Entra app registration) needs the Graph app role `User.ReadBasic.All` for the
+  person search and the daily principal sync; [Azure prerequisites › Microsoft Graph](azure.md#microsoft-graph)
+  has the commands.
 
 ## 2. Olympos' own database (local PostgreSQL)
 
@@ -96,6 +98,13 @@ Edit `/etc/olympos/config.yaml` (every key: [Configuration](configuration.md)): 
 sudo -u olympos olympos-server check-config -db    # validates files, tools and the database login
 sudo systemctl enable --now olympos-server
 curl -fsS http://127.0.0.1:9090/readyz
+```
+
+With local accounts, create the first admin now and open the link it prints
+([The first local admin](install.md#the-first-local-admin)):
+
+```bash
+sudo -u olympos olympos-server user create --username yigit --display-name "Yiğit Başalma" --admin
 ```
 
 ### TLS

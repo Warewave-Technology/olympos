@@ -75,9 +75,12 @@ property. The SPEC (§0, §18) is normative; this is the rationale and the map t
 
 ## People
 
-- Sign-in is Entra ID OIDC (code + PKCE) handled by the server (BFF). The SPA never sees tokens; it
-  holds an `HttpOnly; Secure; SameSite=Strict` session cookie plus a CSRF token for writes. Sessions:
-  8 h absolute, 30 min idle, server-side rows.
+- One sign-in mode per install (`auth.mode`): **local accounts** (the default) or **Entra ID**. The other
+  mode's routes do not exist (404) and its people's grants never authorize. Both end in the same session:
+  an `HttpOnly; Secure; SameSite=Strict` cookie plus a CSRF token for writes, server-side rows, 8 h absolute
+  and 30 min idle. The SPA never sees tokens or secrets. [Local accounts](#local-accounts) below has their
+  threat model.
+- Entra ID sign-in is OIDC (code + PKCE) handled by the server (BFF).
 - Tokens must match `iss = …/<tenant>/v2.0`, `tid`, `aud`, `exp`, `nbf`, `nonce`
   (`internal/server/oidc_test.go` includes foreign-tenant tokens).
 - Authorization is by Entra **object ID** grants stored in Olympos (group claims ignored), with label
@@ -87,6 +90,33 @@ property. The SPEC (§0, §18) is normative; this is the rationale and the map t
   check constraint; no role bypasses it, admin included. A principal is unique per `(issuer, subject)` (an
   Entra tenant + object ID, or a local user), and only the issuer of the install's sign-in mode
   (`auth.mode`) authorizes, so one person has one usable principal.
+
+## Local accounts
+
+Users that Olympos admins create, signing in with a password and a mandatory TOTP code
+([design](design/local-auth.md)). What is stored:
+
+- passwords as argon2id hashes (64 MiB, t=3, p=2, salted, parameters in the hash, raised by rehash);
+- TOTP secrets envelope-encrypted with the KEK, bound to the user (AAD);
+- recovery codes and one-time setup tokens as HMAC-SHA256 with the server's HMAC key, in their own domains.
+
+None of these, nor a password, a code or a token, is ever logged, put in the activity log, sent as an event
+or returned after the moment it is shown (tests check it with canaries). The server holds no plaintext
+second factor at rest.
+
+| Threat | Defence | Residual |
+|---|---|---|
+| **Credential stuffing, password spraying** | Passwords of 14+ characters, not among 100,000 common ones, not containing the name; a TOTP code on every sign-in, so a password alone opens nothing. Five failures lock the account for 15 min, doubling up to 24 h (password and code failures alike); 20 attempts a minute and 200 an hour per address. One generic message, and an unknown username costs the same argon2id work (timing within 10 %). | The per-address limit is per server process, and on an install behind a proxy it trusts `X-Forwarded-For`; a server that terminates TLS itself takes the TCP peer. Lockouts can be triggered on purpose to keep a known user out (an admin unlocks). |
+| **Memory exhaustion by sign-ins** | At most `auth.local.maxConcurrentHashes` (default 4) hashes at once; the rest wait 2 s, then get 429. | Real users may see 429 during an attack. |
+| **Phishing or interception of setup links** | Olympos never emails a link: the admin passes it on. The token is in the URL fragment (never in a log or a `Referer`), 32 random bytes, stored as an HMAC, valid 24 h, single use, voided by any newer link. The first browser that opens it claims it (a cookie) and has 30 min to finish; a link opened elsewhere is refused. | Whoever opens a fresh link first owns the account: pass links through a channel you trust, and reissue one that may have leaked. The setup page shows who created the user and when the link expires. |
+| **Stolen session cookie** | `HttpOnly; Secure; SameSite=Strict`, CSRF on writes, idle and absolute expiry. Resets, disabling, a password change and *Sign out everywhere* end sessions; the user's account page lists them with address and device. | As with Entra ID. |
+| **Lost phone, lost password** | An admin resets one factor with a link; the old password, or the old authenticator and recovery codes, stop working at the reset, not when the link is used. An admin never resets their own account from the UI. | A reset by a malicious admin takes over the account; it is logged and sent as an event. |
+| **Replay of a TOTP code** | The last accepted time step is stored; a code of that step or earlier is refused. Recovery codes work once. | Within one 30-second step a shoulder-surfed code works once, as with any TOTP. |
+| **The admin as the single trust root** | Only admins create, reset and disable users (no self-registration). Every change is an activity row and an event (`user.*`, `auth.*`) to the channel of `grant.changed`. Maker ≠ checker still holds for every admin. Email addresses are unique per user. | An admin can create a second account for themselves and give it a role; the `user.created` event in Slack and the activity log make it visible, not impossible. Separation of duties needs more than one admin watching the channel. |
+| **The CLI as the recovery path** | `olympos-server user create/reset/unlock` needs the server's host, configuration, database and Key Vault identity. It writes activity rows of actor `cli@<host>`. | Whoever controls the server host can create an admin: that host is already trusted with every credential (KEK access, database). |
+| **Switching modes** | `auth set-mode` refuses a mode without an admin who can sign in; nothing is deleted; the server records `auth.mode_changed` at its next start, and while Entra settings are set in local mode it warns hourly. | A mode switch is a config change on the host; it stops every grant of the other mode at once. |
+
+Breached-password checks (HIBP) and WebAuthn are not available yet.
 
 ## Secrets never shown
 

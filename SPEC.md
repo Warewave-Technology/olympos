@@ -102,7 +102,7 @@ olympos/
 - Two deployment modes (owner decision): **Kubernetes** (Helm chart) and a plain **systemd service** on a Linux VM (`.deb`/`.rpm`/tarball, `docs/install-systemd.md`). v0.1 runs as a **single instance** in both (§17, F5).
 - **Olympos' own database** runs next to the server by default: a bundled single-instance PostgreSQL 16 StatefulSet in the same namespace (Helm, `postgresql.bundled: true`), or the local PostgreSQL on the same host over the Unix socket with peer auth (systemd, `database.dsn: postgres:///olympos?host=/var/run/postgresql`). An external PostgreSQL (e.g. Azure Database for PostgreSQL) stays supported (`postgresql.bundled: false` + `database.dsnRef`).
 - The built-in, non-deletable backup job **`olympos-self`** dumps that database (`pg_dump -Fc`, daily by default) to a destination the admin chooses at setup (Dashboard *Needs attention* until set); same manifest, tags and retention as every job. Restore: `docs/restore-olympos.md`. The dump is useless without the Key Vault KEK: soft delete + purge protection MUST be on (the server warns otherwise).
-- Uses a **User-Assigned Managed Identity** for Key Vault, Blob and (optionally) Graph.
+- Uses a **User-Assigned Managed Identity** for Key Vault (required in both sign-in modes), Blob and (optionally, entra mode) Graph.
 - Needs network reachability to every agent? **No** — agents dial in. The server only needs one inbound endpoint for agents (`:8443`, mTLS) and one for users (`:443`), and, only with native ClickHouse backups (`ingest.url`, §10.2), the ingest endpoint ClickHouse writes to (`:9444`, HTTPS, signed per run).
 - Config via env/Helm values. Key settings:
 
@@ -110,11 +110,14 @@ olympos/
 olympos:
   publicURL: https://olympos.contoso.internal
   agentGatewayURL: olympos-gw.contoso.internal:8443
-  entra:
+  auth:
+    mode: local               # local (default since v0.5) | entra; exactly one per install (§3)
+    local: {sessionAbsolute: 8h, sessionIdle: 30m, inactivityStale: 90d, inviteTTL: 24h, maxConcurrentHashes: 4}
+  entra:                      # read only with auth.mode: entra
     tenantID: <guid>          # MUST be validated on every token (tid + iss)
     clientID: <guid>
     clientSecretRef: kv://kv-platform-weu/olympos-oidc-client-secret
-  bootstrapAdmins:            # Entra object IDs; only used when grants table is empty
+  bootstrapAdmins:            # entra mode: object IDs; only used while no person of the tenant ever had a grant
     - 9a2f...41bd
   keyVault:
     name: kv-platform-weu
@@ -154,14 +157,18 @@ runtime:
 
 ## 3. Authentication & authorization
 
-### 3.1 Login
+### 3.0 Sign-in modes (v0.5, `docs/design/local-auth.md`)
+- `auth.mode` is `local` (default) or `entra`. One install runs exactly one; the other mode's routes answer 404 (`/auth/login`, `/auth/callback` and the dev login in local mode; `/auth/local/*` and `/setup` in entra mode). The mode is not changeable from the UI or API: `olympos-server auth set-mode` on the host (it refuses a mode without an admin who can sign in), or the Helm value. The server records `auth.mode_changed` at the first start in another mode, and warns while Entra settings are set in local mode.
+- **Local accounts**: admins create users (no self-registration); a one-time setup link (32 random bytes in the URL fragment, HMAC-stored, single use, 24 h, claimed by the first browser) is shown once and never emailed. Passwords: 14–128 characters (NFKC), not among 100,000 common ones, not containing the username or name, not the previous one; argon2id `m=64 MiB, t=3, p=2`, at most 4 hashes at once. Mandatory TOTP (RFC 6238, ±1 step, replay refused), the secret envelope-encrypted; 10 single-use recovery codes, HMAC-stored. Sign-in in two steps with a pending cookie (5 min); one generic error; dummy hash for unknown users; 5 failures lock for 15 min doubling to 24 h; 20/min and 200/h per address. Users idle for 90 days become stale. CLI on the host: `olympos-server user create|reset|unlock|list`.
+
+### 3.1 Login (entra mode)
 - Entra ID OIDC, Authorization Code + PKCE, handled by the server (**BFF pattern**). The SPA never sees tokens; it gets an `HttpOnly; Secure; SameSite=Strict` session cookie.
 - Token validation MUST check: signature (JWKS), `iss` = `https://login.microsoftonline.com/<tenantID>/v2.0`, `tid` = configured tenant, `aud` = clientID, `exp`/`nbf`.
 - Entra Enterprise App **"Assignment required = Yes"** is a documented install prerequisite (second gate).
-- Session: server-side session row in Postgres, 8 h absolute, 30 min idle. CSRF token on state-changing requests.
+- Session (both modes): server-side session row in Postgres, 8 h absolute, 30 min idle. CSRF token on state-changing requests. Local mode also needs a pre-session double-submit CSRF token on `/auth/local/*`.
 
 ### 3.2 Principals & grants (by object ID, not groups)
-- A principal is `(issuer, subject)`: `entra:<tenant_id>` + object ID (local accounts: `docs/design/local-auth.md`). UPN and display name are **snapshots** refreshed daily via Graph (`User.ReadBasic.All`, delegated or app).
+- A principal is `(issuer, subject)`: `entra:<tenant_id>` + object ID, or `local` + the local user's ID. Only the issuer of the install's mode authorizes; grants of the other issuer stay, shown as *inactive · other sign-in mode*. Entra UPN and display name are **snapshots** refreshed daily via Graph (`User.ReadBasic.All`, app permission, optional: without it the grant dialog takes a typed object ID and the sync is skipped).
 - Grants are stored in Olympos, not in Entra groups. Group claims are ignored.
 - Roles:
 
@@ -178,7 +185,8 @@ runtime:
   - `vault-approver` MUST NOT be granted to guest accounts (`userType=Guest` / UPN contains `#EXT#`).
   - Every grant change emits `grant.changed` (Slack) and an audit row.
   - Daily job: principals with `accountEnabled=false` or deleted in Entra → grant marked **stale**, `grant.stale` event. Stale grants do not authorize.
-  - Bootstrap admins from config are only applied when the grants table is empty.
+  - Bootstrap admins from config (entra mode) are only applied while no person of the tenant has ever held a grant. Local mode: the first admin comes from `olympos-server user create --admin`.
+  - Local users: `disabled` and `stale` users' grants stop authorizing; the last active admin cannot be disabled; nobody resets their own account from the UI.
 
 ---
 
@@ -428,8 +436,16 @@ image_usage(digest, cluster_id, namespace, workload_kind, workload_name, contain
 image_vulns(digest, cve_id, severity, package, installed, fixed_in)
 registries(id, host_pattern, credential_id)
 
-principals(id, tenant_id, object_id, upn_snapshot, display_name_snapshot, user_type,
-           account_enabled, synced_at)                                   -- unique(tenant_id, object_id)
+principals(id, issuer, subject, tenant_id, object_id, upn_snapshot, display_name_snapshot, user_type,
+           account_enabled, synced_at)      -- unique(issuer, subject); tenant_id/object_id: Entra only, dropped in v0.6
+local_users(id, principal_id unique, username unique, display_name, email unique null, password_hash,
+            previous_password_hash, password_changed_at, totp_secret/totp_dek (envelope), totp_last_step,
+            status[invited|active|stale|disabled], failed_count, lock_count, locked_until, last_login_at,
+            created_by, disabled_by, disabled_at)             -- never deleted; username immutable
+local_recovery_codes(id, user_id, code_hmac, used_at)
+local_setup_tokens(token_hmac pk, user_id, purpose[invite|password_reset|mfa_reset], expires_at, claim_hmac,
+                   used_at, voided_at, created_by)
+local_pending_auth(cookie_hmac pk, user_id, attempts, expires_at)
 grants(id, principal_id, role, scope_selector, granted_by, granted_at, revoked_at, stale bool)
 
 notification_channels(id, kind[slack], slack_channel_id, name)
@@ -437,7 +453,7 @@ notification_routes(id, event_type, channel_id)
 outbox(id, event_type, payload jsonb, created_at, attempts, next_attempt_at, delivered_at)
 
 activity_log(id, at, actor_principal_id, action, object_type, object_id, details jsonb)  -- append-only
-sessions(id, principal_id, created_at, last_seen_at, expires_at, csrf_token)
+sessions(id, principal_id, created_at, last_seen_at, expires_at, csrf_token, user_agent, ip)
 
 -- synthetic monitoring (§4.6, docs/design/synthetic-monitoring.md §3)
 synthetic_allowlist(id, pattern, kind[exact|wildcard|suffix], note, created_by)   -- unique(lower(pattern), kind)
@@ -722,7 +738,7 @@ Design and decisions: `docs/design/runtime-security.md`. Constraints (MUST):
 ## 14. Notifications
 
 - Slack app (bot token in Key Vault, `chat:write` scope). Channel objects defined once, reused by any module.
-- **Event catalog** (v1): `backup.failed`, `backup.partial`, `backup.missed`, `backup.succeeded` (opt-in), `cr.opened`, `cr.approved`, `cr.rejected`, `cr.expired`, `cr.failed`, `restore.requested`, `restore.approved`, `restore.rejected`, `restore.started`, `restore.succeeded`, `restore.failed`, `restore.break_glass` (v0.2, §10.4), `vault.unmanaged_write`, `audit.new_findings`, `vuln.critical`, `agent.offline`, `agent.online`, `grant.changed`, `grant.stale`, `sas.expiring`, and for synthetic monitoring (v0.3, §4.6) `synthetic.failing`, `synthetic.critical`, `synthetic.recovered`, `probe.offline`, `probe.online`, `synthetic.credential_expiring` (14 and 3 days), `synthetic.credential_broken` and `synthetic.credential_restored` (one per credential that cannot be resolved, and when it resolves again; routed like `synthetic.credential_expiring` on upgrade), `synthetic.allowlist_changed` (routed like `grant.changed` on upgrade), and for runtime detection (v0.5, §13.7) `runtime.incident_opened` and `runtime.incident_escalated` (Critical and High only, one per incident and severity; routed like `vuln.critical` on upgrade), `runtime.sensor_degraded` and `runtime.sensor_recovered` (a node not running for 10 min or dropping; routed like `agent.offline`), `runtime.exception_changed` (routed like `grant.changed`), `runtime.baseline_ready` (one per cluster and day, not routed by default).
+- **Event catalog** (v1): `backup.failed`, `backup.partial`, `backup.missed`, `backup.succeeded` (opt-in), `cr.opened`, `cr.approved`, `cr.rejected`, `cr.expired`, `cr.failed`, `restore.requested`, `restore.approved`, `restore.rejected`, `restore.started`, `restore.succeeded`, `restore.failed`, `restore.break_glass` (v0.2, §10.4), `vault.unmanaged_write`, `audit.new_findings`, `vuln.critical`, `agent.offline`, `agent.online`, `grant.changed`, `grant.stale`, `sas.expiring`, and for synthetic monitoring (v0.3, §4.6) `synthetic.failing`, `synthetic.critical`, `synthetic.recovered`, `probe.offline`, `probe.online`, `synthetic.credential_expiring` (14 and 3 days), `synthetic.credential_broken` and `synthetic.credential_restored` (one per credential that cannot be resolved, and when it resolves again; routed like `synthetic.credential_expiring` on upgrade), `synthetic.allowlist_changed` (routed like `grant.changed` on upgrade), for local accounts (v0.5, §3.0) `auth.login`, `auth.login_failed` (summed per username and 10 minutes), `auth.locked`, `auth.mode_changed`, `user.created`, `user.invite_reissued`, `user.password_reset`, `user.mfa_reset`, `user.disabled`, `user.enabled`, `user.unlocked`, `user.stale`, `user.recovery_codes_regenerated`, `user.recovery_code_used` (all routed like `grant.changed` on upgrade), and for runtime detection (v0.5, §13.7) `runtime.incident_opened` and `runtime.incident_escalated` (Critical and High only, one per incident and severity; routed like `vuln.critical` on upgrade), `runtime.sensor_degraded` and `runtime.sensor_recovered` (a node not running for 10 min or dropping; routed like `agent.offline`), `runtime.exception_changed` (routed like `grant.changed`), `runtime.baseline_ready` (one per cluster and day, not routed by default).
 - Synthetic alerts send one message when an alert opens and one when it resolves, grouped per scenario in one pass; a scenario can name its own channel and critical channel. Messages never carry a credential or a response body.
 - Routing: `notification_routes(event_type → channel)`; jobs/schedules can override with their own channel.
 - **Transactional outbox**: events written in the same DB transaction as the state change; a dispatcher delivers with retries + backoff. At-least-once; messages carry an idempotency key.
@@ -739,7 +755,11 @@ Design and decisions: `docs/design/runtime-security.md`. Constraints (MUST):
 
 | File | Screen | Spec |
 |---|---|---|
-| `login.html` | Sign in with Microsoft | §3.1 |
+| `login.html` | Sign in with Microsoft (entra mode) | §3.1 |
+| `login-local.html`, `login-mfa.html` | Local sign-in: username and password, then the 6-digit or a recovery code | §3.0 |
+| `account-setup.html`, `account-recovery-codes.html` | The page behind a one-time link: password, authenticator (QR and key), recovery codes | §3.0 |
+| `settings-users.html`, `dialog-invite-user.html` | Settings › Users (local mode): states, invite with the link shown once, resets, unlock, disable, policy | §3.0 |
+| `account-security.html` | Your account: password change, recovery codes, sessions | §3.0 |
 | `dashboard.html` | Fleet overview, Needs-attention strip, version matrix, providers, clusters | §6 |
 | `dialog-add-cluster.html` | Add cluster: name, labels, bench opt-in, Helm command with one-time token, waiting state | §2.2, §4.4 |
 | `backups.html` | Candidates, recent runs | §10 |
@@ -757,8 +777,8 @@ Design and decisions: `docs/design/runtime-security.md`. Constraints (MUST):
 | `security-runtime.html` | Security › Runtime: incidents, sensor gap | §13.7 |
 | `security-runtime-incident.html` | Runtime incident: process tree, events, Investigate, notes, acknowledge/resolve, create exception | §13.7 |
 | `security-runtime-settings.html` | Runtime sensors, process baseline and exceptions | §13.7 |
-| `settings.html` | Access grants (by object ID), notification channels & routing | §3.2, §14 |
-| `dialog-grant-access.html` | Person search (guest flagged), roles, scope by labels | §3.2 |
+| `settings.html` | Access grants (by person; the other mode's grants inactive), notification channels & routing | §3.2, §14 |
+| `dialog-grant-access.html` | Person search (Entra, guest flagged; or local users; a typed object ID without Graph), roles, scope by labels | §3.2 |
 | `settings-destinations.html` | Managed Identity / SAS token, parsed SAS checks, destination test | §10.3 |
 | `settings-registries.html` | Registry credentials for scanning, unmatched images | §13.3 |
 | `settings-clusters.html` | Labels, provider override, transfer mode trade-off, egress estimate, bench state, probe state, Install probe, revoke | §6, §7, §12.3, §4.6 |
@@ -861,6 +881,9 @@ POST   /api/v1/clusters/{id}/probe-token  (Install probe)   DELETE /api/v1/clust
 - [ ] Allowlist matching by whole labels (exact, wildcard, suffix; `wrw.com.evil.io`, case, trailing dot, IDNA) and the always-denied addresses (tests); DNS rebinding: one resolution, the checked address dialled; a redirect to a host or address that is not allowed fails the step.
 - [ ] A synthetic credential is never attached outside its bound hosts, after a redirect too; tainted values stay on the bound hosts; a canary credential never appears in the server's database, server, probe or agent logs, messages, excerpts or extracted values (unit tests and e2e `TestM9SyntheticMonitoring`); sealed credentials cannot be opened by another probe connection.
 - [ ] An offline probe never yields a failed run; alerts send one message per open and resolve; test runs never alert (tests and e2e).
+- [ ] Sign-in modes are exclusive: the other mode's routes answer 404, and grants of the other issuer never authorize (API tests with a seeded foreign-issuer admin).
+- [ ] Local accounts: argon2id parameters and rehash, the password rules and the common list, the TOTP window and replay, single-use recovery codes and setup links (expiry, reissue, not in the access log), lockout and per-IP limits, unknown-user timing within 10 %, resets end sessions, last-admin and self-reset guards (`internal/localauth`, `internal/server/local_test.go`, `users_test.go`).
+- [ ] No password, TOTP secret or code, recovery code or setup token in logs, activity or events (canary test); e2e `TestM11LocalAccounts`.
 - [ ] Runtime detection off by default renders no runtime object; on, the agent gets only the runtime Role (golden files); Falco has no API token, no runtime socket, no port, only its four capabilities and read-only host mounts (`deploy/helm/runtime_test.go`); its image is pinned and its upstream signature verified (`scripts/falco-pin.sh verify` in the release).
 - [ ] No agent wire field can carry a raw command line, an environment or Falco's output (`TestRuntimeProtoCarriesNoRawCommandLines`); the redaction table of the design passes (`TestRedactCmdline`); fields off the allowlist never leave the agent (`TestRuntimePipelineAllowlistAndRedaction`).
 - [ ] An event maps only to a pod on the emitting node; a re-sent batch changes nothing (event ID); runtime alerts carry no command line (tests).

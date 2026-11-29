@@ -260,6 +260,7 @@ activity log still gets one row per item.
 | `auth.login` | A local user signed in (both steps). | *Signed in: name (username)* · username, method (`password + TOTP` or `password + recovery code`), ip. | No |
 | `auth.login_failed` | Failed sign-ins of local accounts in a closed 10-minute window. Every failure is also an activity row. | *N failed sign-ins for \`username\` in 10 min*, or *… for unknown usernames* (the names tried are not sent) · username, count, window. | Yes: per username and window |
 | `auth.locked` | A local account was locked after 5 failed sign-ins: 15 minutes, doubling up to 24 hours. | *Account locked after failed sign-ins: name (username) for 15m* · username, locked for. | No |
+| `auth.mode_changed` | The server started in another sign-in mode than at its last start (`auth.mode`; `olympos-server auth set-mode`, a Helm value or an edit). The other mode's grants stopped authorizing. | *Sign-in mode changed: entra → local* · from, to. | No |
 | `user.created` | An admin or the server CLI created a local user. | *Local user created: name (username)* · username, by. | No |
 | `user.invite_reissued`, `user.password_reset`, `user.mfa_reset` | A new setup link, a password reset or a two-step verification reset (the last two end the user's sessions). | *New setup link* / *Password reset* / *Two-step verification reset: name (username)* · username, by. | No |
 | `user.disabled`, `user.enabled`, `user.unlocked` | An admin or the CLI disabled, enabled (or reactivated) or unlocked a local user. | *User disabled: name (username)* (and the like) · username, by. | No |
@@ -353,7 +354,7 @@ every channel that already gets `grant.changed`. The upgrade that adds `syntheti
 The upgrade that adds runtime detection routes `runtime.incident_opened` and `runtime.incident_escalated` to every
 channel that already gets `vuln.critical`, and `runtime.sensor_degraded` and `runtime.sensor_recovered` to every
 channel that already gets `agent.offline`. The upgrade that adds local accounts (v0.5) routes their events
-(`auth.login`, `auth.login_failed`, `auth.locked` and the `user.*` events) to every channel that already gets
+(`auth.login`, `auth.login_failed`, `auth.locked`, `auth.mode_changed` and the `user.*` events) to every channel that already gets
 `grant.changed`, and the one that adds runtime exceptions routes `runtime.exception_changed` there too.
 To receive events:
 
