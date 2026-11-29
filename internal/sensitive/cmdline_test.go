@@ -46,7 +46,7 @@ func TestRedactCmdline(t *testing.T) {
 		{"AWS_SECRET_ACCESS_KEY=" + x + " aws s3 ls", "AWS_SECRET_ACCESS_KEY=••• aws s3 ls", x},
 		{"env PGPASSWORD=" + x + " psql -h db", "env PGPASSWORD=••• psql -h db", x},
 		{`psql -h localhost -U app "password=` + x + `"`, `psql -h localhost -U app "password=•••"`, x},
-		{"curl -u admin:" + x + " https://x", "curl -u admin:••• https://x", x},
+		{"curl -u admin:" + x + " https://x", "curl -u admin:••• https://x", x}, // gitleaks:allow
 		{"git clone https://x/r --config http.extraheader=" + gh, "", gh},
 		{"deploy " + gh, "deploy •••", gh},
 	} {
