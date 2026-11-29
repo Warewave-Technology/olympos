@@ -1,0 +1,444 @@
+# Runtime security (spec addendum)
+
+Status: **design** (planned for v0.5). It is based on the owner's decisions in issue
+[#63](https://github.com/Warewave-Technology/olympos/issues/63) (milestone v0.5) and on a check in the lab
+(below). Items marked **[proposed]** are calls made in this design. They await the owner's review, and a
+review comment overrides them. Mockups: `security-runtime.html`, `security-runtime-incident.html` and
+`security-runtime-settings.html` in this folder.
+
+The user documentation will be `docs/runtime-security.md`, written with the feature. The SPEC sections to
+change when it ships are listed under [Spec changes](#spec-changes).
+
+## Why
+
+Olympos shows what images contain (Trivy) and what policies allow (Kyverno, NetworkPolicies, Kubescape,
+Polaris, kube-bench). It does not show what running containers actually do. A shell in a payments pod, a read
+of `/etc/shadow` or a binary dropped and run from `/tmp` show up nowhere today.
+
+## Owner decisions (from #63)
+
+1. **Falco is the sensor**, with its modern eBPF probe. Olympos deploys and consumes Falco. It does not build a
+   kernel sensor.
+2. **Same model as kube-bench.**
+   - Runtime detection is opt-in per cluster.
+   - The privileged component runs in its own namespace.
+   - Its image is pinned and its signature verified (mirrored and signed like #26).
+   - Its RBAC is rendered only when the feature is enabled.
+3. **The agent's security model does not grow.** No new listening port, no new cluster-wide RBAC, no write
+   access.
+4. **Command lines are redacted in the cluster**, before anything leaves it.
+5. **Detection only.** Olympos tells people what happened and what to run. It never changes workloads.
+6. **A process baseline** is part of v1. It is off by default.
+
+## Checked in the lab (2026-11-29)
+
+This is the "check first" item of #63. Falco 0.45.2 (upstream chart 9.2.2, aarch64) was installed for a few
+minutes on `kind-olympos-edge` with `driver.kind=modern_ebpf`, then removed completely.
+
+| Check | Result |
+|---|---|
+| Kernel and BTF | OrbStack kernel `7.0.14-orbstack`, `/sys/kernel/btf/vmlinux` present, `CONFIG_DEBUG_INFO_BTF=y`, `CONFIG_BPF_SYSCALL=y` |
+| Driver | Both nodes logged `Opening 'syscall' source with modern BPF probe`, and both pods became ready within a minute |
+| Detection | `cat /etc/shadow` in a busybox pod raised `Read sensitive file untrusted` (Warning), with `proc.cmdline`, parent and container ID |
+| Metadata | The Falco pod **on the pod's node** resolved pod, namespace and image. The pod on the other node reported the same event with `<NA>` metadata |
+| Noise | A steady stream of `Fileless execution via memfd_create` (Critical) from `container_id=host`: OrbStack's own Docker runc |
+
+**The lab shares one kernel.** OrbStack runs every kind node of both lab clusters, and every other OrbStack
+container, on one Linux kernel. Each Falco pod therefore sees the syscalls of all nodes, of both clusters and
+of the host. On real clusters each node has its own kernel, and this does not happen.
+
+This affects the design in three ways:
+
+- The agent must drop events whose container is not a pod on the Falco pod's own node (see
+  [Mapping events to workloads](#mapping-events-to-workloads)). The same rule removes the lab's duplicates and
+  cross-cluster events.
+- Host events need a decision of their own (see [Host events](#host-events)).
+- Falco on a lab node sees the other processes of the developer's machine. The data stays on that machine, but
+  the lab docs must say so.
+
+## Components
+
+```
+              ┌──────────────── cluster ─────────────────────────────────────────┐
+              │  olympos-runtime (PSA privileged)        olympos-system (restricted)│
+ kernel ──eBPF──▶ Falco DaemonSet ──stdout JSON──▶ kubelet log ──pods/log──▶ olympos-agent ──mTLS──▶ server
+              │  no ServiceAccount token, no runtime socket          redacts, maps,     │
+              │                                                      dedupes, caps      │
+              └─────────────────────────────────────────────────────────────────────┘
+```
+
+### The Falco DaemonSet (agent chart)
+
+- **Values.** `runtime.enabled: false` by default. With it false, the chart renders no runtime objects at all.
+  A golden-file test checks this.
+- **Namespace.** `olympos-runtime`, with PSA `enforce: privileged`. `olympos-system` stays `restricted`.
+- **Rendered by the agent chart.** The upstream Falco chart is not a dependency. Olympos renders one DaemonSet
+  with a fixed spec, so the golden files cover everything that runs privileged.
+- **Image.** `falcosecurity/falco`, pinned by digest in the chart (0.45.2 at design time).
+  - The modern eBPF probe is built into the binary (CO-RE). There is no driver download, no `falcoctl` and no
+    init container.
+  - Each release copies the pinned index to `ghcr.io/warewave-technology/falco` and signs it with the release
+    identity, like kube-bench (§12.3.2). Upstream Falco images are signed too: the mirror step verifies that
+    signature first.
+  - `runtime.imageRepository` pulls the same digest from a mirror.
+- **Privileges** (to be checked in milestone B):
+  - **[proposed]** The least-privileged mode of the modern probe: capabilities `BPF`, `PERFMON`,
+    `SYS_RESOURCE` and `SYS_PTRACE`, not `privileged: true`.
+  - If the pinned version or a supported kernel needs more, the chart documents it as a known exception.
+  - The pod mounts host `/proc` and `/etc` read-only, plus what the probe needs under `/sys`.
+  - The lab spike used the upstream default (`privileged: true`). Least privilege is not verified yet.
+- **No container-runtime socket [proposed].** Falco's container plugin normally mounts the
+  containerd/CRI-O/Docker sockets to read pod and image metadata. That socket is full control of every container
+  on the node. Olympos does not mount it:
+  - Falco reports the container ID (from the cgroup), which needs no socket.
+  - The agent maps the container ID to its pod from the inventory it already has (§4.2:
+    `pods.status.containerStatuses[].containerID`).
+  - The lab check shows rules still fire without metadata: the second pod raised the `/etc/shadow` event with
+    `<NA>` metadata.
+  - The cost: rule conditions and exceptions that test `container.image.repository` or `k8s.ns.name` inside
+    Falco see `<NA>`. Olympos exceptions are evaluated by the server, on the mapped workload, instead.
+- **No Kubernetes API access.** The Falco ServiceAccount has no bindings and `automountServiceAccountToken: false`.
+  Falco's k8s metadata collector is not deployed.
+- **Output.**
+  - `json_output: true` and `json_include_output_property: false`. The rendered message contains the full
+    command line, so it is never emitted.
+  - `append_output` adds the same fields to every rule's output: `proc.exepath`, `proc.name`, `proc.cmdline`,
+    `proc.pid`, `proc.ppid`, `proc.aname[1..4]`, `proc.pcmdline`, `user.name`, `user.uid`, `container.id`,
+    `fd.name`, `fd.sip`, `fd.sport`, `evt.type`.
+  - The periodic metrics snapshot is on (every 5 min), for kernel drop counters.
+- **Container log size.** Falco's stdout holds raw command lines on the node disk until the kubelet rotates it.
+  The DaemonSet sets small log limits where the runtime allows it.
+  This is a [residual risk](#residual-risks).
+- **Rules** (one ConfigMap, loaded in this order):
+  1. Falco's default (stable) rules, as shipped in the pinned image.
+  2. **The Olympos rules**, versioned in this repository:
+     - incubating rules that the acceptance list needs, such as package managers in a container and outbound
+       connections to mining pool ports;
+     - priority overrides, for example a reverse shell raised to Critical;
+     - the macros the lab needs.
+  3. The baseline rule, only when `runtime.baseline.enabled` (below).
+  4. An optional ConfigMap of the cluster owner's custom rules, named by `runtime.customRulesConfigMap`, in
+     `olympos-runtime`.
+  - The UI shows which layers are loaded and their versions.
+- **Kyverno.** Like kube-bench, `docs/install.md` gives a `PolicyException` example limited to `olympos-runtime`
+  and the Falco image.
+
+### The agent
+
+- **RBAC.** The agent already has cluster-wide `pods` get/list/watch (§4.2). The only addition is a Role in
+  `olympos-runtime`, rendered only when `runtime.enabled`:
+
+  ```yaml
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
+  ```
+
+  There is no `exec`, no `create` and no cluster-wide addition. A golden-file test checks both states.
+- **Collection.** The agent follows the logs of every Falco pod with `follow=true`, one stream per node. On a
+  restart or reconnect it continues from the last timestamp it read for that pod (`sinceTime`).
+- **Capabilities.** `Hello` advertises `runtime`, and `runtime_baseline` when the baseline is on.
+
+## The pipeline in the agent
+
+Every step happens before anything leaves the cluster, in this order.
+
+1. **Parse.** One JSON object per log line. A line that does not parse is counted (`malformed`) and dropped.
+2. **Map to a workload** (below). Events that do not map are counted (`unmatched`) and dropped.
+3. **Allowlist the fields.** The agent builds a new event from a fixed list: `rule`, `priority`, `time`, `tags`,
+   `source`, the `append_output` fields and a few rule-specific fields (`fd.name`, `fd.sip`, `fd.sport`).
+   - Every other field is dropped, including Falco's `output` text and any `output_fields` not on the list.
+   - Environment variables are never collected, and the agent's proto has no field for a raw command line.
+4. **Redact** every string field that can hold user data: `proc.cmdline`, `proc.pcmdline`, `fd.name` and the
+   ancestor names. The redaction uses the sensitive-data engine (the gitleaks rules embedded in the agent, §13.5),
+   plus argument rules:
+   - value flags: `-p<value>` and `-p <value>` for `mysql`/`mysqldump`/`mariadb`; `--password`, `--passwd`,
+     `--token`, `--secret`, `--api-key` and `--client-secret`, each as `=<value>` or `<value>`;
+   - headers: `Authorization:`, `Proxy-Authorization:`, `Cookie:` and `Set-Cookie:` inside `-H`/`--header`;
+   - userinfo in URLs: `scheme://user:pass@host` becomes `scheme://user:•••@host`;
+   - query strings: values of `token`, `sig`, `signature`, `password`, `key` and `secret`;
+   - environment-style assignments: `KEY=value` where `KEY` matches the sensitive key names of §13.5
+     (`AWS_SECRET_ACCESS_KEY=…`, `PGPASSWORD=…`).
+
+   A redacted value becomes `•••`. A field longer than 1 KiB after redaction is cut at 1 KiB and marked
+   truncated.
+5. **Collapse.** Identical events within 60 s become one, with a count. "Identical" means the same workload, rule,
+   redacted command and parent.
+6. **Cap.** The default cap is 600 events per minute per cluster (`runtime.maxEventsPerMinute`). Events over the
+   cap are counted per rule (`dropped`) and sent as a counter, never as events.
+7. **Send** a `RuntimeEventBatch` on the control stream. During a disconnect the agent keeps batches in a bounded
+   buffer of 8 MiB, dropping the oldest and counting them. It re-sends after the reconnect (§4.5).
+
+### Mapping events to workloads
+
+- `container.id` is looked up in the agent's pod inventory (`containerStatuses[].containerID`). The match must
+  be a pod whose `spec.nodeName` is the node of the Falco pod that emitted the event.
+  - Short IDs (12 characters) are matched by prefix within that node only.
+  - A pod that started within the last 10 s may not be in the inventory yet. The agent retries the lookup once,
+    after 2 s, before counting the event as `unmatched`.
+- The workload is resolved with the agent's existing ownership rules: ReplicaSet → Deployment, Job → CronJob,
+  StatefulSet, DaemonSet, a bare Pod.
+- The event carries the cluster, namespace, owner kind and name, pod, container name and image digest, all taken
+  from the inventory and not from Falco.
+
+### Host events
+
+Events with `container.id=host` come from processes on the node itself.
+
+**[proposed]** Host events are **off by default in v1**:
+
+- `runtime.hostEvents: false` drops them in the agent and counts them (`host`).
+- When true, they map to the workload `node/<name>` and follow the same pipeline.
+
+The reasons:
+
+- The lab shows a constant Critical stream from container runtimes (`Fileless execution via memfd_create`).
+- Detecting node-level attacks well needs node-specific tuning that v1 does not attempt.
+- The e2e lab cannot test host events meaningfully, because the kernel is shared.
+
+### Event identity and reconnects
+
+- Each event gets a key in the agent: a hash of the node, Falco's event time in nanoseconds, the rule and
+  `proc.pid`.
+- The server ingests idempotently by `(cluster, key)`. A batch re-sent after a reconnect creates no duplicates.
+- Batches carry the generation and a per-generation `seq`. A gap is logged and counted. It does not fail
+  anything, because events are not result-bearing work like a bench run.
+
+## Sensors
+
+One sensor per node per enabled cluster. The agent reports a `SensorStatus` per node every minute and on every
+change:
+
+| State | When | Shown |
+|---|---|---|
+| `running` | Falco pod ready and its startup log has the modern probe line | Running |
+| `starting` | Pod not ready yet, under 5 min | Starting |
+| `driver_failed` | Pod not ready, or crash-looping, with a probe error in its log | Driver failed |
+| `kernel_too_old` | Node `kernelVersion` below 5.8, or no BTF reported by Falco | Kernel too old |
+| `not_scheduled` | Node has no Falco pod (taints, selectors) | Not scheduled |
+| `dropping` | The metrics snapshot shows kernel drops in the last 5 min | Dropping events |
+
+Each report also carries the Falco version, the probe, the rule layers loaded (name and version) and the event
+counters (`sent`, `collapsed`, `dropped`, `unmatched`, `host`, `malformed`).
+
+A node without a working sensor is never shown as "no incidents". Pages show the sensor gap next to the counts.
+
+## Server
+
+### Incidents
+
+- **Key.** An incident is identified by (cluster, rule, workload). Events attach to the open incident with that
+  key.
+- **States.**
+  - `open`.
+  - `acknowledged`: a person has seen it. Events keep attaching to it.
+  - `resolved`: either by a person, with a note, or automatically after 24 h without events (resolution
+    `quiet`).
+  - An event that arrives after the incident is resolved opens a new incident.
+- **Severity.** The incident's severity is the highest severity of its events. Falco priorities map to Olympos
+  severities like this (an Olympos rule can override a priority):
+
+  | Falco | Olympos |
+  |---|---|
+  | Emergency, Alert, Critical | Critical |
+  | Error, Warning | High |
+  | Notice | Medium |
+  | Informational, Debug | Low (no alert by default) |
+
+- **Escalation.** When an event of a higher severity joins an open or acknowledged incident, the incident
+  escalates. This sends `runtime.incident_escalated`.
+- **Findings.** **[proposed]** An open or acknowledged incident is mirrored as one finding,
+  `source=runtime`, `control_id=<rule>`, with the workload as the resource. This puts it in *Needs attention* and
+  in the reports (v0.6).
+  - The finding resolves when the incident resolves.
+  - Findings still have no acknowledge of their own (`docs/findings-and-events.md`). Acknowledging is an
+    incident state, and it does not hide the finding.
+
+### Exceptions
+
+- **Matching.** An exception has:
+  - a rule (exact name);
+  - a cluster selector (label syntax, like grant scopes);
+  - a namespace (exact name or `*`);
+  - a workload selector: kind and name, `*` allowed for the name;
+  - optionally, a process path (`proc.exepath`, exact);
+  - a required reason;
+  - an optional expiry (at most 365 days, with 90 days suggested in the form).
+- **Effect.** The server evaluates exceptions on ingest. A matching event opens no incident and sends no
+  alert. The server stores no event for it. It counts the hit on the exception (hits, last hit).
+- **Existing incidents.** Creating an exception does not resolve open incidents it would have matched. The form
+  offers *Resolve the N open incidents this covers*, which resolves them with the exception's reason as the note.
+- **Lifecycle.**
+  - An expired exception stops matching and is kept as history.
+  - Deleting one is allowed and keeps a record.
+  - Every create, edit, expiry and delete goes to the activity log and sends `runtime.exception_changed`.
+
+### Roles
+
+- **[proposed]** A new role, **`security-admin`**, can create, edit and delete runtime exceptions. Its cluster
+  selector must lie inside the person's scope: an exception for `all` clusters needs scope `all`, the same rule as
+  synthetic scenarios.
+- `admin` can do the same.
+- `operator` and `security-admin` can acknowledge and resolve incidents and add notes in their scope.
+- `viewer` reads everything, including the redacted commands.
+- The grants dialog, `docs/access.md` and the role matrix change with this.
+
+### Notes
+
+Incidents have notes: plain text up to 4 KiB, with the author and the time. Notes are append-only. A resolve
+with a note adds the note. Notes go to the activity log.
+
+### Alerts (§14)
+
+| Event | When | Default route |
+|---|---|---|
+| `runtime.incident_opened` | A new incident of the routed severities (Critical and High by default) | like `vuln.critical` on upgrade |
+| `runtime.incident_escalated` | An incident's severity rises | same |
+| `runtime.sensor_degraded` | A node is not `running` for 10 min, or is `dropping` | like `agent.offline` |
+| `runtime.sensor_recovered` | That node is `running` again (one message after a degraded alert) | same |
+| `runtime.baseline_ready` | A workload's baseline finishes learning (one per cluster per day, grouped) | off |
+| `runtime.exception_changed` | An exception is created, edited, deleted or expires | like `grant.changed` |
+
+- One message per open and one per escalation, never one per event.
+- **[proposed]** Messages carry the rule, severity, cluster, workload, event count and a link. They carry **no
+  command line at all**, not even a redacted one. This keeps the Slack guarantee simple to test.
+
+### Data and retention
+
+| Table | Holds | Kept |
+|---|---|---|
+| `runtime_events` | Redacted events, linked to an incident | 30 days |
+| `runtime_incidents` | Key, state, severity, first and last seen, event count, resolution | 400 days |
+| `runtime_incident_notes` | Notes | with the incident |
+| `runtime_exceptions` | Exceptions, hit counters, history | for ever (small) |
+| `runtime_sensors` | Last status per node | while the node exists |
+| `runtime_baselines` | Learned pairs per workload and digest | while the workload runs, then 30 days |
+
+### Protocol (§7)
+
+```proto
+// AgentMessage additions
+RuntimeEventBatch runtime_events = 20;   // generation, seq, events[], counters since last batch
+SensorStatus sensor_status = 21;         // node, state, falco version, probe, rule layers, counters
+BaselineDelta baseline_delta = 22;       // workload, image digest, new (exe_path, parent_exe) pairs
+
+message RuntimeEvent {
+  string key = 1;                 // hash(node, time_ns, rule, pid)
+  string rule = 2;
+  string priority = 3;
+  int64 time_unix_nano = 4;
+  repeated string tags = 5;
+  string node = 6;
+  WorkloadRef workload = 7;       // from the agent's inventory
+  string pod = 8;
+  string container = 9;
+  string image_digest = 10;
+  Process process = 11;           // exe_path, name, pid, ppid, user, redacted_cmdline, truncated
+  repeated Ancestor ancestors = 12; // name, exe_path where known, redacted_cmdline for the parent only
+  map<string, string> fields = 13;  // allowlisted rule fields, redacted
+  uint32 count = 14;              // collapsed duplicates
+}
+```
+
+A proto test fails if any message gains a field named or documented as a raw command line or an environment.
+
+## Process baseline (off by default)
+
+- **Enabling.** The baseline is enabled per cluster with `runtime.baseline.enabled` (Helm), because it adds a rule
+  to the Falco ruleset. That rule matches every `execve` in a container. It is the one high-volume rule.
+- **The agent never sends baseline executions as events.** It keeps a set of
+  `(workload, image digest, exe_path, parent_exe)` per workload. It sends only pairs it has not sent before, as
+  `BaselineDelta`, at most once a minute.
+- **Learning.** The server learns per workload and image digest for 7 days (`runtime.baseline.learnDays`).
+- **Detection.** After learning, a new pair opens a `New process (baseline)` incident (Medium) on that workload.
+  The pair is then added, so it fires once.
+- **Image changes.** A new image digest relearns for 24 h. Pairs learned for the previous digest are kept as a
+  starting point.
+- **CronJobs** learn per CronJob, not per Job.
+- **The UI** shows each workload's state: learning (with days left), active, or relearning.
+
+## UI
+
+| File | Screen |
+|---|---|
+| `security-runtime.html` | Security › Runtime tab: KPIs (open incidents, critical, sensors, events in 24 h with dropped), status pills (Active = open and acknowledged, the default; Open; Acknowledged; Resolved in the last 7 days; All), incidents table with severity, rule, workload, redacted command, events, first and last seen, state; a sensor gap banner |
+| `security-runtime-incident.html` | Incident: severity, rule, workload, state; Acknowledge, Resolve with note, Create exception; process tree; 24 h event timeline; event details (redacted); Investigate commands; notes |
+| `security-runtime-settings.html` | Security › Runtime › Sensors and exceptions: sensors per cluster and per node (state, kernel, Falco version, probe), rule layers, baseline state per cluster, exceptions with scope, reason, expiry and hits |
+
+- The Security cluster overview gets a Runtime column: open incidents, or *Sensor gap*, or *Not enabled*.
+- Enabling runtime detection is a Helm value, like kube-bench. For a cluster without it, the UI shows the
+  `helm upgrade` line and does not offer a switch.
+- **Investigate commands** are `kubectl` lines with the real names filled in: `describe pod`, `logs`, `logs
+  --previous`, `get events --field-selector involvedObject.name=…`. A suggested NetworkPolicy to isolate the pod
+  is also shown. Olympos runs none of them.
+
+## Acceptance and tests
+
+- **Redaction tables.** Each case must not leak its secret, `X`:
+  `mysql -pX`, `mysql -p X`, `--password=X`, `--password X`, `--token=X`,
+  `curl -H "Authorization: Bearer X"`, `curl -H 'Cookie: s=X'`, `https://u:X@host/db`, `?sig=X`,
+  `AWS_SECRET_ACCESS_KEY=X cmd`, `PGPASSWORD=X psql`, a gitleaks pattern (a GitHub token) in a free argument,
+  and a 4 KiB command line (truncated).
+- **Canary e2e.** A canary secret in a pod's command arguments must never appear in the server database, server
+  logs, agent logs or Slack payloads.
+- **RBAC golden files.** With `runtime.enabled=false`: no runtime objects and no Role. With `true`: only the Role
+  above. The Falco ServiceAccount has no bindings and no token. No runtime socket is mounted.
+- **Mapping.** Unit tests with two nodes: an event for a container on the other node is dropped as `unmatched`;
+  a 12-character ID is matched only on its node; a host event is dropped while `hostEvents` is false.
+- **Detection e2e** on `olympos-edge`. Each of these opens an incident with the right severity and workload:
+  - a shell in a container;
+  - a package manager;
+  - reading `/etc/shadow`;
+  - an outbound connection to a test "pool" host;
+  - a reverse-shell pattern to a lab listener.
+
+  Also: exceptions suppress; one Slack message per incident; **no duplicates** although both edge Falco pods
+  (and the lab cluster's) see every event. This is the shared-kernel case above.
+- **Baseline e2e** with a short learning period: a new binary opens one incident; an image change triggers
+  relearning.
+- **Reconnect.** Cut the agent's network for 2 min during events. Expect no duplicate incidents, and correct
+  buffered and dropped counters.
+- **Sensor.** A node where Falco cannot load its probe shows *Driver failed* and raises
+  `runtime.sensor_degraded`. In the lab this is forced with a test-only value that makes one node's Falco
+  fail. How exactly is settled in milestone B.
+
+## Residual risks
+
+- **Raw command lines on the node.** Falco's stdout, in the kubelet's container log on the node, holds unredacted
+  command lines until rotation. Anyone who can read logs in `olympos-runtime`, or the node's disk, can read them.
+  Small log limits shorten the window. They do not close it.
+- **The sensor is privileged.** A Falco compromise is a node compromise. The pinned and signed image, no API
+  token, no runtime socket and a namespace of its own limit what else it can reach.
+- **Redaction is pattern-based.** A secret passed in an unusual form can pass through. Telling people to keep
+  secrets out of arguments stays the advice, and the canary tests guard the known forms.
+- **Detection gaps are visible but real.** Unsupported kernels, dropped events and the cap all mean missed
+  events. The counters and the sensor states show them. They do not recover them.
+
+## Spec changes
+
+When this ships (a security-model change, so an RC first, #60), update:
+
+- SPEC §0: principle 2 (the agent's new namespaced Role) and principle 7 (opt-in).
+- SPEC §4.1 (the runtime collector), §4.2 (the Role) and §4.5 (the runtime buffer).
+- SPEC §7 (the messages), §8 (the tables), §13 (a new §13.7 Runtime) and §14 (the events).
+- SPEC §15 (the screens), §18 (checklist lines for the tests above).
+- `docs/security-model.md`: a *Runtime detection* section with the residual risks above.
+- `docs/access.md`: the `security-admin` role.
+- `docs/findings-and-events.md`: `source=runtime` and the events.
+- `docs/spec-changes.md`: a new entry for the role and the privileged DaemonSet.
+
+## Milestones
+
+| | Delivers |
+|---|---|
+| A | This design and the mockups |
+| B | Chart: Falco DaemonSet, rule layers, image mirror and signature, RBAC golden files; least-privilege check; sensor states in the agent |
+| C | Agent pipeline: parse, map, allowlist, redact, collapse, cap, buffer; proto; redaction tables |
+| D | Server: ingest, incidents, findings, alerts, API, retention |
+| E | UI: Runtime tab, incident page, Security overview column |
+| F | Exceptions and the `security-admin` role |
+| G | Process baseline |
+| H | e2e on the lab, user docs, SPEC and security-model updates, RC |
