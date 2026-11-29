@@ -47,6 +47,11 @@ var descriptions = map[string]string{
 	SyntheticCredentialBroken:   "A synthetic monitoring credential cannot be resolved (one message per credential; after 30 minutes when Key Vault is unavailable).",
 	SyntheticCredentialRestored: "A synthetic monitoring credential that could not be resolved resolves again.",
 	SyntheticAllowlistChanged:   "The host allowlist of synthetic monitoring changed: what the probes may reach.",
+
+	RuntimeIncidentOpened:    "Runtime detection (Falco) opened a Critical or High incident on a workload: one message per incident, never one per event.",
+	RuntimeIncidentEscalated: "An open runtime incident rose to High or Critical.",
+	RuntimeSensorDegraded:    "A node's runtime sensor has not been running for 10 minutes, or drops events: nothing that runs there is fully detected.",
+	RuntimeSensorRecovered:   "A node's runtime sensor runs again after a runtime.sensor_degraded alert.",
 }
 
 // IsOptIn reports whether an event type is opt-in.

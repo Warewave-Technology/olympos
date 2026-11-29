@@ -120,7 +120,7 @@ func TestAuthzMatrix(t *testing.T) {
 		return resp.StatusCode, string(b)
 	}
 	leaks := []string{ids["cluster"], ids["target"], ids["job"], ids["vault"], ids["cr"], ids["restore"], ids["run"], "prod-secret-cluster",
-		ids["scenario"], ids["synthetic_run"], "prod-secret-scenario", "secret-host.prod.test"}
+		ids["scenario"], ids["synthetic_run"], "prod-secret-scenario", "secret-host.prod.test", ids["runtime_incident"], "prod-secret-rule"}
 	// Readable by every signed-in reader by design: global configuration
 	// that cluster-scoped operators pick from (destinations, notification
 	// channels; no secret material in the views; docs/security-review-v0.1.md).
@@ -206,6 +206,7 @@ func fill(pattern string, ids map[string]string) string {
 		{"/api/v1/registries/", "registry"}, {"/api/v1/grants/", "grant"}, {"/api/v1/restores/", "restore"},
 		{"/api/v1/synthetic/scenarios/", "scenario"}, {"/api/v1/synthetic/runs/", "synthetic_run"},
 		{"/api/v1/synthetic/allowlist/", "allow_rule"}, {"/api/v1/synthetic/credentials/", "synthetic_credential"},
+		{"/api/v1/security/runtime/incidents/", "runtime_incident"},
 	}
 	id := uuid.NewString()
 	for _, p := range prefixes {
@@ -305,5 +306,7 @@ func seedProd(t *testing.T, db *store.DB) map[string]string {
 	}
 	q("synthetic_run", `INSERT INTO synthetic_runs (scenario_id, cluster_id, status, finished_at, started_at) VALUES ($1, $2, 'passed', now(), now())
 		RETURNING id::text`, ids["scenario"], ids["cluster"])
+	q("runtime_incident", `INSERT INTO runtime_incidents (cluster_id, rule, namespace, workload_kind, workload_name, severity, first_seen_at, last_seen_at, event_count)
+		VALUES ($1, 'prod-secret-rule', 'shop', 'Deployment', 'web', 'high', now(), now(), 1) RETURNING id::text`, ids["cluster"])
 	return ids
 }

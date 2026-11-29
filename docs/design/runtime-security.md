@@ -364,6 +364,29 @@ with a note adds the note. Notes go to the activity log.
 | `runtime_exceptions` | Exceptions, hit counters, history | for ever (small) |
 | `runtime_sensors` | Last status per node | while the node exists |
 | `runtime_baselines` | Learned pairs per workload and digest | while the workload runs, then 30 days |
+| `runtime_counters` | The agent's counters per cluster and hour (sent, collapsed, unmatched, host, malformed, buffer dropped, dropped per rule) | 30 days |
+
+Milestone D built the server side as `internal/runtimesec`, with migration `00028_runtime_detection.sql`:
+
+- **Ingest.** It is idempotent by `(cluster, event_id)`: a re-sent batch changes nothing. A batch of more than 1,000
+  events is refused. Strings are cut to their limits: a rule name at 200 bytes, a command line at 1 KiB.
+- **Incident updates.** An event joins the active incident of its key, or opens one. The incident's first and last
+  seen move to cover the event's time, and its severity only rises.
+- **Findings.** The finding of `source=runtime` is opened or refreshed with the incident's severity. It resolves
+  with the incident.
+- **Maintenance.** A leader loop runs every minute (`LockRuntimeMaintenance`):
+  - it resolves quiet incidents;
+  - it sends the sensor alerts;
+  - it deletes the sensors of clusters whose agent no longer advertises `runtime`;
+  - it applies the retention above.
+- **API.** All endpoints are under `/api/v1/security/runtime/`:
+  - `incidents`, with the filters `state`, `severity`, `q` and `cluster`;
+  - `incidents/{id}`, with the latest 200 events and the notes;
+  - `incidents/{id}/acknowledge`, `resolve` (a note is required) and `notes`;
+  - `sensors` and `clusters`.
+
+  Reading needs read on the cluster. Acknowledging, resolving and notes need operate there. The `security-admin`
+  role and exceptions come with milestone F.
 
 ### Protocol (§7)
 

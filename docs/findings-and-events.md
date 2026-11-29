@@ -201,6 +201,18 @@ Resource: `<namespace>/<name>`. To fix, remove unused Secrets and legacy tokens 
 process. Olympos does not delete Secrets. Where you see it: *Security › Kubernetes secrets*. The tab
 badge (*N to review*) leaves out *Only in cluster*.
 
+### `runtime`: runtime detection incidents
+
+Planned for v0.5 ([design](design/runtime-security.md)). Only on clusters where the agent runs runtime detection
+(agent Helm value `runtime.enabled=true`).
+
+| Control ID | Severity | Meaning | How it closes |
+|---|---|---|---|
+| The Falco rule, e.g. `Terminal shell in container` | The incident's: the highest of its events (Falco Emergency, Alert and Critical are critical; Error and Warning high; Notice medium; Informational and Debug low) | An open or acknowledged runtime incident: a process in this workload matched the rule. | Resolved with the incident: by a person with a note, or after 24 h without events. |
+
+Resource: `<namespace>/<kind>/<name>` (`Node/<name>` for a host event). Acknowledging the incident does not
+close the finding. An event after the resolve opens a new incident and a new finding.
+
 ### Image CVEs (not findings)
 
 Image vulnerabilities are stored per image digest, not as findings. *Security › Images* shows *Critical*
@@ -255,6 +267,10 @@ activity log still gets one row per item.
 | `synthetic.credential_broken` | A [synthetic credential cannot be resolved](synthetic-monitoring.md#credentials-that-cannot-be-resolved): the Key Vault secret is gone or forbidden, the stored value does not decrypt, the secret is empty or the credential expired (at once); or Key Vault or the key encryption key has not answered for 30 minutes. | *Synthetic credential X cannot be resolved* (*… has been unavailable for 30 minutes*) · credential, cause, since, used by (scenarios), impact (N scenarios affected). | One per credential and episode (per channel) |
 | `synthetic.credential_restored` | The credential resolves again, **only** after a `synthetic.credential_broken` for the same episode. Saving a new secret or expiry sends nothing. | *Synthetic credential X resolves again* · credential, failing since. | One per credential and episode (per channel) |
 | `synthetic.allowlist_changed` | An admin added or removed a rule of the synthetic host allowlist: what probes may reach changed. On the upgrade that adds it, every channel that gets `grant.changed` is routed this event too. | *Synthetic allowlist: added \<kind\> rule \<pattern\>* (or *removed*) · change, rule, kind, by. | No |
+| `runtime.incident_opened` | Runtime detection opened a Critical or High incident (one per cluster, rule and workload). Medium and Low incidents send nothing. | *Critical runtime incident: \<rule\> on \<workload\> (\<cluster\>)* · severity, rule, cluster, workload, events. **No command line**, not even a redacted one. | One per incident |
+| `runtime.incident_escalated` | An event of a higher severity joined an open or acknowledged incident, which is now High or Critical. | *Runtime incident escalated to \<severity\>: …* · as above. | One per incident and severity |
+| `runtime.sensor_degraded` | A node's runtime sensor has not been running for 10 minutes (starting, driver failed, kernel too old, not scheduled), or it drops events. | *Runtime sensor \<state\> on \<node\> (\<cluster\>)* · cluster, node, state, reason. | One per node and degradation |
+| `runtime.sensor_recovered` | That node's sensor runs again, only after a `runtime.sensor_degraded`. | *Runtime sensor running again on \<node\> (\<cluster\>)* · cluster, node. | One per degradation |
 
 Short agent blips send nothing. A cluster counts as offline after 60 seconds of silence, but
 `agent.offline` and the Dashboard's *Agent offline* item wait for the alert delay. The item counts it
@@ -324,6 +340,9 @@ upgrade to v0.2 routes the new `backup.partial`, `restore.failed` and `restore.b
 channel that already gets `backup.failed`. The upgrade to v0.3 routes the new `synthetic.allowlist_changed` to
 every channel that already gets `grant.changed`. The upgrade that adds `synthetic.credential_broken` and
 `synthetic.credential_restored` routes both to every channel that already gets `synthetic.credential_expiring`.
+The upgrade that adds runtime detection routes `runtime.incident_opened` and `runtime.incident_escalated` to every
+channel that already gets `vuln.critical`, and `runtime.sensor_degraded` and `runtime.sensor_recovered` to every
+channel that already gets `agent.offline`.
 To receive events:
 
 1. *Settings › Notifications › Slack channels*: *Add channel* with a name and the Slack channel ID

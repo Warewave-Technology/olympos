@@ -96,11 +96,13 @@ const (
 	LockSyntheticScheduler   int64 = 0x4f4c5980
 	LockSyntheticAlerts      int64 = 0x4f4c5981
 	LockSyntheticMaintenance int64 = 0x4f4c5982
+	// Runtime detection: quiet incidents, sensor alerts, retention.
+	LockRuntimeMaintenance int64 = 0x4f4c5990
 )
 
 // AllLocks lists every key (for the uniqueness test).
 var AllLocks = []int64{LockBackupScheduler, LockAuditScheduler, LockMaintenance, LockSASExpiry, LockBackupClaim, LockVaults, LockScanner, LockSelfBackup, LockRestores,
-	LockSyntheticScheduler, LockSyntheticAlerts, LockSyntheticMaintenance}
+	LockSyntheticScheduler, LockSyntheticAlerts, LockSyntheticMaintenance, LockRuntimeMaintenance}
 
 // RunLeader runs tick every interval while holding the advisory lock. Only
 // one replica holds it at a time; others retry each interval.

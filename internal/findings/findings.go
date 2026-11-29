@@ -26,6 +26,9 @@ const (
 	SourceSensitiveData = "sensitive-data"
 	// SourceK8sSecrets: the opt-in Secret inventory (F3).
 	SourceK8sSecrets = "k8s-secrets"
+	// SourceRuntime: an open or acknowledged runtime detection incident
+	// (docs/design/runtime-security.md › Incidents).
+	SourceRuntime = "runtime"
 )
 
 // Finding is one open or resolved finding.
