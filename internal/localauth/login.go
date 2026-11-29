@@ -119,7 +119,14 @@ func (s *Service) fail(ctx context.Context, u *loginRow, typed, step string, at 
 			// The typed name is not recorded: it is often a password typed
 			// into the wrong field.
 			d["user"] = "unknown"
-			return activity.Record(ctx, tx, e)
+			if err := activity.Record(ctx, tx, e); err != nil {
+				return err
+			}
+			// The same round trip as a known user's counter update, which
+			// matches no row: the answer takes the same time (decision 23).
+			_, err := tx.Exec(ctx, `UPDATE local_users SET failed_count = failed_count + 1 WHERE id = $1
+				RETURNING failed_count, lock_count`, uuid.Nil)
+			return err
 		}
 		d["username"] = u.username
 		e.ObjectType, e.ObjectID = "local_user", u.id.String()

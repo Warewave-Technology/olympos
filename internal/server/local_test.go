@@ -220,19 +220,25 @@ func TestLocalUnknownUserTiming(t *testing.T) {
 		}
 		return d
 	}
-	// Alternate the two, so load on the machine affects both alike.
+	// Alternate the two, so load on the machine affects both alike, and
+	// compare the fastest third of each: noise on a shared CI runner only
+	// ever adds time, so the low end shows the work each path does.
 	var ks, us []time.Duration
-	for range 15 {
+	for range 21 {
 		ks = append(ks, once("timing"))
 		us = append(us, once("nobody-here"))
 	}
-	median := func(ds []time.Duration) time.Duration {
+	low := func(ds []time.Duration) time.Duration {
 		sort.Slice(ds, func(i, j int) bool { return ds[i] < ds[j] })
-		return ds[len(ds)/2]
+		var sum time.Duration
+		for _, d := range ds[:7] {
+			sum += d
+		}
+		return sum / 7
 	}
-	known, unknown := median(ks), median(us)
+	known, unknown := low(ks), low(us)
 	ratio := float64(unknown) / float64(known)
-	t.Logf("median known %s, unknown %s (ratio %.3f)", known, unknown, ratio)
+	t.Logf("fastest third: known %s, unknown %s (ratio %.3f)", known, unknown, ratio)
 	if ratio < 0.9 || ratio > 1.1 {
 		t.Fatalf("unknown/known timing ratio %.3f, want within 10%%", ratio)
 	}
