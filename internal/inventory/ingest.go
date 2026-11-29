@@ -94,9 +94,10 @@ func (s *Service) connected(ctx context.Context, clusterID uuid.UUID, h *pb.Hell
 		caps := h.GetCapabilities()
 		_, err = tx.Exec(ctx, `UPDATE clusters SET last_seen_at = now(), agent_version = $2,
 			bench_enabled = $3, bench_max_parallel = $4, secrets_inventory = $6, runtime_enabled = $7,
+			runtime_baseline = $8, runtime_baseline_learn_days = CASE WHEN $9::int BETWEEN 1 AND 90 THEN $9::int ELSE runtime_baseline_learn_days END,
 			provider_override = CASE WHEN provider_override = '' THEN $5 ELSE provider_override END
 			WHERE id = $1`, clusterID, h.AgentVersion, caps.GetBenchEnabled(), caps.GetBenchMaxParallel(), normalizeOverride(h.ProviderOverride),
-			caps.GetSecretsInventory(), caps.GetRuntime())
+			caps.GetSecretsInventory(), caps.GetRuntime(), caps.GetRuntimeBaseline(), caps.GetBaselineLearnDays())
 		if err != nil {
 			return err
 		}

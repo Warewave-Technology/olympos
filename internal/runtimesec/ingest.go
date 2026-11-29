@@ -42,6 +42,7 @@ func (s *Service) clock() time.Time {
 func (s *Service) Hooks(h *gateway.Hooks) {
 	h.RuntimeEvents = s.Events
 	h.SensorStatus = s.Sensors
+	h.BaselineDelta = s.Baseline
 }
 
 // Severities, highest first.

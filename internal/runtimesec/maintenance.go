@@ -23,10 +23,13 @@ const (
 	// QuietAfter resolves an incident without events for this long.
 	QuietAfter = 24 * time.Hour
 	// DegradedAfter alerts on a sensor not running for this long.
-	DegradedAfter   = 10 * time.Minute
-	EventRetention  = 30 * 24 * time.Hour
-	IncidentRetain  = 400 * 24 * time.Hour
-	CounterRetain   = 30 * 24 * time.Hour
+	DegradedAfter  = 10 * time.Minute
+	EventRetention = 30 * 24 * time.Hour
+	IncidentRetain = 400 * 24 * time.Hour
+	CounterRetain  = 30 * 24 * time.Hour
+	// BaselineRetain keeps a baseline this long after its workload stopped
+	// running.
+	BaselineRetain  = 30 * 24 * time.Hour
 	retentionBatch  = 10000
 	maintenanceRows = 500
 )
@@ -40,7 +43,7 @@ func (s *Service) RunMaintenance(ctx context.Context) {
 // the retention. Each part is idempotent; an error in one does not stop the
 // others.
 func (s *Service) Maintain(ctx context.Context) error {
-	return errors.Join(s.resolveQuiet(ctx), s.sensorAlerts(ctx), s.expireExceptions(ctx), s.retention(ctx))
+	return errors.Join(s.resolveQuiet(ctx), s.sensorAlerts(ctx), s.expireExceptions(ctx), s.baselineMaintenance(ctx), s.retention(ctx))
 }
 
 func (s *Service) resolveQuiet(ctx context.Context) error {
@@ -186,6 +189,41 @@ func (s *Service) expireExceptions(ctx context.Context) error {
 			}
 		}
 		return nil
+	})
+}
+
+// baselineMaintenance activates the baselines that finished learning (one
+// runtime.baseline_ready per cluster and day), keeps last_seen_at of the
+// workloads still running (from the image report), and drops the
+// baselines of workloads gone for BaselineRetain.
+func (s *Service) baselineMaintenance(ctx context.Context) error {
+	now := s.clock()
+	return store.Tx(ctx, s.DB, func(tx pgx.Tx) error {
+		ready, err := activateLearned(ctx, tx, now)
+		if err != nil {
+			return err
+		}
+		for id, n := range ready {
+			var name string
+			if err := tx.QueryRow(ctx, `SELECT name FROM clusters WHERE id = $1`, id).Scan(&name); err != nil {
+				return err
+			}
+			day := now.UTC().Format("2006-01-02")
+			if err := notify.Emit(ctx, tx, notify.Event{
+				Type: notify.RuntimeBaselineReady, Key: notify.RuntimeBaselineReady + ":" + id.String() + ":" + day + ":" + itoa(n),
+				Title:  fmt.Sprintf("Process baseline ready for %d workloads on %s", n, name),
+				Link:   "/security/runtime/sensors?cluster=" + id.String() + "#baselines",
+				Fields: map[string]string{"Cluster": name, "Workloads": itoa(n)},
+			}); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(ctx, `UPDATE runtime_baselines b SET last_seen_at = $1 WHERE b.last_seen_at < $1::timestamptz - interval '1 hour' AND EXISTS (
+			SELECT 1 FROM image_usage u WHERE u.cluster_id = b.cluster_id AND u.namespace = b.namespace AND u.workload_kind = b.workload_kind AND u.workload_name = b.workload_name)`, now); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `DELETE FROM runtime_baselines WHERE last_seen_at < $1`, now.Add(-BaselineRetain))
+		return err
 	})
 }
 

@@ -53,6 +53,7 @@ var descriptions = map[string]string{
 	RuntimeSensorDegraded:    "A node's runtime sensor has not been running for 10 minutes, or drops events: nothing that runs there is fully detected.",
 	RuntimeSensorRecovered:   "A node's runtime sensor runs again after a runtime.sensor_degraded alert.",
 	RuntimeExceptionChanged:  "A runtime detection exception was created, edited, deleted or expired: what Falco events open incidents changed.",
+	RuntimeBaselineReady:     "Workloads of a cluster finished learning their process baseline: a program they did not run while learning now opens an incident (one message per cluster and day).",
 
 	AuthLogin:                    "A local user signed in (local accounts).",
 	AuthLoginFailed:              "Failed sign-ins of local accounts, summed per username and 10 minutes (the activity log has each one).",

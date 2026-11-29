@@ -1234,6 +1234,39 @@ paths:
         "403": {description: No triage permission on the cluster}
         "404": {description: Not found, or the cluster is not readable}
         "422": {description: Empty or over 4 KiB, content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
+  /security/runtime/baselines:
+    get:
+      tags: [security]
+      summary: >-
+        Process baselines of the workloads in read scope (runtime.baseline.enabled): learning for the cluster's learn
+        days, relearning for 24 h after an image change, or active, with the learned pairs and the new ones that opened
+        incidents.
+      parameters: [{name: cluster, in: query, schema: {type: string}, description: Cluster ID or name}]
+      responses:
+        "200":
+          description: Baselines (at most 2000)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  baselines:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        cluster_id: {type: string}
+                        cluster_name: {type: string}
+                        namespace: {type: string}
+                        workload_kind: {type: string}
+                        workload_name: {type: string}
+                        image_digest: {type: string}
+                        state: {type: string, enum: [learning, relearning, active]}
+                        learn_until: {type: string, format: date-time}
+                        started_at: {type: string, format: date-time}
+                        last_seen_at: {type: string, format: date-time}
+                        pairs: {type: integer, description: (program, parent program) pairs learned}
+                        detected: {type: integer, description: New pairs after learning, each in an incident}
   /security/runtime/exceptions:
     get:
       tags: [security]
@@ -1345,6 +1378,10 @@ paths:
                         dropped_24h: {type: integer, description: Over the agent's cap, plus batches lost while disconnected}
                         unmatched_24h: {type: integer}
                         dropped_by_rule_24h: {type: object, additionalProperties: {type: integer}}
+                        baseline: {type: boolean, description: The agent runs the process baseline}
+                        baseline_learn_days: {type: integer}
+                        baseline_learning: {type: integer, description: Workloads learning or relearning}
+                        baseline_active: {type: integer, description: Workloads whose baseline detects}
   /security/kyverno/policy:
     get:
       tags: [security]

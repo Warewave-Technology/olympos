@@ -280,6 +280,7 @@ activity log still gets one row per item.
 | `runtime.incident_escalated` | An event of a higher severity joined an open or acknowledged incident, which is now High or Critical. | *Runtime incident escalated to \<severity\>: …* · as above. | One per incident and severity |
 | `runtime.sensor_degraded` | A node's runtime sensor has not been running for 10 minutes (starting, driver failed, kernel too old, not scheduled), or it drops events. | *Runtime sensor \<state\> on \<node\> (\<cluster\>)* · cluster, node, state, reason. | One per node and degradation |
 | `runtime.sensor_recovered` | That node's sensor runs again, only after a `runtime.sensor_degraded`. | *Runtime sensor running again on \<node\> (\<cluster\>)* · cluster, node. | One per degradation |
+| `runtime.baseline_ready` | Workloads of a cluster finished learning their process baseline (`runtime.baseline.enabled`): from now on a program a workload did not run while learning opens a Medium *New process (baseline)* incident. Not routed by default. | *Process baseline ready for N workloads on \<cluster\>* · cluster, workloads. | One per cluster and day |
 | `runtime.exception_changed` | A runtime exception was created, edited, deleted, or expired. On the upgrade that adds it, every channel that gets `grant.changed` is routed this event too. | *Runtime exception \<change\>: \<rule\> on \<applies to\>* · change, rule, applies to, reason, expires, by. | No |
 
 Short agent blips send nothing. A cluster counts as offline after 60 seconds of silence, but

@@ -39,6 +39,7 @@ func (a *API) Routes(r chi.Router) {
 	r.Post("/security/runtime/incidents/{id}/notes", a.addNote)
 	r.Get("/security/runtime/sensors", a.listSensors)
 	r.Get("/security/runtime/clusters", a.listClusters)
+	r.Get("/security/runtime/baselines", a.listBaselines)
 	r.Get("/security/runtime/exceptions", a.listExceptions)
 	r.Post("/security/runtime/exceptions", a.createException)
 	r.Get("/security/runtime/exceptions/{id}", a.getException)
@@ -518,6 +519,11 @@ type ClusterSummary struct {
 	Dropped24h    int64            `json:"dropped_24h"`
 	Unmatched24h  int64            `json:"unmatched_24h"`
 	DroppedByRule map[string]int64 `json:"dropped_by_rule_24h"`
+	// The process baseline: whether the agent runs it, and its workloads.
+	Baseline          bool `json:"baseline"`
+	BaselineLearnDays int  `json:"baseline_learn_days"`
+	BaselineLearning  int  `json:"baseline_learning"`
+	BaselineActive    int  `json:"baseline_active"`
 }
 
 func (a *API) listClusters(w http.ResponseWriter, r *http.Request) {
@@ -526,7 +532,9 @@ func (a *API) listClusters(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, a.Log, err)
 		return
 	}
-	rows, err := a.DB.Query(r.Context(), `SELECT c.id, c.name, c.runtime_enabled,
+	rows, err := a.DB.Query(r.Context(), `SELECT c.id, c.name, c.runtime_enabled, c.runtime_baseline, c.runtime_baseline_learn_days,
+		(SELECT count(*) FROM runtime_baselines b WHERE b.cluster_id = c.id AND b.state <> 'active' AND b.learn_until > now()),
+		(SELECT count(*) FROM runtime_baselines b WHERE b.cluster_id = c.id AND (b.state = 'active' OR b.learn_until <= now())),
 		(SELECT count(*) FROM runtime_sensors s WHERE s.cluster_id = c.id),
 		(SELECT count(*) FROM runtime_sensors s WHERE s.cluster_id = c.id AND s.state = 'running'),
 		(SELECT count(*) FROM runtime_incidents i WHERE i.cluster_id = c.id AND i.state <> 'resolved'),
@@ -547,7 +555,8 @@ func (a *API) listClusters(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var s ClusterSummary
 		var byRule []byte
-		if err := rows.Scan(&s.ClusterID, &s.ClusterName, &s.Enabled, &s.Sensors, &s.SensorsRunning, &s.ActiveIncidents, &s.ActiveCritical,
+		if err := rows.Scan(&s.ClusterID, &s.ClusterName, &s.Enabled, &s.Baseline, &s.BaselineLearnDays, &s.BaselineLearning, &s.BaselineActive,
+			&s.Sensors, &s.SensorsRunning, &s.ActiveIncidents, &s.ActiveCritical,
 			&s.Sent24h, &s.Collapsed24h, &s.Dropped24h, &s.Unmatched24h, &byRule); err != nil {
 			httpx.Internal(w, r, a.Log, err)
 			return
@@ -564,4 +573,41 @@ func (a *API) listClusters(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"clusters": out})
+}
+
+// listBaselines returns the baselines of the workloads in read scope:
+// learning (with learn_until), relearning after an image change, or
+// active, with how many pairs were learned and how many opened incidents.
+func (a *API) listBaselines(w http.ResponseWriter, r *http.Request) {
+	ids, err := a.scoped(r)
+	if err != nil {
+		httpx.Internal(w, r, a.Log, err)
+		return
+	}
+	rows, err := a.DB.Query(r.Context(), `SELECT b.cluster_id, c.name, b.namespace, b.workload_kind, b.workload_name, b.image_digest,
+		CASE WHEN b.state <> 'active' AND b.learn_until <= now() THEN 'active' ELSE b.state END, b.learn_until, b.started_at, b.last_seen_at,
+		(SELECT count(*) FROM runtime_baseline_pairs p WHERE p.cluster_id = b.cluster_id AND p.namespace = b.namespace AND p.workload_kind = b.workload_kind AND p.workload_name = b.workload_name AND p.learned),
+		(SELECT count(*) FROM runtime_baseline_pairs p WHERE p.cluster_id = b.cluster_id AND p.namespace = b.namespace AND p.workload_kind = b.workload_kind AND p.workload_name = b.workload_name AND NOT p.learned)
+		FROM runtime_baselines b JOIN clusters c ON c.id = b.cluster_id WHERE b.cluster_id = ANY($1)
+		ORDER BY c.name, b.namespace, b.workload_kind, b.workload_name LIMIT 2000`, ids)
+	if err != nil {
+		httpx.Internal(w, r, a.Log, err)
+		return
+	}
+	defer rows.Close()
+	out := []BaselineWorkload{}
+	for rows.Next() {
+		var b BaselineWorkload
+		if err := rows.Scan(&b.ClusterID, &b.ClusterName, &b.Namespace, &b.WorkloadKind, &b.WorkloadName, &b.ImageDigest, &b.State, &b.LearnUntil,
+			&b.StartedAt, &b.LastSeenAt, &b.Pairs, &b.Detected); err != nil {
+			httpx.Internal(w, r, a.Log, err)
+			return
+		}
+		out = append(out, b)
+	}
+	if err := rows.Err(); err != nil {
+		httpx.Internal(w, r, a.Log, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"baselines": out})
 }

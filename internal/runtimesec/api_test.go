@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/Warewave-Technology/olympos/internal/apitest"
 	pb "github.com/Warewave-Technology/olympos/internal/gen/olympos/v1"
 	"github.com/Warewave-Technology/olympos/internal/server"
@@ -239,5 +241,36 @@ func TestExceptionsAPI(t *testing.T) {
 	secProd.Do("GET", "/api/v1/security/runtime/incidents", nil, &list2)
 	if code := secProd.Do("POST", "/api/v1/security/runtime/incidents/"+list2.Incidents[0].ID.String()+"/acknowledge", nil, nil); code != 200 {
 		t.Fatalf("security-admin acknowledges: %d", code)
+	}
+}
+
+func TestBaselinesAPI(t *testing.T) {
+	e := apitest.New(t, apitest.Options{Modules: func(e *apitest.Env) []server.Module {
+		return []server.Module{&API{DB: e.DB, Log: e.Log}}
+	}})
+	ctx := context.Background()
+	svc := &Service{DB: e.DB, Log: e.Log}
+	prod := mkCluster(t, e.DB, "prod-weu", map[string]string{"env": "prod"})
+	dev := mkCluster(t, e.DB, "dev-weu", map[string]string{"env": "dev"})
+	for _, c := range []any{prod, dev} {
+		if _, err := e.DB.Exec(ctx, `UPDATE clusters SET runtime_baseline = true, runtime_baseline_learn_days = 3 WHERE id = $1`, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []uuid.UUID{prod, dev} {
+		if err := svc.Baseline(ctx, c, &pb.BaselineDelta{Pairs: []*pb.BaselinePair{pair("/bin/sh", "", "sha256:a"), pair("/usr/bin/java", "/bin/sh", "sha256:a")}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	viewer := e.Login(e.Principal("viewer", "Member", "viewer@env=prod"))
+	var out struct{ Baselines []BaselineWorkload }
+	if code := viewer.Do("GET", "/api/v1/security/runtime/baselines", nil, &out); code != 200 || len(out.Baselines) != 1 || out.Baselines[0].ClusterName != "prod-weu" ||
+		out.Baselines[0].State != "learning" || out.Baselines[0].Pairs != 2 || out.Baselines[0].Detected != 0 {
+		t.Fatalf("baselines %d %+v", code, out)
+	}
+	var clusters struct{ Clusters []ClusterSummary }
+	if code := viewer.Do("GET", "/api/v1/security/runtime/clusters", nil, &clusters); code != 200 || len(clusters.Clusters) != 1 ||
+		!clusters.Clusters[0].Baseline || clusters.Clusters[0].BaselineLearnDays != 3 || clusters.Clusters[0].BaselineLearning != 1 {
+		t.Fatalf("clusters %d %+v", code, clusters)
 	}
 }
