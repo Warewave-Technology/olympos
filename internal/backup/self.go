@@ -383,7 +383,7 @@ func (s *SelfBackup) perform(ctx context.Context, r *runRow) outcome {
 			Destination: &ManifestDestination{Name: d.Name, Kind: d.Kind}, Group: group,
 		}
 	}
-	_, copies, streamed, engErr := streamCopies(ctx, eng, ec, dests, s.Blobs.ForDestination, path, tiers, manifest, scrub)
+	_, copies, streamed, engErr := streamCopies(ctx, eng, ec, dests, s.Blobs.ForDestination, path, tiers, j.Retention, manifest, scrub)
 	return copiesOutcome(ctx, copies, streamed, streamed, tiers[dests[0].ID], engErr, scrub)
 }
 

@@ -407,7 +407,7 @@ func TestRetagChain(t *testing.T) {
 	// Daily on daily: the daily member is kept weekly; a weekly or longer
 	// one is left as it is.
 	c, m := chain("weekly", "daily")
-	if err := retagChain(context.Background(), c, "daily"); err != nil {
+	if err := retagChain(context.Background(), c, "daily", DefaultRetention); err != nil {
 		t.Fatal(err)
 	}
 	if got := tagged(m, inc); got != [2]string{"weekly", "weekly"} || m.tags["p/"+inc+"/.backup"][StateTag] != StateComplete {
@@ -419,14 +419,14 @@ func TestRetagChain(t *testing.T) {
 	// An incremental of a longer tier takes its chain to that tier, never
 	// lower: a monthly member stays monthly.
 	c, m = chain("weekly", "monthly")
-	if err := retagChain(context.Background(), c, "monthly"); err != nil {
+	if err := retagChain(context.Background(), c, "monthly", DefaultRetention); err != nil {
 		t.Fatal(err)
 	}
 	if tagged(m, full) != [2]string{"monthly", "monthly"} || tagged(m, inc) != [2]string{} {
 		t.Fatalf("monthly: %v", m.tags)
 	}
 	c, m = chain("monthly", "daily")
-	if err := retagChain(context.Background(), c, "daily"); err != nil {
+	if err := retagChain(context.Background(), c, "daily", DefaultRetention); err != nil {
 		t.Fatal(err)
 	}
 	if tagged(m, full) != [2]string{} || tagged(m, inc) != [2]string{"weekly", "weekly"} {
@@ -435,7 +435,7 @@ func TestRetagChain(t *testing.T) {
 	// An unknown tier, of a member or of the incremental, fails closed.
 	for _, tc := range [][3]string{{"weekly", "yearly", "daily"}, {"", "daily", "daily"}, {"weekly", "daily", "hourly"}} {
 		c, _ := chain(tc[0], tc[1])
-		if err := retagChain(context.Background(), c, tc[2]); err == nil || !strings.Contains(err.Error(), "tier") {
+		if err := retagChain(context.Background(), c, tc[2], DefaultRetention); err == nil || !strings.Contains(err.Error(), "tier") {
 			t.Errorf("tiers %v: %v", tc, err)
 		}
 	}

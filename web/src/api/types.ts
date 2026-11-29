@@ -241,7 +241,7 @@ export interface DestinationMount {
   writable: boolean;
 }
 export interface DestinationTestStep {
-  name: 'write' | 'read' | 'tag' | 'delete_refused' | 'sas_permissions' | 'sas_expiry' | 'endpoint' | 'path';
+  name: 'write' | 'read' | 'tag' | 'delete_refused' | 'sas_permissions' | 'sas_expiry' | 'endpoint' | 'path' | 'object_lock';
   ok: boolean;
   detail: string;
 }

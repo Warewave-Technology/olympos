@@ -146,8 +146,28 @@ that gap. It is the storage owner's choice, off in the Bicep module by default
 - **On NFS** the server can delete files itself (`docs/spec-changes.md` #13); protection is storage-side
   snapshots or WORM, and the destination shows a permanent warning.
 
-Per-tier locks, in which the server locks each object for its own tier at write time, are planned for v0.5
-([#79](https://github.com/Warewave-Technology/olympos/issues/79)).
+**Per-object locks on S3** (v0.5, [#79](https://github.com/Warewave-Technology/olympos/issues/79),
+`docs/spec-changes.md` #30). On a bucket with Object Lock, the server writes every object with a
+compliance-mode retention until its tier's retention has passed (the job's daily, weekly or monthly count,
+from the upload; at least 1 day), and extends it when an object is kept longer (a native run's objects when the
+run completes, chain members kept weekly). This closes the gap above for each backup's whole retention without
+the cost of a bucket default: a re-tag or an overwrite destroys nothing before the date, and nothing is kept
+longer than its tier.
+
+- The lock is set **with the upload**, so no version is ever stored unlocked, and a run fails when it cannot
+  be set or extended.
+- The server needs `s3:PutObjectRetention`, `s3:GetObjectRetention` and
+  `s3:GetBucketObjectLockConfiguration`. In compliance mode, `s3:PutObjectRetention` can only extend a
+  retention: no one, the server included, can shorten or remove one. The server's code only ever extends.
+- What a compromised server can still do: write **new** objects with short locks, or none at all through a
+  path that writes without one. It cannot shorten the lock of an object already written. Objects outside the
+  tiers (dry runs, probes, audit raw reports) are locked for 1 day only.
+- Which objects get a lock depends on the bucket, which the server reads: Object Lock cannot be turned off on
+  a bucket. A credential that may not read the bucket's configuration (the policy of v0.4) makes the server
+  lock nothing itself; *Test destination* warns.
+
+On Azure the same model, a short **locked** container default extended per version with
+`Set Blob Immutability Policy`, is planned; it needs checks on a real storage account first (#79).
 
 ## ConfigMaps and Secrets in clusters
 

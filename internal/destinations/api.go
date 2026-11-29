@@ -535,6 +535,9 @@ func warnings(kind string, rep Report, now time.Time) []string {
 			out = append(out, "The SAS expires on "+rep.SAS.ExpiresAt.Format("2006-01-02")+"; plan its rotation.")
 		}
 	}
+	if st := rep.step(StepObjectLock); st != nil && !st.OK && st.Detail != "skipped" {
+		out = append(out, "Object Lock: "+strings.TrimPrefix(st.Detail, "WARNING: "))
+	}
 	if st := rep.step(StepDeleteRefused); st != nil && !st.OK && !rep.CanDelete {
 		out = append(out, "Could not verify that delete is refused: "+st.Detail)
 	}

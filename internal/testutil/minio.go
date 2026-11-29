@@ -140,9 +140,18 @@ func (s *MinIOServer) MinIOUser(t testing.TB, name, policyJSON string) (string, 
 	return name, secret
 }
 
-// NoDeleteS3Policy is the policy Olympos needs on a bucket: write, read,
-// tag, list (existence checks) and multipart — no s3:DeleteObject.
+// NoDeleteS3Policy is the policy Olympos needs on a bucket (docs/install.md):
+// write, read, tag, list (existence checks), multipart and per-object
+// locks — no s3:DeleteObject.
 func NoDeleteS3Policy(bucket string) string {
+	return `{"Version":"2012-10-17","Statement":[
+ {"Effect":"Allow","Action":["s3:ListBucket","s3:GetBucketLocation","s3:ListBucketMultipartUploads","s3:GetBucketObjectLockConfiguration"],"Resource":["arn:aws:s3:::` + bucket + `"]},
+ {"Effect":"Allow","Action":["s3:PutObject","s3:GetObject","s3:PutObjectTagging","s3:GetObjectTagging","s3:AbortMultipartUpload","s3:ListMultipartUploadParts","s3:PutObjectRetention","s3:GetObjectRetention"],"Resource":["arn:aws:s3:::` + bucket + `/*"]}]}`
+}
+
+// NoLockS3Policy is the policy of v0.4: NoDeleteS3Policy without the Object
+// Lock permissions.
+func NoLockS3Policy(bucket string) string {
 	return `{"Version":"2012-10-17","Statement":[
  {"Effect":"Allow","Action":["s3:ListBucket","s3:GetBucketLocation","s3:ListBucketMultipartUploads"],"Resource":["arn:aws:s3:::` + bucket + `"]},
  {"Effect":"Allow","Action":["s3:PutObject","s3:GetObject","s3:PutObjectTagging","s3:GetObjectTagging","s3:AbortMultipartUpload","s3:ListMultipartUploadParts"],"Resource":["arn:aws:s3:::` + bucket + `/*"]}]}`

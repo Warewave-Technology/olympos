@@ -347,7 +347,10 @@ Use `deploy/bicep/backup-storage.bicep`, or apply the same settings by hand:
    roles; break-glass through a PIM time-bound assignment.
 4. Blob **versioning + soft delete**. An immutability policy, with version-level immutability support on the
    container, is your choice and off by default: see
-   [Immutability (optional)](#immutability-optional).
+   [Immutability (optional)](#immutability-optional). On S3, Olympos already locks each object for its own
+   tier when the bucket has Object Lock ([Object Lock](#object-lock-per-object-locks)); the same per-version
+   locks on Azure, on a short locked container default, wait for the checks on a real account listed in
+   [#79](https://github.com/Warewave-Technology/olympos/issues/79).
 5. Resource lock `CanNotDelete` on the account.
 6. Azure Policy: deny public network access and shared-key re-enablement.
 7. Diagnostic logs to Log Analytics; alert on any data-plane operation by a principal other than the
@@ -388,7 +391,8 @@ removed by their tier's rule (for example `olympos-daily`), not after 7 days.
 > container default policy, an S3 Object Lock default retention, WORM on an NFS share) cannot be deleted
 > before its period ends, so an incomplete object is kept until then, not for 7 days, and the same holds for
 > every tier rule. The Bicep module sets no such policy unless you give it `defaultImmutabilityDays`; see
-> [Immutability (optional)](#immutability-optional).
+> [Immutability (optional)](#immutability-optional). On S3 the per-object locks of
+> [Object Lock](#object-lock-per-object-locks) avoid this: an incomplete object is locked for 1 day only.
 
 ### Immutability (optional)
 
@@ -523,9 +527,11 @@ Azurite has no immutability, so these are checked in a test storage account befo
 5. Microsoft's policy-and-migration procedure works on an existing plain container.
 6. A new container with support, in an account without account-level support, takes a default policy.
 
-**Planned for v0.5** ([#79](https://github.com/Warewave-Technology/olympos/issues/79)): the server locks each
-object for its own tier when it writes it, so every backup is protected for its whole retention and kept no
-longer.
+**Planned for Azure** ([#79](https://github.com/Warewave-Technology/olympos/issues/79)): the server locks each
+blob version for its own tier when it writes it (a short **locked** container default, extended per version
+with *Set Blob Immutability Policy*), so every backup is protected for its whole retention and kept no longer.
+S3 has this since v0.5 ([Object Lock](#object-lock-per-object-locks)). The Azure half waits for the checks
+above and those listed in #79 on a real account; until then nothing in this section changes.
 
 ### SAS token option
 
@@ -558,7 +564,8 @@ olympos:
 
 Uploads stream (no temp file) as multipart uploads, compute sha256 on the fly, set the object tag
 `olympos-tier` with the upload and never overwrite an existing key (HEAD before every upload; objects
-up to 8 MiB additionally use `If-None-Match: *`).
+up to 8 MiB additionally use `If-None-Match: *`). On a bucket with Object Lock, every upload also sets the
+object's retention ([Object Lock](#object-lock-per-object-locks) below).
 
 **Policy — no `s3:DeleteObject`.** Give the Olympos user exactly this (AWS IAM policy; MinIO and Ceph
 accept the same document):
@@ -567,19 +574,24 @@ accept the same document):
 {
   "Version": "2012-10-17",
   "Statement": [
-    {"Effect": "Allow", "Action": ["s3:ListBucket", "s3:GetBucketLocation", "s3:ListBucketMultipartUploads"],
+    {"Effect": "Allow",
+     "Action": ["s3:ListBucket", "s3:GetBucketLocation", "s3:ListBucketMultipartUploads",
+                "s3:GetBucketObjectLockConfiguration"],
      "Resource": "arn:aws:s3:::olympos-backups"},
     {"Effect": "Allow",
      "Action": ["s3:PutObject", "s3:GetObject", "s3:PutObjectTagging", "s3:GetObjectTagging",
-                "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts"],
+                "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts",
+                "s3:PutObjectRetention", "s3:GetObjectRetention"],
      "Resource": "arn:aws:s3:::olympos-backups/*"}
   ]
 }
 ```
 
 `s3:ListBucket` is needed so that a missing key answers 404 (the existence check before each upload)
-and for the bucket check of *Test destination*. On AWS, add a bucket policy statement that denies
-deletes to everyone but a break-glass role:
+and for the bucket check of *Test destination*. The three Object Lock permissions let the server see whether
+the bucket has Object Lock, set each object's retention and extend it. None of them can shorten or remove a
+compliance-mode retention, and on a bucket without Object Lock they do nothing. On AWS, add a bucket policy
+statement that denies deletes to everyone but a break-glass role:
 
 ```json
 {"Effect": "Deny", "Principal": "*",
@@ -590,26 +602,58 @@ deletes to everyone but a break-glass role:
 
 *Test destination* checks the endpoint (reachable, TLS verified, bucket exists), writes/reads/tags a
 probe under `{prefix}/.olympos-probe/` and expects the delete of the probe to be refused
-(`AccessDenied`); if the delete succeeds the destination is saved with a **can delete** warning.
+(`AccessDenied`); if the delete succeeds the destination is saved with a **can delete** warning. On a bucket
+with Object Lock, the step **Object Lock** reads the probe's retention back, extends it by a day and reads it
+again; the test fails when the user lacks `s3:PutObjectRetention` or `s3:GetObjectRetention`, as backups would.
+A user that may not read the bucket's Object Lock configuration (`s3:GetBucketObjectLockConfiguration`, which
+the policy of v0.4 did not have) gets a warning: until it is granted, Olympos cannot tell whether the bucket has
+Object Lock and sets no retention of its own.
 
-**Object Lock (optional).** The trade-off is the one described for Azure under
-[Immutability (optional)](#immutability-optional). The policy above keeps the key from deleting, but it can
-re-tag (`s3:PutObjectTagging`) and overwrite (`s3:PutObject`) a backup, and the lifecycle rules below then
-delete it; an Object Lock retention in **compliance** mode stops that for its period. A bucket default
-retention applies to every new object version, whatever its tier: an expiration only adds a delete marker
-until the version's lock ends, so every version, dry runs and probes included, is stored and billed for at
-least the default. Only a default of at least the longest tier protects every backup for its whole
-retention, at that cost; a shorter one protects each backup for its first days. To use it, create the bucket
-with Object Lock enabled (this turns versioning on) and set a default, for example 30 days:
-`aws s3api put-object-lock-configuration --bucket olympos-backups --object-lock-configuration '{"ObjectLockEnabled":"Enabled","Rule":{"DefaultRetention":{"Mode":"COMPLIANCE","Days":30}}}'`
-(MinIO: `mc retention set --default compliance 30d <alias>/olympos-backups`).
+#### Object Lock (per-object locks)
 
-Compliance mode fixes the retention of each **object version**: nobody can shorten or remove it, not even
-the root user. The bucket's **default** retention is only the rule for new versions: a principal allowed
-`s3:PutBucketObjectLockConfiguration` can lower or remove it (Object Lock itself cannot be turned off), and
-the bucket policy above leaves that to the break-glass role. A bucket set up with the 400-day default of
-earlier versions of this guide keeps holding every new object for 400 days. To stop that, remove the default
-as the break-glass role (or set a shorter `Days`):
+The policy above keeps the key from deleting, but it can re-tag (`s3:PutObjectTagging`) and overwrite
+(`s3:PutObject`) a backup, and the lifecycle rules below then delete it. An Object Lock retention in
+**compliance** mode stops that: nobody can delete or overwrite a locked object version before its retention
+date, not even the root user, and nobody can shorten the date. Object Lock is optional and is the bucket owner's
+choice (the trade-off of [Immutability (optional)](#immutability-optional)); Olympos works either way.
+
+**On a bucket with Object Lock, Olympos locks every object for its own tier when it writes it.** Each upload
+sets a compliance-mode retention (`x-amz-object-lock-mode`, `x-amz-object-lock-retain-until-date`), so no
+object is ever stored unlocked. The date is counted from the upload with the job's retention:
+
+| Object | Locked for |
+|---|---|
+| `daily` backup and its manifest | the job's daily count, in days (default 7) |
+| `weekly` | the weekly count, in weeks (default 4) |
+| `monthly` | the monthly count, in calendar months (default 12) |
+| dry run (`test`), probe of *Test destination*, audit raw report | 1 day |
+| object of a native ClickHouse run, until the run completes | 1 day; then extended to the copy's tier, counted from the copy's start |
+| daily run of a native chain, kept `weekly` by an incremental on it | extended to the weekly retention, counted from that run's start |
+
+Every lock is at least 1 day. The server only ever **extends** a lock, never shortens one, and a run fails
+when a lock cannot be set or extended: a native run's objects then stay `olympos-state=incomplete`, under
+their 1-day lock, and the `incomplete` rule removes them. With the lock, a compromised server that re-tags a
+backup `test` or overwrites it destroys nothing: the locked version stays until its tier's date, and only then
+do the lifecycle rules delete it. Storage costs follow the retention you chose; nothing is kept longer, except
+that objects outside the tiers are kept at least 1 day.
+
+A job's retention applies to the objects written after it changes: raising it does not extend the locks of
+earlier backups, and lowering it does not shorten them.
+
+**Turning it on.** Object Lock is a bucket setting and turns versioning on. Create the bucket with it:
+`aws s3api create-bucket --bucket olympos-backups --object-lock-enabled-for-bucket …`
+(MinIO: `mc mb --with-lock <alias>/olympos-backups`; AWS can also turn it on for an existing versioned bucket
+with `put-object-lock-configuration`). Object Lock cannot be turned off again. No bucket **default**
+retention is needed: Olympos sets each object's retention itself, and that overrides a default. A default
+still applies to versions written without one, by anyone else, or by an Olympos user that may not read the
+bucket's Object Lock configuration (above).
+
+Compliance mode fixes the retention of each **object version**. The bucket's default retention is only the
+rule for new versions written without one: a principal allowed `s3:PutBucketObjectLockConfiguration` can lower
+or remove it (Object Lock itself cannot be turned off), and the bucket policy above leaves that to the
+break-glass role. A bucket set up with the 400-day default of earlier versions of this guide holds every
+version written without its own retention for 400 days. Olympos's own objects no longer are, once the user has
+the three Object Lock permissions; to remove the default anyway, as the break-glass role:
 `aws s3api put-object-lock-configuration --bucket olympos-backups --object-lock-configuration '{"ObjectLockEnabled":"Enabled"}'`
 (MinIO: `mc retention clear --default <alias>/olympos-backups`). Versions already written keep their
 compliance lock until it ends.
@@ -618,8 +662,6 @@ Without Object Lock, still turn **versioning** on
 (`aws s3api put-bucket-versioning --bucket olympos-backups --versioning-configuration Status=Enabled`): an
 overwrite then keeps the old version for 1 day (the `NoncurrentVersionExpiration` below), where without
 versioning it replaces the backup at once. S3 has no soft delete: a version a rule expires is gone.
-Per-object locks for each object's own tier, set by the server at upload, are planned for v0.5
-([#79](https://github.com/Warewave-Technology/olympos/issues/79)).
 
 **Retention = lifecycle rules filtered by the `olympos-tier` tag** (Olympos never deletes):
 
@@ -643,14 +685,17 @@ Apply with `aws s3api put-bucket-lifecycle-configuration --bucket olympos-backup
 above), and adjust the probe prefix to your destination
 prefix. With versioning on, an expiration only adds a delete marker and makes the version noncurrent, which
 `NoncurrentVersionExpiration` then removes; with Object Lock, not before the lock period of the version has
-ended. The `markers` rule removes delete markers that no longer hide any version.
+ended. The `markers` rule removes delete markers that no longer hide any version. With Olympos's per-object
+locks, a tier's rule with `Days` at least the tier's retention (`daily: 7` → 8) expires each version after its
+lock has ended; a shorter rule only adds the delete marker earlier, and the version goes once its lock ends.
 
 The `incomplete` rule removes what a native ClickHouse backup left behind when its run died: the run writes
 every object with `olympos-state=incomplete` and replaces the tag with `olympos-state=complete` after the
 run's manifest is signed, so only unfinished objects match. It uses `Days: 7`, not `8`: a run is over long
 before then. The `mpu` rule above is separate: it aborts multipart uploads that were never completed, which
-are not objects yet and carry no tags. With Object Lock, the expiration only adds a delete marker until the
-lock period of the version has ended, as on Azure ([Immutability (optional)](#immutability-optional)).
+are not objects yet and carry no tags. With Object Lock, an incomplete object is locked for 1 day, well within
+the rule's 7 days; a version under a longer bucket default is expired only once that default has ended, as on
+Azure ([Immutability (optional)](#immutability-optional)).
 
 ### NFS
 
