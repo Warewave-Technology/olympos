@@ -69,6 +69,11 @@ type Agent struct {
 	life     context.Context
 	out      *outbox
 	sessions atomic.Uint64
+
+	// shared are the typed informers of the reporters; runtime detection
+	// maps containers with their pods.
+	shared  *kubeInformers
+	runtime *runtimeCollector
 }
 
 // New builds an agent from in-cluster config.
@@ -116,6 +121,9 @@ func (a *Agent) Run(ctx context.Context) error {
 	a.startProbeIdentity(ctx, &grpcProbeEnroller{a: a})
 	if err := a.disc.start(ctx); err != nil {
 		return err
+	}
+	if a.runtime != nil {
+		go a.runtime.run(ctx)
 	}
 	backoff := time.Second
 	for {
@@ -166,7 +174,7 @@ func (a *Agent) session(ctx context.Context) error {
 	a.sendMu.Unlock()
 	_, leaf := a.id.get()
 
-	caps := &pb.Capabilities{MaxTunnels: int32(a.cfg.MaxTunnels), SecretsInventory: a.cfg.SecretsInventory}
+	caps := &pb.Capabilities{MaxTunnels: int32(a.cfg.MaxTunnels), SecretsInventory: a.cfg.SecretsInventory, Runtime: a.runtime != nil}
 	if a.Bench != nil && a.cfg.BenchEnabled {
 		caps.BenchEnabled = true
 		caps.BenchMaxParallel = int32(a.cfg.BenchMaxParallel)
@@ -183,6 +191,9 @@ func (a *Agent) session(ctx context.Context) error {
 	defer func() {
 		a.connected.Store(false)
 		a.out.disconnected(sess)
+		if a.runtime != nil {
+			a.runtime.out.disconnected(sess)
+		}
 		a.sendMu.Lock()
 		if a.control == stream {
 			a.control = nil
@@ -192,6 +203,12 @@ func (a *Agent) session(ctx context.Context) error {
 	a.log.Info("connected to olympos", "server", a.cfg.Server)
 	if n := a.out.connected(sess, a.send); n > 0 {
 		a.log.Info("re-sent buffered results", "messages", n)
+	}
+	if a.runtime != nil {
+		if n := a.runtime.out.connected(sess, a.send); n > 0 {
+			a.log.Info("re-sent buffered runtime events", "batches", n)
+		}
+		go a.runtime.reportSensors(ctx)
 	}
 
 	go a.renewLoop(ctx, client)

@@ -40,6 +40,12 @@ type Config struct {
 	// olympos-probe (synthetic monitoring) and write it to ProbeIdentitySecret.
 	ProbeEnabled        bool
 	ProbeIdentitySecret string
+	// Runtime detection (docs/design/runtime-security.md): the agent follows
+	// the logs of the Falco pods in RuntimeNamespace.
+	RuntimeEnabled      bool
+	RuntimeNamespace    string
+	RuntimeHostEvents   bool
+	RuntimeMaxPerMinute int
 }
 
 // ConfigFromEnv reads OLYMPOS_* variables.
@@ -59,6 +65,9 @@ func ConfigFromEnv() (Config, error) {
 		SecretsInventory:     os.Getenv("OLYMPOS_SECRETS_INVENTORY") == "true",
 		ProbeEnabled:         os.Getenv("OLYMPOS_PROBE_ENABLED") == "true",
 		ProbeIdentitySecret:  envOr("OLYMPOS_PROBE_IDENTITY_SECRET", "olympos-probe-identity"),
+		RuntimeEnabled:       os.Getenv("OLYMPOS_RUNTIME_ENABLED") == "true",
+		RuntimeNamespace:     envOr("OLYMPOS_RUNTIME_NAMESPACE", "olympos-runtime"),
+		RuntimeHostEvents:    os.Getenv("OLYMPOS_RUNTIME_HOST_EVENTS") == "true",
 	}
 	if v, ok := os.LookupEnv("OLYMPOS_SENSITIVE_DATA_EXCLUDE"); ok {
 		c.SensitiveDataExclude = []string{}
@@ -74,6 +83,12 @@ func ConfigFromEnv() (Config, error) {
 	}
 	if c.MaxTunnels, err = envInt("OLYMPOS_MAX_TUNNELS", 16); err != nil {
 		return c, err
+	}
+	if c.RuntimeMaxPerMinute, err = envInt("OLYMPOS_RUNTIME_MAX_EVENTS_PER_MINUTE", DefaultRuntimeMaxPerMinute); err != nil {
+		return c, err
+	}
+	if c.RuntimeMaxPerMinute < 1 {
+		return c, fmt.Errorf("OLYMPOS_RUNTIME_MAX_EVENTS_PER_MINUTE must be at least 1")
 	}
 	if !validBenchRepository(c.BenchImageRepository) {
 		return c, fmt.Errorf("OLYMPOS_BENCH_IMAGE_REPOSITORY %q: want a repository without tag or digest, e.g. ghcr.io/warewave-technology/kube-bench", c.BenchImageRepository)

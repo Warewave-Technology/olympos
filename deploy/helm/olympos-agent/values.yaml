@@ -86,6 +86,11 @@ runtime:
   # A ConfigMap of your own in the runtime namespace with Falco rules files.
   # Falco loads them last, after its default rules and the Olympos rules.
   customRulesConfigMap: ""
+  # Events of processes on the node itself (container.id=host). Off: the
+  # agent drops and counts them.
+  hostEvents: false
+  # Events the agent sends per minute; more are counted per rule, not sent.
+  maxEventsPerMinute: 600
   # Falco runs with the capabilities of the modern eBPF probe's least
   # privileged mode (BPF, PERFMON, SYS_RESOURCE, SYS_PTRACE). true runs it
   # privileged instead, for kernels where that mode does not load

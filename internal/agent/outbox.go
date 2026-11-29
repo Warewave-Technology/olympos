@@ -31,6 +31,8 @@ type outbox struct {
 	max int
 	log *slog.Logger
 	now func() time.Time
+	// onDrop, when set, is told how many messages a full outbox dropped.
+	onDrop func(n int)
 
 	mu      sync.Mutex
 	queue   []outboxEntry
@@ -72,6 +74,9 @@ func (o *outbox) deliver(m *pb.AgentMessage, send func(*pb.AgentMessage) error) 
 	}
 	if dropped > 0 {
 		o.log.Warn("outbox full: dropped the oldest buffered results", "dropped", dropped, "max_bytes", o.max)
+		if o.onDrop != nil {
+			o.onDrop(dropped)
+		}
 	}
 }
 
