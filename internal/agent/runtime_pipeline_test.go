@@ -297,3 +297,47 @@ func TestRuntimeEventID(t *testing.T) {
 		t.Fatalf("the same event must get the same ID, another pid another: %v", ids)
 	}
 }
+
+// The process baseline: executions of the baseline rule are pairs, sent
+// once per workload, image and (program, parent); never events.
+func TestRuntimePipelineBaseline(t *testing.T) {
+	now := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+	p := newTestPipeline(t, RuntimePipelineConfig{MaxPerMinute: 1})
+	exec := func(cid, exe, parent, cmd string) []byte {
+		return falcoLine(t, BaselineRule, cid, cmd, now, map[string]any{"proc.exepath": exe, "proc.pexepath": parent})
+	}
+	for range 3 {
+		p.Ingest("worker", exec(idA[:12], "/usr/local/bin/pdftk", "/bin/sh", "pdftk report.pdf --password=CANARY-bl output out.pdf"), now)
+	}
+	p.Ingest("worker", exec(idA[:12], "/bin/ls", "/bin/sh", "ls /tmp"), now)
+	p.Ingest("worker", exec("host", "/usr/bin/runc", "/usr/bin/containerd", "runc"), now)
+	// The same program in another workload is another pair.
+	p.Ingest("control-plane", exec(idC[:12], "/bin/ls", "/bin/sh", "ls"), now)
+	pairs, dropped := p.DrainBaseline()
+	if len(pairs) != 3 || dropped != 0 {
+		t.Fatalf("pairs %+v dropped %d", pairs, dropped)
+	}
+	pr := pairs[0]
+	if pr.WorkloadName != "bb" || pr.ExePath != "/usr/local/bin/pdftk" || pr.ParentExePath != "/bin/sh" || pr.ImageDigest != "sha256:"+strings.Repeat("ab", 32) ||
+		pr.RedactedCmdline != "pdftk report.pdf --password=••• output out.pdf" || pr.Pod != "bb" || pr.Node != "worker" {
+		t.Fatalf("pair %+v", pr)
+	}
+	// Baseline executions are never events, and the cap does not count them.
+	evs, c := p.Drain()
+	if len(evs) != 0 || c.Sent != 0 || len(c.DroppedByRule) != 0 {
+		t.Fatalf("baseline executions became events: %d %+v", len(evs), c)
+	}
+	// Seen pairs are not sent again.
+	p.Ingest("worker", exec(idA[:12], "/bin/ls", "/bin/sh", "ls"), now)
+	if pairs, _ := p.DrainBaseline(); len(pairs) != 0 {
+		t.Fatalf("a seen pair was sent again: %+v", pairs)
+	}
+	// Past the limit, new pairs are counted, not kept.
+	for i := range maxBaselinePairs {
+		p.pairsSeen[fmt.Sprint(i)] = struct{}{}
+	}
+	p.Ingest("worker", exec(idA[:12], "/bin/cat", "/bin/sh", "cat"), now)
+	if pairs, dropped := p.DrainBaseline(); len(pairs) != 0 || dropped != 1 {
+		t.Fatalf("over the limit: %d pairs, %d dropped", len(pairs), dropped)
+	}
+}

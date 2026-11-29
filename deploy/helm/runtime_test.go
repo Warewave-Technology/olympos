@@ -346,3 +346,30 @@ func TestRuntimeAgentEnv(t *testing.T) {
 		}
 	}
 }
+
+// The process baseline adds its rule layer (before the custom rules) and
+// tells the agent; off by default.
+func TestRuntimeBaseline(t *testing.T) {
+	if _, ok := decode[corev1.ConfigMap](t, find(render(t, "--set", "runtime.enabled=true"), "ConfigMap", "olympos-falco-rules")).Data["olympos_baseline.yaml"]; ok {
+		t.Fatal("baseline rules loaded by default")
+	}
+	docs := render(t, "--set", "runtime.enabled=true", "--set", "runtime.baseline.enabled=true", "--set", "runtime.baseline.learnDays=3", "--set", "runtime.customRulesConfigMap=mine")
+	want, _ := os.ReadFile("olympos-agent/files/runtime/olympos_baseline.yaml")
+	if cm := decode[corev1.ConfigMap](t, find(docs, "ConfigMap", "olympos-falco-rules")); cm.Data["olympos_baseline.yaml"] != string(want) {
+		t.Fatal("olympos-falco-rules does not hold the baseline layer")
+	}
+	var files []string
+	for _, f := range falcoConfig(t, docs)["rules_files"].([]any) {
+		files = append(files, f.(string))
+	}
+	if strings.Join(files, ",") != "/etc/falco/falco_rules.yaml,/etc/olympos/falco/rules/olympos_rules.yaml,/etc/olympos/falco/rules/olympos_baseline.yaml,/etc/olympos/falco/custom" {
+		t.Fatalf("rule layers %v", files)
+	}
+	env := map[string]string{}
+	for _, e := range decode[appsv1.Deployment](t, find(docs, "Deployment", "olympos-agent")).Spec.Template.Spec.Containers[0].Env {
+		env[e.Name] = e.Value
+	}
+	if env["OLYMPOS_RUNTIME_BASELINE"] != "true" || env["OLYMPOS_RUNTIME_BASELINE_LEARN_DAYS"] != "3" {
+		t.Fatalf("agent env %v", env)
+	}
+}

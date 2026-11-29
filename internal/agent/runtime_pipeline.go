@@ -32,6 +32,12 @@ const (
 	// DefaultRuntimeMaxPerMinute is the cap per cluster.
 	DefaultRuntimeMaxPerMinute = 600
 	runtimeShortID             = 12
+	// BaselineRule is the rule of the process baseline layer
+	// (olympos_baseline.yaml): its events are pairs, never events.
+	BaselineRule = "Olympos baseline execution"
+	// maxBaselinePairs bounds the pairs the agent remembers having sent;
+	// past it, new pairs are counted as dropped.
+	maxBaselinePairs = 200_000
 )
 
 // RuntimePod is what the inventory says about the pod of a container.
@@ -156,15 +162,19 @@ type RuntimePipelineConfig struct {
 // RuntimePipeline turns Falco's output lines into redacted events. It is
 // not safe for concurrent use.
 type RuntimePipeline struct {
-	cfg     RuntimePipelineConfig
-	lookup  RuntimeLookup
-	redact  *sensitive.Redactor
-	retry   []pendingRuntimeEvent
-	windows map[string]*collapseWindow
-	minute  time.Time
-	inCap   int
-	out     []*pb.RuntimeEvent
-	c       *pb.RuntimeCounters
+	cfg RuntimePipelineConfig
+	// The process baseline: pairs sent (or pending) and those to send.
+	pairsSeen    map[string]struct{}
+	pairsOut     []*pb.BaselinePair
+	pairsDropped uint64
+	lookup       RuntimeLookup
+	redact       *sensitive.Redactor
+	retry        []pendingRuntimeEvent
+	windows      map[string]*collapseWindow
+	minute       time.Time
+	inCap        int
+	out          []*pb.RuntimeEvent
+	c            *pb.RuntimeCounters
 }
 
 type pendingRuntimeEvent struct {
@@ -185,7 +195,7 @@ func NewRuntimePipeline(cfg RuntimePipelineConfig, lookup RuntimeLookup, redact 
 	if cfg.MaxPerMinute <= 0 {
 		cfg.MaxPerMinute = DefaultRuntimeMaxPerMinute
 	}
-	return &RuntimePipeline{cfg: cfg, lookup: lookup, redact: redact, windows: map[string]*collapseWindow{}, c: newRuntimeCounters()}
+	return &RuntimePipeline{cfg: cfg, lookup: lookup, redact: redact, windows: map[string]*collapseWindow{}, c: newRuntimeCounters(), pairsSeen: map[string]struct{}{}}
 }
 
 func newRuntimeCounters() *pb.RuntimeCounters {
@@ -231,7 +241,46 @@ func (p *RuntimePipeline) mapEvent(node string, e falcoEvent, now time.Time, fir
 			return
 		}
 	}
+	if e.Rule == BaselineRule {
+		p.baseline(node, e, pod)
+		return
+	}
 	p.collapse(p.build(node, e, pod), now)
+}
+
+// baseline remembers a (workload, image, program, parent program) pair and
+// queues it the first time. Host processes have no baseline.
+func (p *RuntimePipeline) baseline(node string, e falcoEvent, pod RuntimePod) {
+	if pod.Pod == "" {
+		return
+	}
+	exe, parent := e.str("proc.exepath"), e.str("proc.pexepath")
+	if exe == "" {
+		return
+	}
+	k := strings.Join([]string{pod.Namespace, pod.WorkloadKind, pod.WorkloadName, pod.ImageDigest, exe, parent}, "\x00")
+	if _, ok := p.pairsSeen[k]; ok {
+		return
+	}
+	if len(p.pairsSeen) >= maxBaselinePairs {
+		p.pairsDropped++
+		return
+	}
+	p.pairsSeen[k] = struct{}{}
+	cmd, cut := p.redact.RedactCmdline(e.str("proc.cmdline"))
+	p.pairsOut = append(p.pairsOut, &pb.BaselinePair{
+		Namespace: pod.Namespace, WorkloadKind: pod.WorkloadKind, WorkloadName: pod.WorkloadName, ImageDigest: pod.ImageDigest,
+		ExePath: p.redactShort(exe), ParentExePath: p.redactShort(parent), RedactedCmdline: cmd, CmdlineTruncated: cut,
+		FirstSeenUnixNano: e.Time.UnixNano(), Node: node, Pod: pod.Pod, Container: pod.Container,
+	})
+}
+
+// DrainBaseline returns the new pairs and how many were dropped since the
+// previous call.
+func (p *RuntimePipeline) DrainBaseline() ([]*pb.BaselinePair, uint64) {
+	out, d := p.pairsOut, p.pairsDropped
+	p.pairsOut, p.pairsDropped = nil, 0
+	return out, d
 }
 
 // build applies the allowlist and the redaction.

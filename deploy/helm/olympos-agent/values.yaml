@@ -91,6 +91,12 @@ runtime:
   hostEvents: false
   # Events the agent sends per minute; more are counted per rule, not sent.
   maxEventsPerMinute: 600
+  # Process baseline: Olympos learns which programs each workload runs
+  # (per image, for learnDays) and opens an incident for a new one. Adds a
+  # Falco rule that matches every program a container starts.
+  baseline:
+    enabled: false
+    learnDays: 7
   # Falco runs with the capabilities of the modern eBPF probe's least
   # privileged mode (BPF, PERFMON, SYS_RESOURCE, SYS_PTRACE). true runs it
   # privileged instead, for kernels where that mode does not load

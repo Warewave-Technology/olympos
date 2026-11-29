@@ -73,6 +73,7 @@ message AgentMessage {
     // Runtime detection (docs/design/runtime-security.md).
     RuntimeEventBatch runtime_events = 20;
     SensorStatusReport sensor_status = 21;
+    BaselineDelta baseline_delta = 22;
   }
 }
 
@@ -100,6 +101,8 @@ message Capabilities {
   repeated string bench_allowlist = 4;
   bool secrets_inventory = 5; // opt-in Secret inventory (F3)
   bool runtime = 6;           // runtime detection (Falco) is enabled
+  bool runtime_baseline = 7;  // the process baseline is on (runtime.baseline.enabled)
+  int32 baseline_learn_days = 8; // runtime.baseline.learnDays
 }
 
 // ---- inventory ----
@@ -453,6 +456,31 @@ message SensorStatus {
 // A full replacement of the cluster's sensors, every minute and on a change.
 message SensorStatusReport {
   repeated SensorStatus sensors = 1;
+}
+
+// Process baseline: a program a workload started, with its parent program.
+// The agent sends each pair once per workload and image (until it restarts),
+// at most once a minute; never baseline executions as events.
+message BaselinePair {
+  string namespace = 1;
+  string workload_kind = 2;
+  string workload_name = 3;
+  string image_digest = 4;
+  string exe_path = 5;
+  string parent_exe_path = 6;
+  // The first execution's command line, redacted in the agent, for the
+  // incident a new pair may open.
+  string redacted_cmdline = 7;
+  bool cmdline_truncated = 8;
+  int64 first_seen_unix_nano = 9;
+  string node = 10;
+  string pod = 11;
+  string container = 12;
+}
+
+message BaselineDelta {
+  repeated BaselinePair pairs = 1;
+  uint64 dropped = 2; // pairs over the agent's limit, not sent
 }
 
 message RequestResync {}

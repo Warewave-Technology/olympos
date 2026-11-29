@@ -42,6 +42,9 @@ const (
 	runtimeReconcileEvery = 5 * time.Second
 	runtimeSensorEvery    = time.Minute
 	runtimeSensorCheck    = 15 * time.Second
+	runtimeBaselineEvery  = time.Minute
+	// Pairs per BaselineDelta.
+	runtimeBaselineBatchMax = 2000
 	// The startup log is read from the container's start, at most this much.
 	runtimeHeadBytes = 64 << 10
 	// After an agent restart, events this old are read again: the server
@@ -166,6 +169,8 @@ func (c *runtimeCollector) run(ctx context.Context) {
 	reconcile := time.NewTicker(runtimeReconcileEvery)
 	flush := time.NewTicker(runtimeFlushEvery)
 	sensors := time.NewTicker(runtimeSensorCheck)
+	baseline := time.NewTicker(runtimeBaselineEvery)
+	defer baseline.Stop()
 	defer reconcile.Stop()
 	defer flush.Stop()
 	defer sensors.Stop()
@@ -180,6 +185,8 @@ func (c *runtimeCollector) run(ctx context.Context) {
 			c.flush()
 		case <-sensors.C:
 			c.sensorTick(ctx, false)
+		case <-baseline.C:
+			c.flushBaseline()
 		}
 	}
 }
@@ -379,6 +386,26 @@ func mergeCounters(dst, src *pb.RuntimeCounters) {
 	dst.BufferDropped += src.BufferDropped
 	for k, v := range src.DroppedByRule {
 		dst.DroppedByRule[k] += v
+	}
+}
+
+// flushBaseline sends the new baseline pairs, at most
+// runtimeBaselineBatchMax per message, through the runtime outbox.
+func (c *runtimeCollector) flushBaseline() {
+	c.mu.Lock()
+	pairs, dropped := c.pipe.DrainBaseline()
+	c.mu.Unlock()
+	for first := true; first || len(pairs) > 0; first = false {
+		n := min(len(pairs), runtimeBaselineBatchMax)
+		d := &pb.BaselineDelta{Pairs: pairs[:n]}
+		pairs = pairs[n:]
+		if first {
+			d.Dropped = dropped
+		}
+		if len(d.Pairs) == 0 && d.Dropped == 0 {
+			continue
+		}
+		c.out.deliver(&pb.AgentMessage{Msg: &pb.AgentMessage_BaselineDelta{BaselineDelta: d}}, c.sendState)
 	}
 }
 

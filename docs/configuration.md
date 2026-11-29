@@ -524,6 +524,8 @@ variables that the chart renders; the chart has no `extraEnv`.
 | `runtime.enabled` | `false` | Runtime detection with Falco (planned for v0.5, [design](design/runtime-security.md); the server does not store the events yet). Renders the runtime Namespace (Pod Security `privileged`), the Falco DaemonSet and its ConfigMaps, and one Role/RoleBinding there that lets the agent get, list and watch pods and read `pods/log`. Nothing cluster-wide. The agent follows the Falco pods' logs (`OLYMPOS_RUNTIME_ENABLED`). |
 | `runtime.hostEvents` | `false` | Keep events of processes on the node itself (`container.id=host`) as events of the workload `Node/<name>` (`OLYMPOS_RUNTIME_HOST_EVENTS`). `false`: the agent drops and counts them. |
 | `runtime.maxEventsPerMinute` | `600` | Events the agent sends per minute (`OLYMPOS_RUNTIME_MAX_EVENTS_PER_MINUTE`). More are counted per rule and not sent. |
+| `runtime.baseline.enabled` | `false` | The process baseline (`OLYMPOS_RUNTIME_BASELINE`). Adds a Falco rule that matches every program a container starts. The agent sends each new (program, parent program) pair per workload and image, never as events, and Olympos opens an incident for a pair it did not learn. |
+| `runtime.baseline.learnDays` | `7` | How long Olympos learns each workload's programs per image (`OLYMPOS_RUNTIME_BASELINE_LEARN_DAYS`, 1–90). |
 | `runtime.namespace` | `olympos-runtime` | Namespace for Falco. |
 | `runtime.imageRepository` | `""` (Docker Hub) | Pull the pinned Falco digest from a mirror, e.g. `ghcr.io/warewave-technology/falco`, signed by each release. A repository only. The tag and digest stay the ones in the chart. See [Installing › The Falco image](install.md#the-falco-image). |
 | `runtime.customRulesConfigMap` | `""` | A ConfigMap of yours in the runtime namespace with Falco rules files. Falco loads them last, after its default rules and the Olympos rules. The DaemonSet does not start while the ConfigMap is missing. |
@@ -595,6 +597,8 @@ defaults.
 | `OLYMPOS_RUNTIME_NAMESPACE` | `olympos-runtime` | Where the Falco pods run (`runtime.namespace`). |
 | `OLYMPOS_RUNTIME_HOST_EVENTS` | off | `runtime.hostEvents`. |
 | `OLYMPOS_RUNTIME_MAX_EVENTS_PER_MINUTE` | `600` | `runtime.maxEventsPerMinute`; at least 1. |
+| `OLYMPOS_RUNTIME_BASELINE` | off | `runtime.baseline.enabled`. |
+| `OLYMPOS_RUNTIME_BASELINE_LEARN_DAYS` | `7` | `runtime.baseline.learnDays`; 1 to 90. |
 | `OLYMPOS_PROBE_IDENTITY_SECRET` | `olympos-probe-identity` | Secret the agent keeps the probe's identity in. The chart's Role allows only the default name. |
 | `OLYMPOS_HEALTH_ADDR` | `127.0.0.1:8081` | Health endpoint used by `olympos-agent health` (the liveness probe). Must start with `127.0.0.1:` or `localhost:`. |
 

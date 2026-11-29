@@ -175,6 +175,9 @@ func (a *Agent) session(ctx context.Context) error {
 	_, leaf := a.id.get()
 
 	caps := &pb.Capabilities{MaxTunnels: int32(a.cfg.MaxTunnels), SecretsInventory: a.cfg.SecretsInventory, Runtime: a.runtime != nil}
+	if a.runtime != nil && a.cfg.RuntimeBaseline {
+		caps.RuntimeBaseline, caps.BaselineLearnDays = true, int32(a.cfg.RuntimeBaselineLearnDays)
+	}
 	if a.Bench != nil && a.cfg.BenchEnabled {
 		caps.BenchEnabled = true
 		caps.BenchMaxParallel = int32(a.cfg.BenchMaxParallel)
