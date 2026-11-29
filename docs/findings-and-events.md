@@ -203,7 +203,7 @@ badge (*N to review*) leaves out *Only in cluster*.
 
 ### `runtime`: runtime detection incidents
 
-Planned for v0.5 ([design](design/runtime-security.md)). Only on clusters where the agent runs runtime detection
+v0.5 ([Runtime detection](runtime-security.md)). Only on clusters where the agent runs runtime detection
 (agent Helm value `runtime.enabled=true`).
 
 | Control ID | Severity | Meaning | How it closes |

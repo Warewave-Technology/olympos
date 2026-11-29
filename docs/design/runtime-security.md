@@ -1,6 +1,6 @@
 # Runtime security (spec addendum)
 
-Status: **design** (planned for v0.5). It is based on the owner's decisions in issue
+Status: **built for v0.5** (milestones A–H); the user guide is [Runtime detection](../runtime-security.md). It is based on the owner's decisions in issue
 [#63](https://github.com/Warewave-Technology/olympos/issues/63) (milestone v0.5) and on a check in the lab
 (below). The owner approved the six calls this design first marked as proposed on 2026-11-29: least
 privilege, no runtime socket, host events off, incidents as findings, the `security-admin` role and Slack

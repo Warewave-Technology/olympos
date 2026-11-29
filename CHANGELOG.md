@@ -7,6 +7,16 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Runtime detection with Falco** ([#63](https://github.com/Warewave-Technology/olympos/issues/63),
+  [Runtime detection](docs/runtime-security.md)), opt-in per cluster with the agent value `runtime.enabled`.
+  The agent chart runs Falco 0.45.2 (pinned, its upstream signature verified, mirrored and signed by each
+  release) as a DaemonSet in `olympos-runtime` with the modern eBPF probe's four capabilities, no API token, no
+  container-runtime socket and no port; the agent gets one Role there and nothing cluster-wide. The agent
+  redacts command lines before they leave the cluster, maps each event to its workload on the node that saw it,
+  collapses duplicates and caps the rate. Olympos keeps incidents per cluster, rule and workload (also as
+  `runtime` findings), sensors per node, exceptions (new role `security-admin`), an optional process baseline
+  (`runtime.baseline.enabled`) and the events `runtime.*`; alerts carry no command line. *Security › Runtime*,
+  the incident page and *Sensors and exceptions* show them.
 - **`olympos-server auth set-mode local|entra`** ([#121](https://github.com/Warewave-Technology/olympos/issues/121)).
   It refuses a mode without an admin who could sign in, lists whose grants stop authorizing, and with
   `--yes` writes `auth.mode` into the config file (with Helm, change `olympos.auth.mode` instead). The server
