@@ -254,6 +254,10 @@
     a_expect: success
     a_record: false
 
+- name: Keep the overwrite's outcome
+  ansible.builtin.set_fact:
+    overwrite_rc: "{{ attempt.rc }}"
+
 - name: "Check 14: list its versions"
   ansible.builtin.command:
     argv: "{{ ['az', 'storage', 'blob', 'list'] + dp + ['--prefix', 'x/o.bin', '--include', 'vi', '--output', 'json'] }}"
@@ -262,6 +266,30 @@
   register: o_versions
   changed_when: false
   failed_when: false
+
+# az storage blob list --include vi does not fill in version policies (azure-cli 2.71: null), and blob show
+# reads the current version only. The old version's lock is shown by a delete it must refuse: through az rest
+# with a container SAS (d, x) of the account key, BlobImmutableDueToPolicy. Were it not locked, this test
+# blob's old version would be deleted, and the check would say so.
+- name: "Check 14: try to delete the old version"
+  ansible.builtin.include_tasks: attempt.yml
+  vars:
+    a_id: "14"
+    a_title: An overwrite under the locked default
+    a_as: owner
+    a_secret: "{{ sas_tokens.results[2].stdout | trim }}"
+    a_expect: failure
+    a_record: false
+    a_argv:
+      - az
+      - rest
+      - --method
+      - delete
+      - --url
+      - "https://{{ sa }}.blob.core.windows.net/{{ container }}/x/o.bin?versionid={{ o_v1 | urlencode }}&{{ sas_tokens.results[2].stdout | trim }}"
+      - --skip-authorization-header
+      - --headers
+      - "{{ {'x-ms-version': '2021-12-02', 'x-ms-date': now_epoch | int | olympos_rfc1123} | to_json }}"
 
 - name: "Record check 14"
   ansible.builtin.include_tasks: result.yml
@@ -272,14 +300,16 @@
       id: "14"
       title: An overwrite under the locked default
       as: writer
-      expected: "a new version; the old one still there and still locked"
+      expected: "a new version; the old one still there, its delete refused (BlobImmutableDueToPolicy)"
       observed: >-
-        overwrite {{ 'succeeded' if attempt.rc == 0 else 'refused' }}; {{ versions | length }} version(s);
-        old version {{ ('there, ' ~ (old[0].mode or 'no policy') ~ ' ' ~ old[0].expiry) if old | length > 0 else 'gone' }}
+        overwrite {{ 'succeeded' if overwrite_rc | int == 0 else 'refused' }}; {{ versions | length }} version(s), the old one
+        {{ 'listed' if old | length > 0 else 'not listed' }}; deleting the old version
+        {{ ('refused: ' ~ attempt_code) if attempt.rc != 0 else 'SUCCEEDED (it was not locked; it is gone now)' }}
       code: "{{ attempt_code }}"
-      detail: "{{ attempt_text if attempt.rc != 0 else (o_versions.stderr | default('') | olympos_first_line) }}"
+      detail: "{{ attempt_text if attempt.rc != 0 else '' }}"
       outcome: >-
-        {{ 'as_expected' if attempt.rc == 0 and versions | length >= 2 and old | length > 0 and old[0].mode == 'locked' else 'differs' }}
+        {{ 'as_expected' if overwrite_rc | int == 0 and versions | length >= 2 and old | length > 0
+           and attempt.rc != 0 and attempt_code == 'BlobImmutableDueToPolicy' else 'differs' }}
 
 - name: Note the lock of the new version
   ansible.builtin.include_tasks: lock_until.yml

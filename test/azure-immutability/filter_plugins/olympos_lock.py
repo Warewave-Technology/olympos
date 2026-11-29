@@ -45,13 +45,26 @@ _CODES = (
 )
 
 
+# Messages az prints without the service's code (azure-cli 2.71, seen on a real account, 2026-11-29): the
+# storage SDK's "Operation returned an invalid status '<message>'", and az's own text for a 403.
+_MESSAGES = (
+    ("not authorized to perform this operation using this permission", "AuthorizationPermissionMismatch"),
+    ("You do not have the required permissions needed to perform this operation", "AuthorizationPermissionMismatch"),
+    ("is immutable due to a policy", "BlobImmutableDueToPolicy"),
+)
+
+
 def olympos_error_code(stderr):
-    """The service's error code in a failed az call's stderr, or '' when none is found."""
+    """The service's error code in a failed az call's stderr, or '' when none is found. When az printed only
+    the message, the code that message stands for."""
     text = str(stderr or "")
     for r in _CODES:
         m = r.search(text)
         if m:
             return m.group(1)
+    for message, code in _MESSAGES:
+        if message in text:
+            return code
     return ""
 
 
@@ -68,12 +81,13 @@ def olympos_error_codes(stderr):
 
 
 def olympos_first_line(text, limit=300):
-    """The first non-empty line of text without the 'ERROR: ' prefix, cut to limit characters."""
+    """The first line of text that says something: no WARNING line, no bare 'ERROR:', without the 'ERROR: '
+    prefix, cut to limit characters."""
     for line in str(text or "").splitlines():
         line = line.strip()
-        if line:
-            if line.startswith("ERROR: "):
-                line = line[len("ERROR: "):]
+        if line.startswith("ERROR:"):
+            line = line[len("ERROR:"):].strip()
+        if line and not line.startswith("WARNING:"):
             return line[:limit]
     return ""
 

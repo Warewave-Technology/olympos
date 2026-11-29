@@ -30,6 +30,11 @@ class Filters(unittest.TestCase):
             "ERROR: (ImmutabilityPolicyCannotBeShortened) The policy cannot be shortened.": "ImmutabilityPolicyCannotBeShortened",
             'ERROR: {"error": {"code": "ContainerImmutabilityPolicyFailure", "message": "x"}}': "ContainerImmutabilityPolicyFailure",
             "ERROR: something odd": "",
+            # Real az 2.71 output, which carries no code:
+            "WARNING: Datetime with no tzinfo will be considered UTC.\nERROR: Operation returned an invalid status "
+            "'This request is not authorized to perform this operation using this permission.'": "AuthorizationPermissionMismatch",
+            "ERROR: \nYou do not have the required permissions needed to perform this operation.\n": "AuthorizationPermissionMismatch",
+            "<Code>BlobImmutableDueToPolicy</Code>": "BlobImmutableDueToPolicy",
             "": "",
         }
         for text, want in cases.items():
@@ -43,6 +48,8 @@ class Filters(unittest.TestCase):
 
     def test_first_line(self):
         self.assertEqual(f.olympos_first_line("\nERROR: boom\nmore"), "boom")
+        self.assertEqual(f.olympos_first_line("WARNING: Datetime with no tzinfo will be considered UTC.\nERROR: boom"), "boom")
+        self.assertEqual(f.olympos_first_line("ERROR: \nYou do not have the required permissions needed"), "You do not have the required permissions needed")
         self.assertEqual(f.olympos_first_line("x" * 500, 10), "x" * 10)
 
     def test_event(self):

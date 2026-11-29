@@ -37,6 +37,9 @@
       observed: "{{ 'succeeded' if attempt.rc == 0 else 'refused' }}"
       code: "{{ attempt_code }}"
       detail: "{{ '' if attempt.rc == 0 else attempt_text }}"
+      stderr: >-
+        {{ ((attempt.stderr | default('') | replace(a_secret, '***')) if a_secret | default('') | length > 0
+            else attempt.stderr | default(''))[:2000] }}
       outcome: >-
         {{ 'observed' if a_expect == 'observe'
            else ('as_expected' if (a_expect == 'success' and attempt.rc == 0)

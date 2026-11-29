@@ -32,7 +32,8 @@
       - tsv
   environment:
     AZURE_CONFIG_DIR: "{{ owner_config_dir }}"
-  loop: [rcwt, rcwti]
+  # rcwt and rcwti for check 10; dx for check 14's delete of an old version.
+  loop: [rcwt, rcwti, dx]
   register: sas_tokens
   changed_when: false
   no_log: true
