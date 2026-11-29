@@ -16,6 +16,7 @@ It builds `olympos-server:e2e` / `olympos-agent:e2e` / `olympos-probe:e2e` / `ol
 | `lab` | `restore-pg` (PostgreSQL 16, TLS), `restore-ch`, `restore-native-ch` (shares `native-ch`'s Keeper), `restore-vault` (TLS, raft, not configured in Olympos) | new, empty servers that `TestM8Restores`, `TestM10ClickHouseNative` and the docs tour restore backups into (emptied by every reset) |
 | `lab` | `synth-web` ([cmd/synth-web](cmd/synth-web), [manifests/synthetic.yaml](manifests/synthetic.yaml)), reachable from the probes only | the synthetic monitoring target: CoreDNS answers every `*.olympos-lab.test` name with it and `metadata.olympos-lab.test` with `169.254.169.254` (`lib.sh` `patch_coredns`); `/synth-web toggle ok\|500\|slow` switches it (reset to `ok` by every reset) |
 | `olympos-b` | a second agent and probe release (`TestM9SyntheticMonitoring`) | Olympos cluster `lab-b`, so a scenario runs on two clusters and can go critical |
+| `olympos-runtime`, `rt-e2e` | Falco (the agent chart with `runtime.enabled=true`) and four small pods that trigger its rules (`TestM12RuntimeDetection`, which turns runtime detection on and off again) | runtime detection: the kernel is shared, so every Falco pod sees every event and only the emitting node's maps it |
 
 and runs `go test -tags e2e ./test/e2e/...`. Some tests run a gateway **in-process** on the host and
 point a second real agent at it through `host.docker.internal`, so they can ask the agent for arbitrary
@@ -34,6 +35,8 @@ E2E_RUN='^(TestM1EnrollInventoryDiscovery|TestM2BackupsPostgresAndClickHouse|Tes
 E2E_RUN='^(TestM1EnrollInventoryDiscovery|TestM10ClickHouseNative)$' ./test/e2e/run.sh
 # synthetic monitoring (M9 needs the enrolled lab cluster and its probe)
 E2E_RUN='^(TestM1EnrollInventoryDiscovery|TestM9SyntheticMonitoring)$' ./test/e2e/run.sh
+# runtime detection (M12 needs the enrolled lab cluster; it pulls the pinned Falco image from Docker Hub)
+E2E_RUN='^(TestM1EnrollInventoryDiscovery|TestM12RuntimeDetection)$' ./test/e2e/run.sh
 E2E_CPUS=4 ./test/e2e/run.sh     # nodes limited to 4 CPUs, like a GitHub runner
 ./test/e2e/run.sh down           # delete the cluster
 ```
