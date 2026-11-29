@@ -124,6 +124,11 @@ Planned for v0.5 ([milestone](https://github.com/Warewave-Technology/olympos/mil
 - Runtime security: what running containers do, seen by Falco, detection only ([#63](https://github.com/Warewave-Technology/olympos/issues/63))
 - Backups locked at write time for their own tier, on S3 and Azure ([#79](https://github.com/Warewave-Technology/olympos/issues/79))
 
+Planned for v0.6 ([milestone](https://github.com/Warewave-Technology/olympos/milestone/7)):
+
+- Scheduled reports for leadership: executive, backup and security summaries as signed, archived snapshots,
+  sent to Slack and by email ([#105](https://github.com/Warewave-Technology/olympos/issues/105))
+
 Later, not scheduled ([milestone](https://github.com/Warewave-Technology/olympos/milestone/4)): more than one approval for
 Vault changes ([#23](https://github.com/Warewave-Technology/olympos/issues/23)), S3 destinations with IAM roles
 ([#24](https://github.com/Warewave-Technology/olympos/issues/24)), image scans from ACR with the server's managed identity
