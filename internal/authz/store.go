@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -12,34 +13,56 @@ import (
 	"github.com/Warewave-Technology/olympos/internal/store"
 )
 
+// principalCols are the columns principal scans read, in scanPrincipal's
+// order.
+const principalCols = `id, issuer, subject, COALESCE(tenant_id, ''), COALESCE(object_id, ''), upn_snapshot,
+	display_name_snapshot, user_type, account_enabled`
+
+func principalDest(p *Principal) []any {
+	return []any{&p.ID, &p.Issuer, &p.Subject, &p.TenantID, &p.ObjectID, &p.UPN, &p.DisplayName, &p.UserType, &p.AccountEnabled}
+}
+
 // UpsertPrincipal creates or refreshes the snapshot fields of a principal.
+// An Entra principal is given by TenantID and ObjectID (its issuer and
+// subject follow from them); any other by Issuer and Subject.
 func UpsertPrincipal(ctx context.Context, q store.Querier, p Principal) (Principal, error) {
+	var tenant, object *string
+	if p.Issuer == "" && p.TenantID != "" {
+		p.Issuer, p.Subject = EntraIssuer(p.TenantID), strings.ToLower(p.ObjectID)
+	}
+	if strings.HasPrefix(p.Issuer, "entra:") {
+		t, o := strings.TrimPrefix(p.Issuer, "entra:"), strings.ToLower(p.Subject)
+		tenant, object = &t, &o
+	}
+	if p.Issuer == "" || p.Subject == "" {
+		return p, errors.New("principal needs an issuer and a subject")
+	}
 	err := q.QueryRow(ctx, `
-		INSERT INTO principals (tenant_id, object_id, upn_snapshot, display_name_snapshot, user_type, account_enabled, synced_at)
-		VALUES (lower($1), lower($2), $3, $4, COALESCE(NULLIF($5,''),'Member'), $6, now())
-		ON CONFLICT (tenant_id, object_id) DO UPDATE SET
+		INSERT INTO principals (issuer, subject, tenant_id, object_id, upn_snapshot, display_name_snapshot, user_type, account_enabled, synced_at)
+		VALUES ($1, lower($2), $3, $4, $5, $6, COALESCE(NULLIF($7,''),'Member'), $8, now())
+		ON CONFLICT (issuer, subject) DO UPDATE SET
 		  upn_snapshot = CASE WHEN EXCLUDED.upn_snapshot <> '' THEN EXCLUDED.upn_snapshot ELSE principals.upn_snapshot END,
 		  display_name_snapshot = CASE WHEN EXCLUDED.display_name_snapshot <> '' THEN EXCLUDED.display_name_snapshot ELSE principals.display_name_snapshot END,
-		  user_type = CASE WHEN $5 <> '' THEN EXCLUDED.user_type ELSE principals.user_type END,
+		  user_type = CASE WHEN $7 <> '' THEN EXCLUDED.user_type ELSE principals.user_type END,
 		  account_enabled = EXCLUDED.account_enabled,
 		  synced_at = now()
-		RETURNING id, tenant_id, object_id, upn_snapshot, display_name_snapshot, user_type, account_enabled`,
-		p.TenantID, p.ObjectID, p.UPN, p.DisplayName, p.UserType, p.AccountEnabled,
-	).Scan(&p.ID, &p.TenantID, &p.ObjectID, &p.UPN, &p.DisplayName, &p.UserType, &p.AccountEnabled)
+		RETURNING `+principalCols,
+		p.Issuer, p.Subject, tenant, object, p.UPN, p.DisplayName, p.UserType, p.AccountEnabled,
+	).Scan(principalDest(&p)...)
 	return p, err
 }
 
 // GetPrincipal loads a principal by ID.
 func GetPrincipal(ctx context.Context, q store.Querier, id uuid.UUID) (Principal, error) {
 	var p Principal
-	err := q.QueryRow(ctx, `SELECT id, tenant_id, object_id, upn_snapshot, display_name_snapshot, user_type, account_enabled
-		FROM principals WHERE id = $1`, id).
-		Scan(&p.ID, &p.TenantID, &p.ObjectID, &p.UPN, &p.DisplayName, &p.UserType, &p.AccountEnabled)
+	err := q.QueryRow(ctx, `SELECT `+principalCols+` FROM principals WHERE id = $1`, id).Scan(principalDest(&p)...)
 	return p, store.NotFound(err)
 }
 
 // LoadSubject loads a principal with its active (non-revoked) grants.
-func LoadSubject(ctx context.Context, q store.Querier, principalID uuid.UUID) (*Subject, error) {
+// activeIssuer is the install's sign-in mode's issuer: grants of a principal
+// of another issuer are loaded (for display) but never authorize.
+func LoadSubject(ctx context.Context, q store.Querier, principalID uuid.UUID, activeIssuer string) (*Subject, error) {
 	p, err := GetPrincipal(ctx, q, principalID)
 	if err != nil {
 		return nil, err
@@ -50,7 +73,7 @@ func LoadSubject(ctx context.Context, q store.Querier, principalID uuid.UUID) (*
 		return nil, err
 	}
 	defer rows.Close()
-	s := &Subject{Principal: p}
+	s := &Subject{Principal: p, ActiveIssuer: activeIssuer}
 	for rows.Next() {
 		var g Grant
 		var role, scope string
@@ -77,13 +100,17 @@ type GrantRow struct {
 	GrantedByName string     `json:"granted_by_name"`
 	GrantedAt     time.Time  `json:"granted_at"`
 	Stale         bool       `json:"stale"`
+	// Inactive: the principal belongs to the other sign-in mode, so the
+	// grant does not authorize ("inactive · other sign-in mode").
+	Inactive bool `json:"inactive"`
 }
 
-// ListGrants returns active grants.
-func ListGrants(ctx context.Context, q store.Querier) ([]GrantRow, error) {
+// ListGrants returns active (non-revoked) grants, marking those of another
+// issuer than activeIssuer inactive.
+func ListGrants(ctx context.Context, q store.Querier, activeIssuer string) ([]GrantRow, error) {
 	rows, err := q.Query(ctx, `
-		SELECT g.id, p.id, p.tenant_id, p.object_id, p.upn_snapshot, p.display_name_snapshot, p.user_type, p.account_enabled,
-		       g.role, g.scope_selector, g.granted_by, COALESCE(gb.display_name_snapshot, ''), g.granted_at, g.stale
+		SELECT g.id, p.id, p.issuer, p.subject, COALESCE(p.tenant_id, ''), COALESCE(p.object_id, ''), p.upn_snapshot,
+		       p.display_name_snapshot, p.user_type, p.account_enabled, g.role, g.scope_selector, g.granted_by, COALESCE(gb.display_name_snapshot, ''), g.granted_at, g.stale
 		FROM grants g JOIN principals p ON p.id = g.principal_id
 		LEFT JOIN principals gb ON gb.id = g.granted_by
 		WHERE g.revoked_at IS NULL ORDER BY p.display_name_snapshot, g.role`)
@@ -95,12 +122,13 @@ func ListGrants(ctx context.Context, q store.Querier) ([]GrantRow, error) {
 	for rows.Next() {
 		var r GrantRow
 		var role string
-		if err := rows.Scan(&r.ID, &r.Principal.ID, &r.Principal.TenantID, &r.Principal.ObjectID, &r.Principal.UPN,
+		if err := rows.Scan(&r.ID, &r.Principal.ID, &r.Principal.Issuer, &r.Principal.Subject, &r.Principal.TenantID, &r.Principal.ObjectID, &r.Principal.UPN,
 			&r.Principal.DisplayName, &r.Principal.UserType, &r.Principal.AccountEnabled,
 			&role, &r.Scope, &r.GrantedBy, &r.GrantedByName, &r.GrantedAt, &r.Stale); err != nil {
 			return nil, err
 		}
 		r.Role = Role(role)
+		r.Inactive = activeIssuer == "" || r.Principal.Issuer != activeIssuer
 		out = append(out, r)
 	}
 	return out, rows.Err()
@@ -149,7 +177,9 @@ func RevokeGrant(ctx context.Context, q store.Querier, id uuid.UUID, by *uuid.UU
 }
 
 // BootstrapAdmins grants admin (scope all) to the configured object IDs, but
-// only when the grants table is completely empty (SPEC §3.2).
+// only while no principal of the tenant's issuer has ever held a grant
+// (SPEC §3.2). Grants of local users do not count, so that an install that
+// switches to entra mode can bootstrap its first Entra admin.
 func BootstrapAdmins(ctx context.Context, db *store.DB, tenantID string, objectIDs []string) (int, error) {
 	if len(objectIDs) == 0 {
 		return 0, nil
@@ -160,7 +190,8 @@ func BootstrapAdmins(ctx context.Context, db *store.DB, tenantID string, objectI
 			return err
 		}
 		var count int
-		if err := tx.QueryRow(ctx, `SELECT count(*) FROM grants`).Scan(&count); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM grants g JOIN principals p ON p.id = g.principal_id
+			WHERE p.issuer = $1`, EntraIssuer(tenantID)).Scan(&count); err != nil {
 			return err
 		}
 		if count > 0 {

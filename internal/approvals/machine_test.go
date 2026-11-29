@@ -11,7 +11,7 @@ import (
 )
 
 func subject(p authz.Principal, grants ...string) *authz.Subject {
-	s := &authz.Subject{Principal: p}
+	s := &authz.Subject{Principal: p, ActiveIssuer: p.Issuer}
 	for _, g := range grants {
 		role, scope := g, "all"
 		for i := range g {
@@ -29,7 +29,7 @@ func subject(p authz.Principal, grants ...string) *authz.Subject {
 }
 
 func principal(name, userType string) authz.Principal {
-	return authz.Principal{ID: uuid.New(), TenantID: "tenant-a", ObjectID: uuid.NewString(), UPN: name + "@contoso.com",
+	return authz.Principal{ID: uuid.New(), Issuer: authz.EntraIssuer("tenant-a"), TenantID: "tenant-a", ObjectID: uuid.NewString(), UPN: name + "@contoso.com",
 		DisplayName: name, UserType: userType, AccountEnabled: true}
 }
 
@@ -97,11 +97,11 @@ func TestMakerCannotApproveOwnRequestAdminIncluded(t *testing.T) {
 	exp := now.Add(time.Hour)
 	prod := map[string]string{"env": "prod"}
 	maker := principal("ada", "Member")
-	// The same person signing in again (new principal row id is irrelevant:
-	// identity is tenant+object id, case-insensitive).
+	// The same person signing in again: the same principal ID (one
+	// principal per (issuer, subject), unique in the database), whatever
+	// the refreshed snapshots say.
 	again := maker
-	again.ID = uuid.New()
-	again.TenantID = "TENANT-A"
+	again.UPN, again.DisplayName = "ada.renamed@contoso.com", "Ada Renamed"
 	for _, sub := range []*authz.Subject{
 		subject(maker, "admin"),
 		subject(maker, "vault-approver", "vault-maker"),

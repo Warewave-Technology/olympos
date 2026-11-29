@@ -35,6 +35,13 @@ paths=(
   internal/restore/native_execute.go
   internal/app/ingest.go
   internal/blob/fs.go
+  internal/authz
+  internal/localauth
+  internal/approvals/rules.go
+  internal/server/auth.go
+  internal/server/auth_local.go
+  internal/server/access.go
+  deploy/helm/olympos-server/templates/config.yaml
   deploy/helm/olympos-agent/templates/clusterrole.yaml
   deploy/helm/olympos-agent/templates/bench.yaml
   deploy/helm/olympos-agent/templates/runtime.yaml

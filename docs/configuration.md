@@ -82,7 +82,13 @@ built with `-tags dev`; release binaries and images reject them.
 | `publicURL` | string | — | yes | URL users open. Must be absolute and `https` (plain `http` only with `devMode`). The sign-in redirect is `<publicURL>/auth/callback`; notification links use it too. |
 | `agentGatewayURL` | string | — | yes | `host:port` agents dial (no scheme). The internal CA issues the gateway certificate for this host, and the generated agent install command uses it as `server`. |
 | `devMode` | bool | `false` | no | **Dev build only.** Enables the local Key Vault, the dev login, plain-HTTP `publicURL` and non-secure cookies. |
-| `bootstrapAdmins` | list of strings | `[]` | no | Entra object IDs that get a global admin grant. Applied at sign-in only while the grants table is empty. |
+| `bootstrapAdmins` | list of strings | `[]` | no | Entra mode only. Entra object IDs that get a global admin grant. Applied at sign-in only while no principal of the configured tenant has ever held a grant. |
+
+### `auth`
+
+| Key | Type | Default | Required | Description |
+|---|---|---|---|---|
+| `auth.mode` | `local` \| `entra` | `local` | no | The sign-in mode. One install runs exactly one: `local` signs in with accounts managed in Olympos (username, password and a mandatory authenticator code), `entra` with Entra ID (fill in [`entra`](#entra)). The other mode's sign-in routes do not exist, and grants of the other mode's people do not authorize (Settings › Access shows them as *inactive · other sign-in mode*). **Before v0.5 there was only Entra ID: an install upgraded from v0.4 must set `auth.mode: entra`.** While `entra` or `bootstrapAdmins` is set in local mode, the server logs a warning at start and every hour, `check-config` prints it, and the dashboard shows it under *Needs attention*. |
 
 ### `experimental`
 
@@ -103,13 +109,15 @@ built with `-tags dev`; release binaries and images reject them.
 
 ### `entra`
 
+Read only with `auth.mode: entra`.
+
 | Key | Type | Default | Required | Description |
 |---|---|---|---|---|
-| `entra.tenantID` | string | — | yes (not with `devMode`) | Entra tenant ID. |
-| `entra.clientID` | string | — | yes (not with `devMode`) | App registration client ID. Entra sign-in is enabled only when this is set. |
+| `entra.tenantID` | string | — | with `auth.mode: entra` (not with `devMode`) | Entra tenant ID. |
+| `entra.clientID` | string | — | with `auth.mode: entra` (not with `devMode`) | App registration client ID. |
 | `entra.clientSecretRef` | `kv://` ref | — | no | Client secret of the app registration. Not checked by validation; when empty the server sends an empty client secret in the token exchange. |
 | `entra.authorityHost` | URL | `https://login.microsoftonline.com` | no | Change for sovereign clouds. |
-| `entra.graphURL` | URL | `https://graph.microsoft.com` | no | Microsoft Graph endpoint for the person search and the daily principal sync. Called as the server's Azure identity, which needs the Graph app role `User.ReadBasic.All` ([Azure prerequisites](azure.md#microsoft-graph)). |
+| `entra.graphURL` | URL | `https://graph.microsoft.com` | no | Microsoft Graph endpoint for the person search and the daily principal sync. Called as the server's Azure identity, which needs the Graph app role `User.ReadBasic.All` ([Azure prerequisites](azure.md#microsoft-graph)). Optional: without the role the server still starts, the grant dialog takes a typed object ID instead of a search, the daily sync is skipped, and the dashboard says so under *Needs attention*. The server checks at start and every hour. |
 
 ### `keyVault`
 
@@ -342,7 +350,8 @@ Validation collects every problem and fails with `invalid config: <problem>; <pr
 | `publicURL must be an absolute URL` | Include scheme and host, e.g. `https://olympos.example.com`. |
 | `publicURL must be https (set devMode for local http)` | Use `https`. `devMode` exists only in dev builds. |
 | `agentGatewayURL is required` | Set `agentGatewayURL` (`host:port`). |
-| `entra.tenantID and entra.clientID are required` | Set both. |
+| `auth.mode must be local or entra, not "…"` | Use one of the two, lower case. |
+| `entra.tenantID and entra.clientID are required with auth.mode: entra` | Set both, or use `auth.mode: local`. |
 | `keyVault.name is required` | Set `keyVault.name` (provider `azure`). |
 | `keyVault.provider=local is only allowed with devMode` | Use `azure`. |
 | `devMode is only available in development builds (go build -tags dev); ...` | Remove `devMode` and `OLYMPOS_DEV_MODE`. |
@@ -408,14 +417,15 @@ YAML errors appear as `parse <file>: ...`. Errors the server reports only at sta
 | `extraVolumes` / `extraVolumeMounts` | `[]` / `[]` | Extra volumes and mounts for the server container. |
 
 The `olympos:` defaults in `values.yaml` are: `publicURL: https://olympos.contoso.internal`,
-`agentGatewayURL: olympos-gw.contoso.internal:8443`, `devMode: false`, empty `entra.*`, `bootstrapAdmins: []`,
+`agentGatewayURL: olympos-gw.contoso.internal:8443`, `devMode: false`, `auth.mode: ""` (see below), empty `entra.*`, `bootstrapAdmins: []`,
 `keyVault: {provider: azure, name: "", kekName: olympos-kek, hmacSecretName: olympos-hmac,
 managedIdentityClientID: ""}`, `database.dsnRef: ""`, `slack.botTokenRef: ""`, `deadMansSwitch.url: ""`,
 `backup: {globalConcurrency: 4, perClusterConcurrency: 2}`, `changeRequests.ttl: 72h`,
 `ingest: {url: "", maxRuns: 4, maxRunDuration: 6h, maxRunBytes: 0}`. Native ClickHouse backups are off until you set
 `olympos.ingest.url`, for example the in-cluster Service,
 `https://<release>-ingest.<namespace>.svc:9444` (see [`ingest`](#ingest)). You must at least
-set `publicURL`, `agentGatewayURL`, `entra.tenantID`, `entra.clientID` and `keyVault.name`.
+set `publicURL`, `agentGatewayURL` and `keyVault.name`, and for Entra ID sign-in `auth.mode: entra`,
+`entra.tenantID` and `entra.clientID`.
 
 ### What the chart sets for you
 
@@ -426,6 +436,10 @@ set `publicURL`, `agentGatewayURL`, `entra.tenantID`, `entra.clientID` and `keyV
   /var/lib/olympos/ingest-spill` with an `emptyDir` volume of `maxRuns` × 1Gi + 1Gi (5Gi with the default 4
   runs; the chart computes it from `olympos.ingest.maxRuns`), and with `ingestTLSSecret` the
   `tlsCertFile`/`tlsKeyFile` and the mount. Other `olympos.ingest` keys are kept.
+- **`auth.mode`:** yours when set (`local` or `entra`, anything else fails the render). Left empty, the chart
+  renders `local`, unless `olympos.entra.tenantID`, `olympos.entra.clientID` or `olympos.bootstrapAdmins` is
+  set: then the render fails and asks for `olympos.auth.mode`, so that an Entra install upgraded to v0.5 never
+  switches to local accounts by itself.
 - **`experimental.multiReplica`:** from the top-level `experimental.multiReplica` value.
 - **`gateway.tlsCertFile`/`tlsKeyFile`:** when `gatewayTLSSecret` is set; other `olympos.gateway` keys such as
   `extraSANs` are kept.
@@ -542,6 +556,7 @@ variables that the chart renders; the chart has no `extraEnv`.
 | `OLYMPOS_PUBLIC_URL` | Overrides `publicURL` when non-empty. |
 | `OLYMPOS_ENTRA_TENANT_ID` | Overrides `entra.tenantID` when non-empty. |
 | `OLYMPOS_ENTRA_CLIENT_ID` | Overrides `entra.clientID` when non-empty. |
+| `OLYMPOS_AUTH_MODE` | Overrides `auth.mode` when non-empty. |
 | `OLYMPOS_DATABASE_DSN` | Overrides `database.dsn` when non-empty. Fails validation if `database.dsnRef` is also set. |
 | `OLYMPOS_DEV_MODE` | `1` sets `devMode: true`. **Dev build only**; a release binary then refuses the config. |
 | `OLYMPOS_AGENT_CHART` | Chart reference in the generated agent install command. Default `oci://ghcr.io/warewave-technology/charts/olympos-agent`. |

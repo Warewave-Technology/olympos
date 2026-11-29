@@ -7,6 +7,13 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Sign-in modes** ([#121](https://github.com/Warewave-Technology/olympos/issues/121), first part of local
+  accounts). `auth.mode` is `local` (the default) or `entra`; one install runs exactly one. The other mode's
+  sign-in routes return 404, and grants of the other mode's people do not authorize: Settings › Access lists
+  them as *inactive · other sign-in mode*, and a mode switch deletes nothing. Principals are identified by
+  `(issuer, subject)` (`entra:<tenant>` + object ID, or `local` + the local user's ID); maker ≠ checker compares
+  principal IDs. Microsoft Graph is optional in entra mode: without `User.ReadBasic.All` the server starts, the
+  grant dialog takes a typed object ID, the daily sync is skipped, and *Needs attention* says so.
 - **Per-object locks on S3** ([#79](https://github.com/Warewave-Technology/olympos/issues/79)). On a bucket
   with Object Lock, every object is written locked in compliance mode for its own tier: the job's daily,
   weekly or monthly retention from the upload, at least 1 day (dry runs, probes and audit raw reports: 1 day).
@@ -24,6 +31,12 @@ All notable changes to this project are documented here. The format follows
   Found by the real-account checks in `test/azure-immutability/`.
 
 ### Upgrade notes
+- **Entra ID installs: set `auth.mode: entra` before upgrading.** Since this release the default sign-in mode
+  is local accounts. Without the setting, an upgraded Entra install runs in local mode, where nobody can sign
+  in until a local admin exists. Helm: `--set olympos.auth.mode=entra` (the chart refuses to render with
+  `olympos.entra` set and no mode). systemd: add `auth: {mode: entra}` under `olympos:` in
+  `/etc/olympos/config.yaml`; `olympos-server check-config` and the server's log warn while it is missing.
+  A migration moves principals to `(issuer, subject)`; `tenant_id` and `object_id` stay readable until v0.6.
 - S3 destinations: add `s3:GetBucketObjectLockConfiguration` (bucket), `s3:PutObjectRetention` and
   `s3:GetObjectRetention` (objects) to the Olympos user's policy (`docs/install.md` › *S3 and S3-compatible
   storage*), all three together. Without them, a bucket with Object Lock is written as before (no lock of

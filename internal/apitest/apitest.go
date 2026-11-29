@@ -7,6 +7,9 @@ package apitest
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -21,6 +24,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Warewave-Technology/olympos/internal/authz"
+	"github.com/Warewave-Technology/olympos/internal/config"
 	"github.com/Warewave-Technology/olympos/internal/gateway"
 	"github.com/Warewave-Technology/olympos/internal/inventory"
 	"github.com/Warewave-Technology/olympos/internal/pki"
@@ -75,6 +79,9 @@ type Options struct {
 	// Inventory adjusts the inventory API (dashboard, clusters) before it
 	// is mounted.
 	Inventory func(a *inventory.API)
+	// Mode is the sign-in mode (default entra: Login uses the dev login,
+	// which emulates Entra ID).
+	Mode string
 }
 
 // New starts the API. Logs are captured in LogBuf (redacted) for canary checks.
@@ -91,7 +98,11 @@ func New(t testing.TB, opt Options) *Env {
 	if dir == nil {
 		dir = server.LocalDirectory{DB: db}
 	}
-	s := &server.Server{DB: db, Log: log, TenantID: TenantID, DevMode: true, InsecureCookies: true, Directory: dir,
+	mode := opt.Mode
+	if mode == "" {
+		mode = config.AuthEntra
+	}
+	s := &server.Server{DB: db, Log: log, Mode: mode, TenantID: TenantID, DevMode: true, InsecureCookies: true, Directory: dir,
 		SPA: fstest.MapFS{"index.html": {Data: []byte("<html>spa</html>")}}}
 	inv := &inventory.API{DB: db, Log: log, Gateway: e.Gateway, CA: e.CA, GatewayURL: "gw.test:8443"}
 	if opt.Inventory != nil {
@@ -115,6 +126,13 @@ func (e *Env) Principal(name string, userType string, grants ...string) authz.Pr
 	if err != nil {
 		e.T.Fatal(err)
 	}
+	e.grant(p, grants)
+	return p
+}
+
+func (e *Env) grant(p authz.Principal, grants []string) {
+	e.T.Helper()
+	ctx := context.Background()
 	for _, g := range grants {
 		role, scope := g, "all"
 		for i := range g {
@@ -130,7 +148,39 @@ func (e *Env) Principal(name string, userType string, grants ...string) authz.Pr
 			e.T.Fatal(err)
 		}
 	}
+}
+
+// LocalPrincipal creates a local user's principal (issuer local) with the
+// given grants, like Principal.
+func (e *Env) LocalPrincipal(name string, grants ...string) authz.Principal {
+	e.T.Helper()
+	p, err := authz.UpsertPrincipal(context.Background(), e.DB, authz.Principal{Issuer: authz.IssuerLocal, Subject: uuid.NewString(),
+		UPN: name, DisplayName: name, AccountEnabled: true})
+	if err != nil {
+		e.T.Fatal(err)
+	}
+	e.grant(p, grants)
 	return p
+}
+
+// Session signs p in without a login flow: it inserts a session row, as a
+// completed sign-in of either mode would. For principals the configured
+// mode cannot sign in (another issuer, local users before their flow).
+func (e *Env) Session(p authz.Principal) *Client {
+	e.T.Helper()
+	b := make([]byte, 32)
+	_, _ = rand.Read(b)
+	cookie, csrf := hex.EncodeToString(b), uuid.NewString()
+	h := sha256.Sum256([]byte(cookie))
+	if _, err := e.DB.Exec(context.Background(), `INSERT INTO sessions (id, principal_id, expires_at, csrf_token) VALUES ($1, $2, now() + interval '8 hours', $3)`,
+		hex.EncodeToString(h[:]), p.ID, csrf); err != nil {
+		e.T.Fatal(err)
+	}
+	jar, _ := cookiejar.New(nil)
+	u, _ := url.Parse(e.Srv.URL)
+	jar.SetCookies(u, []*http.Cookie{{Name: "olympos_session", Value: cookie, Path: "/"}, {Name: "olympos_csrf", Value: csrf, Path: "/"}})
+	hc := &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return &Client{e: e, HTTP: hc, CSRF: csrf, P: p}
 }
 
 // Client is a signed-in browser session.

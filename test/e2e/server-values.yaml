@@ -9,6 +9,8 @@ localKeyVault: {persistence: {enabled: true}}
 postgresql: {size: 1Gi}
 olympos:
   devMode: true
+  # The dev login emulates Entra ID, so the lab runs in entra mode.
+  auth: {mode: entra}
   publicURL: http://127.0.0.1:28080
   agentGatewayURL: olympos-gateway.olympos.svc:8443
   bootstrapAdmins: ["00000000-0000-0000-0000-00000000ad01"]

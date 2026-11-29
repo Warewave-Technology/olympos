@@ -65,6 +65,10 @@ workloadIdentity: {enabled: true, clientID: <managed identity client id>}
 olympos:
   publicURL: https://olympos.contoso.internal
   agentGatewayURL: olympos-gw.contoso.internal:8443
+  # Sign-in mode: entra (below) or local accounts (the default; their setup
+  # lands with the rest of local accounts, #121). The chart refuses entra
+  # settings without a mode.
+  auth: {mode: entra}
   entra:
     tenantID: <tenant guid>
     clientID: <app client id>

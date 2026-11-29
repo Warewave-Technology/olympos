@@ -5,10 +5,11 @@ info:
   description: |
     REST API of the Olympos server (SPEC §16). JSON only.
 
-    **Auth**: BFF session. The SPA never sees tokens. `GET /auth/login?return_to=/path` starts Entra sign-in;
-    the server sets `olympos_session` (HttpOnly) and `olympos_csrf` (readable) cookies. Every state-changing
+    **Auth**: BFF session. The SPA never sees tokens. One sign-in mode per install (`auth.mode`); `GET /auth/mode`
+    returns `{"mode": "local"|"entra", "dev_login": bool}` without a session. The other mode's `/auth/*` routes are 404.
+    Entra mode: `GET /auth/login?return_to=/path` starts Entra sign-in; the server sets `olympos_session` (HttpOnly) and `olympos_csrf` (readable) cookies. Every state-changing
     request (POST/PUT/PATCH/DELETE) MUST send header `X-CSRF-Token: <olympos_csrf cookie>`. `POST /auth/logout` ends the session.
-    In dev mode `GET /auth/dev-login?oid=<object-id>&name=&upn=` signs in a principal.
+    In dev mode with `auth.mode: entra`, `GET /auth/dev-login?oid=<object-id>&name=&upn=` signs in a principal.
 
     **Errors**: `{"error": "...", "fields": {"name": "..."}}`. 401 = not signed in / session expired (SPA redirects to /login),
     403 = visible object but role does not allow, 404 = missing or outside the caller's scope (never 403), 409 = conflict,
@@ -167,15 +168,16 @@ paths:
           content: {application/json: {schema: {type: object, properties: {items: {type: array, items: {$ref: "#/components/schemas/Grant"}}}}}}
     post:
       tags: [identity]
-      summary: Grant roles to a person by Entra object ID (admin, scope all). vault-approver, admin, synthetic-editor and security-admin refused for guests (422).
+      summary: "Grant roles to a person (admin, scope all): by Entra object ID in entra mode (resolved in Graph, or taken as typed while Graph is unavailable), by a local user's principal ID in local mode. vault-approver, admin, synthetic-editor and security-admin refused for guests (422)."
       requestBody:
         content:
           application/json:
             schema:
               type: object
-              required: [object_id, roles]
+              required: [roles]
               properties:
-                object_id: {type: string, format: uuid}
+                object_id: {type: string, format: uuid, description: entra mode}
+                principal_id: {type: string, format: uuid, description: local mode}
                 roles: {type: array, items: {$ref: "#/components/schemas/Role"}}
                 scope: {type: string, description: '"all" or a label selector over cluster labels, e.g. "env=prod,team in (a,b)"'}
       responses:
@@ -186,16 +188,16 @@ paths:
       tags: [identity]
       responses:
         "204": {description: Revoked}
-        "409": {description: Last admin with scope all}
+        "409": {description: "Last admin with scope all of this sign-in mode (inactive grants of the other mode do not count)"}
   /principals/search:
     get:
       tags: [identity]
-      summary: Directory (Graph) lookup, min 2 chars.
+      summary: "Directory (Graph) lookup, min 2 chars, entra mode. While Graph is unavailable: no items and directory_unavailable: true (the SPA takes a typed object ID)."
       parameters: [{name: q, in: query, required: true, schema: {type: string}}]
       responses:
         "200":
           description: People
-          content: {application/json: {schema: {type: object, properties: {items: {type: array, items: {$ref: "#/components/schemas/DirectoryUser"}}}}}}
+          content: {application/json: {schema: {type: object, properties: {items: {type: array, items: {$ref: "#/components/schemas/DirectoryUser"}}, directory_unavailable: {type: boolean}}}}}
 
   # ------------------------------------------------------------ notifications (M2)
   /notifications/channels:
@@ -678,7 +680,7 @@ paths:
     parameters: [{$ref: "#/components/parameters/id"}]
     post:
       tags: [approvals]
-      summary: "vault-approver in scope, maker ≠ checker by (tenant_id, object_id) (no bypass, admin included), never a guest. Applies immediately: items on one path → one PATCH (merge-patch, options.cas = base_version); new path → POST cas 0; destroy_history → POST destroy."
+      summary: "vault-approver in scope, maker ≠ checker by principal ID (no bypass, admin included), never a guest. Applies immediately: items on one path → one PATCH (merge-patch, options.cas = base_version); new path → POST cas 0; destroy_history → POST destroy."
       requestBody: {content: {application/json: {schema: {type: object, properties: {comment: {type: string}}}}}}
       responses:
         "200": {description: Approved (status applied or failed; failure has a safe message such as a check-and-set conflict), content: {application/json: {schema: {$ref: "#/components/schemas/ChangeRequest"}}}}
@@ -778,7 +780,7 @@ paths:
     parameters: [{$ref: "#/components/parameters/id"}]
     post:
       tags: [approvals]
-      summary: "Another person than the maker (by tenant_id, object_id; no bypass, admin included), never a guest, with operate on both the backup's and the target's cluster. The backup worker starts the restore when the target's agent is connected; it must start within 24h."
+      summary: "Another person than the maker (by principal ID; no bypass, admin included), never a guest, with operate on both the backup's and the target's cluster. The backup worker starts the restore when the target's agent is connected; it must start within 24h."
       requestBody: {content: {application/json: {schema: {type: object, properties: {comment: {type: string}}}}}}
       responses:
         "200": {description: Approved, content: {application/json: {schema: {$ref: "#/components/schemas/RestoreRequest"}}}}
@@ -1648,8 +1650,10 @@ components:
       type: object
       properties:
         id: {type: string}
-        tenant_id: {type: string}
-        object_id: {type: string}
+        issuer: {type: string, description: "entra:<tenant id> or local"}
+        subject: {type: string, description: "Entra object ID, or the local user's ID"}
+        tenant_id: {type: string, description: "Entra principals only; removed in v0.6"}
+        object_id: {type: string, description: "Entra principals only; removed in v0.6"}
         upn: {type: string}
         display_name: {type: string}
         user_type: {type: string}
@@ -1677,6 +1681,8 @@ components:
             synthetic_edit_global: {type: boolean, description: "the same with scope all: scenarios that run on all clusters"}
         csrf_token: {type: string}
         dev_mode: {type: boolean}
+        auth_mode: {type: string, enum: [local, entra]}
+        directory_unavailable: {type: boolean, description: "entra mode without the Graph permission"}
 
     Grant:
       type: object
@@ -1690,6 +1696,7 @@ components:
         granted_by_name: {type: string}
         granted_at: {type: string, format: date-time}
         stale: {type: boolean}
+        inactive: {type: boolean, description: "The principal belongs to the other sign-in mode: the grant does not authorize"}
 
     DirectoryUser:
       type: object

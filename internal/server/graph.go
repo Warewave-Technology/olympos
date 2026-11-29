@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/Warewave-Technology/olympos/internal/activity"
+	"github.com/Warewave-Technology/olympos/internal/inventory"
 	"github.com/Warewave-Technology/olympos/internal/notify"
 	"github.com/Warewave-Technology/olympos/internal/store"
 )
@@ -40,6 +41,15 @@ type Directory interface {
 
 // ErrUserNotFound means the user does not exist (deleted) in Entra.
 var ErrUserNotFound = errors.New("user not found in directory")
+
+// ErrDirectoryUnavailable means Graph refused the server (no token, or no
+// User.ReadBasic.All): Olympos runs without it (local-auth decision 12).
+var ErrDirectoryUnavailable = errors.New("Microsoft Graph is not available to the server (needs User.ReadBasic.All)")
+
+// DirectoryProber is a Directory that can tell whether it is usable.
+type DirectoryProber interface {
+	Probe(ctx context.Context) error
+}
 
 // Graph is a Microsoft Graph client using app permissions (User.ReadBasic.All).
 type Graph struct {
@@ -71,7 +81,7 @@ const graphSelect = "id,displayName,userPrincipalName,mail,userType,accountEnabl
 func (g *Graph) do(ctx context.Context, path string, out any) (int, error) {
 	tok, err := g.Cred.GetToken(ctx, policy.TokenRequestOptions{Scopes: []string{strings.TrimRight(g.BaseURL, "/") + "/.default"}})
 	if err != nil {
-		return 0, fmt.Errorf("graph token: %w", err)
+		return 0, fmt.Errorf("graph token: %v: %w", err, ErrDirectoryUnavailable)
 	}
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(g.BaseURL, "/")+path, nil)
 	req.Header.Set("Authorization", "Bearer "+tok.Token)
@@ -85,6 +95,9 @@ func (g *Graph) do(ctx context.Context, path string, out any) (int, error) {
 		return 0, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return resp.StatusCode, fmt.Errorf("graph %s: %s: %w", path, resp.Status, ErrDirectoryUnavailable)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return resp.StatusCode, fmt.Errorf("graph %s: %s", path, resp.Status)
 	}
@@ -109,6 +122,15 @@ func (g *Graph) Search(ctx context.Context, q string) ([]DirectoryUser, error) {
 		res = append(res, u.toDirectory())
 	}
 	return res, nil
+}
+
+// Probe reads one user, which needs the same permission as search and sync.
+func (g *Graph) Probe(ctx context.Context) error {
+	var out struct {
+		Value []graphUser `json:"value"`
+	}
+	_, err := g.do(ctx, "/v1.0/users?$top=1&$select=id", &out)
+	return err
 }
 
 // Get loads one user by object ID.
@@ -162,9 +184,11 @@ func (l LocalDirectory) Get(ctx context.Context, oid string) (DirectoryUser, err
 }
 
 // SyncPrincipals refreshes snapshots daily and marks grants of disabled or
-// deleted users stale (SPEC §3.2). Stale grants do not authorize.
-func SyncPrincipals(ctx context.Context, db *store.DB, dir Directory, log *slog.Logger) error {
-	rows, err := db.Query(ctx, `SELECT DISTINCT p.id, p.object_id FROM principals p JOIN grants g ON g.principal_id = p.id WHERE g.revoked_at IS NULL`)
+// deleted users stale (SPEC §3.2). Stale grants do not authorize. Only the
+// principals of issuer (the configured tenant) are synced.
+func SyncPrincipals(ctx context.Context, db *store.DB, dir Directory, issuer string, log *slog.Logger) error {
+	rows, err := db.Query(ctx, `SELECT DISTINCT p.id, p.object_id FROM principals p JOIN grants g ON g.principal_id = p.id
+		WHERE g.revoked_at IS NULL AND p.issuer = $1`, issuer)
 	if err != nil {
 		return err
 	}
@@ -244,4 +268,68 @@ func SyncPrincipals(ctx context.Context, db *store.DB, dir Directory, log *slog.
 		}
 	}
 	return nil
+}
+
+// Directory availability (entra mode). Probe intervals: at start, then hourly.
+const directoryProbeEvery = time.Hour
+
+func (s *Server) setDirectoryDown(down bool, err error) {
+	if s.directoryDown.Swap(down) == down {
+		return
+	}
+	if down {
+		s.Log.Warn("Microsoft Graph is not available: people search falls back to entering an object ID and the daily grant sync is skipped; grant User.ReadBasic.All to the server's identity",
+			"err", err)
+	} else {
+		s.Log.Info("Microsoft Graph is available again")
+	}
+}
+
+// DirectoryAvailable reports whether the last Graph probe succeeded.
+func (s *Server) DirectoryAvailable() bool { return !s.directoryDown.Load() }
+
+// WatchDirectory probes the directory at start and every hour (entra mode
+// only; a directory that cannot probe is taken as available).
+func (s *Server) WatchDirectory(ctx context.Context) {
+	p, ok := s.Directory.(DirectoryProber)
+	if !s.entra() || !ok {
+		return
+	}
+	t := time.NewTicker(directoryProbeEvery)
+	defer t.Stop()
+	for {
+		cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		err := p.Probe(cctx)
+		cancel()
+		if ctx.Err() != nil {
+			return
+		}
+		// Only a refusal marks the directory down; a network error is
+		// retried at the next probe without changing the state.
+		if err == nil || errors.Is(err, ErrDirectoryUnavailable) {
+			s.setDirectoryDown(err != nil, err)
+		} else {
+			s.Log.Warn("Microsoft Graph probe failed", "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// AuthWarnings are the Needs-attention items of sign-in: Entra settings
+// ignored in local mode (local-auth decision 7), and Graph unavailable.
+func (s *Server) AuthWarnings(entraIgnored bool) []inventory.AttentionItem {
+	var out []inventory.AttentionItem
+	if entraIgnored {
+		out = append(out, inventory.AttentionItem{Kind: "entra_ignored", Severity: "warn", Label: "Sign-in mode",
+			Detail: "Entra ID settings are set but auth.mode is local; set auth.mode: entra to sign in with Entra ID", Link: "/settings"})
+	}
+	if s.entra() && s.directoryDown.Load() {
+		out = append(out, inventory.AttentionItem{Kind: "graph_unavailable", Severity: "warn", Label: "Microsoft Graph",
+			Detail: "User.ReadBasic.All is missing: people search and the daily grant sync are off", Link: "/settings"})
+	}
+	return out
 }
