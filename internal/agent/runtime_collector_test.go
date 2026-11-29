@@ -315,3 +315,23 @@ func TestRuntimeCollectorCountsDroppedBatches(t *testing.T) {
 		t.Fatalf("last batch %+v (of %d)", last, len(msgs))
 	}
 }
+
+func TestRuntimeCollectorSendsBaselinePairs(t *testing.T) {
+	now := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+	sent := &sentMessages{}
+	c := newTestCollector(t, now, &fakeLogs{stream: map[string]string{}}, sent, nil)
+	c.flushBaseline()
+	if len(sent.all()) != 0 {
+		t.Fatal("an empty baseline delta was sent")
+	}
+	c.mu.Lock()
+	for _, exe := range []string{"/bin/ls", "/bin/cat"} {
+		c.pipe.Ingest("worker", falcoLine(t, BaselineRule, idA[:12], exe, now, map[string]any{"proc.exepath": exe, "proc.pexepath": "/bin/sh"}), now)
+	}
+	c.mu.Unlock()
+	c.flushBaseline()
+	msgs := sent.all()
+	if len(msgs) != 1 || len(msgs[0].GetBaselineDelta().GetPairs()) != 2 {
+		t.Fatalf("baseline delta %+v", msgs)
+	}
+}

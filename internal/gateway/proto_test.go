@@ -194,6 +194,9 @@ func TestRuntimeProtoCarriesNoRawCommandLines(t *testing.T) {
 		"SensorStatus":       {"node", "state", "reason", "falco_version", "engine", "rule_layers", "kernel_version"},
 		"RuntimeRuleLayer":   {"file", "sha256"},
 		"SensorStatusReport": {"sensors"},
+		"BaselinePair": {"namespace", "workload_kind", "workload_name", "image_digest", "exe_path", "parent_exe_path", "redacted_cmdline",
+			"cmdline_truncated", "first_seen_unix_nano", "node", "pod", "container"},
+		"BaselineDelta": {"pairs", "dropped"},
 	}
 	for name, fields := range want {
 		m := fd.Messages().ByName(protoreflect.Name(name))

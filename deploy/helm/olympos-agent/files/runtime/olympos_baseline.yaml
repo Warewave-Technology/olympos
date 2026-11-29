@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# The process baseline layer (docs/design/runtime-security.md › Process
+# baseline). Loaded only with runtime.baseline.enabled. It matches every
+# program a container starts: the agent never sends these as events, it
+# keeps the (program, parent program) pairs per workload and image and sends
+# only new pairs. The server learns them and opens an incident for a new one.
+
+- required_engine_version: 0.57.0
+
+- required_plugin_versions:
+    - name: container
+      version: 0.4.0
+
+- rule: Olympos baseline execution
+  desc: >
+    A program started in a container. Used by Olympos to learn which programs each workload runs; never shown as an
+    event by itself.
+  condition: spawned_process and container
+  output: Olympos baseline execution | exe=%proc.exepath parent_exe=%proc.pexepath
+  priority: DEBUG
+  tags: [olympos, olympos_baseline, container, process]
