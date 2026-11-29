@@ -1,0 +1,256 @@
+# Scheduled reports (spec addendum)
+
+Status: **planned for v0.6**. This is the owner's spec of 2026-11-29, received as `olympos-reports.zip`, with the
+decisions taken in review below. Mockups (Gruvbox palette, A4 sample pages in the light print palette):
+- [`reports-list.html`](reports-list.html): the list of schedules and archived reports;
+- [`reports-editor.html`](reports-editor.html): the report editor;
+- [`report-executive.html`](report-executive.html), [`report-backups.html`](report-backups.html),
+  [`report-security.html`](report-security.html): sample report pages;
+- [`report-email.html`](report-email.html): the sample email.
+
+## Decisions after review
+
+These change or settle parts of the spec below. Where they conflict, they win. The mockups are updated to them.
+
+1. **Milestone v0.6 [decided].**
+2. **The Runtime area waits for Falco [decided]**
+   ([#63](https://github.com/Warewave-Technology/olympos/issues/63), v0.5). Until then the executive summary has
+   no Runtime row and no Runtime tile; the fourth tile is *Restore-tested · 90 d*. Runtime rules are added with
+   the area.
+3. **"CIS score" is kube-bench [decided]**, the CIS benchmark Olympos already runs per node. A kubescape
+   *posture score* can be added later, under its own name.
+4. **Email by SMTP, not Microsoft Graph [decided].** This replaces §7.1. Slack and the archive ship first; email
+   is the last delivery step.
+   - **Config:** `reports.smtp` with `host`, `port`, `tls: starttls|implicit` (never plain), `username`,
+     `passwordRef` (a Key Vault secret, like the other credentials), `from` and `replyTo`. A certificate the
+     server cannot verify is refused.
+   - **Recipients:**
+     - email addresses in a configured `reports.allowedDomains`;
+     - when the Graph sync works (`User.ReadBasic.All`), also Entra people picked by search, stored by object
+       ID and resolved at send time;
+     - guests are refused either way, and mail-enabled groups are typed as addresses.
+
+     No Graph permission is needed for email.
+   - **Message:** the HTML body of the sample (inline CSS, no remote resources), a plain-text alternative and
+     the PDF. Above `reports.smtp.maxAttachmentBytes` (default 10 MB) the email links to the archived report
+     instead.
+   - **Delivery state:** *accepted by the SMTP server* per recipient, or *refused* (an SMTP 5xx at send time).
+     There is no bounce reading.
+   - **Security model:** an SMTP credential that can send as `from` is one more secret the server holds. A
+     compromised server can email aggregate data to the allowed domains. The security model says both.
+5. **No live "test send as a second mailbox" check [decided]**, and no `Mail.Send` scoping: it is not needed
+   with SMTP. A check that sends real email when it fails would reach someone.
+6. **Top actions come from the rule table below [draft, owner review].**
+7. **Archive and immutability.** Since #79 (v0.4.0), immutability is the storage owner's choice. The per-object
+   locks planned for v0.5 are the way to keep a report unchangeable for its tier, the new `report` tier (default
+   7 years). Without them a report is kept by a lifecycle rule only, and the docs say so. The tier needs its
+   lifecycle rule in Bicep and in the S3 docs.
+8. **A new Key Vault key, `olympos-report-signing`** (EC P-256, `sign`/`verify`), with the same pattern as
+   `olympos-manifest`:
+   - signing in Key Vault, and verification with the cached public key;
+   - the signature covers the manifest, which carries the SHA-256 of `report.json` and `report.pdf`;
+   - `keyvault.bicep`, the install docs and olympos-ansible create the key and its role.
+9. **PDF with Typst [Claude Code's choice, §4.3]:**
+   - one pinned binary, fetched and checksum-verified like trivy and clickhouse (`scripts/fetch-tools.sh`),
+     with the fonts self-hosted and embedded;
+   - headless Chromium was rejected because it adds about 300 MB to the image and a browser to the server.
+10. **Two templates, one snapshot.** `html/template` renders the UI view and the email, and a Typst template
+    renders the PDF. Both are versioned, and their version is stored in the snapshot. A test checks that the
+    HTML and the PDF text carry the same numbers from the same snapshot fields.
+11. **Metrics store.** `metrics_daily` is back-filled on first start from what the raw tables still hold: 30
+    days of synthetic runs, 400 days of hourly aggregates, and all backup runs. Periods before that show
+    *no data*, never zeros.
+12. **Delivery through the notification outbox**, with the same retries and the new events `report.sent` and
+    `report.failed`. Slack uses the existing app, which gains the `files:write` scope (documented).
+13. **A security-model change.** Report content reaches people with no Olympos login, and a `report-admin`
+    chooses the recipients. The release that ships reports therefore needs an RC and an independent review
+    (#60), and the report, delivery and signing files go on `scripts/security-model-paths.sh`.
+14. **Team ownership.** A `team` label on namespaces needs the agent to report namespace labels. This must stay
+    within the agent's current RBAC (SPEC: no new RBAC); if it does not, reports group by the cluster's `team`
+    label only.
+
+## Top actions: the rule table (draft)
+
+The rules are deterministic: the same snapshot always gives the same list.
+
+**When a rule fires.** A rule fires only when its area's status (§6 of the spec) is *Watch* or *Act*. An
+*On track* area adds no action.
+
+**Order.** Sort by:
+1. status, *Act* first;
+2. area, in this order: Change control, Recoverability, Backups, Security, Platform, Availability. Data loss
+   and integrity come first;
+3. the rule's number within the area;
+4. the number of affected objects, highest first;
+5. the first object's name, A–Z.
+
+Keep the first five. With none: "No actions this period."
+
+**Owner.**
+- The `team` label of the affected cluster (or namespace, once the agent reports it).
+- When several teams are affected: the team with the most objects, plus "+N teams".
+- No label: "Unassigned".
+- Process actions (marked *process* below) go to the definition's `process_owner` (default "Platform team").
+
+**Due date.**
+- *Act*: period end + 14 days.
+- *Watch*: the next report's send date.
+
+Both come from the period, not from the generation time, so they are reproducible.
+
+**Text.** Names in an action are capped at three, ordered production first (`env=prod` on the cluster), then by
+the rule's own order. Then "and N more".
+
+| Rule | Area | Fires when (from the snapshot) | Action text | Owner |
+|---|---|---|---|---|
+| C1 | Change control | ≥ 1 applied secret change without a second-person approval (should be impossible) | "Investigate {n} secret changes applied without approval: {paths}" | process |
+| C2 | Change control | ≥ 1 break-glass use, or a restore without approval | "Review break-glass use: {n} in {period}" | process |
+| C3 | Change control | ≥ 1 change made outside Olympos not marked reviewed | "Review {n} changes made outside Olympos: {vault paths}" | team of the vault's cluster |
+| R1 | Recoverability | targets with no successful restore in 90 days | "Restore-test {n} backups not tested in 90 days, starting with {names}" | team |
+| B1 | Backups | discovered targets with no enabled job | "Add backup jobs for {n} databases without one: {names}" | team |
+| B2 | Backups | targets that missed their RPO in the period | "Bring {n} databases back within their RPO: {name} (worst gap {gap} vs {rpo})" | team |
+| B3 | Backups | jobs whose last scheduled run failed or was missed, or with ≥ 2 failed/missed runs in the period | "Fix {n} failing backup jobs: {names}" | team |
+| S1 | Security | open critical CVEs with a fixed version | "Deploy fixes for {n} critical CVEs, starting with {image} → {fixed version}" | team of the workload's cluster |
+| S2 | Security | critical CVE MTTR above the Act/Watch threshold | "Critical fixes take {mttr} days against a target of {target}: review the patch process" | process |
+| S3 | Security | open credentials in ConfigMaps | "Move {n} credentials out of ConfigMaps: {namespaces}" | team |
+| S4 | Security | production namespaces without default-deny | "Add default-deny NetworkPolicies to {n} production namespaces: {names}" | team |
+| S5 | Security | stale grants not revoked, or guests holding approver roles | "Revoke {n} stale grants" / "Remove approver roles from {n} guests" | process |
+| P1 | Platform | clusters past Kubernetes end of life | "Upgrade {n} clusters off Kubernetes {versions} (end of life)" | team |
+| P2 | Platform | clusters reaching end of life within 90 days | "Plan upgrades of {n} clusters reaching end of life by {date}" | team |
+| A1 | Availability | customer-facing scenarios below their SLO | "Investigate {scenario} on {clusters}: {availability} against an SLO of {slo}" | team of the scenario's clusters |
+
+Runtime (Falco, #63) rules are added with the Runtime area.
+
+**Open points for the owner's review:**
+- the area order;
+- 14 days for *Act*;
+- whether process actions should name a person (the definition owner) instead of a team.
+
+## Milestones
+
+| # | Milestone | Content | Done when |
+|---|---|---|---|
+| A | Spec and design | this document and the six mockups | merged |
+| B | Metrics rollup | migrations: `metrics_daily`, `backup_jobs.target_rpo`, `scenarios.tier`/`slo_target`; nightly leader job; back-fill; table-driven tests per definition of spec §5, with the edge cases of spec §10 | every spec §5 metric (except Runtime) from fixtures |
+| C | Snapshot and HTML | `report_definitions`, `report_runs` (append-only), the scheduler (period in the definition's timezone, late runs); the snapshot collector; status by thresholds; lead sentence and Top actions by rules; HTML templates | same snapshot → byte-identical HTML; late-run test |
+| D | PDF | Typst pinned in `fetch-tools.sh`, server image, packages; Typst templates; fonts | identical PDF text for a snapshot; image size noted |
+| E | Sign and archive | key `olympos-report-signing` (Bicep, install docs, olympos-ansible); manifest signing and verification; archive to a destination under `reports/<id>/<period>/` with a `report` tier; viewing from the archive only | a changed `report.json` is refused; a view after the data changed shows the archived numbers |
+| F | UI | Reports in the sidebar: Schedules and Archive tabs, the editor, the archived report view; role `report-admin` with its scope rule | UI tests; scope test (`team=payments` cannot make an all-cluster report) |
+| G | Delivery | Slack (summary blocks + PDF) first, then SMTP email (decision 4): allowed domains, guests refused, attachment limit with archive link above it | SMTP test server tests; canary test (no secrets in JSON, PDF, email or Slack) |
+| H | Lab and release | e2e: monthly executive report with a shortened period in the lab, PDF + SMTP (Mailpit) + Slack + archive; docs tour screenshots; security review; RC; focused lab test plan | release rule (#60) passes |
+
+Order: A → B → C → D and E (parallel) → F → G → H. Runtime is added once #63 has landed.
+
+SPEC (§8, §14, §15, §18), `docs/spec-changes.md` and `docs/security-model.md` change in the milestone that implements each part, as they did for #62.
+
+## The owner's spec (as received)
+
+> Owner decisions **[decided]**: audience **CTO and management**; reports in **English**; email via **Microsoft Graph**.
+> Mockups: `docs/design/reports-list.html`, `reports-editor.html`, sample pages `report-executive.html`, `report-backups.html`, `report-security.html`, and `report-email.html`. Same rules as SPEC §15. Sample report pages are A4 and use the light (print) palette below.
+
+---
+
+### 1. Goals
+- Leadership gets a short, regular, trustworthy summary: **status, change since last period, what to do next**.
+- Numbers are **reproducible**: fixed definitions (§5), thresholds decide colours (§6), and every report is a **frozen, signed snapshot** of its period.
+- Reports double as **audit evidence** (change approvals, access review), archived to immutable storage.
+- No secrets, no raw command lines, no credential material in any report, email or Slack message.
+
+### 2. Report types (v1)
+| Type | Default cadence | Content |
+|---|---|---|
+| **Executive summary** | Monthly | One page: plain-language lead sentence; 4 KPI tiles; status by area (Backups, Recoverability, Availability, Security, Runtime, Platform, Change control) with RAG + change vs previous period; **Top 5 actions** (owner team, due date); two 6-period trends. Pages 2–3 are the Backups and Security sections below; page 4 definitions. |
+| **Backups & recoverability** | Weekly or monthly | Coverage, run success (ok/partial/failed/missed), RPO met, restore-tested in 90 days, needs-attention table, restores per period, storage and egress estimate, by-engine table. |
+| **Security & compliance** | Monthly or quarterly | Critical CVE MTTR, fixable criticals, CVE trend, riskiest images, policy violations, CIS score by cluster, **change and access evidence** (secret changes with second-person approval, changes outside Olympos, restore requests and break-glass, access review, credentials in ConfigMaps, namespaces without default-deny), runtime incidents. |
+
+Later (data already exists): **Availability** (synthetic SLOs, incidents, MTTR by scenario/cluster) and **Platform lifecycle** (versions, EOL within 90 days, skew, capacity, agent/probe health). The editor shows them as "Later".
+
+### 3. Data model
+```
+report_definitions(id, name, type[executive|backups|security], scope_selector, cadence[weekly|monthly|quarterly],
+                   send_day, send_time, timezone, thresholds jsonb, recipients jsonb /*entra object ids + display snapshot*/,
+                   email bool, attach_pdf bool, slack_channel_id null, archive_destination_id, owner_principal_id,
+                   enabled, created_at, updated_at)
+report_runs(id, definition_id, period_start, period_end, status[queued|rendering|sent|partial|failed],
+            generated_at, data_sha256, pdf_sha256, signature, archive_path, late bool, error)        -- append-only
+report_deliveries(run_id, channel[email|slack], recipient, status[accepted|failed], detail, at)
+metrics_daily(day, cluster_id, metric, value numeric, dims jsonb)                                    -- 25 months
+```
+- **`metrics_daily`** is a nightly rollup (leader job) of everything reports need. Trends come from it, not from raw tables, so they survive raw retention (runs 30 days, events 30 days). Back-fill from existing tables on first run where data exists.
+- New fields needed by the definitions:
+  - `backup_jobs.target_rpo` (duration; default = 1.5 × schedule interval, editable in the wizard).
+  - `scenarios.tier[customer_facing|internal]` and `scenarios.slo_target` (default 99.9 %).
+  - Team ownership: label key **`team`** on clusters and (via agent inventory) on workloads/namespaces; reports group "owner" by it, else "Unassigned".
+
+### 4. Generation pipeline
+1. **Schedule** (leader, same scheduler as backups): due definitions create a `report_runs` row for the **previous full period** in the definition's timezone (monthly = previous calendar month, weekly = previous Mon–Sun, quarterly = previous quarter). If Olympos was down at send time, the run is created on start and marked `late`.
+2. **Collect** a single JSON **data snapshot** for the period and scope from `metrics_daily` plus current state where the definition says "at period end". All numbers in the report come from this JSON.
+3. **Render** HTML (UI view) and PDF from the same JSON with versioned templates (`report_template_version` stored in the JSON).
+   - PDF engine: Claude Code chooses and explains. Preferred: a small pinned renderer such as **Typst** (single binary, good typography, no browser) over headless Chromium (image size). Fonts embedded (Inter, Space Grotesk, JetBrains Mono — self-hosted, same licence checks as the web UI).
+4. **Sign & archive**: `manifest = {definition, period, data_sha256, pdf_sha256, template_version, generated_at}` signed with a Key Vault key **`olympos-report-signing`** (separate from HMAC and backup-manifest keys). Write `report.json`, `report.pdf`, `manifest.json` + signature to the definition's archive destination under `reports/<definition-id>/<period>/`, tagged with a long retention tier (default 7 years; immutability per destination policy).
+5. **Deliver** (§7). Delivery failures do not change the snapshot; retries via the outbox.
+6. Viewing an archived report in the UI renders from the archived `report.json` (verifying the signature first) — never from live data.
+
+**Determinism:** the lead sentence and the "Top actions" list are generated by **rules**, not by an LLM: same snapshot → same text. Text templates live with the report templates.
+
+### 5. Metric definitions (printed on the definitions page)
+| Metric | Definition |
+|---|---|
+| Backup run success | succeeded runs ÷ (succeeded + partial + failed + missed) scheduled runs in the period; dry runs and manual tests excluded. Partial is not success. |
+| Coverage | discovered backup targets (not `gone`) with ≥ 1 enabled job ÷ all discovered targets, at period end. |
+| RPO met | targets whose longest gap between consecutive successful copies (any destination) during the period ≤ `target_rpo`. |
+| Restore-tested (90 d) | targets with ≥ 1 successful restore (any target) from one of their backups in the 90 days before period end. |
+| Availability | passed ÷ (passed + failed) runs of `customer_facing` scenarios; probe-offline and skipped runs excluded. |
+| SLO met | availability ≥ `slo_target` per scenario. |
+| Critical CVE MTTR | mean of (resolved − first seen) for critical CVEs in running images resolved during the period; resolved = no running digest has it. |
+| Fixable criticals | open critical CVEs with a fixed version available, at period end. |
+| Policy violations | open Kyverno failures at period end. |
+| CIS score | mean kubescape compliance score of the latest run per cluster in the period. |
+| Secret changes approved | applied change requests ÷ applied changes (incl. drift-detected changes outside Olympos). |
+| Access review | principals with active grants at period end; grants added/removed in period; stale grants; guests with approver roles. |
+| Runtime incidents | incidents opened in period by severity; time to acknowledge (median). |
+| EOL | cluster API minor version past upstream end of life at period end; "EOL within 90 days" uses the built-in EOL table. |
+
+### 6. Thresholds and status
+- Each area's status is computed only from the definition's thresholds (defaults below, editable per report). Labels are **On track / Watch / Act** (never colour alone).
+- Defaults: backup success Watch < 99 %, Act < 97 %; untested backups Watch > 0, Act > 20 %; availability Watch < 99.95 %, Act < SLO; critical CVE MTTR Watch > 5 d, Act > 7 d; platform Watch = EOL within 90 days, Act ≥ 1 past EOL; change control Watch ≥ 1 change outside Olympos, Act ≥ 1 unapproved applied change (should be impossible) or break-glass.
+- "vs previous period" uses the previous snapshot's JSON when available, else `metrics_daily`.
+
+### 7. Delivery
+#### 7.1 Email via Microsoft Graph [decided]
+- Send as a dedicated mailbox (e.g. `olympos@contoso.com`) with `POST /users/{mailbox}/sendMail`, using the server's Managed Identity (or the app registration) with Graph application permission **`Mail.Send`**.
+- **MUST:** restrict that permission to the Olympos mailbox only (Exchange Online *RBAC for Applications* management scope, or an *ApplicationAccessPolicy*). Without it, `Mail.Send` can send as any mailbox in the tenant. `docs/install.md` gives the exact PowerShell; `check-config -db` warns when a test send as a second mailbox succeeds (optional check, documented).
+- Recipients: Entra users and mail-enabled groups picked in the UI via Graph search, stored by object ID; resolved to addresses at send time. **External addresses are refused** (tenant domains only).
+- Message: HTML body with inline CSS and no remote resources (sample: `report-email.html`), plain-text alternative, PDF attachment; ≤ 3 MB attached directly, larger via a draft + upload session. Subject pattern: `Olympos · <period> <report name> — <N> areas need action` (or "all on track").
+- Delivery status: "accepted by Graph" per recipient. Bounce tracking (reading NDRs) is optional and off by default (would need `Mail.ReadBasic` on the same mailbox, also scoped).
+
+#### 7.2 Slack (optional per report)
+Summary blocks (area, status, one line each) + PDF upload (`files.uploadV2`; adds the `files:write` scope to the Slack app; documented).
+
+### 8. Access and safety
+- New role **`report-admin`**: create/edit report definitions. A report's scope can never exceed the creator's own scope; global admins can create all-cluster reports.
+- Recipients see the report content regardless of their Olympos grants (they may have no login); therefore report content is limited to the fields in this spec: names of clusters/namespaces/workloads/databases/images and aggregate numbers. Never secret values, credentials, redacted or raw command lines, response bodies or IPs of external parties beyond what the incident title needs.
+- Every create/edit/delete/send-test → activity log. Test sends go only to the requesting user.
+
+### 9. UI
+| File | Screen |
+|---|---|
+| `reports-list.html` | Sidebar **Reports** (after Monitoring). Tabs *Schedules* / *Archive*. Schedules: name, type, scope, schedule, recipients (people, groups, Slack), last sent (with delivery state), next, edit. Recent reports: generated, report, period, **signature verified**, size, delivery, View / PDF. |
+| `reports-editor.html` | Type cards (Executive, Backups, Security; Availability and Platform "Later"), name, scope (label chips, live cluster count), schedule (weekly/monthly/quarterly, day/time, timezone, covered period, next run), thresholds table, recipients (Entra people/groups), email + PDF / Slack toggles, sender note, archive destination and signing, live preview thumbnail, *Send test to me*, *Preview*. |
+| `report-executive.html` | Sample page 1 (A4). |
+| `report-backups.html` | Sample page 2. |
+| `report-security.html` | Sample page 3. |
+| `report-email.html` | Sample email. |
+
+Print palette (light Gruvbox): paper `#fbf1c7`, panels `#f2e5bc`, text `#3c3836`/`#282828`, muted `#7c6f64`, On track `#e3e3a6`/`#5f5c0a`, Watch `#f5dba0`/`#7a5410`, Act `#f3c1b3`/`#7c0e0e`, accent `#af3a03`, info `#458588`. Logo: light variant.
+
+### 10. Tests and acceptance
+- **Metrics:** table-driven tests per definition in §5 on fixture data (edge cases: missed runs, partial, retried copies, restore from another target, probe offline).
+- **Determinism:** same snapshot → byte-identical HTML and identical PDF text; lead sentence and actions stable.
+- **Snapshot integrity:** viewing an archived report after changing underlying data shows the archived numbers; a modified `report.json` fails signature verification and is not shown.
+- **Graph:** integration against a Graph mock: attachment ≤ 3 MB and > 3 MB paths, external recipient refused, retries; docs-tested PowerShell for the mailbox scope.
+- **Scope:** a `report-admin` scoped to `team=payments` cannot create an all-cluster report; report contains no data from other clusters.
+- **Content safety:** canary values (secrets, command lines) in the lab never appear in report JSON, PDF, email or Slack payloads.
+- **Late runs:** server down at send time → report generated on start, marked late, covers the right period.
+- e2e: monthly executive report for the lab generated with a shortened period, PDF + email (Graph mock) + Slack + archive verified.
+- Update SPEC: §8 tables, §14 events (`report.sent`, `report.failed`), §15 screens, §18 checklist lines above; `docs/security-model.md` (Graph `Mail.Send` scoping).

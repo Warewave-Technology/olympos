@@ -49,5 +49,6 @@ screenshot, no Azure account needed.
 
 `docs/design/` holds the HTML mockups the UI was built from and the designs of features in progress
 ([destination groups](design/destination-groups.md), [restore from the UI](design/ui-restore.md),
-[synthetic monitoring](design/synthetic-monitoring.md), [native ClickHouse backups](design/clickhouse-native.md)),
-with the decisions taken while building them; they are not user documentation.
+[synthetic monitoring](design/synthetic-monitoring.md), [native ClickHouse backups](design/clickhouse-native.md),
+[scheduled reports](design/scheduled-reports.md), planned for v0.6), with the decisions taken while building them;
+they are not user documentation.

@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Olympos — Report — backups and recoverability</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Space+Grotesk:wght@600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap">
+<style>
+body{margin:0;background:#d5c4a1}
+.pg{width:794px;height:1123px;box-sizing:border-box;padding:46px 52px 36px;background:#fbf1c7;color:#3c3836;font-family:Inter,system-ui,sans-serif;display:flex;flex-direction:column;gap:18px}
+.h1{font-family:'Space Grotesk',Inter,sans-serif;font-weight:700;font-size:28px;letter-spacing:-.02em;margin:0;color:#282828}
+.h2{font-size:13px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#7c6f64;margin:0}
+.sub{font-size:12px;color:#665c54}
+.rag{display:inline-flex;align-items:center;gap:6px;font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;padding:3px 8px;border-radius:4px;white-space:nowrap}
+.g{background:#e3e3a6;color:#5f5c0a}.a{background:#f5dba0;color:#7a5410}.r{background:#f3c1b3;color:#7c0e0e}
+.tab{width:100%;border-collapse:collapse;font-size:11.5px}
+.tab th{text-align:left;font-weight:600;color:#7c6f64;padding:6px 8px;border-bottom:1.5px solid #bdae93;font-size:10.5px;text-transform:uppercase;letter-spacing:.04em}
+.tab td{padding:7px 8px;border-bottom:1px solid #e0d2a8;vertical-align:top}
+.kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.kp{background:#f2e5bc;border-radius:8px;padding:12px 14px}
+.kp .l{font-size:10.5px;text-transform:uppercase;letter-spacing:.05em;color:#7c6f64}
+.kp .n{font-family:'Space Grotesk',Inter,sans-serif;font-size:26px;font-weight:700;color:#282828;margin-top:4px}
+.kp .d{font-size:11px;margin-top:2px}
+.up{color:#7c0e0e}.dn{color:#5f5c0a}
+.mono{font-family:'JetBrains Mono',monospace;font-size:10.5px}
+.foot{margin-top:auto;display:flex;justify-content:space-between;gap:12px;font-size:10px;color:#7c6f64;border-top:1px solid #d5c4a1;padding-top:10px}
+.act{display:grid;grid-template-columns:22px minmax(0,1fr) 110px 70px;gap:8px;font-size:12px;padding:7px 0;border-bottom:1px solid #e0d2a8;align-items:baseline}
+.act .i{font-family:'Space Grotesk',sans-serif;font-weight:700;color:#af3a03}
+.bars{display:flex;align-items:flex-end;gap:6px;height:70px}
+.bars div{flex:1 1 0;border-radius:3px 3px 0 0}
+.bl{display:flex;gap:6px;font-size:9.5px;color:#7c6f64}.bl span{flex:1 1 0;text-align:center}
+</style>
+</head>
+<body>
+<div class="pg">
+<div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 16px"><div><div class="h2">November 2026 · page 2</div><h1 class="h1" style="margin-top: 6px">Backups and recoverability</h1></div><div style="display: flex; align-items: center; gap: 8px"><svg width="26" height="26" viewBox="18 26 84 78" aria-hidden="true"><path d="M35.75 60.00 47.88 67.00 35.75 74.00 23.63 67.00Z" fill="#665c54"/><path d="M23.63 67.00 35.75 74.00 35.75 88.00 23.63 81.00Z" fill="#504945"/><path d="M35.75 74.00 47.88 67.00 47.88 81.00 35.75 88.00Z" fill="#3c3836"/><path d="M60.00 60.00 72.12 67.00 60.00 74.00 47.88 67.00Z" fill="#665c54"/><path d="M47.88 67.00 60.00 74.00 60.00 88.00 47.88 81.00Z" fill="#504945"/><path d="M60.00 74.00 72.12 67.00 72.12 81.00 60.00 88.00Z" fill="#3c3836"/><path d="M84.25 60.00 96.37 67.00 84.25 74.00 72.12 67.00Z" fill="#665c54"/><path d="M72.12 67.00 84.25 74.00 84.25 88.00 72.12 81.00Z" fill="#504945"/><path d="M84.25 74.00 96.37 67.00 96.37 81.00 84.25 88.00Z" fill="#3c3836"/><path d="M47.88 46.00 60.00 53.00 47.88 60.00 35.75 53.00Z" fill="#665c54"/><path d="M35.75 53.00 47.88 60.00 47.88 74.00 35.75 67.00Z" fill="#504945"/><path d="M47.88 60.00 60.00 53.00 60.00 67.00 47.88 74.00Z" fill="#3c3836"/><path d="M72.12 46.00 84.25 53.00 72.12 60.00 60.00 53.00Z" fill="#665c54"/><path d="M60.00 53.00 72.12 60.00 72.12 74.00 60.00 67.00Z" fill="#504945"/><path d="M72.12 60.00 84.25 53.00 84.25 67.00 72.12 74.00Z" fill="#3c3836"/><path d="M60.00 32.00 72.12 39.00 60.00 46.00 47.88 39.00Z" fill="#d79921"/><path d="M47.88 39.00 60.00 46.00 60.00 60.00 47.88 53.00Z" fill="#b57614"/><path d="M60.00 46.00 72.12 39.00 72.12 53.00 60.00 60.00Z" fill="#8f5a0a"/><path d="M24 99H96" stroke="#d65d0e" stroke-width="4" stroke-linecap="round"/></svg><span style="font-family: 'Space Grotesk', sans-serif; font-weight: 700; font-size: 18px; color: #3c3836">olympos</span></div></div>
+<div class="kpis">
+<div class="kp"><div class="l">Coverage</div><div class="n">35 / 38</div><div class="d">92 % of discovered databases</div></div>
+<div class="kp"><div class="l">Run success</div><div class="n">97.8 %</div><div class="d">4,119 ok · 61 partial · 32 failed</div></div>
+<div class="kp"><div class="l">RPO met</div><div class="n">33 / 35</div><div class="d">2 targets missed their RPO</div></div>
+<div class="kp"><div class="l">Restore-tested · 90 d</div><div class="n">27 / 38</div><div class="d up">11 never tested</div></div>
+</div>
+<div>
+<div class="h2" style="margin-bottom: 6px">Needs attention</div>
+<table class="tab">
+<thead><tr><th>Database</th><th>Cluster</th><th>Issue</th><th style="width: 92px">Target RPO</th><th style="width: 100px">Worst gap</th></tr></thead>
+<tbody>
+<tr><td class="mono">billing-replica-pg</td><td class="mono">prod-aks-weu-02</td><td>No backup job</td><td class="mono">—</td><td class="mono">never backed up</td></tr>
+<tr><td class="mono">events-ch-2</td><td class="mono">eks-fra-data</td><td>No backup job</td><td class="mono">—</td><td class="mono">never backed up</td></tr>
+<tr><td class="mono">mes-pg</td><td class="mono">onprem-factory-01</td><td>No backup job</td><td class="mono">—</td><td class="mono">never backed up</td></tr>
+<tr><td class="mono">metrics-ch</td><td class="mono">oke-fra-erp</td><td>RPO missed: SAS expired for 2 days</td><td class="mono">24 h</td><td class="mono" style="color: #7c0e0e">61 h</td></tr>
+<tr><td class="mono">orders-pg</td><td class="mono">prod-aks-weu-01</td><td>RPO missed once (agent offline)</td><td class="mono">6 h</td><td class="mono" style="color: #7c0e0e">9 h</td></tr>
+<tr><td class="mono">billing-pg</td><td class="mono">prod-aks-weu-02</td><td>Never restore-tested</td><td class="mono">24 h</td><td class="mono">ok</td></tr>
+</tbody></table>
+<div class="sub" style="margin-top: 6px">+ 10 more backups never restore-tested in 90 days (list in the archive appendix).</div>
+</div>
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px">
+<div><div class="h2" style="margin-bottom: 8px">Restores tested per month</div><div class="bars" role="img" aria-label="trend"><div style="height: 22%; background: #a89984" title="Jun"></div><div style="height: 33%; background: #a89984" title="Jul"></div><div style="height: 33%; background: #a89984" title="Aug"></div><div style="height: 55%; background: #a89984" title="Sep"></div><div style="height: 77%; background: #a89984" title="Oct"></div><div style="height: 100%; background: #79740e" title="Nov"></div></div><div class="bl"><span>Jun</span><span>Jul</span><span>Aug</span><span>Sep</span><span>Oct</span><span>Nov</span></div></div>
+<div><div class="h2" style="margin-bottom: 8px">Backup storage, TB</div><div class="bars" role="img" aria-label="trend"><div style="height: 70%; background: #a89984" title="Jun"></div><div style="height: 75%; background: #a89984" title="Jul"></div><div style="height: 80%; background: #a89984" title="Aug"></div><div style="height: 87%; background: #a89984" title="Sep"></div><div style="height: 95%; background: #a89984" title="Oct"></div><div style="height: 100%; background: #458588" title="Nov"></div></div><div class="bl"><span>Jun</span><span>Jul</span><span>Aug</span><span>Sep</span><span>Oct</span><span>Nov</span></div><div class="sub" style="margin-top: 6px">4.1 TB, +6 % vs Oct · est. egress cost $41 this month</div></div>
+</div>
+<div>
+<div class="h2" style="margin-bottom: 6px">By engine</div>
+<table class="tab">
+<thead><tr><th>Engine</th><th style="text-align: right">Targets</th><th style="text-align: right">Success</th><th style="text-align: right">Median duration</th><th style="text-align: right">Restore-tested</th></tr></thead>
+<tbody>
+<tr><td>PostgreSQL</td><td style="text-align: right">24</td><td style="text-align: right">99.1 %</td><td style="text-align: right">6 m 40 s</td><td style="text-align: right">19 / 24</td></tr>
+<tr><td>ClickHouse</td><td style="text-align: right">8</td><td style="text-align: right">93.0 %</td><td style="text-align: right">18 m 05 s</td><td style="text-align: right">4 / 8</td></tr>
+<tr><td>Vault / OpenBao</td><td style="text-align: right">6</td><td style="text-align: right">100 %</td><td style="text-align: right">11 s</td><td style="text-align: right">4 / 6</td></tr>
+</tbody></table>
+</div>
+<div class="foot"><span>Contoso · All clusters (14) · generated Dec 01 2026 08:00 Europe/Istanbul</span><span class="mono">Signed · sha256 3f9a…c21e · archived immutable</span><span>Page 2 of 4</span></div>
+</div>
+</body>
+</html>
