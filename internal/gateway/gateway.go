@@ -64,6 +64,7 @@ type Hooks struct {
 	// Runtime detection (docs/design/runtime-security.md).
 	RuntimeEvents func(ctx context.Context, clusterID uuid.UUID, b *pb.RuntimeEventBatch) error
 	SensorStatus  func(ctx context.Context, clusterID uuid.UUID, r *pb.SensorStatusReport) error
+	BaselineDelta func(ctx context.Context, clusterID uuid.UUID, d *pb.BaselineDelta) error
 	// Seen is called (throttled) whenever traffic arrives from an agent.
 	Seen func(ctx context.Context, clusterID uuid.UUID)
 }
