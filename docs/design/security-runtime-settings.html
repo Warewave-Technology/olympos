@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Olympos — Runtime sensors and exceptions</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Space+Grotesk:wght@600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap">
+<style>
+body{margin:0;background:#1d2021}
+a{color:#83a598}a:hover{color:#8ec07c}
+.nav a{display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border-radius:7px;color:#bdae93;text-decoration:none;font-size:14px;min-height:20px}
+.nav a:hover{background:#32302f;color:#ebdbb2}
+.nav a.on{background:#3c3836;color:#fbf1c7}
+.card{background:#282828;border:1px solid #3c3836;border-radius:10px}
+.t{width:100%;border-collapse:collapse;font-size:13px}
+.t th{text-align:left;font-weight:500;color:#a89984;padding:10px 14px;border-bottom:1px solid #3c3836;font-size:11.5px;text-transform:uppercase;letter-spacing:.05em;white-space:nowrap}
+.t td{padding:12px 14px;border-bottom:1px solid #3c3836;color:#ebdbb2;white-space:nowrap}
+.t tr.sel td{background:#32302f}
+.mono{font-family:'JetBrains Mono',monospace;font-size:12.5px}
+.badge{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:999px;font-size:12px;font-weight:500;white-space:nowrap}
+.ok{background:#2f3317;color:#b8bb26}.warn{background:#3d3014;color:#fabd2f}.crit{background:#3c1f1e;color:#fc7f6f}.info{background:#273436;color:#83a598}.mute{background:#3c3836;color:#d5c4a1}
+.btn{font:inherit;font-size:13px;font-weight:500;padding:9px 16px;border-radius:7px;border:1px solid #504945;background:#3c3836;color:#ebdbb2;cursor:pointer;min-height:40px;display:inline-flex;align-items:center;justify-content:center;gap:8px;text-decoration:none;box-sizing:border-box}
+.btn:hover{color:#fbf1c7}
+.btn.pri{background:#d79921;border-color:#d79921;color:#1d2021}
+.btn.danger{background:#351a19;border-color:#cc241d;color:#fc7f6f}
+.btn.sm{min-height:32px;padding:5px 11px;font-size:12.5px}
+.in{font:inherit;font-size:13px;background:#1d2021;border:1px solid #504945;border-radius:7px;color:#ebdbb2;padding:10px 12px;box-sizing:border-box;min-height:40px;width:100%}
+.lbl{display:block;font-size:12px;color:#a89984;margin-bottom:6px}
+.muted{color:#a89984}
+.opt{display:flex;gap:12px;align-items:flex-start;padding:14px;border:1px solid #504945;border-radius:8px;font-size:13px;cursor:pointer}
+.opt.on{border-color:#d79921;background:#32302f}
+.step{display:flex;gap:12px;align-items:flex-start;padding:12px;border-radius:8px;font-size:13px}
+.step.on{background:#3c3836}
+.num{flex:0 0 26px;height:26px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:600;border:1px solid #504945;color:#bdae93}
+.done .num{background:#2f3317;border-color:#98971a;color:#b8bb26}
+.on .num{background:#d79921;border-color:#d79921;color:#1d2021}
+.side a{display:block;padding:9px 12px;border-radius:7px;color:#bdae93;text-decoration:none;font-size:14px}
+.side a.on{background:#3c3836;color:#fbf1c7}
+.chip{display:inline-block;padding:2px 8px;border-radius:5px;background:#3c3836;font-family:'JetBrains Mono',monospace;font-size:12px;color:#d5c4a1;margin:2px 4px 2px 0}
+.code{font-family:'JetBrains Mono',monospace;font-size:12.5px;line-height:1.6;background:#1d2021;border:1px solid #3c3836;border-radius:8px;padding:14px 16px;color:#ebdbb2;white-space:pre-wrap;word-break:break-all;margin:0}
+.k{font-size:12px;color:#a89984;text-transform:uppercase;letter-spacing:.05em}
+.v{font-size:30px;font-weight:600;color:#fbf1c7}
+.tabs{display:flex;gap:4px;border-bottom:1px solid #3c3836;flex-wrap:wrap}
+.tabs a{padding:10px 14px;color:#bdae93;text-decoration:none;font-size:14px;border-bottom:2px solid transparent;margin-bottom:-1px;display:inline-flex;gap:8px;align-items:center}
+.tabs a.on{color:#fbf1c7;border-bottom-color:#fabd2f}
+.pills{display:flex;gap:8px;flex-wrap:wrap}
+.pill{font:inherit;font-size:13px;padding:6px 12px;border-radius:999px;border:1px solid #504945;background:transparent;color:#bdae93;cursor:pointer;min-height:32px}
+.pill.on{background:#3c3836;color:#fbf1c7;border-color:#665c54}
+.banner{display:flex;gap:12px;align-items:flex-start;padding:12px 16px;border-radius:8px;font-size:13px;border:1px solid #b57614;background:#3d3014;color:#ebdbb2}
+.h2{margin:0;font-size:15px;font-weight:600}
+.cmd{font-family:'JetBrains Mono',monospace;font-size:12.5px;color:#d5c4a1;max-width:300px;overflow:hidden;text-overflow:ellipsis;display:inline-block;vertical-align:bottom}
+.red{color:#fe8019}
+.dl{display:grid;grid-template-columns:max-content 1fr;gap:8px 16px;font-size:13px;margin:0}
+.dl dt{color:#a89984}.dl dd{margin:0;min-width:0;overflow-wrap:anywhere}
+.tree{font-family:'JetBrains Mono',monospace;font-size:12.5px;line-height:1.9;background:#1d2021;border:1px solid #3c3836;border-radius:8px;padding:14px 16px;margin:0;white-space:pre;overflow-x:auto;color:#d5c4a1}
+.tree .hit{color:#fbf1c7;background:#3c1f1e;border-radius:4px;padding:1px 4px}
+.bars{display:flex;align-items:flex-end;gap:3px;height:64px}
+.bars span{flex:1;background:#504945;border-radius:2px 2px 0 0;min-height:2px}
+.bars span.e{background:#fc7f6f}
+.note{border-left:3px solid #504945;padding:2px 0 2px 12px;font-size:13px}
+</style>
+</head>
+<body>
+<div style="min-height: 1100px; display: flex; flex-wrap: wrap; font-family: Inter, system-ui, sans-serif; color: #ebdbb2; background: #1d2021">
+<nav class="nav" aria-label="Main" style="flex: 0 0 232px; box-sizing: border-box; padding: 20px 14px; border-right: 1px solid #3c3836; background: #282828; display: flex; flex-direction: column; gap: 4px">
+<div style="display: flex; align-items: center; gap: 10px; padding: 4px 8px 20px">
+<svg width="30" height="30" viewBox="18 26 84 78" aria-hidden="true"><path d="M35.75 60.00 47.88 67.00 35.75 74.00 23.63 67.00Z" fill="#ebdbb2"/><path d="M23.63 67.00 35.75 74.00 35.75 88.00 23.63 81.00Z" fill="#bdae93"/><path d="M35.75 74.00 47.88 67.00 47.88 81.00 35.75 88.00Z" fill="#7c6f64"/><path d="M60.00 60.00 72.12 67.00 60.00 74.00 47.88 67.00Z" fill="#ebdbb2"/><path d="M47.88 67.00 60.00 74.00 60.00 88.00 47.88 81.00Z" fill="#bdae93"/><path d="M60.00 74.00 72.12 67.00 72.12 81.00 60.00 88.00Z" fill="#7c6f64"/><path d="M84.25 60.00 96.37 67.00 84.25 74.00 72.12 67.00Z" fill="#ebdbb2"/><path d="M72.12 67.00 84.25 74.00 84.25 88.00 72.12 81.00Z" fill="#bdae93"/><path d="M84.25 74.00 96.37 67.00 96.37 81.00 84.25 88.00Z" fill="#7c6f64"/><path d="M47.88 46.00 60.00 53.00 47.88 60.00 35.75 53.00Z" fill="#ebdbb2"/><path d="M35.75 53.00 47.88 60.00 47.88 74.00 35.75 67.00Z" fill="#bdae93"/><path d="M47.88 60.00 60.00 53.00 60.00 67.00 47.88 74.00Z" fill="#7c6f64"/><path d="M72.12 46.00 84.25 53.00 72.12 60.00 60.00 53.00Z" fill="#ebdbb2"/><path d="M60.00 53.00 72.12 60.00 72.12 74.00 60.00 67.00Z" fill="#bdae93"/><path d="M72.12 60.00 84.25 53.00 84.25 67.00 72.12 74.00Z" fill="#7c6f64"/><path d="M60.00 32.00 72.12 39.00 60.00 46.00 47.88 39.00Z" fill="#fabd2f"/><path d="M47.88 39.00 60.00 46.00 60.00 60.00 47.88 53.00Z" fill="#d79921"/><path d="M60.00 46.00 72.12 39.00 72.12 53.00 60.00 60.00Z" fill="#b57614"/><path d="M24 99H96" stroke="#fe8019" stroke-width="4" stroke-linecap="round"/></svg>
+<span style="font-family: 'Space Grotesk', Inter, sans-serif; font-weight: 700; font-size: 20px; letter-spacing: -0.02em; color: #ebdbb2">olympos</span>
+</div>
+<a href="dashboard.html">Dashboard</a>
+<a href="backups.html">Backups</a>
+<a href="vaults.html">Vaults</a>
+<a href="approvals.html">Approvals <span class="badge warn">2</span></a>
+<a href="audit.html">Audit</a>
+<a href="security.html" class="on">Security</a>
+<a href="monitoring-overview.html">Monitoring</a>
+<a href="settings.html">Settings</a>
+<div style="margin-top: auto; padding: 14px 10px 0; border-top: 1px solid #3c3836; font-size: 13px">
+<div style="color: #ebdbb2">yigit@contoso.com</div>
+<div class="muted" style="font-size: 12px; margin-top: 2px">admin · Entra ID</div>
+</div>
+</nav>
+<main style="flex: 999 1 560px; min-width: 0; padding: 28px 32px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px">
+<nav aria-label="Breadcrumb" class="muted" style="font-size: 13px"><a href="security.html">Security</a> › <a href="security-runtime.html">Runtime</a> › Sensors and exceptions</nav>
+
+<header>
+<h1 style="margin: 0; font-size: 24px; font-weight: 600">Sensors and exceptions</h1>
+<p class="muted" style="margin: 4px 0 0; font-size: 13px">Falco runs per node in <span class="mono">olympos-runtime</span>, an opt-in like kube-bench. The cluster's Helm values turn it on, and Olympos shows its state.</p>
+</header>
+
+<section class="card">
+<div style="padding: 16px 20px 6px"><h2 class="h2">Clusters</h2></div>
+<div style="overflow-x: auto">
+<table class="t">
+<thead><tr><th>Cluster</th><th>Runtime</th><th>Sensors</th><th>Falco</th><th>Rule layers</th><th>Baseline</th></tr></thead>
+<tbody>
+<tr><td class="mono">eks-fra-data</td><td><span class="badge ok">Enabled</span></td><td>12 / 12 running</td><td class="mono">0.45.2 · modern eBPF</td><td><span class="chip">default 0.45.2</span><span class="chip">olympos 0.5.0</span></td><td><span class="badge mute">Off</span></td></tr>
+<tr><td class="mono">oke-fra-erp</td><td><span class="badge ok">Enabled</span></td><td>9 / 9 running</td><td class="mono">0.45.2 · modern eBPF</td><td><span class="chip">default 0.45.2</span><span class="chip">olympos 0.5.0</span><span class="chip">custom: erp-rules</span></td><td><span class="badge ok">Active</span> <span class="muted" style="font-size: 12px">41 workloads</span></td></tr>
+<tr><td class="mono">prod-weu-01</td><td><span class="badge ok">Enabled</span></td><td>15 / 15 running</td><td class="mono">0.45.2 · modern eBPF</td><td><span class="chip">default 0.45.2</span><span class="chip">olympos 0.5.0</span></td><td><span class="badge info">Learning · 3 days left</span></td></tr>
+<tr><td class="mono">onprem-factory-01</td><td><span class="badge ok">Enabled</span></td><td><span class="badge warn">4 / 6 running</span></td><td class="mono">0.45.2 · modern eBPF</td><td><span class="chip">default 0.45.2</span><span class="chip">olympos 0.5.0</span></td><td><span class="badge mute">Off</span></td></tr>
+<tr><td class="mono">aks-weu-shared</td><td><span class="badge mute">Not enabled</span></td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td></tr>
+</tbody>
+</table>
+</div>
+<div style="padding: 14px 20px 18px; display: flex; flex-direction: column; gap: 8px">
+<div style="font-size: 13px">To enable runtime detection on <span class="mono">aks-weu-shared</span>, upgrade its agent:</div>
+<pre class="code">helm upgrade olympos-agent oci://ghcr.io/warewave-technology/charts/olympos-agent \
+  -n olympos-system --reuse-values --set runtime.enabled=true</pre>
+<div class="muted" style="font-size: 12px">This adds the <span class="mono">olympos-runtime</span> namespace (PSA privileged), the Falco DaemonSet and one Role that lets the agent read the Falco pods' logs. If Kyverno blocks the DaemonSet, see the PolicyException example in the install guide.</div>
+</div>
+</section>
+
+<section class="card">
+<div style="padding: 16px 20px 6px"><h2 class="h2">Nodes without a working sensor</h2></div>
+<div style="overflow-x: auto">
+<table class="t">
+<thead><tr><th>Cluster</th><th>Node</th><th>State</th><th>Kernel</th><th>Since</th><th>What to do</th></tr></thead>
+<tbody>
+<tr><td class="mono">onprem-factory-01</td><td class="mono">mes-line-07</td><td><span class="badge warn">Kernel too old</span></td><td class="mono">4.19.0-26</td><td>3 days</td><td style="white-space: normal; min-width: 260px">The modern eBPF probe needs 5.8 or later with BTF. Upgrade the node's kernel.</td></tr>
+<tr><td class="mono">onprem-factory-01</td><td class="mono">mes-line-08</td><td><span class="badge warn">Kernel too old</span></td><td class="mono">4.19.0-26</td><td>3 days</td><td style="white-space: normal; min-width: 260px">Same as above.</td></tr>
+</tbody>
+</table>
+</div>
+<div class="muted" style="padding: 12px 20px; font-size: 12px">Other states shown here: <b>Driver failed</b> (the probe did not load, the Falco log line is shown), <b>Not scheduled</b> (taints or selectors keep Falco off the node), <b>Dropping events</b> (kernel drops in the last 5 min).</div>
+</section>
+
+<section class="card" id="exceptions">
+<div style="padding: 16px 20px 6px; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap">
+<h2 class="h2">Exceptions</h2>
+<button class="btn sm pri">Add exception</button>
+</div>
+<p class="muted" style="margin: 0; padding: 0 20px 8px; font-size: 12.5px">A matching event opens no incident and sends no alert. Olympos keeps only the count. <span class="mono">security-admin</span> and <span class="mono">admin</span> manage exceptions within their scope. Every change is in the activity log.</p>
+<div style="overflow-x: auto">
+<table class="t">
+<thead><tr><th>Rule</th><th>Applies to</th><th>Reason</th><th>Expires</th><th>Hits, 30 d</th></tr></thead>
+<tbody>
+<tr><td>Terminal shell in container</td><td><div class="mono">env=dev · *</div><div class="muted" style="font-size: 12px">any workload</div></td><td style="white-space: normal; min-width: 220px">Developers debug in dev clusters with kubectl exec.<div class="muted mono" style="font-size: 12px; margin-top: 4px">mehmet@contoso.com</div></td><td>in 61 days</td><td>312<div class="muted" style="font-size: 12px; margin-top: 4px">last hit 12 min ago</div></td></tr>
+<tr><td>Launch package management process in container</td><td><div class="mono">all · ci-runners</div><div class="muted" style="font-size: 12px">Deployment gitlab-runner · /usr/bin/apt-get</div></td><td style="white-space: normal; min-width: 220px">CI jobs install build tools.<div class="muted mono" style="font-size: 12px; margin-top: 4px">ayse@contoso.com</div></td><td>in 23 days</td><td>1,904<div class="muted" style="font-size: 12px; margin-top: 4px">last hit 2 min ago</div></td></tr>
+<tr><td>Contact K8S API Server From Container</td><td><div class="mono">olympos.io/cluster=oke-fra-erp · argocd</div><div class="muted" style="font-size: 12px">StatefulSet argocd-application-controller</div></td><td style="white-space: normal; min-width: 220px">Argo CD talks to the API by design.<div class="muted mono" style="font-size: 12px; margin-top: 4px">ayse@contoso.com</div></td><td><span class="badge mute">Never</span></td><td>88,210<div class="muted" style="font-size: 12px; margin-top: 4px">last hit just now</div></td></tr>
+<tr><td class="muted">Read sensitive file untrusted</td><td class="muted"><div class="mono">all · backup</div><div style="font-size: 12px">CronJob legacy-tar</div></td><td class="muted" style="white-space: normal; min-width: 220px">Old tar job reads /etc. Removed in Q3.<div class="muted mono" style="font-size: 12px; margin-top: 4px">mehmet@contoso.com</div></td><td><span class="badge mute">Expired 4 days ago</span></td><td class="muted">0<div class="muted" style="font-size: 12px; margin-top: 4px">last hit 12 days ago</div></td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section class="card" style="padding: 18px 20px; display: flex; flex-direction: column; gap: 10px">
+<h2 class="h2">Rule layers</h2>
+<dl class="dl">
+<dt>Falco default rules</dt><dd>The stable rules shipped in the pinned Falco image (<span class="mono">0.45.2</span>).</dd>
+<dt>Olympos rules</dt><dd>Selected incubating rules (package managers, mining pool ports), priority overrides (a reverse shell is Critical) and the macros Olympos needs. Versioned with Olympos (<span class="mono">0.5.0</span>).</dd>
+<dt>Baseline rule</dt><dd>Only where <span class="mono">runtime.baseline.enabled</span>. Learns which programs each workload runs (7 days per image), then opens <i>New process (baseline)</i> for a new one.</dd>
+<dt>Host events</dt><dd>Events from processes on the node itself are off on every cluster (<span class="mono">runtime.hostEvents: false</span>) and only counted.</dd>
+<dt>Custom rules</dt><dd>A ConfigMap of your own in <span class="mono">olympos-runtime</span>, named by <span class="mono">runtime.customRulesConfigMap</span>.</dd>
+</dl>
+</section>
+</main>
+</div>
+</body>
+</html>
