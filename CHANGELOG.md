@@ -7,6 +7,13 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Local accounts** ([#121](https://github.com/Warewave-Technology/olympos/issues/121)), the server side.
+  Users managed in Olympos sign in with a username, a password and a mandatory TOTP code (or one of 10
+  single-use recovery codes). Passwords: 14–128 characters, checked against 100,000 common passwords and the
+  person's name, hashed with argon2id (64 MiB, at most 4 at once: `auth.local.maxConcurrentHashes`). Five
+  failures lock the account for 15 minutes, doubling up to 24 hours; 20 attempts a minute per address. There
+  is no self-registration and no email: `olympos-server user create --admin` prints the first admin's
+  one-time setup link, and `user reset`, `user unlock` and `user list` are the recovery path. The UI follows.
 - **Sign-in modes** ([#121](https://github.com/Warewave-Technology/olympos/issues/121), first part of local
   accounts). `auth.mode` is `local` (the default) or `entra`; one install runs exactly one. The other mode's
   sign-in routes return 404, and grants of the other mode's people do not authorize: Settings › Access lists

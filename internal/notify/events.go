@@ -59,6 +59,22 @@ const (
 	RuntimeSensorDegraded    = "runtime.sensor_degraded"
 	RuntimeSensorRecovered   = "runtime.sensor_recovered"
 	RuntimeExceptionChanged  = "runtime.exception_changed"
+
+	// Local accounts (docs/design/local-auth.md §7). Routed by default to
+	// wherever grant.changed goes (migration 00030).
+	AuthLogin                    = "auth.login"
+	AuthLoginFailed              = "auth.login_failed"
+	AuthLocked                   = "auth.locked"
+	UserCreated                  = "user.created"
+	UserInviteReissued           = "user.invite_reissued"
+	UserPasswordReset            = "user.password_reset"
+	UserMFAReset                 = "user.mfa_reset"
+	UserDisabled                 = "user.disabled"
+	UserEnabled                  = "user.enabled"
+	UserUnlocked                 = "user.unlocked"
+	UserStale                    = "user.stale"
+	UserRecoveryCodesRegenerated = "user.recovery_codes_regenerated"
+	UserRecoveryCodeUsed         = "user.recovery_code_used"
 )
 
 // Catalog lists every event type, in display order. backup.succeeded is
@@ -70,6 +86,8 @@ var Catalog = []string{
 	SyntheticFailing, SyntheticCritical, SyntheticRecovered, ProbeOffline, ProbeOnline, SyntheticCredentialExpiring,
 	SyntheticCredentialBroken, SyntheticCredentialRestored, SyntheticAllowlistChanged,
 	RuntimeIncidentOpened, RuntimeIncidentEscalated, RuntimeSensorDegraded, RuntimeSensorRecovered, RuntimeExceptionChanged,
+	AuthLogin, AuthLoginFailed, AuthLocked, UserCreated, UserInviteReissued, UserPasswordReset, UserMFAReset,
+	UserDisabled, UserEnabled, UserUnlocked, UserStale, UserRecoveryCodesRegenerated, UserRecoveryCodeUsed,
 }
 
 // Event is what modules emit. Payload MUST NOT contain secret values;

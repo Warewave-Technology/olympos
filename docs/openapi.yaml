@@ -10,6 +10,14 @@ info:
     Entra mode: `GET /auth/login?return_to=/path` starts Entra sign-in; the server sets `olympos_session` (HttpOnly) and `olympos_csrf` (readable) cookies. Every state-changing
     request (POST/PUT/PATCH/DELETE) MUST send header `X-CSRF-Token: <olympos_csrf cookie>`. `POST /auth/logout` ends the session.
     In dev mode with `auth.mode: entra`, `GET /auth/dev-login?oid=<object-id>&name=&upn=` signs in a principal.
+    Local mode (docs/design/local-auth.md): `GET /auth/local/state` sets the pre-session CSRF cookie
+    `olympos_login_csrf` and returns `{csrf_token, has_users}`; every `POST /auth/local/*` sends it in `X-CSRF-Token`.
+    `POST /auth/local/password {username, password}` → `{mfa_required}` and the `olympos_pending` cookie;
+    `POST /auth/local/mfa {code} | {recovery_code}` → the session cookies. One generic 401 for every failure,
+    429 with `Retry-After` for the per-IP limit or a busy server. Setup behind a one-time link
+    (`/setup#k=<token>`): `POST /auth/local/setup/claim {token}`, then by the `olympos_setup` cookie `setup/state`,
+    `setup/password {password}`, `setup/totp` (QR and key, once), `setup/totp/confirm {code}` (→ 10 recovery
+    codes), `setup/recovery-codes`, `setup/finish`. An unusable link answers 410.
 
     **Errors**: `{"error": "...", "fields": {"name": "..."}}`. 401 = not signed in / session expired (SPA redirects to /login),
     403 = visible object but role does not allow, 404 = missing or outside the caller's scope (never 403), 409 = conflict,

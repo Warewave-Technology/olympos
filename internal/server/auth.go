@@ -27,7 +27,8 @@ import (
 	"github.com/Warewave-Technology/olympos/internal/store"
 )
 
-// Session lifetimes (SPEC §3.1).
+// Session lifetimes (SPEC §3.1). Local mode takes its own from
+// auth.local (Server.SessionAbsolute, SessionIdle).
 const (
 	SessionAbsolute = 8 * time.Hour
 	SessionIdle     = 30 * time.Minute
@@ -269,13 +270,11 @@ func (s *Server) completeLogin(w http.ResponseWriter, r *http.Request, p authz.P
 			return activity.Record(ctx, tx, activity.Entry{ActorID: &id, Action: "login.denied", ObjectType: "session",
 				Details: map[string]any{"reason": "no active grants", "method": method}})
 		}
-		cookie, csrf = randToken(32), randToken(24)
-		if _, err := tx.Exec(ctx, `INSERT INTO sessions (id, principal_id, expires_at, csrf_token) VALUES ($1, $2, $3, $4)`,
-			hashSession(cookie), pr.ID, time.Now().Add(SessionAbsolute), csrf); err != nil {
+		if cookie, csrf, err = s.newSession(ctx, tx, pr.ID, r); err != nil {
 			return err
 		}
 		return activity.Record(ctx, tx, activity.Entry{ActorID: &id, Action: "login.succeeded", ObjectType: "session",
-			Details: map[string]any{"method": method, "ip": clientIP(r)}})
+			Details: map[string]any{"method": method, "ip": s.clientIP(r)}})
 	})
 	if err != nil {
 		httpx.Internal(w, r, s.Log, err)
@@ -289,13 +288,40 @@ func (s *Server) completeLogin(w http.ResponseWriter, r *http.Request, p authz.P
 	http.Redirect(w, r, safeReturnTo(returnTo), http.StatusFound)
 }
 
+// newSession starts a session for a principal that passed sign-in: a new
+// random cookie (never one that existed before sign-in) and CSRF token.
+func (s *Server) newSession(ctx context.Context, tx pgx.Tx, pid uuid.UUID, r *http.Request) (cookie, csrf string, err error) {
+	cookie, csrf = randToken(32), randToken(24)
+	ua := r.UserAgent()
+	if len(ua) > 256 {
+		ua = ua[:256]
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO sessions (id, principal_id, expires_at, csrf_token, user_agent, ip) VALUES ($1, $2, $3, $4, $5, $6)`,
+		hashSession(cookie), pid, time.Now().Add(s.sessionAbsolute()), csrf, ua, s.clientIP(r))
+	return cookie, csrf, err
+}
+
+func (s *Server) sessionAbsolute() time.Duration {
+	if s.SessionAbsolute > 0 {
+		return s.SessionAbsolute
+	}
+	return SessionAbsolute
+}
+
+func (s *Server) sessionIdle() time.Duration {
+	if s.SessionIdle > 0 {
+		return s.SessionIdle
+	}
+	return SessionIdle
+}
+
 func (s *Server) setCookies(w http.ResponseWriter, session, csrf string) {
 	secure := !s.InsecureCookies
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: session, Path: "/", HttpOnly: true, Secure: secure,
-		SameSite: http.SameSiteStrictMode, MaxAge: int(SessionAbsolute.Seconds())})
+		SameSite: http.SameSiteStrictMode, MaxAge: int(s.sessionAbsolute().Seconds())})
 	// Readable by the SPA so it can echo it in X-CSRF-Token.
 	http.SetCookie(w, &http.Cookie{Name: csrfCookie, Value: csrf, Path: "/", HttpOnly: false, Secure: secure,
-		SameSite: http.SameSiteStrictMode, MaxAge: int(SessionAbsolute.Seconds())})
+		SameSite: http.SameSiteStrictMode, MaxAge: int(s.sessionAbsolute().Seconds())})
 }
 
 func (s *Server) clearCookies(w http.ResponseWriter) {
@@ -330,7 +356,7 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 		// Idle and absolute expiry are both enforced in SQL; last_seen_at slides.
 		err = s.DB.QueryRow(ctx, `UPDATE sessions SET last_seen_at = now()
 			WHERE id = $1 AND expires_at > now() AND last_seen_at > now() - $2::interval
-			RETURNING principal_id, csrf_token`, hashSession(c.Value), fmt.Sprintf("%d seconds", int(SessionIdle.Seconds()))).Scan(&pid, &csrf)
+			RETURNING principal_id, csrf_token`, hashSession(c.Value), fmt.Sprintf("%d seconds", int(s.sessionIdle().Seconds()))).Scan(&pid, &csrf)
 		if err != nil {
 			s.clearCookies(w)
 			httpx.Error(w, http.StatusUnauthorized, "session expired")
@@ -357,8 +383,12 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 	})
 }
 
-func clientIP(r *http.Request) string {
-	if xf := r.Header.Get("X-Forwarded-For"); xf != "" {
+// clientIP is the client's address. Forwarded headers are trusted only when
+// a proxy or ingress is in front; a server that terminates TLS itself
+// (DirectTLS) takes the TCP peer, so a client cannot choose its address to
+// dodge the per-IP sign-in limit (local-auth decision 21).
+func (s *Server) clientIP(r *http.Request) string {
+	if xf := r.Header.Get("X-Forwarded-For"); xf != "" && !s.DirectTLS {
 		return strings.TrimSpace(strings.Split(xf, ",")[0])
 	}
 	h := r.RemoteAddr

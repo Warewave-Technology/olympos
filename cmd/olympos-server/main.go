@@ -3,6 +3,7 @@
 //	olympos-server [-config FILE]               run the server
 //	olympos-server migrate [-config FILE]       apply migrations and exit
 //	olympos-server check-config [-config FILE] [-db]
+//	olympos-server user create|reset|unlock|list [-config FILE] ...   local accounts
 //	olympos-server version
 package main
 
@@ -26,8 +27,16 @@ func main() {
 	if len(args) > 0 && len(args[0]) > 0 && args[0][0] != '-' {
 		cmd, args = args[0], args[1:]
 	}
+	// Commands with subcommands parse their own flags.
+	if cmd == "user" {
+		if err := app.UserCommand(args, os.Stdout, os.Stderr); err != nil {
+			fmt.Fprintln(os.Stderr, "olympos-server:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	fs := flag.NewFlagSet("olympos-server "+cmd, flag.ExitOnError)
-	cfg := fs.String("config", defaultConfig(), "path to config file (YAML)")
+	cfg := fs.String("config", app.DefaultConfigPath(), "path to config file (YAML)")
 	db := fs.Bool("db", false, "check-config: also connect to the database")
 	_ = fs.Parse(args)
 
@@ -46,23 +55,11 @@ func main() {
 		}
 		fmt.Printf("olympos-server %s (%s build, %s, %s/%s)\n", version.Version, build, runtime.Version(), runtime.GOOS, runtime.GOARCH)
 	default:
-		fmt.Fprintf(os.Stderr, "olympos-server: unknown command %q (serve, migrate, check-config, version)\n", cmd)
+		fmt.Fprintf(os.Stderr, "olympos-server: unknown command %q (serve, migrate, check-config, user, version)\n", cmd)
 		os.Exit(2)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "olympos-server:", err)
 		os.Exit(1)
 	}
-}
-
-// defaultConfig: OLYMPOS_CONFIG, else /etc/olympos/config.yaml when present
-// (packages install it there).
-func defaultConfig() string {
-	if v := os.Getenv("OLYMPOS_CONFIG"); v != "" {
-		return v
-	}
-	if _, err := os.Stat("/etc/olympos/config.yaml"); err == nil {
-		return "/etc/olympos/config.yaml"
-	}
-	return ""
 }

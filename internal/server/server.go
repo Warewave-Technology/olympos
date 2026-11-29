@@ -20,6 +20,7 @@ import (
 	"github.com/Warewave-Technology/olympos/internal/authz"
 	"github.com/Warewave-Technology/olympos/internal/config"
 	"github.com/Warewave-Technology/olympos/internal/httpx"
+	"github.com/Warewave-Technology/olympos/internal/localauth"
 	"github.com/Warewave-Technology/olympos/internal/metrics"
 	"github.com/Warewave-Technology/olympos/internal/store"
 )
@@ -48,6 +49,15 @@ type Server struct {
 	// Ready reports readiness for /readyz (DB reachable, gateway up, ...).
 	Ready func(ctx context.Context) error
 
+	// Local is the local-accounts service (local mode).
+	Local *localauth.Service
+	// SessionAbsolute and SessionIdle override the session lifetimes
+	// (auth.local); zero keeps SPEC §3.1's.
+	SessionAbsolute, SessionIdle time.Duration
+	// DirectTLS: the server terminates TLS itself (listen.tlsCertFile), so
+	// no proxy sets forwarded headers and they are not trusted.
+	DirectTLS bool
+
 	// directoryDown is set while the Graph probe fails (entra mode): people
 	// search falls back to typing an object ID (local-auth decision 12).
 	directoryDown atomic.Bool
@@ -66,7 +76,10 @@ func (s *Server) entra() bool { return s.Mode == config.AuthEntra }
 // Handler builds the user-facing router.
 func (s *Server) Handler() http.Handler {
 	r := chi.NewRouter()
-	r.Use(middleware.RealIP, middleware.Recoverer, securityHeaders, s.accessLog)
+	if !s.DirectTLS {
+		r.Use(middleware.RealIP)
+	}
+	r.Use(middleware.Recoverer, securityHeaders, s.accessLog)
 
 	// Only the configured mode's sign-in routes exist; the other mode's are
 	// 404 like any unknown /auth path.
@@ -75,6 +88,10 @@ func (s *Server) Handler() http.Handler {
 		r.Get("/auth/login", s.handleLogin)
 		r.Get("/auth/callback", s.handleCallback)
 		s.devRoutes(r)
+		// The setup page of local accounts does not exist either.
+		r.Get("/setup", func(w http.ResponseWriter, _ *http.Request) { httpx.NotFound(w) })
+	} else {
+		s.localRoutes(r)
 	}
 	r.Post("/auth/logout", s.handleLogout)
 	// Unknown /auth paths are 404, never the SPA.

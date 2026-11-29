@@ -27,6 +27,7 @@ import (
 	"github.com/Warewave-Technology/olympos/internal/config"
 	"github.com/Warewave-Technology/olympos/internal/gateway"
 	"github.com/Warewave-Technology/olympos/internal/inventory"
+	"github.com/Warewave-Technology/olympos/internal/localauth"
 	"github.com/Warewave-Technology/olympos/internal/pki"
 	"github.com/Warewave-Technology/olympos/internal/secrets"
 	"github.com/Warewave-Technology/olympos/internal/server"
@@ -49,6 +50,8 @@ type Env struct {
 	HMAC     *secrets.Fingerprinter
 	Log      *slog.Logger
 	LogBuf   *LogBuffer
+	// Local is the local-accounts service (Mode local).
+	Local *localauth.Service
 }
 
 // LogBuffer is a buffer that handlers may log into from their own
@@ -82,6 +85,9 @@ type Options struct {
 	// Mode is the sign-in mode (default entra: Login uses the dev login,
 	// which emulates Entra ID).
 	Mode string
+	// HashParams are local mode's argon2id parameters; default cheap ones,
+	// so tests do not spend 64 MiB per sign-in.
+	HashParams *localauth.Params
 }
 
 // New starts the API. Logs are captured in LogBuf (redacted) for canary checks.
@@ -104,6 +110,19 @@ func New(t testing.TB, opt Options) *Env {
 	}
 	s := &server.Server{DB: db, Log: log, Mode: mode, TenantID: TenantID, DevMode: true, InsecureCookies: true, Directory: dir,
 		SPA: fstest.MapFS{"index.html": {Data: []byte("<html>spa</html>")}}}
+	if mode == config.AuthLocal {
+		params := localauth.Params{MemoryKiB: 8 * 1024, Time: 1, Threads: 1}
+		if opt.HashParams != nil {
+			params = *opt.HashParams
+		}
+		h, err := localauth.NewHasher(params, 4, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.Local = localauth.New(localauth.Service{DB: db, Log: log, Hasher: h, Envelope: e.Envelope, HMAC: fp,
+			Cfg: localauth.Config{PublicURL: "https://olympos.test"}})
+		s.Local = e.Local
+	}
 	inv := &inventory.API{DB: db, Log: log, Gateway: e.Gateway, CA: e.CA, GatewayURL: "gw.test:8443"}
 	if opt.Inventory != nil {
 		opt.Inventory(inv)
@@ -189,6 +208,8 @@ type Client struct {
 	HTTP *http.Client
 	CSRF string
 	P    authz.Principal
+	// Header is added to every request (X-Forwarded-For, Origin).
+	Header http.Header
 }
 
 // Login signs in via the dev login and returns a client with cookies + CSRF.
@@ -223,6 +244,9 @@ func (c *Client) Do(method, path string, body, out any) int {
 	req.Header.Set("Content-Type", "application/json")
 	if c.CSRF != "" {
 		req.Header.Set("X-CSRF-Token", c.CSRF)
+	}
+	for k, v := range c.Header {
+		req.Header[k] = v
 	}
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
