@@ -20,7 +20,7 @@ sign-in mode* until revoked, so nothing is deleted.
 | `vault-maker` | Read, and open Vault change requests |
 | `vault-approver` | Read, and approve or reject change requests **opened by someone else** |
 | `synthetic-editor` | Read, and create, edit, run, test and delete [synthetic monitoring](synthetic-monitoring.md) scenarios on the clusters in scope, using the existing credentials |
-| `security-admin` | Read, acknowledge and resolve runtime incidents, and create, edit and delete runtime exceptions on the clusters in scope (planned for v0.5, [design](design/runtime-security.md)) |
+| `security-admin` | Read, acknowledge and resolve runtime incidents, and create, edit and delete runtime exceptions on the clusters in scope ([Runtime detection](runtime-security.md#who-can-do-what)) |
 | `admin` | All of the above, plus grants, clusters and agents (and their probes), destinations, registries, Vault configuration, the synthetic host allowlist and credentials, and accepting changed target TLS names |
 
 Nobody sees a secret value: not the maker, not the approver, not an admin. A change request shows the keys,

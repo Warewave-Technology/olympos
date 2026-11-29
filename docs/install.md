@@ -296,7 +296,7 @@ Clusters that enforce image signatures with Kyverno (1.17 or later) can apply
 
 ### The Falco image
 
-Runtime detection (planned for v0.5, opt-in per cluster, `runtime.enabled`) runs `docker.io/falcosecurity/falco`,
+[Runtime detection](runtime-security.md) (v0.5, opt-in per cluster, `runtime.enabled`) runs `docker.io/falcosecurity/falco`,
 pinned by digest in the agent chart. Unlike kube-bench, the Falco project signs its images. Each Olympos release
 first verifies that signature (`scripts/falco-pin.sh verify`), then copies the pinned index, byte for byte, to
 `ghcr.io/warewave-technology/falco` and signs it with the release identity above.
