@@ -1,5 +1,6 @@
 // Package server is the user-facing HTTP server: the REST API under /api/v1
-// (BFF session auth), Entra login, the embedded SPA, and health/metrics.
+// (BFF session auth), sign-in (Entra ID or local accounts, one mode per
+// install), the embedded SPA, and health/metrics.
 package server
 
 import (
@@ -9,12 +10,15 @@ import (
 	"net/http"
 	"path"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
+	"github.com/Warewave-Technology/olympos/internal/authz"
+	"github.com/Warewave-Technology/olympos/internal/config"
 	"github.com/Warewave-Technology/olympos/internal/httpx"
 	"github.com/Warewave-Technology/olympos/internal/metrics"
 	"github.com/Warewave-Technology/olympos/internal/store"
@@ -27,8 +31,12 @@ type Module interface {
 
 // Server wires HTTP handlers.
 type Server struct {
-	DB              *store.DB
-	Log             *slog.Logger
+	DB  *store.DB
+	Log *slog.Logger
+	// Mode is the sign-in mode, config.AuthLocal or config.AuthEntra. The
+	// other mode's routes do not exist (404), and principals of the other
+	// mode's issuer are never authorized.
+	Mode            string
 	OIDC            *OIDC
 	Directory       Directory
 	TenantID        string
@@ -39,17 +47,36 @@ type Server struct {
 	Modules         []Module
 	// Ready reports readiness for /readyz (DB reachable, gateway up, ...).
 	Ready func(ctx context.Context) error
+
+	// directoryDown is set while the Graph probe fails (entra mode): people
+	// search falls back to typing an object ID (local-auth decision 12).
+	directoryDown atomic.Bool
 }
+
+// Issuer is the issuer whose principals this install authorizes.
+func (s *Server) Issuer() string {
+	if s.Mode == config.AuthEntra {
+		return authz.EntraIssuer(s.TenantID)
+	}
+	return authz.IssuerLocal
+}
+
+func (s *Server) entra() bool { return s.Mode == config.AuthEntra }
 
 // Handler builds the user-facing router.
 func (s *Server) Handler() http.Handler {
 	r := chi.NewRouter()
 	r.Use(middleware.RealIP, middleware.Recoverer, securityHeaders, s.accessLog)
 
-	r.Get("/auth/login", s.handleLogin)
-	r.Get("/auth/callback", s.handleCallback)
+	// Only the configured mode's sign-in routes exist; the other mode's are
+	// 404 like any unknown /auth path.
+	r.Get("/auth/mode", s.handleMode)
+	if s.entra() {
+		r.Get("/auth/login", s.handleLogin)
+		r.Get("/auth/callback", s.handleCallback)
+		s.devRoutes(r)
+	}
 	r.Post("/auth/logout", s.handleLogout)
-	s.devRoutes(r)
 	// Unknown /auth paths are 404, never the SPA.
 	r.Handle("/auth/*", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { httpx.NotFound(w) }))
 

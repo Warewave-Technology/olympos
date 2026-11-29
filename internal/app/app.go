@@ -181,6 +181,9 @@ func CheckConfig(cfgPath string, db bool) error {
 			problems = append(problems, fmt.Sprintf("%s (%s): %v", what, bin, err))
 		}
 	}
+	if cfg.EntraIgnored() {
+		fmt.Fprintln(os.Stderr, "WARNING: "+config.EntraIgnoredWarning)
+	}
 	// Not a problem: without the client the server starts and ClickHouse
 	// restores fail with a clear message.
 	if _, err := exec.LookPath(cfg.Backup.ClickHouseClient); err != nil {
@@ -283,6 +286,7 @@ func Run(cfgPath string) error {
 	if cfg.DevMode {
 		log.Warn("DEV MODE ENABLED: local key vault, dev login and insecure cookies are allowed. Never use in production.")
 	}
+	log.Info("sign-in mode", "auth_mode", cfg.Auth.Mode)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -341,13 +345,13 @@ func Run(cfgPath string) error {
 	d.Inventory.Hooks(&d.Gateway.Hooks)
 
 	srv := &server.Server{
-		DB: d.DB, Log: log.With("component", "http"), TenantID: strings.ToLower(cfg.Entra.TenantID),
+		DB: d.DB, Log: log.With("component", "http"), Mode: cfg.Auth.Mode, TenantID: strings.ToLower(cfg.Entra.TenantID),
 		BootstrapAdmins: cfg.BootstrapAdmins, DevMode: cfg.DevMode, InsecureCookies: cfg.DevMode && strings.HasPrefix(cfg.PublicURL, "http://"),
 	}
 	if srv.TenantID == "" && cfg.DevMode {
 		srv.TenantID = "00000000-0000-0000-0000-000000000000"
 	}
-	if cfg.Entra.ClientID != "" {
+	if cfg.Auth.Mode == config.AuthEntra && cfg.Entra.ClientID != "" {
 		srv.OIDC = &server.OIDC{TenantID: srv.TenantID, ClientID: cfg.Entra.ClientID, ClientSecretRef: cfg.Entra.ClientSecretRef,
 			AuthorityHost: cfg.Entra.AuthorityHost, RedirectURL: strings.TrimRight(cfg.PublicURL, "/") + "/auth/callback", KV: d.KV}
 	}
@@ -379,7 +383,8 @@ func Run(cfgPath string) error {
 	}
 	srv.Modules = append(srv.Modules, &inventory.API{DB: d.DB, Log: log.With("component", "inventory"), Gateway: d.Gateway, CA: d.CA,
 		GatewayURL: cfg.AgentGatewayURL, AgentChart: os.Getenv("OLYMPOS_AGENT_CHART"), AgentSets: agentSets(),
-		OfflineAlertAfter: cfg.Agents.OfflineAlertAfter, SystemWarnings: kek.Items, MoreAttention: moreAttention})
+		OfflineAlertAfter: cfg.Agents.OfflineAlertAfter, MoreAttention: moreAttention,
+		SystemWarnings: func() []inventory.AttentionItem { return append(kek.Items(), srv.AuthWarnings(cfg.EntraIgnored())...) }})
 	for _, w := range wiring {
 		srv.Modules = append(srv.Modules, w.Modules...)
 	}
@@ -459,7 +464,13 @@ func Run(cfgPath string) error {
 	start(d.Inventory.RunOfflineMonitor)
 	start(kek.run)
 	start(srv.CleanupSessions)
-	start(func(ctx context.Context) { d.principalSync(ctx, srv.Directory) })
+	if cfg.Auth.Mode == config.AuthEntra {
+		start(srv.WatchDirectory)
+		start(func(ctx context.Context) { d.principalSync(ctx, srv) })
+	}
+	if cfg.EntraIgnored() {
+		start(func(ctx context.Context) { warnEntraIgnored(ctx, log) })
+	}
 	start(d.metricsLoop)
 	for _, w := range wiring {
 		for _, wk := range w.Workers {
@@ -589,7 +600,22 @@ func (d *Deps) gatewayTLS() (*tls.Config, *certFile, error) {
 	return c, nil, nil
 }
 
-func (d *Deps) principalSync(ctx context.Context, dir server.Directory) {
+// warnEntraIgnored logs the upgrade warning at start and every hour, so it
+// stays visible in the log of a long-running server (local-auth decision 7).
+func warnEntraIgnored(ctx context.Context, log *slog.Logger) {
+	t := time.NewTicker(time.Hour)
+	defer t.Stop()
+	for {
+		log.Warn(config.EntraIgnoredWarning)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+func (d *Deps) principalSync(ctx context.Context, srv *server.Server) {
 	t := time.NewTicker(24 * time.Hour)
 	defer t.Stop()
 	for {
@@ -598,7 +624,9 @@ func (d *Deps) principalSync(ctx context.Context, dir server.Directory) {
 			return
 		case <-time.After(time.Minute): // first run shortly after start
 		}
-		if err := server.SyncPrincipals(ctx, d.DB, dir, d.Log.With("component", "principal-sync")); err != nil && ctx.Err() == nil {
+		if !srv.DirectoryAvailable() {
+			d.Log.Warn("principal sync skipped: Microsoft Graph is not available (User.ReadBasic.All)")
+		} else if err := server.SyncPrincipals(ctx, d.DB, srv.Directory, srv.Issuer(), d.Log.With("component", "principal-sync")); err != nil && ctx.Err() == nil {
 			d.Log.Error("principal sync", "err", err)
 		}
 		select {

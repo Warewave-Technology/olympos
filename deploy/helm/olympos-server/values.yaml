@@ -18,6 +18,13 @@ olympos:
   publicURL: https://olympos.contoso.internal
   agentGatewayURL: olympos-gw.contoso.internal:8443
   devMode: false
+  # Sign-in mode (docs/install.md): local (accounts managed in Olympos, the
+  # server's default since v0.5) or entra (Entra ID; fill in entra below).
+  # Left empty, the chart renders local, unless entra or bootstrapAdmins are
+  # set: then it fails, so that an Entra install upgraded to v0.5 does not
+  # silently switch to local accounts.
+  auth:
+    mode: ""
   entra:
     tenantID: ""
     clientID: ""

@@ -18,6 +18,20 @@ data:
 {{- /* Sections the chart owns are merged with what the user set, never written
        twice (a duplicate key stops the server). The listen ports must match
        the container ports; TLS files and other keys are the user's. */}}
+{{- /* auth.mode: explicit, or local when nothing of Entra is set (local-auth
+       decision 7). */}}
+{{- $auth := default (dict) $o.auth }}
+{{- if not $auth.mode }}
+{{- $entra := default (dict) $o.entra }}
+{{- if or $entra.tenantID $entra.clientID $o.bootstrapAdmins }}
+{{- fail "olympos.auth.mode is not set, but olympos.entra or olympos.bootstrapAdmins is. Since v0.5 the default sign-in mode is local accounts: set olympos.auth.mode=entra to keep Entra ID sign-in, or olympos.auth.mode=local and remove the Entra settings" }}
+{{- end }}
+{{- $_ := set $auth "mode" "local" }}
+{{- end }}
+{{- if not (has $auth.mode (list "local" "entra")) }}
+{{- fail (printf "olympos.auth.mode must be local or entra, not %q" $auth.mode) }}
+{{- end }}
+{{- $_ := set $o "auth" $auth }}
 {{- $_ := set $o "experimental" (merge (dict "multiReplica" .Values.experimental.multiReplica) (default (dict) $o.experimental)) }}
 {{- $_ := set $o "listen" (merge (dict "http" ":8080" "gateway" ":8443" "metrics" ":9090") (default (dict) $o.listen)) }}
 {{- if .Values.gatewayTLSSecret }}

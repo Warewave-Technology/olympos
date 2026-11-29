@@ -83,8 +83,10 @@ property. The SPEC (§0, §18) is normative; this is the rationale and the map t
 - Authorization is by Entra **object ID** grants stored in Olympos (group claims ignored), with label
   scopes. Out-of-scope objects answer 404. Grants of disabled/deleted users go **stale** daily and stop
   authorizing. `vault-approver` (and admin) cannot be granted to guests, and guests can never approve.
-- **Maker/checker** for every Vault change: maker ≠ checker by `(tenant_id, object_id)`, enforced in
-  code *and* by a DB check constraint; no role bypasses it, admin included.
+- **Maker/checker** for every Vault change: maker ≠ checker by principal ID, enforced in code *and* by a DB
+  check constraint; no role bypasses it, admin included. A principal is unique per `(issuer, subject)` (an
+  Entra tenant + object ID, or a local user), and only the issuer of the install's sign-in mode
+  (`auth.mode`) authorizes, so one person has one usable principal.
 
 ## Secrets never shown
 

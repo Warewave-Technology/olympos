@@ -410,6 +410,7 @@ olympos:
   listen: {http: ":9999", tlsCertFile: /etc/olympos/ui/tls.crt, tlsKeyFile: /etc/olympos/ui/tls.key}
   gateway: {extraSANs: [gw.example]}
   experimental: {multiReplica: false}
+  auth: {mode: entra}
   entra: {tenantID: 00000000-0000-0000-0000-0000000000aa, clientID: app, clientSecretRef: "kv://kv-test/oidc"}
   keyVault: {name: kv-test}
 `), 0o600); err != nil {
@@ -474,7 +475,7 @@ func serverConfig(t *testing.T, docs []map[string]any) *config.Server {
 // olympos.ingest.url. Then: a fourth container port with its own Service, a
 // spill volume sized from ingest.maxRuns, and an optional certificate Secret.
 func TestServerIngestPort(t *testing.T) {
-	login := []string{"--set", "olympos.entra.tenantID=00000000-0000-0000-0000-0000000000aa", "--set", "olympos.entra.clientID=app",
+	login := []string{"--set", "olympos.auth.mode=entra", "--set", "olympos.entra.tenantID=00000000-0000-0000-0000-0000000000aa", "--set", "olympos.entra.clientID=app",
 		"--set", "olympos.keyVault.name=kv-test"}
 	const ingestURL = "https://o-ingest.olympos.svc:9444"
 	has := func(docs []map[string]any) (port bool) {
@@ -588,5 +589,36 @@ func TestServerIngestPort(t *testing.T) {
 	if cfg.Ingest.MaxRuns != 8 || cfg.Ingest.MaxRunBytes != 500<<30 || cfg.Ingest.URL != "https://ingest.example:9444" ||
 		cfg.Ingest.TLSCertFile != "/etc/olympos/ingest-tls/tls.crt" || cfg.Ingest.TLSKeyFile != "/etc/olympos/ingest-tls/tls.key" {
 		t.Errorf("config: %+v", cfg.Ingest)
+	}
+}
+
+// auth.mode (local-auth decision 7): local when nothing of Entra is set; an
+// explicit mode passes through; Entra settings without a mode fail, so an
+// Entra install upgraded to v0.5 does not silently switch to local accounts.
+func TestServerAuthMode(t *testing.T) {
+	config := func(docs []map[string]any) string {
+		return find(docs, "ConfigMap", "o-config")["data"].(map[string]any)["config.yaml"].(string)
+	}
+	docs, err := renderServer(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := config(docs); !strings.Contains(c, "auth:\n    mode: local") {
+		t.Fatalf("default: want auth.mode local:\n%s", c)
+	}
+	docs, err = renderServer(t, "--set", "olympos.auth.mode=entra", "--set", "olympos.entra.tenantID=t", "--set", "olympos.entra.clientID=c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := config(docs); !strings.Contains(c, "mode: entra") {
+		t.Fatalf("explicit entra:\n%s", c)
+	}
+	for _, set := range []string{"olympos.entra.tenantID=t", "olympos.entra.clientID=c", "olympos.bootstrapAdmins={9a2f}"} {
+		if _, err := renderServer(t, "--set", set); err == nil || !strings.Contains(err.Error(), "olympos.auth.mode is not set") {
+			t.Fatalf("%s without auth.mode must fail: %v", set, err)
+		}
+	}
+	if _, err := renderServer(t, "--set", "olympos.auth.mode=oidc"); err == nil || !strings.Contains(err.Error(), "must be local or entra") {
+		t.Fatalf("unknown mode must fail: %v", err)
 	}
 }

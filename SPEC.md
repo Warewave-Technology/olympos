@@ -156,7 +156,7 @@ probe:
 - Session: server-side session row in Postgres, 8 h absolute, 30 min idle. CSRF token on state-changing requests.
 
 ### 3.2 Principals & grants (by object ID, not groups)
-- A principal is `(tenant_id, object_id)`. UPN and display name are **snapshots** refreshed daily via Graph (`User.ReadBasic.All`, delegated or app).
+- A principal is `(issuer, subject)`: `entra:<tenant_id>` + object ID (local accounts: `docs/design/local-auth.md`). UPN and display name are **snapshots** refreshed daily via Graph (`User.ReadBasic.All`, delegated or app).
 - Grants are stored in Olympos, not in Entra groups. Group claims are ignored.
 - Roles:
 
@@ -613,7 +613,7 @@ pending ──approve──▶ approved ──▶ applying ──apply ok──�
    └──ttl──▶ expired
 ```
 - Vault write and DB commit are not atomic, so the apply is two transactions around the Vault call: (1) `approved → applying` committed with `change_events`, (2) `applying → applied` with the resulting versions, or `failed`. The vault lock is held across both. A **reconciler** (every minute, leader only) settles requests left in `applying` for more than 2 minutes from the KV metadata: version `base+1` created after `applying` → `applied` (`cr.applied_reconciled`); version still `base` → `failed` (`apply_unknown`, retry with a new request); anything else → `failed` (`conflict`). Drift detection skips paths of requests in `applying`.
-- Maker ≠ checker, compared by `(tenant_id, object_id)`. **No role bypasses this, including admin.**
+- Maker ≠ checker, compared by principal ID (one principal per `(issuer, subject)`, see `docs/design/local-auth.md`). **No role bypasses this, including admin.**
 - Checker needs `vault-approver` in scope of the vault's cluster; maker needs `vault-maker`.
 - New values sealed with envelope encryption at submit; **sealed_value set to NULL** on applied/rejected/expired/failed (kept while `applying`).
 - TTL default 72 h (configurable).

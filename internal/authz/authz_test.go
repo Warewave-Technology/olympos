@@ -1,6 +1,10 @@
 package authz
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/google/uuid"
+)
 
 func mustScope(t *testing.T, s string) Scope {
 	t.Helper()
@@ -14,7 +18,7 @@ func mustScope(t *testing.T, s string) Scope {
 func TestScopeAndPermissions(t *testing.T) {
 	prod := map[string]string{"env": "prod"}
 	dev := map[string]string{"env": "dev"}
-	s := &Subject{Principal: Principal{AccountEnabled: true}, Grants: []Grant{
+	s := &Subject{ActiveIssuer: IssuerLocal, Principal: Principal{Issuer: IssuerLocal, AccountEnabled: true}, Grants: []Grant{
 		{Role: RoleOperator, Scope: mustScope(t, "env=prod")},
 		{Role: RoleViewer, Scope: mustScope(t, "all")},
 	}}
@@ -30,18 +34,18 @@ func TestScopeAndPermissions(t *testing.T) {
 }
 
 func TestStaleAndDisabledGrantsDoNotAuthorize(t *testing.T) {
-	s := &Subject{Principal: Principal{AccountEnabled: true}, Grants: []Grant{{Role: RoleAdmin, Scope: mustScope(t, "all"), Stale: true}}}
+	s := &Subject{ActiveIssuer: IssuerLocal, Principal: Principal{Issuer: IssuerLocal, AccountEnabled: true}, Grants: []Grant{{Role: RoleAdmin, Scope: mustScope(t, "all"), Stale: true}}}
 	if s.CanAny(PermRead) {
 		t.Fatal("stale grant authorized")
 	}
-	s = &Subject{Principal: Principal{AccountEnabled: false}, Grants: []Grant{{Role: RoleAdmin, Scope: mustScope(t, "all")}}}
+	s = &Subject{ActiveIssuer: IssuerLocal, Principal: Principal{Issuer: IssuerLocal, AccountEnabled: false}, Grants: []Grant{{Role: RoleAdmin, Scope: mustScope(t, "all")}}}
 	if s.CanAny(PermRead) {
 		t.Fatal("disabled account authorized")
 	}
 }
 
 func TestGuestNeverApproves(t *testing.T) {
-	g := &Subject{Principal: Principal{AccountEnabled: true, UPN: "bob_contoso.com#EXT#@tenant.onmicrosoft.com"},
+	g := &Subject{ActiveIssuer: IssuerLocal, Principal: Principal{Issuer: IssuerLocal, AccountEnabled: true, UPN: "bob_contoso.com#EXT#@tenant.onmicrosoft.com"},
 		Grants: []Grant{{Role: RoleAdmin, Scope: mustScope(t, "all")}}}
 	if g.CanAny(PermVaultApprove) {
 		t.Fatal("guest can approve")
@@ -54,14 +58,14 @@ func TestGuestNeverApproves(t *testing.T) {
 func TestGuestNeverEditsSynthetic(t *testing.T) {
 	const guestUPN = "bob_contoso.com#EXT#@tenant.onmicrosoft.com"
 	for _, role := range []Role{RoleSyntheticEditor, RoleAdmin} {
-		g := &Subject{Principal: Principal{AccountEnabled: true, UPN: guestUPN}, Grants: []Grant{{Role: role, Scope: mustScope(t, "all")}}}
+		g := &Subject{ActiveIssuer: IssuerLocal, Principal: Principal{Issuer: IssuerLocal, AccountEnabled: true, UPN: guestUPN}, Grants: []Grant{{Role: role, Scope: mustScope(t, "all")}}}
 		if g.CanAny(PermSyntheticEdit) {
 			t.Fatalf("guest with %s can edit synthetic scenarios", role)
 		}
 		if !g.CanAny(PermRead) {
 			t.Fatalf("guest with %s lost read", role)
 		}
-		m := &Subject{Principal: Principal{AccountEnabled: true, UPN: "alice@tenant.onmicrosoft.com"}, Grants: []Grant{{Role: role, Scope: mustScope(t, "all")}}}
+		m := &Subject{ActiveIssuer: IssuerLocal, Principal: Principal{Issuer: IssuerLocal, AccountEnabled: true, UPN: "alice@tenant.onmicrosoft.com"}, Grants: []Grant{{Role: role, Scope: mustScope(t, "all")}}}
 		if !m.CanAny(PermSyntheticEdit) {
 			t.Fatalf("member with %s cannot edit synthetic scenarios", role)
 		}
@@ -86,21 +90,44 @@ func TestSyntheticEditor(t *testing.T) {
 	}
 	prod := map[string]string{"env": "prod"}
 	dev := map[string]string{"env": "dev"}
-	ed := &Subject{Principal: Principal{AccountEnabled: true}, Grants: []Grant{{Role: RoleSyntheticEditor, Scope: mustScope(t, "env=dev")}}}
+	ed := &Subject{ActiveIssuer: IssuerLocal, Principal: Principal{Issuer: IssuerLocal, AccountEnabled: true}, Grants: []Grant{{Role: RoleSyntheticEditor, Scope: mustScope(t, "env=dev")}}}
 	if !ed.Can(PermSyntheticEdit, dev) || ed.Can(PermSyntheticEdit, prod) || ed.CanGlobal(PermSyntheticEdit) {
 		t.Fatal("synthetic-editor scope not applied")
 	}
 	if !ed.Can(PermRead, dev) || ed.CanAny(PermOperate) || ed.CanAny(PermAdmin) {
 		t.Fatal("synthetic-editor has read only besides editing scenarios")
 	}
-	admin := &Subject{Principal: Principal{AccountEnabled: true}, Grants: []Grant{{Role: RoleAdmin, Scope: mustScope(t, "all")}}}
+	admin := &Subject{ActiveIssuer: IssuerLocal, Principal: Principal{Issuer: IssuerLocal, AccountEnabled: true}, Grants: []Grant{{Role: RoleAdmin, Scope: mustScope(t, "all")}}}
 	if !admin.CanGlobal(PermSyntheticEdit) {
 		t.Fatal("admin edits scenarios")
 	}
 	for _, r := range []Role{RoleViewer, RoleOperator, RoleVaultMaker, RoleVaultApprover} {
-		s := &Subject{Principal: Principal{AccountEnabled: true}, Grants: []Grant{{Role: r, Scope: mustScope(t, "all")}}}
+		s := &Subject{ActiveIssuer: IssuerLocal, Principal: Principal{Issuer: IssuerLocal, AccountEnabled: true}, Grants: []Grant{{Role: r, Scope: mustScope(t, "all")}}}
 		if s.CanAny(PermSyntheticEdit) {
 			t.Fatalf("%s edits scenarios", r)
 		}
+	}
+}
+
+// Only principals of the active issuer are authorized (local-auth decision
+// 10), and the same person is the same principal ID (decision 9).
+func TestActiveIssuer(t *testing.T) {
+	all := mustScope(t, "all")
+	entra := Principal{ID: uuid.New(), Issuer: EntraIssuer("TENANT"), Subject: "oid", AccountEnabled: true}
+	s := &Subject{Principal: entra, ActiveIssuer: IssuerLocal, Grants: []Grant{{Role: RoleAdmin, Scope: all}}}
+	if s.CanAny(PermRead) || s.CanGlobal(PermAdmin) || len(s.Roles()) != 0 || !s.OtherIssuer() {
+		t.Fatal("an Entra admin must have no permission in local mode")
+	}
+	s.ActiveIssuer = "entra:tenant"
+	if !s.CanGlobal(PermAdmin) || s.OtherIssuer() {
+		t.Fatal("the Entra admin is authorized in entra mode (issuers are lowercase)")
+	}
+	s.ActiveIssuer = ""
+	if s.CanAny(PermRead) {
+		t.Fatal("a subject without an active issuer is never authorized")
+	}
+	local := Principal{ID: uuid.New(), Issuer: IssuerLocal, Subject: "oid"}
+	if entra.SameAs(local) || !entra.SameAs(entra) || (Principal{}).SameAs(Principal{}) {
+		t.Fatal("SameAs compares principal IDs only")
 	}
 }

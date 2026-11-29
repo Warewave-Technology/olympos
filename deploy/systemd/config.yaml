@@ -15,7 +15,9 @@ olympos:
   # gateway:                                           # optional own gateway certificate
   #   tlsCertFile: /etc/olympos/tls/gateway.crt
   #   tlsKeyFile: /etc/olympos/tls/gateway.key
-  entra:
+  auth:
+    mode: local                                        # CHANGE: local (accounts in Olympos) or entra (Entra ID, below)
+  entra:                                               # read only with auth.mode: entra
     tenantID: ""                                       # CHANGE
     clientID: ""                                       # CHANGE
     clientSecretRef: ""                                # kv://<vault>/olympos-oidc-client-secret

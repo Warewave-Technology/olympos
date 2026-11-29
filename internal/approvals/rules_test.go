@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/Warewave-Technology/olympos/internal/authz"
 )
 
@@ -48,6 +50,19 @@ func TestDecideRule(t *testing.T) {
 	de = denyOf(t, DecideRule(subject(maker), maker, true, exp, now, true, what))
 	if de.Conflict || de.Reason != ReasonOwnRequest {
 		t.Fatalf("maker: %+v", de)
+	}
+	// Maker ≠ checker compares principal IDs: the same principal with other
+	// snapshot fields is still the maker; a principal of another issuer
+	// with the same subject is another principal.
+	renamed := maker
+	renamed.UPN, renamed.DisplayName, renamed.ObjectID = "ada.new@contoso.com", "Ada New", "changed"
+	if de = denyOf(t, DecideRule(subject(renamed), maker, true, exp, now, true, what)); de.Reason != ReasonOwnRequest {
+		t.Fatalf("same principal ID: %+v", de)
+	}
+	twin := maker
+	twin.ID, twin.Issuer, twin.Subject = uuid.New(), authz.IssuerLocal, maker.ObjectID
+	if err := DecideRule(subject(twin), maker, true, exp, now, true, what); err != nil {
+		t.Fatalf("another principal decides: %v", err)
 	}
 	// Guests never decide, by user type or by #EXT# UPN, even when allowed.
 	for _, g := range []authz.Principal{guest, extGuest} {
