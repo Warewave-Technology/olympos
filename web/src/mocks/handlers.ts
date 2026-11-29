@@ -5,6 +5,7 @@ import { parseSas } from '../lib/sas';
 import * as db from './db';
 import { fleetRoutes } from './fleet';
 import { credentialAttention, syntheticRoutes } from './synthetic';
+import { runtimeRoutes } from './runtime';
 
 export interface MockReq {
   method: string;
@@ -431,6 +432,7 @@ function gitopsOf(token: string, cluster?: { name: string; bench_enabled?: boole
 const routes: [string, string, Handler][] = [
   ...fleetRoutes,
   ...syntheticRoutes,
+  ...runtimeRoutes,
   ['GET', '/me', () => ok(db.me())],
   ['GET', '/dashboard', () => ok(dashboard())],
   ['GET', '/clusters', () => items(liveClusters())],

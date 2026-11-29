@@ -3769,3 +3769,45 @@ button.cell:focus-visible {
   max-width: 150px;
   line-height: 1.35;
 }
+
+/* ------------------------------------------------------------ runtime detection */
+/* A redacted command line (docs/design/runtime-security.md): one line, cut with an ellipsis; "•••" marks a value removed in the cluster. */
+.cmd {
+  display: inline-block;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+  font-size: 12.5px;
+}
+.cmd.sm {
+  max-width: 190px;
+}
+.cmd.full {
+  max-width: none;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.redacted {
+  color: var(--crit-fg);
+  font-weight: 600;
+}
+.ptree .hit {
+  color: var(--fg);
+  font-weight: 600;
+}
+.rt-detail {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(280px, 1fr);
+  gap: var(--gap);
+  align-items: start;
+}
+@media (max-width: 960px) {
+  .rt-detail {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.warn-fg {
+  color: var(--warn-fg);
+}

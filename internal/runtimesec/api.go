@@ -250,7 +250,14 @@ func (a *API) getIncident(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, a.Log, err)
 		return
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"incident": x, "events": events, "notes": notes})
+	// can_operate: whether acknowledge, resolve and notes are allowed here,
+	// so that the UI shows only what the server accepts.
+	canOperate, _, err := httpx.CanCluster(ctx, a.DB, httpx.Subject(r), x.ClusterID, authz.PermOperate)
+	if err != nil {
+		httpx.Internal(w, r, a.Log, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"incident": x, "events": events, "notes": notes, "can_operate": canOperate})
 }
 
 func (a *API) events(ctx context.Context, id uuid.UUID) ([]Event, error) {

@@ -12,6 +12,8 @@ import { ActivityPage } from './pages/Activity';
 import { SecurityPage } from './pages/Security';
 import { KyvernoPolicyPage } from './pages/KyvernoPolicy';
 import { NetpolNamespacePage } from './pages/NetpolNamespace';
+import { RuntimeIncidentPage } from './pages/RuntimeIncident';
+import { RuntimeSensorsPage } from './pages/RuntimeSensors';
 import { MonitoringPage } from './pages/monitoring/MonitoringPage';
 import { ScenarioEditorPage } from './pages/monitoring/ScenarioEditor';
 import { SettingsAccessPage } from './pages/settings/Access';
@@ -98,7 +100,7 @@ export const activityRoute = createRoute({
   component: ActivityPage,
 });
 
-export const SECURITY_TABS = ['images', 'kyverno', 'netpol', 'sensitive', 'secrets'] as const;
+export const SECURITY_TABS = ['images', 'kyverno', 'netpol', 'sensitive', 'secrets', 'runtime'] as const;
 export const securityRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/security',
@@ -111,6 +113,19 @@ export const kyvernoPolicyRoute = createRoute({
   path: '/security/kyverno',
   validateSearch: opt((s) => ({ cluster: str(s.cluster), kind: str(s.kind), namespace: str(s.namespace), name: str(s.name), from: str(s.from) })),
   component: KyvernoPolicyPage,
+});
+
+export const runtimeIncidentRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/security/runtime/incidents/$id',
+  component: RuntimeIncidentPage,
+});
+
+export const runtimeSensorsRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/security/runtime/sensors',
+  validateSearch: opt((s) => ({ cluster: str(s.cluster) })),
+  component: RuntimeSensorsPage,
 });
 
 export const netpolNamespaceRoute = createRoute({
@@ -174,6 +189,8 @@ export const routeTree = rootRoute.addChildren([
     securityRoute,
     kyvernoPolicyRoute,
     netpolNamespaceRoute,
+    runtimeIncidentRoute,
+    runtimeSensorsRoute,
     monitoringRoute,
     monitoringEditorRoute,
     settingsRoute,

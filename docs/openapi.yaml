@@ -1089,6 +1089,7 @@ paths:
                   incident: {$ref: "#/components/schemas/RuntimeIncident"}
                   events: {type: array, items: {$ref: "#/components/schemas/RuntimeEvent"}}
                   notes: {type: array, items: {$ref: "#/components/schemas/RuntimeNote"}}
+                  can_operate: {type: boolean, description: Whether the caller may acknowledge, resolve and add notes}
         "404": {description: Not found, or the cluster is not readable}
   /security/runtime/incidents/{id}/acknowledge:
     parameters: [{$ref: "#/components/parameters/id"}]
