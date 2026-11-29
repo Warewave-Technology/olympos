@@ -1,6 +1,7 @@
 # Scheduled reports (spec addendum)
 
-Status: **planned for v0.6**. This is the owner's spec of 2026-11-29, received as `olympos-reports.zip`, with the
+Status: **planned for v0.6**. Tracks issue [#105](https://github.com/Warewave-Technology/olympos/issues/105)
+(milestone v0.6). This is the owner's spec of 2026-11-29, received as `olympos-reports.zip`, with the
 decisions taken in review below. Mockups (Gruvbox palette, A4 sample pages in the light print palette):
 - [`reports-list.html`](reports-list.html): the list of schedules and archived reports;
 - [`reports-editor.html`](reports-editor.html): the report editor;
