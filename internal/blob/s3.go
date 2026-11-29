@@ -12,6 +12,8 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/minio/minio-go/v7"
@@ -66,9 +68,23 @@ type S3 struct {
 	prefix   string
 	partSize uint64
 	endpoint string
+
+	lockMu    sync.Mutex
+	lockKnown bool  // locks and lockErr hold the bucket's answer
+	locks     bool  // the bucket has Object Lock enabled
+	lockErr   error // ErrLockConfigDenied, or nil
 }
 
-var _ Writer = (*S3)(nil)
+var (
+	_ Writer = (*S3)(nil)
+	_ Locker = (*S3)(nil)
+)
+
+// ErrLockConfigDenied: the credential may not read the bucket's Object Lock
+// configuration (s3:GetBucketObjectLockConfiguration). Uploads then set no
+// lock of their own, as before v0.5: a bucket default retention still
+// applies. Test destination warns.
+var ErrLockConfigDenied = errors.New("cannot read the bucket's Object Lock configuration: grant s3:GetBucketObjectLockConfiguration on the bucket")
 
 // OpenS3 builds an S3 client with static credentials. TLS is decided by the
 // endpoint scheme; certificates are verified against the system roots plus
@@ -154,9 +170,34 @@ func (s *S3) exists(ctx context.Context, path string) (bool, error) {
 // contain the run ID, so a collision would be a bug, and Object Lock /
 // versioning protect the bucket anyway). sha256 and the byte count are
 // computed while streaming; tags are set with the upload (x-amz-tagging).
+//
+// On a bucket with Object Lock (Locks) every upload must name its lock
+// (UploadLocked): Upload refuses, so no code path writes an object without
+// one.
 func (s *S3) Upload(ctx context.Context, path string, r io.Reader, contentType string, tags map[string]string) (UploadResult, error) {
+	return s.upload(ctx, path, r, contentType, tags, time.Time{})
+}
+
+// UploadLocked implements Locker: on a bucket with Object Lock the object is
+// written with a compliance-mode retention until until (with the upload, so
+// it is never stored unlocked); elsewhere it is Upload.
+func (s *S3) UploadLocked(ctx context.Context, path string, r io.Reader, contentType string, tags map[string]string, until time.Time) (UploadResult, error) {
+	if until.IsZero() {
+		return UploadResult{}, fmt.Errorf("upload %s: no lock date", path)
+	}
+	return s.upload(ctx, path, r, contentType, tags, until)
+}
+
+func (s *S3) upload(ctx context.Context, path string, r io.Reader, contentType string, tags map[string]string, until time.Time) (UploadResult, error) {
 	if err := validPath(path); err != nil {
 		return UploadResult{}, err
+	}
+	locks, err := s.Locks(ctx)
+	if err != nil && !errors.Is(err, ErrLockConfigDenied) {
+		return UploadResult{}, fmt.Errorf("upload %s: %s", path, err)
+	}
+	if locks && until.IsZero() {
+		return UploadResult{}, fmt.Errorf("upload %s: the bucket has Object Lock and the upload names no lock date", path)
 	}
 	exists, err := s.exists(ctx, path)
 	if err != nil {
@@ -175,6 +216,11 @@ func (s *S3) Upload(ctx context.Context, path string, r io.Reader, contentType s
 	if contentType == "" {
 		opts.ContentType = "application/octet-stream"
 	}
+	if locks {
+		// AWS wants Content-MD5 (or a checksum) on writes with Object Lock
+		// parameters; MD5 is the one every S3-compatible service takes.
+		opts.Mode, opts.RetainUntilDate, opts.SendContentMd5 = minio.Compliance, until.UTC(), true
+	}
 	if n <= s3SinglePutMax {
 		opts.SetMatchETagExcept("*")
 		_, err = s.c.PutObject(ctx, s.bucket, path, bytes.NewReader(head.Bytes()), n, opts)
@@ -185,9 +231,93 @@ func (s *S3) Upload(ctx context.Context, path string, r io.Reader, contentType s
 		if r := minio.ToErrorResponse(err); r.StatusCode == http.StatusPreconditionFailed {
 			return UploadResult{}, fmt.Errorf("upload %s: object already exists; refusing to overwrite", path)
 		}
-		return UploadResult{}, fmt.Errorf("upload %s: %s", path, DescribeS3(err))
+		msg := DescribeS3(err)
+		if locks && minio.ToErrorResponse(err).StatusCode == http.StatusForbidden {
+			msg += " (the bucket has Object Lock: an upload sets its retention, grant s3:PutObjectRetention)"
+		}
+		return UploadResult{}, fmt.Errorf("upload %s: %s", path, msg)
 	}
 	return UploadResult{Bytes: hr.n, SHA256: hex.EncodeToString(hr.h.Sum(nil))}, nil
+}
+
+// Locks implements Locker: whether the bucket has Object Lock enabled. The
+// bucket's answer is kept for the life of s (Object Lock cannot be turned
+// off on a bucket); an error reading it is kept only when it is
+// ErrLockConfigDenied. A service without Object Lock answers no.
+func (s *S3) Locks(ctx context.Context) (bool, error) {
+	s.lockMu.Lock()
+	defer s.lockMu.Unlock()
+	if s.lockKnown {
+		return s.locks, s.lockErr
+	}
+	status, _, _, _, err := s.c.GetObjectLockConfig(ctx, s.bucket)
+	if err != nil {
+		r := minio.ToErrorResponse(err)
+		switch {
+		case r.Code == "ObjectLockConfigurationNotFoundError", r.Code == "NoSuchObjectLockConfiguration",
+			r.Code == "NotImplemented", r.StatusCode == http.StatusNotImplemented, r.StatusCode == http.StatusMethodNotAllowed:
+		case r.StatusCode == http.StatusForbidden || r.Code == "AccessDenied":
+			s.lockErr = ErrLockConfigDenied
+		default:
+			return false, fmt.Errorf("read the bucket's Object Lock configuration: %s", DescribeS3(err))
+		}
+	}
+	s.lockKnown, s.locks = true, err == nil && status == "Enabled"
+	return s.locks, s.lockErr
+}
+
+// Retention returns an object's Object Lock mode and retain-until date; a
+// zero date when it has none. It needs s3:GetObjectRetention.
+func (s *S3) Retention(ctx context.Context, path string) (mode string, until time.Time, err error) {
+	if err := validPath(path); err != nil {
+		return "", time.Time{}, err
+	}
+	m, u, err := s.c.GetObjectRetention(ctx, s.bucket, path, "")
+	if err != nil {
+		if r := minio.ToErrorResponse(err); r.Code == "NoSuchObjectLockConfiguration" || r.Code == "ObjectLockConfigurationNotFoundError" {
+			return "", time.Time{}, nil
+		}
+		return "", time.Time{}, errors.New(DescribeS3(err))
+	}
+	if m != nil {
+		mode = m.String()
+	}
+	if u != nil {
+		until = *u
+	}
+	return mode, until, nil
+}
+
+// ExtendLock implements Locker: it sets a compliance-mode retention until
+// until on the object's current version, unless it is already locked in
+// compliance mode at least that long. It never shortens a lock (the service
+// would refuse that too), and does nothing for a date already past or where
+// the bucket has no Object Lock. It needs s3:GetObjectRetention and
+// s3:PutObjectRetention.
+func (s *S3) ExtendLock(ctx context.Context, path string, until time.Time) error {
+	if err := validPath(path); err != nil {
+		return err
+	}
+	locks, err := s.Locks(ctx)
+	if err != nil && !errors.Is(err, ErrLockConfigDenied) {
+		return err
+	}
+	until = until.UTC().Truncate(time.Second)
+	if !locks || !until.After(time.Now()) {
+		return nil
+	}
+	mode, cur, err := s.Retention(ctx, path)
+	if err != nil {
+		return fmt.Errorf("read the lock of %s: %s", path, err)
+	}
+	if mode == string(minio.Compliance) && !cur.Before(until) {
+		return nil
+	}
+	m := minio.Compliance
+	if err := s.c.PutObjectRetention(ctx, s.bucket, path, minio.PutObjectRetentionOptions{Mode: &m, RetainUntilDate: &until}); err != nil {
+		return fmt.Errorf("extend the lock of %s to %s: %s", path, until.Format(time.RFC3339), DescribeS3(err))
+	}
+	return nil
 }
 
 // Download reads at most max bytes of an object (probe/manifest use only).

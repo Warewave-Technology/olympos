@@ -3,6 +3,7 @@ package destinations
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -23,6 +24,7 @@ const (
 	StepDeleteRefused  = "delete_refused"
 	StepEndpoint       = "endpoint" // s3: reachable, TLS, bucket exists
 	StepPath           = "path"     // nfs: inside a mount, exists or creatable, writable
+	StepObjectLock     = "object_lock"
 )
 
 // Step is one check of the destination test.
@@ -72,6 +74,12 @@ type probeStore interface {
 	SetTags(ctx context.Context, path string, tags map[string]string) error
 	GetTags(ctx context.Context, path string) (map[string]string, error)
 	ProbeDeleteRefused(ctx context.Context, path string) (bool, error)
+}
+
+// lockProbe is a destination whose object locks the probe checks (S3).
+type lockProbe interface {
+	blob.Locker
+	Retention(ctx context.Context, path string) (mode string, until time.Time, err error)
 }
 
 func (p *Prober) timeout() time.Duration {
@@ -230,8 +238,9 @@ func (p *Prober) TestFS(ctx context.Context, t blob.FSTarget) Report {
 }
 
 // probe writes {prefix}/.olympos-probe/<uuid>, reads it back, sets and reads
-// a tag, then attempts to delete it and expects a refusal. It sets rep.OK
-// from write, read, tag and any earlier step.
+// a tag, checks its lock where the destination can lock objects
+// (checkLock), then attempts to delete it and expects a refusal. It sets
+// rep.OK from write, read, tag, the lock and any earlier step.
 func (p *Prober) probe(ctx context.Context, rep *Report, st probeStore, prefix string, kt kindText) {
 	now := p.now()
 	op := func() (context.Context, context.CancelFunc) { return context.WithTimeout(ctx, p.timeout()) }
@@ -240,12 +249,16 @@ func (p *Prober) probe(ctx context.Context, rep *Report, st probeStore, prefix s
 	body := []byte("olympos destination probe " + now.UTC().Format(time.RFC3339) + "\n")
 
 	c, cancel := op()
-	_, err := st.Upload(c, path, bytes.NewReader(body), "text/plain", nil)
+	_, err := blob.UploadUntil(c, st, path, bytes.NewReader(body), "text/plain", nil, now.Add(blob.ShortLock))
 	cancel()
+	lp, canLock := st.(lockProbe)
 	if err != nil {
 		rep.add(StepWrite, false, "%s", err.Error())
 		rep.add(StepRead, false, "skipped")
 		rep.add(StepTag, false, "skipped")
+		if canLock {
+			rep.add(StepObjectLock, false, "skipped")
+		}
 		rep.add(StepDeleteRefused, false, "skipped")
 		rep.Error = "cannot write to the " + kt.container
 		return
@@ -284,6 +297,11 @@ func (p *Prober) probe(ctx context.Context, rep *Report, st probeStore, prefix s
 		}
 	}
 
+	lockOK := true
+	if canLock {
+		lockOK = p.checkLock(ctx, rep, lp, path)
+	}
+
 	c, cancel = op()
 	refused, err := st.ProbeDeleteRefused(c, path)
 	cancel()
@@ -297,7 +315,7 @@ func (p *Prober) probe(ctx context.Context, rep *Report, st probeStore, prefix s
 		rep.add(StepDeleteRefused, false, "%s", kt.canDelete)
 	}
 
-	rep.OK = true
+	rep.OK = lockOK
 	for _, s := range []string{StepWrite, StepRead, StepTag} {
 		if st := rep.step(s); st == nil || !st.OK {
 			rep.OK = false
@@ -308,6 +326,54 @@ func (p *Prober) probe(ctx context.Context, rep *Report, st probeStore, prefix s
 			rep.OK = false
 		}
 	}
+}
+
+// checkLock is the object_lock step (#79). On a bucket with Object Lock
+// the probe was written locked: its lock is read back, extended by a day
+// and read again, which needs what runs need (s3:PutObjectRetention,
+// s3:GetObjectRetention). It returns false only when the bucket locks
+// objects and that fails: runs would fail too. Without Object Lock the step
+// passes; a configuration the credential may not read is a warning.
+func (p *Prober) checkLock(ctx context.Context, rep *Report, lp lockProbe, path string) bool {
+	c, cancel := context.WithTimeout(ctx, p.timeout())
+	defer cancel()
+	locks, err := lp.Locks(c)
+	switch {
+	case errors.Is(err, blob.ErrLockConfigDenied):
+		rep.add(StepObjectLock, false, "WARNING: %s. Until then Olympos cannot tell whether the bucket has Object Lock and locks no object itself", err.Error())
+		return true
+	case err != nil:
+		rep.add(StepObjectLock, false, "%s", err.Error())
+		return false
+	case !locks:
+		rep.add(StepObjectLock, true, "the bucket has no Object Lock: objects are not locked (optional, docs/install.md › Object Lock)")
+		return true
+	}
+	fail := func(format string, args ...any) bool {
+		rep.add(StepObjectLock, false, "WARNING: the bucket has Object Lock and "+format+
+			"; backups would fail: grant s3:PutObjectRetention and s3:GetObjectRetention on the bucket's objects", args...)
+		return false
+	}
+	mode, until, err := lp.Retention(c, path)
+	switch {
+	case err != nil:
+		return fail("the probe's lock cannot be read (%s)", err.Error())
+	case mode != "COMPLIANCE" || !until.After(p.now()):
+		return fail("the probe is not locked in compliance mode (mode %q, until %s)", mode, until.Format(time.RFC3339))
+	}
+	want := until.Add(24 * time.Hour)
+	if err := lp.ExtendLock(c, path, want); err != nil {
+		return fail("the probe's lock cannot be extended (%s)", err.Error())
+	}
+	_, got, err := lp.Retention(c, path)
+	switch {
+	case err != nil:
+		return fail("the probe's lock cannot be read after extending it (%s)", err.Error())
+	case got.Before(want.Truncate(time.Second)):
+		return fail("the probe's lock was not extended (until %s, want %s)", got.Format(time.RFC3339), want.Format(time.RFC3339))
+	}
+	rep.add(StepObjectLock, true, "probe locked in compliance mode until %s and extended to %s", until.UTC().Format(time.RFC3339), got.UTC().Format(time.RFC3339))
+	return true
 }
 
 func names(ps []string) string {

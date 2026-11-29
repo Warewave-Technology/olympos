@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -229,5 +230,161 @@ func TestS3AddressingStyles(t *testing.T) {
 	}
 	if _, err := (blob.StorageOptions{CABundleFile: "/nonexistent.pem"}).S3Transport(); err == nil {
 		t.Fatal("missing CA bundle")
+	}
+}
+
+func newLockBucket(t *testing.T, s *testutil.MinIOServer) string {
+	t.Helper()
+	name := "l-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
+	if err := rootClient(t, s).MakeBucket(context.Background(), name, minio.MakeBucketOptions{ObjectLocking: true}); err != nil {
+		t.Fatal(err)
+	}
+	return name
+}
+
+// TestS3ObjectLock: on a bucket with Object Lock every object is written
+// locked in compliance mode until the date the upload names, Upload without
+// one is refused, and ExtendLock only ever extends (#79).
+func TestS3ObjectLock(t *testing.T) {
+	srv := testutil.MinIO(t)
+	ctx := context.Background()
+	bucket := newLockBucket(t, srv)
+	open := func(ak, sk string) *blob.S3 {
+		w, err := blob.OpenS3(blob.S3Target{Bucket: bucket, EndpointOverride: srv.Endpoint, PathStyle: true, AccessKeyID: ak, SecretKey: sk},
+			blob.StorageOptions{S3PartSize: 5 << 20})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w
+	}
+	w := open(srv.MinIOUser(t, "lock-"+bucket[2:10], testutil.NoDeleteS3Policy(bucket)))
+	if locks, err := w.Locks(ctx); err != nil || !locks {
+		t.Fatalf("Locks = %v, %v", locks, err)
+	}
+	until := time.Now().Add(2 * time.Hour).UTC().Truncate(time.Second)
+	retention := func(key string) (string, time.Time) {
+		t.Helper()
+		mode, u, err := w.Retention(ctx, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return mode, u
+	}
+
+	// Upload without a date is refused: no path writes an unlocked object.
+	if _, err := w.Upload(ctx, "x/unlocked", strings.NewReader("x"), "", nil); err == nil || !strings.Contains(err.Error(), "no lock date") {
+		t.Fatalf("Upload on a locking bucket: %v", err)
+	}
+	if _, err := blob.UploadUntil(ctx, w, "x/zero", strings.NewReader("x"), "", nil, time.Time{}); err == nil {
+		t.Fatal("UploadUntil with a zero date")
+	}
+
+	// Single PUT and multipart (9 MiB > s3SinglePutMax) are both locked.
+	small := "x/run.manifest.json"
+	big := "x/run.tar"
+	payload := make([]byte, 9<<20)
+	_, _ = rand.Read(payload)
+	if _, err := blob.UploadUntil(ctx, w, small, strings.NewReader(`{}`), "application/json", map[string]string{"olympos-tier": "daily"}, until); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := blob.UploadUntil(ctx, w, big, slowReader{bytes.NewReader(payload)}, "", map[string]string{"olympos-tier": "daily"}, until); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{small, big} {
+		if mode, u := retention(k); mode != "COMPLIANCE" || !u.Equal(until) {
+			t.Fatalf("%s: lock %s until %s, want COMPLIANCE until %s", k, mode, u, until)
+		}
+	}
+	if tags, err := w.GetTags(ctx, big); err != nil || tags["olympos-tier"] != "daily" {
+		t.Fatalf("tags: %v %v", tags, err)
+	}
+
+	// Not even root removes the locked version.
+	rc := rootClient(t, srv)
+	st, err := rc.StatObject(ctx, bucket, small, minio.StatObjectOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rc.RemoveObject(ctx, bucket, small, minio.RemoveObjectOptions{VersionID: st.VersionID}); err == nil {
+		t.Fatal("root removed a locked version")
+	}
+
+	// ExtendLock: a shorter or past date changes nothing, a later one extends.
+	if err := w.ExtendLock(ctx, small, until.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.ExtendLock(ctx, small, time.Now().Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, u := retention(small); !u.Equal(until) {
+		t.Fatalf("lock changed to %s by a shorter date", u)
+	}
+	later := until.Add(48 * time.Hour)
+	if err := blob.ExtendLock(ctx, w, small, later); err != nil {
+		t.Fatal(err)
+	}
+	if mode, u := retention(small); mode != "COMPLIANCE" || !u.Equal(later) {
+		t.Fatalf("extended lock %s until %s, want %s", mode, u, later)
+	}
+	// An object without a lock of its own gets one.
+	rootW := open(srv.RootUser, srv.RootPassword)
+	if _, err := rc.PutObject(ctx, bucket, "x/plain", strings.NewReader("p"), 1, minio.PutObjectOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rootW.ExtendLock(ctx, "x/plain", until); err != nil {
+		t.Fatal(err)
+	}
+	if mode, u := retention("x/plain"); mode != "COMPLIANCE" || !u.Equal(until) {
+		t.Fatalf("plain object: %s until %s", mode, u)
+	}
+
+	// The v0.4 policy cannot read the configuration: uploads go on without
+	// a lock of their own (as before), and ExtendLock does nothing.
+	old := open(srv.MinIOUser(t, "nolock-"+bucket[2:10], testutil.NoLockS3Policy(bucket)))
+	if _, err := old.Locks(ctx); !errors.Is(err, blob.ErrLockConfigDenied) {
+		t.Fatalf("Locks with the v0.4 policy: %v", err)
+	}
+	if _, err := blob.UploadUntil(ctx, old, "x/old", strings.NewReader("o"), "", nil, until); err != nil {
+		t.Fatal(err)
+	}
+	if mode, _ := retention("x/old"); mode != "" {
+		t.Fatalf("v0.4 policy upload locked %s", mode)
+	}
+	if err := old.ExtendLock(ctx, "x/old", until); err != nil {
+		t.Fatal(err)
+	}
+
+	// Allowed to read the configuration but not to set retentions: a locked
+	// upload fails, and says what to grant.
+	noPut := strings.ReplaceAll(testutil.NoDeleteS3Policy(bucket), `,"s3:PutObjectRetention"`, "")
+	np := open(srv.MinIOUser(t, "noput-"+bucket[2:10], noPut))
+	if _, err := blob.UploadUntil(ctx, np, "x/noput", strings.NewReader("n"), "", nil, until); err == nil || !strings.Contains(err.Error(), "s3:PutObjectRetention") {
+		t.Fatalf("locked upload without s3:PutObjectRetention: %v", err)
+	}
+}
+
+// TestS3NoObjectLock: on a bucket without Object Lock nothing is locked and
+// nothing changes.
+func TestS3NoObjectLock(t *testing.T) {
+	srv := testutil.MinIO(t)
+	ctx := context.Background()
+	bucket := newBucket(t, srv)
+	ak, sk := srv.MinIOUser(t, "plain-"+bucket[2:10], testutil.NoDeleteS3Policy(bucket))
+	w, err := blob.OpenS3(blob.S3Target{Bucket: bucket, EndpointOverride: srv.Endpoint, PathStyle: true, AccessKeyID: ak, SecretKey: sk}, blob.StorageOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if locks, err := w.Locks(ctx); err != nil || locks {
+		t.Fatalf("Locks = %v, %v", locks, err)
+	}
+	until := time.Now().Add(time.Hour)
+	if _, err := blob.UploadUntil(ctx, w, "y/a", strings.NewReader("a"), "", nil, until); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Upload(ctx, "y/b", strings.NewReader("b"), "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.ExtendLock(ctx, "y/a", until); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -567,7 +567,9 @@ func (s *Service) uploadRaw(ctx context.Context, rc runContext, raw []byte, deta
 	}
 	p := path.Join(strings.Trim(w.Prefix(), "/"), "audit", rc.ClusterName, rc.Tool, rc.ID.String()+".json")
 	p = strings.TrimPrefix(p, "/")
-	if _, err := w.Upload(ctx, p, bytes.NewReader(raw), "application/json", map[string]string{"olympos-tier": "audit"}); err != nil {
+	// Locked for a day where the destination locks objects (#79); the
+	// storage's lifecycle rule decides how long raw reports are kept.
+	if _, err := blob.UploadUntil(ctx, w, p, bytes.NewReader(raw), "application/json", map[string]string{"olympos-tier": "audit"}, s.now().Add(blob.ShortLock)); err != nil {
 		s.Log.Warn("audit raw report upload", "run_id", rc.ID, "err", err)
 		details["raw_report"] = "not stored: upload failed"
 		return ""

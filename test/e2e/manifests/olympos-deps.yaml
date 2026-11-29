@@ -57,12 +57,15 @@ apiVersion: v1
 kind: ConfigMap
 metadata: {name: minio-setup, namespace: olympos}
 data:
-  # Olympos's user can write, read and tag, but not delete (SPEC §0.6).
+  # Olympos's user can write, read, tag and lock, but not delete (SPEC §0.6),
+  # on backups and on backups-locked (Object Lock, #79).
   olympos-writer.json: |
     {"Version": "2012-10-17", "Statement": [
-      {"Effect": "Allow", "Action": ["s3:GetBucketLocation", "s3:ListBucket"], "Resource": ["arn:aws:s3:::backups"]},
+      {"Effect": "Allow", "Action": ["s3:GetBucketLocation", "s3:ListBucket", "s3:GetBucketObjectLockConfiguration"],
+        "Resource": ["arn:aws:s3:::backups", "arn:aws:s3:::backups-locked"]},
       {"Effect": "Allow", "Action": ["s3:PutObject", "s3:GetObject", "s3:PutObjectTagging", "s3:GetObjectTagging",
-        "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts"], "Resource": ["arn:aws:s3:::backups/*"]}]}
+        "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts", "s3:PutObjectRetention", "s3:GetObjectRetention"],
+        "Resource": ["arn:aws:s3:::backups/*", "arn:aws:s3:::backups-locked/*"]}]}
 ---
 apiVersion: batch/v1
 kind: Job
@@ -80,6 +83,24 @@ spec:
       - {name: attach, image: cgr.dev/chainguard/minio-client:latest, args: [admin, policy, attach, lab, olympos-writer, --user, olympos-backup], env: *mc}
       containers:
       - {name: done, image: cgr.dev/chainguard/minio-client:latest, args: [ls, lab/backups], env: *mc}
+      volumes: [{name: setup, configMap: {name: minio-setup}}]
+---
+# A bucket with Object Lock (no default retention): Olympos locks each object
+# for its tier (#79). Its own Job, so labs set up before it get it too (a
+# Job's template cannot change); it updates the writer policy above.
+apiVersion: batch/v1
+kind: Job
+metadata: {name: minio-lock-setup, namespace: olympos}
+spec:
+  backoffLimit: 10
+  template:
+    spec:
+      restartPolicy: OnFailure
+      initContainers:
+      - {name: bucket, image: cgr.dev/chainguard/minio-client:latest, args: [mb, --ignore-existing, --with-lock, lab/backups-locked], env: &mcl [{name: MC_HOST_lab, value: "http://lab-root:lab-root-password@minio.olympos.svc:9000"}]}
+      - {name: policy, image: cgr.dev/chainguard/minio-client:latest, args: [admin, policy, create, lab, olympos-writer, /setup/olympos-writer.json], env: *mcl, volumeMounts: [{name: setup, mountPath: /setup}]}
+      containers:
+      - {name: done, image: cgr.dev/chainguard/minio-client:latest, args: [ls, lab/backups-locked], env: *mcl}
       volumes: [{name: setup, configMap: {name: minio-setup}}]
 ---
 # Stands in for an NFS export in the lab (same filesystem code path).

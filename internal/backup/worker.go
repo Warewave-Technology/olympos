@@ -949,7 +949,7 @@ func (w *Worker) perform(ctx context.Context, r *runRow) (outcome, *RunResult, *
 			envelope: envelope, wire: wc.total, scrub: tr.scrub})
 		return o, rr, job
 	}
-	rr, copies, streamed, engErr := streamCopies(ctx, eng, ec, dests, w.Blobs.ForDestination, path, tiers, envelope, tr.scrub)
+	rr, copies, streamed, engErr := streamCopies(ctx, eng, ec, dests, w.Blobs.ForDestination, path, tiers, job.Retention, envelope, tr.scrub)
 	return copiesOutcome(ctx, copies, streamed, wc.total(), tiers[dests[0].ID], engErr, tr.scrub), rr, job
 }
 

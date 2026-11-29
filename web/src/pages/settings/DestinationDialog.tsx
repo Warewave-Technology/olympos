@@ -436,7 +436,7 @@ export function DestinationDialog({ dest, onClose }: { dest?: Destination; onClo
               </div>
             </div>
             <div className="note">
-              Give the key <span className="mono">s3:PutObject</span>, <span className="mono">s3:GetObject</span> and <span className="mono">s3:PutObjectTagging</span> on the bucket, and no <span className="mono">s3:DeleteObject</span>. Retention is enforced by bucket lifecycle rules, not by Olympos; Object Lock is optional (<DocLink path="docs/install.md#s3-and-s3-compatible-storage">install</DocLink>).
+              Give the key <span className="mono">s3:PutObject</span>, <span className="mono">s3:GetObject</span> and <span className="mono">s3:PutObjectTagging</span> on the bucket, and no <span className="mono">s3:DeleteObject</span>. Retention is enforced by bucket lifecycle rules, not by Olympos; Object Lock is optional. On a bucket with Object Lock, Olympos locks each object for its tier and needs <span className="mono">s3:PutObjectRetention</span>, <span className="mono">s3:GetObjectRetention</span> and <span className="mono">s3:GetBucketObjectLockConfiguration</span> too (<DocLink path="docs/install.md#s3-and-s3-compatible-storage">install</DocLink>).
 
             </div>
           </>

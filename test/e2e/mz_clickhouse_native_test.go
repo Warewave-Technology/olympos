@@ -353,8 +353,8 @@ func TestM10ClickHouseNative(t *testing.T) {
 		"auth": "sas_token", "sas": map[string]any{"source": "stored", "value": q.Encode()}, "endpoint_override": azInCluster,
 	})["id"].(string)
 	s3ID := ensureDestination(t, admin, map[string]any{
-		"name": "m10-minio", "kind": "s3", "endpoint_override": "http://minio.olympos.svc:9000", "region": "us-east-1",
-		"bucket": "backups", "prefix": "native", "path_style": true, "auth": "access_key",
+		"name": "m10-minio-locked", "kind": "s3", "endpoint_override": "http://minio.olympos.svc:9000", "region": "us-east-1",
+		"bucket": lockedBucket, "prefix": "native", "path_style": true, "auth": "access_key",
 		"access_key_id": "olympos-backup", "secret_key": map[string]any{"source": "stored", "value": "lab-backup-secret-key"},
 	})["id"].(string)
 	var groups struct {
@@ -468,6 +468,19 @@ spec:
 		t.Fatalf("the second run is not an incremental on the full: %+v (full %s)", m, full.ID)
 	}
 	t.Logf("full %s (%d objects), incremental %s (%d objects) on it", full.ID, *full.Objects, incr.ID, *incr.Objects)
+
+	// Object Lock on the MinIO copies (#79): the incremental's objects and
+	// sidecar are locked for its tier (daily, 7 days) from its start; the
+	// full, kept weekly by the incremental, has had its locks extended to 4
+	// weeks from its own start.
+	run(t, "kubectl", "-n", "olympos", "wait", "--for=condition=complete", "job/minio-lock-setup", "--timeout=180s")
+	_, fullDir := copyPaths(t, full, s3ID)
+	_, incrDir := copyPaths(t, incr, s3ID)
+	day := func(dir string) string { return dir[:strings.LastIndex(strings.TrimSuffix(dir, "/"), "/")+1] }
+	checkLocked(t, "incremental", day(incrDir), incr.ID.String(), *incr.Objects+1,
+		incr.StartedAt.AddDate(0, 0, 7), time.Now().AddDate(0, 0, 7).Add(time.Minute))
+	checkLocked(t, "full kept weekly", day(fullDir), full.ID.String(), *full.Objects+1,
+		full.StartedAt.AddDate(0, 0, 28), time.Now().AddDate(0, 0, 28).Add(time.Minute))
 
 	srcDDL := map[string]string{}
 	for _, o := range []string{"events", "daily", "daily_mv", "events_by_service", "events_definer", "services", "service_team"} {

@@ -6,6 +6,23 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **Per-object locks on S3** ([#79](https://github.com/Warewave-Technology/olympos/issues/79)). On a bucket
+  with Object Lock, every object is written locked in compliance mode for its own tier: the job's daily,
+  weekly or monthly retention from the upload, at least 1 day (dry runs, probes and audit raw reports: 1 day).
+  A native ClickHouse run's objects are locked for 1 day until the run completes, then extended to their tier;
+  chain members kept weekly are extended too. The server only ever extends a lock, and a run fails when a lock
+  cannot be set. A re-tag or an overwrite by a compromised server then destroys nothing before the tier's
+  date, without a bucket default that holds every object for the longest tier. *Test destination* checks the
+  lock on the probe (step `object_lock`).
+
+### Upgrade notes
+- S3 destinations: add `s3:GetBucketObjectLockConfiguration` (bucket), `s3:PutObjectRetention` and
+  `s3:GetObjectRetention` (objects) to the Olympos user's policy (`docs/install.md` › *S3 and S3-compatible
+  storage*), all three together. Without them, a bucket with Object Lock is written as before (no lock of
+  Olympos's own) and *Test destination* warns; with only the first, uploads to such a bucket fail. A long bucket default retention from earlier versions of the guide is no longer
+  needed for Olympos's objects.
+
 ## [0.4.1] - 2026-11-27
 
 The web UI in the VM packages.

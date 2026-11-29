@@ -209,8 +209,10 @@ func (l *lockedWriter) Write(p []byte) (int, error) {
 // its blob. A destination that cannot be opened, or whose upload or
 // manifest fails, is a failed copy; the others carry on. path builds the
 // blob path from a destination's prefix, tiers holds each destination's tier
-// (its tag), manifest builds a copy's manifest (streamCopies fills in what
-// the engine reported) and scrub cleans error messages.
+// (its tag), ret the job's retention (each copy is locked for its tier,
+// lockUntil, where its destination locks objects), manifest builds a copy's
+// manifest (streamCopies fills in what the engine reported) and scrub cleans
+// error messages.
 //
 // streamed is how many bytes the fan-out accepted (the run's size when no
 // copy succeeded). engErr is the engine's own error; it is nil when the engine failed only
@@ -219,29 +221,35 @@ func (l *lockedWriter) Write(p []byte) (int, error) {
 // copies.
 func streamCopies(ctx context.Context, eng Engine, ec EngineContext, dests []destRef,
 	open func(context.Context, uuid.UUID) (blob.Writer, error), path func(prefix string) string,
-	tiers map[uuid.UUID]string, manifest func(destRef, ManifestBlob, string) Manifest,
+	tiers map[uuid.UUID]string, ret Retention, manifest func(destRef, ManifestBlob, string) Manifest,
 	scrub func(string) string) (rr *RunResult, copies []copyResult, streamed int64, engErr error) {
 	started := time.Now().UTC()
 	type opened struct {
-		i    int
-		w    blob.Writer
-		path string
-		tags map[string]string
+		i     int
+		w     blob.Writer
+		path  string
+		tags  map[string]string
+		until time.Time
 	}
 	var live []opened
 	var branches []Branch
 	copies = make([]copyResult, len(dests))
 	for i, d := range dests {
 		copies[i] = copyResult{DestinationID: d.ID, Name: d.Name, Status: "failed", StartedAt: started}
+		until, err := lockUntil(tiers[d.ID], ret, started)
+		if err != nil {
+			copies[i].Err, copies[i].FinishedAt = scrub(err.Error()), time.Now().UTC()
+			continue
+		}
 		w, err := open(ctx, d.ID)
 		if err != nil {
 			copies[i].Err, copies[i].FinishedAt = scrub("open destination: "+err.Error()), time.Now().UTC()
 			continue
 		}
-		o := opened{i: i, w: w, path: path(w.Prefix()), tags: map[string]string{TierTag: tiers[d.ID]}}
+		o := opened{i: i, w: w, path: path(w.Prefix()), tags: map[string]string{TierTag: tiers[d.ID]}, until: until}
 		live = append(live, o)
 		branches = append(branches, Branch{Name: d.Name, Upload: func(ctx context.Context, r io.Reader) error {
-			_, err := o.w.Upload(ctx, o.path, r, eng.ContentType(), o.tags)
+			_, err := blob.UploadUntil(ctx, o.w, o.path, r, eng.ContentType(), o.tags, o.until)
 			return err
 		}})
 	}
@@ -294,7 +302,7 @@ func streamCopies(ctx context.Context, eng Engine, ec EngineContext, dests []des
 		}
 		mb, err := json.MarshalIndent(m, "", "  ")
 		if err == nil {
-			_, err = o.w.Upload(ctx, ManifestPath(o.path, m.RunID), bytes.NewReader(mb), "application/json", o.tags)
+			_, err = blob.UploadUntil(ctx, o.w, ManifestPath(o.path, m.RunID), bytes.NewReader(mb), "application/json", o.tags, o.until)
 			if err != nil {
 				err = errors.New(scrub("upload manifest: " + err.Error()))
 			}

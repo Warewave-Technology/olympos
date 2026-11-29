@@ -1704,7 +1704,9 @@ components:
         - **azure_blob**: account, container, prefix, auth managed_identity | sas_token (+ sas), endpoint_override
           (Azurite, sovereign clouds, private DNS names; e.g. http://azurite.olympos.svc:10000/devstoreaccount1).
         - **s3**: bucket, region, prefix, endpoint_override (any S3-compatible service: MinIO, Ceph RGW, Wasabi,
-          NetApp StorageGRID…; empty = AWS), path_style, auth access_key with access_key_id + secret_key.
+          NetApp StorageGRID…; empty = AWS), path_style, auth access_key with access_key_id + secret_key. On a
+          bucket with Object Lock every object is locked in compliance mode for its tier; the test then checks
+          the lock on the probe (step object_lock).
         - **nfs**: path — a directory below one of the server's mounted volumes (`GET /destinations/mounts`),
           prefix. The server process can delete there; the test reports can_delete=true (use storage-side
           snapshots / WORM for retention protection).
@@ -1805,7 +1807,7 @@ components:
           items:
             type: object
             properties:
-              name: {type: string, enum: [write, read, tag, delete_refused, sas_permissions, sas_expiry, endpoint, path]}
+              name: {type: string, enum: [write, read, tag, delete_refused, sas_permissions, sas_expiry, endpoint, path, object_lock]}
               ok: {type: boolean}
               detail: {type: string}
         sas:

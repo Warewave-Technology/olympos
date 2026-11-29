@@ -64,9 +64,11 @@ type nativeChain struct {
 	dests     []*nativeDest
 }
 
-// chainCopy is one run's copy on a destination.
+// chainCopy is one run's copy on a destination; started is when the copy
+// was started (its objects' locks count from it).
 type chainCopy struct {
 	dir, sha256, tier string
+	started           time.Time
 }
 
 // base is the chain's last run, the incremental's base.
@@ -203,7 +205,7 @@ func selectBase(ctx context.Context, q store.Querier, job *Job, now time.Time) (
 	for i, id := range c.Runs {
 		c.copies[i], index[id] = map[uuid.UUID]chainCopy{}, i
 	}
-	rows, err = q.Query(ctx, `SELECT run_id, destination_id, blob_path, sha256, tier FROM backup_run_copies
+	rows, err = q.Query(ctx, `SELECT run_id, destination_id, blob_path, sha256, tier, COALESCE(started_at, finished_at) FROM backup_run_copies
 		WHERE run_id = ANY($1) AND status = 'succeeded'`, c.Runs)
 	if err != nil {
 		return nil, err
@@ -212,7 +214,7 @@ func selectBase(ctx context.Context, q store.Querier, job *Job, now time.Time) (
 	for rows.Next() {
 		var run, dest uuid.UUID
 		var cc chainCopy
-		if err := rows.Scan(&run, &dest, &cc.dir, &cc.sha256, &cc.tier); err != nil {
+		if err := rows.Scan(&run, &dest, &cc.dir, &cc.sha256, &cc.tier, &cc.started); err != nil {
 			return nil, err
 		}
 		c.copies[index[run]][dest] = cc
@@ -305,16 +307,18 @@ func tierRank(tier string) int {
 // retagChain keeps the chain of an incremental of tier (design §7,
 // Retention; R45): on each of the chain's destinations, every run whose copy
 // is of a shorter tier than weekly, or than tier when that is longer, gets
-// its objects and its manifest re-tagged to it, complete. A member then
-// lives at least the weekly retention from its creation, and no tier is
-// lowered. An unknown tier, the incremental's or a member's, fails it.
+// its objects and its manifest re-tagged to it, complete, and, where the
+// destination locks objects, locked for it from the copy's start (retag;
+// the lock is only ever extended). A member then lives at least the weekly
+// retention from its creation, and no tier is lowered. An unknown tier, the
+// incremental's or a member's, fails it. ret is the job's retention.
 //
 // The comparison is with the tier a member's copy was written with (its row
 // is frozen), not with its tags now. That is safe: a member's tags only ever
 // go from its copy's tier to weekly, as every incremental is a daily copy
 // (monthly and weekly copies are fulls), so a re-tag to weekly again is the
 // same, and a member written weekly or monthly is left alone.
-func retagChain(ctx context.Context, chain *nativeChain, tier string) error {
+func retagChain(ctx context.Context, chain *nativeChain, tier string, ret Retention) error {
 	if tierRank(tier) < 0 {
 		return fmt.Errorf("the incremental's tier %q is not one Olympos knows", tier)
 	}
@@ -331,11 +335,19 @@ func retagChain(ctx context.Context, chain *nativeChain, tier string) error {
 			case rank >= tierRank(target):
 				continue
 			}
-			rd := &nativeDest{ref: d.ref, w: d.w, dir: cc.dir, tier: target}
+			rd := &nativeDest{ref: d.ref, w: d.w, dir: cc.dir, tier: target, ret: ret, from: cc.started}
 			if err := retag(ctx, rd, run.String(), chain.manifests[i].Objects); err != nil {
 				return fmt.Errorf("run %s: %w", run, err)
 			}
-			if err := d.w.(tagSetter).SetTags(ctx, ManifestPath(cc.dir, run), rd.tags(StateComplete)); err != nil {
+			until, err := rd.until()
+			if err != nil {
+				return err
+			}
+			side := ManifestPath(cc.dir, run)
+			if err := blob.ExtendLock(ctx, d.w, side, until); err != nil {
+				return fmt.Errorf("run %s: the manifest: %w", run, err)
+			}
+			if err := d.w.(tagSetter).SetTags(ctx, side, rd.tags(StateComplete)); err != nil {
 				return fmt.Errorf("run %s: the manifest: %w", run, err)
 			}
 		}

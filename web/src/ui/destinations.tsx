@@ -103,6 +103,7 @@ const STEP_LABEL: Record<string, (k: DestinationKind) => string> = {
   read: () => 'Read it back',
   tag: (k) => (k === 's3' ? 'Set object tag olympos-tier' : 'Set index tag olympos-tier'),
   delete_refused: () => 'Delete refused (as it should be)',
+  object_lock: () => 'Object Lock: probe locked and extended',
   sas_permissions: () => 'SAS permissions',
   sas_expiry: () => 'SAS expiry',
 };

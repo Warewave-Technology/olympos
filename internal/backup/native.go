@@ -287,6 +287,12 @@ type nativeDest struct {
 	w    blob.Writer
 	dir  string // the run's directory there (RunDir)
 	tier string
+	// ret and from lock the copy's objects for its tier from when the copy
+	// was started (lockUntil) where the destination locks objects. Until
+	// the run completes they are locked for blob.ShortLock from their
+	// upload.
+	ret  Retention
+	from time.Time
 
 	mu  sync.Mutex
 	err error // its first error: the destination is detached
@@ -294,6 +300,11 @@ type nativeDest struct {
 
 func (d *nativeDest) tags(state string) map[string]string {
 	return map[string]string{TierTag: d.tier, StateTag: state}
+}
+
+// until is when the copy's objects stop being locked once complete.
+func (d *nativeDest) until() (time.Time, error) {
+	return lockUntil(d.tier, d.ret, d.from)
 }
 
 func (d *nativeDest) detach(err error) {
@@ -376,7 +387,7 @@ func (s *nativeSink) Put(ctx context.Context, key string, r io.Reader) (ingest.O
 	branches := make([]Branch, len(live))
 	for i, d := range live {
 		branches[i] = Branch{Name: d.ref.Name, Upload: func(ctx context.Context, r io.Reader) error {
-			_, err := d.w.Upload(ctx, d.dir+"/"+rel, r, "application/octet-stream", d.tags(StateIncomplete))
+			_, err := blob.UploadUntil(ctx, d.w, d.dir+"/"+rel, r, "application/octet-stream", d.tags(StateIncomplete), time.Now().Add(blob.ShortLock))
 			return err
 		}}
 	}
@@ -486,7 +497,7 @@ func (w *Worker) runNative(ctx context.Context, r *runRow, job *Job, n nativeJob
 			copies[i].Err, copies[i].FinishedAt = n.scrub("open destination: "+err.Error()), time.Now().UTC()
 			continue
 		}
-		live = append(live, &nativeDest{i: i, ref: d, w: bw, tier: n.tiers[d.ID],
+		live = append(live, &nativeDest{i: i, ref: d, w: bw, tier: n.tiers[d.ID], ret: job.Retention, from: started,
 			dir: RunDir(bw.Prefix(), job.Target.ClusterName, job.Target.Namespace, job.Target.Service, n.eng.Name(), r.startedAt, r.id)})
 	}
 	stored := 0 // objects the session stored, set when the engine returned
@@ -765,8 +776,9 @@ func nativeCopyError(d *nativeDest, scrub func(string) string, msg string) strin
 // completeNative finishes a native copy on one destination whose objects are
 // all stored: its sidecar, holding the signed manifest, next to the run's
 // directory, then an incremental's base chain kept for the copy's tier
-// (retagChain), then every object tagged complete, then the sidecar tagged
-// complete. Until that last step the sidecar is incomplete like the objects:
+// (retagChain), then every object locked for the copy's tier and tagged
+// complete, then the sidecar locked and tagged complete. Until that last
+// step the sidecar is incomplete like the objects:
 // a copy left half tagged (a failed SetTags, a shutdown) never shows a
 // complete manifest over objects the lifecycle rule is going to delete, and
 // an incremental is never complete over a base kept for less long.
@@ -780,16 +792,23 @@ func (w *Worker) completeNative(ctx context.Context, d *nativeDest, runID uuid.U
 		return errors.New("encode manifest: " + err.Error())
 	}
 	side := ManifestPath(d.dir, runID)
-	if _, err := d.w.Upload(ctx, side, bytes.NewReader(b), "application/json", d.tags(StateIncomplete)); err != nil {
+	until, err := d.until()
+	if err != nil {
+		return err
+	}
+	if _, err := blob.UploadUntil(ctx, d.w, side, bytes.NewReader(b), "application/json", d.tags(StateIncomplete), time.Now().Add(blob.ShortLock)); err != nil {
 		return errors.New("upload manifest: " + err.Error())
 	}
 	if chain != nil {
-		if err := retagChain(ctx, chain, d.tier); err != nil {
+		if err := retagChain(ctx, chain, d.tier, d.ret); err != nil {
 			return errors.New("keep the base chain: " + err.Error())
 		}
 	}
 	if err := retag(ctx, d, runID.String(), objects); err != nil {
 		return errors.New("tag the objects complete: " + err.Error())
+	}
+	if err := blob.ExtendLock(ctx, d.w, side, until); err != nil {
+		return errors.New("lock the manifest: " + err.Error())
 	}
 	if err := d.w.(tagSetter).SetTags(ctx, side, d.tags(StateComplete)); err != nil {
 		return errors.New("tag the manifest complete: " + err.Error())
@@ -812,11 +831,17 @@ func nativeSidecar(m Manifest) ([]byte, error) {
 	return b.Bytes(), nil
 }
 
-// retag tags every object of the run on d complete, nativeTaggers at a
-// time, and returns the first error.
+// retag locks every object of the run on d for d's tier (d.until, where the
+// destination locks objects) and then tags it complete, nativeTaggers at a
+// time, and returns the first error. An object whose lock cannot be extended
+// is not tagged complete.
 func retag(ctx context.Context, d *nativeDest, runID string, objects []ingest.ObjectRecord) error {
 	ts := d.w.(tagSetter)
 	tags := d.tags(StateComplete)
+	until, err := d.until()
+	if err != nil {
+		return err
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	paths := make(chan string)
@@ -828,7 +853,11 @@ func retag(ctx context.Context, d *nativeDest, runID string, objects []ingest.Ob
 		go func() {
 			defer wg.Done()
 			for p := range paths {
-				if err := ts.SetTags(ctx, p, maps.Clone(tags)); err != nil {
+				err := blob.ExtendLock(ctx, d.w, p, until)
+				if err == nil {
+					err = ts.SetTags(ctx, p, maps.Clone(tags))
+				}
+				if err != nil {
 					once.Do(func() { first = fmt.Errorf("%s: %w", p, err); cancel() })
 				}
 			}
