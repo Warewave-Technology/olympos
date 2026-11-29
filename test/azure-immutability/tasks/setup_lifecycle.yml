@@ -2,7 +2,8 @@
 # Checks 11 and 12: a lifecycle rule against a version under the locked default only (a) and one extended
 # a day further (b). Azure refuses a rule that has a blob index tag filter together with a version (or
 # snapshot) action (InvalidManagementPolicyRule), so it is two rules: the current version by tag, the
-# previous versions by prefix. Deleting a current version makes it a previous one, versioning being on. Where a blocked delete shows up is recorded from two places: the
+# previous versions by prefix. Deleting a current version makes it a previous one, versioning being on.
+# Where a blocked delete shows up is recorded from two places: the
 # LifecyclePolicyCompleted event (Event Grid, into a queue of a second, plain account) and the StorageDelete
 # resource logs (Log Analytics).
 - name: Write the lifecycle rule
