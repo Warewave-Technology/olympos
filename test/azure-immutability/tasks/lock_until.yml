@@ -1,0 +1,5 @@
+---
+# Raises state.lock_until_epoch, the latest lock the run has made: cleanup is refused before it.
+- name: Note the latest lock
+  ansible.builtin.set_fact:
+    state: "{{ state | combine({'lock_until_epoch': [state.lock_until_epoch | int, lu_epoch | int] | max}) }}"

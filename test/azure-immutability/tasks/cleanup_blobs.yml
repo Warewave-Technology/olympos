@@ -1,0 +1,99 @@
+---
+# Deletes every blob version of the checks account once no version is locked. Current blobs go with
+# delete-batch (each becomes a previous version, versioning being on); previous versions are deleted by
+# version ID through az rest with a container SAS (d, x): azure-cli 2.71 has no --version-id on blob delete.
+- name: Read the account key
+  ansible.builtin.command:
+    argv: "{{ ['az', 'storage', 'account', 'keys', 'list', '--resource-group', rg, '--account-name', sa, '--query', '[0].value', '--output', 'tsv'] + az_sub }}"
+  environment:
+    AZURE_CONFIG_DIR: "{{ owner_config_dir }}"
+  register: cleanup_key
+  changed_when: false
+  no_log: true
+
+- name: Name the containers
+  ansible.builtin.set_fact:
+    cleanup_containers: "{{ [state.names.checks] + ([state.names.lifecycle] if state.lifecycle_checks | bool else []) }}"
+
+- name: List every version and its lock
+  ansible.builtin.include_tasks: cleanup_list.yml
+
+- name: Stop while a version is still locked
+  ansible.builtin.fail:
+    msg: >-
+      {{ locked | length }} version(s) are still locked, the last until {{ locked | map(attribute='expiry_epoch') | max | olympos_iso }}
+      ({{ locked | map(attribute='name') | unique | join(', ') }}). Run phase=cleanup again after it.
+  vars:
+    locked: "{{ cleanup_versions | selectattr('expiry_epoch', 'gt', now_epoch | int) | list }}"
+  when: locked | length > 0
+
+- name: Delete the current blobs
+  ansible.builtin.command:
+    argv: [az, storage, blob, delete-batch, --source, "{{ item }}", --account-name, "{{ sa }}",
+           --account-key, "{{ cleanup_key.stdout | trim }}", --output, none]
+  loop: "{{ cleanup_containers }}"
+  register: deleted_current
+  changed_when: deleted_current.rc == 0
+  failed_when: false
+  no_log: true
+
+- name: Make the SAS of the version deletes
+  ansible.builtin.command:
+    argv:
+      - az
+      - storage
+      - container
+      - generate-sas
+      - --account-name
+      - "{{ sa }}"
+      - --name
+      - "{{ item }}"
+      - --permissions
+      - dx
+      - --expiry
+      - "{{ (now_epoch | int + 3600) | olympos_minute }}"
+      - --https-only
+      - --account-key
+      - "{{ cleanup_key.stdout | trim }}"
+      - --output
+      - tsv
+  loop: "{{ cleanup_containers }}"
+  register: cleanup_sas
+  changed_when: false
+  no_log: true
+
+- name: List the previous versions
+  ansible.builtin.include_tasks: cleanup_list.yml
+
+- name: Delete the previous versions
+  ansible.builtin.command:
+    argv:
+      - az
+      - rest
+      - --method
+      - delete
+      - --url
+      - "{{ blob_base }}/{{ item.container }}/{{ item.name }}?versionid={{ item.version | urlencode }}&{{ sas_by_container[item.container] }}"
+      - --skip-authorization-header
+      - --headers
+      - "{{ {'x-ms-version': '2021-12-02', 'x-ms-date': now_epoch | int | olympos_rfc1123} | to_json }}"
+  loop: "{{ cleanup_versions | rejectattr('current', 'equalto', true) | rejectattr('version', 'equalto', '') | list }}"
+  loop_control:
+    label: "{{ item.container }}/{{ item.name }} {{ item.version }}"
+  vars:
+    blob_base: "https://{{ sa }}.blob.core.windows.net"
+    sas_by_container: "{{ dict(cleanup_sas.results | map(attribute='item') | zip(cleanup_sas.results | map(attribute='stdout') | map('trim'))) }}"
+  register: deleted_versions
+  changed_when: deleted_versions.rc == 0
+  failed_when: false
+  no_log: true
+
+- name: List what is left
+  ansible.builtin.include_tasks: cleanup_list.yml
+
+- name: Note what could not be deleted
+  ansible.builtin.set_fact:
+    state: >-
+      {{ state | combine({'blobs_left': cleanup_versions | map(attribute='name') | list,
+                          'blob_delete_errors': (deleted_versions.results | default([]) | rejectattr('rc', 'equalto', 0)
+                                                 | map(attribute='stderr') | map('olympos_error_code') | unique | list)}) }}

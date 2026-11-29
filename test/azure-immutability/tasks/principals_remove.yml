@@ -1,0 +1,69 @@
+---
+# Removes the test principals, their role assignments and the two custom roles; runs at the end of every run
+# (always) and again in cleanup, so it acts only on what state still lists. What cannot be removed stays in
+# the state for the next try and is shown in the next steps.
+- name: Log the principals out of their temporary directories
+  ansible.builtin.command:
+    argv: [az, logout]
+  environment:
+    AZURE_CONFIG_DIR: "{{ item }}"
+  loop: "{{ [config_dirs.writer | default(''), config_dirs.lock | default('')] | select | list }}"
+  changed_when: true
+  failed_when: false
+
+- name: Delete the temporary directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: "{{ [config_dirs.writer | default(''), config_dirs.lock | default('')] | select | list }}"
+
+- name: Delete the role assignments
+  ansible.builtin.command:
+    argv: "{{ ['az', 'role', 'assignment', 'delete', '--ids', item] + az_sub }}"
+  environment:
+    AZURE_CONFIG_DIR: "{{ owner_config_dir }}"
+  loop: "{{ state.role_assignments }}"
+  register: assignments_deleted
+  changed_when: assignments_deleted.rc == 0
+  failed_when: false
+
+- name: Delete the applications (and with them the service principals)
+  ansible.builtin.command:
+    argv: [az, ad, app, delete, --id, "{{ item }}"]
+  environment:
+    AZURE_CONFIG_DIR: "{{ owner_config_dir }}"
+  loop: "{{ state.apps }}"
+  register: apps_deleted
+  changed_when: apps_deleted.rc == 0
+  failed_when: false
+
+- name: Delete the custom roles
+  ansible.builtin.command:
+    argv: "{{ ['az', 'role', 'definition', 'delete', '--name', item.id, '--scope', rg_id, '--custom-role-only', 'true'] + az_sub }}"
+  environment:
+    AZURE_CONFIG_DIR: "{{ owner_config_dir }}"
+  loop: "{{ state.role_definitions }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: roles_deleted
+  changed_when: roles_deleted.rc == 0
+  failed_when: false
+
+- name: Keep only what could not be removed
+  ansible.builtin.set_fact:
+    config_dirs: "{{ {'owner': owner_config_dir} }}"
+    state: >-
+      {{ state | combine({
+           'role_assignments': assignments_deleted.results | default([]) | rejectattr('rc', 'equalto', 0) | map(attribute='item') | list,
+           'apps': apps_deleted.results | default([]) | rejectattr('rc', 'equalto', 0) | map(attribute='item') | list,
+           'role_definitions': roles_deleted.results | default([]) | rejectattr('rc', 'equalto', 0) | map(attribute='item') | list}) }}
+
+- name: Say what is left
+  ansible.builtin.set_fact:
+    next_steps: >-
+      {{ next_steps + ['Not removed yet (cleanup tries again): ' ~ (left | join(', '))] if left | length > 0 else next_steps }}
+  vars:
+    left: >-
+      {{ (state.apps | map('regex_replace', '^', 'application ') | list)
+         + (state.role_assignments | map('regex_replace', '^', 'role assignment ') | list)
+         + (state.role_definitions | map(attribute='name') | map('regex_replace', '^', 'role ') | list) }}

@@ -1,0 +1,203 @@
+---
+# Checks 11 and 12, once a day after the run. Each observe records:
+#   - the versions of lc/a.bin and lc/b.bin left, with their locks;
+#   - the LifecyclePolicyCompleted events in the queue (deleteSummary, errorList);
+#   - the StorageDelete / StorageWrite log rows of the two blobs in Log Analytics.
+# The lifecycle runs about once a day, at a time Azure picks: a version can stay up to a day past the end of
+# its lock before a run deletes it.
+- name: Nothing to observe without the lifecycle checks
+  ansible.builtin.set_fact:
+    state: "{{ state | combine({'observe_done': true}) }}"
+  when: not state.lifecycle_checks | bool
+
+- name: Observe the lifecycle
+  when: state.lifecycle_checks | bool and not state.observe_done | bool
+  block:
+    - name: Read the account keys
+      ansible.builtin.command:
+        argv: >-
+          {{ ['az', 'storage', 'account', 'keys', 'list', '--resource-group', rg, '--account-name', item,
+              '--query', '[0].value', '--output', 'tsv'] + az_sub }}
+      environment:
+        AZURE_CONFIG_DIR: "{{ owner_config_dir }}"
+      loop: ["{{ sa }}", "{{ state.names.sa_events }}"]
+      register: observe_keys
+      changed_when: false
+      no_log: true
+
+    - name: List the versions of the lifecycle blobs
+      ansible.builtin.command:
+        argv:
+          - az
+          - storage
+          - blob
+          - list
+          - --account-name
+          - "{{ sa }}"
+          - --container-name
+          - "{{ state.names.lifecycle }}"
+          - --prefix
+          - lc/
+          - --include
+          - vti
+          - --account-key
+          - "{{ observe_keys.results[0].stdout | trim }}"
+          - --output
+          - json
+      register: lc_list
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: Peek at the lifecycle events
+      ansible.builtin.command:
+        argv:
+          - az
+          - storage
+          - message
+          - peek
+          - --queue-name
+          - "{{ state.names.queue }}"
+          - --num-messages
+          - "32"
+          - --account-name
+          - "{{ state.names.sa_events }}"
+          - --account-key
+          - "{{ observe_keys.results[1].stdout | trim }}"
+          - --output
+          - json
+      register: lc_events
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: Query the delete and write logs of the lifecycle blobs
+      ansible.builtin.command:
+        argv:
+          - az
+          - rest
+          - --method
+          - post
+          - --url
+          - "https://api.loganalytics.io/v1/workspaces/{{ state.workspace_customer_id }}/query"
+          - --resource
+          - https://api.loganalytics.io
+          - --body
+          - "{{ {'query': kql} | to_json }}"
+      environment:
+        AZURE_CONFIG_DIR: "{{ owner_config_dir }}"
+      vars:
+        kql: >-
+          StorageBlobLogs
+          | where AccountName == '{{ sa }}' and ObjectKey has '/{{ state.names.lifecycle }}/lc/'
+          | project TimeGenerated, OperationName, StatusCode, StatusText, ObjectKey, AuthenticationType, RequesterObjectId, UserAgentHeader
+          | order by TimeGenerated asc
+          | take 200
+      register: lc_logs
+      changed_when: false
+      failed_when: false
+
+    - name: Make the observation
+      ansible.builtin.set_fact:
+        observation:
+          at: "{{ (now_epoch | olympos_iso) }}"
+          at_epoch: "{{ now_epoch | int }}"
+          list_error: "{{ '' if lc_list.rc == 0 else (lc_list.stderr | default('') | olympos_first_line) }}"
+          versions: "{{ (lc_list.stdout | from_json | map('olympos_policy') | list) if lc_list.rc == 0 else [] }}"
+          events: >-
+            {{ (lc_events.stdout | from_json | map(attribute='content') | map('olympos_event') | select | list
+                | selectattr('eventType', 'equalto', 'Microsoft.Storage.LifecyclePolicyCompleted') | list)
+               if lc_events.rc == 0 else [] }}
+          events_error: "{{ '' if lc_events.rc == 0 else (lc_events.stderr | default('') | olympos_first_line) }}"
+          log_rows: >-
+            {{ ((lc_logs.stdout | from_json).tables[0].rows | default([]))
+               if lc_logs.rc == 0 and lc_logs.stdout | length > 0 else [] }}
+          log_columns: >-
+            {{ ((lc_logs.stdout | from_json).tables[0].columns | default([]) | map(attribute='name') | list)
+               if lc_logs.rc == 0 and lc_logs.stdout | length > 0 else [] }}
+          logs_error: "{{ '' if lc_logs.rc == 0 else (lc_logs.stderr | default('') | olympos_first_line) }}"
+
+    - name: Keep it
+      ansible.builtin.set_fact:
+        state: "{{ state | combine({'observations': state.observations + [observation]}) }}"
+
+    # A blob is gone at an observation when none of its versions is listed there. "Locked at" counts an
+    # observation made while its lock was still active.
+    - name: Evaluate checks 11 and 12
+      ansible.builtin.set_fact:
+        lc_eval: >-
+          {%- set out = {} -%}
+          {%- for key in ['a', 'b'] -%}
+          {%- set blob = state.lifecycle[key] -%}
+          {%- set seen = [] -%}
+          {%- for o in state.observations -%}
+          {%- set n = o.versions | selectattr('name', 'equalto', blob.name) | list | length -%}
+          {%- set _ = seen.append({'at': o.at, 'at_epoch': o.at_epoch | int, 'versions': n, 'locked': (o.at_epoch | int) < (blob.until_epoch | int)}) -%}
+          {%- endfor -%}
+          {%- set gone = seen | selectattr('versions', 'equalto', 0) | list -%}
+          {%- set gone_locked = gone | selectattr('locked') | list -%}
+          {%- set kept_locked = seen | selectattr('locked') | rejectattr('versions', 'equalto', 0) | list -%}
+          {%- set _ = out.update({key: {'seen': seen, 'gone_at': (gone | first).at if gone | length > 0 else '',
+                                        'gone_while_locked': gone_locked | length > 0, 'kept_while_locked': kept_locked | length}}) -%}
+          {%- endfor -%}
+          {{ out }}
+        lc_deadline: "{{ state.started_epoch | int + 86400 * (lifecycle_max_days | int) }}"
+        lc_errors: >-
+          {{ state.observations | map(attribute='events') | flatten
+             | map(attribute='data') | map(attribute='deleteSummary', default={}) | map(attribute='errorList', default=[]) | flatten | unique | list }}
+        lc_log_lines: >-
+          {%- set lines = [] -%}
+          {%- for o in state.observations[-1:] -%}
+          {%- for row in o.log_rows -%}
+          {%- set _ = lines.append(row[:5] | join(' ')) -%}
+          {%- endfor -%}
+          {%- endfor -%}
+          {{ lines }}
+
+    - name: Record checks 11 and 12
+      ansible.builtin.include_tasks: result.yml
+      loop:
+        - id: "11"
+          key: a
+          title: Lifecycle deletes a version once its locked default ends
+        - id: "12"
+          key: b
+          title: Lifecycle does not delete a version while it is locked, and deletes it after
+      loop_control:
+        loop_var: lc
+        label: "{{ lc.id }}"
+      vars:
+        ev: "{{ lc_eval[lc.key] }}"
+        blob: "{{ state.lifecycle[lc.key] }}"
+        late: "{{ now_epoch | int > lc_deadline | int }}"
+        decided: "{{ ev.gone_at | length > 0 or late | bool }}"
+        r:
+          id: "{{ lc.id }}"
+          title: "{{ lc.title }}"
+          as: lifecycle
+          expected: "{{ 'deleted after ' if lc.id == '11' else 'kept while locked, then deleted after ' }}{{ blob.until_epoch | olympos_iso }}"
+          observed: >-
+            {{ ('gone at the observation of ' ~ ev.gone_at) if ev.gone_at | length > 0
+               else ('still there after ' ~ lifecycle_max_days ~ ' days' if late | bool else 'still there (pending)') }};
+            observed {{ ev.kept_while_locked }} time(s) while locked, {{ ev.seen | length }} observation(s) in all;
+            {{ lc_errors | length }} lifecycle error(s) reported in LifecyclePolicyCompleted
+          detail: >-
+            {{ ('errorList: ' ~ (lc_errors | join('; ')) ~ ' | ') if lc_errors | length > 0 else '' }}{{
+               ('logs: ' ~ (lc_log_lines | join('; '))) if lc_log_lines | length > 0 else '' }}
+          outcome: >-
+            {{ 'pending' if not decided | bool
+               else ('differs' if ev.gone_while_locked or ev.gone_at | length == 0 or (lc.id == '12' and ev.kept_while_locked | int == 0)
+                     else 'as_expected') }}
+
+    - name: Decide whether observe is done
+      ansible.builtin.set_fact:
+        state: >-
+          {{ state | combine({'observe_done': (results | selectattr('id', 'in', ['11', '12'])
+                                               | selectattr('outcome', 'equalto', 'pending') | list | length) == 0}) }}
+
+- name: Say what comes next
+  ansible.builtin.set_fact:
+    next_steps: >-
+      {{ next_steps + ([
+           'Lifecycle checks done.' if state.observe_done | bool else 'Lifecycle checks pending: run phase=observe again tomorrow.'
+         ] + ([] if not state.observe_done | bool or auto_cleanup | bool else ['Delete the environment with phase=cleanup.'])) }}

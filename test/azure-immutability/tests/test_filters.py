@@ -1,0 +1,59 @@
+"""Unit tests of filter_plugins/olympos_lock.py:  python3 -I tests/test_filters.py"""
+
+import base64
+import json
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "filter_plugins"))
+import olympos_lock as f  # noqa: E402
+
+
+class Filters(unittest.TestCase):
+    def test_epoch_formats(self):
+        want = 1796025600  # 2026-11-30T08:00:00Z
+        for s in ("2026-11-30T08:00:00Z", "2026-11-30T08:00:00+00:00", "2026-11-30T08:00:00.1234567Z",
+                  "2026-11-30T09:00:00+01:00", "2026-11-30T08:00:00"):
+            self.assertEqual(f.olympos_epoch(s), want, s)
+
+    def test_round_trip(self):
+        self.assertEqual(f.olympos_iso(1796025600), "2026-11-30T08:00:00Z")
+        self.assertEqual(f.olympos_epoch(f.olympos_iso(1796025600 + 3600)), 1796025600 + 3600)
+        self.assertEqual(f.olympos_rfc1123(1796025600), "Mon, 30 Nov 2026 08:00:00 GMT")
+        self.assertEqual(f.olympos_minute(1796025600 + 59), "2026-11-30T08:00Z")
+
+    def test_error_code(self):
+        cases = {
+            "ERROR: This request is not authorized.\nRequestId:x\nTime:y\nErrorCode:AuthorizationPermissionMismatch": "AuthorizationPermissionMismatch",
+            'Forbidden(<?xml version="1.0"?><Error><Code>AuthorizationPermissionMismatch</Code></Error>)': "AuthorizationPermissionMismatch",
+            "ERROR: (ImmutabilityPolicyCannotBeShortened) The policy cannot be shortened.": "ImmutabilityPolicyCannotBeShortened",
+            'ERROR: {"error": {"code": "ContainerImmutabilityPolicyFailure", "message": "x"}}': "ContainerImmutabilityPolicyFailure",
+            "ERROR: something odd": "",
+            "": "",
+        }
+        for text, want in cases.items():
+            self.assertEqual(f.olympos_error_code(text), want, text)
+
+    def test_first_line(self):
+        self.assertEqual(f.olympos_first_line("\nERROR: boom\nmore"), "boom")
+        self.assertEqual(f.olympos_first_line("x" * 500, 10), "x" * 10)
+
+    def test_event(self):
+        ev = {"eventType": "Microsoft.Storage.LifecyclePolicyCompleted", "data": {"deleteSummary": {}}}
+        self.assertEqual(f.olympos_event(json.dumps(ev)), ev)
+        self.assertEqual(f.olympos_event(base64.b64encode(json.dumps([ev]).encode()).decode()), ev)
+        self.assertIsNone(f.olympos_event("not an event"))
+
+    def test_policy(self):
+        blob = {"name": "x/a.bin", "versionId": "2026-11-30T08:00:00.0000000Z", "isCurrentVersion": True,
+                "properties": {"creationTime": "2026-11-30T08:00:00+00:00",
+                               "immutabilityPolicy": {"expiryTime": "2026-12-01T08:00:00+00:00", "policyMode": "Locked"}}}
+        p = f.olympos_policy(blob)
+        self.assertEqual((p["mode"], p["expiry_epoch"], p["current"]), ("locked", 1796025600 + 86400, True))
+        none = f.olympos_policy({"name": "y", "properties": {"immutabilityPolicy": {"expiryTime": None, "policyMode": None}}})
+        self.assertEqual((none["mode"], none["expiry_epoch"], none["current"]), ("", 0, None))
+
+
+if __name__ == "__main__":
+    unittest.main()

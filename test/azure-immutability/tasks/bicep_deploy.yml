@@ -1,0 +1,22 @@
+---
+# One deployment of the module for check 13; its rc, error code and first line go to bicep_deploys[bd_step].
+- name: "Deploy the module: {{ bd_step }}"
+  ansible.builtin.command:
+    argv: >-
+      {{ ['az', 'deployment', 'group', 'create', '--resource-group', rg, '--name', 'olylock-' ~ run_id ~ '-' ~ bd_step,
+          '--template-file', bicep_file,
+          '--parameters', 'accountName=' ~ sa_bicep, 'serverIdentityPrincipalId=' ~ (server_identity.stdout | trim),
+          'privateEndpointSubnetId=' ~ (pe_subnet.stdout | trim), 'defaultImmutabilityDays=' ~ bd_days,
+          '--output', 'none'] + az_sub }}
+  environment:
+    AZURE_CONFIG_DIR: "{{ owner_config_dir }}"
+  register: bicep_deploy
+  changed_when: bicep_deploy.rc == 0
+  failed_when: false
+
+- name: "Keep the outcome ({{ bd_step }})"
+  ansible.builtin.set_fact:
+    bicep_deploys: >-
+      {{ bicep_deploys | default({}) | combine({bd_step: {'rc': bicep_deploy.rc,
+           'code': bicep_deploy.stderr | default('') | olympos_error_code,
+           'text': bicep_deploy.stderr | default('') | olympos_first_line}}) }}

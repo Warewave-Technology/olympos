@@ -531,7 +531,8 @@ Azurite has no immutability, so these are checked in a test storage account befo
 blob version for its own tier when it writes it (a short **locked** container default, extended per version
 with *Set Blob Immutability Policy*), so every backup is protected for its whole retention and kept no longer.
 S3 has this since v0.5 ([Object Lock](#object-lock-per-object-locks)). The Azure half waits for the checks
-above and those listed in #79 on a real account; until then nothing in this section changes.
+above and those listed in #79 on a real account; until then nothing in this section changes. The checks of #79
+run with the playbook in `test/azure-immutability/` (its README says what it creates and for how long).
 
 ### SAS token option
 

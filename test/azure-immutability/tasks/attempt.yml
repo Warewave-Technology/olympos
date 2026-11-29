@@ -1,0 +1,44 @@
+---
+# Runs one az call as a principal and records it as check a_id.
+#   a_id, a_title          the check
+#   a_as                   owner, writer or lock (writer-lock); the az configuration it runs with
+#   a_argv                 the command
+#   a_expect               success, failure or observe (a question without an expected answer)
+#   a_codes                for failure: the error codes that count as expected (empty: any refusal)
+#   a_expected             the expectation in words, for the results
+#   a_secret               a SAS or key in a_argv: hidden in the output and cut out of what is recorded
+#   a_record               false: run and register `attempt` only; the caller records
+- name: "Run check {{ a_id }}"
+  ansible.builtin.command:
+    argv: "{{ a_argv }}"
+  environment:
+    AZURE_CONFIG_DIR: "{{ config_dirs[a_as] }}"
+  register: attempt
+  changed_when: attempt.rc == 0
+  failed_when: false
+  no_log: "{{ a_secret | default('') | length > 0 }}"
+
+- name: "Evaluate check {{ a_id }}"
+  ansible.builtin.set_fact:
+    attempt_code: "{{ attempt.stderr | default('') | olympos_error_code }}"
+    attempt_text: >-
+      {{ (attempt.stderr | default('') | olympos_first_line | replace(a_secret, '***'))
+         if a_secret | default('') | length > 0 else (attempt.stderr | default('') | olympos_first_line) }}
+
+- name: "Record check {{ a_id }}"
+  ansible.builtin.include_tasks: result.yml
+  when: a_record | default(true) | bool
+  vars:
+    r:
+      id: "{{ a_id }}"
+      title: "{{ a_title }}"
+      as: "{{ a_as }}"
+      expected: "{{ a_expected | default(a_expect) }}"
+      observed: "{{ 'succeeded' if attempt.rc == 0 else 'refused' }}"
+      code: "{{ attempt_code }}"
+      detail: "{{ '' if attempt.rc == 0 else attempt_text }}"
+      outcome: >-
+        {{ 'observed' if a_expect == 'observe'
+           else ('as_expected' if (a_expect == 'success' and attempt.rc == 0)
+                 or (a_expect == 'failure' and attempt.rc != 0 and (a_codes | default([]) | length == 0 or attempt_code in a_codes))
+                 else 'differs') }}

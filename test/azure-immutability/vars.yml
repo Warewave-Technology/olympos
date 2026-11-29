@@ -1,0 +1,36 @@
+# Defaults; override with -e. README.md explains each phase.
+
+# The subscription the test environment goes into. Required. Every az call names it: the playbook never
+# changes your default subscription (az account set) or your login.
+subscription_id: ""
+location: westeurope
+
+# run: create the environment, run the checks that need no waiting, record, remove the test principals.
+# observe: once a day afterwards: record what the lifecycle rule did; deletes the environment when done.
+# cleanup: delete the environment (refused while a lock is still active: it cannot be lifted).
+phase: run
+
+# observe / cleanup: the run to act on. Empty: the latest one under results/.
+run_id: ""
+results_dir: "{{ playbook_dir }}/results"
+
+# Checks 11 and 12 (the lifecycle rule against locked and expired versions) take 3 to 4 days of daily
+# observe runs. Off: the environment can be deleted about a day after the run.
+lifecycle_checks: true
+# The rule's daysAfterCreationGreaterThan: 0 asks the service to delete as early as it can.
+lifecycle_rule_days: 0
+# observe gives up on the lifecycle checks this many days after the run, and records what it saw.
+lifecycle_max_days: 5
+
+# Check 13 (the Bicep module redeployed over a locked container policy): a second storage account with a
+# private endpoint, a VNet and a user-assigned identity, all in the same resource group.
+bicep_check: true
+
+# observe deletes the environment by itself once every check is done and no lock is left.
+auto_cleanup: true
+
+# Check 6: how many 5-minute extensions of one locked version policy to try.
+extend_steps: 7
+
+# Role assignments and new service principal secrets take minutes to work: retries × 15 s.
+rbac_wait_retries: 40

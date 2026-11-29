@@ -1,0 +1,85 @@
+---
+# Azure immutability checks for issue #79 (per-version locks on a short locked container default).
+# README.md: what it creates, the phases, the timeline and what it costs.
+#
+#   ansible-playbook immutability.yml -e subscription_id=<id>                  # day 0: run
+#   ansible-playbook immutability.yml -e subscription_id=<id> -e phase=observe # once a day, days 1 to 4
+#   ansible-playbook immutability.yml -e subscription_id=<id> -e phase=cleanup # once every lock has ended
+- name: Azure immutability checks (#79)
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files:
+    - vars.yml
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    # The clock, read again at each use. clock_skew is for tests/run_fake.sh only (it moves the run days on).
+    now_epoch: "{{ now().timestamp() | int + clock_skew | default(0) | int }}"
+  # az never installs an extension by itself during the run: every command here is in azure-cli itself.
+  environment:
+    AZURE_EXTENSION_USE_DYNAMIC_INSTALL: "no"
+  tasks:
+    - name: Check the tools, the login and the subscription
+      ansible.builtin.import_tasks: tasks/preflight.yml
+
+    - name: Run phase
+      when: phase == 'run'
+      block:
+        - name: Create the environment
+          ansible.builtin.include_tasks: tasks/setup.yml
+        - name: Create the test principals and wait for their roles
+          ansible.builtin.include_tasks: tasks/principals.yml
+        - name: Run the checks that need no waiting
+          ansible.builtin.include_tasks: tasks/checks.yml
+        - name: Redeploy the Bicep module over a locked policy
+          ansible.builtin.include_tasks: tasks/bicep.yml
+          when: bicep_check | bool
+        - name: Plan the next phases
+          ansible.builtin.set_fact:
+            next_steps: >-
+              {{ next_steps + (
+                   ['Run phase=observe once a day from ' ~ (state.started_epoch | int + 86400) | olympos_iso
+                    ~ ' until it says the lifecycle checks are done (' ~ lifecycle_max_days ~ ' days at most); it deletes the environment then.']
+                   if lifecycle_checks | bool else
+                   ['Run phase=cleanup after ' ~ state.lock_until_epoch | int | olympos_iso ~ ', when the last lock has ended.']) }}
+      always:
+        - name: Remove the test principals
+          ansible.builtin.include_tasks: tasks/principals_remove.yml
+        - name: Record the state and the results
+          ansible.builtin.include_tasks: tasks/record.yml
+
+    - name: Observe phase
+      when: phase == 'observe'
+      block:
+        - name: Record what the lifecycle rule did
+          ansible.builtin.include_tasks: tasks/observe.yml
+      always:
+        - name: Record the state and the results
+          ansible.builtin.include_tasks: tasks/record.yml
+
+    # Decided once: a block's when is checked again before each of its tasks, and cleanup changes the state.
+    - name: Decide whether observe deletes the environment now
+      ansible.builtin.set_fact:
+        auto_cleanup_now: "{{ phase == 'observe' and auto_cleanup | bool and state.observe_done | default(false) and not state.cleaned | default(false) }}"
+
+    - name: Delete the environment once observe is done
+      when: auto_cleanup_now | bool
+      block:
+        - name: Delete the environment
+          ansible.builtin.include_tasks: tasks/cleanup.yml
+      always:
+        - name: Record the state and the results
+          ansible.builtin.include_tasks: tasks/record.yml
+
+    - name: Cleanup phase
+      when: phase == 'cleanup'
+      block:
+        - name: Delete the environment
+          ansible.builtin.include_tasks: tasks/cleanup.yml
+      always:
+        - name: Record the state and the results
+          ansible.builtin.include_tasks: tasks/record.yml
+
+    - name: Say what comes next
+      ansible.builtin.debug:
+        msg: "{{ next_steps }}"

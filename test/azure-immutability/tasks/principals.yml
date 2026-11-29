@@ -1,0 +1,218 @@
+---
+# Two service principals of their own, so no role the owner holds elsewhere colours the results:
+#   writer       the Bicep module's writer role: read, write, add, tags; no delete
+#   writer-lock  the same plus immutableStorage/runAsSuperUser/action (Set Blob Immutability Policy)
+# Each logs in into a temporary az configuration directory; the owner's login is not touched. Both, with
+# their roles, are removed at the end of the run (principals_remove.yml), whatever happens.
+- name: Write the role definitions
+  ansible.builtin.copy:
+    dest: "{{ run_dir }}/role-{{ item.key }}.json"
+    mode: "0600"
+    content: "{{ definition | to_nice_json }}\n"
+  loop: "{{ custom_roles | dict2items }}"
+  loop_control:
+    label: "{{ item.value }}"
+  vars:
+    custom_roles: {writer: "{{ state.names.role_writer }}", lock: "{{ state.names.role_lock }}"}
+    base_actions:
+      - Microsoft.Storage/storageAccounts/blobServices/containers/blobs/read
+      - Microsoft.Storage/storageAccounts/blobServices/containers/blobs/write
+      - Microsoft.Storage/storageAccounts/blobServices/containers/blobs/add/action
+      - Microsoft.Storage/storageAccounts/blobServices/containers/blobs/tags/read
+      - Microsoft.Storage/storageAccounts/blobServices/containers/blobs/tags/write
+    lock_action: Microsoft.Storage/storageAccounts/blobServices/containers/blobs/immutableStorage/runAsSuperUser/action
+    definition:
+      Name: "{{ item.value }}"
+      IsCustom: true
+      Description: "Olympos immutability check {{ run_id }} (#79). Deleted with the run."
+      Actions: [Microsoft.Storage/storageAccounts/blobServices/containers/read]
+      NotActions: []
+      DataActions: "{{ base_actions + ([lock_action] if item.key == 'lock' else []) }}"
+      NotDataActions: [Microsoft.Storage/storageAccounts/blobServices/containers/blobs/delete]
+      AssignableScopes: ["{{ rg_id }}"]
+
+- name: Create the roles
+  ansible.builtin.command:
+    argv: >-
+      {{ ['az', 'role', 'definition', 'create', '--role-definition', '@' ~ run_dir ~ '/role-' ~ item ~ '.json',
+          '--query', 'name', '--output', 'tsv'] + az_sub }}
+  environment:
+    AZURE_CONFIG_DIR: "{{ owner_config_dir }}"
+  loop: [writer, lock]
+  register: roles_created
+  changed_when: true
+
+- name: Note the roles
+  ansible.builtin.set_fact:
+    role_ids: "{{ dict(roles_created.results | map(attribute='item') | zip(roles_created.results | map(attribute='stdout') | map('trim'))) }}"
+    state: >-
+      {{ state | combine({'role_definitions': state.role_definitions
+           + [{'name': state.names.role_writer, 'id': roles_created.results[0].stdout | trim},
+              {'name': state.names.role_lock, 'id': roles_created.results[1].stdout | trim}]}) }}
+
+- name: Create the temporary az directories of the principals
+  ansible.builtin.tempfile:
+    state: directory
+    prefix: "olympos-lock-{{ item }}-"
+  loop: [writer, lock]
+  register: principal_dirs
+
+- name: Note them
+  ansible.builtin.set_fact:
+    config_dirs: "{{ config_dirs | combine({'writer': principal_dirs.results[0].path, 'lock': principal_dirs.results[1].path}) }}"
+
+- name: Create the service principals
+  ansible.builtin.command:
+    argv: >-
+      {{ ['az', 'ad', 'sp', 'create-for-rbac', '--name', state.names['app_' ~ item], '--years', '1', '--output', 'json'] + az_sub }}
+  environment:
+    AZURE_CONFIG_DIR: "{{ owner_config_dir }}"
+  loop: [writer, lock]
+  register: sps
+  changed_when: true
+  failed_when: false
+  no_log: true
+
+- name: Note the applications (their IDs only)
+  ansible.builtin.set_fact:
+    state: >-
+      {{ state | combine({'apps': state.apps + (sps.results | selectattr('rc', 'equalto', 0)
+           | map(attribute='stdout') | map('from_json') | map(attribute='appId') | list)}) }}
+
+- name: Stop when a service principal could not be created
+  ansible.builtin.fail:
+    msg: >-
+      az ad sp create-for-rbac failed for {{ item.item }}: {{ item.stderr | default('') | olympos_first_line }}.
+      Creating applications needs an Entra role such as Application Developer (or "Users can register
+      applications" allowed in the tenant).
+  loop: "{{ sps.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: item.rc != 0
+
+- name: Keep the credentials in memory
+  ansible.builtin.set_fact:
+    sp_creds: "{{ dict(sps.results | map(attribute='item') | zip(sps.results | map(attribute='stdout') | map('from_json'))) }}"
+  no_log: true
+
+- name: Read the service principals' object IDs
+  ansible.builtin.command:
+    argv: "{{ ['az', 'ad', 'sp', 'show', '--id', sp_creds[item].appId, '--query', 'id', '--output', 'tsv'] }}"
+  environment:
+    AZURE_CONFIG_DIR: "{{ owner_config_dir }}"
+  loop: [writer, lock]
+  register: sp_oids
+  changed_when: false
+  until: sp_oids.rc == 0
+  retries: "{{ rbac_wait_retries }}"
+  delay: 15
+
+- name: Assign the roles on the account
+  ansible.builtin.command:
+    argv: >-
+      {{ ['az', 'role', 'assignment', 'create', '--assignee-object-id', item.stdout | trim,
+          '--assignee-principal-type', 'ServicePrincipal', '--role', role_ids[item.item], '--scope', sa_id,
+          '--query', 'id', '--output', 'tsv'] + az_sub }}
+  environment:
+    AZURE_CONFIG_DIR: "{{ owner_config_dir }}"
+  loop: "{{ sp_oids.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  register: assignments
+  changed_when: true
+  # A new role definition can take a while before an assignment finds it.
+  until: assignments.rc == 0
+  retries: "{{ rbac_wait_retries }}"
+  delay: 15
+
+- name: Note the assignments
+  ansible.builtin.set_fact:
+    state: "{{ state | combine({'role_assignments': state.role_assignments + (assignments.results | map(attribute='stdout') | map('trim') | list)}) }}"
+
+# A new secret works after a few seconds to minutes (AADSTS7000215 until then).
+- name: Log the principals in, each into its own directory
+  ansible.builtin.command:
+    argv:
+      - az
+      - login
+      - --service-principal
+      - --username
+      - "{{ sp_creds[item].appId }}"
+      - --password
+      - "{{ sp_creds[item].password }}"
+      - --tenant
+      - "{{ sp_creds[item].tenant }}"
+      - --allow-no-subscriptions
+      - --output
+      - none
+  environment:
+    AZURE_CONFIG_DIR: "{{ config_dirs[item] }}"
+  loop: [writer, lock]
+  register: logins
+  changed_when: true
+  until: logins.rc == 0
+  retries: "{{ rbac_wait_retries }}"
+  delay: 15
+  no_log: true
+
+- name: Forget the credentials
+  ansible.builtin.set_fact:
+    sp_creds: {}
+
+# Positive controls: the checks only start once each role does what it must do, so a refusal later is the
+# service's answer, not a role that has not arrived yet.
+- name: Wait until the writer can upload
+  ansible.builtin.command:
+    argv: >-
+      {{ ['az', 'storage', 'blob', 'upload', '--account-name', sa, '--container-name', state.names.checks,
+          '--name', 'x/control-writer.bin', '--file', run_dir ~ '/payload.bin', '--auth-mode', 'login',
+          '--overwrite', 'false', '--output', 'none'] }}
+  environment:
+    AZURE_CONFIG_DIR: "{{ config_dirs.writer }}"
+  register: control_writer
+  changed_when: true
+  until: control_writer.rc == 0
+  retries: "{{ rbac_wait_retries }}"
+  delay: 15
+
+- name: Wait until writer-lock can upload
+  ansible.builtin.command:
+    argv: >-
+      {{ ['az', 'storage', 'blob', 'upload', '--account-name', sa, '--container-name', state.names.checks,
+          '--name', 'x/control-lock.bin', '--file', run_dir ~ '/payload.bin', '--auth-mode', 'login',
+          '--overwrite', 'false', '--output', 'none'] }}
+  environment:
+    AZURE_CONFIG_DIR: "{{ config_dirs.lock }}"
+  register: control_lock
+  changed_when: true
+  until: control_lock.rc == 0
+  retries: "{{ rbac_wait_retries }}"
+  delay: 15
+
+- name: Read the control blob's lock
+  ansible.builtin.include_tasks: blob_policy.yml
+  vars:
+    bp_as: lock
+    bp_container: "{{ state.names.checks }}"
+    bp_name: x/control-lock.bin
+
+# 10 minutes past its default: the shortest extension, so this blob does not hold cleanup up.
+- name: Wait until writer-lock can extend a lock
+  ansible.builtin.command:
+    argv: >-
+      {{ ['az', 'storage', 'blob', 'immutability-policy', 'set', '--account-name', sa,
+          '--container-name', state.names.checks, '--name', 'x/control-lock.bin', '--auth-mode', 'login',
+          '--expiry-time', (blob_policy.expiry_epoch | int + 600) | olympos_iso, '--policy-mode', 'Locked', '--output', 'none'] }}
+  environment:
+    AZURE_CONFIG_DIR: "{{ config_dirs.lock }}"
+  register: control_extend
+  changed_when: true
+  until: control_extend.rc == 0
+  retries: "{{ rbac_wait_retries }}"
+  delay: 15
+  when: blob_policy.expiry_epoch | int > 0
+
+- name: Note the control blobs' locks
+  ansible.builtin.include_tasks: lock_until.yml
+  vars:
+    lu_epoch: "{{ blob_policy.expiry_epoch | int + 600 }}"

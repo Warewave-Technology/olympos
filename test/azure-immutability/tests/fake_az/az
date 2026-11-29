@@ -1,0 +1,805 @@
+#!/usr/bin/env python3
+# FAKE_AZ_MARKER: tests/run_fake.sh refuses to run unless `az` on PATH is this file.
+"""A fake Azure CLI for tests/run_fake.sh. Python 3 standard library only. It never talks to Azure.
+
+It knows exactly the az commands immutability.yml uses, with the options azure-cli 2.71 has for them (read
+from `az <command> --help`), and rejects anything else with exit 2, as az's parser does: a typo or an option
+that does not exist fails the test instead of passing.
+
+What it simulates is what the playbook EXPECTS of Azure, not what Azure does; the real answers are what the
+playbook is for. It is enough to drive the playbook through run, observe and cleanup:
+  - storage: accounts, containers with version-level immutability, a container default policy (unlocked or
+    locked), blob versions with their own policies, tags, a lifecycle rule (`az fake lifecycle-run`);
+  - RBAC on the data plane from the custom roles' DataActions; account keys and SAS permission letters;
+  - locked policies: never shortened, never deleted, versions under them never deleted;
+  - Entra applications, role definitions and assignments, Event Grid into a queue, Log Analytics rows.
+
+State lives in the JSON file $FAKE_AZ_STATE; every call appends its argv to $FAKE_AZ_LOG. The clock is the
+real one plus $FAKE_AZ_SKEW seconds. The owner is the directory $FAKE_AZ_OWNER_DIR (AZURE_CONFIG_DIR);
+`az login --service-principal` writes fake-sp.json into its AZURE_CONFIG_DIR.
+"""
+
+import base64
+import json
+import os
+import re
+import sys
+import time
+import uuid
+from email.utils import parsedate_to_datetime
+from urllib.parse import parse_qs, urlparse, unquote
+
+GLOBAL = {"--subscription", "--output", "-o", "--query", "--only-show-errors", "--debug", "--verbose"}
+DATA = {"--account-name", "--account-key", "--auth-mode", "--sas-token", "--timeout", "--blob-endpoint", "--connection-string"}
+# Options per command, from azure-cli 2.71 --help (only those the playbook may use need to be right; the rest
+# keeps typos out).
+COMMANDS = {
+    "version": set(),
+    "account show": set(),
+    "provider show": {"--namespace", "-n", "--expand"},
+    "group exists": {"--name", "-n", "--resource-group", "-g"},
+    "group create": {"--name", "-n", "--resource-group", "-g", "--location", "-l", "--tags", "--managed-by"},
+    "group show": {"--name", "-n", "--resource-group", "-g"},
+    "group delete": {"--name", "-n", "--resource-group", "-g", "--yes", "-y", "--no-wait", "--force-deletion-types", "-f"},
+    "storage account create": {"--name", "-n", "--resource-group", "-g", "--location", "-l", "--sku", "--kind", "--min-tls-version",
+                               "--allow-blob-public-access", "--allow-shared-key-access", "-k", "--tags", "--https-only"},
+    "storage account keys list": {"--account-name", "-n", "--resource-group", "-g", "--expand-key-type"},
+    "storage account blob-service-properties update": {"--account-name", "-n", "--resource-group", "-g", "--enable-versioning",
+                                                       "--enable-delete-retention", "--delete-retention-days"},
+    "storage account management-policy create": {"--account-name", "--policy", "--resource-group", "-g"},
+    "storage container-rm create": {"--name", "-n", "--storage-account", "--resource-group", "-g", "--enable-vlw", "--fail-on-exist",
+                                    "--metadata", "--public-access"},
+    "storage container immutability-policy create": {"--account-name", "--container-name", "-c", "--period", "--resource-group", "-g",
+                                                     "--if-match", "--allow-protected-append-writes", "-w"},
+    "storage container immutability-policy lock": {"--account-name", "--container-name", "-c", "--resource-group", "-g", "--if-match"},
+    "storage container immutability-policy show": {"--account-name", "--container-name", "-c", "--resource-group", "-g", "--if-match"},
+    "storage container generate-sas": {"--name", "-n", "--permissions", "--expiry", "--start", "--https-only", "--ip", "--policy-name",
+                                       "--as-user"} | DATA,
+    "storage queue create": {"--name", "-n", "--fail-on-exist", "--metadata"} | DATA,
+    "storage message peek": {"--queue-name", "-q", "--num-messages"} | DATA,
+    "storage blob upload": {"--container-name", "-c", "--name", "-n", "--file", "-f", "--data", "--overwrite", "--tags", "--metadata",
+                            "--content-type", "--no-progress"} | DATA,
+    "storage blob show": {"--container-name", "-c", "--name", "-n", "--snapshot", "--lease-id"} | DATA,
+    "storage blob list": {"--container-name", "-c", "--prefix", "--include", "--num-results", "--marker", "--delimiter"} | DATA,
+    "storage blob delete": {"--container-name", "-c", "--name", "-n", "--delete-snapshots", "--snapshot", "--lease-id"} | DATA,
+    "storage blob delete-batch": {"--source", "-s", "--pattern", "--dryrun", "--delete-snapshots"} | DATA,
+    "storage blob immutability-policy set": {"--container-name", "-c", "--name", "-n", "--expiry-time", "--policy-mode"} | DATA,
+    "storage blob immutability-policy delete": {"--container-name", "-c", "--name", "-n"} | DATA,
+    "eventgrid system-topic create": {"--name", "-n", "--resource-group", "-g", "--source", "--topic-type", "--location", "-l", "--tags"},
+    "eventgrid system-topic event-subscription create": {"--name", "-n", "--resource-group", "-g", "--system-topic-name", "--endpoint",
+                                                         "--endpoint-type", "--included-event-types"},
+    "monitor log-analytics workspace create": {"--name", "--workspace-name", "-n", "--resource-group", "-g", "--location", "-l"},
+    "monitor diagnostic-settings create": {"--name", "-n", "--resource", "--workspace", "--logs", "--metrics", "--resource-group", "-g"},
+    "role definition create": {"--role-definition"},
+    "role definition delete": {"--name", "-n", "--custom-role-only", "--resource-group", "-g", "--scope"},
+    "role assignment create": {"--role", "--scope", "--assignee", "--assignee-object-id", "--assignee-principal-type", "--description"},
+    "role assignment delete": {"--assignee", "--ids", "--include-inherited", "--resource-group", "-g", "--role", "--scope", "--yes", "-y"},
+    "ad sp create-for-rbac": {"--name", "-n", "--display-name", "--role", "--scopes", "--years", "--cert", "--create-cert"},
+    "ad sp show": {"--id"},
+    "ad app delete": {"--id"},
+    "login": {"--service-principal", "--username", "-u", "--password", "-p", "--tenant", "-t", "--allow-no-subscriptions"},
+    "logout": {"--username"},
+    "rest": {"--method", "-m", "--url", "--uri", "-u", "--url-parameters", "--uri-parameters", "--resource", "--headers", "--body", "-b",
+             "--skip-authorization-header"},
+    "network vnet create": {"--name", "-n", "--resource-group", "-g", "--location", "-l", "--address-prefixes", "--subnet-name",
+                            "--subnet-prefixes"},
+    "identity create": {"--name", "-n", "--resource-group", "-g", "--location", "-l"},
+    "deployment group create": {"--resource-group", "-g", "--name", "-n", "--template-file", "-f", "--parameters", "-p", "--no-wait"},
+    "lock delete": {"--name", "-n", "--resource-group", "-g", "--resource", "--resource-type", "--ids", "--namespace", "--parent"},
+    "fake lifecycle-run": set(),
+}
+FLAGS = {"--enable-vlw", "--https-only", "--yes", "-y", "--no-wait", "--service-principal", "--allow-no-subscriptions",
+         "--skip-authorization-header", "--no-progress", "--dryrun", "--fail-on-exist"}
+MULTI = {"--tags", "--parameters", "-p", "--url-parameters", "--uri-parameters", "--included-event-types", "--address-prefixes",
+         "--subnet-prefixes"}
+SHORT = {"-n": "--name", "-g": "--resource-group", "-l": "--location", "-o": "--output", "-c": "--container-name", "-f": "--file",
+         "-u": "--username", "-p": "--password", "-t": "--tenant", "-y": "--yes", "-m": "--method", "-b": "--body", "-q": "--queue-name",
+         "-s": "--source", "-k": "--allow-shared-key-access", "-w": "--allow-protected-append-writes"}
+
+SUB = "00000000-0000-0000-0000-0000000000a1"
+TENANT = "00000000-0000-0000-0000-0000000000a2"
+RUN_AS = "Microsoft.Storage/storageAccounts/blobServices/containers/blobs/immutableStorage/runAsSuperUser/action"
+DA = "Microsoft.Storage/storageAccounts/blobServices/containers/blobs/"
+
+
+def now():
+    return int(time.time()) + int(os.environ.get("FAKE_AZ_SKEW", "0") or 0)
+
+
+def iso(t):
+    return time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(t))
+
+
+def parse_iso(s):
+    s = s.strip().replace("Z", "+00:00")
+    m = re.match(r"(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d)(?::(\d\d))?", s)
+    if not m:
+        raise ValueError(s)
+    y, mo, d, h, mi, sec = (int(x or 0) for x in m.groups())
+    import calendar
+    return calendar.timegm((y, mo, d, h, mi, sec, 0, 0, 0))
+
+
+class Fail(Exception):
+    def __init__(self, msg, rc=1):
+        super().__init__(msg)
+        self.msg, self.rc = msg, rc
+
+
+def arm_error(code, message, rc=1):
+    raise Fail("ERROR: (%s) %s\nCode: %s\nMessage: %s" % (code, message, code, message), rc)
+
+
+def data_error(code, message):
+    raise Fail("ERROR: %s\nRequestId:%s\nTime:%s\nErrorCode:%s" % (message, uuid.uuid4(), iso(now()), code))
+
+
+def rest_error(status, reason, code):
+    raise Fail('ERROR: %s(<?xml version="1.0" encoding="utf-8"?><Error><Code>%s</Code><Message>%s</Message></Error>)'
+               % (reason, code, code))
+
+
+def parse(argv):
+    words = []
+    i = 0
+    while i < len(argv) and not argv[i].startswith("-"):
+        words.append(argv[i])
+        i += 1
+    cmd = " ".join(words)
+    if cmd not in COMMANDS:
+        raise Fail("ERROR: '%s' is misspelled or not recognized by the system." % cmd, 2)
+    allowed = COMMANDS[cmd] | GLOBAL
+    opts = {}
+    while i < len(argv):
+        a = argv[i]
+        if not a.startswith("-") or a not in allowed:
+            raise Fail("ERROR: unrecognized arguments: %s" % a, 2)
+        key = SHORT.get(a, a)
+        if a in FLAGS:
+            opts[key] = True
+            i += 1
+            continue
+        vals = []
+        i += 1
+        while i < len(argv) and not (argv[i].startswith("--") or (argv[i] in SHORT and argv[i] != "-")):
+            vals.append(argv[i])
+            i += 1
+            if key not in MULTI:
+                break
+        if not vals:
+            raise Fail("ERROR: argument %s: expected one argument" % a, 2)
+        opts[key] = vals if key in MULTI else vals[0]
+    return cmd, opts
+
+
+def query(value, q):
+    q = q.strip()
+    if q.startswith("{") and q.endswith("}"):
+        out = {}
+        for part in q[1:-1].split(","):
+            k, path = part.split(":", 1)
+            out[k.strip()] = query(value, path.strip())
+        return out
+    cur = value
+    for tok in re.findall(r"[^.\[\]]+|\[\d+\]", q):
+        if tok.startswith("["):
+            cur = cur[int(tok[1:-1])] if isinstance(cur, list) and len(cur) > int(tok[1:-1]) else None
+        else:
+            cur = cur.get(tok) if isinstance(cur, dict) else None
+    return cur
+
+
+def emit(value, opts):
+    if "--query" in opts:
+        value = query(value, opts["--query"])
+    fmt = opts.get("--output", "json")
+    if fmt == "none" or value is None and fmt == "tsv":
+        return
+    if fmt == "tsv":
+        print(value if not isinstance(value, (dict, list)) else "\t".join(str(v) for v in (value.values() if isinstance(value, dict) else value)))
+    else:
+        print(json.dumps(value, indent=2))
+
+
+class Az:
+    def __init__(self, path):
+        self.path = path
+        try:
+            with open(path) as f:
+                self.s = json.load(f)
+        except FileNotFoundError:
+            self.s = {}
+        for k in ("groups", "accounts", "roles", "assignments", "apps", "queues", "logs", "topics", "workspaces"):
+            self.s.setdefault(k, {} if k not in ("logs",) else [])
+
+    def save(self):
+        with open(self.path, "w") as f:
+            json.dump(self.s, f, indent=1, sort_keys=True)
+
+    # identity ---------------------------------------------------------------------------------------------
+    def who(self):
+        d = os.environ.get("AZURE_CONFIG_DIR", "")
+        p = os.path.join(d, "fake-sp.json")
+        if os.path.exists(p):
+            with open(p) as f:
+                return json.load(f)["appId"]
+        if d and os.path.realpath(d) == os.path.realpath(os.environ.get("FAKE_AZ_OWNER_DIR", "/nonexistent")):
+            return "owner"
+        raise Fail("ERROR: Please run 'az login' to setup account.")
+
+    def owner(self):
+        if self.who() != "owner":
+            arm_error("AuthorizationFailed", "The client does not have authorization to perform this action.")
+
+    def group(self, name):
+        g = self.s["groups"].get(name)
+        if g is None:
+            arm_error("ResourceGroupNotFound", "Resource group '%s' could not be found." % name, 3)
+        return g
+
+    def account(self, name):
+        a = self.s["accounts"].get(name)
+        if a is None:
+            arm_error("StorageAccountNotFound", "The storage account %s was not found." % name, 3)
+        return a
+
+    def container(self, acct, name):
+        c = acct["containers"].get(name)
+        if c is None:
+            data_error("ContainerNotFound", "The specified container does not exist.")
+        return c
+
+    # data-plane authorization: returns nothing or raises
+    def authorize(self, opts, acct, need, sas_letter=None):
+        if "--account-key" in opts:
+            if opts["--account-key"] != acct["key"]:
+                data_error("AuthenticationFailed", "Server failed to authenticate the request.")
+            return
+        if "--sas-token" in opts:
+            perms = parse_qs(opts["--sas-token"].lstrip("?")).get("sp", [""])[0]
+            if sas_letter and sas_letter not in perms:
+                data_error("AuthorizationPermissionMismatch", "This request is not authorized to perform this operation using this permission.")
+            return
+        if opts.get("--auth-mode") != "login":
+            raise Fail("ERROR: the fake az wants --auth-mode login, --account-key or --sas-token")
+        self.authorize_principal(acct, need)
+
+    def authorize_principal(self, acct, need):
+        who = self.who()
+        if who == "owner":
+            data_error("AuthorizationPermissionMismatch", "This request is not authorized to perform this operation using this permission.")
+        oid = self.s["apps"][who]["oid"]
+        actions = set()
+        for asg in self.s["assignments"].values():
+            if asg["principal"] == oid and acct["id"].lower().startswith(asg["scope"].lower()):
+                role = self.s["roles"][asg["role"]]
+                actions |= set(role["DataActions"]) - set(role["NotDataActions"])
+        if need not in actions:
+            data_error("AuthorizationPermissionMismatch", "This request is not authorized to perform this operation using this permission.")
+
+    # blobs ------------------------------------------------------------------------------------------------
+    @staticmethod
+    def current(blobs, name):
+        for v in blobs.get(name, []):
+            if v["current"]:
+                return v
+        return None
+
+    def new_version(self, cont, name, tags, until=None, mode=None):
+        t = now()
+        for v in cont["blobs"].get(name, []):
+            v["current"] = False
+        pol = None
+        if until is not None:
+            pol = {"expiry": until, "mode": mode or "Locked"}
+        elif cont.get("policy") and cont["policy"]["state"] in ("Locked", "Unlocked") and cont.get("vlw"):
+            pol = {"expiry": t + 86400 * cont["policy"]["days"], "mode": cont["policy"]["state"]}
+        v = {"version": "%s.%07dZ" % (time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t)), len(cont["blobs"].get(name, [])) + 1),
+             "created": t, "current": True, "tags": dict(tags), "policy": pol}
+        cont["blobs"].setdefault(name, []).append(v)
+        return v
+
+    @staticmethod
+    def locked(v):
+        return v.get("policy") is not None and v["policy"]["expiry"] > now()
+
+    @staticmethod
+    def blob_json(name, v, include_policy=True):
+        out = {"name": name, "versionId": v["version"], "isCurrentVersion": v["current"],
+               "properties": {"creationTime": iso(v["created"])}, "tags": v["tags"]}
+        if include_policy:
+            out["properties"]["immutabilityPolicy"] = {
+                "expiryTime": iso(v["policy"]["expiry"]) if v.get("policy") else None,
+                "policyMode": v["policy"]["mode"] if v.get("policy") else None}
+        return out
+
+    def set_policy(self, v, until, mode):
+        pol = v.get("policy")
+        if pol and pol["mode"] == "Locked" and pol["expiry"] > now():
+            if mode != "Locked" or until < pol["expiry"]:
+                data_error("ImmutabilityPolicyCannotBeShortened", "A locked policy can only be extended.")
+        v["policy"] = {"expiry": until, "mode": mode}
+
+    # commands ---------------------------------------------------------------------------------------------
+    def run(self, cmd, o):
+        h = getattr(self, "c_" + cmd.replace(" ", "_").replace("-", "_"))
+        return h(o)
+
+    def c_version(self, o):
+        return {"azure-cli": "2.71.0", "azure-cli-core": "2.71.0", "extensions": {}}
+
+    def c_account_show(self, o):
+        self.owner()
+        return {"id": SUB, "tenantId": TENANT, "user": {"name": "owner@example.test", "type": "user"}}
+
+    def c_provider_show(self, o):
+        self.owner()
+        return {"namespace": o["--namespace"], "registrationState": "Registered"}
+
+    def c_group_exists(self, o):
+        self.owner()
+        return o["--name"] in self.s["groups"]
+
+    def c_group_create(self, o):
+        self.owner()
+        tags = dict(t.split("=", 1) for t in o.get("--tags", []))
+        self.s["groups"][o["--name"]] = {"location": o["--location"], "tags": tags, "locks": []}
+        return {"name": o["--name"], "tags": tags}
+
+    def c_group_show(self, o):
+        self.owner()
+        g = self.group(o["--name"])
+        return {"name": o["--name"], "tags": g["tags"]}
+
+    def c_group_delete(self, o):
+        self.owner()
+        name = o["--name"]
+        self.group(name)
+        for an, a in list(self.s["accounts"].items()):
+            if a["rg"] != name:
+                continue
+            if a.get("locks"):
+                arm_error("ScopeLocked", "The scope cannot perform delete operation because of a lock.")
+            for c in a["containers"].values():
+                for vs in c["blobs"].values():
+                    if any(self.locked(v) for v in vs):
+                        arm_error("ImmutableStorageContainersPresent", "The account has containers with blobs under an immutability policy.")
+        for an in [n for n, a in self.s["accounts"].items() if a["rg"] == name]:
+            del self.s["accounts"][an]
+        del self.s["groups"][name]
+
+    def c_storage_account_create(self, o):
+        self.owner()
+        g = self.group(o["--resource-group"])
+        name = o["--name"]
+        if not re.fullmatch(r"[a-z0-9]{3,24}", name):
+            arm_error("AccountNameInvalid", "%s is not a valid storage account name." % name)
+        aid = "/subscriptions/%s/resourceGroups/%s/providers/Microsoft.Storage/storageAccounts/%s" % (SUB, o["--resource-group"], name)
+        self.s["accounts"][name] = {"rg": o["--resource-group"], "id": aid, "key": base64.b64encode(os.urandom(16)).decode(),
+                                    "containers": {}, "versioning": False, "rules": [], "locks": [], "location": g["location"]}
+        return {"id": aid, "name": name}
+
+    def c_storage_account_keys_list(self, o):
+        self.owner()
+        return [{"keyName": "key1", "value": self.account(o["--account-name"])["key"]}]
+
+    def c_storage_account_blob_service_properties_update(self, o):
+        self.owner()
+        a = self.account(o["--account-name"])
+        a["versioning"] = o.get("--enable-versioning") == "true"
+        return {}
+
+    def c_storage_account_management_policy_create(self, o):
+        self.owner()
+        a = self.account(o["--account-name"])
+        p = o["--policy"]
+        with open(p[1:]) as f:
+            policy = json.load(f)
+        for r in policy["rules"]:
+            d = r["definition"]["actions"]["baseBlob"]["delete"]["daysAfterCreationGreaterThan"]
+            if not isinstance(d, int):
+                arm_error("InvalidManagementPolicy", "daysAfterCreationGreaterThan must be a number, got %r" % d)
+        a["rules"] = policy["rules"]
+        return policy
+
+    def c_storage_container_rm_create(self, o):
+        self.owner()
+        a = self.account(o["--storage-account"])
+        if o.get("--enable-vlw") and not a["versioning"]:
+            arm_error("InvalidRequest", "Versioning must be enabled for version-level immutability.")
+        a["containers"][o["--name"]] = {"vlw": bool(o.get("--enable-vlw")), "policy": None, "blobs": {}}
+
+    def c_storage_container_immutability_policy_create(self, o):
+        self.owner()
+        c = self.container(self.account(o["--account-name"]), o["--container-name"])
+        if c["policy"] and c["policy"]["state"] == "Locked":
+            arm_error("ContainerImmutabilityPolicyFailure", "Operation not allowed on immutability policy with current state.")
+        c["policy"] = {"days": int(o["--period"]), "state": "Unlocked", "etag": '"%s"' % uuid.uuid4().hex[:8]}
+        return {"etag": c["policy"]["etag"], "immutabilityPeriodSinceCreationInDays": c["policy"]["days"], "state": "Unlocked"}
+
+    def c_storage_container_immutability_policy_lock(self, o):
+        self.owner()
+        c = self.container(self.account(o["--account-name"]), o["--container-name"])
+        if not c["policy"] or o["--if-match"] != c["policy"]["etag"]:
+            arm_error("ImmutabilityPolicyEtagMismatch", "The etag does not match.")
+        c["policy"]["state"] = "Locked"
+
+    def c_storage_container_immutability_policy_show(self, o):
+        self.owner()
+        c = self.container(self.account(o["--account-name"]), o["--container-name"])
+        p = c["policy"] or {}
+        return {"etag": p.get("etag"), "state": p.get("state"), "immutabilityPeriodSinceCreationInDays": p.get("days")}
+
+    def c_storage_container_generate_sas(self, o):
+        a = self.account(o["--account-name"])
+        if o.get("--account-key") != a["key"]:
+            raise Fail("ERROR: the fake generate-sas wants the account key")
+        if not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\dZ", o["--expiry"]):
+            raise Fail("ERROR: argument --expiry: invalid datetime format (Y-m-d'T'H:M'Z')", 2)
+        return "se=%s&sp=%s&sv=2021-12-02&sr=c&sig=FAKE%s" % (o["--expiry"].replace(":", "%3A"), o["--permissions"], uuid.uuid4().hex)
+
+    def c_storage_queue_create(self, o):
+        self.authorize(o, self.account(o["--account-name"]), None)
+        self.s["queues"].setdefault(o["--account-name"] + "/" + o["--name"], [])
+        return {"created": True}
+
+    def c_storage_message_peek(self, o):
+        self.authorize(o, self.account(o["--account-name"]), None)
+        msgs = self.s["queues"].get(o["--account-name"] + "/" + o["--queue-name"], [])
+        return [{"content": m} for m in msgs[: int(o.get("--num-messages", "1"))]]
+
+    def c_storage_blob_upload(self, o):
+        a = self.account(o["--account-name"])
+        self.authorize(o, a, DA + "write", "w")
+        c = self.container(a, o["--container-name"])
+        name = o["--name"]
+        if self.current(c["blobs"], name) and o.get("--overwrite", "false") != "true":
+            data_error("BlobAlreadyExists", "The specified blob already exists.")
+        if not os.path.exists(o["--file"]):
+            raise Fail("ERROR: [Errno 2] No such file or directory: %r" % o["--file"])
+        tags = dict(t.split("=", 1) for t in o.get("--tags", []))
+        v = self.new_version(c, name, tags)
+        return {"etag": "x", "version_id": v["version"]}
+
+    def c_storage_blob_show(self, o):
+        a = self.account(o["--account-name"])
+        self.authorize(o, a, DA + "read", "r")
+        v = self.current(self.container(a, o["--container-name"])["blobs"], o["--name"])
+        if v is None:
+            data_error("BlobNotFound", "The specified blob does not exist.")
+        return self.blob_json(o["--name"], v)
+
+    def c_storage_blob_list(self, o):
+        a = self.account(o["--account-name"])
+        self.authorize(o, a, DA + "read", "l")
+        c = self.container(a, o["--container-name"])
+        inc = o.get("--include", "")
+        out = []
+        for name in sorted(c["blobs"]):
+            if not name.startswith(o.get("--prefix", "")):
+                continue
+            for v in c["blobs"][name]:
+                if v["current"] or "v" in inc:
+                    out.append(self.blob_json(name, v, "i" in inc))
+        return out
+
+    def c_storage_blob_delete(self, o):
+        a = self.account(o["--account-name"])
+        self.authorize(o, a, DA + "delete", "d")
+        c = self.container(a, o["--container-name"])
+        v = self.current(c["blobs"], o["--name"])
+        if v is None:
+            data_error("BlobNotFound", "The specified blob does not exist.")
+        if self.locked(v):
+            data_error("BlobImmutableDueToPolicy", "This operation is not permitted as the blob is immutable due to a policy.")
+        v["current"] = False
+
+    def c_storage_blob_delete_batch(self, o):
+        a = self.account(o["--account-name"])
+        self.authorize(o, a, DA + "delete", "d")
+        c = self.container(a, o["--source"])
+        for vs in c["blobs"].values():
+            for v in vs:
+                if v["current"] and not self.locked(v):
+                    v["current"] = False
+
+    def c_storage_blob_immutability_policy_set(self, o):
+        a = self.account(o["--account-name"])
+        self.authorize(o, a, RUN_AS, "i")
+        c = self.container(a, o["--container-name"])
+        v = self.current(c["blobs"], o["--name"])
+        if v is None:
+            data_error("BlobNotFound", "The specified blob does not exist.")
+        if not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", o["--expiry-time"]):
+            raise Fail("ERROR: argument --expiry-time: invalid datetime format", 2)
+        self.set_policy(v, parse_iso(o["--expiry-time"]), o.get("--policy-mode", "Unlocked"))
+
+    def c_storage_blob_immutability_policy_delete(self, o):
+        a = self.account(o["--account-name"])
+        self.authorize(o, a, RUN_AS, "i")
+        v = self.current(self.container(a, o["--container-name"])["blobs"], o["--name"])
+        if v and v.get("policy") and v["policy"]["mode"] == "Locked":
+            data_error("ImmutabilityPolicyDeleteOnLockedPolicy", "A locked policy cannot be deleted.")
+        if v:
+            v["policy"] = None
+
+    def c_eventgrid_system_topic_create(self, o):
+        self.owner()
+        self.group(o["--resource-group"])
+        self.s["topics"][o["--name"]] = {"source": o["--source"], "subscriptions": {}}
+
+    def c_eventgrid_system_topic_event_subscription_create(self, o):
+        self.owner()
+        t = self.s["topics"][o["--system-topic-name"]]
+        if o.get("--endpoint-type") != "storagequeue" or "/queueservices/default/queues/" not in o["--endpoint"]:
+            arm_error("InvalidRequest", "bad endpoint")
+        t["subscriptions"][o["--name"]] = {"endpoint": o["--endpoint"], "types": o.get("--included-event-types", [])}
+
+    def c_monitor_log_analytics_workspace_create(self, o):
+        self.owner()
+        name = o.get("--workspace-name") or o["--name"]
+        ws = {"id": "/subscriptions/%s/resourceGroups/%s/providers/Microsoft.OperationalInsights/workspaces/%s" % (SUB, o["--resource-group"], name),
+              "customerId": str(uuid.uuid4())}
+        self.s["workspaces"][name] = ws
+        return ws
+
+    def c_monitor_diagnostic_settings_create(self, o):
+        self.owner()
+        json.loads(o["--logs"])
+        return {}
+
+    def c_role_definition_create(self, o):
+        self.owner()
+        with open(o["--role-definition"][1:]) as f:
+            d = json.load(f)
+        for k in ("Name", "Actions", "DataActions", "NotDataActions", "AssignableScopes"):
+            if k not in d:
+                arm_error("InvalidRoleDefinition", "missing " + k)
+        gid = str(uuid.uuid4())
+        self.s["roles"][gid] = d
+        return {"name": gid, "roleName": d["Name"], "id": "/subscriptions/%s/providers/Microsoft.Authorization/roleDefinitions/%s" % (SUB, gid)}
+
+    def c_role_definition_delete(self, o):
+        self.owner()
+        for gid, d in list(self.s["roles"].items()):
+            if o["--name"] in (gid, d["Name"]):
+                if any(asg["role"] == gid for asg in self.s["assignments"].values()):
+                    arm_error("RoleDefinitionHasAssignments", "Role definition has role assignments.")
+                del self.s["roles"][gid]
+                return
+        raise Fail("ERROR: Role definition '%s' doesn't exist." % o["--name"])
+
+    def c_role_assignment_create(self, o):
+        self.owner()
+        if o["--role"] not in self.s["roles"]:
+            raise Fail("ERROR: Role '%s' doesn't exist." % o["--role"])
+        aid = "%s/providers/Microsoft.Authorization/roleAssignments/%s" % (o["--scope"], uuid.uuid4())
+        self.s["assignments"][aid] = {"principal": o["--assignee-object-id"], "role": o["--role"], "scope": o["--scope"]}
+        return {"id": aid}
+
+    def c_role_assignment_delete(self, o):
+        self.owner()
+        if "--ids" in o:
+            self.s["assignments"].pop(o["--ids"], None)
+            return
+        for aid, asg in list(self.s["assignments"].items()):
+            role = self.s["roles"].get(asg["role"], {})
+            if asg["scope"] == o.get("--scope") and o.get("--role") in (asg["role"], role.get("Name")):
+                del self.s["assignments"][aid]
+
+    def c_ad_sp_create_for_rbac(self, o):
+        self.owner()
+        app = str(uuid.uuid4())
+        self.s["apps"][app] = {"name": o["--name"], "oid": str(uuid.uuid4()), "password": "fake-" + uuid.uuid4().hex}
+        return {"appId": app, "displayName": o["--name"], "password": self.s["apps"][app]["password"], "tenant": TENANT}
+
+    def c_ad_sp_show(self, o):
+        self.owner()
+        app = self.s["apps"].get(o["--id"])
+        if app is None:
+            raise Fail("ERROR: Service principal '%s' doesn't exist" % o["--id"], 3)
+        return {"id": app["oid"], "appId": o["--id"]}
+
+    def c_ad_app_delete(self, o):
+        self.owner()
+        if self.s["apps"].pop(o["--id"], None) is None:
+            raise Fail("ERROR: Resource '%s' does not exist." % o["--id"], 3)
+
+    def c_login(self, o):
+        app = self.s["apps"].get(o.get("--username", ""))
+        if not o.get("--service-principal") or app is None or o.get("--password") != app["password"] or o.get("--tenant") != TENANT:
+            raise Fail("ERROR: AADSTS7000215: Invalid client secret provided.")
+        with open(os.path.join(os.environ["AZURE_CONFIG_DIR"], "fake-sp.json"), "w") as f:
+            json.dump({"appId": o["--username"]}, f)
+
+    def c_logout(self, o):
+        p = os.path.join(os.environ.get("AZURE_CONFIG_DIR", ""), "fake-sp.json")
+        if os.path.exists(p):
+            os.remove(p)
+
+    def c_network_vnet_create(self, o):
+        self.owner()
+        sid = "/subscriptions/%s/resourceGroups/%s/providers/Microsoft.Network/virtualNetworks/%s/subnets/%s" % (
+            SUB, o["--resource-group"], o["--name"], o["--subnet-name"])
+        return {"newVNet": {"subnets": [{"id": sid}]}}
+
+    def c_identity_create(self, o):
+        self.owner()
+        return {"principalId": str(uuid.uuid4())}
+
+    def c_deployment_group_create(self, o):
+        self.owner()
+        g = self.group(o["--resource-group"])
+        if not os.path.exists(o["--template-file"]):
+            raise Fail("ERROR: template file not found", 2)
+        p = dict(x.split("=", 1) for x in o.get("--parameters", []))
+        name, days = p["accountName"], int(p.get("defaultImmutabilityDays", "0"))
+        if name not in self.s["accounts"]:
+            self.c_storage_account_create({"--name": name, "--resource-group": o["--resource-group"], "--location": g["location"]})
+            self.s["accounts"][name]["versioning"] = True
+            self.s["accounts"][name]["containers"]["olympos-backups"] = {"vlw": days > 0, "policy": None, "blobs": {}}
+            gid = str(uuid.uuid4())
+            aid = self.s["accounts"][name]["id"]
+            self.s["roles"][gid] = {"Name": "Olympos Backup Writer (%s)" % name, "DataActions": [], "NotDataActions": [], "AssignableScopes": [aid]}
+            scope = aid + "/blobServices/default/containers/olympos-backups"
+            self.s["assignments"][scope + "/x"] = {"principal": p["serverIdentityPrincipalId"], "role": gid, "scope": scope}
+            self.s["accounts"][name]["locks"] = ["olympos-backups-cannot-delete"]
+        c = self.s["accounts"][name]["containers"]["olympos-backups"]
+        if days > 0:
+            pol = c["policy"]
+            if pol and pol["state"] == "Locked" and pol["days"] != days:
+                arm_error("DeploymentFailed", "ContainerImmutabilityPolicyFailure: Operation not allowed on immutability policy with current state.")
+            if not pol:
+                c["policy"] = {"days": days, "state": "Unlocked", "etag": '"%s"' % uuid.uuid4().hex[:8]}
+
+    def c_lock_delete(self, o):
+        self.owner()
+        a = self.account(o["--resource"])
+        if o["--name"] not in a.get("locks", []):
+            raise Fail("ERROR: (LockNotFound) The lock could not be found.", 3)
+        a["locks"].remove(o["--name"])
+
+    def c_fake_lifecycle_run(self, o):
+        """One lifecycle run over every account with rules; an event per account into every subscribed queue."""
+        for an, a in self.s["accounts"].items():
+            if not a["rules"]:
+                continue
+            total, ok, errors = 0, 0, []
+            for r in a["rules"]:
+                f = r["definition"]["filters"]
+                days = r["definition"]["actions"]["baseBlob"]["delete"]["daysAfterCreationGreaterThan"]
+                for cn, c in a["containers"].items():
+                    for name, vs in c["blobs"].items():
+                        if not any((cn + "/" + name).startswith(p) for p in f.get("prefixMatch", [""])):
+                            continue
+                        for v in list(vs):
+                            if any(v["tags"].get(m["name"]) != m["value"] for m in f.get("blobIndexMatch", [])):
+                                continue
+                            if now() - v["created"] <= 86400 * days:
+                                continue
+                            total += 1
+                            if self.locked(v):
+                                errors.append("%s/%s version %s: BlobImmutableDueToPolicy" % (cn, name, v["version"]))
+                                self.s["logs"].append([iso(now()), "DeleteBlob", 409, "BlobImmutableDueToPolicy", "/%s/%s/%s" % (an, cn, name)])
+                                continue
+                            ok += 1
+                            vs.remove(v)
+                            self.s["logs"].append([iso(now()), "DeleteBlob", 202, "Success", "/%s/%s/%s" % (an, cn, name)])
+            event = {"id": str(uuid.uuid4()), "eventType": "Microsoft.Storage.LifecyclePolicyCompleted", "eventTime": iso(now()),
+                     "data": {"scheduleTime": iso(now()), "deleteSummary": {"totalObjectsCount": total, "successCount": ok, "errorList": errors}}}
+            for t in self.s["topics"].values():
+                if t["source"] != a["id"]:
+                    continue
+                for sub in t["subscriptions"].values():
+                    q = sub["endpoint"].split("/providers/Microsoft.Storage/storageAccounts/")[1].replace("/queueservices/default/queues/", "/")
+                    self.s["queues"].setdefault(q, []).append(base64.b64encode(json.dumps(event).encode()).decode())
+
+    # az rest ----------------------------------------------------------------------------------------------
+    def c_rest(self, o):
+        url = o.get("--url") or o.get("--uri")
+        u = urlparse(url)
+        q = {k: v[0] for k, v in parse_qs(u.query).items()}
+        for kv in o.get("--url-parameters", []):
+            k, v = kv.split("=", 1)
+            q[k] = v
+        headers = json.loads(o["--headers"]) if o.get("--headers", "").startswith("{") else {}
+        method = o.get("--method", "get").lower()
+        if u.netloc == "api.loganalytics.io":
+            self.owner()
+            if o.get("--resource") != "https://api.loganalytics.io" or "query" not in json.loads(o.get("--body", "{}")):
+                raise Fail("ERROR: Bad Request({\"error\": {\"code\": \"BadArgumentError\"}})")
+            cols = ["TimeGenerated", "OperationName", "StatusCode", "StatusText", "ObjectKey", "AuthenticationType", "RequesterObjectId", "UserAgentHeader"]
+            return {"tables": [{"name": "PrimaryResult", "columns": [{"name": c} for c in cols],
+                                "rows": [row + ["", "", ""] for row in self.s["logs"]]}]}
+        m = re.fullmatch(r"([a-z0-9]+)\.blob\.core\.windows\.net", u.netloc)
+        if not m:
+            raise Fail("ERROR: the fake az rest knows no %s" % u.netloc)
+        for h in ("x-ms-version", "x-ms-date"):
+            if h not in headers:
+                rest_error("Bad Request", "Bad Request", "MissingRequiredHeader")
+        parsedate_to_datetime(headers["x-ms-date"])
+        a = self.account(m.group(1))
+        cn, _, name = unquote(u.path).lstrip("/").partition("/")
+        c = self.container(a, cn)
+        if o.get("--skip-authorization-header"):
+            perms = q.get("sp", "")
+            principal = None
+        else:
+            if o.get("--resource") != "https://storage.azure.com":
+                raise Fail("ERROR: the fake az rest wants --resource https://storage.azure.com")
+            perms = None
+            principal = True
+
+        def need(action, letter):
+            if principal:
+                try:
+                    self.authorize_principal(a, action)
+                except Fail:
+                    rest_error("Forbidden", "Forbidden", "AuthorizationPermissionMismatch")
+            elif letter not in perms:
+                rest_error("Forbidden", "Forbidden", "AuthorizationPermissionMismatch")
+
+        comp = q.get("comp", "")
+        if method == "put" and comp == "tags":
+            need(DA + "tags/write", "t")
+            v = self.current(c["blobs"], name)
+            v["tags"] = dict(re.findall(r"<Key>([^<]+)</Key><Value>([^<]*)</Value>", o["--body"]))
+            return None
+        if method == "put" and comp == "block":
+            need(DA + "write", "w")
+            if "blockid" not in q:
+                rest_error("Bad Request", "Bad Request", "InvalidQueryParameterValue")
+            c.setdefault("staged", {})[name] = q["blockid"]
+            return None
+        if method == "put" and comp in ("", "blocklist"):
+            need(DA + "write", "w")
+            if comp == "" and headers.get("x-ms-blob-type") != "BlockBlob":
+                rest_error("Bad Request", "Bad Request", "MissingRequiredHeader")
+            if comp == "blocklist" and c.get("staged", {}).get(name) not in o.get("--body", ""):
+                rest_error("Bad Request", "Bad Request", "InvalidBlockList")
+            until = headers.get("x-ms-immutability-policy-until-date")
+            self.new_version(c, name, {}, parsedate_to_datetime(until).timestamp() if until else None,
+                             headers.get("x-ms-immutability-policy-mode"))
+            return None
+        if method == "delete" and "versionid" in q:
+            need(DA + "deleteBlobVersion/action", "x")
+            vs = c["blobs"].get(name, [])
+            for v in vs:
+                if v["version"] == q["versionid"]:
+                    if v["current"]:
+                        rest_error("Forbidden", "Forbidden", "OperationNotAllowedOnRootBlob")
+                    if self.locked(v):
+                        rest_error("Conflict", "Conflict", "BlobImmutableDueToPolicy")
+                    vs.remove(v)
+                    if not vs:
+                        del c["blobs"][name]
+                    return None
+            rest_error("Not Found", "Not Found", "BlobNotFound")
+        raise Fail("ERROR: the fake az rest knows no %s %s" % (method, url))
+
+
+def main():
+    argv = sys.argv[1:]
+    log = os.environ.get("FAKE_AZ_LOG")
+    if log:
+        with open(log, "a") as f:
+            f.write(json.dumps(argv) + "\n")
+    if os.environ.get("AZURE_EXTENSION_USE_DYNAMIC_INSTALL") != "no" and argv[:1] != ["fake"]:
+        sys.stderr.write("ERROR: the playbook must run az with AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no\n")
+        return 2
+    az = Az(os.environ["FAKE_AZ_STATE"])
+    try:
+        cmd, opts = parse(argv)
+        out = az.run(cmd, opts)
+        az.save()
+    except Fail as e:
+        az.save()
+        sys.stderr.write(e.msg + "\n")
+        return e.rc
+    if out is not None:
+        emit(out, opts)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

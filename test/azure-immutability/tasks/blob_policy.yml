@@ -1,0 +1,23 @@
+---
+# Reads a blob version's lock into blob_policy ({name, version, current, created, mode, expiry,
+# expiry_epoch}, plus error when the read failed). bp_as: the principal; bp_key: an account key instead
+# (the owner's reads). It reads the current version: azure-cli 2.71 has no --version-id on blob show.
+- name: "Read the lock of {{ bp_name }}"
+  ansible.builtin.command:
+    argv: >-
+      {{ ['az', 'storage', 'blob', 'show', '--account-name', bp_account | default(sa), '--container-name', bp_container,
+          '--name', bp_name, '--output', 'json']
+         + (['--account-key', bp_key] if bp_key | default('') | length > 0 else ['--auth-mode', 'login']) }}
+  environment:
+    AZURE_CONFIG_DIR: "{{ config_dirs[bp_as | default('owner')] }}"
+  register: bp_show
+  changed_when: false
+  failed_when: false
+  no_log: "{{ bp_key | default('') | length > 0 }}"
+
+- name: "Keep the lock of {{ bp_name }}"
+  ansible.builtin.set_fact:
+    blob_policy: >-
+      {{ (bp_show.stdout | from_json | olympos_policy) if bp_show.rc == 0
+         else {'name': bp_name, 'version': '', 'mode': '', 'expiry': '', 'expiry_epoch': 0,
+               'error': bp_show.stderr | default('') | olympos_error_code ~ ' ' ~ (bp_show.stderr | default('') | olympos_first_line)} }}

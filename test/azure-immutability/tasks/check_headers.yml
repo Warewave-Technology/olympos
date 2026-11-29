@@ -1,0 +1,78 @@
+---
+# One case of check 9 (hc = {id, as, op}): write a blob with x-ms-immutability-policy-until-date and
+# x-ms-immutability-policy-mode: locked, through az rest (the principal's own token for storage), then read
+# what policy the blob got. Put Blob writes it at once; Put Block List commits one staged block.
+- name: "Name the request of check {{ hc.id }}"
+  ansible.builtin.set_fact:
+    hdr_name: "x/hdr-{{ hc.op }}-{{ hc.as }}.bin"
+    hdr_headers:
+      x-ms-version: "2021-12-02"
+      x-ms-date: "{{ now_epoch | int | olympos_rfc1123 }}"
+      x-ms-immutability-policy-until-date: "{{ hdr_until | olympos_rfc1123 }}"
+      x-ms-immutability-policy-mode: Locked
+
+- name: "Stage the block of check {{ hc.id }}"
+  ansible.builtin.command:
+    argv:
+      - az
+      - rest
+      - --method
+      - put
+      - --url
+      - "{{ blob_url }}/{{ hdr_name }}"
+      - --url-parameters
+      - comp=block
+      - "blockid={{ block_id }}"
+      - --resource
+      - https://storage.azure.com
+      - --headers
+      - "{{ {'x-ms-version': '2021-12-02', 'x-ms-date': now_epoch | int | olympos_rfc1123, 'Content-Type': 'application/octet-stream'} | to_json }}"
+      - --body
+      - olympos block
+  environment:
+    AZURE_CONFIG_DIR: "{{ config_dirs[hc.as] }}"
+  register: staged
+  changed_when: staged.rc == 0
+  failed_when: false
+  when: hc.op == 'put-block-list'
+
+- name: "Write with the headers, check {{ hc.id }}"
+  ansible.builtin.include_tasks: attempt.yml
+  vars:
+    a_id: "{{ hc.id }}"
+    a_title: "{{ 'Put Blob' if hc.op == 'put-blob' else 'Put Block List' }} with the immutability headers as {{ hc.as }}"
+    a_as: "{{ hc.as }}"
+    a_expect: observe
+    a_record: false
+    a_argv: >-
+      {{ ['az', 'rest', '--method', 'put', '--url', blob_url ~ '/' ~ hdr_name, '--resource', 'https://storage.azure.com']
+         + (['--url-parameters', 'comp=blocklist'] if hc.op == 'put-block-list' else [])
+         + ['--headers', (hdr_headers | combine({'x-ms-blob-type': 'BlockBlob', 'Content-Type': 'application/octet-stream'} if hc.op == 'put-blob'
+                                                 else {'Content-Type': 'application/xml'})) | to_json,
+            '--body', 'olympos header check' if hc.op == 'put-blob'
+                      else '<?xml version="1.0" encoding="utf-8"?><BlockList><Latest>' ~ block_id ~ '</Latest></BlockList>'] }}
+
+- name: "Read the blob's policy, check {{ hc.id }}"
+  ansible.builtin.include_tasks: blob_policy.yml
+  when: attempt.rc == 0
+  vars:
+    bp_as: "{{ hc.as }}"
+    bp_container: "{{ container }}"
+    bp_name: "{{ hdr_name }}"
+
+- name: "Record check {{ hc.id }}"
+  ansible.builtin.include_tasks: result.yml
+  vars:
+    got: "{{ blob_policy if attempt.rc == 0 else {} }}"
+    r:
+      id: "{{ hc.id }}"
+      title: "{{ 'Put Blob' if hc.op == 'put-blob' else 'Put Block List' }} with x-ms-immutability-policy-until-date, mode locked, as {{ hc.as }}"
+      as: "{{ hc.as }}"
+      expected: "a question: allowed without runAsSuperUser? the blob locked until {{ hdr_until | olympos_iso }}?"
+      observed: >-
+        {{ ('written; policy ' ~ (got.mode or 'none') ~ ' ' ~ got.expiry) if attempt.rc == 0
+           else ('refused' ~ (' (the block was not staged: ' ~ (staged.stderr | default('') | olympos_first_line) ~ ')'
+                              if hc.op == 'put-block-list' and staged.rc | default(0) != 0 else '')) }}
+      code: "{{ attempt_code }}"
+      detail: "{{ attempt_text if attempt.rc != 0 else '' }}"
+      outcome: observed

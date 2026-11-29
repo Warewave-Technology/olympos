@@ -1,0 +1,175 @@
+---
+- name: Check the inputs
+  ansible.builtin.assert:
+    that:
+      - phase in ['run', 'observe', 'cleanup']
+      - subscription_id | length > 0
+    fail_msg: "Set -e subscription_id=<id> and a phase of run, observe or cleanup (got phase={{ phase }})."
+    quiet: true
+
+- name: Check the Ansible version
+  ansible.builtin.assert:
+    that:
+      - ansible_version.full is version('2.16', '>=')
+    fail_msg: "ansible-core 2.16 or later is needed (found {{ ansible_version.full }})."
+    quiet: true
+
+- name: Read the az version
+  ansible.builtin.command:
+    argv: [az, version, --output, json]
+  register: az_version
+  changed_when: false
+
+- name: Check the az version
+  ansible.builtin.assert:
+    that:
+      - (az_version.stdout | from_json)['azure-cli'] is version('2.60.0', '>=')
+    fail_msg: "azure-cli 2.60 or later is needed (found {{ (az_version.stdout | from_json)['azure-cli'] }})."
+    quiet: true
+
+# The owner's own session, as it is: the playbook never logs in or out there and never runs az account set;
+# every control-plane call names the subscription. The test principals get directories of their own.
+- name: Find the owner's az configuration
+  ansible.builtin.set_fact:
+    owner_config_dir: "{{ lookup('ansible.builtin.env', 'AZURE_CONFIG_DIR') | default(lookup('ansible.builtin.env', 'HOME') ~ '/.azure', true) }}"
+    az_sub: [--subscription, "{{ subscription_id }}"]
+
+- name: Read the owner's login on the subscription
+  ansible.builtin.command:
+    argv: [az, account, show, --subscription, "{{ subscription_id }}", --output, json]
+  environment:
+    AZURE_CONFIG_DIR: "{{ owner_config_dir }}"
+  register: owner_account
+  changed_when: false
+  failed_when: false
+
+- name: Stop when the owner is not logged in to the subscription
+  ansible.builtin.fail:
+    msg: >-
+      az cannot use subscription {{ subscription_id }}: {{ owner_account.stderr | olympos_first_line }}.
+      Log in with az login (as yourself), then run again.
+  when: owner_account.rc != 0
+
+- name: Keep the tenant and the owner
+  ansible.builtin.set_fact:
+    tenant_id: "{{ (owner_account.stdout | from_json).tenantId }}"
+    owner_name: "{{ (owner_account.stdout | from_json).user.name }}"
+
+- name: Start a new run
+  when: phase == 'run'
+  block:
+    - name: Read the resource providers
+      ansible.builtin.command:
+        argv: [az, provider, show, --namespace, "{{ item }}", --query, registrationState, --output, tsv]
+      environment:
+        AZURE_CONFIG_DIR: "{{ owner_config_dir }}"
+      loop: "{{ providers }}"
+      register: provider_state
+      changed_when: false
+      failed_when: false
+      vars:
+        providers: >-
+          {{ ['Microsoft.Storage', 'Microsoft.Authorization']
+             + (['Microsoft.EventGrid', 'Microsoft.OperationalInsights', 'Microsoft.Insights'] if lifecycle_checks | bool else [])
+             + (['Microsoft.Network', 'Microsoft.ManagedIdentity'] if bicep_check | bool else []) }}
+
+    - name: Stop when a resource provider is not registered
+      ansible.builtin.fail:
+        msg: >-
+          Resource provider {{ item.item }} is not registered in the subscription ({{ item.stdout | default('') | trim or item.stderr | olympos_first_line }}).
+          Registering it is a subscription change the playbook does not make:
+          az provider register --namespace {{ item.item }} --subscription {{ subscription_id }}
+      loop: "{{ provider_state.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+      when: item.rc != 0 or item.stdout | trim != 'Registered'
+
+    - name: Name the run
+      ansible.builtin.set_fact:
+        run_id: "{{ '%y%m%d%H%M' | strftime(now_epoch | int, utc=true) }}"
+        suffix: "{{ lookup('ansible.builtin.password', '/dev/null', chars=['ascii_lowercase', 'digits'], length=4) }}"
+
+    - name: Start the state and the results
+      ansible.builtin.set_fact:
+        run_dir: "{{ results_dir }}/{{ run_id }}"
+        results: []
+        state:
+          run_id: "{{ run_id }}"
+          subscription_id: "{{ subscription_id }}"
+          tenant_id: "{{ tenant_id }}"
+          owner: "{{ owner_name }}"
+          location: "{{ location }}"
+          started: "{{ (now_epoch | olympos_iso) }}"
+          started_epoch: "{{ now_epoch | int }}"
+          lifecycle_checks: "{{ lifecycle_checks | bool }}"
+          bicep_check: "{{ bicep_check | bool }}"
+          names:
+            rg: "olympos-lock-test-{{ run_id }}"
+            sa: "olylk{{ run_id }}{{ suffix }}"
+            sa_bicep: "olylb{{ run_id }}{{ suffix }}"
+            sa_events: "olyle{{ run_id }}{{ suffix }}"
+            checks: checks
+            lifecycle: lifecycle
+            queue: lifecycle-events
+            topic: "olylk-{{ run_id }}-events"
+            workspace: "olylk-{{ run_id }}-logs"
+            vnet: "olylk-{{ run_id }}-vnet"
+            identity: "olylk-{{ run_id }}-server"
+            role_writer: "Olympos lock test writer {{ run_id }}"
+            role_lock: "Olympos lock test writer-lock {{ run_id }}"
+            app_writer: "olympos-lock-test-writer-{{ run_id }}"
+            app_lock: "olympos-lock-test-writer-lock-{{ run_id }}"
+          created: []
+          role_definitions: []
+          role_assignments: []
+          apps: []
+          blobs: {}
+          lock_until_epoch: 0
+          observations: []
+          observe_done: false
+          cleaned: false
+
+    - name: Create the run directory
+      ansible.builtin.file:
+        path: "{{ run_dir }}"
+        state: directory
+        mode: "0700"
+
+- name: Pick up an earlier run
+  when: phase != 'run'
+  block:
+    - name: List the runs
+      ansible.builtin.find:
+        paths: "{{ results_dir }}"
+        file_type: directory
+        recurse: false
+      register: runs
+
+    - name: Choose the run
+      ansible.builtin.set_fact:
+        run_id: "{{ run_id if run_id | length > 0 else (runs.files | map(attribute='path') | map('basename') | sort | last | default('')) }}"
+
+    - name: Stop when there is no run
+      ansible.builtin.fail:
+        msg: "No run under {{ results_dir }}. Start one with phase=run, or name it with -e run_id=<id>."
+      when: run_id | length == 0
+
+    - name: Read the run's state and results
+      ansible.builtin.set_fact:
+        run_dir: "{{ results_dir }}/{{ run_id }}"
+        state: "{{ lookup('ansible.builtin.file', results_dir ~ '/' ~ run_id ~ '/state.json') | from_json }}"
+        results: "{{ lookup('ansible.builtin.file', results_dir ~ '/' ~ run_id ~ '/results.json') | from_json }}"
+
+    - name: Stop when the run belongs to another subscription
+      ansible.builtin.assert:
+        that:
+          - state.subscription_id == subscription_id
+        fail_msg: "Run {{ run_id }} is in subscription {{ state.subscription_id }}, not {{ subscription_id }}."
+        quiet: true
+
+- name: Name the run's resources
+  ansible.builtin.include_tasks: names.yml
+
+- name: Default the next steps
+  ansible.builtin.set_fact:
+    next_steps: []

@@ -1,0 +1,31 @@
+---
+# Uploads the payload as up_as (default writer) to up_container/up_name with the tags up_tags ("k=v" items),
+# reads its lock back into blob_policy, notes the blob in state.blobs and raises state.lock_until_epoch.
+- name: "Upload {{ up_name }}"
+  ansible.builtin.command:
+    argv: >-
+      {{ ['az', 'storage', 'blob', 'upload', '--account-name', sa, '--container-name', up_container,
+          '--name', up_name, '--file', run_dir ~ '/payload.bin', '--auth-mode', 'login', '--output', 'none']
+         + (['--tags'] + up_tags if up_tags | default([]) | length > 0 else [])
+         + (['--overwrite', 'true'] if up_overwrite | default(false) | bool else ['--overwrite', 'false']) }}
+  environment:
+    AZURE_CONFIG_DIR: "{{ config_dirs[up_as | default('writer')] }}"
+  register: uploaded
+  changed_when: true
+
+- name: "Read the lock of {{ up_name }}"
+  ansible.builtin.include_tasks: blob_policy.yml
+  vars:
+    bp_as: "{{ up_as | default('writer') }}"
+    bp_container: "{{ up_container }}"
+    bp_name: "{{ up_name }}"
+
+- name: "Note {{ up_name }}"
+  ansible.builtin.set_fact:
+    state: "{{ state | combine({'blobs': state.blobs | combine({up_container ~ '/' ~ up_name: blob_policy})}) }}"
+
+- name: "Note the lock of {{ up_name }}"
+  ansible.builtin.include_tasks: lock_until.yml
+  vars:
+    # A lock that could not be read counts as a day from now, the container default.
+    lu_epoch: "{{ blob_policy.expiry_epoch | int if blob_policy.expiry_epoch | int > 0 else now_epoch | int + 86400 + 300 }}"

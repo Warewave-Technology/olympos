@@ -1,0 +1,3 @@
+# Run state and results of real runs (resource names, version IDs, error codes; no secrets).
+results/
+__pycache__/

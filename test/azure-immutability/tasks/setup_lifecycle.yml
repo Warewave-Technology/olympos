@@ -1,0 +1,125 @@
+---
+# Checks 11 and 12: a lifecycle rule against a version under the locked default only (a) and one extended
+# a day further (b). Where a blocked delete shows up is recorded from two places: the
+# LifecyclePolicyCompleted event (Event Grid, into a queue of a second, plain account) and the StorageDelete
+# resource logs (Log Analytics).
+- name: Write the lifecycle rule
+  ansible.builtin.copy:
+    dest: "{{ run_dir }}/lifecycle.json"
+    mode: "0600"
+    content: "{{ policy }}\n"
+  vars:
+    policy: >-
+      {{ {'rules': [{'enabled': true, 'name': 'olympos-test', 'type': 'Lifecycle', 'definition': {
+           'filters': {'blobTypes': ['blockBlob'], 'prefixMatch': [state.names.lifecycle ~ '/lc/'],
+                       'blobIndexMatch': [{'name': 'olympos-tier', 'op': '==', 'value': 'test'}]},
+           'actions': {'baseBlob': {'delete': {'daysAfterCreationGreaterThan': lifecycle_rule_days | int}},
+                       'version': {'delete': {'daysAfterCreationGreaterThan': lifecycle_rule_days | int}}}}}]} | to_nice_json }}
+
+- name: Set the lifecycle rule
+  ansible.builtin.command:
+    argv: >-
+      {{ ['az', 'storage', 'account', 'management-policy', 'create', '--resource-group', rg, '--account-name', sa,
+          '--policy', '@' ~ run_dir ~ '/lifecycle.json', '--output', 'none'] + az_sub }}
+  environment:
+    AZURE_CONFIG_DIR: "{{ owner_config_dir }}"
+  changed_when: true
+
+- name: Create the storage account of the events queue
+  ansible.builtin.command:
+    argv: >-
+      {{ ['az', 'storage', 'account', 'create', '--name', state.names.sa_events, '--resource-group', rg,
+          '--location', location, '--sku', 'Standard_LRS', '--kind', 'StorageV2', '--min-tls-version', 'TLS1_2',
+          '--allow-blob-public-access', 'false', '--allow-shared-key-access', 'true',
+          '--query', 'id', '--output', 'tsv'] + az_sub }}
+  environment:
+    AZURE_CONFIG_DIR: "{{ owner_config_dir }}"
+  register: events_sa
+  changed_when: true
+
+- name: Note it
+  ansible.builtin.set_fact:
+    state: >-
+      {{ state | combine({'sa_events_id': events_sa.stdout | trim,
+                          'created': state.created + ['storage account ' ~ state.names.sa_events ~ ' (events queue)']}) }}
+
+- name: Read its key
+  ansible.builtin.command:
+    argv: >-
+      {{ ['az', 'storage', 'account', 'keys', 'list', '--resource-group', rg, '--account-name', state.names.sa_events,
+          '--query', '[0].value', '--output', 'tsv'] + az_sub }}
+  environment:
+    AZURE_CONFIG_DIR: "{{ owner_config_dir }}"
+  register: events_key
+  changed_when: false
+  no_log: true
+
+- name: Create the events queue
+  ansible.builtin.command:
+    argv:
+      - az
+      - storage
+      - queue
+      - create
+      - --name
+      - "{{ state.names.queue }}"
+      - --account-name
+      - "{{ state.names.sa_events }}"
+      - --account-key
+      - "{{ events_key.stdout | trim }}"
+      - --output
+      - none
+  changed_when: true
+  no_log: true
+
+- name: Create the Event Grid system topic of the account
+  ansible.builtin.command:
+    argv: >-
+      {{ ['az', 'eventgrid', 'system-topic', 'create', '--resource-group', rg, '--name', state.names.topic,
+          '--location', location, '--topic-type', 'Microsoft.Storage.StorageAccounts', '--source', sa_id,
+          '--output', 'none'] + az_sub }}
+  environment:
+    AZURE_CONFIG_DIR: "{{ owner_config_dir }}"
+  changed_when: true
+
+- name: Send LifecyclePolicyCompleted to the queue
+  ansible.builtin.command:
+    argv: >-
+      {{ ['az', 'eventgrid', 'system-topic', 'event-subscription', 'create', '--resource-group', rg,
+          '--system-topic-name', state.names.topic, '--name', 'lifecycle-completed',
+          '--endpoint-type', 'storagequeue',
+          '--endpoint', state.sa_events_id ~ '/queueservices/default/queues/' ~ state.names.queue,
+          '--included-event-types', 'Microsoft.Storage.LifecyclePolicyCompleted', '--output', 'none'] + az_sub }}
+  environment:
+    AZURE_CONFIG_DIR: "{{ owner_config_dir }}"
+  changed_when: true
+
+- name: Create the Log Analytics workspace
+  ansible.builtin.command:
+    argv: >-
+      {{ ['az', 'monitor', 'log-analytics', 'workspace', 'create', '--resource-group', rg,
+          '--workspace-name', state.names.workspace, '--location', location,
+          '--query', '{id: id, customerId: customerId}', '--output', 'json'] + az_sub }}
+  environment:
+    AZURE_CONFIG_DIR: "{{ owner_config_dir }}"
+  register: workspace
+  changed_when: true
+
+- name: Note it
+  ansible.builtin.set_fact:
+    state: >-
+      {{ state | combine({'workspace_id': (workspace.stdout | from_json).id,
+                          'workspace_customer_id': (workspace.stdout | from_json).customerId,
+                          'created': state.created + ['Event Grid system topic ' ~ state.names.topic, 'Log Analytics workspace ' ~ state.names.workspace]}) }}
+
+- name: Send the account's blob delete and write logs to the workspace
+  ansible.builtin.command:
+    argv: >-
+      {{ ['az', 'monitor', 'diagnostic-settings', 'create', '--name', 'lock-test',
+          '--resource', sa_id ~ '/blobServices/default', '--workspace', state.workspace_id,
+          '--logs', logs | to_json, '--output', 'none'] + az_sub }}
+  environment:
+    AZURE_CONFIG_DIR: "{{ owner_config_dir }}"
+  changed_when: true
+  vars:
+    logs: [{category: StorageDelete, enabled: true}, {category: StorageWrite, enabled: true}]
