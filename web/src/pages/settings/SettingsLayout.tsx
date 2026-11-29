@@ -1,9 +1,12 @@
 import type { ReactNode } from 'react';
 import { Link } from '@tanstack/react-router';
+import { useMaybeMe } from '../../auth/me';
 import { PageHead } from '../../ui/status';
 
 const SECTIONS = [
   { to: '/settings', label: 'Access', key: 'access' },
+  // Local accounts; hidden in entra mode.
+  { to: '/settings/users', label: 'Users', key: 'users' },
   { to: '/settings/notifications', label: 'Notifications', key: 'notifications' },
   { to: '/settings/destinations', label: 'Destinations', key: 'destinations' },
   { to: '/settings/registries', label: 'Registries', key: 'registries' },
@@ -14,12 +17,14 @@ const SECTIONS = [
 export type SettingsSection = (typeof SECTIONS)[number]['key'];
 
 export function SettingsLayout({ current, sub, actions, children }: { current: SettingsSection; sub: ReactNode; actions?: ReactNode; children: ReactNode }) {
+  const me = useMaybeMe();
+  const sections = SECTIONS.filter((s) => s.key !== 'users' || me?.auth_mode === 'local');
   return (
     <>
       <PageHead title="Settings" sub={sub} actions={actions} />
       <div className="settings-grid">
         <nav className="side card" aria-label="Settings sections">
-          {SECTIONS.map((s) => (
+          {sections.map((s) => (
             <Link key={s.key} to={s.to} className={current === s.key ? 'on' : undefined} aria-current={current === s.key ? 'page' : undefined} activeOptions={{ exact: true }}>
               {s.label}
             </Link>

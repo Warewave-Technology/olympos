@@ -20,10 +20,9 @@ export function primaryRole(me: Me | null | undefined): string {
   return roles.includes('viewer') ? 'viewer' : 'no role';
 }
 
-export function isSelf(me: Me | null | undefined, p: { tenant_id?: string; object_id?: string } | null | undefined): boolean {
-  if (!me || !p) return false;
-  const tenantOk = !p.tenant_id || !me.principal.tenant_id || p.tenant_id.toLowerCase() === me.principal.tenant_id.toLowerCase();
-  return tenantOk && !!p.object_id && p.object_id.toLowerCase() === me.principal.object_id.toLowerCase();
+/** Whether p is the signed-in person: by principal ID, as the server's maker ≠ checker rule compares. */
+export function isSelf(me: Me | null | undefined, p: { id?: string } | null | undefined): boolean {
+  return !!me && !!p?.id && p.id === me.principal.id;
 }
 
 export type ControlState = { visible: false } | { visible: true; enabled: true } | { visible: true; enabled: false; reason: string };

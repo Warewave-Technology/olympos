@@ -158,7 +158,7 @@ export function engineLabel(engine: string, version?: string, provider?: string)
 }
 
 /** Display name for a principal: UPN when known, else display name, else object ID. */
-export function personName(p: { upn?: string; display_name?: string; object_id?: string } | null | undefined): string {
+export function personName(p: { upn?: string; display_name?: string; object_id?: string; subject?: string } | null | undefined): string {
   if (!p) return '—';
   return p.upn || p.display_name || shortId(p.object_id);
 }

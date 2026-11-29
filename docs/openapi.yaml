@@ -207,6 +207,105 @@ paths:
           description: People
           content: {application/json: {schema: {type: object, properties: {items: {type: array, items: {$ref: "#/components/schemas/DirectoryUser"}}, directory_unavailable: {type: boolean}}}}}
 
+  # ------------------------------------------------------------ local accounts (docs/design/local-auth.md)
+  /users:
+    get:
+      tags: [identity]
+      summary: "Local mode only (404 in entra mode). Settings › Users: every local user with roles and open sessions, and the sign-in policy (admin, scope all)."
+      responses:
+        "200": {description: Users, content: {application/json: {schema: {type: object, properties: {items: {type: array, items: {$ref: "#/components/schemas/LocalUser"}}, policy: {$ref: "#/components/schemas/SignInPolicy"}}}}}}
+    post:
+      tags: [identity]
+      summary: "Create an invited user (admin, scope all). The one-time setup link is in this answer only; Olympos never emails it. Roles are granted on Settings › Access."
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username]
+              properties:
+                username: {type: string, pattern: "^[a-z][a-z0-9._-]{1,31}$", description: "Immutable, never reused"}
+                display_name: {type: string}
+                email: {type: string}
+      responses:
+        "201": {description: Created, content: {application/json: {schema: {type: object, properties: {user: {$ref: "#/components/schemas/LocalUser"}, setup_link: {type: string}}}}}}
+        "422": {description: "Invalid or taken username or email"}
+  /users/{id}:
+    parameters: [{$ref: "#/components/parameters/id"}]
+    get:
+      tags: [identity]
+      responses:
+        "200": {description: User, content: {application/json: {schema: {$ref: "#/components/schemas/LocalUser"}}}}
+    patch:
+      tags: [identity]
+      summary: Display name and email (the username never changes).
+      requestBody: {content: {application/json: {schema: {type: object, properties: {display_name: {type: string}, email: {type: string}}}}}}
+      responses:
+        "200": {description: User, content: {application/json: {schema: {$ref: "#/components/schemas/LocalUser"}}}}
+  /users/{id}/link:
+    parameters: [{$ref: "#/components/parameters/id"}]
+    post:
+      tags: [identity]
+      summary: "New link (invited users), Reset password or Reset two-step verification. Voids the user's other links; a reset ends their sessions and makes the old factor stop at once. Never one's own account (403)."
+      requestBody: {content: {application/json: {schema: {type: object, required: [purpose], properties: {purpose: {type: string, enum: [invite, password_reset, mfa_reset]}}}}}}
+      responses:
+        "200": {description: The link, once, content: {application/json: {schema: {type: object, properties: {setup_link: {type: string}, expires_in: {type: string}}}}}}
+        "403": {description: Own account}
+        "409": {description: The user's state does not allow it}
+  /users/{id}/unlock:
+    parameters: [{$ref: "#/components/parameters/id"}]
+    post:
+      tags: [identity]
+      responses: {"204": {description: Unlocked}}
+  /users/{id}/disable:
+    parameters: [{$ref: "#/components/parameters/id"}]
+    post:
+      tags: [identity]
+      summary: "Ends the user's sessions; their grants stop authorizing. Not the last active admin (409), not oneself (403)."
+      responses: {"204": {description: Disabled}, "409": {description: Last active admin}}
+  /users/{id}/enable:
+    parameters: [{$ref: "#/components/parameters/id"}]
+    post:
+      tags: [identity]
+      summary: Enable a disabled user, or reactivate a stale one.
+      responses: {"204": {description: Enabled}}
+  /users/{id}/sign-out:
+    parameters: [{$ref: "#/components/parameters/id"}]
+    post:
+      tags: [identity]
+      summary: Sign out everywhere.
+      responses: {"204": {description: Every session ended}}
+  /account:
+    get:
+      tags: [identity]
+      summary: "Local mode: the signed-in user's account page: the user, their sessions, the policy."
+      responses:
+        "200": {description: Account, content: {application/json: {schema: {type: object, properties: {user: {$ref: "#/components/schemas/LocalUser"}, sessions: {type: array, items: {$ref: "#/components/schemas/AccountSession"}}, policy: {$ref: "#/components/schemas/SignInPolicy"}}}}}}
+    patch:
+      tags: [identity]
+      summary: Own display name.
+      requestBody: {content: {application/json: {schema: {type: object, properties: {display_name: {type: string}}}}}}
+      responses: {"204": {description: Saved}}
+  /account/password:
+    post:
+      tags: [identity]
+      summary: "Change one's password: the current password and an authenticator code. Ends every other session."
+      requestBody: {content: {application/json: {schema: {type: object, required: [current_password, code, new_password], properties: {current_password: {type: string}, code: {type: string}, new_password: {type: string}}}}}}
+      responses: {"204": {description: Changed}, "422": {description: Wrong password or code, or the new password breaks a rule}}
+  /account/recovery-codes:
+    post:
+      tags: [identity]
+      summary: "New recovery codes (password and authenticator code); the old ones stop working. Shown once."
+      requestBody: {content: {application/json: {schema: {type: object, required: [password, code], properties: {password: {type: string}, code: {type: string}}}}}}
+      responses:
+        "200": {description: The codes, content: {application/json: {schema: {type: object, properties: {recovery_codes: {type: array, items: {type: string}}}}}}}
+  /account/sessions/{id}:
+    parameters: [{name: id, in: path, required: true, schema: {type: string, minLength: 16, maxLength: 16}, description: "The session's id from GET /account"}]
+    delete:
+      tags: [identity]
+      summary: Sign out one of one's own sessions.
+      responses: {"204": {description: Ended}}
+
   # ------------------------------------------------------------ notifications (M2)
   /notifications/channels:
     get:
@@ -1653,6 +1752,53 @@ components:
         granted_at: {type: string, format: date-time}
         stale: {type: boolean}
         inactive: {type: boolean, description: "The principal belongs to the other sign-in mode: the grant does not authorize"}
+
+    LocalUser:
+      type: object
+      properties:
+        id: {type: string}
+        principal_id: {type: string}
+        username: {type: string}
+        display_name: {type: string}
+        email: {type: string}
+        status: {type: string, enum: [invited, active, stale, disabled]}
+        locked: {type: boolean}
+        locked_until: {type: [string, "null"], format: date-time}
+        failed_count: {type: integer}
+        mfa_enrolled: {type: boolean}
+        password_set: {type: boolean}
+        password_changed_at: {type: [string, "null"], format: date-time}
+        last_login_at: {type: [string, "null"], format: date-time}
+        created_at: {type: string, format: date-time}
+        created_by_name: {type: string}
+        disabled_at: {type: [string, "null"], format: date-time}
+        disabled_by_name: {type: string}
+        link_expires_at: {type: [string, "null"], format: date-time}
+        link_purpose: {type: string}
+        recovery_codes_left: {type: integer}
+        roles: {type: array, items: {$ref: "#/components/schemas/Role"}}
+        sessions: {type: integer}
+
+    AccountSession:
+      type: object
+      properties:
+        id: {type: string}
+        created_at: {type: string, format: date-time}
+        last_seen_at: {type: string, format: date-time}
+        expires_at: {type: string, format: date-time}
+        user_agent: {type: string}
+        ip: {type: string}
+        current: {type: boolean}
+
+    SignInPolicy:
+      type: object
+      properties:
+        min_password: {type: integer}
+        max_password: {type: integer}
+        session_absolute: {type: string}
+        session_idle: {type: string}
+        inactivity_stale_days: {type: integer}
+        invite_ttl: {type: string}
 
     DirectoryUser:
       type: object
