@@ -253,6 +253,46 @@ A probe makes requests from inside the cluster network, so where it may go is bo
   in the Helm release history; `helm rollback` or a GitOps renderer without `lookup` can overwrite the
   Secret. The agent's Secret has the same limitations.
 
+## Runtime detection: a privileged sensor per node (v0.5)
+
+Runtime detection ([design](design/runtime-security.md), SPEC §13.7) is opt-in per cluster
+(`runtime.enabled`). It is the second privileged component Olympos can run in a cluster, after kube-bench.
+It is contained like this:
+
+- **The sensor.** Falco runs as a DaemonSet in `olympos-runtime`, a namespace of its own with PSA
+  `privileged`; `olympos-system` stays `restricted`.
+  - Its image is pinned by digest. Each release checks the Falco project's signature, then mirrors and signs the
+    image.
+  - It runs with four capabilities (`BPF`, `PERFMON`, `SYS_RESOURCE`, `SYS_PTRACE`), not `privileged`. Its root
+    filesystem is read-only, and host `/proc`, `/etc` and `/sys/kernel/tracing` are mounted read-only.
+  - It has **no Kubernetes API token** (no bindings, no automount) and **no container-runtime socket** (the
+    socket is full control of every container on the node), and it listens on no port.
+- **The agent's addition** is one Role in the runtime namespace: `pods` get/list/watch and `pods/log` get. It
+  gets nothing cluster-wide, no exec and no write.
+- **Command lines are redacted in the cluster.** Falco never emits its rendered message. The agent builds each
+  event from a fixed allowlist of fields and redacts every command line before it leaves the cluster:
+  credential options, MySQL's `-p`, `user:password`, sensitive pairs and headers, URL userinfo, query values
+  and gitleaks matches. No wire field can carry a raw command line, an environment or Falco's output (proto
+  test). Slack messages carry no command line at all.
+- **No false attribution.** An event is attached only to a pod on the node whose sensor saw it. Host events
+  are off by default.
+- **Detection only.** Olympos never stops, changes or execs into a workload. The *Investigate* commands are
+  shown, never run.
+- **Exceptions** silence detection. They need `security-admin` or `admin` on every cluster they match (never a
+  guest), expire within 365 days and are audited. The server keeps only their hit count.
+
+### Residual risks
+
+- **Raw command lines on the node.** Falco's stdout, in the kubelet's container log, holds unredacted command
+  lines until rotation. Anyone who can read logs in `olympos-runtime`, or the node's disk, can read them. Keep
+  the kubelet's `containerLogMaxSize` small on these clusters, and keep secrets out of command arguments.
+- **The sensor is privileged.** A Falco compromise is a node compromise. The pinned and signed image, no API
+  token, no runtime socket and a namespace of its own limit what else it can reach.
+- **Redaction is pattern-based.** A secret in an unusual form can pass through. The design's redaction table
+  guards the known forms.
+- **Detection gaps.** Unsupported kernels, kernel drops and the per-minute cap (600 per cluster) mean missed
+  events. The sensor states and counters show them; they do not recover them.
+
 ## Native ClickHouse backups: the ingest endpoint
 
 A native ClickHouse backup ([ClickHouse backups](clickhouse-backups.md)) is taken by ClickHouse's own `BACKUP`,
@@ -414,5 +454,8 @@ What the allowlist does **not** check, by design or because it cannot:
 - In `compressed` transfer mode the agent can also observe **restore** data in cleartext, and the restore
   credential too when the target has no TLS: the same trade-off and finding as for backups.
 - kube-bench pods are privileged-adjacent (`hostPID`, read-only host mounts) by necessity; opt-in only.
+- The runtime detection sensor (Falco) holds four kernel capabilities on every node of a cluster that enables
+  it, and its container log holds unredacted command lines until rotation
+  ([Runtime detection](#runtime-detection-a-privileged-sensor-per-node-v05)); opt-in only.
 - Dev mode (local key vault, dev login) must never be enabled in production; the server logs a loud
   warning and the config validator refuses `keyVault.provider=local` without it.
