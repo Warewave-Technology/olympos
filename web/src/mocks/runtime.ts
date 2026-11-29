@@ -1,7 +1,7 @@
 // DEV-ONLY fixtures and handlers for runtime detection (Security › Runtime,
 // docs/design/runtime-security.md): incidents, their events and notes, and
 // sensors with one gap. Commands are redacted as the agent sends them.
-import type { RuntimeClusterSummary, RuntimeEvent, RuntimeException, RuntimeExceptionInput, RuntimeIncident, RuntimeNote, RuntimeSensor, SensorState } from '../api/types';
+import type { RuntimeBaseline, RuntimeClusterSummary, RuntimeEvent, RuntimeException, RuntimeExceptionInput, RuntimeIncident, RuntimeNote, RuntimeSensor, SensorState } from '../api/types';
 import * as db from './db';
 import type { MockReq, MockRes } from './handlers';
 
@@ -181,10 +181,34 @@ function note(i: Incident, body: unknown, required: boolean): MockRes | undefine
   return undefined;
 }
 
+/** Clusters with the process baseline on, and their workloads. */
+const BASELINE: Record<string, 'learning' | 'active'> = { 'oke-fra-erp': 'active', 'prod-aks-weu-01': 'learning' };
+function baselines(): RuntimeBaseline[] {
+  const out: RuntimeBaseline[] = [];
+  for (const [name, state] of Object.entries(BASELINE)) {
+    const c = clusterByName(name);
+    if (!c) continue;
+    const ws: [string, string, string, number, number][] =
+      state === 'active'
+        ? [['erp', 'Deployment', 'invoice-worker', 14, 1], ['erp', 'Deployment', 'ledger-api', 9, 0], ['erp', 'CronJob', 'nightly-close', 6, 0]]
+        : [['payments', 'Deployment', 'payments-api', 7, 0], ['payments', 'StatefulSet', 'payments-pg', 11, 0]];
+    for (const [ns, kind, wname, pairs, detected] of ws) {
+      out.push({
+        cluster_id: c.id, cluster_name: c.name, namespace: ns, workload_kind: kind, workload_name: wname,
+        image_digest: 'sha256:5e0b8c1d4a7f2e9b3c6d8a1f4e7b2c5d9a3f6e8b1c4d7a2f5e9b3c6d8a1fa71c',
+        state, learn_until: state === 'active' ? ago(9 * D) : until(5 * D), started_at: state === 'active' ? ago(16 * D) : ago(2 * D),
+        last_seen_at: ago(M), pairs, detected,
+      });
+    }
+  }
+  return out;
+}
+
 const canExcept = () => !!db.me().permissions.runtime_exceptions;
 const exForbidden = (): MockRes => ({ status: 403, body: { error: 'your role does not allow this action' } });
 
 export const runtimeRoutes: [string, string, Handler][] = [
+  ['GET', '/security/runtime/baselines', (req) => ok({ baselines: baselines().filter((b) => inScope(req)(b.cluster_id)) })],
   ['GET', '/security/runtime/exceptions', () => ok({ exceptions: [...exceptions].sort((a, b) => Number(a.expired) - Number(b.expired)) })],
   [
     'POST',
@@ -318,6 +342,10 @@ export const runtimeRoutes: [string, string, Handler][] = [
             dropped_24h: c.name === 'eks-fra-data' ? 37 : 0,
             unmatched_24h: 0,
             dropped_by_rule_24h: (c.name === 'eks-fra-data' ? { 'Contact K8S API Server From Container': 37 } : {}) as Record<string, number>,
+            baseline: enabled && !!BASELINE[c.name],
+            baseline_learn_days: 7,
+            baseline_learning: BASELINE[c.name] === 'learning' ? 2 : 0,
+            baseline_active: BASELINE[c.name] === 'active' ? 3 : 0,
           };
         });
       return ok({ clusters: rows });

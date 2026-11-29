@@ -113,3 +113,17 @@ describe('Security › Runtime › Exceptions', () => {
     expect(within(card).queryByRole('button', { name: 'Edit' })).toBeNull();
   });
 });
+
+describe('Security › Runtime › Process baseline', () => {
+  it('shows the baseline per cluster and per workload, with days left while learning', async () => {
+    renderApp('/security/runtime/sensors');
+    const card = await screen.findByRole('region', { name: 'Process baseline' }, T);
+    const table = await within(card).findByRole('table', {}, T);
+    expect(within(table).getByText('invoice-worker', { exact: false })).toBeTruthy();
+    expect(within(table).getAllByText(/Learning · 5 days left/).length).toBe(2);
+    expect(within(table).getAllByText('Active').length).toBe(3);
+    const clusters = screen.getByRole('region', { name: 'Clusters' });
+    expect(await within(clusters).findByText('Active · 3', {}, T)).toBeTruthy();
+    expect(within(clusters).getByText('Learning · 2')).toBeTruthy();
+  });
+});

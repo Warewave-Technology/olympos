@@ -7,7 +7,8 @@ import { age, plural, relDateTime } from '../lib/format';
 import { runtimeSensorsRoute } from '../router';
 import { DataTable, type Column } from '../ui/DataTable';
 import { Badge, CopyButton, EmptyState } from '../ui/kit';
-import { ENABLE_RUNTIME_COMMAND, SensorBadge, sensorHelp, useRuntimeClusters, useRuntimeSensors } from '../ui/runtime';
+import { BaselineBadge, ENABLE_RUNTIME_COMMAND, SensorBadge, sensorHelp, useRuntimeClusters, useRuntimeSensors } from '../ui/runtime';
+import { BaselinesCard } from '../ui/RuntimeBaselines';
 import { PageHead } from '../ui/status';
 import { ExceptionsCard } from '../ui/runtimeExceptions';
 
@@ -65,6 +66,12 @@ export function RuntimeSensorsPage() {
           <span className="muted">—</span>
         );
       },
+    },
+    {
+      id: 'baseline',
+      header: 'Baseline',
+      sortValue: (c) => (c.baseline ? 1 + (c.baseline_active ?? 0) : 0),
+      cell: (c) => <BaselineBadge c={c} />,
     },
     {
       id: 'counts',
@@ -170,6 +177,7 @@ export function RuntimeSensorsPage() {
           empty={<EmptyState title="No sensor gap" />}
         />
       </section>
+      <BaselinesCard cluster={cluster} show={(clustersQ.data?.clusters ?? []).some((c) => c.baseline)} />
       <ExceptionsCard />
     </>
   );

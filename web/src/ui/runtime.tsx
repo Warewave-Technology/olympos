@@ -2,7 +2,7 @@
 // of the Runtime tab, the incident page and the sensors page.
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api/client';
-import type { RuntimeClusterSummary, RuntimeIncident, RuntimeIncidentState, RuntimeSensor, RuntimeSeverity, SensorState } from '../api/types';
+import type { RuntimeBaseline, RuntimeClusterSummary, RuntimeIncident, RuntimeIncidentState, RuntimeSensor, RuntimeSeverity, SensorState } from '../api/types';
 import { Badge, type Tone } from './kit';
 
 const SEVERITY: Record<RuntimeSeverity, { label: string; tone: Tone }> = {
@@ -100,3 +100,18 @@ export function useRuntimeIncidents(state: IncidentFilter, cluster?: string) {
 /** The helm upgrade that turns runtime detection on for a cluster's agent. */
 export const ENABLE_RUNTIME_COMMAND =
   'helm upgrade olympos-agent oci://ghcr.io/warewave-technology/charts/olympos-agent \\\n  -n olympos-system --reuse-values --set runtime.enabled=true';
+
+export function useRuntimeBaselines(cluster?: string) {
+  return useQuery({
+    queryKey: ['runtime', 'baselines', { cluster }],
+    queryFn: () => api.get<{ baselines: RuntimeBaseline[] }>('/security/runtime/baselines', { cluster }),
+  });
+}
+
+/** A cluster's process baseline at a glance: Off, Learning (N), Active (N). */
+export function BaselineBadge({ c }: { c: Pick<RuntimeClusterSummary, 'enabled' | 'baseline' | 'baseline_learning' | 'baseline_active'> }) {
+  if (!c.enabled || !c.baseline) return <Badge tone="mute">Off</Badge>;
+  if (c.baseline_learning) return <Badge tone="info">Learning · {c.baseline_learning}</Badge>;
+  if (c.baseline_active) return <Badge tone="ok">Active · {c.baseline_active}</Badge>;
+  return <Badge tone="info">On · no workloads yet</Badge>;
+}
