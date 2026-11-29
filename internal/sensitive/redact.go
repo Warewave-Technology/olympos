@@ -148,7 +148,10 @@ func (r *Redactor) redactText(b []byte) []byte {
 // sensitive. A pair with another name is skipped from the end of its name
 // only, so that a pair inside its value ("url=https://x/?token=...") is
 // still found. It always returns a new slice.
-func redactPairs(b []byte) []byte {
+func redactPairs(b []byte) []byte { return redactPairsWith(b, Redacted) }
+
+// redactPairsWith is redactPairs with its own replacement text.
+func redactPairsWith(b []byte, marker string) []byte {
 	out := make([]byte, 0, len(b))
 	last, pos := 0, 0
 	for pos < len(b) {
@@ -168,7 +171,7 @@ func redactPairs(b []byte) []byte {
 			vs, ve = pos+m[8], pos+m[9]
 		}
 		out = append(out, b[last:vs]...)
-		out = append(out, Redacted...)
+		out = append(out, marker...)
 		last, pos = ve, ve
 	}
 	return append(out, b[last:]...)

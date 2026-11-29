@@ -303,6 +303,8 @@ type AgentMessage struct {
 	//	*AgentMessage_BenchStatus
 	//	*AgentMessage_BenchResult
 	//	*AgentMessage_Pong
+	//	*AgentMessage_RuntimeEvents
+	//	*AgentMessage_SensorStatus
 	Msg           isAgentMessage_Msg `protobuf_oneof:"msg"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -444,6 +446,24 @@ func (x *AgentMessage) GetPong() *Pong {
 	return nil
 }
 
+func (x *AgentMessage) GetRuntimeEvents() *RuntimeEventBatch {
+	if x != nil {
+		if x, ok := x.Msg.(*AgentMessage_RuntimeEvents); ok {
+			return x.RuntimeEvents
+		}
+	}
+	return nil
+}
+
+func (x *AgentMessage) GetSensorStatus() *SensorStatusReport {
+	if x != nil {
+		if x, ok := x.Msg.(*AgentMessage_SensorStatus); ok {
+			return x.SensorStatus
+		}
+	}
+	return nil
+}
+
 type isAgentMessage_Msg interface {
 	isAgentMessage_Msg()
 }
@@ -492,6 +512,15 @@ type AgentMessage_Pong struct {
 	Pong *Pong `protobuf:"bytes,11,opt,name=pong,proto3,oneof"`
 }
 
+type AgentMessage_RuntimeEvents struct {
+	// Runtime detection (docs/design/runtime-security.md).
+	RuntimeEvents *RuntimeEventBatch `protobuf:"bytes,20,opt,name=runtime_events,json=runtimeEvents,proto3,oneof"`
+}
+
+type AgentMessage_SensorStatus struct {
+	SensorStatus *SensorStatusReport `protobuf:"bytes,21,opt,name=sensor_status,json=sensorStatus,proto3,oneof"`
+}
+
 func (*AgentMessage_Hello) isAgentMessage_Msg() {}
 
 func (*AgentMessage_Inventory) isAgentMessage_Msg() {}
@@ -513,6 +542,10 @@ func (*AgentMessage_BenchStatus) isAgentMessage_Msg() {}
 func (*AgentMessage_BenchResult) isAgentMessage_Msg() {}
 
 func (*AgentMessage_Pong) isAgentMessage_Msg() {}
+
+func (*AgentMessage_RuntimeEvents) isAgentMessage_Msg() {}
+
+func (*AgentMessage_SensorStatus) isAgentMessage_Msg() {}
 
 type ServerMessage struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -719,6 +752,7 @@ type Capabilities struct {
 	MaxTunnels       int32                  `protobuf:"varint,3,opt,name=max_tunnels,json=maxTunnels,proto3" json:"max_tunnels,omitempty"`
 	BenchAllowlist   []string               `protobuf:"bytes,4,rep,name=bench_allowlist,json=benchAllowlist,proto3" json:"bench_allowlist,omitempty"`
 	SecretsInventory bool                   `protobuf:"varint,5,opt,name=secrets_inventory,json=secretsInventory,proto3" json:"secrets_inventory,omitempty"` // opt-in Secret inventory (F3)
+	Runtime          bool                   `protobuf:"varint,6,opt,name=runtime,proto3" json:"runtime,omitempty"`                                           // runtime detection (Falco) is enabled
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -784,6 +818,13 @@ func (x *Capabilities) GetBenchAllowlist() []string {
 func (x *Capabilities) GetSecretsInventory() bool {
 	if x != nil {
 		return x.SecretsInventory
+	}
+	return false
+}
+
+func (x *Capabilities) GetRuntime() bool {
+	if x != nil {
+		return x.Runtime
 	}
 	return false
 }
@@ -2951,6 +2992,691 @@ func (x *BenchResultChunk) GetSeq() uint32 {
 	return 0
 }
 
+type RuntimeProcess struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	ExePath          string                 `protobuf:"bytes,1,opt,name=exe_path,json=exePath,proto3" json:"exe_path,omitempty"`
+	Name             string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	Pid              int64                  `protobuf:"varint,3,opt,name=pid,proto3" json:"pid,omitempty"`
+	Ppid             int64                  `protobuf:"varint,4,opt,name=ppid,proto3" json:"ppid,omitempty"`
+	User             string                 `protobuf:"bytes,5,opt,name=user,proto3" json:"user,omitempty"`
+	Uid              int64                  `protobuf:"varint,6,opt,name=uid,proto3" json:"uid,omitempty"`
+	RedactedCmdline  string                 `protobuf:"bytes,7,opt,name=redacted_cmdline,json=redactedCmdline,proto3" json:"redacted_cmdline,omitempty"`
+	CmdlineTruncated bool                   `protobuf:"varint,8,opt,name=cmdline_truncated,json=cmdlineTruncated,proto3" json:"cmdline_truncated,omitempty"` // cut at 1 KiB after redaction
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *RuntimeProcess) Reset() {
+	*x = RuntimeProcess{}
+	mi := &file_olympos_v1_gateway_proto_msgTypes[37]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RuntimeProcess) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RuntimeProcess) ProtoMessage() {}
+
+func (x *RuntimeProcess) ProtoReflect() protoreflect.Message {
+	mi := &file_olympos_v1_gateway_proto_msgTypes[37]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RuntimeProcess.ProtoReflect.Descriptor instead.
+func (*RuntimeProcess) Descriptor() ([]byte, []int) {
+	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{37}
+}
+
+func (x *RuntimeProcess) GetExePath() string {
+	if x != nil {
+		return x.ExePath
+	}
+	return ""
+}
+
+func (x *RuntimeProcess) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *RuntimeProcess) GetPid() int64 {
+	if x != nil {
+		return x.Pid
+	}
+	return 0
+}
+
+func (x *RuntimeProcess) GetPpid() int64 {
+	if x != nil {
+		return x.Ppid
+	}
+	return 0
+}
+
+func (x *RuntimeProcess) GetUser() string {
+	if x != nil {
+		return x.User
+	}
+	return ""
+}
+
+func (x *RuntimeProcess) GetUid() int64 {
+	if x != nil {
+		return x.Uid
+	}
+	return 0
+}
+
+func (x *RuntimeProcess) GetRedactedCmdline() string {
+	if x != nil {
+		return x.RedactedCmdline
+	}
+	return ""
+}
+
+func (x *RuntimeProcess) GetCmdlineTruncated() bool {
+	if x != nil {
+		return x.CmdlineTruncated
+	}
+	return false
+}
+
+// An ancestor of the process, parent first. Only the parent carries a
+// command line.
+type RuntimeAncestor struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	Name             string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	RedactedCmdline  string                 `protobuf:"bytes,2,opt,name=redacted_cmdline,json=redactedCmdline,proto3" json:"redacted_cmdline,omitempty"`
+	CmdlineTruncated bool                   `protobuf:"varint,3,opt,name=cmdline_truncated,json=cmdlineTruncated,proto3" json:"cmdline_truncated,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *RuntimeAncestor) Reset() {
+	*x = RuntimeAncestor{}
+	mi := &file_olympos_v1_gateway_proto_msgTypes[38]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RuntimeAncestor) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RuntimeAncestor) ProtoMessage() {}
+
+func (x *RuntimeAncestor) ProtoReflect() protoreflect.Message {
+	mi := &file_olympos_v1_gateway_proto_msgTypes[38]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RuntimeAncestor.ProtoReflect.Descriptor instead.
+func (*RuntimeAncestor) Descriptor() ([]byte, []int) {
+	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{38}
+}
+
+func (x *RuntimeAncestor) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *RuntimeAncestor) GetRedactedCmdline() string {
+	if x != nil {
+		return x.RedactedCmdline
+	}
+	return ""
+}
+
+func (x *RuntimeAncestor) GetCmdlineTruncated() bool {
+	if x != nil {
+		return x.CmdlineTruncated
+	}
+	return false
+}
+
+type RuntimeEvent struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// hash(node, Falco's event time in ns, rule, pid): the server ingests
+	// idempotently by (cluster, event_id).
+	EventId      string   `protobuf:"bytes,1,opt,name=event_id,json=eventId,proto3" json:"event_id,omitempty"`
+	Rule         string   `protobuf:"bytes,2,opt,name=rule,proto3" json:"rule,omitempty"`
+	Priority     string   `protobuf:"bytes,3,opt,name=priority,proto3" json:"priority,omitempty"` // Falco's priority, e.g. "Warning"
+	TimeUnixNano int64    `protobuf:"varint,4,opt,name=time_unix_nano,json=timeUnixNano,proto3" json:"time_unix_nano,omitempty"`
+	Tags         []string `protobuf:"bytes,5,rep,name=tags,proto3" json:"tags,omitempty"`
+	Node         string   `protobuf:"bytes,6,opt,name=node,proto3" json:"node,omitempty"`
+	// From the agent's inventory, not from Falco.
+	Namespace    string             `protobuf:"bytes,7,opt,name=namespace,proto3" json:"namespace,omitempty"`
+	WorkloadKind string             `protobuf:"bytes,8,opt,name=workload_kind,json=workloadKind,proto3" json:"workload_kind,omitempty"`
+	WorkloadName string             `protobuf:"bytes,9,opt,name=workload_name,json=workloadName,proto3" json:"workload_name,omitempty"`
+	Pod          string             `protobuf:"bytes,10,opt,name=pod,proto3" json:"pod,omitempty"`
+	Container    string             `protobuf:"bytes,11,opt,name=container,proto3" json:"container,omitempty"`
+	ImageDigest  string             `protobuf:"bytes,12,opt,name=image_digest,json=imageDigest,proto3" json:"image_digest,omitempty"`
+	Process      *RuntimeProcess    `protobuf:"bytes,13,opt,name=process,proto3" json:"process,omitempty"`
+	Ancestors    []*RuntimeAncestor `protobuf:"bytes,14,rep,name=ancestors,proto3" json:"ancestors,omitempty"`
+	// Allowlisted rule fields (fd.name, fd.sip, fd.sport, evt.type), redacted.
+	Fields map[string]string `protobuf:"bytes,15,rep,name=fields,proto3" json:"fields,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// 1 for an event as it happened; more for the identical events of a 60 s
+	// window collapsed into this one.
+	Count         uint32 `protobuf:"varint,16,opt,name=count,proto3" json:"count,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RuntimeEvent) Reset() {
+	*x = RuntimeEvent{}
+	mi := &file_olympos_v1_gateway_proto_msgTypes[39]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RuntimeEvent) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RuntimeEvent) ProtoMessage() {}
+
+func (x *RuntimeEvent) ProtoReflect() protoreflect.Message {
+	mi := &file_olympos_v1_gateway_proto_msgTypes[39]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RuntimeEvent.ProtoReflect.Descriptor instead.
+func (*RuntimeEvent) Descriptor() ([]byte, []int) {
+	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{39}
+}
+
+func (x *RuntimeEvent) GetEventId() string {
+	if x != nil {
+		return x.EventId
+	}
+	return ""
+}
+
+func (x *RuntimeEvent) GetRule() string {
+	if x != nil {
+		return x.Rule
+	}
+	return ""
+}
+
+func (x *RuntimeEvent) GetPriority() string {
+	if x != nil {
+		return x.Priority
+	}
+	return ""
+}
+
+func (x *RuntimeEvent) GetTimeUnixNano() int64 {
+	if x != nil {
+		return x.TimeUnixNano
+	}
+	return 0
+}
+
+func (x *RuntimeEvent) GetTags() []string {
+	if x != nil {
+		return x.Tags
+	}
+	return nil
+}
+
+func (x *RuntimeEvent) GetNode() string {
+	if x != nil {
+		return x.Node
+	}
+	return ""
+}
+
+func (x *RuntimeEvent) GetNamespace() string {
+	if x != nil {
+		return x.Namespace
+	}
+	return ""
+}
+
+func (x *RuntimeEvent) GetWorkloadKind() string {
+	if x != nil {
+		return x.WorkloadKind
+	}
+	return ""
+}
+
+func (x *RuntimeEvent) GetWorkloadName() string {
+	if x != nil {
+		return x.WorkloadName
+	}
+	return ""
+}
+
+func (x *RuntimeEvent) GetPod() string {
+	if x != nil {
+		return x.Pod
+	}
+	return ""
+}
+
+func (x *RuntimeEvent) GetContainer() string {
+	if x != nil {
+		return x.Container
+	}
+	return ""
+}
+
+func (x *RuntimeEvent) GetImageDigest() string {
+	if x != nil {
+		return x.ImageDigest
+	}
+	return ""
+}
+
+func (x *RuntimeEvent) GetProcess() *RuntimeProcess {
+	if x != nil {
+		return x.Process
+	}
+	return nil
+}
+
+func (x *RuntimeEvent) GetAncestors() []*RuntimeAncestor {
+	if x != nil {
+		return x.Ancestors
+	}
+	return nil
+}
+
+func (x *RuntimeEvent) GetFields() map[string]string {
+	if x != nil {
+		return x.Fields
+	}
+	return nil
+}
+
+func (x *RuntimeEvent) GetCount() uint32 {
+	if x != nil {
+		return x.Count
+	}
+	return 0
+}
+
+// Events the agent did not send as events, since the previous batch.
+type RuntimeCounters struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Sent          uint64                 `protobuf:"varint,1,opt,name=sent,proto3" json:"sent,omitempty"`
+	Collapsed     uint64                 `protobuf:"varint,2,opt,name=collapsed,proto3" json:"collapsed,omitempty"`
+	Unmatched     uint64                 `protobuf:"varint,3,opt,name=unmatched,proto3" json:"unmatched,omitempty"` // no pod on the emitting node has the container
+	Host          uint64                 `protobuf:"varint,4,opt,name=host,proto3" json:"host,omitempty"`           // container.id=host, dropped (host events are off)
+	Malformed     uint64                 `protobuf:"varint,5,opt,name=malformed,proto3" json:"malformed,omitempty"`
+	DroppedByRule map[string]uint64      `protobuf:"bytes,6,rep,name=dropped_by_rule,json=droppedByRule,proto3" json:"dropped_by_rule,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"` // over the per-minute cap
+	BufferDropped uint64                 `protobuf:"varint,7,opt,name=buffer_dropped,json=bufferDropped,proto3" json:"buffer_dropped,omitempty"`                                                                             // oldest, while disconnected
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RuntimeCounters) Reset() {
+	*x = RuntimeCounters{}
+	mi := &file_olympos_v1_gateway_proto_msgTypes[40]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RuntimeCounters) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RuntimeCounters) ProtoMessage() {}
+
+func (x *RuntimeCounters) ProtoReflect() protoreflect.Message {
+	mi := &file_olympos_v1_gateway_proto_msgTypes[40]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RuntimeCounters.ProtoReflect.Descriptor instead.
+func (*RuntimeCounters) Descriptor() ([]byte, []int) {
+	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{40}
+}
+
+func (x *RuntimeCounters) GetSent() uint64 {
+	if x != nil {
+		return x.Sent
+	}
+	return 0
+}
+
+func (x *RuntimeCounters) GetCollapsed() uint64 {
+	if x != nil {
+		return x.Collapsed
+	}
+	return 0
+}
+
+func (x *RuntimeCounters) GetUnmatched() uint64 {
+	if x != nil {
+		return x.Unmatched
+	}
+	return 0
+}
+
+func (x *RuntimeCounters) GetHost() uint64 {
+	if x != nil {
+		return x.Host
+	}
+	return 0
+}
+
+func (x *RuntimeCounters) GetMalformed() uint64 {
+	if x != nil {
+		return x.Malformed
+	}
+	return 0
+}
+
+func (x *RuntimeCounters) GetDroppedByRule() map[string]uint64 {
+	if x != nil {
+		return x.DroppedByRule
+	}
+	return nil
+}
+
+func (x *RuntimeCounters) GetBufferDropped() uint64 {
+	if x != nil {
+		return x.BufferDropped
+	}
+	return 0
+}
+
+// Batches are buffered while disconnected and re-sent after a reconnect;
+// seq (1-based per generation) shows gaps.
+type RuntimeEventBatch struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Generation    uint64                 `protobuf:"varint,1,opt,name=generation,proto3" json:"generation,omitempty"`
+	Seq           uint64                 `protobuf:"varint,2,opt,name=seq,proto3" json:"seq,omitempty"`
+	Events        []*RuntimeEvent        `protobuf:"bytes,3,rep,name=events,proto3" json:"events,omitempty"`
+	Counters      *RuntimeCounters       `protobuf:"bytes,4,opt,name=counters,proto3" json:"counters,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RuntimeEventBatch) Reset() {
+	*x = RuntimeEventBatch{}
+	mi := &file_olympos_v1_gateway_proto_msgTypes[41]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RuntimeEventBatch) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RuntimeEventBatch) ProtoMessage() {}
+
+func (x *RuntimeEventBatch) ProtoReflect() protoreflect.Message {
+	mi := &file_olympos_v1_gateway_proto_msgTypes[41]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RuntimeEventBatch.ProtoReflect.Descriptor instead.
+func (*RuntimeEventBatch) Descriptor() ([]byte, []int) {
+	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{41}
+}
+
+func (x *RuntimeEventBatch) GetGeneration() uint64 {
+	if x != nil {
+		return x.Generation
+	}
+	return 0
+}
+
+func (x *RuntimeEventBatch) GetSeq() uint64 {
+	if x != nil {
+		return x.Seq
+	}
+	return 0
+}
+
+func (x *RuntimeEventBatch) GetEvents() []*RuntimeEvent {
+	if x != nil {
+		return x.Events
+	}
+	return nil
+}
+
+func (x *RuntimeEventBatch) GetCounters() *RuntimeCounters {
+	if x != nil {
+		return x.Counters
+	}
+	return nil
+}
+
+type RuntimeRuleLayer struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	File          string                 `protobuf:"bytes,1,opt,name=file,proto3" json:"file,omitempty"` // e.g. olympos_rules_yaml, from Falco's metrics snapshot
+	Sha256        string                 `protobuf:"bytes,2,opt,name=sha256,proto3" json:"sha256,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RuntimeRuleLayer) Reset() {
+	*x = RuntimeRuleLayer{}
+	mi := &file_olympos_v1_gateway_proto_msgTypes[42]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RuntimeRuleLayer) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RuntimeRuleLayer) ProtoMessage() {}
+
+func (x *RuntimeRuleLayer) ProtoReflect() protoreflect.Message {
+	mi := &file_olympos_v1_gateway_proto_msgTypes[42]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RuntimeRuleLayer.ProtoReflect.Descriptor instead.
+func (*RuntimeRuleLayer) Descriptor() ([]byte, []int) {
+	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{42}
+}
+
+func (x *RuntimeRuleLayer) GetFile() string {
+	if x != nil {
+		return x.File
+	}
+	return ""
+}
+
+func (x *RuntimeRuleLayer) GetSha256() string {
+	if x != nil {
+		return x.Sha256
+	}
+	return ""
+}
+
+type SensorStatus struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Node  string                 `protobuf:"bytes,1,opt,name=node,proto3" json:"node,omitempty"`
+	// running | starting | driver_failed | kernel_too_old | not_scheduled | dropping
+	State         string              `protobuf:"bytes,2,opt,name=state,proto3" json:"state,omitempty"`
+	Reason        string              `protobuf:"bytes,3,opt,name=reason,proto3" json:"reason,omitempty"` // a Falco log line or a pod reason; "" when running
+	FalcoVersion  string              `protobuf:"bytes,4,opt,name=falco_version,json=falcoVersion,proto3" json:"falco_version,omitempty"`
+	Engine        string              `protobuf:"bytes,5,opt,name=engine,proto3" json:"engine,omitempty"` // e.g. modern_bpf
+	RuleLayers    []*RuntimeRuleLayer `protobuf:"bytes,6,rep,name=rule_layers,json=ruleLayers,proto3" json:"rule_layers,omitempty"`
+	KernelVersion string              `protobuf:"bytes,7,opt,name=kernel_version,json=kernelVersion,proto3" json:"kernel_version,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SensorStatus) Reset() {
+	*x = SensorStatus{}
+	mi := &file_olympos_v1_gateway_proto_msgTypes[43]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SensorStatus) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SensorStatus) ProtoMessage() {}
+
+func (x *SensorStatus) ProtoReflect() protoreflect.Message {
+	mi := &file_olympos_v1_gateway_proto_msgTypes[43]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SensorStatus.ProtoReflect.Descriptor instead.
+func (*SensorStatus) Descriptor() ([]byte, []int) {
+	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{43}
+}
+
+func (x *SensorStatus) GetNode() string {
+	if x != nil {
+		return x.Node
+	}
+	return ""
+}
+
+func (x *SensorStatus) GetState() string {
+	if x != nil {
+		return x.State
+	}
+	return ""
+}
+
+func (x *SensorStatus) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+func (x *SensorStatus) GetFalcoVersion() string {
+	if x != nil {
+		return x.FalcoVersion
+	}
+	return ""
+}
+
+func (x *SensorStatus) GetEngine() string {
+	if x != nil {
+		return x.Engine
+	}
+	return ""
+}
+
+func (x *SensorStatus) GetRuleLayers() []*RuntimeRuleLayer {
+	if x != nil {
+		return x.RuleLayers
+	}
+	return nil
+}
+
+func (x *SensorStatus) GetKernelVersion() string {
+	if x != nil {
+		return x.KernelVersion
+	}
+	return ""
+}
+
+// A full replacement of the cluster's sensors, every minute and on a change.
+type SensorStatusReport struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Sensors       []*SensorStatus        `protobuf:"bytes,1,rep,name=sensors,proto3" json:"sensors,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SensorStatusReport) Reset() {
+	*x = SensorStatusReport{}
+	mi := &file_olympos_v1_gateway_proto_msgTypes[44]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SensorStatusReport) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SensorStatusReport) ProtoMessage() {}
+
+func (x *SensorStatusReport) ProtoReflect() protoreflect.Message {
+	mi := &file_olympos_v1_gateway_proto_msgTypes[44]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SensorStatusReport.ProtoReflect.Descriptor instead.
+func (*SensorStatusReport) Descriptor() ([]byte, []int) {
+	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{44}
+}
+
+func (x *SensorStatusReport) GetSensors() []*SensorStatus {
+	if x != nil {
+		return x.Sensors
+	}
+	return nil
+}
+
 type RequestResync struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
@@ -2959,7 +3685,7 @@ type RequestResync struct {
 
 func (x *RequestResync) Reset() {
 	*x = RequestResync{}
-	mi := &file_olympos_v1_gateway_proto_msgTypes[37]
+	mi := &file_olympos_v1_gateway_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2971,7 +3697,7 @@ func (x *RequestResync) String() string {
 func (*RequestResync) ProtoMessage() {}
 
 func (x *RequestResync) ProtoReflect() protoreflect.Message {
-	mi := &file_olympos_v1_gateway_proto_msgTypes[37]
+	mi := &file_olympos_v1_gateway_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2984,7 +3710,7 @@ func (x *RequestResync) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RequestResync.ProtoReflect.Descriptor instead.
 func (*RequestResync) Descriptor() ([]byte, []int) {
-	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{37}
+	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{45}
 }
 
 type Ping struct {
@@ -2996,7 +3722,7 @@ type Ping struct {
 
 func (x *Ping) Reset() {
 	*x = Ping{}
-	mi := &file_olympos_v1_gateway_proto_msgTypes[38]
+	mi := &file_olympos_v1_gateway_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3008,7 +3734,7 @@ func (x *Ping) String() string {
 func (*Ping) ProtoMessage() {}
 
 func (x *Ping) ProtoReflect() protoreflect.Message {
-	mi := &file_olympos_v1_gateway_proto_msgTypes[38]
+	mi := &file_olympos_v1_gateway_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3021,7 +3747,7 @@ func (x *Ping) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Ping.ProtoReflect.Descriptor instead.
 func (*Ping) Descriptor() ([]byte, []int) {
-	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{38}
+	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *Ping) GetUnixNano() int64 {
@@ -3040,7 +3766,7 @@ type Pong struct {
 
 func (x *Pong) Reset() {
 	*x = Pong{}
-	mi := &file_olympos_v1_gateway_proto_msgTypes[39]
+	mi := &file_olympos_v1_gateway_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3052,7 +3778,7 @@ func (x *Pong) String() string {
 func (*Pong) ProtoMessage() {}
 
 func (x *Pong) ProtoReflect() protoreflect.Message {
-	mi := &file_olympos_v1_gateway_proto_msgTypes[39]
+	mi := &file_olympos_v1_gateway_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3065,7 +3791,7 @@ func (x *Pong) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Pong.ProtoReflect.Descriptor instead.
 func (*Pong) Descriptor() ([]byte, []int) {
-	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{39}
+	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *Pong) GetUnixNano() int64 {
@@ -3094,7 +3820,7 @@ const file_olympos_v1_gateway_proto_rawDesc = "" +
 	"\x10RenewCertRequest\x12\x17\n" +
 	"\acsr_der\x18\x01 \x01(\fR\x06csrDer\".\n" +
 	"\x11RenewCertResponse\x12\x19\n" +
-	"\bcert_der\x18\x01 \x01(\fR\acertDer\"\xb2\x05\n" +
+	"\bcert_der\x18\x01 \x01(\fR\acertDer\"\xc1\x06\n" +
 	"\fAgentMessage\x12)\n" +
 	"\x05hello\x18\x01 \x01(\v2\x11.olympos.v1.HelloH\x00R\x05hello\x12=\n" +
 	"\tinventory\x18\x02 \x01(\v2\x1d.olympos.v1.InventorySnapshotH\x00R\tinventory\x12B\n" +
@@ -3107,7 +3833,9 @@ const file_olympos_v1_gateway_proto_rawDesc = "" +
 	"\fbench_status\x18\t \x01(\v2\x17.olympos.v1.BenchStatusH\x00R\vbenchStatus\x12A\n" +
 	"\fbench_result\x18\n" +
 	" \x01(\v2\x1c.olympos.v1.BenchResultChunkH\x00R\vbenchResult\x12&\n" +
-	"\x04pong\x18\v \x01(\v2\x10.olympos.v1.PongH\x00R\x04pongB\x05\n" +
+	"\x04pong\x18\v \x01(\v2\x10.olympos.v1.PongH\x00R\x04pong\x12F\n" +
+	"\x0eruntime_events\x18\x14 \x01(\v2\x1d.olympos.v1.RuntimeEventBatchH\x00R\rruntimeEvents\x12E\n" +
+	"\rsensor_status\x18\x15 \x01(\v2\x1e.olympos.v1.SensorStatusReportH\x00R\fsensorStatusB\x05\n" +
 	"\x03msg\"\xa5\x02\n" +
 	"\rServerMessage\x129\n" +
 	"\vopen_tunnel\x18\x01 \x01(\v2\x16.olympos.v1.OpenTunnelH\x00R\n" +
@@ -3122,14 +3850,15 @@ const file_olympos_v1_gateway_proto_rawDesc = "" +
 	"\n" +
 	"cluster_id\x18\x02 \x01(\tR\tclusterId\x12<\n" +
 	"\fcapabilities\x18\x03 \x01(\v2\x18.olympos.v1.CapabilitiesR\fcapabilities\x12+\n" +
-	"\x11provider_override\x18\x04 \x01(\tR\x10providerOverride\"\xd8\x01\n" +
+	"\x11provider_override\x18\x04 \x01(\tR\x10providerOverride\"\xf2\x01\n" +
 	"\fCapabilities\x12#\n" +
 	"\rbench_enabled\x18\x01 \x01(\bR\fbenchEnabled\x12,\n" +
 	"\x12bench_max_parallel\x18\x02 \x01(\x05R\x10benchMaxParallel\x12\x1f\n" +
 	"\vmax_tunnels\x18\x03 \x01(\x05R\n" +
 	"maxTunnels\x12'\n" +
 	"\x0fbench_allowlist\x18\x04 \x03(\tR\x0ebenchAllowlist\x12+\n" +
-	"\x11secrets_inventory\x18\x05 \x01(\bR\x10secretsInventory\"\xa5\x03\n" +
+	"\x11secrets_inventory\x18\x05 \x01(\bR\x10secretsInventory\x12\x18\n" +
+	"\aruntime\x18\x06 \x01(\bR\aruntime\"\xa5\x03\n" +
 	"\x04Node\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1f\n" +
 	"\vprovider_id\x18\x02 \x01(\tR\n" +
@@ -3322,7 +4051,73 @@ const file_olympos_v1_gateway_proto_rawDesc = "" +
 	"\tnode_name\x18\x02 \x01(\tR\bnodeName\x12\x12\n" +
 	"\x04data\x18\x03 \x01(\fR\x04data\x12\x12\n" +
 	"\x04last\x18\x04 \x01(\bR\x04last\x12\x10\n" +
-	"\x03seq\x18\x05 \x01(\rR\x03seq\"\x0f\n" +
+	"\x03seq\x18\x05 \x01(\rR\x03seq\"\xe3\x01\n" +
+	"\x0eRuntimeProcess\x12\x19\n" +
+	"\bexe_path\x18\x01 \x01(\tR\aexePath\x12\x12\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\x12\x10\n" +
+	"\x03pid\x18\x03 \x01(\x03R\x03pid\x12\x12\n" +
+	"\x04ppid\x18\x04 \x01(\x03R\x04ppid\x12\x12\n" +
+	"\x04user\x18\x05 \x01(\tR\x04user\x12\x10\n" +
+	"\x03uid\x18\x06 \x01(\x03R\x03uid\x12)\n" +
+	"\x10redacted_cmdline\x18\a \x01(\tR\x0fredactedCmdline\x12+\n" +
+	"\x11cmdline_truncated\x18\b \x01(\bR\x10cmdlineTruncated\"}\n" +
+	"\x0fRuntimeAncestor\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12)\n" +
+	"\x10redacted_cmdline\x18\x02 \x01(\tR\x0fredactedCmdline\x12+\n" +
+	"\x11cmdline_truncated\x18\x03 \x01(\bR\x10cmdlineTruncated\"\xe2\x04\n" +
+	"\fRuntimeEvent\x12\x19\n" +
+	"\bevent_id\x18\x01 \x01(\tR\aeventId\x12\x12\n" +
+	"\x04rule\x18\x02 \x01(\tR\x04rule\x12\x1a\n" +
+	"\bpriority\x18\x03 \x01(\tR\bpriority\x12$\n" +
+	"\x0etime_unix_nano\x18\x04 \x01(\x03R\ftimeUnixNano\x12\x12\n" +
+	"\x04tags\x18\x05 \x03(\tR\x04tags\x12\x12\n" +
+	"\x04node\x18\x06 \x01(\tR\x04node\x12\x1c\n" +
+	"\tnamespace\x18\a \x01(\tR\tnamespace\x12#\n" +
+	"\rworkload_kind\x18\b \x01(\tR\fworkloadKind\x12#\n" +
+	"\rworkload_name\x18\t \x01(\tR\fworkloadName\x12\x10\n" +
+	"\x03pod\x18\n" +
+	" \x01(\tR\x03pod\x12\x1c\n" +
+	"\tcontainer\x18\v \x01(\tR\tcontainer\x12!\n" +
+	"\fimage_digest\x18\f \x01(\tR\vimageDigest\x124\n" +
+	"\aprocess\x18\r \x01(\v2\x1a.olympos.v1.RuntimeProcessR\aprocess\x129\n" +
+	"\tancestors\x18\x0e \x03(\v2\x1b.olympos.v1.RuntimeAncestorR\tancestors\x12<\n" +
+	"\x06fields\x18\x0f \x03(\v2$.olympos.v1.RuntimeEvent.FieldsEntryR\x06fields\x12\x14\n" +
+	"\x05count\x18\x10 \x01(\rR\x05count\x1a9\n" +
+	"\vFieldsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xd4\x02\n" +
+	"\x0fRuntimeCounters\x12\x12\n" +
+	"\x04sent\x18\x01 \x01(\x04R\x04sent\x12\x1c\n" +
+	"\tcollapsed\x18\x02 \x01(\x04R\tcollapsed\x12\x1c\n" +
+	"\tunmatched\x18\x03 \x01(\x04R\tunmatched\x12\x12\n" +
+	"\x04host\x18\x04 \x01(\x04R\x04host\x12\x1c\n" +
+	"\tmalformed\x18\x05 \x01(\x04R\tmalformed\x12V\n" +
+	"\x0fdropped_by_rule\x18\x06 \x03(\v2..olympos.v1.RuntimeCounters.DroppedByRuleEntryR\rdroppedByRule\x12%\n" +
+	"\x0ebuffer_dropped\x18\a \x01(\x04R\rbufferDropped\x1a@\n" +
+	"\x12DroppedByRuleEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\x04R\x05value:\x028\x01\"\xb0\x01\n" +
+	"\x11RuntimeEventBatch\x12\x1e\n" +
+	"\n" +
+	"generation\x18\x01 \x01(\x04R\n" +
+	"generation\x12\x10\n" +
+	"\x03seq\x18\x02 \x01(\x04R\x03seq\x120\n" +
+	"\x06events\x18\x03 \x03(\v2\x18.olympos.v1.RuntimeEventR\x06events\x127\n" +
+	"\bcounters\x18\x04 \x01(\v2\x1b.olympos.v1.RuntimeCountersR\bcounters\">\n" +
+	"\x10RuntimeRuleLayer\x12\x12\n" +
+	"\x04file\x18\x01 \x01(\tR\x04file\x12\x16\n" +
+	"\x06sha256\x18\x02 \x01(\tR\x06sha256\"\xf3\x01\n" +
+	"\fSensorStatus\x12\x12\n" +
+	"\x04node\x18\x01 \x01(\tR\x04node\x12\x14\n" +
+	"\x05state\x18\x02 \x01(\tR\x05state\x12\x16\n" +
+	"\x06reason\x18\x03 \x01(\tR\x06reason\x12#\n" +
+	"\rfalco_version\x18\x04 \x01(\tR\ffalcoVersion\x12\x16\n" +
+	"\x06engine\x18\x05 \x01(\tR\x06engine\x12=\n" +
+	"\vrule_layers\x18\x06 \x03(\v2\x1c.olympos.v1.RuntimeRuleLayerR\n" +
+	"ruleLayers\x12%\n" +
+	"\x0ekernel_version\x18\a \x01(\tR\rkernelVersion\"H\n" +
+	"\x12SensorStatusReport\x122\n" +
+	"\asensors\x18\x01 \x03(\v2\x18.olympos.v1.SensorStatusR\asensors\"\x0f\n" +
 	"\rRequestResync\"#\n" +
 	"\x04Ping\x12\x1b\n" +
 	"\tunix_nano\x18\x01 \x01(\x03R\bunixNano\"#\n" +
@@ -3351,7 +4146,7 @@ func file_olympos_v1_gateway_proto_rawDescGZIP() []byte {
 }
 
 var file_olympos_v1_gateway_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_olympos_v1_gateway_proto_msgTypes = make([]protoimpl.MessageInfo, 43)
+var file_olympos_v1_gateway_proto_msgTypes = make([]protoimpl.MessageInfo, 53)
 var file_olympos_v1_gateway_proto_goTypes = []any{
 	(EnrollRole)(0),               // 0: olympos.v1.EnrollRole
 	(*EnrollRequest)(nil),         // 1: olympos.v1.EnrollRequest
@@ -3391,12 +4186,22 @@ var file_olympos_v1_gateway_proto_goTypes = []any{
 	(*RunBench)(nil),              // 35: olympos.v1.RunBench
 	(*BenchStatus)(nil),           // 36: olympos.v1.BenchStatus
 	(*BenchResultChunk)(nil),      // 37: olympos.v1.BenchResultChunk
-	(*RequestResync)(nil),         // 38: olympos.v1.RequestResync
-	(*Ping)(nil),                  // 39: olympos.v1.Ping
-	(*Pong)(nil),                  // 40: olympos.v1.Pong
-	nil,                           // 41: olympos.v1.K8sSecret.LabelsEntry
-	nil,                           // 42: olympos.v1.NamespaceLabels.LabelsEntry
-	nil,                           // 43: olympos.v1.Workload.LabelsEntry
+	(*RuntimeProcess)(nil),        // 38: olympos.v1.RuntimeProcess
+	(*RuntimeAncestor)(nil),       // 39: olympos.v1.RuntimeAncestor
+	(*RuntimeEvent)(nil),          // 40: olympos.v1.RuntimeEvent
+	(*RuntimeCounters)(nil),       // 41: olympos.v1.RuntimeCounters
+	(*RuntimeEventBatch)(nil),     // 42: olympos.v1.RuntimeEventBatch
+	(*RuntimeRuleLayer)(nil),      // 43: olympos.v1.RuntimeRuleLayer
+	(*SensorStatus)(nil),          // 44: olympos.v1.SensorStatus
+	(*SensorStatusReport)(nil),    // 45: olympos.v1.SensorStatusReport
+	(*RequestResync)(nil),         // 46: olympos.v1.RequestResync
+	(*Ping)(nil),                  // 47: olympos.v1.Ping
+	(*Pong)(nil),                  // 48: olympos.v1.Pong
+	nil,                           // 49: olympos.v1.K8sSecret.LabelsEntry
+	nil,                           // 50: olympos.v1.NamespaceLabels.LabelsEntry
+	nil,                           // 51: olympos.v1.Workload.LabelsEntry
+	nil,                           // 52: olympos.v1.RuntimeEvent.FieldsEntry
+	nil,                           // 53: olympos.v1.RuntimeCounters.DroppedByRuleEntry
 }
 var file_olympos_v1_gateway_proto_depIdxs = []int32{
 	0,  // 0: olympos.v1.EnrollRequest.role:type_name -> olympos.v1.EnrollRole
@@ -3410,47 +4215,57 @@ var file_olympos_v1_gateway_proto_depIdxs = []int32{
 	33, // 8: olympos.v1.AgentMessage.tunnel_rejected:type_name -> olympos.v1.TunnelRejected
 	36, // 9: olympos.v1.AgentMessage.bench_status:type_name -> olympos.v1.BenchStatus
 	37, // 10: olympos.v1.AgentMessage.bench_result:type_name -> olympos.v1.BenchResultChunk
-	40, // 11: olympos.v1.AgentMessage.pong:type_name -> olympos.v1.Pong
-	30, // 12: olympos.v1.ServerMessage.open_tunnel:type_name -> olympos.v1.OpenTunnel
-	31, // 13: olympos.v1.ServerMessage.open_api_proxy:type_name -> olympos.v1.OpenAPIProxy
-	35, // 14: olympos.v1.ServerMessage.run_bench:type_name -> olympos.v1.RunBench
-	38, // 15: olympos.v1.ServerMessage.resync:type_name -> olympos.v1.RequestResync
-	39, // 16: olympos.v1.ServerMessage.ping:type_name -> olympos.v1.Ping
-	8,  // 17: olympos.v1.Hello.capabilities:type_name -> olympos.v1.Capabilities
-	9,  // 18: olympos.v1.InventorySnapshot.nodes:type_name -> olympos.v1.Node
-	12, // 19: olympos.v1.InventorySnapshot.targets:type_name -> olympos.v1.Target
-	9,  // 20: olympos.v1.InventoryDiff.upserted_nodes:type_name -> olympos.v1.Node
-	12, // 21: olympos.v1.TargetUpsert.target:type_name -> olympos.v1.Target
-	23, // 22: olympos.v1.ResourceReport.kyverno:type_name -> olympos.v1.KyvernoReport
-	27, // 23: olympos.v1.ResourceReport.network_policies:type_name -> olympos.v1.NetworkPolicyReport
-	29, // 24: olympos.v1.ResourceReport.images:type_name -> olympos.v1.ImageReport
-	20, // 25: olympos.v1.ResourceReport.sensitive_data:type_name -> olympos.v1.SensitiveDataReport
-	18, // 26: olympos.v1.ResourceReport.secret_inventory:type_name -> olympos.v1.SecretInventoryReport
-	41, // 27: olympos.v1.K8sSecret.labels:type_name -> olympos.v1.K8sSecret.LabelsEntry
-	16, // 28: olympos.v1.K8sSecret.owners:type_name -> olympos.v1.ObjectOwner
-	17, // 29: olympos.v1.SecretInventoryReport.secrets:type_name -> olympos.v1.K8sSecret
-	19, // 30: olympos.v1.SensitiveDataReport.items:type_name -> olympos.v1.SensitiveDataItem
-	21, // 31: olympos.v1.KyvernoReport.policies:type_name -> olympos.v1.KyvernoPolicy
-	22, // 32: olympos.v1.KyvernoReport.results:type_name -> olympos.v1.KyvernoResult
-	42, // 33: olympos.v1.NamespaceLabels.labels:type_name -> olympos.v1.NamespaceLabels.LabelsEntry
-	43, // 34: olympos.v1.Workload.labels:type_name -> olympos.v1.Workload.LabelsEntry
-	24, // 35: olympos.v1.NetworkPolicyReport.policies:type_name -> olympos.v1.NetworkPolicy
-	25, // 36: olympos.v1.NetworkPolicyReport.namespace_labels:type_name -> olympos.v1.NamespaceLabels
-	26, // 37: olympos.v1.NetworkPolicyReport.workloads:type_name -> olympos.v1.Workload
-	28, // 38: olympos.v1.ImageReport.uses:type_name -> olympos.v1.ImageUse
-	1,  // 39: olympos.v1.AgentGateway.Enroll:input_type -> olympos.v1.EnrollRequest
-	5,  // 40: olympos.v1.AgentGateway.Control:input_type -> olympos.v1.AgentMessage
-	34, // 41: olympos.v1.AgentGateway.Tunnel:input_type -> olympos.v1.TunnelFrame
-	3,  // 42: olympos.v1.AgentGateway.RenewCert:input_type -> olympos.v1.RenewCertRequest
-	2,  // 43: olympos.v1.AgentGateway.Enroll:output_type -> olympos.v1.EnrollResponse
-	6,  // 44: olympos.v1.AgentGateway.Control:output_type -> olympos.v1.ServerMessage
-	34, // 45: olympos.v1.AgentGateway.Tunnel:output_type -> olympos.v1.TunnelFrame
-	4,  // 46: olympos.v1.AgentGateway.RenewCert:output_type -> olympos.v1.RenewCertResponse
-	43, // [43:47] is the sub-list for method output_type
-	39, // [39:43] is the sub-list for method input_type
-	39, // [39:39] is the sub-list for extension type_name
-	39, // [39:39] is the sub-list for extension extendee
-	0,  // [0:39] is the sub-list for field type_name
+	48, // 11: olympos.v1.AgentMessage.pong:type_name -> olympos.v1.Pong
+	42, // 12: olympos.v1.AgentMessage.runtime_events:type_name -> olympos.v1.RuntimeEventBatch
+	45, // 13: olympos.v1.AgentMessage.sensor_status:type_name -> olympos.v1.SensorStatusReport
+	30, // 14: olympos.v1.ServerMessage.open_tunnel:type_name -> olympos.v1.OpenTunnel
+	31, // 15: olympos.v1.ServerMessage.open_api_proxy:type_name -> olympos.v1.OpenAPIProxy
+	35, // 16: olympos.v1.ServerMessage.run_bench:type_name -> olympos.v1.RunBench
+	46, // 17: olympos.v1.ServerMessage.resync:type_name -> olympos.v1.RequestResync
+	47, // 18: olympos.v1.ServerMessage.ping:type_name -> olympos.v1.Ping
+	8,  // 19: olympos.v1.Hello.capabilities:type_name -> olympos.v1.Capabilities
+	9,  // 20: olympos.v1.InventorySnapshot.nodes:type_name -> olympos.v1.Node
+	12, // 21: olympos.v1.InventorySnapshot.targets:type_name -> olympos.v1.Target
+	9,  // 22: olympos.v1.InventoryDiff.upserted_nodes:type_name -> olympos.v1.Node
+	12, // 23: olympos.v1.TargetUpsert.target:type_name -> olympos.v1.Target
+	23, // 24: olympos.v1.ResourceReport.kyverno:type_name -> olympos.v1.KyvernoReport
+	27, // 25: olympos.v1.ResourceReport.network_policies:type_name -> olympos.v1.NetworkPolicyReport
+	29, // 26: olympos.v1.ResourceReport.images:type_name -> olympos.v1.ImageReport
+	20, // 27: olympos.v1.ResourceReport.sensitive_data:type_name -> olympos.v1.SensitiveDataReport
+	18, // 28: olympos.v1.ResourceReport.secret_inventory:type_name -> olympos.v1.SecretInventoryReport
+	49, // 29: olympos.v1.K8sSecret.labels:type_name -> olympos.v1.K8sSecret.LabelsEntry
+	16, // 30: olympos.v1.K8sSecret.owners:type_name -> olympos.v1.ObjectOwner
+	17, // 31: olympos.v1.SecretInventoryReport.secrets:type_name -> olympos.v1.K8sSecret
+	19, // 32: olympos.v1.SensitiveDataReport.items:type_name -> olympos.v1.SensitiveDataItem
+	21, // 33: olympos.v1.KyvernoReport.policies:type_name -> olympos.v1.KyvernoPolicy
+	22, // 34: olympos.v1.KyvernoReport.results:type_name -> olympos.v1.KyvernoResult
+	50, // 35: olympos.v1.NamespaceLabels.labels:type_name -> olympos.v1.NamespaceLabels.LabelsEntry
+	51, // 36: olympos.v1.Workload.labels:type_name -> olympos.v1.Workload.LabelsEntry
+	24, // 37: olympos.v1.NetworkPolicyReport.policies:type_name -> olympos.v1.NetworkPolicy
+	25, // 38: olympos.v1.NetworkPolicyReport.namespace_labels:type_name -> olympos.v1.NamespaceLabels
+	26, // 39: olympos.v1.NetworkPolicyReport.workloads:type_name -> olympos.v1.Workload
+	28, // 40: olympos.v1.ImageReport.uses:type_name -> olympos.v1.ImageUse
+	38, // 41: olympos.v1.RuntimeEvent.process:type_name -> olympos.v1.RuntimeProcess
+	39, // 42: olympos.v1.RuntimeEvent.ancestors:type_name -> olympos.v1.RuntimeAncestor
+	52, // 43: olympos.v1.RuntimeEvent.fields:type_name -> olympos.v1.RuntimeEvent.FieldsEntry
+	53, // 44: olympos.v1.RuntimeCounters.dropped_by_rule:type_name -> olympos.v1.RuntimeCounters.DroppedByRuleEntry
+	40, // 45: olympos.v1.RuntimeEventBatch.events:type_name -> olympos.v1.RuntimeEvent
+	41, // 46: olympos.v1.RuntimeEventBatch.counters:type_name -> olympos.v1.RuntimeCounters
+	43, // 47: olympos.v1.SensorStatus.rule_layers:type_name -> olympos.v1.RuntimeRuleLayer
+	44, // 48: olympos.v1.SensorStatusReport.sensors:type_name -> olympos.v1.SensorStatus
+	1,  // 49: olympos.v1.AgentGateway.Enroll:input_type -> olympos.v1.EnrollRequest
+	5,  // 50: olympos.v1.AgentGateway.Control:input_type -> olympos.v1.AgentMessage
+	34, // 51: olympos.v1.AgentGateway.Tunnel:input_type -> olympos.v1.TunnelFrame
+	3,  // 52: olympos.v1.AgentGateway.RenewCert:input_type -> olympos.v1.RenewCertRequest
+	2,  // 53: olympos.v1.AgentGateway.Enroll:output_type -> olympos.v1.EnrollResponse
+	6,  // 54: olympos.v1.AgentGateway.Control:output_type -> olympos.v1.ServerMessage
+	34, // 55: olympos.v1.AgentGateway.Tunnel:output_type -> olympos.v1.TunnelFrame
+	4,  // 56: olympos.v1.AgentGateway.RenewCert:output_type -> olympos.v1.RenewCertResponse
+	53, // [53:57] is the sub-list for method output_type
+	49, // [49:53] is the sub-list for method input_type
+	49, // [49:49] is the sub-list for extension type_name
+	49, // [49:49] is the sub-list for extension extendee
+	0,  // [0:49] is the sub-list for field type_name
 }
 
 func init() { file_olympos_v1_gateway_proto_init() }
@@ -3470,6 +4285,8 @@ func file_olympos_v1_gateway_proto_init() {
 		(*AgentMessage_BenchStatus)(nil),
 		(*AgentMessage_BenchResult)(nil),
 		(*AgentMessage_Pong)(nil),
+		(*AgentMessage_RuntimeEvents)(nil),
+		(*AgentMessage_SensorStatus)(nil),
 	}
 	file_olympos_v1_gateway_proto_msgTypes[5].OneofWrappers = []any{
 		(*ServerMessage_OpenTunnel)(nil),
@@ -3491,7 +4308,7 @@ func file_olympos_v1_gateway_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_olympos_v1_gateway_proto_rawDesc), len(file_olympos_v1_gateway_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   43,
+			NumMessages:   53,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
