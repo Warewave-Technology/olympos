@@ -52,6 +52,12 @@ const (
 	SyntheticCredentialBroken   = "synthetic.credential_broken"
 	SyntheticCredentialRestored = "synthetic.credential_restored"
 	SyntheticAllowlistChanged   = "synthetic.allowlist_changed"
+
+	// Runtime detection (docs/design/runtime-security.md › Alerts).
+	RuntimeIncidentOpened    = "runtime.incident_opened"
+	RuntimeIncidentEscalated = "runtime.incident_escalated"
+	RuntimeSensorDegraded    = "runtime.sensor_degraded"
+	RuntimeSensorRecovered   = "runtime.sensor_recovered"
 )
 
 // Catalog lists every event type, in display order. backup.succeeded is
@@ -62,6 +68,7 @@ var Catalog = []string{
 	VaultUnmanagedWrite, AuditNewFindings, VulnCritical, SensitiveDataFound, SecretFindings, AgentOffline, AgentOnline, AgentFlapping, GrantChanged, GrantStale, SASExpiring,
 	SyntheticFailing, SyntheticCritical, SyntheticRecovered, ProbeOffline, ProbeOnline, SyntheticCredentialExpiring,
 	SyntheticCredentialBroken, SyntheticCredentialRestored, SyntheticAllowlistChanged,
+	RuntimeIncidentOpened, RuntimeIncidentEscalated, RuntimeSensorDegraded, RuntimeSensorRecovered,
 }
 
 // Event is what modules emit. Payload MUST NOT contain secret values;

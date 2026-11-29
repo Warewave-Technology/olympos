@@ -1058,6 +1058,131 @@ paths:
                         first_seen_at: {type: string, format: date-time}
                         last_referenced_at: {type: [string, "null"], format: date-time}
                         findings: {type: array, items: {type: string, enum: [secret.unused, secret.unmanaged, secret.legacy_sa_token]}}
+  /security/runtime/incidents:
+    get:
+      tags: [security]
+      summary: >-
+        Runtime detection incidents (Falco), one per cluster, rule and workload, in read scope. Highest severity
+        first, then the latest. Commands are redacted in the cluster, before they leave it.
+      parameters:
+        - {name: state, in: query, schema: {type: string, enum: [active, open, acknowledged, resolved, all], default: active}, description: "active: open and acknowledged; resolved: the last 7 days"}
+        - {name: severity, in: query, schema: {type: string, enum: [critical, high, medium, low]}}
+        - {name: q, in: query, schema: {type: string}, description: Rule, namespace or workload name contains}
+        - {name: cluster, in: query, schema: {type: string}, description: Cluster ID or name}
+        - {name: limit, in: query, schema: {type: integer, default: 200, maximum: 1000}}
+      responses:
+        "200": {description: Incidents, content: {application/json: {schema: {type: object, properties: {incidents: {type: array, items: {$ref: "#/components/schemas/RuntimeIncident"}}}}}}}
+        "422": {description: Invalid filter, content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
+  /security/runtime/incidents/{id}:
+    parameters: [{$ref: "#/components/parameters/id"}]
+    get:
+      tags: [security]
+      summary: An incident with its latest 200 events (redacted) and its notes.
+      responses:
+        "200":
+          description: Incident
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  incident: {$ref: "#/components/schemas/RuntimeIncident"}
+                  events: {type: array, items: {$ref: "#/components/schemas/RuntimeEvent"}}
+                  notes: {type: array, items: {$ref: "#/components/schemas/RuntimeNote"}}
+        "404": {description: Not found, or the cluster is not readable}
+  /security/runtime/incidents/{id}/acknowledge:
+    parameters: [{$ref: "#/components/parameters/id"}]
+    post:
+      tags: [security]
+      summary: Acknowledge an open incident (operate on its cluster). Events keep attaching; the finding stays open.
+      requestBody: {required: false, content: {application/json: {schema: {$ref: "#/components/schemas/RuntimeNoteBody"}}}}
+      responses:
+        "200": {description: The incident, content: {application/json: {schema: {type: object, properties: {incident: {$ref: "#/components/schemas/RuntimeIncident"}}}}}}
+        "403": {description: No operate permission on the cluster}
+        "404": {description: Not found, or the cluster is not readable}
+        "409": {description: The incident is not open}
+  /security/runtime/incidents/{id}/resolve:
+    parameters: [{$ref: "#/components/parameters/id"}]
+    post:
+      tags: [security]
+      summary: Resolve an open or acknowledged incident with a note (operate on its cluster). Its finding resolves; a later event opens a new incident.
+      requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/RuntimeNoteBody"}}}}
+      responses:
+        "200": {description: The incident, content: {application/json: {schema: {type: object, properties: {incident: {$ref: "#/components/schemas/RuntimeIncident"}}}}}}
+        "403": {description: No operate permission on the cluster}
+        "404": {description: Not found, or the cluster is not readable}
+        "409": {description: Already resolved}
+        "422": {description: No note, or one over 4 KiB, content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
+  /security/runtime/incidents/{id}/notes:
+    parameters: [{$ref: "#/components/parameters/id"}]
+    post:
+      tags: [security]
+      summary: Add a note (append-only, at most 4 KiB) to an incident (operate on its cluster).
+      requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/RuntimeNoteBody"}}}}
+      responses:
+        "200": {description: The incident, content: {application/json: {schema: {type: object, properties: {incident: {$ref: "#/components/schemas/RuntimeIncident"}}}}}}
+        "403": {description: No operate permission on the cluster}
+        "404": {description: Not found, or the cluster is not readable}
+        "422": {description: Empty or over 4 KiB, content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
+  /security/runtime/sensors:
+    get:
+      tags: [security]
+      summary: The runtime sensor (Falco) of each node, in read scope; nodes without a working sensor first.
+      parameters: [{name: cluster, in: query, schema: {type: string}, description: Cluster ID or name}]
+      responses:
+        "200":
+          description: Sensors
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sensors:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        cluster_id: {type: string}
+                        cluster_name: {type: string}
+                        node: {type: string}
+                        state: {type: string, enum: [running, starting, driver_failed, kernel_too_old, not_scheduled, dropping]}
+                        reason: {type: string, description: A Falco log line or a pod reason}
+                        falco_version: {type: string}
+                        engine: {type: string}
+                        rule_layers: {type: array, items: {type: object, properties: {file: {type: string}, sha256: {type: string}}}}
+                        kernel_version: {type: string}
+                        state_since: {type: string, format: date-time}
+                        updated_at: {type: string, format: date-time}
+  /security/runtime/clusters:
+    get:
+      tags: [security]
+      summary: Runtime detection per cluster, in read scope - whether the agent runs it, sensors, active incidents and the agent's counters of the last 24 h.
+      parameters: [{name: cluster, in: query, schema: {type: string}, description: Cluster ID or name}]
+      responses:
+        "200":
+          description: Clusters
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  clusters:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        cluster_id: {type: string}
+                        cluster_name: {type: string}
+                        enabled: {type: boolean, description: The agent advertised runtime detection}
+                        sensors: {type: integer}
+                        sensors_running: {type: integer}
+                        active_incidents: {type: integer}
+                        active_critical: {type: integer}
+                        sent_24h: {type: integer}
+                        collapsed_24h: {type: integer}
+                        dropped_24h: {type: integer, description: Over the agent's cap, plus batches lost while disconnected}
+                        unmatched_24h: {type: integer}
+                        dropped_by_rule_24h: {type: object, additionalProperties: {type: integer}}
   /security/kyverno/policy:
     get:
       tags: [security]
@@ -1823,6 +1948,54 @@ components:
             notes: {type: array, items: {type: string}}
         error: {type: string}
         probe_path: {type: string, description: "{prefix}/.olympos-probe/<uuid>"}
+    RuntimeIncident:
+      type: object
+      properties:
+        id: {type: string}
+        cluster_id: {type: string}
+        cluster_name: {type: string}
+        rule: {type: string}
+        namespace: {type: string}
+        workload_kind: {type: string}
+        workload_name: {type: string}
+        severity: {type: string, enum: [critical, high, medium, low]}
+        state: {type: string, enum: [open, acknowledged, resolved]}
+        resolution: {type: string, enum: [manual, quiet]}
+        first_seen_at: {type: string, format: date-time}
+        last_seen_at: {type: string, format: date-time}
+        event_count: {type: integer}
+        acknowledged_at: {type: string, format: date-time}
+        acknowledged_by: {type: string}
+        resolved_at: {type: string, format: date-time}
+        resolved_by: {type: string}
+        last_command: {type: string, description: The latest event's command line, redacted in the cluster}
+    RuntimeEvent:
+      type: object
+      properties:
+        event_id: {type: string}
+        time: {type: string, format: date-time}
+        priority: {type: string, description: Falco's priority}
+        severity: {type: string}
+        node: {type: string}
+        pod: {type: string}
+        container: {type: string}
+        image_digest: {type: string}
+        process: {type: object, description: "exe_path, name, pid, ppid, user, uid, redacted_cmdline, cmdline_truncated"}
+        ancestors: {type: array, items: {type: object}, description: Parent first; only the parent has a redacted_cmdline}
+        fields: {type: object, additionalProperties: {type: string}, description: "fd.name, fd.sip, fd.sport, evt.type (redacted)"}
+        tags: {type: array, items: {type: string}}
+        count: {type: integer, description: Identical events the agent collapsed into this one}
+    RuntimeNote:
+      type: object
+      properties:
+        id: {type: string}
+        author: {type: string}
+        body: {type: string}
+        created_at: {type: string, format: date-time}
+    RuntimeNoteBody:
+      type: object
+      properties:
+        note: {type: string, maxLength: 4096}
     FieldErrors:
       type: object
       description: A 422 body that names the refused fields.

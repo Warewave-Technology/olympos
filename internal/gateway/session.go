@@ -269,6 +269,14 @@ func (g *Gateway) dispatch(ctx context.Context, s *session, m *pb.AgentMessage) 
 		if g.Hooks.BenchResult != nil {
 			g.Hooks.BenchResult(ctx, id, v.BenchResult)
 		}
+	case *pb.AgentMessage_RuntimeEvents:
+		if g.Hooks.RuntimeEvents != nil {
+			err = g.Hooks.RuntimeEvents(ctx, id, v.RuntimeEvents)
+		}
+	case *pb.AgentMessage_SensorStatus:
+		if g.Hooks.SensorStatus != nil {
+			err = g.Hooks.SensorStatus(ctx, id, v.SensorStatus)
+		}
 	case *pb.AgentMessage_Pong, *pb.AgentMessage_Hello:
 	}
 	if err != nil {
