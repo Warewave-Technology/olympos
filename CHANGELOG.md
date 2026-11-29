@@ -16,6 +16,13 @@ All notable changes to this project are documented here. The format follows
   date, without a bucket default that holds every object for the longest tier. *Test destination* checks the
   lock on the probe (step `object_lock`).
 
+### Fixed
+- **The Bicep backup-storage module could not be deployed** ([#79](https://github.com/Warewave-Technology/olympos/issues/79)).
+  Each lifecycle rule paired a blob index tag filter with a version delete, which Azure refuses
+  (`InvalidManagementPolicyRule`). The tier rules now delete current versions; a new rule,
+  `olympos-previous-versions`, deletes previous versions `previousVersionDays` (default 1) after they were written.
+  Found by the real-account checks in `test/azure-immutability/`.
+
 ### Upgrade notes
 - S3 destinations: add `s3:GetBucketObjectLockConfiguration` (bucket), `s3:PutObjectRetention` and
   `s3:GetObjectRetention` (objects) to the Olympos user's policy (`docs/install.md` › *S3 and S3-compatible

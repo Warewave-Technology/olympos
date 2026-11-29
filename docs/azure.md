@@ -151,7 +151,7 @@ so decide per container ([install › Immutability (optional)](install.md#immuta
 ```bash
 az deployment group create -g $RG -f deploy/bicep/backup-storage.bicep \
   -p accountName=$SA serverIdentityPrincipalId=$PRINCIPAL_ID privateEndpointSubnetId=<subnet id>
-#   dailyDays=7 weeklyDays=28 monthlyDays=372 defaultImmutabilityDays=0 logAnalyticsWorkspaceId=<id>
+#   dailyDays=7 weeklyDays=28 monthlyDays=372 previousVersionDays=1 defaultImmutabilityDays=0 logAnalyticsWorkspaceId=<id>
 #   accountVersionLevelSupport=true   # only for an account deployed with the module before v0.4.0
 ```
 

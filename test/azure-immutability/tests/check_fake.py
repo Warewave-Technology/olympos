@@ -41,10 +41,9 @@ if stage == "run":
     if full:
         outcome("11", "pending")
         outcome("12", "pending")
-        # The module's lifecycle rules have the shape Azure refuses (a version action with a tag filter): its first
-        # deployment fails until the module is fixed; after that, the fake's answers for a locked policy.
-        outcome("13", "observed", r"^first deploy failed DeploymentFailed / InvalidManagementPolicyRule;"
-                                  r"|^first deploy succeeded; lock succeeded; same value succeeded; 2 days failed")
+        # The module deploys (its rules no longer pair a tag filter with a version action), then the fake's
+        # answers for a locked policy.
+        outcome("13", "observed", r"^first deploy succeeded; lock succeeded; same value succeeded; 2 days failed")
     else:
         want(not {"11", "12", "13"} & set(results), "quick: checks 11 to 13 recorded")
     want(state["apps"] == [] and state["role_assignments"] == [] and state["role_definitions"] == [], "principals left in the state: %s" % state)

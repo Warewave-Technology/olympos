@@ -358,7 +358,13 @@ Use `deploy/bicep/backup-storage.bicep`, or apply the same settings by hand:
 
 **Retention is done by lifecycle rules, not by Olympos.** Every backup blob carries the index tag
 `olympos-tier=daily|weekly|monthly` (GFS decided at write time) and dry runs carry `olympos-tier=test`.
-The Bicep module renders one lifecycle rule per tier. The server has no delete permission and no
+The Bicep module renders one lifecycle rule per tier, which deletes the current version, and one rule,
+`olympos-previous-versions`, which deletes previous versions `previousVersionDays` (default 1) after they were
+written. Azure refuses a rule that pairs a blob index tag filter with a version action
+(`InvalidManagementPolicyRule`), so previous versions are deleted by age alone, whatever their tier. With
+versioning on, the current version that a tier rule deletes becomes a previous version, which that rule then
+removes; a long `previousVersionDays` keeps every expired backup that long, a cost like that of a long
+immutability default. The server has no delete permission and no
 delete code path; *Settings › Destinations › Test destination* warns if the credential can delete. It can
 write and tag, though, and what that allows a compromised server is described under
 [Immutability (optional)](#immutability-optional).
@@ -404,7 +410,7 @@ sets its `olympos-tier`. A compromised server, or anyone holding its credential,
 backup destroyed without a delete permission:
 
 - by **re-tagging** it to a short tier such as `test`, after which the `olympos-test` rule deletes it;
-- by **overwriting** it, after which the version rules delete the old version.
+- by **overwriting** it, after which `olympos-previous-versions` deletes the old version.
 
 A time-based immutability policy stops both for as long as it lasts: a version under it cannot be deleted,
 and an overwrite only adds a new version. That is what makes "a compromised server cannot destroy the
@@ -425,9 +431,9 @@ removes them, with or without a policy. For raw reports add the rule from [Audit
 version-level immutability support off: the container is a plain versioned container, and the lifecycle
 rules delete each tier on time. The server still cannot delete anything itself. A backup older than 2 days
 that a compromised server re-tags to `test` is deleted at the next lifecycle runs, usually within a day or
-two (the rule counts from when the backup was written, not from the re-tag). An overwritten version is deleted
-when the version rule of its tag reaches it, or sooner if the old version is re-tagged too (Set Blob Tags takes
-a version ID). A version that a rule deletes is then kept **soft-deleted** for 30 days (the module's soft
+two (the rule counts from when the backup was written, not from the re-tag). An overwritten version becomes a
+previous version, which `olympos-previous-versions` deletes `previousVersionDays` (default 1) after that version
+was written: an overwritten backup older than that is deleted at the next lifecycle runs. A version that a rule deletes is then kept **soft-deleted** for 30 days (the module's soft
 delete), and an administrator can restore it in that time: without a policy, this is the real recovery margin.
 The diagnostic logs of step 7 record every tag change and write, which is how you would notice one.
 
@@ -515,7 +521,8 @@ days after they were written; new ones are expected to follow their tiers (to be
 Azurite has no immutability, so these are checked in a test storage account before they are stated as fact:
 
 1. A container with version-level support and no policy: a version tagged `test` and older than 2 days is
-   deleted by `olympos-test` (current version, then previous version, then soft-deleted).
+   deleted: the current version by `olympos-test`, then the previous version by `olympos-previous-versions`,
+   then soft-deleted.
 2. A container with a 1-day default policy that has expired for a version: the same deletion happens.
 3. Under the `CanNotDelete` lock, shortening the policy (a redeploy with `accountVersionLevelSupport=true
    defaultImmutabilityDays=1`, and `immutability-policy create --period 1 --if-match`) works, and deleting it
