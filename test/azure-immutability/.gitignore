@@ -1,3 +1,5 @@
 # Run state and results of real runs (resource names, version IDs, error codes; no secrets).
 results/
 __pycache__/
+# The empty extension directory az runs with (immutability.yml).
+.az-extensions/

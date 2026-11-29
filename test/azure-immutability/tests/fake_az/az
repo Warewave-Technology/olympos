@@ -88,6 +88,8 @@ COMMANDS = {
     "lock delete": {"--name", "-n", "--resource-group", "-g", "--resource", "--resource-type", "--ids", "--namespace", "--parent"},
     "fake lifecycle-run": set(),
 }
+# Commands whose azure-cli 2.71 --help has no --subscription (Entra / Graph, and the login itself).
+NO_SUBSCRIPTION = {"ad sp create-for-rbac", "ad sp show", "ad app delete", "login", "logout", "version"}
 FLAGS = {"--enable-vlw", "--https-only", "--yes", "-y", "--no-wait", "--service-principal", "--allow-no-subscriptions",
          "--skip-authorization-header", "--no-progress", "--dryrun", "--fail-on-exist"}
 MULTI = {"--tags", "--parameters", "-p", "--url-parameters", "--uri-parameters", "--included-event-types", "--address-prefixes",
@@ -148,7 +150,7 @@ def parse(argv):
     cmd = " ".join(words)
     if cmd not in COMMANDS:
         raise Fail("ERROR: '%s' is misspelled or not recognized by the system." % cmd, 2)
-    allowed = COMMANDS[cmd] | GLOBAL
+    allowed = COMMANDS[cmd] | (GLOBAL - {"--subscription"} if cmd in NO_SUBSCRIPTION else GLOBAL)
     opts = {}
     while i < len(argv):
         a = argv[i]
@@ -821,8 +823,9 @@ def main():
     if log:
         with open(log, "a") as f:
             f.write(json.dumps(argv) + "\n")
-    if os.environ.get("AZURE_EXTENSION_USE_DYNAMIC_INSTALL") != "no" and argv[:1] != ["fake"]:
-        sys.stderr.write("ERROR: the playbook must run az with AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no\n")
+    if argv[:1] != ["fake"] and (os.environ.get("AZURE_EXTENSION_USE_DYNAMIC_INSTALL") != "no"
+                                 or not os.environ.get("AZURE_EXTENSION_DIR", "").endswith("/.az-extensions")):
+        sys.stderr.write("ERROR: the playbook must run az with AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no and its own AZURE_EXTENSION_DIR\n")
         return 2
     az = Az(os.environ["FAKE_AZ_STATE"])
     fail = os.environ.get("FAKE_AZ_FAIL", "")

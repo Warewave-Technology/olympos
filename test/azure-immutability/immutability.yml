@@ -15,9 +15,12 @@
     ansible_python_interpreter: "{{ ansible_playbook_python }}"
     # The clock, read again at each use. clock_skew is for tests/run_fake.sh only (it moves the run days on).
     now_epoch: "{{ now().timestamp() | int + clock_skew | default(0) | int }}"
-  # az never installs an extension by itself during the run: every command here is in azure-cli itself.
+  # Every command here is in azure-cli itself. az loads no extension during the run (an empty extension
+  # directory of its own: an installed storage-blob-preview replaces core storage commands and fails in
+  # azure-cli 2.71) and installs none by itself. The owner's installed extensions are left as they are.
   environment:
     AZURE_EXTENSION_USE_DYNAMIC_INSTALL: "no"
+    AZURE_EXTENSION_DIR: "{{ playbook_dir }}/.az-extensions"
   tasks:
     - name: Check the tools, the login and the subscription
       ansible.builtin.import_tasks: tasks/preflight.yml

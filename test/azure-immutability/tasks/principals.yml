@@ -61,10 +61,11 @@
   ansible.builtin.set_fact:
     config_dirs: "{{ config_dirs | combine({'writer': principal_dirs.results[0].path, 'lock': principal_dirs.results[1].path}) }}"
 
+# Entra (Graph) commands take no --subscription: az refuses it there.
 - name: Create the service principals
   ansible.builtin.command:
     argv: >-
-      {{ ['az', 'ad', 'sp', 'create-for-rbac', '--name', state.names['app_' ~ item], '--years', '1', '--output', 'json'] + az_sub }}
+      {{ ['az', 'ad', 'sp', 'create-for-rbac', '--name', state.names['app_' ~ item], '--years', '1', '--output', 'json'] }}
   environment:
     AZURE_CONFIG_DIR: "{{ owner_config_dir }}"
   loop: [writer, lock]

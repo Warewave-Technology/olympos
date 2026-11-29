@@ -155,8 +155,10 @@ A few things about azure-cli 2.71 shape the run:
   through `az rest`.
 - `blob show` and `blob delete` have no `--version-id`, so old versions are deleted through `az rest` with a
   SAS.
-- The playbook runs az with `AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no`, so az never installs an extension by
-  itself.
+- The playbook runs az with `AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no` and with an empty extension directory of its
+  own (`AZURE_EXTENSION_DIR=test/azure-immutability/.az-extensions`). So az neither installs nor loads an extension
+  during the run. An installed `storage-blob-preview` replaces core storage commands such as `generate-sas` and
+  fails in azure-cli 2.71 (`DATA_STORAGE_TABLE`). Your installed extensions are not touched.
 
 ## Testing it without Azure
 
