@@ -35,6 +35,12 @@ class Filters(unittest.TestCase):
         for text, want in cases.items():
             self.assertEqual(f.olympos_error_code(text), want, text)
 
+    def test_error_codes(self):
+        arm = ('ERROR: {"status":"Failed","error":{"code":"DeploymentFailed","message":"x",'
+               '"details":[{"code":"InvalidManagementPolicyRule","message":"y"}]}}')
+        self.assertEqual(f.olympos_error_codes(arm), ["DeploymentFailed", "InvalidManagementPolicyRule"])
+        self.assertEqual(f.olympos_error_codes(""), [])
+
     def test_first_line(self):
         self.assertEqual(f.olympos_first_line("\nERROR: boom\nmore"), "boom")
         self.assertEqual(f.olympos_first_line("x" * 500, 10), "x" * 10)

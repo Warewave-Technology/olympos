@@ -107,8 +107,9 @@
         same value {{ ('succeeded' if d.same.rc == 0 else 'failed ' ~ d.same.code) if d.same is defined else 'skipped' }};
         2 days {{ ('succeeded' if d.longer.rc == 0 else 'failed ' ~ d.longer.code) if d.longer is defined else 'skipped' }};
         policy now {{ final.state | default('?') }}, {{ final.days | default('?') }} day(s)
-      code: "{{ (d.same.code if d.same is defined and d.same.rc != 0 else '') }}"
+      code: "{{ d.first.code if d.first.rc != 0 else (d.same.code if d.same is defined and d.same.rc != 0 else '') }}"
       detail: >-
-        {{ ((d.same.text ~ ' | ') if d.same is defined and d.same.rc != 0 else '')
+        {{ ((d.first.text ~ ' | ') if d.first.rc != 0 else '')
+           ~ ((d.same.text ~ ' | ') if d.same is defined and d.same.rc != 0 else '')
            ~ ((d.longer.text) if d.longer is defined and d.longer.rc != 0 else '') }}
       outcome: observed

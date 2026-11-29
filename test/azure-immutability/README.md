@@ -58,6 +58,10 @@ while a lock is still active:
 ansible-playbook immutability.yml -e subscription_id=<subscription id> -e phase=cleanup
 ```
 
+A run that stops half way, for example on an error during setup, still records what it made in its
+`state.json`. Delete it with `-e phase=cleanup -e run_id=<id>` before starting a new run. Until a check has
+written a blob, nothing holds the deletion up.
+
 Each run prints what to do next. The results are in `results/<run id>/results.md`; paste that file on #79.
 `results/` also holds `state.json` (names, IDs, dates) and `results.json`, which hold no secrets.
 `observe` and `cleanup` act on the latest run unless you pass `-e run_id=<id>`.
@@ -81,7 +85,11 @@ All of it goes into the resource group `olympos-lock-test-<run id>`:
   - shared key on, for the SAS check;
   - containers `checks` and `lifecycle`, both with version-level immutability support and a locked 1-day
     default policy;
-  - a lifecycle rule on `lifecycle/lc/` for `olympos-tier=test`, deleting at `daysAfterCreationGreaterThan: 0`.
+  - two lifecycle rules on `lifecycle/lc/`, both deleting at `daysAfterCreationGreaterThan: 0`: one for the
+    current version tagged `olympos-tier=test`, one for previous versions, by prefix only. Azure refuses a rule
+    that combines a blob index tag filter with a `version` or `snapshot` action (`InvalidManagementPolicyRule`,
+    seen on the first real run, 2026-11-29). With versioning on, deleting a current version makes it a
+    previous one, which the second rule then deletes.
 - With the lifecycle checks:
   - a plain account `olyle…` with a queue;
   - an Event Grid system topic that sends `LifecyclePolicyCompleted` into that queue;
@@ -122,7 +130,7 @@ Numbers as on #79.
 | 10a, 10b | Set a version policy with a container SAS `rcwt`, then `rcwti` | refused, then succeeds |
 | 11 | The lifecycle rule against a version under the default only | deleted after its lock ends |
 | 12 | The same against a version extended by a day | kept while locked, deleted after; where the blocked delete shows up (event `errorList`, logs) |
-| 13 | The module deployed, its policy locked, then deployed again with the same value and with 2 days | a question: no-op or failure? |
+| 13 | The module deployed, its policy locked, then deployed again with the same value and with 2 days | a question: no-op or failure? The module's own tier rules have the shape Azure refuses (a `version` action with a tag filter), so the first deployment is expected to fail with `InvalidManagementPolicyRule` until the module is fixed. The check then records that, and skips the rest. |
 | 14 | An overwrite under the locked default | a new version; the old one still there, still locked |
 
 Every check is recorded with:

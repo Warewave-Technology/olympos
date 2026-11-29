@@ -53,6 +53,23 @@ scenario() { # name, extra ansible args...
   echo "ok   $name: no secret in the results or the output"
 }
 
+# A run that stops half way through setup (here at the lifecycle rule): its state still lists what it made,
+# no lock has been written into a blob yet, and cleanup deletes it at once.
+broken() {
+  local dir="$work/broken"
+  mkdir -p "$dir/owner" "$dir/results"
+  export FAKE_AZ_STATE="$dir/az-state.json" FAKE_AZ_LOG="$dir/az.log" FAKE_AZ_OWNER_DIR="$dir/owner" AZURE_CONFIG_DIR="$dir/owner"
+  local args=(-e subscription_id=00000000-0000-0000-0000-0000000000a1 -e "results_dir=$dir/results" -e rbac_wait_retries=2)
+  if FAKE_AZ_FAIL="management-policy create" ansible-playbook "$root/immutability.yml" "${args[@]}" >>"$dir/ansible.log" 2>&1; then
+    echo "FAIL broken: the run did not stop"; exit 1
+  fi
+  ls "$dir"/results/*/state.json >/dev/null || { echo "FAIL broken: no state after the failed run"; exit 1; }
+  ansible-playbook "$root/immutability.yml" "${args[@]}" -e phase=cleanup >>"$dir/ansible.log" 2>&1 \
+    || { tail -30 "$dir/ansible.log"; echo "FAIL broken: cleanup"; exit 1; }
+  python3 -I "$here/check_fake.py" broken "$dir" done
+}
+
 scenario full
 scenario quick -e lifecycle_checks=false -e bicep_check=false
+broken
 echo "PASS"

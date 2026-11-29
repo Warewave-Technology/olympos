@@ -55,6 +55,18 @@ def olympos_error_code(stderr):
     return ""
 
 
+def olympos_error_codes(stderr):
+    """Every error code in a failed az call's stderr, outermost first, without repeats: an ARM deployment
+    names DeploymentFailed and, in its details, the codes of the resources that failed."""
+    text = str(stderr or "")
+    found = []
+    for r in _CODES:
+        for m in r.finditer(text):
+            if m.group(1) not in found:
+                found.append(m.group(1))
+    return found
+
+
 def olympos_first_line(text, limit=300):
     """The first non-empty line of text without the 'ERROR: ' prefix, cut to limit characters."""
     for line in str(text or "").splitlines():
@@ -120,6 +132,7 @@ class FilterModule(object):
             "olympos_rfc1123": olympos_rfc1123,
             "olympos_minute": olympos_minute,
             "olympos_error_code": olympos_error_code,
+            "olympos_error_codes": olympos_error_codes,
             "olympos_first_line": olympos_first_line,
             "olympos_event": olympos_event,
             "olympos_policy": olympos_policy,
