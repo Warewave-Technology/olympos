@@ -70,6 +70,41 @@ bench:
     # name each policy, e.g. [{name: require-run-as-nonroot, kind: ValidatingPolicy}].
     policyRefs: []
 
+runtime:
+  # Runtime detection with Falco (docs/design/runtime-security.md). Renders
+  # the olympos-runtime namespace (PSA privileged), the Falco DaemonSet, its
+  # ConfigMaps and one Role that lets the agent read the Falco pods' logs, only
+  # when true.
+  enabled: false
+  namespace: olympos-runtime
+  # The Falco image is pinned by digest in templates/_helpers.tpl
+  # (scripts/falco-pin.sh). imageRepository pulls that same digest from a
+  # mirror instead of Docker Hub: ghcr.io/warewave-technology/falco (copied
+  # and signed by each Olympos release) or your own copy. A repository only,
+  # no tag or digest.
+  imageRepository: ""
+  # A ConfigMap of your own in the runtime namespace with Falco rules files.
+  # Falco loads them last, after its default rules and the Olympos rules.
+  customRulesConfigMap: ""
+  # Falco runs with the capabilities of the modern eBPF probe's least
+  # privileged mode (BPF, PERFMON, SYS_RESOURCE, SYS_PTRACE). true runs it
+  # privileged instead, for kernels where that mode does not load
+  # (docs/install.md › Runtime detection).
+  privileged: false
+  resources:
+    requests: {cpu: 100m, memory: 512Mi}
+    limits: {memory: 1Gi}
+  nodeSelector: {}
+  # Falco runs on every node, tainted ones included: a node without a sensor
+  # is a detection gap.
+  tolerations:
+  - operator: Exists
+  priorityClassName: ""
+  # Kyverno exceptions for the Falco pods, as for kube-bench (bench.kyverno).
+  kyverno:
+    legacyException: false
+    policyRefs: []
+
 probe:
   # olympos-probe runs synthetic monitoring scenarios from inside the cluster
   # (docs/design/synthetic-monitoring.md). It dials out to the same gateway

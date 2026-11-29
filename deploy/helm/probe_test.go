@@ -338,9 +338,9 @@ func TestProbeToleratesOldValues(t *testing.T) {
 	}
 }
 
-// oldValuesChart copies the agent chart with the probe section removed
-// from values.yaml.
-func oldValuesChart(t *testing.T) string {
+// oldValuesChart copies the agent chart with a section (default: probe)
+// removed from values.yaml.
+func oldValuesChart(t *testing.T, section ...string) string {
 	t.Helper()
 	dst := filepath.Join(t.TempDir(), "olympos-agent")
 	err := filepath.WalkDir("olympos-agent", func(p string, d fs.DirEntry, err error) error {
@@ -360,10 +360,14 @@ func oldValuesChart(t *testing.T) string {
 			if err := yaml.Unmarshal(b, &v); err != nil {
 				return err
 			}
-			if _, ok := v["probe"]; !ok {
-				t.Fatal("values.yaml has no probe section")
+			name := "probe"
+			if len(section) > 0 {
+				name = section[0]
 			}
-			delete(v, "probe")
+			if _, ok := v[name]; !ok {
+				t.Fatalf("values.yaml has no %s section", name)
+			}
+			delete(v, name)
 			if b, err = yaml.Marshal(v); err != nil {
 				return err
 			}

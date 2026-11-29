@@ -1,0 +1,209 @@
+{{- /* Runtime detection with Falco (docs/design/runtime-security.md).
+Rendered only when runtime.enabled=true. Every value read here has a fallback
+equal to its default in values.yaml: helm upgrade --reuse-values from a
+release older than runtime detection keeps that release's values, which have
+no runtime section (chart_test.go checks the fallbacks). */}}
+{{- $r := .Values.runtime | default dict }}
+{{- if $r.enabled }}
+{{- $ns := $r.namespace | default "olympos-runtime" }}
+{{- $tolerations := ternary $r.tolerations (list (dict "operator" "Exists")) (hasKey $r "tolerations") }}
+{{- $resources := $r.resources | default (dict "requests" (dict "cpu" "100m" "memory" "512Mi") "limits" (dict "memory" "1Gi")) }}
+{{- $kyverno := $r.kyverno | default dict }}
+{{- $rules := .Files.Get "files/runtime/olympos_rules.yaml" }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ $ns }}
+  labels:
+    pod-security.kubernetes.io/enforce: privileged
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+---
+# Falco never talks to the Kubernetes API: no RoleBinding or
+# ClusterRoleBinding names this ServiceAccount, and no token is mounted.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: olympos-falco
+  namespace: {{ $ns }}
+  labels: {{- include "olympos-runtime.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: olympos-falco-config
+  namespace: {{ $ns }}
+  labels: {{- include "olympos-runtime.labels" . | nindent 4 }}
+data:
+  falco.yaml: |
+    {{- include "olympos-runtime.falcoConfig" . | nindent 4 }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: olympos-falco-rules
+  namespace: {{ $ns }}
+  labels: {{- include "olympos-runtime.labels" . | nindent 4 }}
+  annotations:
+    olympos.io/rules-version: {{ .Chart.AppVersion | quote }}
+data:
+  olympos_rules.yaml: {{- $rules | toYaml | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: olympos-falco
+  namespace: {{ $ns }}
+  labels: {{- include "olympos-runtime.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels: {{- include "olympos-runtime.selector" . | nindent 6 }}
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate: {maxUnavailable: 1}
+  template:
+    metadata:
+      labels: {{- include "olympos-runtime.selector" . | nindent 8 }}
+      annotations:
+        checksum/config: {{ include "olympos-runtime.falcoConfig" . | sha256sum }}
+        checksum/rules: {{ $rules | sha256sum }}
+        checksum/custom: {{ $r.customRulesConfigMap | default "" | sha256sum }}
+    spec:
+      serviceAccountName: olympos-falco
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with $r.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $r.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+      - name: falco
+        image: {{ include "olympos-runtime.falcoImage" . }}
+        imagePullPolicy: IfNotPresent
+        command: [/usr/bin/falco, -c, /etc/olympos/falco/config/falco.yaml]
+        env:
+        - {name: HOST_ROOT, value: /host}
+        - name: FALCO_HOSTNAME
+          valueFrom: {fieldRef: {fieldPath: spec.nodeName}}
+        securityContext:
+          {{- if $r.privileged }}
+          privileged: true
+          {{- else }}
+          privileged: false
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: [ALL]
+            add: [BPF, PERFMON, SYS_RESOURCE, SYS_PTRACE]
+          {{- end }}
+          readOnlyRootFilesystem: true
+        resources: {{- toYaml $resources | nindent 10 }}
+        volumeMounts:
+        - {name: config, mountPath: /etc/olympos/falco/config, readOnly: true}
+        - {name: rules, mountPath: /etc/olympos/falco/rules, readOnly: true}
+        {{- if $r.customRulesConfigMap }}
+        - {name: custom, mountPath: /etc/olympos/falco/custom, readOnly: true}
+        {{- end }}
+        - {name: host-proc, mountPath: /host/proc, readOnly: true}
+        - {name: host-etc, mountPath: /host/etc, readOnly: true}
+        # The syscall tracepoints' IDs, for the probe's TOCTOU mitigation
+        # programs (a privileged container sees them without this mount).
+        - {name: tracefs, mountPath: /sys/kernel/tracing, readOnly: true}
+        - {name: tmp, mountPath: /tmp}
+      volumes:
+      - name: config
+        configMap: {name: olympos-falco-config}
+      - name: rules
+        configMap: {name: olympos-falco-rules}
+      {{- if $r.customRulesConfigMap }}
+      - name: custom
+        configMap: {name: {{ $r.customRulesConfigMap }}}
+      {{- end }}
+      - name: host-proc
+        hostPath: {path: /proc}
+      - name: host-etc
+        hostPath: {path: /etc}
+      - name: tracefs
+        hostPath: {path: /sys/kernel/tracing}
+      - name: tmp
+        emptyDir: {sizeLimit: 64Mi}
+---
+# The agent's only RBAC for runtime detection: it follows the Falco pods'
+# logs. No exec, no create, nothing cluster-wide (chart_test.go golden file).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: olympos-agent-runtime
+  namespace: {{ $ns }}
+  labels: {{- include "olympos-agent.labels" . | nindent 4 }}
+rules:
+- apiGroups: [""]
+  resources: [pods]
+  verbs: [get, list, watch]
+- apiGroups: [""]
+  resources: [pods/log]
+  verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: olympos-agent-runtime
+  namespace: {{ $ns }}
+  labels: {{- include "olympos-agent.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: olympos-agent-runtime
+subjects:
+- kind: ServiceAccount
+  name: olympos-agent
+  namespace: {{ .Release.Namespace }}
+{{- if $kyverno.legacyException }}
+---
+apiVersion: kyverno.io/v2
+kind: PolicyException
+metadata:
+  name: olympos-falco
+  namespace: {{ $ns }}
+spec:
+  exceptions:
+  - policyName: "*"
+    ruleNames: ["*"]
+  match:
+    any:
+    - resources:
+        kinds: [Pod, DaemonSet]
+        namespaces: [{{ $ns }}]
+        selector:
+          matchLabels:
+            app.kubernetes.io/name: olympos-falco
+  conditions:
+    all:
+    - key: "{{`{{ request.object.spec.containers[].image }}`}}"
+      operator: AllIn
+      value: [{{ printf "%s:*@sha256:*" ($r.imageRepository | default (include "olympos-runtime.falcoRepository" .)) | quote }}]
+{{- end }}
+{{- with $kyverno.policyRefs }}
+---
+apiVersion: policies.kyverno.io/v1
+kind: PolicyException
+metadata:
+  name: olympos-falco
+  namespace: {{ $ns }}
+spec:
+  policyRefs: {{- toYaml . | nindent 2 }}
+  matchConditions:
+  - name: olympos-falco-pods
+    expression: >-
+      object.metadata.namespace == {{ $ns | quote }} &&
+      has(object.metadata.labels) && 'app.kubernetes.io/name' in object.metadata.labels &&
+      object.metadata.labels['app.kubernetes.io/name'] == 'olympos-falco'
+{{- end }}
+{{- end }}

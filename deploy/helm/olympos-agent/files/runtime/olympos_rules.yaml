@@ -1,0 +1,102 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# The Olympos rule layer (docs/design/runtime-security.md › Rules). Falco loads
+# it after its default rules (falco_rules.yaml in the pinned image) and before
+# the cluster owner's custom rules. It is versioned with the agent chart.
+#
+# Rules marked "from falcosecurity/rules" are copied unchanged from that
+# repository (Apache-2.0, Copyright The Falco Authors). Their upstream file
+# and tag are named next to each one. The rest are Olympos's own.
+
+- required_engine_version: 0.57.0
+
+- required_plugin_versions:
+    - name: container
+      version: 0.4.0
+
+# --- From falcosecurity/rules, rules/falco-incubating_rules.yaml,
+# --- falco-incubating-rules-6.0.1.
+
+- macro: package_mgmt_procs
+  condition: (proc.name in (package_mgmt_binaries))
+
+- macro: package_mgmt_ancestor_procs
+  condition: (proc.pname in (package_mgmt_binaries) or
+             proc.aname[2] in (package_mgmt_binaries) or
+             proc.aname[3] in (package_mgmt_binaries) or
+             proc.aname[4] in (package_mgmt_binaries))
+
+- macro: user_known_package_manager_in_container
+  condition: (never_true)
+
+- macro: pkg_mgmt_in_kube_proxy
+  condition: >
+    (proc.cmdline startswith "update-alternat"
+    and container.image.repository = "registry.k8s.io/kube-proxy")
+
+- rule: Launch Package Management Process in Container
+  desc: >
+    Detect package management processes executed within containers. An excellent auditing rule to monitor general drifts
+    in containers. Particularly useful for newer rules like "Drop and execute new binary in container" during incident
+    response investigations. This helps identify common anti-patterns of ad-hoc debugging. Simultaneously, to maintain
+    optimal hygiene, it's recommended to prevent container drifts and instead opt for redeploying new containers.
+  condition: >
+    spawned_process
+    and container
+    and user.name != "_apt"
+    and package_mgmt_procs
+    and not package_mgmt_ancestor_procs
+    and not user_known_package_manager_in_container
+    and not pkg_mgmt_in_kube_proxy
+  output: Package management process launched in container | evt_type=%evt.type user=%user.name user_uid=%user.uid user_loginuid=%user.loginuid process=%proc.name proc_exepath=%proc.exepath parent=%proc.pname command=%proc.cmdline terminal=%proc.tty exe_flags=%evt.arg.flags
+  priority: ERROR
+  tags: [maturity_incubating, container, process, software_mgmt, mitre_persistence, T1505]
+
+# --- From falcosecurity/rules, rules/falco-sandbox_rules.yaml,
+# --- falco-sandbox-rules-6.2.0.
+
+- rule: Detect crypto miners using the Stratum protocol
+  desc: >
+    Miners commonly specify the mining pool to connect to using a URI that starts with "stratum+tcp". However, this rule is highly specific to
+    this technique, and matching command-line arguments can generally be bypassed quite easily.
+  condition: >
+    spawned_process
+    and (proc.cmdline contains "stratum+tcp" or
+         proc.cmdline contains "stratum2+tcp" or
+         proc.cmdline contains "stratum+ssl" or
+         proc.cmdline contains "stratum2+ssl")
+  output: Possible miner running | evt_type=%evt.type user=%user.name user_uid=%user.uid user_loginuid=%user.loginuid process=%proc.name proc_exepath=%proc.exepath parent=%proc.pname command=%proc.cmdline terminal=%proc.tty exe_flags=%evt.arg.flags
+  priority: CRITICAL
+  tags: [maturity_sandbox, host, container, process, mitre_impact, T1496]
+
+# --- Olympos rules.
+
+# The ports of the sandbox rule "Detect outbound connections to common miner
+# pool ports", without the ones most web traffic uses (25, 80xx, 8118, 8333,
+# 8888, 8899). The sandbox rule also needs the pool's DNS name, which makes
+# Falco send DNS queries of its own. This one does not resolve names.
+- list: olympos_miner_ports
+  items: [3333, 3334, 3335, 3336, 3357, 4444, 5555, 5556, 5588, 5730, 6099, 6666, 7777, 7778, 9332, 9999, 14433, 14444, 45560, 45700]
+
+# Override in a custom rules file for known traffic to these ports.
+- macro: olympos_known_miner_port_traffic
+  condition: (never_true)
+
+- rule: Outbound connection to mining pool port
+  desc: >
+    A container opened an outbound connection to a public address on a port that mining pools commonly use. Private
+    addresses (RFC 1918) and loopback are not matched (the "outbound" macro).
+  condition: >
+    outbound
+    and container
+    and fd.sport in (olympos_miner_ports)
+    and not olympos_known_miner_port_traffic
+  output: Outbound connection to a common mining pool port | connection=%fd.name rport=%fd.rport fd_proto=%fd.l4proto evt_type=%evt.type user=%user.name user_uid=%user.uid process=%proc.name proc_exepath=%proc.exepath parent=%proc.pname command=%proc.cmdline
+  priority: WARNING
+  tags: [olympos, container, network, mitre_impact, T1496]
+
+# A shell whose standard streams are a network socket is a reverse shell.
+- rule: Redirect STDOUT/STDIN to Network Connection in Container
+  priority: CRITICAL
+  override:
+    priority: replace
