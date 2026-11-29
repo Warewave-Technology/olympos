@@ -6,6 +6,7 @@ import * as db from './db';
 import { fleetRoutes } from './fleet';
 import { credentialAttention, syntheticRoutes } from './synthetic';
 import { runtimeRoutes } from './runtime';
+import { localUserRoutes } from './localUsers';
 
 export interface MockReq {
   method: string;
@@ -433,6 +434,7 @@ const routes: [string, string, Handler][] = [
   ...fleetRoutes,
   ...syntheticRoutes,
   ...runtimeRoutes,
+  ...localUserRoutes,
   ['GET', '/me', () => ok(db.me())],
   ['GET', '/dashboard', () => ok(dashboard())],
   ['GET', '/clusters', () => items(liveClusters())],
@@ -629,7 +631,7 @@ const routes: [string, string, Handler][] = [
       if (!roles.length) return invalid('invalid grant', { roles: 'Select at least one role.' });
       if (u.is_guest && roles.some((x) => x === 'vault-approver' || x === 'admin')) return invalid('invalid grant', { roles: 'vault-approver and admin cannot be granted to guest accounts' });
       if (u.is_guest && roles.includes('synthetic-editor')) return invalid('invalid grant', { roles: 'synthetic-editor cannot be granted to guest accounts' });
-      const p = { id: db.uuid(), tenant_id: db.people.yigit.tenant_id, object_id: u.object_id, upn: u.upn, display_name: u.display_name, user_type: u.user_type, account_enabled: true };
+      const p = { id: db.uuid(), issuer: db.people.yigit.issuer, subject: u.object_id, tenant_id: db.people.yigit.tenant_id, object_id: u.object_id, upn: u.upn, display_name: u.display_name, user_type: u.user_type, account_enabled: true };
       const ids: string[] = [];
       for (const role of roles) {
         const g: Grant = {
@@ -642,6 +644,7 @@ const routes: [string, string, Handler][] = [
           granted_by_name: 'yigit@contoso.com',
           granted_at: new Date().toISOString(),
           stale: false,
+          inactive: false,
         };
         db.grants.push(g);
         ids.push(g.id);

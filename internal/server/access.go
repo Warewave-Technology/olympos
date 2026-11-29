@@ -202,9 +202,12 @@ func (s *Server) handleRevokeGrant(w http.ResponseWriter, r *http.Request) {
 		}
 		// Never leave Olympos without an admin.
 		var admins int
+		// In local mode only an active user (set up, not stale or
+		// disabled) can sign in as the admin that remains.
 		if err := tx.QueryRow(r.Context(), `SELECT count(*) FROM grants g JOIN principals p ON p.id = g.principal_id
+			LEFT JOIN local_users u ON u.principal_id = p.id
 			WHERE g.role = 'admin' AND g.scope_selector = 'all' AND g.revoked_at IS NULL AND NOT g.stale AND p.account_enabled
-			  AND p.issuer = $1`, s.Issuer()).Scan(&admins); err != nil {
+			  AND p.issuer = $1 AND (p.issuer <> 'local' OR u.status = 'active')`, s.Issuer()).Scan(&admins); err != nil {
 			return err
 		}
 		if admins == 0 && p0.Issuer == s.Issuer() {
@@ -291,7 +294,7 @@ func (s *Server) handlePrincipalSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.entra() {
-		httpx.JSON(w, http.StatusOK, map[string]any{"items": []DirectoryUser{}})
+		s.searchLocalUsers(w, r, q)
 		return
 	}
 	if s.directoryDown.Load() {
@@ -357,4 +360,38 @@ func (s *Server) handleActivity(w http.ResponseWriter, r *http.Request) {
 		es = []activity.Entry{}
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"items": es})
+}
+
+// searchLocalUsers is the grant dialog's person picker in local mode
+// (spec §5): local users by username, display name or email. Disabled users
+// are listed but cannot be picked.
+func (s *Server) searchLocalUsers(w http.ResponseWriter, r *http.Request, q string) {
+	rows, err := s.DB.Query(r.Context(), `SELECT u.principal_id, u.username, u.display_name, COALESCE(u.email, ''), u.status
+		FROM local_users u WHERE u.username ILIKE '%' || $1 || '%' OR u.display_name ILIKE '%' || $1 || '%'
+		  OR COALESCE(u.email, '') ILIKE '%' || $1 || '%'
+		ORDER BY u.username LIMIT 15`, q)
+	if err != nil {
+		httpx.Internal(w, r, s.Log, err)
+		return
+	}
+	defer rows.Close()
+	type item struct {
+		DirectoryUser
+		PrincipalID uuid.UUID `json:"principal_id"`
+		Username    string    `json:"username"`
+		Status      string    `json:"status"`
+		IsGuest     bool      `json:"is_guest"`
+	}
+	out := []item{}
+	for rows.Next() {
+		var it item
+		if err := rows.Scan(&it.PrincipalID, &it.Username, &it.DisplayName, &it.Mail, &it.Status); err != nil {
+			httpx.Internal(w, r, s.Log, err)
+			return
+		}
+		it.UPN, it.UserType = it.Username, "Member"
+		it.AccountEnabled = it.Status == "active" || it.Status == "invited"
+		out = append(out, it)
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"items": out})
 }

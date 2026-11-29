@@ -105,6 +105,7 @@ func (s *Server) Handler() http.Handler {
 		api.Delete("/grants/{id}", s.handleRevokeGrant)
 		api.Get("/principals/search", s.handlePrincipalSearch)
 		api.Get("/activity", s.handleActivity)
+		s.userRoutes(api)
 		for _, m := range s.Modules {
 			m.Routes(api)
 		}

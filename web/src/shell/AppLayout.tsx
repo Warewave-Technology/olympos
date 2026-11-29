@@ -134,9 +134,16 @@ export function AppLayout() {
             ))}
           </div>
           <div className="side-footer">
-            <div className="who">{personName(me.principal)}</div>
+            {me.auth_mode === 'local' ? (
+              <Link to="/account" className="who" title="Your account">
+                {me.principal.display_name || me.principal.upn}
+              </Link>
+            ) : (
+              <div className="who">{personName(me.principal)}</div>
+            )}
             <div className="muted small">
-              {primaryRole(me)} <span style={{ whiteSpace: 'nowrap' }}>· Entra ID{me.is_guest ? ' · guest' : ''}</span>
+              {primaryRole(me)}{' '}
+              <span style={{ whiteSpace: 'nowrap' }}>· {me.auth_mode === 'local' ? 'local account' : `Entra ID${me.is_guest ? ' · guest' : ''}`}</span>
             </div>
             <button type="button" className="btn sm" onClick={() => void logout()}>
               Sign out

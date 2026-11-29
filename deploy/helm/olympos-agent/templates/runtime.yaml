@@ -10,6 +10,7 @@ no runtime section (chart_test.go checks the fallbacks). */}}
 {{- $resources := $r.resources | default (dict "requests" (dict "cpu" "100m" "memory" "512Mi") "limits" (dict "memory" "1Gi")) }}
 {{- $kyverno := $r.kyverno | default dict }}
 {{- $rules := .Files.Get "files/runtime/olympos_rules.yaml" }}
+{{- $baseline := dig "baseline" "enabled" false $r }}
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -48,6 +49,9 @@ metadata:
     olympos.io/rules-version: {{ .Chart.AppVersion | quote }}
 data:
   olympos_rules.yaml: {{- $rules | toYaml | nindent 4 }}
+  {{- if $baseline }}
+  olympos_baseline.yaml: {{- .Files.Get "files/runtime/olympos_baseline.yaml" | toYaml | nindent 4 }}
+  {{- end }}
 ---
 apiVersion: apps/v1
 kind: DaemonSet
@@ -66,7 +70,7 @@ spec:
       labels: {{- include "olympos-runtime.selector" . | nindent 8 }}
       annotations:
         checksum/config: {{ include "olympos-runtime.falcoConfig" . | sha256sum }}
-        checksum/rules: {{ $rules | sha256sum }}
+        checksum/rules: {{ printf "%s%v" $rules $baseline | sha256sum }}
         checksum/custom: {{ $r.customRulesConfigMap | default "" | sha256sum }}
     spec:
       serviceAccountName: olympos-falco

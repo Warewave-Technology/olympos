@@ -148,13 +148,13 @@ func (s *Service) fail(ctx context.Context, u *loginRow, typed, step string, at 
 			return err
 		}
 		if err := activity.Record(ctx, tx, activity.Entry{Action: "auth.locked", ObjectType: "local_user", ObjectID: u.id.String(),
-			Details: map[string]any{"username": u.username, "for": dur.String(), "ip": at.IP}}); err != nil {
+			Details: map[string]any{"username": u.username, "for": ShortDuration(dur), "ip": at.IP}}); err != nil {
 			return err
 		}
 		return notify.Emit(ctx, tx, notify.Event{Type: notify.AuthLocked,
-			Title:  fmt.Sprintf("%s: %s (%s) for %s", eventTitle[notify.AuthLocked], u.name, u.username, dur),
+			Title:  fmt.Sprintf("%s: %s (%s) for %s", eventTitle[notify.AuthLocked], u.name, u.username, ShortDuration(dur)),
 			Link:   "/settings/users",
-			Fields: map[string]string{"username": u.username, "locked_for": dur.String()}})
+			Fields: map[string]string{"username": u.username, "locked_for": ShortDuration(dur)}})
 	})
 	if err != nil {
 		return err

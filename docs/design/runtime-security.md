@@ -439,6 +439,21 @@ runtime messages, so a new field must be reviewed there.
 - **CronJobs** learn per CronJob, not per Job.
 - **The UI** shows each workload's state: learning (with days left), active, or relearning.
 
+Milestone G, the agent half:
+
+- **Rule.** The rule is *Olympos baseline execution* (`files/runtime/olympos_baseline.yaml`). Its condition is
+  `spawned_process and container` and its priority Debug. Its output names `proc.exepath` and `proc.pexepath`, so
+  both are in `output_fields`.
+  - The layer loads after the Olympos rules and before custom rules. With `rule_matching: first`, an execution that
+    matched a detection rule is not seen again by the baseline rule. Such an execution is in an incident anyway.
+- **Agent.** The agent routes the rule's events to pairs after the pod lookup, so a new container's first programs
+  get the 2 s retry. The events skip the collapse and the cap.
+  - It remembers up to 200,000 sent pairs and counts the ones over that as dropped.
+  - It sends `BaselineDelta` (field 22) every minute through the runtime outbox, at most 2,000 pairs per message.
+  - Each pair carries the first execution's redacted command line, pod and node, for the incident a new pair may
+    open.
+- **Capabilities.** `Hello` carries `runtime_baseline` and `baseline_learn_days`.
+
 ### Built in milestone F
 
 - **Role and permissions.** `security-admin` holds read, *triage* and *exceptions*. Triage means acknowledge,

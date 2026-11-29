@@ -46,6 +46,10 @@ type Config struct {
 	RuntimeNamespace    string
 	RuntimeHostEvents   bool
 	RuntimeMaxPerMinute int
+	// The process baseline (runtime.baseline.*): the agent sends new
+	// (program, parent) pairs; the server learns for LearnDays.
+	RuntimeBaseline          bool
+	RuntimeBaselineLearnDays int
 }
 
 // ConfigFromEnv reads OLYMPOS_* variables.
@@ -68,6 +72,7 @@ func ConfigFromEnv() (Config, error) {
 		RuntimeEnabled:       os.Getenv("OLYMPOS_RUNTIME_ENABLED") == "true",
 		RuntimeNamespace:     envOr("OLYMPOS_RUNTIME_NAMESPACE", "olympos-runtime"),
 		RuntimeHostEvents:    os.Getenv("OLYMPOS_RUNTIME_HOST_EVENTS") == "true",
+		RuntimeBaseline:      os.Getenv("OLYMPOS_RUNTIME_BASELINE") == "true",
 	}
 	if v, ok := os.LookupEnv("OLYMPOS_SENSITIVE_DATA_EXCLUDE"); ok {
 		c.SensitiveDataExclude = []string{}
@@ -86,6 +91,12 @@ func ConfigFromEnv() (Config, error) {
 	}
 	if c.RuntimeMaxPerMinute, err = envInt("OLYMPOS_RUNTIME_MAX_EVENTS_PER_MINUTE", DefaultRuntimeMaxPerMinute); err != nil {
 		return c, err
+	}
+	if c.RuntimeBaselineLearnDays, err = envInt("OLYMPOS_RUNTIME_BASELINE_LEARN_DAYS", 7); err != nil {
+		return c, err
+	}
+	if c.RuntimeBaselineLearnDays < 1 || c.RuntimeBaselineLearnDays > 90 {
+		return c, fmt.Errorf("OLYMPOS_RUNTIME_BASELINE_LEARN_DAYS must be between 1 and 90")
 	}
 	if c.RuntimeMaxPerMinute < 1 {
 		return c, fmt.Errorf("OLYMPOS_RUNTIME_MAX_EVENTS_PER_MINUTE must be at least 1")

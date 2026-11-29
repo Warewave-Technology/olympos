@@ -1,7 +1,15 @@
 # Access: people, roles and scopes
 
-People sign in with Microsoft Entra ID. Olympos decides what each person can do from its **own grants**,
-stored by Entra object ID. Entra group membership is ignored.
+People sign in in one of two ways, chosen per installation with `auth.mode` ([configuration](configuration.md#auth)):
+
+- **Local accounts** (`local`, the default): users that Olympos admins create in *Settings › Users*. They sign
+  in with a username, a password and a code from an authenticator app. See [Local accounts](#local-accounts).
+- **Microsoft Entra ID** (`entra`): people of your Entra tenant, by object ID. Entra group membership is
+  ignored.
+
+Either way, Olympos decides what each person can do from its **own grants**, one person at a time. Grants
+of the other mode's people never authorize: after a mode switch they stay listed as *inactive · other
+sign-in mode* until revoked, so nothing is deleted.
 
 ## Roles
 
@@ -49,11 +57,13 @@ last test result; never credentials), because every job and schedule form offers
 
 ## Granting access
 
-1. The person signs in once. Until they have a grant they see *no access*; that first sign-in records them
-   in Olympos.
-2. An admin opens **Settings › Access › Grant access**, searches the person by name or e-mail (the search
-   uses Microsoft Graph), ticks one or more roles and sets the scope. The dialog shows how many clusters the
-   scope matches today.
+1. Entra ID: the person signs in once. Until they have a grant they see *no access*; that first sign-in
+   records them in Olympos. Local accounts: an admin [invites the user](#local-accounts) first.
+2. An admin opens **Settings › Access › Grant access**, searches the person by name or e-mail (Entra ID:
+   through Microsoft Graph; local: among the local users), ticks one or more roles and sets the scope. The
+   dialog shows how many clusters the scope matches today. Without the Graph permission `User.ReadBasic.All`
+   the dialog takes the person's Entra object ID instead of a search; their name appears after their next
+   sign-in.
 
 ![Grant access](images/start-16-grant-access.png)
 
@@ -65,12 +75,52 @@ Olympos refuses to revoke the last `admin` grant with scope `all`; grant admin t
 
 ### The first admin
 
-On a new installation nobody has a grant. The object IDs in `bootstrapAdmins` (server configuration) get
-`admin` with scope `all` the first time anyone signs in, **only while there are no grants at all**. After
-that, change admins in *Settings › Access*; editing `bootstrapAdmins` has no effect any more.
+**Local accounts**: on the server, run
+
+```bash
+olympos-server user create --username yigit --display-name "Yiğit Başalma" --admin
+```
+
+(with Helm: `kubectl -n olympos exec deploy/olympos -- olympos-server user create …`). It grants `admin` with
+scope `all` and prints a one-time setup link. There is no default password.
+
+**Entra ID**: the object IDs in `bootstrapAdmins` (server configuration) get `admin` with scope `all` the
+first time anyone signs in, **only while no person of the tenant has ever held a grant**. After that, change
+admins in *Settings › Access*; editing `bootstrapAdmins` has no effect any more.
 
 Find your object ID in the Entra admin center (*Users › your user › Object ID*) or with
 `az ad signed-in-user show --query id -o tsv`.
+
+## Local accounts
+
+Only admins (scope `all`) manage local users, in **Settings › Users**. There is no self-registration and no
+email: Olympos never sends a link, so a stolen mailbox is never a way in.
+
+- **Invite user** asks for a username (lowercase, 2–32 characters; it never changes and is never reused), a
+  display name and an optional email, and shows a **one-time setup link** once. Pass it on through a channel
+  you trust. The link works once, in one browser, for 24 hours (`auth.local.inviteTTL`); once opened it must
+  be completed within 30 minutes. On it the person sets a password, scans a QR code into an authenticator app
+  (Microsoft Authenticator, Google Authenticator, 1Password, Aegis…) and saves 10 recovery codes. Then grant
+  roles in *Settings › Access*.
+- **Passwords**: 14 to 128 characters, any characters, no composition rules; not one of 100,000 common
+  passwords, not containing the username or name, not the previous one. Password managers work.
+- **Signing in** takes the password, then a 6-digit code (or a recovery code, each usable once). Five
+  failures lock the account for 15 minutes, doubling up to 24 hours; the person is not told it is locked, the
+  admin sees it and can **Unlock**. One address may try 20 times a minute.
+- **Reset password** and **Reset two-step verification** make the old password, or the old authenticator and
+  recovery codes, stop working at once, end the user's sessions and show a new one-time link. An admin cannot
+  reset their own account here: another admin or the server CLI does (`olympos-server user reset --username
+  NAME --password` or `--mfa`), and `olympos-server user unlock` unlocks.
+- **Disable** ends the user's sessions and their grants stop authorizing; **Enable** brings them back. Users
+  who do not sign in for 90 days (`auth.local.inactivityStale`) become **stale** the same way, until an admin
+  **Reactivates** them. The last active admin cannot be disabled.
+- **Your account** (click your name at the bottom of the sidebar): change your password (current password and
+  a code; your other sessions end), make new recovery codes, see and end your sessions, change your display
+  name.
+
+Every account change is in the activity log and sends an event (`user.created`, `user.password_reset`,
+`auth.locked`, …) to the channel that gets `grant.changed`, unless you route it elsewhere in *Settings ›
+Notifications*. Failed sign-ins are summed per username and 10 minutes.
 
 ## Guests, disabled and deleted accounts
 
@@ -87,8 +137,8 @@ Find your object ID in the Entra admin center (*Users › your user › Object I
 ## Maker and checker
 
 Every Vault change needs two different people: the maker opens the request, someone else with
-`vault-approver` in the vault's cluster scope approves it. Olympos compares people by tenant and object ID,
-in code and in the database, and no role bypasses it: an admin cannot approve their own request either.
+`vault-approver` in the vault's cluster scope approves it. Olympos compares people by principal ID (one per
+Entra object ID or local user), in code and in the database, and no role bypasses it: an admin cannot approve their own request either.
 [Getting started](getting-started.md#8-change-a-secret-with-approval) shows the whole flow.
 
 Restores from the UI follow the same rule with other roles, because they copy production data into another

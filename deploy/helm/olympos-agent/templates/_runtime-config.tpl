@@ -7,6 +7,9 @@ checksum on the DaemonSet (runtime.yaml). */}}
 rules_files:
   - /etc/falco/falco_rules.yaml
   - /etc/olympos/falco/rules/olympos_rules.yaml
+{{- if (dig "baseline" "enabled" false $r) }}
+  - /etc/olympos/falco/rules/olympos_baseline.yaml
+{{- end }}
 {{- if ($r.customRulesConfigMap) }}
   - /etc/olympos/falco/custom
 {{- end }}

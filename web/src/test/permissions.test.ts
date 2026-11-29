@@ -5,19 +5,20 @@ import { approveControl, can, isSelf, primaryRole, rejectControl } from '../auth
 const TENANT = 't-1';
 function me(perms: Partial<Permissions>, oid = 'me-oid', roles: Me['roles'] = ['viewer']): Me {
   return {
-    principal: { id: 'p', tenant_id: TENANT, object_id: oid, upn: 'me@contoso.com', display_name: 'Me', user_type: 'Member', account_enabled: true },
+    principal: { id: oid, issuer: `entra:${TENANT}`, subject: oid, tenant_id: TENANT, object_id: oid, upn: 'me@contoso.com', display_name: 'Me', user_type: 'Member', account_enabled: true },
     is_guest: false,
     roles,
     grants: [],
     permissions: { read: true, operate: false, operate_global: false, vault_make: false, vault_approve: false, admin: false, admin_global: false, synthetic_edit: false, synthetic_edit_global: false, ...perms },
     dev_mode: false,
+    auth_mode: 'entra',
   };
 }
 function cr(makerOid: string, p: Partial<ChangeRequest> = {}): ChangeRequest {
   return {
     id: 'cr1',
     vault: { id: 'v', name: 'vault', cluster_name: 'c', provider: 'hashicorp' },
-    maker: { id: 'x', tenant_id: TENANT, object_id: makerOid, upn: '', display_name: '', user_type: '', account_enabled: true },
+    maker: { id: makerOid, issuer: `entra:${TENANT}`, subject: makerOid, tenant_id: TENANT, object_id: makerOid, upn: '', display_name: '', user_type: '', account_enabled: true },
     checker: null,
     justification: '',
     status: 'pending',
@@ -55,9 +56,10 @@ describe('permission gating', () => {
     expect(primaryRole(null)).toBe('no role');
   });
 
-  it('isSelf compares tenant + object ID, case-insensitively', () => {
-    expect(isSelf(me({}, 'ABC'), { tenant_id: TENANT, object_id: 'abc' })).toBe(true);
-    expect(isSelf(me({}, 'abc'), { tenant_id: 'other', object_id: 'abc' })).toBe(false);
+  it('isSelf compares principal IDs, as the server does', () => {
+    expect(isSelf(me({}, 'p-1'), { id: 'p-1' })).toBe(true);
+    expect(isSelf(me({}, 'p-1'), { id: 'p-2' })).toBe(false);
+    expect(isSelf(me({}, 'p-1'), { id: '' })).toBe(false);
   });
 
   it('Approve is hidden for users without vault-approver', () => {

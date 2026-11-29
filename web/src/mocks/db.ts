@@ -163,7 +163,7 @@ export const uuid = () =>
   });
 
 function principal(oid: string, upn: string, name: string, userType = 'Member', enabled = true): Principal {
-  return { id: uuid(), tenant_id: TENANT, object_id: oid, upn, display_name: name, user_type: userType, account_enabled: enabled };
+  return { id: uuid(), issuer: `entra:${TENANT}`, subject: oid, tenant_id: TENANT, object_id: oid, upn, display_name: name, user_type: userType, account_enabled: enabled };
 }
 
 export const people = {
@@ -188,6 +188,14 @@ const ROLE_PRESETS: Record<string, Role[]> = {
 export const SYNTHETIC_SCOPE = 'env=staging';
 
 /** Switch with localStorage.setItem('olympos.mock.role', 'viewer'|'operator'|'maker'|'approver'|'editor'|'scoped'|'admin'). */
+function authMode(): 'local' | 'entra' {
+  try {
+    return localStorage.getItem('olympos.mock.authMode') === 'local' ? 'local' : 'entra';
+  } catch {
+    return 'entra';
+  }
+}
+
 export function me(): Me {
   let preset = 'admin';
   try {
@@ -215,6 +223,7 @@ export function me(): Me {
     },
     csrf_token: 'mock-csrf',
     dev_mode: true,
+    auth_mode: authMode(),
   };
 }
 
@@ -1820,7 +1829,7 @@ export const unmatched: UnmatchedRegistry[] = [{ host: 'harbor.factory.local', i
 
 // ------------------------------------------------------------ access
 function grant(p: Principal, role: Role, scope: string, grantedAgo: number, by: string, stale = false): Grant {
-  return { id: uuid(), principal: p, is_guest: p.user_type === 'Guest', role, scope, granted_by: by ? uuid() : null, granted_by_name: by, granted_at: iso(grantedAgo), stale };
+  return { id: uuid(), principal: p, is_guest: p.user_type === 'Guest', role, scope, granted_by: by ? uuid() : null, granted_by_name: by, granted_at: iso(grantedAgo), stale, inactive: false };
 }
 export const grants: Grant[] = [
   grant(people.yigit, 'admin', 'all', 70 * D, ''),
