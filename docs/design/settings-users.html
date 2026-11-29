@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Olympos — Users — Settings — notifications and access</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Space+Grotesk:wght@600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap">
+<style>
+body{margin:0;background:#1d2021}
+a{color:#83a598}a:hover{color:#8ec07c}
+.nav a{display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border-radius:7px;color:#bdae93;text-decoration:none;font-size:14px;min-height:20px}
+.nav a:hover{background:#32302f;color:#ebdbb2}
+.nav a.on{background:#3c3836;color:#fbf1c7}
+.card{background:#282828;border:1px solid #3c3836;border-radius:10px}
+.t{width:100%;border-collapse:collapse;font-size:13px}
+.t th{text-align:left;font-weight:500;color:#a89984;padding:10px 14px;border-bottom:1px solid #3c3836;font-size:11.5px;text-transform:uppercase;letter-spacing:.05em;white-space:nowrap}
+.t td{padding:12px 14px;border-bottom:1px solid #3c3836;color:#ebdbb2;white-space:nowrap}
+.t tr.sel td{background:#32302f}
+.mono{font-family:'JetBrains Mono',monospace;font-size:12.5px}
+.badge{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:999px;font-size:12px;font-weight:500;white-space:nowrap}
+.ok{background:#2f3317;color:#b8bb26}.warn{background:#3d3014;color:#fabd2f}.crit{background:#3c1f1e;color:#fc7f6f}.info{background:#273436;color:#83a598}.mute{background:#3c3836;color:#d5c4a1}
+.btn{font:inherit;font-size:13px;font-weight:500;padding:9px 16px;border-radius:7px;border:1px solid #504945;background:#3c3836;color:#ebdbb2;cursor:pointer;min-height:40px;display:inline-flex;align-items:center;justify-content:center;gap:8px;text-decoration:none;box-sizing:border-box}
+.btn:hover{color:#fbf1c7}
+.btn.pri{background:#d79921;border-color:#d79921;color:#1d2021}
+.btn.danger{background:#351a19;border-color:#cc241d;color:#fc7f6f}
+.btn.sm{min-height:32px;padding:5px 11px;font-size:12.5px}
+.in{font:inherit;font-size:13px;background:#1d2021;border:1px solid #504945;border-radius:7px;color:#ebdbb2;padding:10px 12px;box-sizing:border-box;min-height:40px;width:100%}
+.lbl{display:block;font-size:12px;color:#a89984;margin-bottom:6px}
+.muted{color:#a89984}
+.opt{display:flex;gap:12px;align-items:flex-start;padding:14px;border:1px solid #504945;border-radius:8px;font-size:13px;cursor:pointer}
+.opt.on{border-color:#d79921;background:#32302f}
+.step{display:flex;gap:12px;align-items:flex-start;padding:12px;border-radius:8px;font-size:13px}
+.step.on{background:#3c3836}
+.num{flex:0 0 26px;height:26px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:600;border:1px solid #504945;color:#bdae93}
+.done .num{background:#2f3317;border-color:#98971a;color:#b8bb26}
+.on .num{background:#d79921;border-color:#d79921;color:#1d2021}
+.side a{display:block;padding:9px 12px;border-radius:7px;color:#bdae93;text-decoration:none;font-size:14px}
+.side a.on{background:#3c3836;color:#fbf1c7}
+.chip{display:inline-block;padding:2px 8px;border-radius:5px;background:#3c3836;font-family:'JetBrains Mono',monospace;font-size:12px;color:#d5c4a1;margin:2px 4px 2px 0}
+.code{font-family:'JetBrains Mono',monospace;font-size:12.5px;line-height:1.6;background:#1d2021;border:1px solid #3c3836;border-radius:8px;padding:14px 16px;color:#ebdbb2;white-space:pre-wrap;word-break:break-all;margin:0}
+.chk{display:flex;gap:10px;align-items:center;font-size:13px;padding:6px 0}
+.pill{display:inline-flex;align-items:center;padding:6px 12px;border-radius:999px;border:1px solid #504945;font-size:12.5px;color:#d5c4a1;background:#282828;font-family:inherit;cursor:pointer;min-height:32px}
+.pill.on{border-color:#d79921;color:#fabd2f;background:#32302f}
+.dl{display:grid;grid-template-columns:180px minmax(0,1fr);gap:10px 16px;font-size:13px;margin:0}
+.dl dt{color:#a89984}.dl dd{margin:0}
+.note{padding:14px 16px;border-radius:8px;background:#1d2021;border:1px solid #3c3836;font-size:12.5px;line-height:1.55;color:#a89984}
+.note.warn{border-color:#d79921;background:#2b2516;color:#d5c4a1}
+.note.crit{border-color:#cc241d;background:#2a1a19;color:#d5c4a1}
+.chipx{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;background:#3c3836;color:#ebdbb2;font-size:12.5px;margin:2px 4px 2px 0}
+.otp{display:flex;gap:8px}.otp span{width:46px;height:54px;border:1px solid #504945;border-radius:8px;background:#1d2021;display:flex;align-items:center;justify-content:center;font-family:'JetBrains Mono',monospace;font-size:22px;color:#fbf1c7}
+.otp span.cur{border-color:#d79921;box-shadow:0 0 0 2px #3d3014}
+.codes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 18px;font-family:'JetBrains Mono',monospace;font-size:14px;color:#fbf1c7;background:#1d2021;border:1px solid #3c3836;border-radius:8px;padding:16px 20px;margin:0}
+.meter{display:flex;gap:4px}.meter i{flex:1;height:5px;border-radius:3px;background:#3c3836}.meter i.on{background:#b8bb26}
+.rule{display:flex;gap:8px;align-items:center;font-size:12.5px;color:#a89984;padding:2px 0}
+.overlay{position:absolute;inset:0;background:rgba(29,32,33,.72);display:flex;align-items:center;justify-content:center;padding:32px;box-sizing:border-box}
+</style>
+</head>
+<body>
+<div style="min-height: 1100px; display: flex; flex-wrap: wrap; font-family: Inter, system-ui, sans-serif; color: #ebdbb2; background: #1d2021">
+<nav class="nav" aria-label="Main" style="flex: 0 0 232px; box-sizing: border-box; padding: 20px 14px; border-right: 1px solid #3c3836; background: #282828; display: flex; flex-direction: column; gap: 4px">
+<div style="display: flex; align-items: center; gap: 10px; padding: 4px 8px 20px">
+<svg width="30" height="30" viewBox="18 26 84 78" aria-hidden="true"><path d="M35.75 60.00 47.88 67.00 35.75 74.00 23.63 67.00Z" fill="#ebdbb2"/><path d="M23.63 67.00 35.75 74.00 35.75 88.00 23.63 81.00Z" fill="#bdae93"/><path d="M35.75 74.00 47.88 67.00 47.88 81.00 35.75 88.00Z" fill="#7c6f64"/><path d="M60.00 60.00 72.12 67.00 60.00 74.00 47.88 67.00Z" fill="#ebdbb2"/><path d="M47.88 67.00 60.00 74.00 60.00 88.00 47.88 81.00Z" fill="#bdae93"/><path d="M60.00 74.00 72.12 67.00 72.12 81.00 60.00 88.00Z" fill="#7c6f64"/><path d="M84.25 60.00 96.37 67.00 84.25 74.00 72.12 67.00Z" fill="#ebdbb2"/><path d="M72.12 67.00 84.25 74.00 84.25 88.00 72.12 81.00Z" fill="#bdae93"/><path d="M84.25 74.00 96.37 67.00 96.37 81.00 84.25 88.00Z" fill="#7c6f64"/><path d="M47.88 46.00 60.00 53.00 47.88 60.00 35.75 53.00Z" fill="#ebdbb2"/><path d="M35.75 53.00 47.88 60.00 47.88 74.00 35.75 67.00Z" fill="#bdae93"/><path d="M47.88 60.00 60.00 53.00 60.00 67.00 47.88 74.00Z" fill="#7c6f64"/><path d="M72.12 46.00 84.25 53.00 72.12 60.00 60.00 53.00Z" fill="#ebdbb2"/><path d="M60.00 53.00 72.12 60.00 72.12 74.00 60.00 67.00Z" fill="#bdae93"/><path d="M72.12 60.00 84.25 53.00 84.25 67.00 72.12 74.00Z" fill="#7c6f64"/><path d="M60.00 32.00 72.12 39.00 60.00 46.00 47.88 39.00Z" fill="#fabd2f"/><path d="M47.88 39.00 60.00 46.00 60.00 60.00 47.88 53.00Z" fill="#d79921"/><path d="M60.00 46.00 72.12 39.00 72.12 53.00 60.00 60.00Z" fill="#b57614"/><path d="M24 99H96" stroke="#fe8019" stroke-width="4" stroke-linecap="round"/></svg>
+<span style="font-family: 'Space Grotesk', Inter, sans-serif; font-weight: 700; font-size: 20px; letter-spacing: -0.02em; color: #ebdbb2">olympos</span>
+</div>
+<a href="dashboard.html">Dashboard</a>
+<a href="backups.html">Backups</a>
+<a href="vaults.html">Vaults</a>
+<a href="approvals.html">Approvals <span class="badge warn">2</span></a>
+<a href="audit.html">Audit</a>
+<a href="security.html">Security</a>
+<a href="monitoring-overview.html">Monitoring</a>
+<a href="reports-list.html">Reports</a>
+<a href="settings.html" class="on">Settings</a>
+<div style="margin-top: auto; padding: 14px 10px 0; border-top: 1px solid #3c3836; font-size: 13px">
+<a href="account-security.html" style="color: #ebdbb2; text-decoration: none">yigit</a>
+<div class="muted" style="font-size: 12px; margin-top: 2px">admin · local account</div>
+</div>
+</nav>
+<main style="flex: 999 1 560px; min-width: 0; padding: 28px 32px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px">
+<header>
+<h1 style="margin: 0; font-size: 24px; font-weight: 600">Settings</h1>
+<p class="muted" style="margin: 4px 0 0; font-size: 13px">Sign-in mode <span class="mono">local</span> · Entra ID sign-in is off</p>
+</header>
+<div style="display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start">
+<nav class="side card" aria-label="Settings sections" style="flex: 0 1 200px; padding: 8px; display: flex; flex-direction: column; gap: 2px"><a href="settings.html">Access</a><a href="settings-users.html" class="on">Users</a><a href="settings.html">Notifications</a><a href="settings-email.html">Email</a><a href="settings-destinations.html">Destinations</a><a href="settings-registries.html">Registries</a><a href="settings-clusters.html">Clusters &amp; agents</a><a href="settings-synthetic.html">Synthetic monitoring</a></nav>
+<div style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; gap: 20px">
+<section class="card">
+<div style="padding: 16px 20px 6px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; align-items: center">
+<div><h2 style="margin: 0; font-size: 15px; font-weight: 600">Local users</h2>
+<div class="muted" style="font-size: 12px; margin-top: 4px">Only admins create users. Every account change is posted to <span class="mono">#platform-access</span>. Roles are set on the Access tab.</div></div>
+<a href="dialog-invite-user.html" class="btn pri" style="display: inline-flex; align-items: center; justify-content: center; text-decoration: none; box-sizing: border-box">Invite user</a>
+</div>
+<div style="display: flex; gap: 8px; padding: 10px 20px 4px; flex-wrap: wrap"><button class="pill on">All · 7</button><button class="pill">Active · 4</button><button class="pill">Needs attention · 3</button></div>
+<div style="overflow-x: auto"><table class="t">
+<thead><tr><th>User</th><th>Roles</th><th>MFA</th><th>Last sign-in</th><th>Status</th><th></th></tr></thead>
+<tbody><tr><td><div style="font-weight:500">Yiğit Başalma</div><div class="muted" style="font-size:12px"><span class="mono">yigit</span> · yigit@contoso.com</div></td><td><span class="chip">admin</span><span class="chip">vault-maker</span><span class="chip">vault-approver</span></td><td><span class="badge ok"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="#b8bb26" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.5 6.5 12 13 4.5"/></svg> TOTP</span></td><td class="mono">Today 22:41</td><td><span class="badge ok">Active</span></td><td style="text-align:right"><span class="muted" style="font-size:12px">you</span></td></tr><tr><td><div style="font-weight:500">Selin Aksoy</div><div class="muted" style="font-size:12px"><span class="mono">selin</span> · selin@contoso.com</div></td><td><span class="chip">vault-maker</span><span class="chip">vault-approver</span></td><td><span class="badge ok"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="#b8bb26" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.5 6.5 12 13 4.5"/></svg> TOTP</span></td><td class="mono">Today 18:02</td><td><span class="badge ok">Active</span></td><td style="text-align:right"><button class="btn sm">Manage</button></td></tr><tr><td><div style="font-weight:500">Mert Kaya</div><div class="muted" style="font-size:12px"><span class="mono">mert</span> · mert@contoso.com</div></td><td><span class="chip">vault-maker</span></td><td><span class="badge mute">Not set up</span></td><td class="mono">—</td><td><span class="badge info">Invited · expires in 23 h</span></td><td style="text-align:right"><button class="btn sm">New link</button></td></tr><tr><td><div style="font-weight:500">Ayşe Yılmaz</div><div class="muted" style="font-size:12px"><span class="mono">ayse</span> · cto@contoso.com</div></td><td><span class="chip">viewer</span></td><td><span class="badge ok"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="#b8bb26" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.5 6.5 12 13 4.5"/></svg> TOTP</span></td><td class="mono">Nov 02</td><td><span class="badge ok">Active</span></td><td style="text-align:right"><button class="btn sm">Manage</button></td></tr><tr><td><div style="font-weight:500">Can Demir</div><div class="muted" style="font-size:12px"><span class="mono">can</span> · can@contoso.com</div></td><td><span class="chip">operator</span></td><td><span class="badge ok"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="#b8bb26" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.5 6.5 12 13 4.5"/></svg> TOTP</span></td><td class="mono">Nov 27 09:14</td><td><span class="badge crit">Locked · 5 failed sign-ins</span></td><td style="text-align:right"><button class="btn sm">Unlock</button></td></tr><tr><td><div style="font-weight:500">Deniz Ö.</div><div class="muted" style="font-size:12px"><span class="mono">deniz</span> · deniz@contoso.com</div></td><td><span class="chip">viewer</span></td><td><span class="badge ok"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="#b8bb26" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.5 6.5 12 13 4.5"/></svg> TOTP</span></td><td class="mono">Aug 21</td><td><span class="badge warn">Stale · 100 days inactive</span></td><td style="text-align:right"><button class="btn sm">Reactivate</button></td></tr><tr><td><div style="font-weight:500">Ozan Er</div><div class="muted" style="font-size:12px"><span class="mono">ozan</span> · ozan@contoso.com</div></td><td><span class="muted">—</span></td><td><span class="badge ok"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="#b8bb26" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.5 6.5 12 13 4.5"/></svg> TOTP</span></td><td class="mono">Oct 30</td><td><span class="badge mute">Disabled · by yigit</span></td><td style="text-align:right"><button class="btn sm">Enable</button></td></tr></tbody></table></div>
+<div class="muted" style="padding: 12px 20px; font-size: 12px">Users inactive for 90 days become stale and their grants stop working until an admin reactivates them. Removed users are kept as disabled so history stays readable; usernames are never reused.</div>
+</section>
+<section class="card" style="padding: 20px 22px; display: flex; flex-direction: column; gap: 12px">
+<h2 style="margin: 0; font-size: 15px; font-weight: 600">Sign-in policy</h2>
+<dl class="dl">
+<dt>Mode</dt><dd><span class="mono">local</span> <span class="muted">· set in server config, Entra ID is off. Changing it needs <span class="mono">olympos-server auth set-mode</span> on the server.</span></dd>
+<dt>Password</dt><dd>At least 14 characters · checked against common and breached passwords · argon2id</dd>
+<dt>Two-step verification</dt><dd>Required for everyone (TOTP) · 10 recovery codes</dd>
+<dt>Lockout</dt><dd>5 failed attempts → 15 min, doubling · per-IP limit 20/min</dd>
+<dt>Sessions</dt><dd>8 h absolute · 30 min idle · all sessions end on password or MFA reset</dd>
+</dl>
+</section>
+<section class="card" style="padding: 20px 22px; display: flex; flex-direction: column; gap: 10px">
+<h2 style="margin: 0; font-size: 15px; font-weight: 600">Selin Aksoy · <span class="mono" style="font-weight:400">selin</span></h2>
+<div class="muted" style="font-size: 12.5px">Created Oct 12 by yigit · password changed Nov 03 · 2 active sessions · 8 of 10 recovery codes left</div>
+<div style="display: flex; gap: 10px; flex-wrap: wrap"><button class="btn">Reset password</button><button class="btn">Reset two-step verification</button><button class="btn">Sign out everywhere</button><button class="btn danger">Disable user</button></div>
+<div class="note">Resets create a one-time link for the user and end their sessions. You cannot reset your own account here; another admin or the server CLI must do it.</div>
+</section>
+</div>
+</div>
+</main>
+</div>
+</body>
+</html>
