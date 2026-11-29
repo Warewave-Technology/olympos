@@ -220,10 +220,11 @@ func (n *NewUser) validate() error {
 	return nil
 }
 
-// ShortDuration is a policy duration as people write it: 30m, 8h, 90d.
+// ShortDuration is a policy duration as people write it: 30m, 8h, 24h, 90d
+// (days from three on).
 func ShortDuration(d time.Duration) string {
 	switch {
-	case d >= 24*time.Hour && d%(24*time.Hour) == 0:
+	case d >= 72*time.Hour && d%(24*time.Hour) == 0:
 		return fmt.Sprintf("%dd", d/(24*time.Hour))
 	case d >= time.Hour && d%time.Hour == 0:
 		return fmt.Sprintf("%dh", d/time.Hour)

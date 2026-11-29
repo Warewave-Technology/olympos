@@ -67,6 +67,7 @@ var descriptions = map[string]string{
 	UserStale:                    "A local user did not sign in for 90 days (auth.local.inactivityStale): their grants stop authorizing.",
 	UserRecoveryCodesRegenerated: "A local user made new recovery codes; the old ones stopped working.",
 	UserRecoveryCodeUsed:         "A local user signed in with a recovery code.",
+	AuthModeChanged:              "The server started in another sign-in mode (auth.mode): the other mode's grants stopped authorizing.",
 }
 
 // IsOptIn reports whether an event type is opt-in.

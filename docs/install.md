@@ -2,8 +2,63 @@
 
 Olympos is one installation per organization: a server (on Kubernetes, this guide, or on a
 [Linux VM](install-systemd.md)) and one agent per Kubernetes cluster. Agents dial out to the server; the
-server never connects into a cluster. Sign-in uses Microsoft Entra ID and keys live in Azure Key Vault; both
-are required. To try Olympos first, without Azure, see [Getting started](getting-started.md).
+server never connects into a cluster. Keys live in Azure Key Vault, which is required. People sign in with
+**local accounts** (the default) or with **Microsoft Entra ID**: see [Choosing a sign-in mode](#choosing-a-sign-in-mode).
+To try Olympos first, without Azure, see [Getting started](getting-started.md).
+
+## Choosing a sign-in mode
+
+One installation runs exactly one sign-in mode, `auth.mode` in the server configuration:
+
+| | `local` (default) | `entra` |
+|---|---|---|
+| Who signs in | Users that Olympos admins create in *Settings › Users* | People of one Entra tenant |
+| How | Username, password (14+ characters) and a mandatory TOTP code from an authenticator app | Microsoft sign-in (Authorization Code + PKCE) |
+| Needs in Entra ID | Nothing | An app registration (below), and optionally the Graph role `User.ReadBasic.All` for people search |
+| First admin | `olympos-server user create --admin` on the server | `bootstrapAdmins` (object IDs) |
+| Password resets, lost phones | An admin (or the server CLI) issues a one-time link; there is no email | Entra ID |
+| Leavers | Disable the user; users idle for 90 days become stale | Disabled or deleted Entra accounts go stale daily (with Graph) |
+
+Choose `local` when you cannot get Entra admin consent for an app registration, or do not want Olympos to
+depend on Entra ID; choose `entra` to reuse your organization's accounts, MFA and conditional access. Grants
+are Olympos's own either way. An install upgraded from v0.4 used Entra ID and **must set `auth.mode: entra`**
+(the chart refuses to render Entra settings without a mode, and the server warns).
+
+Switching later: `olympos-server auth set-mode local|entra` checks that the new mode has an admin who can
+sign in, lists who stops being authorized, and with `--yes` writes the setting (systemd installs; with
+Helm, change `olympos.auth.mode` in your values). Nothing is deleted: the other mode's grants stay, shown as
+*inactive · other sign-in mode*, and work again if you switch back. The server records the switch
+(`auth.mode_changed`) at its next start.
+
+### The first local admin
+
+After the server is up (§2), create the first admin on the server. It prints a one-time setup link:
+
+```bash
+# Helm
+kubectl -n olympos exec deploy/olympos -- /olympos-server user create --username yigit --display-name "Yiğit Başalma" --admin
+# systemd
+sudo -u olympos olympos-server user create --username yigit --display-name "Yiğit Başalma" --admin
+```
+
+Open the link (it works once, in one browser, for 24 hours), set a password, scan the QR code with an
+authenticator app and save the 10 recovery codes.
+
+| 1. Password | 2. Authenticator | 3. Recovery codes |
+|---|---|---|
+| ![Set a password](images/local-setup-password.png) | ![Scan the QR code](images/local-setup-authenticator.png) | ![Save the recovery codes](images/local-setup-codes.png) |
+
+Then sign in with the username and password, and a code from the authenticator:
+
+| Sign in | Two-step verification |
+|---|---|
+| ![Sign in with a local account](images/local-login.png) | ![The authenticator code](images/local-login-mfa.png) |
+
+ Then sign in and invite the others in *Settings › Users*
+([Access › Local accounts](access.md#local-accounts)). The same CLI is the recovery path when every admin
+is locked out: `olympos-server user reset --username NAME --password` (or `--mfa`), `user unlock`,
+`user list`. It needs the server's configuration and identity (Key Vault), so it runs where the server runs.
+There is no default password and no email.
 
 ## 1. Prerequisites
 
@@ -14,10 +69,12 @@ are required. To try Olympos first, without Azure, see [Getting started](getting
 | User-assigned **Managed Identity** for the server | Used for Key Vault, Blob and Microsoft Graph, via Azure Workload Identity on AKS |
 | **Azure Key Vault** | Holds the KEK (RSA key), the HMAC key and every `kv://` secret |
 | **Azure Blob Storage** | Backup destination, hardened as in §4 below |
-| **Entra ID app registration** | Web platform, redirect URI `https://<publicURL>/auth/callback`, ID tokens |
+| **Entra ID app registration** | `auth.mode: entra` only. Web platform, redirect URI `https://<publicURL>/auth/callback`, ID tokens |
 | Network | Users → server `:443`; agents → server gateway `:8443` (mTLS). With native ClickHouse backups (§5), ClickHouse → server ingest `:9444` (HTTPS). Nothing else inbound. |
 
 ### Entra ID
+
+Only with `auth.mode: entra`.
 
 1. Register an app (single tenant). Add redirect URI `https://olympos.contoso.internal/auth/callback`.
 2. Create a client secret and store it in Key Vault (`olympos-oidc-client-secret`).
@@ -26,7 +83,8 @@ are required. To try Olympos first, without Azure, see [Getting started](getting
    Azure), not as this app. That identity needs the Graph app role **`User.ReadBasic.All`**, given with a
    Graph call: see [Azure prerequisites › Microsoft Graph](azure.md#microsoft-graph). It is used for the
    person search in *Settings › Access › Grant access* and the daily principal sync (disabled/deleted
-   accounts → stale grants).
+   accounts → stale grants). Without it the server still runs: the grant dialog takes an object ID typed
+   in, the daily sync is skipped, and the dashboard says so.
 4. Enterprise application → Properties → **Assignment required = Yes** and assign the people who may
    sign in. This is a second gate in front of Olympos's own grants.
 5. Note the tenant ID and client ID. Olympos validates `iss`, `tid`, `aud`, `exp`, `nbf` on every token
@@ -65,9 +123,8 @@ workloadIdentity: {enabled: true, clientID: <managed identity client id>}
 olympos:
   publicURL: https://olympos.contoso.internal
   agentGatewayURL: olympos-gw.contoso.internal:8443
-  # Sign-in mode: entra (below) or local accounts (the default; their setup
-  # lands with the rest of local accounts, #121). The chart refuses entra
-  # settings without a mode.
+  # Sign-in mode (see "Choosing a sign-in mode"): local, or entra with the
+  # entra block below. The chart refuses entra settings without a mode.
   auth: {mode: entra}
   entra:
     tenantID: <tenant guid>
