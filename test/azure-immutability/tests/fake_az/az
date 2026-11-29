@@ -49,6 +49,7 @@ COMMANDS = {
     "storage account management-policy create": {"--account-name", "--policy", "--resource-group", "-g"},
     "storage container-rm create": {"--name", "-n", "--storage-account", "--resource-group", "-g", "--enable-vlw", "--fail-on-exist",
                                     "--metadata", "--public-access"},
+    "storage container-rm delete": {"--name", "-n", "--storage-account", "--resource-group", "-g", "--yes", "-y"},
     "storage container immutability-policy create": {"--account-name", "--container-name", "-c", "--period", "--resource-group", "-g",
                                                      "--if-match", "--allow-protected-append-writes", "-w"},
     "storage container immutability-policy lock": {"--account-name", "--container-name", "-c", "--resource-group", "-g", "--if-match"},
@@ -375,6 +376,11 @@ class Az:
                 continue
             if a.get("locks"):
                 arm_error("ScopeLocked", "The scope cannot perform delete operation because of a lock.")
+            vlw = sorted(cn for cn, c in a["containers"].items() if c.get("vlw"))
+            if vlw:
+                # What Azure answered on a real account (2026-11-29), for empty containers too.
+                arm_error("AccountProtectedFromDeletion", "%s is protected from deletion.The container(s) %s have object level "
+                          "immutability enabled." % (an, ",".join(vlw)))
             for c in a["containers"].values():
                 for vs in c["blobs"].values():
                     if any(self.locked(v) for v in vs):
@@ -429,6 +435,16 @@ class Az:
         if o.get("--enable-vlw") and not a["versioning"]:
             arm_error("InvalidRequest", "Versioning must be enabled for version-level immutability.")
         a["containers"][o["--name"]] = {"vlw": bool(o.get("--enable-vlw")), "policy": None, "blobs": {}}
+
+    def c_storage_container_rm_delete(self, o):
+        self.owner()
+        a = self.account(o["--storage-account"])
+        c = a["containers"].get(o["--name"])
+        if c is None:
+            arm_error("ContainerNotFound", "The specified container does not exist.", 3)
+        if any(c["blobs"].values()):
+            arm_error("ContainerOperationFailure", "The container has blobs under an immutability policy.")
+        del a["containers"][o["--name"]]
 
     def c_storage_container_immutability_policy_create(self, o):
         self.owner()
