@@ -43,6 +43,12 @@ type Server struct {
 		TLSKeyFile  string `yaml:"tlsKeyFile"`
 	} `yaml:"listen"`
 
+	// Auth selects the sign-in mode (docs/design/local-auth.md). One install
+	// runs exactly one mode.
+	Auth Auth `yaml:"auth"`
+
+	// Entra is read only in entra mode. It stays top-level, not under auth,
+	// so configs from before v0.5 keep working (local-auth decision 6).
 	Entra struct {
 		TenantID        string `yaml:"tenantID"`
 		ClientID        string `yaml:"clientID"`
@@ -53,6 +59,7 @@ type Server struct {
 		GraphURL string `yaml:"graphURL"`
 	} `yaml:"entra"`
 
+	// BootstrapAdmins: Entra object IDs, entra mode only.
 	BootstrapAdmins []string `yaml:"bootstrapAdmins"`
 
 	KeyVault struct {
@@ -177,6 +184,29 @@ type Server struct {
 	Synthetic Synthetic `yaml:"synthetic"`
 }
 
+// Sign-in modes.
+const (
+	AuthLocal = "local"
+	AuthEntra = "entra"
+)
+
+// Auth configures sign-in.
+type Auth struct {
+	// Mode is local (default since v0.5, owner decision) or entra.
+	Mode string `yaml:"mode"`
+}
+
+// EntraIgnored reports whether Entra settings are configured although the
+// mode is local: an Entra install upgraded without auth.mode: entra
+// (local-auth decision 7). The server and check-config warn about it.
+func (c *Server) EntraIgnored() bool {
+	return c.Auth.Mode == AuthLocal && (c.Entra.TenantID != "" || c.Entra.ClientID != "" || len(c.BootstrapAdmins) > 0)
+}
+
+// EntraIgnoredWarning is the text of that warning.
+const EntraIgnoredWarning = "Entra ID settings (entra, bootstrapAdmins) are set but auth.mode is local, so Entra ID sign-in is off. " +
+	"Since v0.5 the default mode is local: set auth.mode: entra to keep signing in with Entra ID, or remove the entra settings."
+
 // Synthetic configures synthetic monitoring
 // (docs/design/synthetic-monitoring.md). Zero values take the defaults.
 type Synthetic struct {
@@ -264,6 +294,7 @@ func Load(path string) (*Server, error) {
 	envOverride(&c.PublicURL, "OLYMPOS_PUBLIC_URL")
 	envOverride(&c.Entra.ClientID, "OLYMPOS_ENTRA_CLIENT_ID")
 	envOverride(&c.Entra.TenantID, "OLYMPOS_ENTRA_TENANT_ID")
+	envOverride(&c.Auth.Mode, "OLYMPOS_AUTH_MODE")
 	if os.Getenv("OLYMPOS_DEV_MODE") == "1" {
 		c.DevMode = true
 	}
@@ -316,6 +347,7 @@ func (c *Server) defaults() {
 	def(&c.Listen.Gateway, ":8443")
 	def(&c.Listen.Metrics, ":9090")
 	def(&c.Listen.Ingest, ":9444")
+	def(&c.Auth.Mode, AuthLocal)
 	def(&c.Entra.AuthorityHost, "https://login.microsoftonline.com")
 	def(&c.Entra.GraphURL, "https://graph.microsoft.com")
 	def(&c.KeyVault.Provider, "azure")
@@ -413,10 +445,14 @@ func (c *Server) Validate() error {
 	if c.AgentGatewayURL == "" {
 		errs = append(errs, "agentGatewayURL is required")
 	}
-	if c.Entra.TenantID == "" || c.Entra.ClientID == "" {
-		if !c.DevMode {
-			errs = append(errs, "entra.tenantID and entra.clientID are required")
+	switch c.Auth.Mode {
+	case AuthLocal:
+	case AuthEntra:
+		if (c.Entra.TenantID == "" || c.Entra.ClientID == "") && !c.DevMode {
+			errs = append(errs, "entra.tenantID and entra.clientID are required with auth.mode: entra")
 		}
+	default:
+		errs = append(errs, fmt.Sprintf("auth.mode must be local or entra, not %q", c.Auth.Mode))
 	}
 	if c.KeyVault.Provider == "local" && !c.DevMode {
 		errs = append(errs, "keyVault.provider=local is only allowed with devMode")

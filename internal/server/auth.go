@@ -100,6 +100,15 @@ type Claims struct {
 	PreferredUsername string `json:"preferred_username"`
 	Nonce             string `json:"nonce"`
 	NotBefore         *int64 `json:"nbf"`
+	// IdentityProvider (idp) is present when the user signed in at another
+	// identity provider than the token's issuer: B2B guests and personal
+	// Microsoft accounts.
+	IdentityProvider string `json:"idp"`
+}
+
+// Guest reports whether the token is a guest's: its idp is not the issuer.
+func (c *Claims) Guest() bool {
+	return c.IdentityProvider != "" && !strings.EqualFold(strings.TrimRight(c.IdentityProvider, "/"), strings.TrimRight(c.Issuer, "/"))
 }
 
 // ErrForeignTenant is returned when tid/iss do not match the configured tenant.
@@ -219,17 +228,29 @@ func (s *Server) handleCallback(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/login?error=token", http.StatusFound)
 		return
 	}
-	s.completeLogin(w, r, authz.Principal{
-		TenantID: claims.TenantID, ObjectID: claims.ObjectID, UPN: claims.PreferredUsername,
-		DisplayName: claims.Name, AccountEnabled: true,
-	}, returnTo, "entra")
+	pr := authz.Principal{TenantID: claims.TenantID, ObjectID: claims.ObjectID, UPN: claims.PreferredUsername,
+		DisplayName: claims.Name, AccountEnabled: true}
+	if claims.Guest() {
+		// Without Graph this is the only guest signal (local-auth decision
+		// 12); a member keeps whatever the directory sync stored.
+		pr.UserType = "Guest"
+	}
+	s.completeLogin(w, r, pr, returnTo, "entra")
+}
+
+// handleMode is GET /auth/mode: the SPA's sign-in page shows the form of
+// this mode only.
+func (s *Server) handleMode(w http.ResponseWriter, _ *http.Request) {
+	httpx.JSON(w, http.StatusOK, map[string]any{"mode": s.Mode, "dev_login": s.entra() && s.DevMode})
 }
 
 // completeLogin upserts the principal and starts a session if it has grants.
 func (s *Server) completeLogin(w http.ResponseWriter, r *http.Request, p authz.Principal, returnTo, method string) {
 	ctx := r.Context()
-	if _, err := authz.BootstrapAdmins(ctx, s.DB, s.TenantID, s.BootstrapAdmins); err != nil {
-		s.Log.Error("bootstrap admins", "err", err)
+	if s.entra() {
+		if _, err := authz.BootstrapAdmins(ctx, s.DB, s.TenantID, s.BootstrapAdmins); err != nil {
+			s.Log.Error("bootstrap admins", "err", err)
+		}
 	}
 	var cookie, csrf string
 	var denied bool
@@ -238,7 +259,7 @@ func (s *Server) completeLogin(w http.ResponseWriter, r *http.Request, p authz.P
 		if err != nil {
 			return err
 		}
-		subj, err := authz.LoadSubject(ctx, tx, pr.ID)
+		subj, err := authz.LoadSubject(ctx, tx, pr.ID, s.Issuer())
 		if err != nil {
 			return err
 		}
@@ -323,7 +344,7 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 				return
 			}
 		}
-		subj, err := authz.LoadSubject(ctx, s.DB, pid)
+		subj, err := authz.LoadSubject(ctx, s.DB, pid, s.Issuer())
 		if err != nil {
 			httpx.Internal(w, r, s.Log, err)
 			return

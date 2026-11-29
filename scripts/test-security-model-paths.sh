@@ -64,6 +64,13 @@ manifest=$(git rev-parse --short HEAD)
 git tag v1.3.1
 expect fail v1.3.1 "$manifest"
 
+# Sign-in and authorization (local accounts, #121) are on the list.
+git tag v1.3.2-rc.1
+change internal/server/auth_local.go
+signin=$(git rev-parse --short HEAD)
+git tag v1.3.2
+expect fail v1.3.2 "$signin"
+
 # No RC at all.
 change deploy/helm/olympos-agent/templates/clusterrole.yaml
 git tag v1.4.0

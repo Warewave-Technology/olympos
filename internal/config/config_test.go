@@ -178,3 +178,64 @@ func TestIngestHost(t *testing.T) {
 		}
 	}
 }
+
+// auth.mode defaults to local (owner decision, v0.5); entra needs the tenant
+// and client IDs, local does not; any other value refuses to start.
+func TestAuthMode(t *testing.T) {
+	c := &Server{PublicURL: "https://olympos.example", AgentGatewayURL: "gw.example:8443"}
+	c.KeyVault.Name = "kv"
+	c.defaults()
+	if c.Auth.Mode != AuthLocal {
+		t.Fatalf("default mode %q, want local", c.Auth.Mode)
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("local mode needs no Entra settings: %v", err)
+	}
+	if c.EntraIgnored() {
+		t.Fatal("no Entra settings: nothing is ignored")
+	}
+	c.Auth.Mode = AuthEntra
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "entra.tenantID and entra.clientID are required with auth.mode: entra") {
+		t.Fatalf("entra mode without tenant: %v", err)
+	}
+	c.Entra.TenantID, c.Entra.ClientID = "tenant", "client"
+	if err := c.Validate(); err != nil {
+		t.Fatalf("entra mode with tenant and client: %v", err)
+	}
+	if c.EntraIgnored() {
+		t.Fatal("entra mode: the Entra settings are used")
+	}
+	for _, m := range []string{"Local", "oidc", "both"} {
+		c.Auth.Mode = m
+		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "auth.mode must be local or entra") {
+			t.Fatalf("mode %q: %v", m, err)
+		}
+	}
+}
+
+// An Entra install upgraded to v0.5 without auth.mode is in local mode; the
+// server and check-config warn about it (local-auth decision 7).
+func TestEntraIgnoredInLocalMode(t *testing.T) {
+	for _, doc := range []string{
+		"entra:\n  tenantID: t\n  clientID: c\n",
+		"entra:\n  clientID: c\n",
+		"bootstrapAdmins: [9a2f]\n",
+	} {
+		c := &Server{}
+		if err := yaml.Unmarshal([]byte(doc), c); err != nil {
+			t.Fatal(err)
+		}
+		c.defaults()
+		if !c.EntraIgnored() {
+			t.Fatalf("%q in local mode: want the warning", doc)
+		}
+	}
+	c := &Server{}
+	if err := yaml.Unmarshal([]byte("auth:\n  mode: entra\nentra:\n  tenantID: t\n"), c); err != nil {
+		t.Fatal(err)
+	}
+	c.defaults()
+	if c.Auth.Mode != AuthEntra || c.EntraIgnored() {
+		t.Fatalf("explicit entra mode: %+v", c.Auth)
+	}
+}

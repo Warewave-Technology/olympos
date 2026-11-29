@@ -98,7 +98,10 @@ the security model when a commit since the previous final release touches one of
 `internal/backup/native.go` (the worker's native run: the credential's scope, the signed manifest, the objects' tags),
 `internal/backup/native_chain.go` (an incremental's base chain: what its credential reads and which stored objects it is served),
 `internal/app/ingest.go` (the ingest endpoint's listener: its TLS and timeouts), `internal/blob/fs.go` (the NFS
-writer, whose `SetTags` rewrites the tags of stored backups), the agent chart's RBAC templates (`clusterrole.yaml`, `bench.yaml`), or its runtime detection templates
+writer, whose `SetTags` rewrites the tags of stored backups), sign-in and authorization (`internal/authz/`,
+`internal/localauth/`, `internal/approvals/rules.go` (maker ≠ checker), `internal/server/auth.go`,
+`internal/server/auth_local.go`, `internal/server/access.go` (grants), and the server chart's
+`templates/config.yaml`, which settles the sign-in mode), the agent chart's RBAC templates (`clusterrole.yaml`, `bench.yaml`), or its runtime detection templates
 (`runtime.yaml`, the privileged Falco DaemonSet and the agent's Role; `_runtime-config.tpl`, what Falco emits and
 which runtime sockets it may use).
 CI labels such pull requests `security-model`. Such a release:

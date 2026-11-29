@@ -65,6 +65,7 @@ log "configure and start the service (gateway reachable from kind at $gw:8443)"
 cat > /etc/olympos/config.yaml <<YAML
 olympos:
   devMode: true
+  auth: {mode: entra}   # the dev login emulates Entra ID
   publicURL: $URL
   agentGatewayURL: $gw:8443
   bootstrapAdmins: ["$ADMIN"]

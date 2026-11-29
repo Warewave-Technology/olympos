@@ -32,11 +32,17 @@ type Me struct {
 	Permissions map[string]any  `json:"permissions"`
 	CSRFToken   string          `json:"csrf_token"`
 	DevMode     bool            `json:"dev_mode"`
+	// AuthMode is the install's sign-in mode, local or entra.
+	AuthMode string `json:"auth_mode"`
+	// DirectoryUnavailable: entra mode without the Graph permission, so the
+	// grant dialog takes a typed object ID instead of a search.
+	DirectoryUnavailable bool `json:"directory_unavailable"`
 }
 
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	subj := httpx.Subject(r)
-	me := Me{Principal: subj.Principal, IsGuest: subj.Principal.IsGuest(), Roles: subj.Roles(), Grants: []meGrant{}, DevMode: s.DevMode}
+	me := Me{Principal: subj.Principal, IsGuest: subj.Principal.IsGuest(), Roles: subj.Roles(), Grants: []meGrant{}, DevMode: s.DevMode,
+		AuthMode: s.Mode, DirectoryUnavailable: s.entra() && s.directoryDown.Load()}
 	for _, g := range subj.Grants {
 		if !g.Stale {
 			me.Grants = append(me.Grants, meGrant{Role: g.Role, Scope: g.Scope.String()})
@@ -62,7 +68,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListGrants(w http.ResponseWriter, r *http.Request) {
-	gs, err := authz.ListGrants(r.Context(), s.DB)
+	gs, err := authz.ListGrants(r.Context(), s.DB, s.Issuer())
 	if err != nil {
 		httpx.Internal(w, r, s.Log, err)
 		return
@@ -78,10 +84,13 @@ func (s *Server) handleListGrants(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]any{"items": out})
 }
 
+// createGrantReq names the person by Entra object ID (entra mode) or by
+// principal ID (local mode: a local user's principal).
 type createGrantReq struct {
-	ObjectID string   `json:"object_id"`
-	Roles    []string `json:"roles"`
-	Scope    string   `json:"scope"`
+	ObjectID    string   `json:"object_id"`
+	PrincipalID string   `json:"principal_id"`
+	Roles       []string `json:"roles"`
+	Scope       string   `json:"scope"`
 }
 
 func (s *Server) handleCreateGrant(w http.ResponseWriter, r *http.Request) {
@@ -93,10 +102,6 @@ func (s *Server) handleCreateGrant(w http.ResponseWriter, r *http.Request) {
 	var req createGrantReq
 	if err := httpx.Decode(r, &req); err != nil {
 		httpx.Error(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if _, err := uuid.Parse(req.ObjectID); err != nil {
-		httpx.FieldErrors(w, "invalid grant", map[string]string{"object_id": "Pick a person from the directory search."})
 		return
 	}
 	if len(req.Roles) == 0 {
@@ -117,27 +122,27 @@ func (s *Server) handleCreateGrant(w http.ResponseWriter, r *http.Request) {
 		httpx.FieldErrors(w, "invalid grant", map[string]string{"scope": err.Error()})
 		return
 	}
-	// Always resolve the person from the directory: object ID is the key,
-	// and userType decides the guest rule. Never trust client-sent names.
-	du, err := s.Directory.Get(r.Context(), req.ObjectID)
-	if errors.Is(err, ErrUserNotFound) {
-		httpx.FieldErrors(w, "invalid grant", map[string]string{"object_id": "This person was not found in Entra ID."})
-		return
-	}
+	person, fieldErr, err := s.grantee(r, req)
 	if err != nil {
 		httpx.Internal(w, r, s.Log, err)
 		return
 	}
-	if !du.AccountEnabled {
-		httpx.FieldErrors(w, "invalid grant", map[string]string{"object_id": "This account is disabled in Entra ID."})
+	if fieldErr != "" {
+		field := "object_id"
+		if !s.entra() {
+			field = "principal_id"
+		}
+		httpx.FieldErrors(w, "invalid grant", map[string]string{field: fieldErr})
 		return
 	}
 	var ids []uuid.UUID
 	err = store.Tx(r.Context(), s.DB, func(tx pgx.Tx) error {
-		p, err := authz.UpsertPrincipal(r.Context(), tx, authz.Principal{TenantID: s.TenantID, ObjectID: du.ObjectID, UPN: du.UPN,
-			DisplayName: du.DisplayName, UserType: du.UserType, AccountEnabled: du.AccountEnabled})
-		if err != nil {
-			return err
+		p := person
+		if s.entra() {
+			var err error
+			if p, err = authz.UpsertPrincipal(r.Context(), tx, person); err != nil {
+				return err
+			}
 		}
 		for _, ro := range roles {
 			id, err := authz.CreateGrant(r.Context(), tx, p, ro, scope, httpx.ActorID(r))
@@ -146,7 +151,8 @@ func (s *Server) handleCreateGrant(w http.ResponseWriter, r *http.Request) {
 			}
 			ids = append(ids, id)
 			if err := httpx.Record(r, tx, "grant.created", "grant", id.String(), nil, map[string]any{
-				"principal_object_id": p.ObjectID, "principal": p.DisplayName, "role": ro, "scope": scope.String()}); err != nil {
+				"principal_object_id": p.ObjectID, "principal_issuer": p.Issuer, "principal_subject": p.Subject,
+				"principal": p.DisplayName, "role": ro, "scope": scope.String()}); err != nil {
 				return err
 			}
 			if err := notify.Emit(r.Context(), tx, notify.Event{Type: notify.GrantChanged, Key: "grant.changed:created:" + id.String(),
@@ -183,21 +189,26 @@ func (s *Server) handleRevokeGrant(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		// Never leave Olympos without an admin.
-		var admins int
-		if err := tx.QueryRow(r.Context(), `SELECT count(*) FROM grants g JOIN principals p ON p.id = g.principal_id
-			WHERE g.role = 'admin' AND g.scope_selector = 'all' AND g.revoked_at IS NULL AND NOT g.stale AND p.account_enabled`).Scan(&admins); err != nil {
-			return err
-		}
-		if admins == 0 {
-			return errLastAdmin
-		}
-		p, err := authz.GetPrincipal(r.Context(), tx, pid)
+		// Revoking an inactive grant of the other sign-in mode never leaves
+		// this mode without an admin.
+		p0, err := authz.GetPrincipal(r.Context(), tx, pid)
 		if err != nil {
 			return err
 		}
+		// Never leave Olympos without an admin.
+		var admins int
+		if err := tx.QueryRow(r.Context(), `SELECT count(*) FROM grants g JOIN principals p ON p.id = g.principal_id
+			WHERE g.role = 'admin' AND g.scope_selector = 'all' AND g.revoked_at IS NULL AND NOT g.stale AND p.account_enabled
+			  AND p.issuer = $1`, s.Issuer()).Scan(&admins); err != nil {
+			return err
+		}
+		if admins == 0 && p0.Issuer == s.Issuer() {
+			return errLastAdmin
+		}
+		p := p0
 		if err := httpx.Record(r, tx, "grant.revoked", "grant", id.String(), nil, map[string]any{
-			"principal_object_id": p.ObjectID, "principal": p.DisplayName, "role": role}); err != nil {
+			"principal_object_id": p.ObjectID, "principal_issuer": p.Issuer, "principal_subject": p.Subject,
+			"principal": p.DisplayName, "role": role}); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(r.Context(), `DELETE FROM sessions WHERE principal_id = $1 AND NOT EXISTS
@@ -222,6 +233,48 @@ func (s *Server) handleRevokeGrant(w http.ResponseWriter, r *http.Request) {
 
 var errLastAdmin = errors.New("last admin")
 
+// grantee resolves the person a new grant is for. Entra mode: always from
+// the directory by object ID (never trusting client-sent names; userType
+// decides the guest rule), or, while Graph is unavailable, by the typed
+// object ID alone (local-auth decision 12). Local mode: an existing local
+// principal. fieldErr is a message for the person field.
+func (s *Server) grantee(r *http.Request, req createGrantReq) (p authz.Principal, fieldErr string, err error) {
+	if !s.entra() {
+		id, perr := uuid.Parse(req.PrincipalID)
+		if perr != nil {
+			return p, "Pick a local user.", nil
+		}
+		p, err = authz.GetPrincipal(r.Context(), s.DB, id)
+		switch {
+		case errors.Is(err, store.ErrNotFound) || (err == nil && p.Issuer != authz.IssuerLocal):
+			return p, "This local user does not exist.", nil
+		case err != nil:
+			return p, "", err
+		case !p.AccountEnabled:
+			return p, "This local user is disabled or stale.", nil
+		}
+		return p, "", nil
+	}
+	if _, perr := uuid.Parse(req.ObjectID); perr != nil {
+		return p, "Pick a person from the directory search.", nil
+	}
+	du, err := s.Directory.Get(r.Context(), req.ObjectID)
+	switch {
+	case errors.Is(err, ErrUserNotFound):
+		return p, "This person was not found in Entra ID.", nil
+	case errors.Is(err, ErrDirectoryUnavailable):
+		s.setDirectoryDown(true, err)
+		// Names and the guest flag arrive with the person's first sign-in.
+		return authz.Principal{TenantID: s.TenantID, ObjectID: strings.ToLower(req.ObjectID), AccountEnabled: true}, "", nil
+	case err != nil:
+		return p, "", err
+	case !du.AccountEnabled:
+		return p, "This account is disabled in Entra ID.", nil
+	}
+	return authz.Principal{TenantID: s.TenantID, ObjectID: du.ObjectID, UPN: du.UPN, DisplayName: du.DisplayName,
+		UserType: du.UserType, AccountEnabled: du.AccountEnabled}, "", nil
+}
+
 func (s *Server) handlePrincipalSearch(w http.ResponseWriter, r *http.Request) {
 	if !httpx.Subject(r).CanGlobal(authz.PermAdmin) {
 		httpx.Forbidden(w, "")
@@ -232,7 +285,20 @@ func (s *Server) handlePrincipalSearch(w http.ResponseWriter, r *http.Request) {
 		httpx.JSON(w, http.StatusOK, map[string]any{"items": []DirectoryUser{}})
 		return
 	}
+	if !s.entra() {
+		httpx.JSON(w, http.StatusOK, map[string]any{"items": []DirectoryUser{}})
+		return
+	}
+	if s.directoryDown.Load() {
+		httpx.JSON(w, http.StatusOK, map[string]any{"items": []DirectoryUser{}, "directory_unavailable": true})
+		return
+	}
 	users, err := s.Directory.Search(r.Context(), q)
+	if errors.Is(err, ErrDirectoryUnavailable) {
+		s.setDirectoryDown(true, err)
+		httpx.JSON(w, http.StatusOK, map[string]any{"items": []DirectoryUser{}, "directory_unavailable": true})
+		return
+	}
 	if err != nil {
 		s.Log.Warn("directory search", "err", err)
 		httpx.Error(w, http.StatusBadGateway, "Entra ID directory search failed; check the Graph permission User.ReadBasic.All")

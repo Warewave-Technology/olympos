@@ -111,3 +111,23 @@ func TestSafeReturnTo(t *testing.T) {
 		}
 	}
 }
+
+// A guest's ID token carries an idp other than its issuer; a member's has
+// none (or the issuer itself). Without Graph it is the guest signal.
+func TestClaimsGuest(t *testing.T) {
+	iss := "https://login.microsoftonline.com/" + tenantA + "/v2.0"
+	for _, c := range []struct {
+		idp   string
+		guest bool
+	}{
+		{"", false},
+		{iss, false},
+		{iss + "/", false},
+		{"https://sts.windows.net/" + tenantB + "/", true},
+		{"live.com", true},
+	} {
+		if got := (&Claims{Issuer: iss, IdentityProvider: c.idp}).Guest(); got != c.guest {
+			t.Errorf("idp %q: guest %v, want %v", c.idp, got, c.guest)
+		}
+	}
+}

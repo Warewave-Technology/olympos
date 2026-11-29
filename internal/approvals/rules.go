@@ -36,7 +36,7 @@ func msgsFor(what string) ruleMsgs {
 // DecideRule applies the maker/checker rule to approve and reject a request
 // of kind what (e.g. "change request", "restore request"):
 //   - the request must be pending and not past expiresAt;
-//   - the checker MUST NOT be the maker, compared by (tenant_id, object_id).
+//   - the checker MUST NOT be the maker, compared by principal ID.
 //     No role bypasses this, admin included;
 //   - guests never approve, whatever allowed says;
 //   - allowed, the caller's own permission check, must hold.

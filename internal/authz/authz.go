@@ -1,5 +1,8 @@
 // Package authz implements principals, grants and scope checks (SPEC §3.2).
-// Grants are stored in Olympos by Entra object ID; group claims are ignored.
+// A principal is (issuer, subject): an Entra user or a local user
+// (docs/design/local-auth.md §2). Grants are stored in Olympos per
+// principal; group claims are ignored. Only principals of the active issuer
+// (the install's sign-in mode) are authorized.
 package authz
 
 import (
@@ -69,9 +72,21 @@ var rolePerms = map[Role][]Permission{
 	RoleSyntheticEditor: {PermRead, PermSyntheticEdit},
 }
 
-// Principal is an Entra user identified by (tenant_id, object_id).
+// IssuerLocal is the issuer of local users; their subject is the local
+// user's ID, never the username.
+const IssuerLocal = "local"
+
+// EntraIssuer is the issuer of the users of an Entra tenant; their subject
+// is the object ID.
+func EntraIssuer(tenantID string) string { return "entra:" + strings.ToLower(tenantID) }
+
+// Principal is a person identified by (issuer, subject). TenantID and
+// ObjectID are the Entra identifiers, empty for local users; the database
+// keeps them until v0.6.
 type Principal struct {
 	ID             uuid.UUID `json:"id"`
+	Issuer         string    `json:"issuer"`
+	Subject        string    `json:"subject"`
 	TenantID       string    `json:"tenant_id"`
 	ObjectID       string    `json:"object_id"`
 	UPN            string    `json:"upn"`
@@ -85,9 +100,11 @@ func (p Principal) IsGuest() bool {
 	return strings.EqualFold(p.UserType, "Guest") || strings.Contains(strings.ToUpper(p.UPN), "#EXT#")
 }
 
-// SameAs compares principals by tenant + object ID (maker/checker rule).
+// SameAs compares principals by principal ID (maker/checker rule). One
+// (issuer, subject) has exactly one principal, and only one issuer is
+// active at a time.
 func (p Principal) SameAs(o Principal) bool {
-	return strings.EqualFold(p.TenantID, o.TenantID) && strings.EqualFold(p.ObjectID, o.ObjectID)
+	return p.ID != uuid.Nil && p.ID == o.ID
 }
 
 // Scope is a parsed scope selector: "all" or a Kubernetes label selector over
@@ -137,13 +154,22 @@ type Grant struct {
 }
 
 // Subject is an authenticated principal with its active grants.
+// ActiveIssuer is the issuer of the install's sign-in mode: a principal of
+// another issuer has no usable grants (local-auth decision 10).
 type Subject struct {
-	Principal Principal
-	Grants    []Grant
+	Principal    Principal
+	Grants       []Grant
+	ActiveIssuer string
+}
+
+// OtherIssuer reports whether the principal belongs to the other sign-in
+// mode, so that none of its grants authorize.
+func (s *Subject) OtherIssuer() bool {
+	return s.ActiveIssuer == "" || s.Principal.Issuer != s.ActiveIssuer
 }
 
 func (s *Subject) usable(g Grant) bool {
-	if g.Stale || !s.Principal.AccountEnabled {
+	if g.Stale || !s.Principal.AccountEnabled || s.OtherIssuer() {
 		return false
 	}
 	return true

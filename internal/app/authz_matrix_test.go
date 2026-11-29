@@ -183,7 +183,7 @@ func wiredHandlerYAML(t *testing.T, db *store.DB, extra string) http.Handler {
 	d := &Deps{Cfg: cfg, Log: log, DB: db, KV: kv, Envelope: &secrets.Envelope{KV: kv}, HMAC: fp, CA: pki.NewForTest()}
 	d.Gateway = gateway.New(db, d.CA, log)
 	d.Inventory = &inventory.Service{DB: db, Log: log}
-	srv := &server.Server{DB: db, Log: log, TenantID: matrixTenant, DevMode: true, InsecureCookies: true,
+	srv := &server.Server{DB: db, Log: log, Mode: config.AuthEntra, TenantID: matrixTenant, DevMode: true, InsecureCookies: true,
 		Directory: server.LocalDirectory{DB: db}, SPA: fstest.MapFS{"index.html": {Data: []byte("spa")}}}
 	srv.Modules = append(srv.Modules, &inventory.API{DB: db, Log: log, Gateway: d.Gateway, CA: d.CA, GatewayURL: "gw.test:8443"})
 	for _, f := range moduleFactories {

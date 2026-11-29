@@ -13,7 +13,7 @@ import (
 )
 
 func subject(p authz.Principal, grants ...string) *authz.Subject {
-	s := &authz.Subject{Principal: p}
+	s := &authz.Subject{Principal: p, ActiveIssuer: p.Issuer}
 	for _, g := range grants {
 		role, scope, ok := strings.Cut(g, "@")
 		if !ok {
@@ -29,7 +29,7 @@ func subject(p authz.Principal, grants ...string) *authz.Subject {
 }
 
 func principal(name, userType string) authz.Principal {
-	return authz.Principal{ID: uuid.New(), TenantID: "tenant-a", ObjectID: uuid.NewString(), UPN: name + "@contoso.com",
+	return authz.Principal{ID: uuid.New(), Issuer: authz.EntraIssuer("tenant-a"), TenantID: "tenant-a", ObjectID: uuid.NewString(), UPN: name + "@contoso.com",
 		DisplayName: name, UserType: userType, AccountEnabled: true}
 }
 
@@ -104,11 +104,12 @@ func TestCheckDecide(t *testing.T) {
 	if de := deny(t, CheckDecide(subject(maker, "admin"), maker, two, StatusPending, exp, now)); de.Reason != approvals.ReasonOwnRequest {
 		t.Fatalf("maker = checker: %+v", de)
 	}
-	// Same person, another principal row (compared by tenant + object id).
+	// Same person with refreshed snapshots: compared by principal ID, which
+	// is unique per (issuer, subject).
 	alias := maker
-	alias.ID = uuid.New()
+	alias.UPN, alias.DisplayName = "ada.renamed@contoso.com", "Ada Renamed"
 	if de := deny(t, CheckDecide(subject(alias, "admin"), maker, two, StatusPending, exp, now)); de.Reason != approvals.ReasonOwnRequest {
-		t.Fatalf("maker under another row: %+v", de)
+		t.Fatalf("maker with other snapshots: %+v", de)
 	}
 	// operate on one cluster only is not enough, read is not enough.
 	for _, s := range []*authz.Subject{

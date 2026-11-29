@@ -89,7 +89,8 @@ Logs go to journald: `journalctl -u olympos-server` (JSON lines, secrets redacte
 ## 4. Configure
 
 Edit `/etc/olympos/config.yaml` (every key: [Configuration](configuration.md)): at least `publicURL`,
-`agentGatewayURL`, `entra`, `bootstrapAdmins`, `keyVault`. Then:
+`agentGatewayURL`, `auth.mode`, `keyVault`, and for Entra ID sign-in (`auth.mode: entra`) `entra` and
+`bootstrapAdmins`. Then:
 
 ```bash
 sudo -u olympos olympos-server check-config -db    # validates files, tools and the database login
