@@ -18,6 +18,8 @@ regexes = [
   '''^AKIAQ3VZ7RMXK2JWDTPL$''',
   # internal/sensitive/sensitive_test.go
   '''^ghp_R4nd0mCanaryT0kenV4lue0123456789abXy$''',
+  # internal/sensitive/cmdline_test.go: the curl -u case of the redaction table
+  '''^admin:" \+ x \+ "$''',
   # internal/agent/sensitive_test.go, test/e2e/m5_sensitive_test.go: a PEM canary
   '''^-----BEGIN RSA PRIVATE KEY-----(\\n|\n)MIIEpAIBAAKCAQEA3Tz2mr7SZiAMfQyuvBjM2''',
   # internal/audit/testdata/kubescape-failure.log

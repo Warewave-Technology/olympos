@@ -188,7 +188,8 @@ Every step happens before anything leaves the cluster, in this order.
    ancestor names. The redaction uses the sensitive-data engine (the gitleaks rules embedded in the agent, §13.5),
    plus argument rules:
    - value flags: `-p<value>` and `-p <value>` for `mysql`/`mysqldump`/`mariadb`; `--password`, `--passwd`,
-     `--token`, `--secret`, `--api-key` and `--client-secret`, each as `=<value>` or `<value>`;
+     `--token`, `--secret`, `--api-key`, `--client-secret`, `--pass` and any other option with a sensitive name,
+     each as `=<value>` or `<value>`; the password of `user:password` after `-u`, `--user` and `--proxy-user`;
    - headers: `Authorization:`, `Proxy-Authorization:`, `Cookie:` and `Set-Cookie:` inside `-H`/`--header`;
    - userinfo in URLs: `scheme://user:pass@host` becomes `scheme://user:•••@host`;
    - query strings: values of `token`, `sig`, `signature`, `password`, `key` and `secret`;
@@ -198,7 +199,8 @@ Every step happens before anything leaves the cluster, in this order.
    A redacted value becomes `•••`. A field longer than 1 KiB after redaction is cut at 1 KiB and marked
    truncated.
 5. **Collapse.** Identical events within 60 s become one, with a count. "Identical" means the same workload, rule,
-   redacted command and parent.
+   redacted command and parent. The first one is sent at once, so that collapsing never delays an alert. When
+   its 60 s window ends, the latest of the identical events that followed is sent with their number as `count`.
 6. **Cap.** The default cap is 600 events per minute per cluster (`runtime.maxEventsPerMinute`). Events over the
    cap are counted per rule (`dropped`) and sent as a counter, never as events.
 7. **Send** a `RuntimeEventBatch` on the control stream. During a disconnect the agent keeps batches in a bounded
@@ -357,29 +359,37 @@ with a note adds the note. Notes go to the activity log.
 
 ```proto
 // AgentMessage additions
-RuntimeEventBatch runtime_events = 20;   // generation, seq, events[], counters since last batch
-SensorStatus sensor_status = 21;         // node, state, falco version, probe, rule layers, counters
-BaselineDelta baseline_delta = 22;       // workload, image digest, new (exe_path, parent_exe) pairs
+RuntimeEventBatch runtime_events = 20;   // generation, seq, events[], counters since the previous batch
+SensorStatusReport sensor_status = 21;   // every node's sensor: a full replacement, every minute and on a change
+BaselineDelta baseline_delta = 22;       // milestone G: workload, image digest, new (exe_path, parent_exe) pairs
 
 message RuntimeEvent {
-  string key = 1;                 // hash(node, time_ns, rule, pid)
+  string event_id = 1;            // hash(node, time_ns, rule, pid)
   string rule = 2;
   string priority = 3;
   int64 time_unix_nano = 4;
   repeated string tags = 5;
   string node = 6;
-  WorkloadRef workload = 7;       // from the agent's inventory
-  string pod = 8;
-  string container = 9;
-  string image_digest = 10;
-  Process process = 11;           // exe_path, name, pid, ppid, user, redacted_cmdline, truncated
-  repeated Ancestor ancestors = 12; // name, exe_path where known, redacted_cmdline for the parent only
-  map<string, string> fields = 13;  // allowlisted rule fields, redacted
-  uint32 count = 14;              // collapsed duplicates
+  string namespace = 7;           // 7-12 from the agent's inventory
+  string workload_kind = 8;
+  string workload_name = 9;
+  string pod = 10;
+  string container = 11;
+  string image_digest = 12;
+  RuntimeProcess process = 13;    // exe_path, name, pid, ppid, user, uid, redacted_cmdline, cmdline_truncated
+  repeated RuntimeAncestor ancestors = 14; // name; redacted_cmdline for the parent only
+  map<string, string> fields = 15; // fd.name, fd.sip, fd.sport, evt.type, redacted
+  uint32 count = 16;              // 1, or the collapsed duplicates
 }
 ```
 
-A proto test fails if any message gains a field named or documented as a raw command line or an environment.
+`RuntimeCounters` (in each batch) has `sent`, `collapsed`, `unmatched`, `host`, `malformed`, `dropped_by_rule` and
+`buffer_dropped`. The event's ID is `event_id`, not `key`: the proto test bans field names that contain "key".
+`Capabilities` gains `runtime`.
+
+`proto_test.go` fails if any field of the agent wire is named like a raw command line (`cmdline` or `command`
+without the `redacted_` prefix), an environment, argv or Falco's `output`. It also lists the exact fields of the
+runtime messages, so a new field must be reviewed there.
 
 ## Process baseline (off by default)
 

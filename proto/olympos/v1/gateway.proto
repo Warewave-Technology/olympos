@@ -70,6 +70,9 @@ message AgentMessage {
     BenchStatus bench_status = 9;
     BenchResultChunk bench_result = 10;
     Pong pong = 11;
+    // Runtime detection (docs/design/runtime-security.md).
+    RuntimeEventBatch runtime_events = 20;
+    SensorStatusReport sensor_status = 21;
   }
 }
 
@@ -96,6 +99,7 @@ message Capabilities {
   int32 max_tunnels = 3;
   repeated string bench_allowlist = 4;
   bool secrets_inventory = 5; // opt-in Secret inventory (F3)
+  bool runtime = 6;           // runtime detection (Falco) is enabled
 }
 
 // ---- inventory ----
@@ -359,6 +363,96 @@ message BenchResultChunk {
   bytes data = 3;
   bool last = 4;
   uint32 seq = 5;
+}
+
+// ---- runtime detection (docs/design/runtime-security.md) ----
+// The agent builds these from an allowlist of Falco's fields and redacts
+// every command line before it is set: no field carries a raw command line,
+// Falco's output text or an environment (proto_test.go).
+
+message RuntimeProcess {
+  string exe_path = 1;
+  string name = 2;
+  int64 pid = 3;
+  int64 ppid = 4;
+  string user = 5;
+  int64 uid = 6;
+  string redacted_cmdline = 7;
+  bool cmdline_truncated = 8; // cut at 1 KiB after redaction
+}
+
+// An ancestor of the process, parent first. Only the parent carries a
+// command line.
+message RuntimeAncestor {
+  string name = 1;
+  string redacted_cmdline = 2;
+  bool cmdline_truncated = 3;
+}
+
+message RuntimeEvent {
+  // hash(node, Falco's event time in ns, rule, pid): the server ingests
+  // idempotently by (cluster, event_id).
+  string event_id = 1;
+  string rule = 2;
+  string priority = 3; // Falco's priority, e.g. "Warning"
+  int64 time_unix_nano = 4;
+  repeated string tags = 5;
+  string node = 6;
+  // From the agent's inventory, not from Falco.
+  string namespace = 7;
+  string workload_kind = 8;
+  string workload_name = 9;
+  string pod = 10;
+  string container = 11;
+  string image_digest = 12;
+  RuntimeProcess process = 13;
+  repeated RuntimeAncestor ancestors = 14;
+  // Allowlisted rule fields (fd.name, fd.sip, fd.sport, evt.type), redacted.
+  map<string, string> fields = 15;
+  // 1 for an event as it happened; more for the identical events of a 60 s
+  // window collapsed into this one.
+  uint32 count = 16;
+}
+
+// Events the agent did not send as events, since the previous batch.
+message RuntimeCounters {
+  uint64 sent = 1;
+  uint64 collapsed = 2;
+  uint64 unmatched = 3; // no pod on the emitting node has the container
+  uint64 host = 4;      // container.id=host, dropped (host events are off)
+  uint64 malformed = 5;
+  map<string, uint64> dropped_by_rule = 6; // over the per-minute cap
+  uint64 buffer_dropped = 7;               // oldest, while disconnected
+}
+
+// Batches are buffered while disconnected and re-sent after a reconnect;
+// seq (1-based per generation) shows gaps.
+message RuntimeEventBatch {
+  uint64 generation = 1;
+  uint64 seq = 2;
+  repeated RuntimeEvent events = 3;
+  RuntimeCounters counters = 4;
+}
+
+message RuntimeRuleLayer {
+  string file = 1;   // e.g. olympos_rules_yaml, from Falco's metrics snapshot
+  string sha256 = 2;
+}
+
+message SensorStatus {
+  string node = 1;
+  // running | starting | driver_failed | kernel_too_old | not_scheduled | dropping
+  string state = 2;
+  string reason = 3; // a Falco log line or a pod reason; "" when running
+  string falco_version = 4;
+  string engine = 5; // e.g. modern_bpf
+  repeated RuntimeRuleLayer rule_layers = 6;
+  string kernel_version = 7;
+}
+
+// A full replacement of the cluster's sensors, every minute and on a change.
+message SensorStatusReport {
+  repeated SensorStatus sensors = 1;
 }
 
 message RequestResync {}

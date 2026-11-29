@@ -153,3 +153,64 @@ func TestProbeProtoFields(t *testing.T) {
 		t.Fatalf("RunScenario.credentials is %s, want SealedCredentials", c.Message().FullName())
 	}
 }
+
+// Runtime detection (docs/design/runtime-security.md › Protocol): no field
+// on the agent wire may carry a raw command line, an environment or Falco's
+// output text (which holds the command line). Command lines travel only as
+// redacted_cmdline, which the agent redacts before setting it, and the
+// runtime messages have exactly these fields (a new field must be reviewed
+// here).
+func TestRuntimeProtoCarriesNoRawCommandLines(t *testing.T) {
+	fd := pb.File_olympos_v1_gateway_proto
+	var walk func(m protoreflect.MessageDescriptor)
+	walk = func(m protoreflect.MessageDescriptor) {
+		fs := m.Fields()
+		for i := 0; i < fs.Len(); i++ {
+			f := fs.Get(i)
+			name := strings.ToLower(string(f.Name()))
+			if (strings.Contains(name, "cmdline") || strings.Contains(name, "command")) && !strings.HasPrefix(name, "redacted_") && name != "cmdline_truncated" {
+				t.Errorf("field %s looks like a raw command line", f.FullName())
+			}
+			for _, b := range []string{"env", "environ", "output", "argv", "args"} {
+				if name == b || strings.HasPrefix(name, b+"_") || strings.HasSuffix(name, "_"+b) {
+					t.Errorf("field %s looks like an environment or Falco output (%q)", f.FullName(), b)
+				}
+			}
+		}
+		for i := 0; i < m.Messages().Len(); i++ {
+			walk(m.Messages().Get(i))
+		}
+	}
+	for i := 0; i < fd.Messages().Len(); i++ {
+		walk(fd.Messages().Get(i))
+	}
+	want := map[string][]string{
+		"RuntimeProcess":  {"exe_path", "name", "pid", "ppid", "user", "uid", "redacted_cmdline", "cmdline_truncated"},
+		"RuntimeAncestor": {"name", "redacted_cmdline", "cmdline_truncated"},
+		"RuntimeEvent": {"event_id", "rule", "priority", "time_unix_nano", "tags", "node", "namespace", "workload_kind",
+			"workload_name", "pod", "container", "image_digest", "process", "ancestors", "fields", "count"},
+		"RuntimeCounters":    {"sent", "collapsed", "unmatched", "host", "malformed", "dropped_by_rule", "buffer_dropped"},
+		"RuntimeEventBatch":  {"generation", "seq", "events", "counters"},
+		"SensorStatus":       {"node", "state", "reason", "falco_version", "engine", "rule_layers", "kernel_version"},
+		"RuntimeRuleLayer":   {"file", "sha256"},
+		"SensorStatusReport": {"sensors"},
+	}
+	for name, fields := range want {
+		m := fd.Messages().ByName(protoreflect.Name(name))
+		if m == nil {
+			t.Fatalf("%s missing", name)
+		}
+		fs := m.Fields()
+		if fs.Len() != len(fields) {
+			t.Fatalf("%s has %d fields, want %v", name, fs.Len(), fields)
+		}
+		for i, f := range fields {
+			if got := string(fs.Get(i).Name()); got != f {
+				t.Fatalf("%s field %d is %s, want %s", name, i, got, f)
+			}
+			if fs.Get(i).Kind() == protoreflect.BytesKind {
+				t.Fatalf("%s.%s is bytes", name, f)
+			}
+		}
+	}
+}
