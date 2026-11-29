@@ -2,8 +2,10 @@
 
 Status: **design** (planned for v0.5). It is based on the owner's decisions in issue
 [#63](https://github.com/Warewave-Technology/olympos/issues/63) (milestone v0.5) and on a check in the lab
-(below). Items marked **[proposed]** are calls made in this design. They await the owner's review, and a
-review comment overrides them. Mockups: `security-runtime.html`, `security-runtime-incident.html` and
+(below). The owner approved the six calls this design first marked as proposed on 2026-11-29: least
+privilege, no runtime socket, host events off, incidents as findings, the `security-admin` role and Slack
+messages without command lines. Milestone B checked the chart in the lab ([Checked in milestone
+B](#checked-in-milestone-b-2026-11-29)). Mockups: `security-runtime.html`, `security-runtime-incident.html` and
 `security-runtime-settings.html` in this folder.
 
 The user documentation will be `docs/runtime-security.md`, written with the feature. The SPEC sections to
@@ -56,6 +58,20 @@ This affects the design in three ways:
 - Falco on a lab node sees the other processes of the developer's machine. The data stays on that machine, but
   the lab docs must say so.
 
+## Checked in milestone B (2026-11-29)
+
+The chart's DaemonSet ran on `kind-olympos-edge` (both nodes), in least-privileged mode, then was removed.
+
+| Check | Result |
+|---|---|
+| Least privilege | The modern probe loaded with `BPF`, `PERFMON`, `SYS_RESOURCE` and `SYS_PTRACE` only, read-only root filesystem, no token. Without `BPF` it fails at once: `ring buffer map type is not supported (errno: 1 | message: Operation not permitted)` |
+| TOCTOU mitigation | Needs `/sys/kernel/tracing` (read-only). On arm64 only `creat` and `open` still fail: that architecture has no such syscalls |
+| Container ID | With the `containerd` and `cri` engines on and no socket, `container.id` is the first 12 characters of the pod's `containerID`; metadata is `<NA>` |
+| Detection | Each fired, from a pod on the worker: *Terminal shell in container*, *Read sensitive file untrusted*, *Launch Package Management Process in Container*, *Outbound connection to mining pool port* (to `203.0.113.50:3333`), *Detect crypto miners using the Stratum protocol*, *Netcat Remote Code Execution in Container*, and *Redirect STDOUT/STDIN to Network Connection in Container* as Critical |
+| Shared kernel | Both Falco pods reported every one of these events, as expected. The agent keeps only the copy from the pod's own node |
+| Metrics | The snapshot has `scap.engine_name: modern_bpf`, `scap.n_drops`, `falco.version` and `falco.sha256_rules_file.*` |
+| Failure shape | A failing probe still logs `Opening 'syscall' source with modern BPF probe`, then the error and `Error: Initialization issues during scap_init`, and exits 1. The sensor state cannot rely on the "Opening" line alone |
+
 ## Components
 
 ```
@@ -81,16 +97,22 @@ This affects the design in three ways:
     identity, like kube-bench (§12.3.2). Upstream Falco images are signed too: the mirror step verifies that
     signature first.
   - `runtime.imageRepository` pulls the same digest from a mirror.
-- **Privileges** (to be checked in milestone B):
-  - **[proposed]** The least-privileged mode of the modern probe: capabilities `BPF`, `PERFMON`,
-    `SYS_RESOURCE` and `SYS_PTRACE`, not `privileged: true`.
-  - If the pinned version or a supported kernel needs more, the chart documents it as a known exception.
-  - The pod mounts host `/proc` and `/etc` read-only, plus what the probe needs under `/sys`.
-  - The lab spike used the upstream default (`privileged: true`). Least privilege is not verified yet.
-- **No container-runtime socket [proposed].** Falco's container plugin normally mounts the
+- **Privileges** (checked in milestone B):
+  - The least-privileged mode of the modern probe: capabilities `BPF`, `PERFMON`, `SYS_RESOURCE` and
+    `SYS_PTRACE`, not `privileged: true`. All other capabilities are dropped, and `allowPrivilegeEscalation` is
+    false. The container runs as root, which reading other processes' `/proc` entries needs.
+  - `runtime.privileged: true` is the documented exception, for kernels where this mode does not load.
+  - The pod mounts host `/proc`, `/etc` and `/sys/kernel/tracing` read-only. Without tracefs, the probe cannot
+    find the syscall tracepoints of its TOCTOU mitigation programs (a privileged container sees them anyway).
+  - No `hostPID`, `hostNetwork` or `hostIPC`. Without `hostPID`, Falco does not use BPF iterators at startup
+    and reads the existing processes from `/host/proc` instead.
+- **No container-runtime socket.** Falco's container plugin normally mounts the
   containerd/CRI-O/Docker sockets to read pod and image metadata. That socket is full control of every container
   on the node. Olympos does not mount it:
-  - Falco reports the container ID (from the cgroup), which needs no socket.
+  - Falco reports the container ID (from the cgroup), which needs no socket. The container plugin finds the ID
+    only for engines it has enabled. The chart enables `containerd` and `cri` with a socket path under
+    `HOST_ROOT` that cannot exist (`/host` holds only `proc` and `etc`) and disables the others. With every
+    engine off, each process is `container.id=host`.
   - The agent maps the container ID to its pod from the inventory it already has (§4.2:
     `pods.status.containerStatuses[].containerID`).
   - The lab check shows rules still fire without metadata: the second pod raised the `/etc/shadow` event with
@@ -103,19 +125,29 @@ This affects the design in three ways:
   - `json_output: true` and `json_include_output_property: false`. The rendered message contains the full
     command line, so it is never emitted.
   - `append_output` adds the same fields to every rule's output: `proc.exepath`, `proc.name`, `proc.cmdline`,
-    `proc.pid`, `proc.ppid`, `proc.aname[1..4]`, `proc.pcmdline`, `user.name`, `user.uid`, `container.id`,
-    `fd.name`, `fd.sip`, `fd.sport`, `evt.type`.
-  - The periodic metrics snapshot is on (every 5 min), for kernel drop counters.
+    `proc.pid`, `proc.ppid`, `proc.pname`, `proc.aname[2..4]`, `proc.pcmdline`, `user.name`, `user.uid`,
+    `container.id`, `fd.name`, `fd.sip`, `fd.sport`, `evt.type`.
+  - The periodic metrics snapshot is on (every 5 min), for kernel drop counters. It also carries the Falco
+    version, the engine and the SHA-256 of each rules file, which the sensor report uses.
+  - Falco reads only the chart's `falco.yaml` (`-c`), not the image's `/etc/falco/falco.yaml` or `config.d`.
+    Only stdout output is on. The webserver is off, so Falco listens on no port.
 - **Container log size.** Falco's stdout holds raw command lines on the node disk until the kubelet rotates it.
-  The DaemonSet sets small log limits where the runtime allows it.
-  This is a [residual risk](#residual-risks).
+  Kubernetes has no per-pod log limit: the size is the kubelet's `containerLogMaxSize` for the whole node. The
+  user docs (milestone H) recommend a small value on clusters with runtime detection. This is a [residual
+  risk](#residual-risks).
 - **Rules** (one ConfigMap, loaded in this order):
   1. Falco's default (stable) rules, as shipped in the pinned image.
-  2. **The Olympos rules**, versioned in this repository:
-     - incubating rules that the acceptance list needs, such as package managers in a container and outbound
-       connections to mining pool ports;
-     - priority overrides, for example a reverse shell raised to Critical;
-     - the macros the lab needs.
+  2. **The Olympos rules** (`deploy/helm/olympos-agent/files/runtime/olympos_rules.yaml`), versioned with the
+     chart:
+     - *Launch Package Management Process in Container*, copied unchanged from the incubating rules
+       (`falco-incubating-rules-6.0.1`) with its macros;
+     - *Detect crypto miners using the Stratum protocol*, copied unchanged from the sandbox rules
+       (`falco-sandbox-rules-6.2.0`);
+     - *Outbound connection to mining pool port*, Olympos's own: an outbound connection to a public address on
+       a common pool port. The sandbox rule also matches the pool's DNS name, which makes Falco send DNS
+       queries of its own, so it is not used;
+     - a priority override: *Redirect STDOUT/STDIN to Network Connection in Container*, a reverse shell, is
+       Critical instead of Notice.
   3. The baseline rule, only when `runtime.baseline.enabled` (below).
   4. An optional ConfigMap of the cluster owner's custom rules, named by `runtime.customRulesConfigMap`, in
      `olympos-runtime`.
@@ -188,7 +220,7 @@ Every step happens before anything leaves the cluster, in this order.
 
 Events with `container.id=host` come from processes on the node itself.
 
-**[proposed]** Host events are **off by default in v1**:
+Host events are **off by default in v1**:
 
 - `runtime.hostEvents: false` drops them in the agent and counts them (`host`).
 - When true, they map to the workload `node/<name>` and follow the same pipeline.
@@ -214,12 +246,16 @@ change:
 
 | State | When | Shown |
 |---|---|---|
-| `running` | Falco pod ready and its startup log has the modern probe line | Running |
-| `starting` | Pod not ready yet, under 5 min | Starting |
-| `driver_failed` | Pod not ready, or crash-looping, with a probe error in its log | Driver failed |
-| `kernel_too_old` | Node `kernelVersion` below 5.8, or no BTF reported by Falco | Kernel too old |
+| `running` | Falco container running, and its log has the modern probe line and no initialization error | Running |
+| `starting` | Not running yet, no error, under 5 min since the pod was created | Starting |
+| `driver_failed` | The container exited or restarted with an initialization error in its log, or is still not running after 5 min (the reason, such as `ImagePullBackOff`, is shown) | Driver failed |
+| `kernel_too_old` | Node `kernelVersion` below 5.8, or a BTF error in Falco's log | Kernel too old |
 | `not_scheduled` | Node has no Falco pod (taints, selectors) | Not scheduled |
-| `dropping` | The metrics snapshot shows kernel drops in the last 5 min | Dropping events |
+| `dropping` | Running, and the last metrics snapshot shows kernel drops since the one before | Dropping events |
+
+The first matching state, in the order `not_scheduled`, `kernel_too_old`, `driver_failed`, `starting`,
+`dropping`, `running`, wins. The probe line alone does not mean `running`: a failing probe logs it too (see
+[Checked in milestone B](#checked-in-milestone-b-2026-11-29)).
 
 Each report also carries the Falco version, the probe, the rule layers loaded (name and version) and the event
 counters (`sent`, `collapsed`, `dropped`, `unmatched`, `host`, `malformed`).
@@ -250,7 +286,7 @@ A node without a working sensor is never shown as "no incidents". Pages show the
 
 - **Escalation.** When an event of a higher severity joins an open or acknowledged incident, the incident
   escalates. This sends `runtime.incident_escalated`.
-- **Findings.** **[proposed]** An open or acknowledged incident is mirrored as one finding,
+- **Findings.** An open or acknowledged incident is mirrored as one finding,
   `source=runtime`, `control_id=<rule>`, with the workload as the resource. This puts it in *Needs attention* and
   in the reports (v0.6).
   - The finding resolves when the incident resolves.
@@ -278,7 +314,7 @@ A node without a working sensor is never shown as "no incidents". Pages show the
 
 ### Roles
 
-- **[proposed]** A new role, **`security-admin`**, can create, edit and delete runtime exceptions. Its cluster
+- A new role, **`security-admin`**, can create, edit and delete runtime exceptions. Its cluster
   selector must lie inside the person's scope: an exception for `all` clusters needs scope `all`, the same rule as
   synthetic scenarios.
 - `admin` can do the same.
@@ -303,7 +339,7 @@ with a note adds the note. Notes go to the activity log.
 | `runtime.exception_changed` | An exception is created, edited, deleted or expires | like `grant.changed` |
 
 - One message per open and one per escalation, never one per event.
-- **[proposed]** Messages carry the rule, severity, cluster, workload, event count and a link. They carry **no
+- Messages carry the rule, severity, cluster, workload, event count and a link. They carry **no
   command line at all**, not even a redacted one. This keeps the Slack guarantee simple to test.
 
 ### Data and retention
@@ -402,8 +438,10 @@ A proto test fails if any message gains a field named or documented as a raw com
 - **Reconnect.** Cut the agent's network for 2 min during events. Expect no duplicate incidents, and correct
   buffered and dropped counters.
 - **Sensor.** A node where Falco cannot load its probe shows *Driver failed* and raises
-  `runtime.sensor_degraded`. In the lab this is forced with a test-only value that makes one node's Falco
-  fail. How exactly is settled in milestone B.
+  `runtime.sensor_degraded`. The chart has no test-only value for this. The e2e keeps the DaemonSet off one
+  node with `runtime.nodeSelector` (that node is `not_scheduled`), then starts a pod of its own in
+  `olympos-runtime` on that node, with the DaemonSet's labels and without `CAP_BPF`. That pod fails the way
+  the lab check showed (`driver_failed`).
 
 ## Residual risks
 

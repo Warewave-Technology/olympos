@@ -233,6 +233,28 @@ Clusters that enforce image signatures with Kyverno (1.17 or later) can apply
 [deploy/kyverno/kube-bench-signature.yaml](../deploy/kyverno/kube-bench-signature.yaml): it admits pods in
 `olympos-bench` only with an image signed by an Olympos release (adjust its `glob` for your own mirror).
 
+### The Falco image
+
+Runtime detection (planned for v0.5, opt-in per cluster, `runtime.enabled`) runs `docker.io/falcosecurity/falco`,
+pinned by digest in the agent chart. Unlike kube-bench, the Falco project signs its images. Each Olympos release
+first verifies that signature (`scripts/falco-pin.sh verify`), then copies the pinned index, byte for byte, to
+`ghcr.io/warewave-technology/falco` and signs it with the release identity above.
+
+```bash
+# The digest the chart pins (also printed by scripts/falco-pin.sh print)
+D=sha256:1562a643953f938e02f47319b5214d93a235f11f646d60e9b8a516fd5a64698e
+# The Falco project's signature on the upstream image
+cosign verify docker.io/falcosecurity/falco@$D --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity https://github.com/falcosecurity/falco/.github/workflows/reusable_publish_docker.yaml@refs/tags/0.45.2
+# The Olympos release signature on the mirror
+cosign verify ghcr.io/warewave-technology/falco@$D --certificate-identity-regexp "$ID" --certificate-oidc-issuer "$ISSUER"
+```
+
+To pull from the mirror, set `runtime.imageRepository=ghcr.io/warewave-technology/falco`, or copy it with
+`cosign copy` to a registry you run. Clusters that enforce image signatures with Kyverno (1.17 or later) can
+apply [deploy/kyverno/falco-signature.yaml](../deploy/kyverno/falco-signature.yaml): it admits pods in
+`olympos-runtime` only with an image signed by an Olympos release.
+
 ## 3. Agents
 
 In the UI: **Dashboard › Add cluster** → name, labels, kube-bench opt-in → copy the generated Helm

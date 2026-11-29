@@ -37,6 +37,8 @@ paths=(
   internal/blob/fs.go
   deploy/helm/olympos-agent/templates/clusterrole.yaml
   deploy/helm/olympos-agent/templates/bench.yaml
+  deploy/helm/olympos-agent/templates/runtime.yaml
+  deploy/helm/olympos-agent/templates/_runtime-config.tpl
 )
 
 case "${1:-}" in

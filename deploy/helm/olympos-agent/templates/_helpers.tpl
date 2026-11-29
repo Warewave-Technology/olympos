@@ -46,6 +46,26 @@ than the value has no identity section and keeps managing them. */}}
 {{- $i := .Values.identity | default dict -}}
 {{- ne (toString (index $i "manageSecrets")) "false" -}}
 {{- end -}}
+{{- /* The Falco image (runtime detection). scripts/falco-pin.sh reads these
+three lines: keep each value on its own line. */}}
+{{- define "olympos-runtime.falcoRepository" -}}docker.io/falcosecurity/falco{{- end -}}
+{{- define "olympos-runtime.falcoTag" -}}0.45.2{{- end -}}
+{{- define "olympos-runtime.falcoDigest" -}}sha256:1562a643953f938e02f47319b5214d93a235f11f646d60e9b8a516fd5a64698e{{- end -}}
+{{- define "olympos-runtime.falcoImage" -}}
+{{- (.Values.runtime | default dict).imageRepository | default (include "olympos-runtime.falcoRepository" .) -}}
+:{{ include "olympos-runtime.falcoTag" . }}@{{ include "olympos-runtime.falcoDigest" . }}
+{{- end -}}
+{{- define "olympos-runtime.labels" -}}
+app.kubernetes.io/name: olympos-falco
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/version: {{ include "olympos-runtime.falcoTag" . | quote }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version }}
+{{- end -}}
+{{- define "olympos-runtime.selector" -}}
+app.kubernetes.io/name: olympos-falco
+app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end -}}
 {{- define "olympos-probe.image" -}}
 {{- $img := (.Values.probe | default dict).image | default dict -}}
 {{- $repo := $img.repository | default "ghcr.io/warewave-technology/olympos-probe" -}}
