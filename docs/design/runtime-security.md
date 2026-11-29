@@ -454,6 +454,24 @@ runtime messages, so a new field must be reviewed there.
   --previous`, `get events --field-selector involvedObject.name=…`. A suggested NetworkPolicy to isolate the pod
   is also shown. Olympos runs none of them.
 
+Milestone E built these screens:
+
+- **Runtime tab** (`/security?tab=runtime`). It has the sensor gap banner, the status pills, a severity filter and
+  search, and the incidents table. The tab badge counts the active critical incidents.
+- **Incident page** (`/security/runtime/incidents/{id}`). It shows the process tree of the latest event, the events
+  (latest 200, with their collapsed count), the Investigate commands, the notes, details and history.
+  - Acknowledge, Resolve with note and Add note appear only when the server's `can_operate` says the person may
+    operate on that cluster.
+- **Sensors page** (`/security/runtime/sensors`). It lists the clusters (enabled, sensors running, Falco and engine,
+  rule layers from the metrics snapshot, events in 24 h with the collapsed and dropped counts), the `helm upgrade`
+  line for clusters without runtime detection, and the nodes without a working sensor with what to do.
+- **Security overview.** Each cluster gets a Runtime column: the number of active incidents with a "gap N" or
+  "N crit." line, or *Off*.
+
+The rest of the mockups waits for later milestones: *Create exception* and the exceptions table (F), and the
+baseline column (G). The 24 h timeline and the NetworkPolicy suggestion are not built. At 1440 px the overview
+table is about 60 px wider than its card and scrolls.
+
 ## Acceptance and tests
 
 - **Redaction tables.** Each case must not leak its secret, `X`:

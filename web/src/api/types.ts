@@ -1494,3 +1494,108 @@ export interface InUse {
   scenarios: string[];
   credentials: string[];
 }
+
+// ---------------------------------------------------------------- runtime detection (docs/design/runtime-security.md)
+
+export type RuntimeSeverity = 'critical' | 'high' | 'medium' | 'low';
+export type RuntimeIncidentState = 'open' | 'acknowledged' | 'resolved';
+
+export interface RuntimeIncident {
+  id: string;
+  cluster_id: string;
+  cluster_name: string;
+  rule: string;
+  namespace: string;
+  workload_kind: string;
+  workload_name: string;
+  severity: RuntimeSeverity;
+  state: RuntimeIncidentState;
+  resolution?: 'manual' | 'quiet';
+  first_seen_at: string;
+  last_seen_at: string;
+  event_count: number;
+  acknowledged_at?: string;
+  acknowledged_by?: string;
+  resolved_at?: string;
+  resolved_by?: string;
+  /** The latest event's command line, redacted in the cluster. */
+  last_command: string;
+}
+
+export interface RuntimeProcess {
+  exe_path?: string;
+  name?: string;
+  pid?: number;
+  ppid?: number;
+  user?: string;
+  uid?: number;
+  redacted_cmdline?: string;
+  cmdline_truncated?: boolean;
+}
+
+export interface RuntimeAncestor {
+  name: string;
+  redacted_cmdline?: string;
+  cmdline_truncated?: boolean;
+}
+
+export interface RuntimeEvent {
+  event_id: string;
+  time: string;
+  priority: string;
+  severity: RuntimeSeverity;
+  node: string;
+  pod: string;
+  container: string;
+  image_digest: string;
+  process: RuntimeProcess;
+  ancestors: RuntimeAncestor[];
+  fields: Record<string, string>;
+  tags: string[];
+  count: number;
+}
+
+export interface RuntimeNote {
+  id: string;
+  author: string;
+  body: string;
+  created_at: string;
+}
+
+export interface RuntimeIncidentDetail {
+  incident: RuntimeIncident;
+  events: RuntimeEvent[];
+  notes: RuntimeNote[];
+  can_operate: boolean;
+}
+
+export type SensorState = 'running' | 'starting' | 'driver_failed' | 'kernel_too_old' | 'not_scheduled' | 'dropping';
+
+export interface RuntimeSensor {
+  cluster_id: string;
+  cluster_name: string;
+  node: string;
+  state: SensorState;
+  reason: string;
+  falco_version: string;
+  engine: string;
+  rule_layers: { file: string; sha256: string }[];
+  kernel_version: string;
+  state_since: string;
+  updated_at: string;
+}
+
+export interface RuntimeClusterSummary {
+  cluster_id: string;
+  cluster_name: string;
+  enabled: boolean;
+  sensors: number;
+  sensors_running: number;
+  active_incidents: number;
+  active_critical: number;
+  sent_24h: number;
+  collapsed_24h: number;
+  dropped_24h: number;
+  unmatched_24h: number;
+  dropped_by_rule_24h: Record<string, number>;
+}

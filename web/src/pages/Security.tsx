@@ -8,13 +8,15 @@ import { age, clockTime, plural, shortDigest, shortText } from '../lib/format';
 import { securityRoute } from '../router';
 import { SensitiveDataTab, useSensitiveData } from '../ui/SensitiveDataTab';
 import { SecretsTab, useSecretInventory } from '../ui/SecretsTab';
+import { RuntimeTab } from '../ui/RuntimeTab';
+import { useRuntimeClusters } from '../ui/runtime';
 import { ClusterOverview, ScopeCrumbs, ClusterOfflineNote, findCluster, resolveScope, scopeParam, useClusterList, type ClusterInfo, type OverviewRow, type Scope } from '../ui/clusterScope';
 import { DataTable, type Column } from '../ui/DataTable';
 import { Badge, EmptyState, Modal, QueryView, Tabs, sentence, useToast } from '../ui/kit';
 import { Select } from '../ui/Select';
 import { PageHead, SeverityBadge } from '../ui/status';
 
-type Tab = 'images' | 'kyverno' | 'netpol' | 'sensitive' | 'secrets';
+type Tab = 'images' | 'kyverno' | 'netpol' | 'sensitive' | 'secrets' | 'runtime';
 type Sev = '' | 'critical' | 'high';
 type StatusFilter = '' | 'attention' | 'scanned' | 'waiting';
 type KyFilter = 'failing' | 'not_ready' | 'all';
@@ -227,6 +229,8 @@ function SecurityOverview({ clusters, clustersLoading }: { clusters: ClusterInfo
   const scanAll = useScanAll();
   const q = useQuery({ queryKey: ['security-clusters'], queryFn: () => api.get<ItemList<SecurityClusterSummary>>('/security/clusters') });
   const rows = q.data?.items ?? [];
+  const rtQ = useRuntimeClusters();
+  const runtime = new Map((rtQ.data?.clusters ?? []).map((c) => [c.cluster_id, c]));
   const sum = (f: (r: SecurityClusterSummary) => number) => rows.reduce((s, r) => s + f(r), 0);
   const open = (cluster: string, tab?: Tab) => navigate({ search: { cluster, tab } });
   const columns: Column<OverviewRow<SecurityClusterSummary>>[] = [
@@ -274,6 +278,27 @@ function SecurityOverview({ clusters, clustersLoading }: { clusters: ClusterInfo
         ) : (
           <span className="muted">0</span>
         ),
+    },
+    {
+      id: 'runtime',
+      header: 'Runtime',
+      align: 'num',
+      sortValue: (r) => {
+        const c = runtime.get(r.cluster_id);
+        return c?.enabled ? c.active_critical * 1000 + c.active_incidents : -1;
+      },
+      defaultDir: 'desc',
+      cell: (r) => {
+        const c = runtime.get(r.cluster_id);
+        if (!c?.enabled) return <Badge tone="mute" title="Runtime detection is not enabled on this cluster's agent">Off</Badge>;
+        const gap = c.sensors - c.sensors_running;
+        return (
+          <button type="button" className="link-btn" title="Active runtime incidents" onClick={(e) => (e.stopPropagation(), open(r.cluster_id, 'runtime'))}>
+            <span className={`n${c.active_critical ? ' crit' : c.active_incidents ? ' warn' : ''}`}>{c.active_incidents}</span>
+            <div className={`small ${gap ? 'warn-fg' : 'muted'}`}>{gap ? `gap ${gap}` : c.active_critical ? `${c.active_critical} crit.` : 'active'}</div>
+          </button>
+        );
+      },
     },
     {
       id: 'netpol',
@@ -354,6 +379,9 @@ function SecurityDetail({ scope, clusters }: { scope: Exclude<Scope, { mode: 'ov
   const ksQ = useSecretInventory(cq);
   const ksFindings = (ksQ.data?.items ?? []).filter((x) => x.findings.some((f) => f !== 'secret.unmanaged')).length;
   const sdItems = sdQ.data?.items ?? [];
+  const rtQ = useRuntimeClusters(cq);
+  const rtActive = (rtQ.data?.clusters ?? []).reduce((s, c) => s + c.active_incidents, 0);
+  const rtCritical = (rtQ.data?.clusters ?? []).reduce((s, c) => s + c.active_critical, 0);
 
   const all = imagesQ.data?.items ?? [];
   const lastScan = all.map((i) => i.last_scanned_at).filter(Boolean).sort().pop() ?? null;
@@ -450,6 +478,7 @@ function SecurityDetail({ scope, clusters }: { scope: Exclude<Scope, { mode: 'ov
           { id: 'netpol', label: <>Network policies {noDeny.length > 0 && <Badge tone="warn">{noDeny.length} without default-deny</Badge>}</> },
           { id: 'secrets', label: <>Kubernetes secrets {ksFindings > 0 && <Badge tone="info">{ksFindings} to review</Badge>}</> },
           { id: 'sensitive', label: <>Sensitive data {sdItems.length > 0 && <Badge tone={sdItems.some((f) => f.severity === 'high') ? 'crit' : 'warn'}>{sdItems.length} in ConfigMaps</Badge>}</> },
+          { id: 'runtime', label: <>Runtime {rtCritical > 0 ? <Badge tone="crit">{rtCritical} critical</Badge> : rtActive > 0 && <Badge tone="warn">{rtActive} active</Badge>}</> },
         ]}
       />
 
@@ -467,6 +496,7 @@ function SecurityDetail({ scope, clusters }: { scope: Exclude<Scope, { mode: 'ov
       )}
       {tab === 'sensitive' && <SensitiveDataTab q={sdQ} oneCluster={one} />}
       {tab === 'secrets' && <SecretsTab q={ksQ} oneCluster={one} />}
+      {tab === 'runtime' && <RuntimeTab cluster={cq} oneCluster={one} />}
       {tab === 'netpol' && <NetpolTab q={npQ} filter={npFilter} setFilter={setNpFilter} oneCluster={one} onOpen={(n) => navigate({ to: '/security/netpol', search: { cluster: n.cluster_id, namespace: n.namespace, from } })} />}
     </>
   );

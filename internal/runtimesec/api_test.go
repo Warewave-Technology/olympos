@@ -49,13 +49,17 @@ func TestAPI(t *testing.T) {
 	}
 	id := list.Incidents[0].ID.String()
 	var detail struct {
-		Incident Incident
-		Events   []Event
-		Notes    []Note
+		Incident   Incident
+		Events     []Event
+		Notes      []Note
+		CanOperate bool `json:"can_operate"`
 	}
 	if code := viewer.Do("GET", "/api/v1/security/runtime/incidents/"+id, nil, &detail); code != 200 || len(detail.Events) != 1 ||
-		!strings.Contains(string(detail.Events[0].Process), "mysql -p•••") {
+		!strings.Contains(string(detail.Events[0].Process), "mysql -p•••") || detail.CanOperate {
 		t.Fatalf("detail %d %+v", code, detail)
+	}
+	if code := operator.Do("GET", "/api/v1/security/runtime/incidents/"+id, nil, &detail); code != 200 || !detail.CanOperate {
+		t.Fatalf("operator can_operate %v", detail.CanOperate)
 	}
 	// Out of scope: invisible.
 	if code := devOp.Do("GET", "/api/v1/security/runtime/incidents/"+id, nil, nil); code != 404 {
