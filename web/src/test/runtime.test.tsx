@@ -68,3 +68,48 @@ describe('Security › Runtime', () => {
     await waitFor(() => expect(within(table).getByText('onprem-factory-01').closest('tr')?.textContent).toMatch(/gap 2/), T);
   });
 });
+
+describe('Security › Runtime › Exceptions', () => {
+  afterEach(() => localStorage.removeItem('olympos.mock.role'));
+
+  it('lists exceptions with scope, reason, expiry and hits; expired ones as history', async () => {
+    renderApp('/security/runtime/sensors');
+    const card = await screen.findByRole('region', { name: 'Exceptions' }, T);
+    const table = await within(card).findByRole('table', {}, T);
+    expect(within(table).getByText('Argo CD talks to the API by design.')).toBeTruthy();
+    expect(within(table).getByText(/Expired 4 days ago/)).toBeTruthy();
+    expect(within(table).getByText('Never')).toBeTruthy();
+    expect(within(card).getByRole('button', { name: 'Add exception' })).toBeTruthy();
+  });
+
+  it('creates an exception from an incident and resolves the incidents it covers', async () => {
+    const user = userEvent.setup();
+    renderApp('/security?cluster=all&tab=runtime');
+    const card = await screen.findByRole('region', { name: 'Runtime incidents' }, T);
+    await user.click(await within(card).findByRole('link', { name: 'Launch Package Management Process in Container' }, T));
+    await user.click(await screen.findByRole('button', { name: 'Create exception' }, T));
+    const dlg = await screen.findByRole('dialog', { name: 'Add exception' }, T);
+    expect((within(dlg).getByLabelText('Falco rule') as HTMLInputElement).value).toBe('Launch Package Management Process in Container');
+    expect((within(dlg).getByLabelText('Clusters') as HTMLInputElement).value).toBe('olympos.io/cluster=onprem-factory-01');
+    expect((within(dlg).getByLabelText('Workload name') as HTMLInputElement).value).toBe('line-agent');
+    const add = within(dlg).getByRole('button', { name: 'Add exception' }) as HTMLButtonElement;
+    expect(add.disabled).toBe(true);
+    await user.type(within(dlg).getByLabelText('Reason'), 'The line agent installs curl at start.');
+    await user.click(add);
+    const done = await screen.findByRole('dialog', { name: 'Exception added' }, T);
+    expect(done.textContent).toMatch(/1 open incident it covers stays open/);
+    await user.click(within(done).getByRole('button', { name: 'Resolve the 1 open incident' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull(), T);
+    await screen.findByText('Resolved', {}, T);
+    expect(screen.getByText('Covered by the runtime exception: The line agent installs curl at start.')).toBeTruthy();
+  });
+
+  it('hides exception controls from an operator', async () => {
+    localStorage.setItem('olympos.mock.role', 'operator');
+    renderApp('/security/runtime/sensors');
+    const card = await screen.findByRole('region', { name: 'Exceptions' }, T);
+    await within(card).findByRole('table', {}, T);
+    expect(within(card).queryByRole('button', { name: 'Add exception' })).toBeNull();
+    expect(within(card).queryByRole('button', { name: 'Edit' })).toBeNull();
+  });
+});

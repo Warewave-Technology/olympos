@@ -9,6 +9,7 @@ import { DataTable, type Column } from '../ui/DataTable';
 import { Badge, CopyButton, EmptyState } from '../ui/kit';
 import { ENABLE_RUNTIME_COMMAND, SensorBadge, sensorHelp, useRuntimeClusters, useRuntimeSensors } from '../ui/runtime';
 import { PageHead } from '../ui/status';
+import { ExceptionsCard } from '../ui/runtimeExceptions';
 
 export function RuntimeSensorsPage() {
   const { cluster } = runtimeSensorsRoute.useSearch();
@@ -107,10 +108,10 @@ export function RuntimeSensorsPage() {
       <PageHead
         crumbs={
           <>
-            <Link to="/security">Security</Link> › <Link to="/security" search={{ cluster: cluster ?? 'all', tab: 'runtime' }}>Runtime</Link> › Sensors
+            <Link to="/security">Security</Link> › <Link to="/security" search={{ cluster: cluster ?? 'all', tab: 'runtime' }}>Runtime</Link> › Sensors and exceptions
           </>
         }
-        title="Sensors"
+        title="Sensors and exceptions"
         sub={
           <>
             Falco runs per node in <span className="mono">olympos-runtime</span>, an opt-in like kube-bench. The cluster’s Helm values turn it on, and Olympos shows its state.
@@ -169,6 +170,7 @@ export function RuntimeSensorsPage() {
           empty={<EmptyState title="No sensor gap" />}
         />
       </section>
+      <ExceptionsCard />
     </>
   );
 }

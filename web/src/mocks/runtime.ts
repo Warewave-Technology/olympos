@@ -1,7 +1,7 @@
 // DEV-ONLY fixtures and handlers for runtime detection (Security › Runtime,
 // docs/design/runtime-security.md): incidents, their events and notes, and
 // sensors with one gap. Commands are redacted as the agent sends them.
-import type { RuntimeClusterSummary, RuntimeEvent, RuntimeIncident, RuntimeNote, RuntimeSensor, SensorState } from '../api/types';
+import type { RuntimeClusterSummary, RuntimeEvent, RuntimeException, RuntimeExceptionInput, RuntimeIncident, RuntimeNote, RuntimeSensor, SensorState } from '../api/types';
 import * as db from './db';
 import type { MockReq, MockRes } from './handlers';
 
@@ -82,6 +82,49 @@ const incidents: Incident[] = [
   incident('onprem-factory-01', 'Contact K8S API Server From Container', 'medium', 'mes', 'CronJob', 'nightly-sync', 'curl -sk -H "Authorization: Bearer •••" https://10.96.0.1/api', 'sh -c /sync.sh', 'Notice', { events: 4, first: 8 * H, last: 8 * H - M }),
 ].filter((x): x is Incident => !!x);
 
+const D = 24 * H;
+const until = (ms: number) => new Date(Date.now() + ms).toISOString();
+function exception(rule: string, sel: string, ns: string, kind: string, name: string, exe: string, reason: string, by: string, expires: string | null, hits: number, last: number | null): RuntimeException {
+  return {
+    id: db.uuid(), rule, cluster_selector: sel, namespace: ns, workload_kind: kind, workload_name: name, exe_path: exe, reason, expires_at: expires, hits,
+    last_hit_at: last === null ? null : ago(last), created_by: by, created_at: ago(20 * D), updated_by: by, updated_at: ago(20 * D),
+    expired: !!expires && Date.parse(expires) < Date.now(),
+  };
+}
+const exceptions: RuntimeException[] = [
+  exception('Terminal shell in container', 'env=dev', '*', '*', '*', '', 'Developers debug in dev clusters with kubectl exec.', 'mehmet@contoso.com', until(61 * D), 312, 12 * M),
+  exception('Launch Package Management Process in Container', 'all', 'ci-runners', 'Deployment', 'gitlab-runner', '/usr/bin/apt-get', 'CI jobs install build tools.', 'ayse@contoso.com', until(23 * D), 1904, 2 * M),
+  exception('Contact K8S API Server From Container', 'olympos.io/cluster=oke-fra-erp', 'argocd', 'StatefulSet', 'argocd-application-controller', '', 'Argo CD talks to the API by design.', 'ayse@contoso.com', null, 88210, 0),
+  exception('Read sensitive file untrusted', 'all', 'backup', 'CronJob', 'legacy-tar', '', 'Old tar job reads /etc. Removed in Q3.', 'mehmet@contoso.com', ago(4 * D), 0, 12 * D),
+];
+
+function exceptionInvalid(b: Partial<RuntimeExceptionInput>): MockRes | undefined {
+  const fields: Record<string, string> = {};
+  if (!b.rule?.trim()) fields.rule = 'the Falco rule name, exactly';
+  if (!b.reason?.trim()) fields.reason = 'say why this is expected';
+  if (b.expires_at && Date.parse(b.expires_at) - Date.now() > 365 * D) fields.expires_at = 'at most 365 days from now';
+  return Object.keys(fields).length ? { status: 422, body: { error: 'invalid exception', fields } } : undefined;
+}
+
+/** A mock of the server's scope selector: "all", or comma-separated key=value pairs (the cluster name is olympos.io/cluster). */
+function selects(sel: string, clusterId: string): boolean {
+  if (sel === 'all') return true;
+  const c = db.clusters.find((x) => x.id === clusterId);
+  if (!c) return false;
+  const labels: Record<string, string> = { ...c.labels, 'olympos.io/cluster': c.name };
+  return sel.split(',').every((p) => {
+    const [k, v] = p.split('=').map((t) => t.trim());
+    return labels[k] === v;
+  });
+}
+
+function coveredBy(x: RuntimeExceptionInput): Incident[] {
+  const w = (p: string, v: string) => p === '*' || p === v;
+  return incidents.filter(
+    (i) => i.state !== 'resolved' && i.rule === x.rule && selects(x.cluster_selector, i.cluster_id) && w(x.namespace, i.namespace) && w(x.workload_kind, i.workload_kind) && w(x.workload_name, i.workload_name),
+  );
+}
+
 function sensors(): RuntimeSensor[] {
   const out: RuntimeSensor[] = [];
   for (const name of ENABLED) {
@@ -126,7 +169,7 @@ const rank = { critical: 4, high: 3, medium: 2, low: 1 };
 function act(id: string, f: (i: Incident) => MockRes | undefined): MockRes {
   const i = incidents.find((x) => x.id === id);
   if (!i) return notFound();
-  if (!db.me().permissions.operate) return { status: 403, body: { error: 'your role does not allow this action' } };
+  if (!db.me().permissions.runtime_triage) return { status: 403, body: { error: 'your role does not allow this action' } };
   return f(i) ?? ok({ incident: strip(i) });
 }
 
@@ -138,7 +181,71 @@ function note(i: Incident, body: unknown, required: boolean): MockRes | undefine
   return undefined;
 }
 
+const canExcept = () => !!db.me().permissions.runtime_exceptions;
+const exForbidden = (): MockRes => ({ status: 403, body: { error: 'your role does not allow this action' } });
+
 export const runtimeRoutes: [string, string, Handler][] = [
+  ['GET', '/security/runtime/exceptions', () => ok({ exceptions: [...exceptions].sort((a, b) => Number(a.expired) - Number(b.expired)) })],
+  [
+    'POST',
+    '/security/runtime/exceptions',
+    (req) => {
+      if (!canExcept()) return exForbidden();
+      const b = req.body as RuntimeExceptionInput;
+      const bad = exceptionInvalid(b);
+      if (bad) return bad;
+      const by = db.me().principal.upn;
+      const x: RuntimeException = { ...b, id: db.uuid(), hits: 0, last_hit_at: null, created_by: by, created_at: new Date().toISOString(), updated_by: by, updated_at: new Date().toISOString(), expired: false };
+      exceptions.push(x);
+      return ok({ exception: x, covered_open: coveredBy(x).length }, 201);
+    },
+  ],
+  [
+    'GET',
+    '/security/runtime/exceptions/:id',
+    (_r, p) => {
+      const x = exceptions.find((e) => e.id === p.id);
+      return x ? ok({ exception: x, covered_open: coveredBy(x).length }) : notFound();
+    },
+  ],
+  [
+    'PUT',
+    '/security/runtime/exceptions/:id',
+    (req, p) => {
+      if (!canExcept()) return exForbidden();
+      const x = exceptions.find((e) => e.id === p.id);
+      if (!x) return notFound();
+      const bad = exceptionInvalid(req.body);
+      if (bad) return bad;
+      Object.assign(x, req.body, { updated_by: db.me().principal.upn, updated_at: new Date().toISOString() });
+      return ok({ exception: x, covered_open: coveredBy(x).length });
+    },
+  ],
+  [
+    'DELETE',
+    '/security/runtime/exceptions/:id',
+    (_r, p) => {
+      if (!canExcept()) return exForbidden();
+      const n = exceptions.findIndex((e) => e.id === p.id);
+      if (n < 0) return notFound();
+      exceptions.splice(n, 1);
+      return { status: 204 };
+    },
+  ],
+  [
+    'POST',
+    '/security/runtime/exceptions/:id/resolve-covered',
+    (_r, p) => {
+      const x = exceptions.find((e) => e.id === p.id);
+      if (!x) return notFound();
+      const cov = coveredBy(x);
+      for (const i of cov) {
+        Object.assign(i, { state: 'resolved', resolution: 'manual', resolved_at: new Date().toISOString(), resolved_by: db.me().principal.upn });
+        i.notes.push({ id: db.uuid(), author: db.me().principal.upn, body: `Covered by the runtime exception: ${x.reason}`, created_at: new Date().toISOString() });
+      }
+      return ok({ resolved: cov.length });
+    },
+  ],
   [
     'GET',
     '/security/runtime/incidents',
@@ -157,7 +264,7 @@ export const runtimeRoutes: [string, string, Handler][] = [
     '/security/runtime/incidents/:id',
     (_req, p) => {
       const i = incidents.find((x) => x.id === p.id);
-      return i ? ok({ incident: strip(i), events: i.events, notes: i.notes, can_operate: !!db.me().permissions.operate }) : notFound();
+      return i ? ok({ incident: strip(i), events: i.events, notes: i.notes, can_operate: !!db.me().permissions.runtime_triage }) : notFound();
     },
   ],
   [

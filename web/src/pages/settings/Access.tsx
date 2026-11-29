@@ -37,7 +37,7 @@ function groupGrants(gs: Grant[]): PersonRow[] {
   return [...m.values()].map((r) => ({ ...r, grants: r.grants.sort((a, b) => order(b.role) - order(a.role)) })).sort((a, b) => personName(a.principal).localeCompare(personName(b.principal)));
 }
 
-/** "vault-approver, synthetic-editor and admin": the roles a guest account may not hold, in the role list's order. */
+/** "vault-approver, synthetic-editor, security-admin and admin": the roles a guest account may not hold, in the role list's order. */
 export function guestRolesText(roles: readonly Role[]): string {
   const r = ROLES.filter((x) => roles.includes(x));
   return r.length > 1 ? `${r.slice(0, -1).join(', ')} and ${r[r.length - 1]}` : (r[0] ?? '');

@@ -182,12 +182,13 @@ const ROLE_PRESETS: Record<string, Role[]> = {
   editor: ['viewer', 'synthetic-editor'],
   // synthetic-editor on env=staging only (SYNTHETIC_SCOPE): no scenario on all clusters
   scoped: ['viewer', 'synthetic-editor'],
+  security: ['viewer', 'security-admin'],
 };
 
 /** The synthetic-editor scope of the "scoped" preset. */
 export const SYNTHETIC_SCOPE = 'env=staging';
 
-/** Switch with localStorage.setItem('olympos.mock.role', 'viewer'|'operator'|'maker'|'approver'|'editor'|'scoped'|'admin'). */
+/** Switch with localStorage.setItem('olympos.mock.role', 'viewer'|'operator'|'maker'|'approver'|'editor'|'scoped'|'security'|'admin'). */
 function authMode(): 'local' | 'entra' {
   try {
     return localStorage.getItem('olympos.mock.authMode') === 'local' ? 'local' : 'entra';
@@ -220,6 +221,9 @@ export function me(): Me {
       admin_global: has('admin'),
       synthetic_edit: has('synthetic-editor') || has('admin'),
       synthetic_edit_global: (has('synthetic-editor') && preset !== 'scoped') || has('admin'),
+      runtime_triage: has('operator') || has('security-admin') || has('admin'),
+      runtime_exceptions: has('security-admin') || has('admin'),
+      runtime_exceptions_global: has('security-admin') || has('admin'),
     },
     csrf_token: 'mock-csrf',
     dev_mode: true,

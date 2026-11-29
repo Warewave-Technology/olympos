@@ -1,7 +1,7 @@
 // Types mirror docs/openapi.yaml (components.schemas). Keep them in sync.
 
-export type Role = 'viewer' | 'operator' | 'vault-maker' | 'vault-approver' | 'synthetic-editor' | 'admin';
-export const ROLES: Role[] = ['viewer', 'operator', 'vault-maker', 'vault-approver', 'synthetic-editor', 'admin'];
+export type Role = 'viewer' | 'operator' | 'vault-maker' | 'vault-approver' | 'synthetic-editor' | 'security-admin' | 'admin';
+export const ROLES: Role[] = ['viewer', 'operator', 'vault-maker', 'vault-approver', 'synthetic-editor', 'security-admin', 'admin'];
 
 export interface ItemList<T> {
   items: T[];
@@ -34,6 +34,12 @@ export interface Permissions {
   synthetic_edit: boolean;
   /** synthetic-editor (or admin) with scope all: scenarios that run on all clusters. */
   synthetic_edit_global: boolean;
+  /** Acknowledge and resolve runtime incidents, add notes (operator, security-admin, admin) somewhere in scope. */
+  runtime_triage?: boolean;
+  /** Create, edit and delete runtime exceptions (security-admin, admin) somewhere in scope. */
+  runtime_exceptions?: boolean;
+  /** The same with scope all: exceptions for all clusters. */
+  runtime_exceptions_global?: boolean;
 }
 export type Permission = keyof Permissions;
 
@@ -1668,4 +1674,42 @@ export interface RuntimeClusterSummary {
   dropped_24h: number;
   unmatched_24h: number;
   dropped_by_rule_24h: Record<string, number>;
+}
+
+export interface RuntimeException {
+  id: string;
+  rule: string;
+  /** "all" or a label selector over cluster labels. */
+  cluster_selector: string;
+  /** "*" for any. */
+  namespace: string;
+  workload_kind: string;
+  workload_name: string;
+  /** "" for any process. */
+  exe_path: string;
+  reason: string;
+  expires_at: string | null;
+  hits: number;
+  last_hit_at: string | null;
+  created_by: string;
+  created_at: string;
+  updated_by: string;
+  updated_at: string;
+  expired: boolean;
+}
+
+export interface RuntimeExceptionInput {
+  rule: string;
+  cluster_selector: string;
+  namespace: string;
+  workload_kind: string;
+  workload_name: string;
+  exe_path: string;
+  reason: string;
+  expires_at: string | null;
+}
+
+export interface RuntimeExceptionResult {
+  exception: RuntimeException;
+  covered_open: number;
 }
