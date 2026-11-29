@@ -89,6 +89,14 @@ built with `-tags dev`; release binaries and images reject them.
 | Key | Type | Default | Required | Description |
 |---|---|---|---|---|
 | `auth.mode` | `local` \| `entra` | `local` | no | The sign-in mode. One install runs exactly one: `local` signs in with accounts managed in Olympos (username, password and a mandatory authenticator code), `entra` with Entra ID (fill in [`entra`](#entra)). The other mode's sign-in routes do not exist, and grants of the other mode's people do not authorize (Settings › Access shows them as *inactive · other sign-in mode*). **Before v0.5 there was only Entra ID: an install upgraded from v0.4 must set `auth.mode: entra`.** While `entra` or `bootstrapAdmins` is set in local mode, the server logs a warning at start and every hour, `check-config` prints it, and the dashboard shows it under *Needs attention*. |
+| `auth.local.sessionAbsolute` | duration | `8h` | no | Local mode: a session ends this long after sign-in, 5m–24h. |
+| `auth.local.sessionIdle` | duration | `30m` | no | Local mode: a session ends after this long without a request; not longer than `sessionAbsolute`. |
+| `auth.local.inviteTTL` | duration | `24h` | no | How long a one-time setup or reset link is valid, 10m–7d. Once opened, a link must be completed within 30 minutes. |
+| `auth.local.inactivityStale` | duration | `90d` | no | A local user who has not signed in for this long becomes *stale*: their grants stop authorizing until an admin reactivates them. At least `7d`. |
+| `auth.local.maxConcurrentHashes` | int | `4` | no | How many password hashes (argon2id, 64 MiB each) may run at once, 1–64. A sign-in that finds every slot taken for 2 s is answered `429` with `Retry-After: 2`. Raise it with the server's memory. |
+| `auth.local.breachCheck` | string | — | no | Reserved for a breached-password check; not available yet, and refused when set. |
+
+Durations take Go's form (`90m`, `8h`) or whole days (`90d`).
 
 ### `experimental`
 

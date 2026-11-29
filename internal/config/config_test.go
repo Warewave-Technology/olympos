@@ -239,3 +239,30 @@ func TestEntraIgnoredInLocalMode(t *testing.T) {
 		t.Fatalf("explicit entra mode: %+v", c.Auth)
 	}
 }
+
+func TestLocalAuthSettings(t *testing.T) {
+	c := validServer()
+	if l := c.Auth.Local; l.SessionAbsolute.D() != 8*time.Hour || l.SessionIdle.D() != 30*time.Minute ||
+		l.InactivityStale.D() != 90*24*time.Hour || l.InviteTTL.D() != 24*time.Hour || l.MaxConcurrentHashes != 4 {
+		t.Fatalf("defaults %+v", l)
+	}
+	c = &Server{}
+	if err := yaml.Unmarshal([]byte("auth:\n  local:\n    inactivityStale: 30d\n    sessionIdle: 15m\n"), c); err != nil {
+		t.Fatal(err)
+	}
+	c.defaults()
+	if c.Auth.Local.InactivityStale.D() != 30*24*time.Hour || c.Auth.Local.SessionIdle.D() != 15*time.Minute {
+		t.Fatalf("parsed %+v", c.Auth.Local)
+	}
+	for _, bad := range []string{"x d", "1.5d", "-1d", "d"} {
+		if err := yaml.Unmarshal([]byte("auth:\n  local:\n    inviteTTL: \""+bad+"\"\n"), &Server{}); err == nil {
+			t.Errorf("%q must not parse", bad)
+		}
+	}
+	v := validServer()
+	v.Auth.Local.BreachCheck = "hibp"
+	v.Auth.Local.SessionIdle = v.Auth.Local.SessionAbsolute + 1
+	if err := v.Validate(); err == nil || !strings.Contains(err.Error(), "breachCheck is not available") || !strings.Contains(err.Error(), "sessionIdle") {
+		t.Fatalf("validate: %v", err)
+	}
+}

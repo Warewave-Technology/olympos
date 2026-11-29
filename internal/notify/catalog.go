@@ -52,6 +52,20 @@ var descriptions = map[string]string{
 	RuntimeIncidentEscalated: "An open runtime incident rose to High or Critical.",
 	RuntimeSensorDegraded:    "A node's runtime sensor has not been running for 10 minutes, or drops events: nothing that runs there is fully detected.",
 	RuntimeSensorRecovered:   "A node's runtime sensor runs again after a runtime.sensor_degraded alert.",
+
+	AuthLogin:                    "A local user signed in (local accounts).",
+	AuthLoginFailed:              "Failed sign-ins of local accounts, summed per username and 10 minutes (the activity log has each one).",
+	AuthLocked:                   "A local account was locked after 5 failed sign-ins (15 min, doubling up to 24 h).",
+	UserCreated:                  "An admin or the server CLI created a local user.",
+	UserInviteReissued:           "A new setup link was issued for an invited local user.",
+	UserPasswordReset:            "A local user's password was reset (their sessions ended).",
+	UserMFAReset:                 "A local user's two-step verification was reset (their sessions ended).",
+	UserDisabled:                 "A local user was disabled: sessions ended, grants stop authorizing.",
+	UserEnabled:                  "A disabled or stale local user was enabled again.",
+	UserUnlocked:                 "An admin or the server CLI unlocked a locked local account.",
+	UserStale:                    "A local user did not sign in for 90 days (auth.local.inactivityStale): their grants stop authorizing.",
+	UserRecoveryCodesRegenerated: "A local user made new recovery codes; the old ones stopped working.",
+	UserRecoveryCodeUsed:         "A local user signed in with a recovery code.",
 }
 
 // IsOptIn reports whether an event type is opt-in.
