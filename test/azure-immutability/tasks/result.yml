@@ -6,7 +6,7 @@
   ansible.builtin.set_fact:
     results: >-
       {{ results | rejectattr('id', 'equalto', r.id) | list
-         + [{'as': '', 'expected': '', 'code': '', 'detail': ''} | combine(r)
+         + [{'as': '', 'expected': '', 'code': '', 'detail': '', 'stderr': ''} | combine(r)
             | combine({'at': now_epoch | olympos_iso,
                        'observed': r.observed | default('') | regex_replace('\s*\n\s*', ' ') | trim,
                        'expected': r.expected | default('') | regex_replace('\s*\n\s*', ' ') | trim,

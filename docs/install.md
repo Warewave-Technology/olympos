@@ -453,6 +453,10 @@ container gets it either when it is created or by a migration, so it is decided 
   During the migration that policy holds every blob already in the container for its period, so keep it
   short. This has not been tried with this module.
 
+A storage account that has a container with version-level support cannot be deleted while that container
+exists, even when it is empty (`AccountProtectedFromDeletion`, seen on a real account on 2026-11-29). Delete the
+container first, which is possible only once no version in it is still under a policy.
+
 The policy is created **unlocked**. An unlocked policy already blocks deletes and overwrites. It can be
 shortened or extended (an update, which the module's `CanNotDelete` resource lock allows) and removed (a
 delete, which that lock blocks until it is lifted). The versions written under it get unlocked policies of

@@ -51,6 +51,10 @@ both lifecycle checks are decided and no lock is left:
 ansible-playbook immutability.yml -e subscription_id=<subscription id> -e phase=observe
 ```
 
+Cleanup deletes every blob version, then the containers with version-level immutability, then the group.
+Azure refuses to delete an account that has such a container, even an empty one
+(`AccountProtectedFromDeletion`).
+
 Delete the environment yourself only when you did not let observe do it. The run is refused, with the date,
 while a lock is still active:
 
