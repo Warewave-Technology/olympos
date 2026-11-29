@@ -11,12 +11,12 @@ This document is the source of truth for the implementation. Where it says **MUS
 ## 0. Principles (read first)
 
 1. **Credentials never enter the cluster.** All work that needs a credential (backups, Vault operations, image scans) runs on the **server**. The agent is discovery + a constrained tunnel. **Documented exception (v0.3):** synthetic monitoring sends the credentials a scenario uses to that cluster's probe, sealed per run to the probe's connection, used in memory and only toward the credential's bound hosts (§4.6, `docs/security-model.md`, `docs/spec-changes.md` #21). **Second documented exception (v0.4):** a native ClickHouse backup or restore gives ClickHouse a credential of its own for that run: minted per run, held in the server's memory only, scoped to the run's prefix of the server's ingest endpoint (write for a backup, plus reading its base chain; read for a restore), revoked when the run ends; it is never a storage credential (§10.2, §10.4, `docs/spec-changes.md` #27). The agent never receives one.
-2. **The agent is a narrow, boring component.** Distroless, no shell, read-only RBAC, no Secret access except its own identity Secret and the opt-in Secret inventory (metadata only, F3; off by default; `list` on `secrets` would let a stolen agent token read values), no listening port. It only dials out.
+2. **The agent is a narrow, boring component.** Distroless, no shell, read-only RBAC, no Secret access except its own identity Secret and the opt-in Secret inventory (metadata only, F3; off by default; `list` on `secrets` would let a stolen agent token read values), no listening port. It only dials out. With opt-in runtime detection (v0.5, §13.7) its only addition is a Role in the runtime namespace to read the Falco pods' logs; nothing cluster-wide and no write.
 3. **The agent only tunnels to targets it discovered itself.** The server can never ask for an arbitrary `host:port`.
 4. **Secret values are never shown in the UI.** Users see keys, never values; values can only be replaced, through maker/checker approval.
 5. **Every sensitive action is auditable.** Append-only logs for grants, change requests, backup runs, logins.
 6. **The server is the only writer to backup storage.** Nothing in a cluster ever gets a Blob credential; the server cannot delete backups (retention is done by Blob lifecycle rules; on NFS a file system cannot enforce this, so the destination shows a permanent warning, see `docs/spec-changes.md` #13). It can re-tag and overwrite them, and a lifecycle rule then deletes what it re-tagged or replaced; only storage immutability, the storage owner's choice, stops that (§10.3.1, `docs/spec-changes.md` #29). On an S3 bucket with Object Lock, the server locks each object for its own tier at write time and only ever extends a lock (§10.3, `docs/spec-changes.md` #30).
-7. **Simple to install and operate.** One Helm chart for the server, one for the agent. Sensible defaults; dangerous features opt-in.
+7. **Simple to install and operate.** One Helm chart for the server, one for the agent. Sensible defaults; dangerous features opt-in (kube-bench, the Secret inventory, runtime detection).
 8. **Tech terms and UI copy in English.**
 
 ---
@@ -145,6 +145,11 @@ bench:
 probe:
   enabled: true             # olympos-probe for synthetic monitoring, §4.6
   bootstrapToken: ""        # probe-only token from "Install probe" (clusters added before v0.3)
+runtime:
+  enabled: false            # runtime detection with Falco, §13.7
+  hostEvents: false
+  maxEventsPerMinute: 600
+  baseline: {enabled: false, learnDays: 7}
 ```
 - The chart installs **`olympos-probe`** (synthetic monitoring, §4.6) next to the agent by default; the install command's token enrolls both. `probe.enabled: false` opts out (*Probe: not installed*). A `helm upgrade` without a probe token succeeds; the probe waits until *Settings › Clusters & agents › Install probe* gives it one.
 
@@ -193,6 +198,7 @@ probe:
 3. **Tunnel endpoint**: L4 byte pipe to **discovered targets only**.
 4. **Read-only API proxy**: lets server-side tools (kubescape, polaris) talk to the kube-apiserver with the agent's identity, `GET/LIST/WATCH` only.
 5. **kube-bench runner** (opt-in, §12.3).
+6. **Runtime detection** (opt-in, §13.7): follows the logs of the Falco DaemonSet in `olympos-runtime`, maps each event to a pod on the emitting node, keeps an allowlist of fields, redacts command lines, collapses and caps, and sends batches; reports each node's sensor.
 
 ### 4.2 RBAC (MUST be exactly this, plus bench extras when enabled, plus `secrets: [list, watch]` — never `get` — only with the opt-in Secret inventory, metadata-only, F3)
 
@@ -225,6 +231,7 @@ rules:
   verbs: [get, list, watch]      # needed by kubescape
 ```
 - **No `secrets`, no `configmaps` write, no `pods/exec`, no `create` anywhere** (except bench namespace, §12.3).
+- With `runtime.enabled=true` only: a **Role in `olympos-runtime`** with `pods: [get, list, watch]` and `pods/log: [get]` (golden file in `deploy/helm/testdata/agent-runtime-role.golden.yaml`). The Falco ServiceAccount has no bindings and no token.
 - Kubescape and Polaris need a few more read-only resources (e.g. `serviceaccounts`, `configmaps` (read), `podsecuritypolicies` legacy, `mutating/validatingwebhookconfigurations`). Add read-only verbs for these; never Secrets.
 
 ### 4.3 Runtime
@@ -235,6 +242,7 @@ rules:
 - **State, not event replay.** On every (re)connect the agent sends a full snapshot (inventory, targets, reports) carrying a monotonically increasing `generation`; the server applies it per cluster in one transaction (mark-and-sweep). Diffs and target messages carry the next generation; anything out of order is dropped and the server sends `RequestResync`.
 - **No false resolutions.** While a cluster is offline nothing from it is marked resolved or gone; pages show "as of <last seen>". Findings resolve only from a fresh snapshot or a scan after the reconnect.
 - **Result-bearing work** (kube-bench status and result chunks) is kept in a bounded agent buffer (16 MiB, oldest dropped with a warning) and re-sent after the reconnect; the server ingests idempotently by `run_id` + node + `seq` and fails a node whose chunks have a gap.
+- **Runtime detection** batches and baseline pairs have their own buffer (8 MiB, oldest dropped and counted as `buffer_dropped`), re-sent after the reconnect; the server ingests events idempotently by `(cluster, event_id)`.
 - **Tunnels** close on disconnect. Backup and audit runs that fail because the agent is gone end `agent_disconnected` and are retried after the reconnect while inside the job's window (half the interval to the next activation, at most 3 attempts), else `missed`. A retried attempt does not notify.
 - **Alert debounce.** `agent.offline` fires after 5 min offline (`agents.offlineAlertAfter`); `agent.flapping` when an agent disconnects more than 5 times in 30 min; exactly one `agent.online` when it comes back after an alert.
 
@@ -316,6 +324,9 @@ message AgentMessage {
     BenchStatus bench_status = 9;
     BenchResultChunk bench_result = 10;
     Pong pong = 11;
+    RuntimeEventBatch runtime_events = 20;  // §13.7: redacted events + counters, generation, seq
+    SensorStatusReport sensor_status = 21;  // every node's sensor, full replacement
+    BaselineDelta baseline_delta = 22;      // new (program, parent program) pairs per workload
   }
 }
 
@@ -469,6 +480,19 @@ synthetic_alerts(id, scenario_id, cluster_id null /*fleet*/, state[firing|resolv
 synthetic_state(scenario_id, cluster_id, consecutive_failures, consecutive_passes, last_run_id, last_status,
                 last_finished_at, blocked_reason)
 synthetic_hourly(scenario_id, cluster_id, hour, runs, passed, failed, p50_ms, p95_ms)   -- kept 400 days
+runtime_incidents(id, cluster_id, rule, namespace, workload_kind, workload_name, severity, state[open|acknowledged|resolved],
+                  resolution[manual|quiet], first_seen_at, last_seen_at, event_count, acknowledged_*, resolved_*)
+                                                       -- §13.7; one active per (cluster, rule, workload); kept 400 days
+runtime_events(cluster_id, event_id pk, incident_id, rule, priority, severity, event_time, node, pod, container,
+               image_digest, process jsonb, ancestors jsonb, fields jsonb, tags, count)   -- redacted; kept 30 days
+runtime_incident_notes(id, incident_id, author_id, body ≤ 4 KiB)                            -- append-only
+runtime_sensors(cluster_id, node pk, state, reason, falco_version, engine, rule_layers, kernel_version, state_since)
+runtime_counters(cluster_id, hour pk, sent, collapsed, unmatched, host, malformed, buffer_dropped, dropped_by_rule)
+runtime_exceptions(id, rule, cluster_selector, namespace, workload_kind, workload_name, exe_path, reason, expires_at,
+                   hits, last_hit_at, created_by, deleted_at)               -- history kept; expiry ≤ 365 days
+runtime_baselines(cluster_id, namespace, workload_kind, workload_name pk, image_digest, state[learning|relearning|active],
+                  learn_until, last_seen_at)                                -- dropped 30 days after the workload is gone
+runtime_baseline_pairs(... workload pk, exe_path, parent_exe_path, learned bool)
 ```
 
 ---
@@ -698,12 +722,23 @@ kube-bench must read node files, so it runs as a **Job per node**. Constraints (
 - `SensitiveDataReport` carries namespace, ConfigMap, key, rule id/description, confidence (`high` = credential pattern, `medium` = key name only) and value length (rounded up to a power of two) — **never the value, a prefix/suffix or a hash** (proto test).
 - Findings `source=sensitive-data`, `control_id=<rule id>`, severity high/medium; resolved when the key disappears or no longer matches. Event `sensitive_data.found` (new findings only, one per cluster per scan). UI: Security › *Sensitive data*. Olympos never edits or deletes ConfigMaps.
 
+### 13.7 Runtime detection (opt-in, v0.5)
+Design and decisions: `docs/design/runtime-security.md`. Constraints (MUST):
+1. **Opt-in per cluster** (`runtime.enabled`). With it false the agent chart renders no runtime object and no runtime RBAC (golden-file test).
+2. **Falco** with its modern eBPF probe, rendered by the agent chart as one DaemonSet in `olympos-runtime` (PSA `privileged`): image pinned by digest, its upstream signature verified and the index mirrored to `ghcr.io/warewave-technology/falco` and signed by each release (`scripts/falco-pin.sh`, `release.yml`). Capabilities `BPF`, `PERFMON`, `SYS_RESOURCE`, `SYS_PTRACE` only (`runtime.privileged` is the documented exception), read-only root filesystem, host `/proc`, `/etc` and `/sys/kernel/tracing` read-only, **no container-runtime socket**, **no Kubernetes API token**, no listening port, no init container.
+3. Falco emits JSON without its rendered message; the agent builds events from a **fixed allowlist** of fields and **redacts every command line in the cluster** (`sensitive.RedactCmdline`: credential options, MySQL `-p`, `user:password`, sensitive pairs and headers, URL userinfo, query values, gitleaks), cut at 1 KiB after redaction. No wire field may carry a raw command line, an environment or Falco's output (proto test).
+4. An event is mapped to a pod **on the emitting node only** (container ID, 12-character prefix within the node); others are counted as unmatched. Host events are off by default. Identical events within 60 s collapse (the first is sent at once); at most 600 events per minute per cluster, the rest counted per rule.
+5. The server keeps one incident per (cluster, rule, workload), mirrored as a `source=runtime` finding; Falco priorities map to severities (Critical, High for Error/Warning, Medium for Notice, Low). Incidents resolve by a person with a note, or after 24 h without events.
+6. **Exceptions** are evaluated on the server: a matching event opens no incident, is not stored and alerts nothing; only the exception counts it. Exceptions need `security-admin` (or `admin`) on every cluster they match; `all` needs scope all; never a guest; expiry at most 365 days; every change audited.
+7. **Process baseline** (`runtime.baseline.enabled`, off by default): per workload and image, learned for `learnDays` (7), relearned 24 h after an image change; a new program after that opens a Medium *New process (baseline)* incident once.
+8. Olympos **detects and reports only**: it never stops, changes or execs into a workload. Messages carry no command line at all.
+
 ---
 
 ## 14. Notifications
 
 - Slack app (bot token in Key Vault, `chat:write` scope). Channel objects defined once, reused by any module.
-- **Event catalog** (v1): `backup.failed`, `backup.partial`, `backup.missed`, `backup.succeeded` (opt-in), `cr.opened`, `cr.approved`, `cr.rejected`, `cr.expired`, `cr.failed`, `restore.requested`, `restore.approved`, `restore.rejected`, `restore.started`, `restore.succeeded`, `restore.failed`, `restore.break_glass` (v0.2, §10.4), `vault.unmanaged_write`, `audit.new_findings`, `vuln.critical`, `agent.offline`, `agent.online`, `grant.changed`, `grant.stale`, `sas.expiring`, and for synthetic monitoring (v0.3, §4.6) `synthetic.failing`, `synthetic.critical`, `synthetic.recovered`, `probe.offline`, `probe.online`, `synthetic.credential_expiring` (14 and 3 days), `synthetic.credential_broken` and `synthetic.credential_restored` (one per credential that cannot be resolved, and when it resolves again; routed like `synthetic.credential_expiring` on upgrade), `synthetic.allowlist_changed` (routed like `grant.changed` on upgrade), and for local accounts (v0.5, §3.0) `auth.login`, `auth.login_failed` (summed per username and 10 minutes), `auth.locked`, `auth.mode_changed`, `user.created`, `user.invite_reissued`, `user.password_reset`, `user.mfa_reset`, `user.disabled`, `user.enabled`, `user.unlocked`, `user.stale`, `user.recovery_codes_regenerated`, `user.recovery_code_used` (all routed like `grant.changed` on upgrade).
+- **Event catalog** (v1): `backup.failed`, `backup.partial`, `backup.missed`, `backup.succeeded` (opt-in), `cr.opened`, `cr.approved`, `cr.rejected`, `cr.expired`, `cr.failed`, `restore.requested`, `restore.approved`, `restore.rejected`, `restore.started`, `restore.succeeded`, `restore.failed`, `restore.break_glass` (v0.2, §10.4), `vault.unmanaged_write`, `audit.new_findings`, `vuln.critical`, `agent.offline`, `agent.online`, `grant.changed`, `grant.stale`, `sas.expiring`, and for synthetic monitoring (v0.3, §4.6) `synthetic.failing`, `synthetic.critical`, `synthetic.recovered`, `probe.offline`, `probe.online`, `synthetic.credential_expiring` (14 and 3 days), `synthetic.credential_broken` and `synthetic.credential_restored` (one per credential that cannot be resolved, and when it resolves again; routed like `synthetic.credential_expiring` on upgrade), `synthetic.allowlist_changed` (routed like `grant.changed` on upgrade), for local accounts (v0.5, §3.0) `auth.login`, `auth.login_failed` (summed per username and 10 minutes), `auth.locked`, `auth.mode_changed`, `user.created`, `user.invite_reissued`, `user.password_reset`, `user.mfa_reset`, `user.disabled`, `user.enabled`, `user.unlocked`, `user.stale`, `user.recovery_codes_regenerated`, `user.recovery_code_used` (all routed like `grant.changed` on upgrade), and for runtime detection (v0.5, §13.7) `runtime.incident_opened` and `runtime.incident_escalated` (Critical and High only, one per incident and severity; routed like `vuln.critical` on upgrade), `runtime.sensor_degraded` and `runtime.sensor_recovered` (a node not running for 10 min or dropping; routed like `agent.offline`), `runtime.exception_changed` (routed like `grant.changed`), `runtime.baseline_ready` (one per cluster and day, not routed by default).
 - Synthetic alerts send one message when an alert opens and one when it resolves, grouped per scenario in one pass; a scenario can name its own channel and critical channel. Messages never carry a credential or a response body.
 - Routing: `notification_routes(event_type → channel)`; jobs/schedules can override with their own channel.
 - **Transactional outbox**: events written in the same DB transaction as the state change; a dispatcher delivers with retries + backoff. At-least-once; messages carry an idempotency key.
@@ -739,6 +774,9 @@ kube-bench must read node files, so it runs as a **Job per node**. Constraints (
 | `audit.html` | Schedules, kube-bench per node (control plane N/A on managed), run history, new findings | §12 |
 | `activity-log.html` | Append-only activity log with filters | §17 |
 | `security.html` | Images by digest, Kyverno, NetworkPolicy | §13 |
+| `security-runtime.html` | Security › Runtime: incidents, sensor gap | §13.7 |
+| `security-runtime-incident.html` | Runtime incident: process tree, events, Investigate, notes, acknowledge/resolve, create exception | §13.7 |
+| `security-runtime-settings.html` | Runtime sensors, process baseline and exceptions | §13.7 |
 | `settings.html` | Access grants (by person; the other mode's grants inactive), notification channels & routing | §3.2, §14 |
 | `dialog-grant-access.html` | Person search (Entra, guest flagged; or local users; a typed object ID without Graph), roles, scope by labels | §3.2 |
 | `settings-destinations.html` | Managed Identity / SAS token, parsed SAS checks, destination test | §10.3 |
@@ -846,6 +884,10 @@ POST   /api/v1/clusters/{id}/probe-token  (Install probe)   DELETE /api/v1/clust
 - [ ] Sign-in modes are exclusive: the other mode's routes answer 404, and grants of the other issuer never authorize (API tests with a seeded foreign-issuer admin).
 - [ ] Local accounts: argon2id parameters and rehash, the password rules and the common list, the TOTP window and replay, single-use recovery codes and setup links (expiry, reissue, not in the access log), lockout and per-IP limits, unknown-user timing within 10 %, resets end sessions, last-admin and self-reset guards (`internal/localauth`, `internal/server/local_test.go`, `users_test.go`).
 - [ ] No password, TOTP secret or code, recovery code or setup token in logs, activity or events (canary test); e2e `TestM11LocalAccounts`.
+- [ ] Runtime detection off by default renders no runtime object; on, the agent gets only the runtime Role (golden files); Falco has no API token, no runtime socket, no port, only its four capabilities and read-only host mounts (`deploy/helm/runtime_test.go`); its image is pinned and its upstream signature verified (`scripts/falco-pin.sh verify` in the release).
+- [ ] No agent wire field can carry a raw command line, an environment or Falco's output (`TestRuntimeProtoCarriesNoRawCommandLines`); the redaction table of the design passes (`TestRedactCmdline`); fields off the allowlist never leave the agent (`TestRuntimePipelineAllowlistAndRedaction`).
+- [ ] An event maps only to a pod on the emitting node; a re-sent batch changes nothing (event ID); runtime alerts carry no command line (tests).
+- [ ] Runtime exceptions need `security-admin` or `admin` on every cluster they match, never a guest; excepted events store nothing (tests).
 
 ---
 
