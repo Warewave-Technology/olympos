@@ -277,6 +277,10 @@ func (g *Gateway) dispatch(ctx context.Context, s *session, m *pb.AgentMessage) 
 		if g.Hooks.SensorStatus != nil {
 			err = g.Hooks.SensorStatus(ctx, id, v.SensorStatus)
 		}
+	case *pb.AgentMessage_BaselineDelta:
+		if g.Hooks.BaselineDelta != nil {
+			err = g.Hooks.BaselineDelta(ctx, id, v.BaselineDelta)
+		}
 	case *pb.AgentMessage_Pong, *pb.AgentMessage_Hello:
 	}
 	if err != nil {

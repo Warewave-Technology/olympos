@@ -454,6 +454,26 @@ Milestone G, the agent half:
     open.
 - **Capabilities.** `Hello` carries `runtime_baseline` and `baseline_learn_days`.
 
+Milestone G, the server half (migration `00033_runtime_baselines.sql`):
+
+- **State per workload.** A baseline is kept per workload (cluster, namespace, kind, name): `learning`,
+  `relearning` or `active`, with `learn_until`.
+  - A new workload learns for the cluster's `baseline_learn_days` (from `Hello`).
+  - A pair with another image digest moves the workload to `relearning` for 24 h. The pairs it learned before stay.
+- **Pairs.** A pair is stored once per workload: `learned` while learning, otherwise *detected*.
+  - A detected pair opens a *New process (baseline)* incident through the normal event path, so the dedupe, the
+    finding and the exceptions apply. It is Falco Notice, so Medium, with no alert by default.
+  - Its event ID is a hash of the workload and the pair. It carries the first execution's redacted command line and
+    the parent program.
+  - Another new pair of the same workload joins the open incident.
+- **Maintenance.**
+  - It activates the baselines whose learning ended and sends one `runtime.baseline_ready` per cluster and day
+    (not routed by default).
+  - It keeps `last_seen_at` of workloads that still appear in the image report (`image_usage`).
+  - It deletes baselines and their pairs 30 days after their workload stopped running.
+- **API.** `GET /security/runtime/baselines` lists them. The per-cluster summary gains `baseline`,
+  `baseline_learn_days`, `baseline_learning` and `baseline_active`.
+
 ### Built in milestone F
 
 - **Role and permissions.** `security-admin` holds read, *triage* and *exceptions*. Triage means acknowledge,
