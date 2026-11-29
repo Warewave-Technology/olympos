@@ -131,3 +131,113 @@ func TestAPI(t *testing.T) {
 		t.Fatalf("dev operator sees prod sensors: %+v", sensors)
 	}
 }
+
+func TestExceptionsAPI(t *testing.T) {
+	e := apitest.New(t, apitest.Options{Modules: func(e *apitest.Env) []server.Module {
+		return []server.Module{&API{DB: e.DB, Log: e.Log}}
+	}})
+	ctx := context.Background()
+	svc := &Service{DB: e.DB, Log: e.Log}
+	prod := mkCluster(t, e.DB, "prod-weu", map[string]string{"env": "prod"})
+	mkCluster(t, e.DB, "dev-weu", map[string]string{"env": "dev"})
+	now := time.Now()
+	for _, id := range []string{"a1", "a2"} {
+		ev := ev(id, "Terminal shell in container", "Warning", "web-1", now)
+		if id == "a2" {
+			ev.WorkloadName = "api"
+		}
+		if err := svc.Events(ctx, prod, &pb.RuntimeEventBatch{Events: []*pb.RuntimeEvent{ev}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	secProd := e.Login(e.Principal("secprod", "Member", "security-admin@env=prod"))
+	secAll := e.Login(e.Principal("secall", "Member", "security-admin"))
+	operator := e.Login(e.Principal("operator", "Member", "operator@env=prod"))
+	devViewer := e.Login(e.Principal("devviewer", "Member", "viewer@env=dev"))
+
+	body := map[string]any{"rule": "Terminal shell in container", "cluster_selector": "env=prod", "namespace": "shop", "workload_kind": "Deployment",
+		"workload_name": "web", "reason": "Developers debug with kubectl exec."}
+	// An operator triages but does not make exceptions.
+	if code := operator.Do("POST", "/api/v1/security/runtime/exceptions", body, nil); code != 403 {
+		t.Fatalf("operator creates an exception: %d", code)
+	}
+	// All clusters needs scope all.
+	all := map[string]any{"rule": "Terminal shell in container", "cluster_selector": "all", "reason": "x"}
+	if code, msg := secProd.Raw("POST", "/api/v1/security/runtime/exceptions", all); code != 403 || !strings.Contains(msg, "needs the security-admin role with scope all") {
+		t.Fatalf("scoped security-admin, all clusters: %d %s", code, msg)
+	}
+	if code, msg := secProd.Raw("POST", "/api/v1/security/runtime/exceptions", map[string]any{"rule": "x", "cluster_selector": "env in (prod,dev)", "reason": "x"}); code != 403 ||
+		!strings.Contains(msg, "1 cluster outside your security-admin scope") {
+		t.Fatalf("selector beyond the scope: %d %s", code, msg)
+	}
+	far := now.Add(400 * 24 * time.Hour).UTC().Format(time.RFC3339)
+	if code := secProd.Do("POST", "/api/v1/security/runtime/exceptions", map[string]any{"rule": "x", "cluster_selector": "env=prod", "reason": " ", "expires_at": far}, nil); code != 422 {
+		t.Fatalf("invalid exception: %d", code)
+	}
+	var created struct {
+		Exception   Exception
+		CoveredOpen int `json:"covered_open"`
+	}
+	if code := secProd.Do("POST", "/api/v1/security/runtime/exceptions", body, &created); code != 201 || created.CoveredOpen != 1 || created.Exception.CreatedBy != "secprod@contoso.com" {
+		t.Fatalf("create %d %+v", code, created)
+	}
+	id := created.Exception.ID.String()
+	if code := secAll.Do("POST", "/api/v1/security/runtime/exceptions", all, nil); code != 201 {
+		t.Fatalf("security-admin with scope all: %d", code)
+	}
+	// Visibility: a dev viewer sees the all-clusters one, not the prod one.
+	var list struct{ Exceptions []Exception }
+	if code := devViewer.Do("GET", "/api/v1/security/runtime/exceptions", nil, &list); code != 200 || len(list.Exceptions) != 1 || list.Exceptions[0].ClusterSelector != "all" {
+		t.Fatalf("dev viewer list %d %+v", code, list)
+	}
+	if code := devViewer.Do("GET", "/api/v1/security/runtime/exceptions/"+id, nil, nil); code != 404 {
+		t.Fatalf("dev viewer reads a prod exception: %d", code)
+	}
+	// Creating does not resolve; resolve-covered does, with the reason as note.
+	var res struct{ Resolved int }
+	if code := secProd.Do("POST", "/api/v1/security/runtime/exceptions/"+id+"/resolve-covered", nil, &res); code != 200 || res.Resolved != 1 {
+		t.Fatalf("resolve covered %d %+v", code, res)
+	}
+	var states []string
+	rows, _ := e.DB.Query(ctx, `SELECT workload_name || ':' || state FROM runtime_incidents ORDER BY workload_name`)
+	for rows.Next() {
+		var s string
+		_ = rows.Scan(&s)
+		states = append(states, s)
+	}
+	rows.Close()
+	if strings.Join(states, ",") != "api:open,web:resolved" {
+		t.Fatalf("incidents after resolve-covered: %v", states)
+	}
+	var note string
+	_ = e.DB.QueryRow(ctx, `SELECT body FROM runtime_incident_notes`).Scan(&note)
+	if note != "Covered by the runtime exception: Developers debug with kubectl exec." {
+		t.Fatalf("note %q", note)
+	}
+	// Edit, then delete: kept as a record, gone from the list.
+	body["reason"] = "Only during the migration."
+	if code := secProd.Do("PUT", "/api/v1/security/runtime/exceptions/"+id, body, &created); code != 200 || created.Exception.Reason != "Only during the migration." {
+		t.Fatalf("edit %d %+v", code, created)
+	}
+	if code := operator.Do("DELETE", "/api/v1/security/runtime/exceptions/"+id, nil, nil); code != 403 {
+		t.Fatalf("operator deletes: %d", code)
+	}
+	if code := secProd.Do("DELETE", "/api/v1/security/runtime/exceptions/"+id, nil, nil); code != 204 {
+		t.Fatalf("delete %d", code)
+	}
+	if code := secProd.Do("GET", "/api/v1/security/runtime/exceptions", nil, &list); code != 200 || len(list.Exceptions) != 1 {
+		t.Fatalf("after delete %+v", list)
+	}
+	var acts, events int
+	_ = e.DB.QueryRow(ctx, `SELECT count(*) FROM activity_log WHERE action LIKE 'runtime.exception_%'`).Scan(&acts)
+	_ = e.DB.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE event_type = 'runtime.exception_changed'`).Scan(&events)
+	if acts != 4 || events != 4 {
+		t.Fatalf("activity %d, events %d; want 4 each (2 created, edited, deleted)", acts, events)
+	}
+	// security-admin may triage.
+	var list2 struct{ Incidents []Incident }
+	secProd.Do("GET", "/api/v1/security/runtime/incidents", nil, &list2)
+	if code := secProd.Do("POST", "/api/v1/security/runtime/incidents/"+list2.Incidents[0].ID.String()+"/acknowledge", nil, nil); code != 200 {
+		t.Fatalf("security-admin acknowledges: %d", code)
+	}
+}

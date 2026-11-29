@@ -74,8 +74,9 @@ const (
 )
 
 // Events stores one batch: each new event attaches to its incident (opening
-// or escalating it); an event the server already has is skipped. The
-// counters go to the cluster's hourly row.
+// or escalating it); an event the server already has is skipped, and one an
+// exception covers only counts on that exception. The counters go to the
+// cluster's hourly row.
 func (s *Service) Events(ctx context.Context, clusterID uuid.UUID, b *pb.RuntimeEventBatch) error {
 	if len(b.GetEvents()) > maxBatchEvents {
 		return fmt.Errorf("runtime batch with %d events (max %d)", len(b.Events), maxBatchEvents)
@@ -85,10 +86,24 @@ func (s *Service) Events(ctx context.Context, clusterID uuid.UUID, b *pb.Runtime
 		if err := tx.QueryRow(ctx, `SELECT name FROM clusters WHERE id = $1`, clusterID).Scan(&cluster); err != nil {
 			return err
 		}
+		xs, err := activeExceptions(ctx, tx, clusterID, s.clock())
+		if err != nil {
+			return err
+		}
+		hits := map[uuid.UUID]int64{}
 		for i, e := range b.GetEvents() {
+			// An excepted event is counted on its exception, and nothing
+			// else: no event row, no incident, no alert.
+			if id, ok := excepted(xs, e); ok {
+				hits[id] += int64(max(e.GetCount(), 1))
+				continue
+			}
 			if err := s.event(ctx, tx, clusterID, cluster, e, i); err != nil {
 				return err
 			}
+		}
+		if err := recordHits(ctx, tx, hits, s.clock()); err != nil {
+			return err
 		}
 		return s.counters(ctx, tx, clusterID, b.GetCounters())
 	})

@@ -22,8 +22,9 @@ import (
 )
 
 // API serves /security/runtime/*. Reading needs read on the incident's
-// cluster; acknowledging, resolving and notes need operate there.
-// Exceptions and the security-admin role come with milestone F.
+// cluster; acknowledging, resolving and notes need triage there (operator,
+// security-admin, admin); exceptions need security-admin or admin on every
+// cluster they apply to.
 type API struct {
 	DB  *store.DB
 	Log *slog.Logger
@@ -38,6 +39,12 @@ func (a *API) Routes(r chi.Router) {
 	r.Post("/security/runtime/incidents/{id}/notes", a.addNote)
 	r.Get("/security/runtime/sensors", a.listSensors)
 	r.Get("/security/runtime/clusters", a.listClusters)
+	r.Get("/security/runtime/exceptions", a.listExceptions)
+	r.Post("/security/runtime/exceptions", a.createException)
+	r.Get("/security/runtime/exceptions/{id}", a.getException)
+	r.Put("/security/runtime/exceptions/{id}", a.updateException)
+	r.Delete("/security/runtime/exceptions/{id}", a.deleteException)
+	r.Post("/security/runtime/exceptions/{id}/resolve-covered", a.resolveCovered)
 }
 
 // MaxNote is the longest note, in bytes.
@@ -252,7 +259,7 @@ func (a *API) getIncident(w http.ResponseWriter, r *http.Request) {
 	}
 	// can_operate: whether acknowledge, resolve and notes are allowed here,
 	// so that the UI shows only what the server accepts.
-	canOperate, _, err := httpx.CanCluster(ctx, a.DB, httpx.Subject(r), x.ClusterID, authz.PermOperate)
+	canOperate, _, err := httpx.CanCluster(ctx, a.DB, httpx.Subject(r), x.ClusterID, authz.PermRuntimeTriage)
 	if err != nil {
 		httpx.Internal(w, r, a.Log, err)
 		return
@@ -407,7 +414,7 @@ func (a *API) addNote(w http.ResponseWriter, r *http.Request) {
 
 var errAbort = errors.New("aborted")
 
-// transition loads the incident for update with operate permission, runs
+// transition loads the incident for update with triage permission, runs
 // change, and answers with the incident as it is afterwards. change returns
 // (status, message) to refuse, (0, message) for an internal error, or
 // (0, "") when done.
@@ -416,7 +423,7 @@ func (a *API) transition(w http.ResponseWriter, r *http.Request, change func(con
 	var refused bool
 	var id uuid.UUID
 	err := store.Tx(ctx, a.DB, func(tx pgx.Tx) error {
-		x, ok := a.load(w, r, tx, authz.PermOperate, true)
+		x, ok := a.load(w, r, tx, authz.PermRuntimeTriage, true)
 		if !ok {
 			refused = true
 			return errAbort

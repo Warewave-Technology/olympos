@@ -40,7 +40,7 @@ func (s *Service) RunMaintenance(ctx context.Context) {
 // the retention. Each part is idempotent; an error in one does not stop the
 // others.
 func (s *Service) Maintain(ctx context.Context) error {
-	return errors.Join(s.resolveQuiet(ctx), s.sensorAlerts(ctx), s.retention(ctx))
+	return errors.Join(s.resolveQuiet(ctx), s.sensorAlerts(ctx), s.expireExceptions(ctx), s.retention(ctx))
 }
 
 func (s *Service) resolveQuiet(ctx context.Context) error {
@@ -146,6 +146,42 @@ func (s *Service) sensorAlerts(ctx context.Context) error {
 				return err
 			}
 			if _, err := tx.Exec(ctx, `UPDATE runtime_sensors SET degraded_alerted = false WHERE cluster_id = $1 AND node = $2`, x.cluster, x.node); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// expireExceptions sends runtime.exception_changed once when an exception
+// expires. It stops matching at expires_at whether or not this ran.
+func (s *Service) expireExceptions(ctx context.Context) error {
+	return store.Tx(ctx, s.DB, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `UPDATE runtime_exceptions SET expiry_notified = true
+			WHERE id IN (SELECT id FROM runtime_exceptions WHERE deleted_at IS NULL AND NOT expiry_notified AND expires_at <= $1 LIMIT $2)
+			RETURNING id, rule, cluster_selector, namespace, workload_kind, workload_name, exe_path, reason, expires_at`, s.clock(), maintenanceRows)
+		if err != nil {
+			return err
+		}
+		var done []Exception
+		for rows.Next() {
+			var x Exception
+			if err := rows.Scan(&x.ID, &x.Rule, &x.ClusterSelector, &x.Namespace, &x.WorkloadKind, &x.WorkloadName, &x.ExePath, &x.Reason, &x.ExpiresAt); err != nil {
+				rows.Close()
+				return err
+			}
+			done = append(done, x)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, x := range done {
+			if err := activity.Record(ctx, tx, activity.Entry{ActorKind: "system", Action: "runtime.exception_expired", ObjectType: "runtime_exception",
+				ObjectID: x.ID.String(), Details: map[string]any{"rule": x.Rule, "applies_to": x.appliesTo()}}); err != nil {
+				return err
+			}
+			if err := notify.Emit(ctx, tx, exceptionEvent("expired", x, "Olympos")); err != nil {
 				return err
 			}
 		}

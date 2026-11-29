@@ -58,6 +58,7 @@ const (
 	RuntimeIncidentEscalated = "runtime.incident_escalated"
 	RuntimeSensorDegraded    = "runtime.sensor_degraded"
 	RuntimeSensorRecovered   = "runtime.sensor_recovered"
+	RuntimeExceptionChanged  = "runtime.exception_changed"
 
 	// Local accounts (docs/design/local-auth.md §7). Routed by default to
 	// wherever grant.changed goes (migration 00030).
@@ -84,7 +85,7 @@ var Catalog = []string{
 	VaultUnmanagedWrite, AuditNewFindings, VulnCritical, SensitiveDataFound, SecretFindings, AgentOffline, AgentOnline, AgentFlapping, GrantChanged, GrantStale, SASExpiring,
 	SyntheticFailing, SyntheticCritical, SyntheticRecovered, ProbeOffline, ProbeOnline, SyntheticCredentialExpiring,
 	SyntheticCredentialBroken, SyntheticCredentialRestored, SyntheticAllowlistChanged,
-	RuntimeIncidentOpened, RuntimeIncidentEscalated, RuntimeSensorDegraded, RuntimeSensorRecovered,
+	RuntimeIncidentOpened, RuntimeIncidentEscalated, RuntimeSensorDegraded, RuntimeSensorRecovered, RuntimeExceptionChanged,
 	AuthLogin, AuthLoginFailed, AuthLocked, UserCreated, UserInviteReissued, UserPasswordReset, UserMFAReset,
 	UserDisabled, UserEnabled, UserUnlocked, UserStale, UserRecoveryCodesRegenerated, UserRecoveryCodeUsed,
 }

@@ -60,6 +60,11 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		// may be saved depends on the clusters it runs on (the API says).
 		"synthetic_edit":        subj.CanAny(authz.PermSyntheticEdit),
 		"synthetic_edit_global": subj.CanGlobal(authz.PermSyntheticEdit),
+		// Runtime detection: triage (acknowledge, resolve, notes) and
+		// exceptions; the API checks each incident's or exception's scope.
+		"runtime_triage":            subj.CanAny(authz.PermRuntimeTriage),
+		"runtime_exceptions":        subj.CanAny(authz.PermRuntimeExceptions),
+		"runtime_exceptions_global": subj.CanGlobal(authz.PermRuntimeExceptions),
 	}
 	if c, err := r.Cookie(sessionCookie); err == nil {
 		_ = s.DB.QueryRow(r.Context(), `SELECT csrf_token FROM sessions WHERE id = $1`, hashSession(c.Value)).Scan(&me.CSRFToken)

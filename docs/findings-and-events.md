@@ -279,6 +279,7 @@ activity log still gets one row per item.
 | `runtime.incident_escalated` | An event of a higher severity joined an open or acknowledged incident, which is now High or Critical. | *Runtime incident escalated to \<severity\>: …* · as above. | One per incident and severity |
 | `runtime.sensor_degraded` | A node's runtime sensor has not been running for 10 minutes (starting, driver failed, kernel too old, not scheduled), or it drops events. | *Runtime sensor \<state\> on \<node\> (\<cluster\>)* · cluster, node, state, reason. | One per node and degradation |
 | `runtime.sensor_recovered` | That node's sensor runs again, only after a `runtime.sensor_degraded`. | *Runtime sensor running again on \<node\> (\<cluster\>)* · cluster, node. | One per degradation |
+| `runtime.exception_changed` | A runtime exception was created, edited, deleted, or expired. On the upgrade that adds it, every channel that gets `grant.changed` is routed this event too. | *Runtime exception \<change\>: \<rule\> on \<applies to\>* · change, rule, applies to, reason, expires, by. | No |
 
 Short agent blips send nothing. A cluster counts as offline after 60 seconds of silence, but
 `agent.offline` and the Dashboard's *Agent offline* item wait for the alert delay. The item counts it
@@ -352,7 +353,7 @@ The upgrade that adds runtime detection routes `runtime.incident_opened` and `ru
 channel that already gets `vuln.critical`, and `runtime.sensor_degraded` and `runtime.sensor_recovered` to every
 channel that already gets `agent.offline`. The upgrade that adds local accounts (v0.5) routes their events
 (`auth.login`, `auth.login_failed`, `auth.locked` and the `user.*` events) to every channel that already gets
-`grant.changed`.
+`grant.changed`, and the one that adds runtime exceptions routes `runtime.exception_changed` there too.
 To receive events:
 
 1. *Settings › Notifications › Slack channels*: *Add channel* with a name and the Slack channel ID
