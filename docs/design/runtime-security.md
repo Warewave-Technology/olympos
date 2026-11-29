@@ -439,6 +439,25 @@ runtime messages, so a new field must be reviewed there.
 - **CronJobs** learn per CronJob, not per Job.
 - **The UI** shows each workload's state: learning (with days left), active, or relearning.
 
+### Built in milestone F
+
+- **Role and permissions.** `security-admin` holds read, *triage* and *exceptions*. Triage means acknowledge,
+  resolve and notes; operator and admin hold it too. Exceptions are held by admin too. Neither role can be granted
+  to a guest, and a guest admin makes no exceptions.
+- **Matching.** An exception matches on the rule (exact), clusters (a scope selector), namespace, workload kind and
+  name (`*` for any) and, optionally, the process path. The server checks the active exceptions of the cluster
+  for each batch. An excepted event adds its count to `hits`; it stores no event, opens no incident and sends no
+  alert.
+- **Scope.** The rule is that of synthetic scenarios: `all` needs scope all, and a selector needs the role on every
+  cluster it matches now, and at least one. An edit needs the role for both the old and the new selector.
+  - An exception for all clusters is visible to every reader. One for a selector is visible to whoever reads a
+    cluster it matches.
+- **Expiry.** At most 365 days. An expired exception stops matching at its `expires_at`; maintenance sends
+  `runtime.exception_changed` for it once.
+- **Deleting.** A deleted exception stops matching. Its row and activity stay.
+- **Open incidents.** Creating an exception resolves nothing by itself. `resolve-covered` resolves the active
+  incidents it covers on clusters where the caller may triage, with the exception's reason as the note.
+
 ## UI
 
 | File | Screen |

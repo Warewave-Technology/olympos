@@ -52,6 +52,7 @@ var descriptions = map[string]string{
 	RuntimeIncidentEscalated: "An open runtime incident rose to High or Critical.",
 	RuntimeSensorDegraded:    "A node's runtime sensor has not been running for 10 minutes, or drops events: nothing that runs there is fully detected.",
 	RuntimeSensorRecovered:   "A node's runtime sensor runs again after a runtime.sensor_degraded alert.",
+	RuntimeExceptionChanged:  "A runtime detection exception was created, edited, deleted or expired: what Falco events open incidents changed.",
 }
 
 // IsOptIn reports whether an event type is opt-in.

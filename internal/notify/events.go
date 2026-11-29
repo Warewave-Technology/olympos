@@ -58,6 +58,7 @@ const (
 	RuntimeIncidentEscalated = "runtime.incident_escalated"
 	RuntimeSensorDegraded    = "runtime.sensor_degraded"
 	RuntimeSensorRecovered   = "runtime.sensor_recovered"
+	RuntimeExceptionChanged  = "runtime.exception_changed"
 )
 
 // Catalog lists every event type, in display order. backup.succeeded is
@@ -68,7 +69,7 @@ var Catalog = []string{
 	VaultUnmanagedWrite, AuditNewFindings, VulnCritical, SensitiveDataFound, SecretFindings, AgentOffline, AgentOnline, AgentFlapping, GrantChanged, GrantStale, SASExpiring,
 	SyntheticFailing, SyntheticCritical, SyntheticRecovered, ProbeOffline, ProbeOnline, SyntheticCredentialExpiring,
 	SyntheticCredentialBroken, SyntheticCredentialRestored, SyntheticAllowlistChanged,
-	RuntimeIncidentOpened, RuntimeIncidentEscalated, RuntimeSensorDegraded, RuntimeSensorRecovered,
+	RuntimeIncidentOpened, RuntimeIncidentEscalated, RuntimeSensorDegraded, RuntimeSensorRecovered, RuntimeExceptionChanged,
 }
 
 // Event is what modules emit. Payload MUST NOT contain secret values;

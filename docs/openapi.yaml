@@ -167,7 +167,7 @@ paths:
           content: {application/json: {schema: {type: object, properties: {items: {type: array, items: {$ref: "#/components/schemas/Grant"}}}}}}
     post:
       tags: [identity]
-      summary: Grant roles to a person by Entra object ID (admin, scope all). vault-approver, admin and synthetic-editor refused for guests (422).
+      summary: Grant roles to a person by Entra object ID (admin, scope all). vault-approver, admin, synthetic-editor and security-admin refused for guests (422).
       requestBody:
         content:
           application/json:
@@ -1095,22 +1095,22 @@ paths:
     parameters: [{$ref: "#/components/parameters/id"}]
     post:
       tags: [security]
-      summary: Acknowledge an open incident (operate on its cluster). Events keep attaching; the finding stays open.
+      summary: Acknowledge an open incident (operator, security-admin or admin on its cluster). Events keep attaching; the finding stays open.
       requestBody: {required: false, content: {application/json: {schema: {$ref: "#/components/schemas/RuntimeNoteBody"}}}}
       responses:
         "200": {description: The incident, content: {application/json: {schema: {type: object, properties: {incident: {$ref: "#/components/schemas/RuntimeIncident"}}}}}}
-        "403": {description: No operate permission on the cluster}
+        "403": {description: No triage permission on the cluster}
         "404": {description: Not found, or the cluster is not readable}
         "409": {description: The incident is not open}
   /security/runtime/incidents/{id}/resolve:
     parameters: [{$ref: "#/components/parameters/id"}]
     post:
       tags: [security]
-      summary: Resolve an open or acknowledged incident with a note (operate on its cluster). Its finding resolves; a later event opens a new incident.
+      summary: Resolve an open or acknowledged incident with a note (operator, security-admin or admin on its cluster). Its finding resolves; a later event opens a new incident.
       requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/RuntimeNoteBody"}}}}
       responses:
         "200": {description: The incident, content: {application/json: {schema: {type: object, properties: {incident: {$ref: "#/components/schemas/RuntimeIncident"}}}}}}
-        "403": {description: No operate permission on the cluster}
+        "403": {description: No triage permission on the cluster}
         "404": {description: Not found, or the cluster is not readable}
         "409": {description: Already resolved}
         "422": {description: No note, or one over 4 KiB, content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
@@ -1118,13 +1118,65 @@ paths:
     parameters: [{$ref: "#/components/parameters/id"}]
     post:
       tags: [security]
-      summary: Add a note (append-only, at most 4 KiB) to an incident (operate on its cluster).
+      summary: Add a note (append-only, at most 4 KiB) to an incident (operator, security-admin or admin on its cluster).
       requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/RuntimeNoteBody"}}}}
       responses:
         "200": {description: The incident, content: {application/json: {schema: {type: object, properties: {incident: {$ref: "#/components/schemas/RuntimeIncident"}}}}}}
-        "403": {description: No operate permission on the cluster}
+        "403": {description: No triage permission on the cluster}
         "404": {description: Not found, or the cluster is not readable}
         "422": {description: Empty or over 4 KiB, content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
+  /security/runtime/exceptions:
+    get:
+      tags: [security]
+      summary: >-
+        Runtime exceptions the caller can see (all-clusters ones to every reader; a selector's to readers of a cluster it
+        matches), active first, expired ones as history. Deleted ones are only in the activity log.
+      responses:
+        "200": {description: Exceptions, content: {application/json: {schema: {type: object, properties: {exceptions: {type: array, items: {$ref: "#/components/schemas/RuntimeException"}}}}}}}
+    post:
+      tags: [security]
+      summary: >-
+        Create an exception (security-admin or admin on every cluster the selector matches now, at least one; "all"
+        needs scope all; never a guest). A matching event opens no incident, is not stored and sends no alert. Open
+        incidents it covers stay open (see resolve-covered).
+      requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/RuntimeExceptionBody"}}}}
+      responses:
+        "201": {description: Created, content: {application/json: {schema: {$ref: "#/components/schemas/RuntimeExceptionResult"}}}}
+        "403": {description: No security-admin role, or the selector reaches outside it}
+        "422": {description: Invalid fields (expiry at most 365 days), content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
+  /security/runtime/exceptions/{id}:
+    parameters: [{$ref: "#/components/parameters/id"}]
+    get:
+      tags: [security]
+      summary: An exception and how many active incidents it covers that the caller may triage.
+      responses:
+        "200": {description: Exception, content: {application/json: {schema: {$ref: "#/components/schemas/RuntimeExceptionResult"}}}}
+        "404": {description: Not found, deleted, or not visible}
+    put:
+      tags: [security]
+      summary: Replace an exception's fields; the hit counters stay. Needs the role for the old and the new selector.
+      requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/RuntimeExceptionBody"}}}}
+      responses:
+        "200": {description: Updated, content: {application/json: {schema: {$ref: "#/components/schemas/RuntimeExceptionResult"}}}}
+        "403": {description: Outside the caller's security-admin scope}
+        "404": {description: Not found, deleted, or not visible}
+        "422": {description: Invalid fields, content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
+    delete:
+      tags: [security]
+      summary: Delete an exception. It stops matching; the record and its activity stay.
+      responses:
+        "204": {description: Deleted}
+        "403": {description: Outside the caller's security-admin scope}
+        "404": {description: Not found, deleted, or not visible}
+  /security/runtime/exceptions/{id}/resolve-covered:
+    parameters: [{$ref: "#/components/parameters/id"}]
+    post:
+      tags: [security]
+      summary: Resolve the active incidents the exception covers on clusters where the caller may triage, with the exception's reason as the note.
+      responses:
+        "200": {description: How many were resolved, content: {application/json: {schema: {type: object, properties: {resolved: {type: integer}}}}}}
+        "403": {description: No triage permission}
+        "404": {description: Not found, deleted, or not visible}
   /security/runtime/sensors:
     get:
       tags: [security]
@@ -1986,6 +2038,42 @@ components:
         fields: {type: object, additionalProperties: {type: string}, description: "fd.name, fd.sip, fd.sport, evt.type (redacted)"}
         tags: {type: array, items: {type: string}}
         count: {type: integer, description: Identical events the agent collapsed into this one}
+    RuntimeException:
+      type: object
+      properties:
+        id: {type: string}
+        rule: {type: string}
+        cluster_selector: {type: string, description: all, or a label selector}
+        namespace: {type: string, description: "* for any"}
+        workload_kind: {type: string, description: "* for any"}
+        workload_name: {type: string, description: "* for any"}
+        exe_path: {type: string, description: Empty for any process}
+        reason: {type: string}
+        expires_at: {type: string, format: date-time, nullable: true}
+        hits: {type: integer}
+        last_hit_at: {type: string, format: date-time, nullable: true}
+        created_by: {type: string}
+        created_at: {type: string, format: date-time}
+        updated_by: {type: string}
+        updated_at: {type: string, format: date-time}
+        expired: {type: boolean}
+    RuntimeExceptionBody:
+      type: object
+      required: [rule, reason]
+      properties:
+        rule: {type: string, maxLength: 200}
+        cluster_selector: {type: string, default: all}
+        namespace: {type: string, default: "*"}
+        workload_kind: {type: string, default: "*"}
+        workload_name: {type: string, default: "*"}
+        exe_path: {type: string}
+        reason: {type: string, maxLength: 1024}
+        expires_at: {type: string, format: date-time, nullable: true, description: At most 365 days ahead; none for no expiry}
+    RuntimeExceptionResult:
+      type: object
+      properties:
+        exception: {$ref: "#/components/schemas/RuntimeException"}
+        covered_open: {type: integer, description: Active incidents it covers that the caller may triage}
     RuntimeNote:
       type: object
       properties:

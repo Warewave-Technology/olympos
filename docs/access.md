@@ -8,10 +8,11 @@ stored by Entra object ID. Entra group membership is ignored.
 | Role | Can |
 |---|---|
 | `viewer` | Read everything except secret values: inventory, backups, runs, audits, findings, security, the activity log |
-| `operator` | Everything a viewer can, plus configure and run backups, audits and image scans, route notifications, and open and approve restores ([maker and checker](#maker-and-checker)) |
+| `operator` | Everything a viewer can, plus configure and run backups, audits and image scans, route notifications, open and approve restores ([maker and checker](#maker-and-checker)), and acknowledge and resolve runtime incidents |
 | `vault-maker` | Read, and open Vault change requests |
 | `vault-approver` | Read, and approve or reject change requests **opened by someone else** |
 | `synthetic-editor` | Read, and create, edit, run, test and delete [synthetic monitoring](synthetic-monitoring.md) scenarios on the clusters in scope, using the existing credentials |
+| `security-admin` | Read, acknowledge and resolve runtime incidents, and create, edit and delete runtime exceptions on the clusters in scope (planned for v0.5, [design](design/runtime-security.md)) |
 | `admin` | All of the above, plus grants, clusters and agents (and their probes), destinations, registries, Vault configuration, the synthetic host allowlist and credentials, and accepting changed target TLS names |
 
 Nobody sees a secret value: not the maker, not the approver, not an admin. A change request shows the keys,
@@ -39,6 +40,7 @@ Some objects belong to no cluster, so changing them needs a role with scope `all
 |---|---|
 | Grants, destinations, registries, cluster enrollment and *Install probe*, where raw audit reports go, the Olympos database backup, the synthetic host allowlist and credentials | `admin` with scope `all` |
 | A synthetic scenario that runs on **all** clusters | `synthetic-editor` (or `admin`) with scope `all`; a scenario that runs on a label selector needs the role on every cluster the selector matches now |
+| A runtime exception for **all** clusters | `security-admin` (or `admin`) with scope `all`; an exception for a label selector needs the role on every cluster the selector matches now |
 | Audit schedules, notification channels and routing | `operator` (or `admin`) with scope `all` |
 
 Destinations and notification channels are readable by every signed-in person (names, kinds, endpoints,
@@ -73,9 +75,9 @@ Find your object ID in the Entra admin center (*Users › your user › Object I
 ## Guests, disabled and deleted accounts
 
 - **Guests** (Entra B2B, `userType: Guest` or `#EXT#` in the UPN) cannot be given `vault-approver`,
-  `synthetic-editor` or `admin`, can never approve a change request and can never edit a synthetic
-  scenario, whatever grant they hold. (An editor attaches credentials that admins created and sees the
-  headers and bodies of credentialed steps.)
+  `synthetic-editor`, `security-admin` or `admin`. Whatever grant they hold, they can never approve a change
+  request, edit a synthetic scenario or make a runtime exception. (An editor attaches credentials that admins
+  created and sees the headers and bodies of credentialed steps. An exception silences runtime detection.)
 - **Disabled or deleted accounts**: once a day Olympos asks Microsoft Graph about every person with a grant.
   Grants of accounts that are disabled or gone become **stale** and stop authorizing immediately. They stay
   visible in *Settings › Access* until revoked.

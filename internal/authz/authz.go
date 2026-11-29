@@ -24,10 +24,14 @@ const (
 	// (docs/design/synthetic-monitoring.md §6.2). The allowlist and the
 	// credentials themselves stay admin only.
 	RoleSyntheticEditor Role = "synthetic-editor"
+	// RoleSecurityAdmin manages runtime detection exceptions in its scope
+	// and triages runtime incidents (docs/design/runtime-security.md ›
+	// Roles). An exception for all clusters needs it with scope all.
+	RoleSecurityAdmin Role = "security-admin"
 )
 
 // Roles lists every valid role.
-var Roles = []Role{RoleViewer, RoleOperator, RoleVaultMaker, RoleVaultApprover, RoleAdmin, RoleSyntheticEditor}
+var Roles = []Role{RoleViewer, RoleOperator, RoleVaultMaker, RoleVaultApprover, RoleAdmin, RoleSyntheticEditor, RoleSecurityAdmin}
 
 // ParseRole validates a role string.
 func ParseRole(s string) (Role, error) {
@@ -58,15 +62,23 @@ const (
 	// that runs on a selector needs it on every cluster the selector
 	// matches.
 	PermSyntheticEdit
+	// PermRuntimeTriage: acknowledge and resolve runtime incidents and add
+	// notes to them.
+	PermRuntimeTriage
+	// PermRuntimeExceptions: create, edit and delete runtime exceptions. An
+	// exception for all clusters needs it with scope all; one with a
+	// selector needs it on every cluster the selector matches.
+	PermRuntimeExceptions
 )
 
 var rolePerms = map[Role][]Permission{
 	RoleViewer:          {PermRead},
-	RoleOperator:        {PermRead, PermOperate},
+	RoleOperator:        {PermRead, PermOperate, PermRuntimeTriage},
 	RoleVaultMaker:      {PermRead, PermVaultMake},
 	RoleVaultApprover:   {PermRead, PermVaultApprove},
-	RoleAdmin:           {PermRead, PermOperate, PermVaultMake, PermVaultApprove, PermAdmin, PermSyntheticEdit},
+	RoleAdmin:           {PermRead, PermOperate, PermVaultMake, PermVaultApprove, PermAdmin, PermSyntheticEdit, PermRuntimeTriage, PermRuntimeExceptions},
 	RoleSyntheticEditor: {PermRead, PermSyntheticEdit},
+	RoleSecurityAdmin:   {PermRead, PermRuntimeTriage, PermRuntimeExceptions},
 }
 
 // Principal is an Entra user identified by (tenant_id, object_id).
@@ -168,6 +180,10 @@ func (s *Subject) permAllowed(p Permission) bool {
 	// to a guest is refused (store.go); this covers a member who was
 	// reclassified as a guest later, and an admin guest.
 	if p == PermSyntheticEdit && s.Principal.IsGuest() {
+		return false
+	}
+	// An exception silences detection: not for guests either.
+	if p == PermRuntimeExceptions && s.Principal.IsGuest() {
 		return false
 	}
 	return true

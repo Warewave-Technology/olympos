@@ -104,3 +104,30 @@ func TestSyntheticEditor(t *testing.T) {
 		}
 	}
 }
+
+// Runtime detection (docs/design/runtime-security.md › Roles): security-admin
+// manages exceptions and triages incidents in its scope; operator triages;
+// a guest never makes exceptions, whatever its role.
+func TestSecurityAdmin(t *testing.T) {
+	prod := map[string]string{"env": "prod"}
+	dev := map[string]string{"env": "dev"}
+	sec := &Subject{Principal: Principal{AccountEnabled: true}, Grants: []Grant{{Role: RoleSecurityAdmin, Scope: mustScope(t, "env=prod")}}}
+	if !sec.Can(PermRuntimeExceptions, prod) || !sec.Can(PermRuntimeTriage, prod) || sec.Can(PermRuntimeExceptions, dev) ||
+		sec.CanGlobal(PermRuntimeExceptions) || sec.CanAny(PermOperate) || !sec.Can(PermRead, prod) {
+		t.Fatal("security-admin permissions")
+	}
+	op := &Subject{Principal: Principal{AccountEnabled: true}, Grants: []Grant{{Role: RoleOperator, Scope: mustScope(t, "all")}}}
+	if !op.CanGlobal(PermRuntimeTriage) || op.CanAny(PermRuntimeExceptions) {
+		t.Fatal("operator triages, makes no exceptions")
+	}
+	guest := &Subject{Principal: Principal{AccountEnabled: true, UserType: "Guest"}, Grants: []Grant{{Role: RoleAdmin, Scope: mustScope(t, "all")}}}
+	if guest.CanAny(PermRuntimeExceptions) || !guest.CanAny(PermRuntimeTriage) {
+		t.Fatal("a guest admin makes no exceptions")
+	}
+	if _, err := CreateGrant(t.Context(), nil, Principal{UserType: "Guest"}, RoleSecurityAdmin, mustScope(t, "all"), nil); err != ErrGuestSecurityAdmin {
+		t.Fatalf("security-admin granted to a guest: %v", err)
+	}
+	if _, err := ParseRole("security-admin"); err != nil {
+		t.Fatal(err)
+	}
+}
