@@ -135,7 +135,7 @@ func DefaultConfigPath() string {
 }
 
 func printLink(w io.Writer, link string, ttl time.Duration, what string) {
-	fmt.Fprintf(w, "One-time setup link (valid %s, works once, shown only now):\n\n  %s\n\n", ttl, link)
+	fmt.Fprintf(w, "One-time setup link (valid %s, works once, shown only now):\n\n  %s\n\n", localauth.ShortDuration(ttl), link)
 	fmt.Fprintf(w, "Pass it on through a channel you trust: Olympos never emails it. Whoever opens it %s.\n", what)
 }
 

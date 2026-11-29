@@ -34,6 +34,7 @@ import (
 	"github.com/Warewave-Technology/olympos/internal/localauth"
 	"github.com/Warewave-Technology/olympos/internal/metrics"
 	"github.com/Warewave-Technology/olympos/internal/pki"
+	"github.com/Warewave-Technology/olympos/internal/schedule"
 	"github.com/Warewave-Technology/olympos/internal/secrets"
 	"github.com/Warewave-Technology/olympos/internal/server"
 	"github.com/Warewave-Technology/olympos/internal/store"
@@ -478,6 +479,11 @@ func Run(cfgPath string) error {
 	}
 	if cfg.EntraIgnored() {
 		start(func(ctx context.Context) { warnEntraIgnored(ctx, log) })
+	}
+	if srv.Local != nil {
+		start(func(ctx context.Context) {
+			schedule.RunLeader(ctx, d.DB, schedule.LockLocalUsers, 10*time.Minute, log.With("component", "localauth"), srv.Local.Tick)
+		})
 	}
 	start(d.metricsLoop)
 	for _, w := range wiring {

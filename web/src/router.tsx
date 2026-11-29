@@ -2,6 +2,9 @@ import { createRootRoute, createRoute, createRouter, Outlet } from '@tanstack/re
 import { AppLayout } from './shell/AppLayout';
 import { NotFoundPage } from './shell/NotFound';
 import { LoginPage } from './pages/Login';
+import { SetupPage } from './pages/Setup';
+import { AccountPage } from './pages/Account';
+import { UsersPage } from './pages/settings/Users';
 import { DashboardPage } from './pages/Dashboard';
 import { BackupsPage } from './pages/Backups';
 import { BackupWizardPage } from './pages/BackupWizard';
@@ -40,6 +43,9 @@ export const loginRoute = createRoute({
   validateSearch: opt((s) => ({ error: str(s.error), return_to: str(s.return_to) })),
   component: LoginPage,
 });
+
+/** The page behind a one-time setup or reset link of local accounts (the token is in the fragment). */
+export const setupRoute = createRoute({ getParentRoute: () => rootRoute, path: '/setup', component: SetupPage });
 
 const appRoute = createRoute({ getParentRoute: () => rootRoute, id: 'app', component: AppLayout });
 
@@ -154,6 +160,8 @@ export const monitoringEditorRoute = createRoute({
 });
 
 export const settingsRoute = createRoute({ getParentRoute: () => appRoute, path: '/settings', component: SettingsAccessPage });
+export const usersRoute = createRoute({ getParentRoute: () => appRoute, path: '/settings/users', component: UsersPage });
+export const accountRoute = createRoute({ getParentRoute: () => appRoute, path: '/account', component: AccountPage });
 export const notificationsRoute = createRoute({ getParentRoute: () => appRoute, path: '/settings/notifications', component: SettingsNotificationsPage });
 export const destinationsRoute = createRoute({
   getParentRoute: () => appRoute,
@@ -178,6 +186,7 @@ export const syntheticSettingsRoute = createRoute({
 
 export const routeTree = rootRoute.addChildren([
   loginRoute,
+  setupRoute,
   appRoute.addChildren([
     dashboardRoute,
     backupsRoute,
@@ -194,6 +203,8 @@ export const routeTree = rootRoute.addChildren([
     monitoringRoute,
     monitoringEditorRoute,
     settingsRoute,
+    usersRoute,
+    accountRoute,
     notificationsRoute,
     destinationsRoute,
     registriesRoute,

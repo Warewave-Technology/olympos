@@ -98,6 +98,9 @@ const (
 	LockSyntheticMaintenance int64 = 0x4f4c5982
 	// Runtime detection: quiet incidents, sensor alerts, retention.
 	LockRuntimeMaintenance int64 = 0x4f4c5990
+	// LockLocalUsers: the stale check and failed sign-in digest of local
+	// accounts.
+	LockLocalUsers int64 = 0x4f4c59a0
 )
 
 // AllLocks lists every key (for the uniqueness test).

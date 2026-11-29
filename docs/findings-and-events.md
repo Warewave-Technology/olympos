@@ -257,6 +257,14 @@ activity log still gets one row per item.
 | `agent.flapping` | An agent disconnected more than 5 times in 30 minutes (`agents.flappingDisconnects`, `agents.flappingWindow`). | *Agent flapping: \<cluster\>* · cluster, disconnects. | At most once per window |
 | `grant.changed` | A role grant was added or revoked. | *Access granted: name → role (scope)* or *Access revoked: name (role)* · principal, role, scope, by. | No |
 | `grant.stale` | The daily directory sync found a grant whose Entra account is disabled or deleted. Stale grants do not authorize. | *Grant marked stale: name (role) — reason* · principal, role, reason. | No |
+| `auth.login` | A local user signed in (both steps). | *Signed in: name (username)* · username, method (`password + TOTP` or `password + recovery code`), ip. | No |
+| `auth.login_failed` | Failed sign-ins of local accounts in a closed 10-minute window. Every failure is also an activity row. | *N failed sign-ins for \`username\` in 10 min*, or *… for unknown usernames* (the names tried are not sent) · username, count, window. | Yes: per username and window |
+| `auth.locked` | A local account was locked after 5 failed sign-ins: 15 minutes, doubling up to 24 hours. | *Account locked after failed sign-ins: name (username) for 15m* · username, locked for. | No |
+| `user.created` | An admin or the server CLI created a local user. | *Local user created: name (username)* · username, by. | No |
+| `user.invite_reissued`, `user.password_reset`, `user.mfa_reset` | A new setup link, a password reset or a two-step verification reset (the last two end the user's sessions). | *New setup link* / *Password reset* / *Two-step verification reset: name (username)* · username, by. | No |
+| `user.disabled`, `user.enabled`, `user.unlocked` | An admin or the CLI disabled, enabled (or reactivated) or unlocked a local user. | *User disabled: name (username)* (and the like) · username, by. | No |
+| `user.stale` | A local user did not sign in for `auth.local.inactivityStale` (default 90 days): their grants stop authorizing until reactivated. | *User stale after inactivity: name (username)* · username. | No |
+| `user.recovery_codes_regenerated`, `user.recovery_code_used` | A local user made new recovery codes, or signed in with one. | *Recovery codes regenerated* / *Recovery code used to sign in: name (username)* · username. | No |
 | `sas.expiring` | A destination's SAS token expires within 14 days, within 3 days, or has expired. | *SAS token of destination X expires in N days*, *… expires within a day* or *… has expired: backups to it fail* · destination, expires. | One per destination, threshold and expiry |
 | `synthetic.failing` | A [synthetic scenario](synthetic-monitoring.md#alerts) failed (or errored) on a cluster the set number of runs in a row (default 3). Skipped runs, an offline probe and test runs never count. | *Synthetic check failing: \<scenario\> on \<clusters\>* · scenario, clusters (first 5), failed step, reason. | Yes: per scenario, the cluster alerts that opened in one 15-second pass |
 | `synthetic.critical` | The scenario fails on at least *Critical when failing in* clusters at once (default 3). Goes to the scenario's critical channel when it has one. | *Synthetic check critical: \<scenario\> fails on N clusters* · scenario, clusters, failed step, reason. | Yes: replaces the `synthetic.failing` of the cluster alerts that opened with it |
@@ -342,7 +350,9 @@ every channel that already gets `grant.changed`. The upgrade that adds `syntheti
 `synthetic.credential_restored` routes both to every channel that already gets `synthetic.credential_expiring`.
 The upgrade that adds runtime detection routes `runtime.incident_opened` and `runtime.incident_escalated` to every
 channel that already gets `vuln.critical`, and `runtime.sensor_degraded` and `runtime.sensor_recovered` to every
-channel that already gets `agent.offline`.
+channel that already gets `agent.offline`. The upgrade that adds local accounts (v0.5) routes their events
+(`auth.login`, `auth.login_failed`, `auth.locked` and the `user.*` events) to every channel that already gets
+`grant.changed`.
 To receive events:
 
 1. *Settings › Notifications › Slack channels*: *Add channel* with a name and the Slack channel ID

@@ -7,6 +7,13 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Local accounts in the UI** ([#121](https://github.com/Warewave-Technology/olympos/issues/121)). The
+  sign-in page asks for username and password, then the authenticator code. *Settings › Users* (admins):
+  invite with a one-time link shown once, new link, reset password, reset two-step verification, unlock,
+  sign out everywhere, disable and enable. The setup page behind a link sets the password, enrolls an
+  authenticator (QR code and key) and shows the 10 recovery codes once. *Your account* (click your name):
+  change the password, make new recovery codes, see and end sessions. The grant dialog picks local users.
+  Users who do not sign in for 90 days become stale. The account events go to the channel of `grant.changed`.
 - **Local accounts** ([#121](https://github.com/Warewave-Technology/olympos/issues/121)), the server side.
   Users managed in Olympos sign in with a username, a password and a mandatory TOTP code (or one of 10
   single-use recovery codes). Passwords: 14–128 characters, checked against 100,000 common passwords and the

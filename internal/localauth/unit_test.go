@@ -233,3 +233,11 @@ func TestLockDurations(t *testing.T) {
 		}
 	}
 }
+
+func TestShortDuration(t *testing.T) {
+	for d, want := range map[time.Duration]string{30 * time.Minute: "30m", 8 * time.Hour: "8h", 90 * 24 * time.Hour: "90d", 90 * time.Second: "1m30s"} {
+		if got := ShortDuration(d); got != want {
+			t.Errorf("%s: %q, want %q", d, got, want)
+		}
+	}
+}

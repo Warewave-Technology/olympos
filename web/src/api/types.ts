@@ -9,6 +9,11 @@ export interface ItemList<T> {
 
 export interface Principal {
   id: string;
+  /** `entra:<tenant id>` or `local`. */
+  issuer: string;
+  /** Entra object ID, or the local user's ID. */
+  subject: string;
+  /** Entra principals only (removed in v0.6). */
   tenant_id: string;
   object_id: string;
   upn: string;
@@ -40,7 +45,13 @@ export interface Me {
   permissions: Permissions;
   csrf_token?: string;
   dev_mode: boolean;
+  /** The install's sign-in mode (docs/design/local-auth.md). */
+  auth_mode: AuthMode;
+  /** Entra mode without the Graph permission: the grant dialog takes a typed object ID. */
+  directory_unavailable?: boolean;
 }
+
+export type AuthMode = 'local' | 'entra';
 
 export interface Grant {
   id: string;
@@ -52,9 +63,68 @@ export interface Grant {
   granted_by_name: string;
   granted_at: string;
   stale: boolean;
+  /** The person belongs to the other sign-in mode: the grant does not authorize. */
+  inactive: boolean;
+}
+
+/** A local account as Settings › Users shows it. */
+export type LocalUserStatus = 'invited' | 'active' | 'stale' | 'disabled';
+export interface LocalUser {
+  id: string;
+  principal_id: string;
+  username: string;
+  display_name: string;
+  email: string;
+  status: LocalUserStatus;
+  locked: boolean;
+  locked_until: string | null;
+  failed_count: number;
+  mfa_enrolled: boolean;
+  password_set: boolean;
+  password_changed_at: string | null;
+  last_login_at: string | null;
+  created_at: string;
+  created_by_name: string;
+  disabled_at: string | null;
+  disabled_by_name: string;
+  link_expires_at: string | null;
+  link_purpose: '' | 'invite' | 'password_reset' | 'mfa_reset';
+  recovery_codes_left: number;
+  /** Settings › Users only. */
+  roles?: Role[];
+  sessions?: number;
+}
+
+export interface AccountSession {
+  id: string;
+  created_at: string;
+  last_seen_at: string;
+  expires_at: string;
+  user_agent: string;
+  ip: string;
+  current: boolean;
+}
+
+export interface Account {
+  user: LocalUser;
+  sessions: AccountSession[];
+  policy: SignInPolicy;
+}
+
+export interface SignInPolicy {
+  min_password: number;
+  max_password: number;
+  session_absolute: string;
+  session_idle: string;
+  inactivity_stale_days: number;
+  invite_ttl: string;
 }
 
 export interface DirectoryUser {
+  /** Local mode: the local user's principal (the grant names it). */
+  principal_id?: string;
+  /** Local mode: the username. */
+  username?: string;
   object_id: string;
   display_name: string;
   upn: string;
