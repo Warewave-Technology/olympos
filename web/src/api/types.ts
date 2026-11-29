@@ -1674,6 +1674,28 @@ export interface RuntimeClusterSummary {
   dropped_24h: number;
   unmatched_24h: number;
   dropped_by_rule_24h: Record<string, number>;
+  /** The process baseline (runtime.baseline.enabled) and its workloads. */
+  baseline?: boolean;
+  baseline_learn_days?: number;
+  baseline_learning?: number;
+  baseline_active?: number;
+}
+
+export interface RuntimeBaseline {
+  cluster_id: string;
+  cluster_name: string;
+  namespace: string;
+  workload_kind: string;
+  workload_name: string;
+  image_digest: string;
+  state: 'learning' | 'relearning' | 'active';
+  learn_until: string;
+  started_at: string;
+  last_seen_at: string;
+  /** (program, parent program) pairs learned. */
+  pairs: number;
+  /** New pairs after learning, each in a "New process (baseline)" incident. */
+  detected: number;
 }
 
 export interface RuntimeException {
