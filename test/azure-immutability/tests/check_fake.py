@@ -41,7 +41,10 @@ if stage == "run":
     if full:
         outcome("11", "pending")
         outcome("12", "pending")
-        outcome("13", "observed", r"first deploy succeeded; lock succeeded; same value succeeded; 2 days failed .*ContainerImmutabilityPolicyFailure|2 days failed")
+        # The module's lifecycle rules have the shape Azure refuses (a version action with a tag filter): its first
+        # deployment fails until the module is fixed; after that, the fake's answers for a locked policy.
+        outcome("13", "observed", r"^first deploy failed DeploymentFailed / InvalidManagementPolicyRule;"
+                                  r"|^first deploy succeeded; lock succeeded; same value succeeded; 2 days failed")
     else:
         want(not {"11", "12", "13"} & set(results), "quick: checks 11 to 13 recorded")
     want(state["apps"] == [] and state["role_assignments"] == [] and state["role_definitions"] == [], "principals left in the state: %s" % state)
@@ -57,6 +60,8 @@ elif stage == "done":
         want(len(state["observations"]) >= 2, "observations: %d" % len(state["observations"]))
         want(any("BlobImmutableDueToPolicy" in json.dumps(o["events"]) for o in state["observations"]), "the blocked delete is not in any event")
     want(state["cleaned"], "not cleaned: %s" % state.get("cleanup"))
+    if name == "broken":
+        want(results == {}, "a check recorded although setup failed: %s" % list(results))
     want(fake["groups"] == {} and fake["accounts"] == {}, "resources left: %s %s" % (list(fake["groups"]), list(fake["accounts"])))
     want(fake["roles"] == {} and fake["assignments"] == {} and fake["apps"] == {}, "RBAC left: %s %s %s" % (fake["roles"], fake["assignments"], fake["apps"]))
 

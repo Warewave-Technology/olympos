@@ -18,5 +18,5 @@
   ansible.builtin.set_fact:
     bicep_deploys: >-
       {{ bicep_deploys | default({}) | combine({bd_step: {'rc': bicep_deploy.rc,
-           'code': bicep_deploy.stderr | default('') | olympos_error_code,
+           'code': bicep_deploy.stderr | default('') | olympos_error_codes | join(' / '),
            'text': bicep_deploy.stderr | default('') | olympos_first_line}}) }}

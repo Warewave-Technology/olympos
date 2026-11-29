@@ -1,6 +1,8 @@
 ---
 # Checks 11 and 12: a lifecycle rule against a version under the locked default only (a) and one extended
-# a day further (b). Where a blocked delete shows up is recorded from two places: the
+# a day further (b). Azure refuses a rule that has a blob index tag filter together with a version (or
+# snapshot) action (InvalidManagementPolicyRule), so it is two rules: the current version by tag, the
+# previous versions by prefix. Deleting a current version makes it a previous one, versioning being on. Where a blocked delete shows up is recorded from two places: the
 # LifecyclePolicyCompleted event (Event Grid, into a queue of a second, plain account) and the StorageDelete
 # resource logs (Log Analytics).
 - name: Write the lifecycle rule
@@ -10,11 +12,14 @@
     content: "{{ policy }}\n"
   vars:
     policy: >-
-      {{ {'rules': [{'enabled': true, 'name': 'olympos-test', 'type': 'Lifecycle', 'definition': {
-           'filters': {'blobTypes': ['blockBlob'], 'prefixMatch': [state.names.lifecycle ~ '/lc/'],
-                       'blobIndexMatch': [{'name': 'olympos-tier', 'op': '==', 'value': 'test'}]},
-           'actions': {'baseBlob': {'delete': {'daysAfterCreationGreaterThan': lifecycle_rule_days | int}},
-                       'version': {'delete': {'daysAfterCreationGreaterThan': lifecycle_rule_days | int}}}}}]} | to_nice_json }}
+      {{ {'rules': [
+           {'enabled': true, 'name': 'olympos-test', 'type': 'Lifecycle', 'definition': {
+             'filters': {'blobTypes': ['blockBlob'], 'prefixMatch': [state.names.lifecycle ~ '/lc/'],
+                         'blobIndexMatch': [{'name': 'olympos-tier', 'op': '==', 'value': 'test'}]},
+             'actions': {'baseBlob': {'delete': {'daysAfterCreationGreaterThan': lifecycle_rule_days | int}}}}},
+           {'enabled': true, 'name': 'olympos-test-versions', 'type': 'Lifecycle', 'definition': {
+             'filters': {'blobTypes': ['blockBlob'], 'prefixMatch': [state.names.lifecycle ~ '/lc/']},
+             'actions': {'version': {'delete': {'daysAfterCreationGreaterThan': lifecycle_rule_days | int}}}}}]} | to_nice_json }}
 
 - name: Set the lifecycle rule
   ansible.builtin.command:

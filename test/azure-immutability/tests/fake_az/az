@@ -15,7 +15,7 @@ playbook is for. It is enough to drive the playbook through run, observe and cle
   - Entra applications, role definitions and assignments, Event Grid into a queue, Log Analytics rows.
 
 State lives in the JSON file $FAKE_AZ_STATE; every call appends its argv to $FAKE_AZ_LOG. The clock is the
-real one plus $FAKE_AZ_SKEW seconds. The owner is the directory $FAKE_AZ_OWNER_DIR (AZURE_CONFIG_DIR);
+real one plus $FAKE_AZ_SKEW seconds. A call whose joined argv contains $FAKE_AZ_FAIL fails. The owner is the directory $FAKE_AZ_OWNER_DIR (AZURE_CONFIG_DIR);
 `az login --service-principal` writes fake-sp.json into its AZURE_CONFIG_DIR.
 """
 
@@ -396,9 +396,15 @@ class Az:
         with open(p[1:]) as f:
             policy = json.load(f)
         for r in policy["rules"]:
-            d = r["definition"]["actions"]["baseBlob"]["delete"]["daysAfterCreationGreaterThan"]
-            if not isinstance(d, int):
-                arm_error("InvalidManagementPolicy", "daysAfterCreationGreaterThan must be a number, got %r" % d)
+            acts = r["definition"]["actions"]
+            if r["definition"]["filters"].get("blobIndexMatch") and ("version" in acts or "snapshot" in acts):
+                # What Azure answered on a real account (2026-11-29).
+                arm_error("InvalidManagementPolicyRule", "Invalid rule %s, poperties action.snapshot, action.version and "
+                          "filter.blobIndexMatch cannot be set together." % r["name"])
+            for act in acts.values():
+                d = act["delete"]["daysAfterCreationGreaterThan"]
+                if not isinstance(d, int):
+                    arm_error("InvalidManagementPolicy", "daysAfterCreationGreaterThan must be a number, got %r" % d)
         a["rules"] = policy["rules"]
         return policy
 
@@ -632,6 +638,13 @@ class Az:
         g = self.group(o["--resource-group"])
         if not os.path.exists(o["--template-file"]):
             raise Fail("ERROR: template file not found", 2)
+        with open(o["--template-file"]) as f:
+            template = f.read()
+        if re.search(r"blobIndexMatch[\s\S]{0,400}?version:\s*\{\s*delete", template):
+            # The rule shape Azure refused on a real account (2026-11-29), here in a template's lifecycle rules.
+            raise Fail('ERROR: {"status":"Failed","error":{"code":"DeploymentFailed","message":"At least one resource deployment '
+                       'operation failed.","details":[{"code":"InvalidManagementPolicyRule","message":"Invalid rule, poperties '
+                       'action.snapshot, action.version and filter.blobIndexMatch cannot be set together."}]}}')
         p = dict(x.split("=", 1) for x in o.get("--parameters", []))
         name, days = p["accountName"], int(p.get("defaultImmutabilityDays", "0"))
         if name not in self.s["accounts"]:
@@ -665,26 +678,37 @@ class Az:
             if not a["rules"]:
                 continue
             total, ok, errors = 0, 0, []
+            # baseBlob acts on current versions (deleting one makes it a previous version), version on previous ones.
             for r in a["rules"]:
                 f = r["definition"]["filters"]
-                days = r["definition"]["actions"]["baseBlob"]["delete"]["daysAfterCreationGreaterThan"]
-                for cn, c in a["containers"].items():
-                    for name, vs in c["blobs"].items():
-                        if not any((cn + "/" + name).startswith(p) for p in f.get("prefixMatch", [""])):
-                            continue
-                        for v in list(vs):
-                            if any(v["tags"].get(m["name"]) != m["value"] for m in f.get("blobIndexMatch", [])):
+                for kind, act in r["definition"]["actions"].items():
+                    days = act["delete"]["daysAfterCreationGreaterThan"]
+                    for cn, c in a["containers"].items():
+                        for name, vs in c["blobs"].items():
+                            if not any((cn + "/" + name).startswith(p) for p in f.get("prefixMatch", [""])):
                                 continue
-                            if now() - v["created"] <= 86400 * days:
-                                continue
-                            total += 1
-                            if self.locked(v):
-                                errors.append("%s/%s version %s: BlobImmutableDueToPolicy" % (cn, name, v["version"]))
-                                self.s["logs"].append([iso(now()), "DeleteBlob", 409, "BlobImmutableDueToPolicy", "/%s/%s/%s" % (an, cn, name)])
-                                continue
-                            ok += 1
-                            vs.remove(v)
-                            self.s["logs"].append([iso(now()), "DeleteBlob", 202, "Success", "/%s/%s/%s" % (an, cn, name)])
+                            for v in list(vs):
+                                if v["current"] != (kind == "baseBlob"):
+                                    continue
+                                if any(v["tags"].get(m["name"]) != m["value"] for m in f.get("blobIndexMatch", [])):
+                                    continue
+                                if now() - v["created"] <= 86400 * days:
+                                    continue
+                                total += 1
+                                key = "/%s/%s/%s" % (an, cn, name)
+                                if self.locked(v):
+                                    errors.append("%s/%s version %s: BlobImmutableDueToPolicy" % (cn, name, v["version"]))
+                                    self.s["logs"].append([iso(now()), "DeleteBlob", 409, "BlobImmutableDueToPolicy", key])
+                                    continue
+                                ok += 1
+                                if kind == "baseBlob":
+                                    v["current"] = False
+                                else:
+                                    vs.remove(v)
+                                self.s["logs"].append([iso(now()), "DeleteBlob", 202, "Success", key])
+            for c in a["containers"].values():
+                for name in [n for n, vs in c["blobs"].items() if not vs]:
+                    del c["blobs"][name]
             event = {"id": str(uuid.uuid4()), "eventType": "Microsoft.Storage.LifecyclePolicyCompleted", "eventTime": iso(now()),
                      "data": {"scheduleTime": iso(now()), "deleteSummary": {"totalObjectsCount": total, "successCount": ok, "errorList": errors}}}
             for t in self.s["topics"].values():
@@ -788,6 +812,10 @@ def main():
         sys.stderr.write("ERROR: the playbook must run az with AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no\n")
         return 2
     az = Az(os.environ["FAKE_AZ_STATE"])
+    fail = os.environ.get("FAKE_AZ_FAIL", "")
+    if fail and fail in " ".join(argv):
+        sys.stderr.write("ERROR: (FakeFailure) FAKE_AZ_FAIL matched this call.\n")
+        return 1
     try:
         cmd, opts = parse(argv)
         out = az.run(cmd, opts)
