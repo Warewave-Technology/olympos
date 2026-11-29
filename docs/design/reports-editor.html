@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Olympos — Reports — edit report</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Space+Grotesk:wght@600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap">
+<style>
+body{margin:0;background:#1d2021}
+a{color:#83a598}a:hover{color:#8ec07c}
+.nav a{display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border-radius:7px;color:#bdae93;text-decoration:none;font-size:14px;min-height:20px}
+.nav a:hover{background:#32302f;color:#ebdbb2}
+.nav a.on{background:#3c3836;color:#fbf1c7}
+.card{background:#282828;border:1px solid #3c3836;border-radius:10px}
+.t{width:100%;border-collapse:collapse;font-size:13px}
+.t th{text-align:left;font-weight:500;color:#a89984;padding:10px 14px;border-bottom:1px solid #3c3836;font-size:11.5px;text-transform:uppercase;letter-spacing:.05em;white-space:nowrap}
+.t td{padding:12px 14px;border-bottom:1px solid #3c3836;color:#ebdbb2;white-space:nowrap}
+.t tr.sel td{background:#32302f}
+.mono{font-family:'JetBrains Mono',monospace;font-size:12.5px}
+.badge{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:999px;font-size:12px;font-weight:500;white-space:nowrap}
+.ok{background:#2f3317;color:#b8bb26}.warn{background:#3d3014;color:#fabd2f}.crit{background:#3c1f1e;color:#fc7f6f}.info{background:#273436;color:#83a598}.mute{background:#3c3836;color:#d5c4a1}
+.btn{font:inherit;font-size:13px;font-weight:500;padding:9px 16px;border-radius:7px;border:1px solid #504945;background:#3c3836;color:#ebdbb2;cursor:pointer;min-height:40px;display:inline-flex;align-items:center;justify-content:center;gap:8px;text-decoration:none;box-sizing:border-box}
+.btn:hover{color:#fbf1c7}
+.btn.pri{background:#d79921;border-color:#d79921;color:#1d2021}
+.btn.danger{background:#351a19;border-color:#cc241d;color:#fc7f6f}
+.btn.sm{min-height:32px;padding:5px 11px;font-size:12.5px}
+.in{font:inherit;font-size:13px;background:#1d2021;border:1px solid #504945;border-radius:7px;color:#ebdbb2;padding:10px 12px;box-sizing:border-box;min-height:40px;width:100%}
+.lbl{display:block;font-size:12px;color:#a89984;margin-bottom:6px}
+.muted{color:#a89984}
+.opt{display:flex;gap:12px;align-items:flex-start;padding:14px;border:1px solid #504945;border-radius:8px;font-size:13px;cursor:pointer}
+.opt.on{border-color:#d79921;background:#32302f}
+.step{display:flex;gap:12px;align-items:flex-start;padding:12px;border-radius:8px;font-size:13px}
+.step.on{background:#3c3836}
+.num{flex:0 0 26px;height:26px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:600;border:1px solid #504945;color:#bdae93}
+.done .num{background:#2f3317;border-color:#98971a;color:#b8bb26}
+.on .num{background:#d79921;border-color:#d79921;color:#1d2021}
+.side a{display:block;padding:9px 12px;border-radius:7px;color:#bdae93;text-decoration:none;font-size:14px}
+.side a.on{background:#3c3836;color:#fbf1c7}
+.chip{display:inline-block;padding:2px 8px;border-radius:5px;background:#3c3836;font-family:'JetBrains Mono',monospace;font-size:12px;color:#d5c4a1;margin:2px 4px 2px 0}
+.code{font-family:'JetBrains Mono',monospace;font-size:12.5px;line-height:1.6;background:#1d2021;border:1px solid #3c3836;border-radius:8px;padding:14px 16px;color:#ebdbb2;white-space:pre-wrap;word-break:break-all;margin:0}
+.chk{display:flex;gap:10px;align-items:center;font-size:13px;padding:6px 0}
+.pill{display:inline-flex;align-items:center;padding:6px 12px;border-radius:999px;border:1px solid #504945;font-size:12.5px;color:#d5c4a1;background:#282828;font-family:inherit;cursor:pointer;min-height:32px}
+.pill.on{border-color:#d79921;color:#fabd2f;background:#32302f}
+.dl{display:grid;grid-template-columns:180px minmax(0,1fr);gap:10px 16px;font-size:13px;margin:0}
+.dl dt{color:#a89984}.dl dd{margin:0}
+.note{padding:14px 16px;border-radius:8px;background:#1d2021;border:1px solid #3c3836;font-size:12.5px;line-height:1.55;color:#a89984}
+.note.warn{border-color:#d79921;background:#2b2516;color:#d5c4a1}
+.note.crit{border-color:#cc241d;background:#2a1a19;color:#d5c4a1}
+.tabs{display:flex;gap:4px;border-bottom:1px solid #3c3836;flex-wrap:wrap}
+.tabs a{padding:10px 14px;color:#bdae93;text-decoration:none;font-size:14px;border-bottom:2px solid transparent;margin-bottom:-1px}
+.tabs a.on{color:#fbf1c7;border-bottom-color:#fabd2f}
+.kpi{background:#282828;border:1px solid #3c3836;border-radius:10px;padding:18px 20px}
+.kpi .k{font-size:12px;color:#a89984;text-transform:uppercase;letter-spacing:.05em}
+.kpi .v{font-size:30px;font-weight:600;color:#fbf1c7;margin-top:8px}
+.cell{display:inline-flex;align-items:center;justify-content:center;width:30px;height:26px;border-radius:5px;font-size:12px;font-weight:600;font-family:'JetBrains Mono',monospace}
+.c-ok{background:#2f3317;color:#b8bb26}.c-fail{background:#3c1f1e;color:#fc7f6f;outline:1px solid #cc241d}.c-warn{background:#3d3014;color:#fabd2f}.c-off{background:#32302f;color:#7c6f64}.c-ex{background:repeating-linear-gradient(45deg,#282828 0 4px,#32302f 4px 8px);color:#7c6f64}
+.strip{display:flex;gap:2px}.strip span{flex:1 1 0;height:18px;border-radius:2px;min-width:4px}
+.s-ok{background:#5b6b1e}.s-fail{background:#cc241d}.s-warn{background:#d79921}.s-off{background:#3c3836}
+.step-card{border:1px solid #3c3836;border-radius:10px;background:#1d2021;padding:16px;display:flex;flex-direction:column;gap:12px}
+.snum{flex:0 0 26px;height:26px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:600;background:#3c3836;color:#fabd2f}
+.arow{display:grid;grid-template-columns:150px 110px minmax(0,1fr) 32px;gap:8px;align-items:center}
+.wf{display:grid;grid-template-columns:150px minmax(0,1fr) 70px;gap:12px;align-items:center;font-size:12.5px}
+.wf .bar{height:14px;background:#282828;border-radius:3px;position:relative}
+.wf .bar span{position:absolute;top:0;bottom:0;border-radius:3px}
+.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:#a89984}
+.legend i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-2px}
+.chipx{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;background:#3c3836;color:#ebdbb2;font-size:12.5px;margin:2px 4px 2px 0}
+.rcard{border:1px solid #504945;border-radius:10px;padding:14px;display:flex;flex-direction:column;gap:6px;cursor:pointer;background:#1d2021}
+.rcard.on{border-color:#d79921;background:#32302f}
+.rcard.off{opacity:.55;cursor:default}
+</style>
+</head>
+<body>
+<div style="min-height: 1100px; display: flex; flex-wrap: wrap; font-family: Inter, system-ui, sans-serif; color: #ebdbb2; background: #1d2021; position: relative">
+<nav class="nav" aria-label="Main" style="flex: 0 0 232px; box-sizing: border-box; padding: 20px 14px; border-right: 1px solid #3c3836; background: #282828; display: flex; flex-direction: column; gap: 4px">
+<div style="display: flex; align-items: center; gap: 10px; padding: 4px 8px 20px"><svg width="30" height="30" viewBox="18 26 84 78" aria-hidden="true"><path d="M35.75 60.00 47.88 67.00 35.75 74.00 23.63 67.00Z" fill="#ebdbb2"/><path d="M23.63 67.00 35.75 74.00 35.75 88.00 23.63 81.00Z" fill="#bdae93"/><path d="M35.75 74.00 47.88 67.00 47.88 81.00 35.75 88.00Z" fill="#7c6f64"/><path d="M60.00 60.00 72.12 67.00 60.00 74.00 47.88 67.00Z" fill="#ebdbb2"/><path d="M47.88 67.00 60.00 74.00 60.00 88.00 47.88 81.00Z" fill="#bdae93"/><path d="M60.00 74.00 72.12 67.00 72.12 81.00 60.00 88.00Z" fill="#7c6f64"/><path d="M84.25 60.00 96.37 67.00 84.25 74.00 72.12 67.00Z" fill="#ebdbb2"/><path d="M72.12 67.00 84.25 74.00 84.25 88.00 72.12 81.00Z" fill="#bdae93"/><path d="M84.25 74.00 96.37 67.00 96.37 81.00 84.25 88.00Z" fill="#7c6f64"/><path d="M47.88 46.00 60.00 53.00 47.88 60.00 35.75 53.00Z" fill="#ebdbb2"/><path d="M35.75 53.00 47.88 60.00 47.88 74.00 35.75 67.00Z" fill="#bdae93"/><path d="M47.88 60.00 60.00 53.00 60.00 67.00 47.88 74.00Z" fill="#7c6f64"/><path d="M72.12 46.00 84.25 53.00 72.12 60.00 60.00 53.00Z" fill="#ebdbb2"/><path d="M60.00 53.00 72.12 60.00 72.12 74.00 60.00 67.00Z" fill="#bdae93"/><path d="M72.12 60.00 84.25 53.00 84.25 67.00 72.12 74.00Z" fill="#7c6f64"/><path d="M60.00 32.00 72.12 39.00 60.00 46.00 47.88 39.00Z" fill="#fabd2f"/><path d="M47.88 39.00 60.00 46.00 60.00 60.00 47.88 53.00Z" fill="#d79921"/><path d="M60.00 46.00 72.12 39.00 72.12 53.00 60.00 60.00Z" fill="#b57614"/><path d="M24 99H96" stroke="#fe8019" stroke-width="4" stroke-linecap="round"/></svg><span style="font-family: 'Space Grotesk', Inter, sans-serif; font-weight: 700; font-size: 20px; letter-spacing: -0.02em; color: #ebdbb2">olympos</span></div>
+<a href="dashboard.html">Dashboard</a>
+<a href="backups.html">Backups</a>
+<a href="vaults.html">Vaults</a>
+<a href="approvals.html">Approvals <span class="badge warn">2</span></a>
+<a href="audit.html">Audit</a>
+<a href="security.html">Security</a>
+<a href="monitoring-overview.html">Monitoring</a>
+<a href="reports-list.html" class="on">Reports</a>
+<a href="settings.html">Settings</a>
+<div style="margin-top: auto; padding: 14px 10px 0; border-top: 1px solid #3c3836; font-size: 13px">
+<div style="color: #ebdbb2">yigit@contoso.com</div>
+<div class="muted" style="font-size: 12px; margin-top: 2px">admin · Entra ID</div>
+</div>
+</nav>
+<main style="flex: 999 1 560px; min-width: 0; padding: 28px 32px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px">
+<div class="muted" style="font-size: 13px"><a href="reports-list.html">Reports</a> / Monthly executive summary</div>
+<header style="display: flex; flex-wrap: wrap; gap: 16px; align-items: center; justify-content: space-between; margin-top: -8px">
+<h1 style="margin: 0; font-size: 28px; font-weight: 650; color: #fbf1c7">Edit report</h1>
+<div style="display: flex; gap: 10px"><button class="btn">Send test to me</button><a href="report-executive.html" class="btn" style="display: inline-flex; align-items: center; justify-content: center; text-decoration: none; box-sizing: border-box">Preview</a><button class="btn pri">Save</button></div>
+</header>
+<div style="display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start">
+<div style="flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; gap: 20px">
+<section class="card" style="padding: 22px; display: flex; flex-direction: column; gap: 14px">
+<h2 style="margin: 0; font-size: 16px; font-weight: 600; color: #fbf1c7">Report</h2>
+<div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px">
+<div class="rcard on"><b style="font-weight: 600">Executive summary</b><span class="muted" style="font-size: 12px">One page: status per area, change vs last period, top actions</span></div>
+<div class="rcard"><b style="font-weight: 600">Backups &amp; recoverability</b><span class="muted" style="font-size: 12px">Coverage, success, RPO, restore tests, storage</span></div>
+<div class="rcard"><b style="font-weight: 600">Security &amp; compliance</b><span class="muted" style="font-size: 12px">CVEs and MTTR, policies, CIS, change and access evidence</span></div>
+<div class="rcard off"><b style="font-weight: 600">Availability</b><span class="muted" style="font-size: 12px">Later · synthetic SLOs and incidents</span></div>
+<div class="rcard off"><b style="font-weight: 600">Platform lifecycle</b><span class="muted" style="font-size: 12px">Later · versions, EOL, capacity</span></div>
+</div>
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px">
+<div><label class="lbl" for="rn">Name</label><input id="rn" class="in" value="Monthly executive summary"></div>
+<div><label class="lbl" for="rs">Scope</label><div class="in" id="rs" style="display: flex; align-items: center; gap: 6px; min-height: 44px"><span class="muted" style="font-size: 13px">All clusters</span><span class="muted" style="margin-left: auto; font-size: 12px">14 clusters</span></div></div>
+</div>
+</section>
+<section class="card" style="padding: 22px; display: flex; flex-direction: column; gap: 14px">
+<h2 style="margin: 0; font-size: 16px; font-weight: 600; color: #fbf1c7">Schedule</h2>
+<div style="display: flex; gap: 8px; flex-wrap: wrap"><button class="pill">Weekly</button><button class="pill on">Monthly</button><button class="pill">Quarterly</button></div>
+<div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px">
+<div><label class="lbl" for="rd">Send on</label><input id="rd" class="in mono" value="1st day · 08:00"></div>
+<div><label class="lbl" for="tz">Timezone</label><select id="tz" class="in"><option>Europe/Istanbul</option></select></div>
+<div><label class="lbl" for="rp">Covers</label><input id="rp" class="in" value="Previous calendar month" readonly></div>
+</div>
+<div class="muted" style="font-size: 12px">Next: Jan 01 2027, 08:00 · covers December 2026</div>
+</section>
+<section class="card" style="padding: 22px; display: flex; flex-direction: column; gap: 14px">
+<h2 style="margin: 0; font-size: 16px; font-weight: 600; color: #fbf1c7">Thresholds</h2>
+<p class="muted" style="margin: 0; font-size: 12.5px">Status colours in the report come only from these rules, so the same numbers always give the same colour.</p>
+<div style="overflow-x: auto"><table class="t">
+<thead><tr><th>Area</th><th>Metric</th><th>Watch (amber) when</th><th>Act (red) when</th></tr></thead>
+<tbody>
+<tr><td>Backups</td><td>Run success</td><td class="mono">&lt; 99 %</td><td class="mono">&lt; 97 %</td></tr>
+<tr><td>Recoverability</td><td>Backups not restore-tested in 90 days</td><td class="mono">&gt; 0</td><td class="mono">&gt; 20 % of backups</td></tr>
+<tr><td>Availability</td><td>Customer-facing scenarios</td><td class="mono">&lt; 99.95 %</td><td class="mono">&lt; 99.9 % (SLO)</td></tr>
+<tr><td>Security</td><td>Critical CVE MTTR</td><td class="mono">&gt; 5 days</td><td class="mono">&gt; 7 days</td></tr>
+<tr><td>Platform</td><td>Clusters past end of life</td><td class="mono">EOL within 90 days</td><td class="mono">≥ 1 past EOL</td></tr>
+</tbody></table></div>
+</section>
+</div>
+<aside style="flex: 1 1 360px; min-width: 0; max-width: 460px; display: flex; flex-direction: column; gap: 20px">
+<section class="card" style="padding: 22px; display: flex; flex-direction: column; gap: 14px">
+<h2 style="margin: 0; font-size: 16px; font-weight: 600; color: #fbf1c7">Recipients</h2>
+<div><label class="lbl">Email addresses</label><div class="in" style="display: flex; flex-wrap: wrap; gap: 4px; align-items: center; min-height: 44px"><span class="chipx">ayse.yilmaz@contoso.com · CTO</span><span class="chipx">it-leadership@contoso.com</span><input aria-label="Add recipient" style="flex: 1 1 80px; min-width: 80px; background: transparent; border: 0; color: #ebdbb2; font: inherit; font-size: 13px; outline: none" placeholder="Add an address, or search people…"></div></div>
+<label class="chk"><input type="checkbox" checked> Email · attach PDF</label>
+<label class="chk"><input type="checkbox"> Slack · summary and PDF to <span class="mono">#leadership</span></label>
+<div class="note">Sent by SMTP from <span class="mono">olympos@contoso.com</span>. Only addresses in the allowed domains (<span class="mono">contoso.com</span>) can be added; guests and other domains are refused.</div>
+</section>
+<section class="card" style="padding: 22px; display: flex; flex-direction: column; gap: 12px">
+<h2 style="margin: 0; font-size: 16px; font-weight: 600; color: #fbf1c7">Archive</h2>
+<div><label class="lbl" for="ad">Destination</label><select id="ad" class="in"><option>blob-weu-reports · immutable 7 years</option></select></div>
+<div class="chk"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="#b8bb26" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.5 6.5 12 13 4.5"/></svg> Signed with the Olympos report key (Key Vault)</div>
+<div class="chk"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="#b8bb26" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.5 6.5 12 13 4.5"/></svg> Snapshot of the period; later data changes do not alter it</div>
+</section>
+<section class="card" style="padding: 22px; display: flex; flex-direction: column; gap: 10px">
+<h2 style="margin: 0; font-size: 16px; font-weight: 600; color: #fbf1c7">Preview</h2>
+<a href="report-executive.html" style="display: block; border-radius: 8px; overflow: hidden; border: 1px solid #504945; text-decoration: none" aria-label="Open preview">
+<div style="background: #fbf1c7; padding: 14px; display: flex; flex-direction: column; gap: 6px">
+<div style="height: 10px; width: 40%; background: #3c3836; border-radius: 3px"></div>
+<div style="height: 6px; width: 60%; background: #bdae93; border-radius: 3px"></div>
+<div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 6px"><div style="height: 26px; background: #ebdbb2; border-radius: 4px"></div><div style="height: 26px; background: #ebdbb2; border-radius: 4px"></div><div style="height: 26px; background: #ebdbb2; border-radius: 4px"></div><div style="height: 26px; background: #ebdbb2; border-radius: 4px"></div></div>
+<div style="height: 6px; width: 90%; background: #d5c4a1; border-radius: 3px; margin-top: 6px"></div><div style="height: 6px; width: 80%; background: #d5c4a1; border-radius: 3px"></div><div style="height: 6px; width: 85%; background: #d5c4a1; border-radius: 3px"></div>
+</div></a>
+<span class="muted" style="font-size: 12px">Built from live data for November 2026.</span>
+</section>
+</aside>
+</div>
+</main>
+</div>
+</body>
+</html>
