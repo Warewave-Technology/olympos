@@ -53,7 +53,9 @@ func UserCommand(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	if cfg.Auth.Mode != config.AuthLocal {
-		return fmt.Errorf("auth.mode is %s: local users exist only with auth.mode: local (olympos-server auth set-mode)", cfg.Auth.Mode)
+		// Allowed, so that a local admin exists before a switch to local
+		// mode (auth set-mode refuses without one).
+		fmt.Fprintf(stderr, "Note: auth.mode is %s. Local users can sign in once it is local (olympos-server auth set-mode local).\n", cfg.Auth.Mode)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()

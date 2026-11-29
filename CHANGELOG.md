@@ -7,6 +7,12 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **`olympos-server auth set-mode local|entra`** ([#121](https://github.com/Warewave-Technology/olympos/issues/121)).
+  It refuses a mode without an admin who could sign in, lists whose grants stop authorizing, and with
+  `--yes` writes `auth.mode` into the config file (with Helm, change `olympos.auth.mode` instead). The server
+  records `auth.mode_changed` at its first start in the other mode. `olympos-server user create` also works
+  in entra mode, to prepare the first local admin. The server chart sets `OLYMPOS_CONFIG`, so
+  `kubectl exec deploy/<release> -- /olympos-server user …` finds the config.
 - **Local accounts in the UI** ([#121](https://github.com/Warewave-Technology/olympos/issues/121)). The
   sign-in page asks for username and password, then the authenticator code. *Settings › Users* (admins):
   invite with a one-time link shown once, new link, reset password, reset two-step verification, unlock,

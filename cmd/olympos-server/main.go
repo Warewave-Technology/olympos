@@ -4,6 +4,7 @@
 //	olympos-server migrate [-config FILE]       apply migrations and exit
 //	olympos-server check-config [-config FILE] [-db]
 //	olympos-server user create|reset|unlock|list [-config FILE] ...   local accounts
+//	olympos-server auth set-mode local|entra [--yes] [-config FILE]
 //	olympos-server version
 package main
 
@@ -28,8 +29,12 @@ func main() {
 		cmd, args = args[0], args[1:]
 	}
 	// Commands with subcommands parse their own flags.
-	if cmd == "user" {
-		if err := app.UserCommand(args, os.Stdout, os.Stderr); err != nil {
+	if cmd == "user" || cmd == "auth" {
+		run := app.UserCommand
+		if cmd == "auth" {
+			run = app.AuthCommand
+		}
+		if err := run(args, os.Stdout, os.Stderr); err != nil {
 			fmt.Fprintln(os.Stderr, "olympos-server:", err)
 			os.Exit(1)
 		}
@@ -55,7 +60,7 @@ func main() {
 		}
 		fmt.Printf("olympos-server %s (%s build, %s, %s/%s)\n", version.Version, build, runtime.Version(), runtime.GOOS, runtime.GOARCH)
 	default:
-		fmt.Fprintf(os.Stderr, "olympos-server: unknown command %q (serve, migrate, check-config, user, version)\n", cmd)
+		fmt.Fprintf(os.Stderr, "olympos-server: unknown command %q (serve, migrate, check-config, user, auth, version)\n", cmd)
 		os.Exit(2)
 	}
 	if err != nil {

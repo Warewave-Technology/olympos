@@ -47,6 +47,8 @@ spec:
         env:
         - {name: TMPDIR, value: /tmp}
         - {name: HOME, value: /tmp}
+        # So that `kubectl exec deploy/<release> -- /olympos-server user …` finds the config.
+        - {name: OLYMPOS_CONFIG, value: /etc/olympos/config/config.yaml}
         {{- with .Values.extraEnv }}{{ toYaml . | nindent 8 }}{{ end }}
         ports:
         - {name: http, containerPort: 8080}
