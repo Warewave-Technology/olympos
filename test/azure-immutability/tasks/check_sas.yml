@@ -1,0 +1,85 @@
+---
+# Check 10: a container SAS without and with i (set immutability policy). The account key and the SAS
+# tokens stay in memory and out of the output.
+- name: "Check 10: read the account key"
+  ansible.builtin.command:
+    argv: "{{ ['az', 'storage', 'account', 'keys', 'list', '--resource-group', rg, '--account-name', sa, '--query', '[0].value', '--output', 'tsv'] + az_sub }}"
+  environment:
+    AZURE_CONFIG_DIR: "{{ owner_config_dir }}"
+  register: sa_key
+  changed_when: false
+  no_log: true
+
+- name: "Check 10: make the SAS tokens"
+  ansible.builtin.command:
+    argv:
+      - az
+      - storage
+      - container
+      - generate-sas
+      - --account-name
+      - "{{ sa }}"
+      - --name
+      - "{{ container }}"
+      - --permissions
+      - "{{ item }}"
+      - --expiry
+      - "{{ (now_epoch | int + 86400) | olympos_minute }}"
+      - --https-only
+      - --account-key
+      - "{{ sa_key.stdout | trim }}"
+      - --output
+      - tsv
+  environment:
+    AZURE_CONFIG_DIR: "{{ owner_config_dir }}"
+  loop: [rcwt, rcwti]
+  register: sas_tokens
+  changed_when: false
+  no_log: true
+
+- name: "Check 10: upload x/sas.bin"
+  ansible.builtin.include_tasks: upload.yml
+  vars:
+    up_container: "{{ container }}"
+    up_name: x/sas.bin
+
+- name: "Check 10: set its policy with each SAS"
+  ansible.builtin.include_tasks: attempt.yml
+  loop:
+    - {id: 10a, perms: rcwt, sas: "{{ sas_tokens.results[0].stdout | trim }}", expect: failure, until: "{{ blob_policy.expiry_epoch | int + 3600 }}"}
+    - {id: 10b, perms: rcwti, sas: "{{ sas_tokens.results[1].stdout | trim }}", expect: success, until: "{{ blob_policy.expiry_epoch | int + 7200 }}"}
+  loop_control:
+    loop_var: sc
+    label: "{{ sc.id }}"
+  vars:
+    a_id: "{{ sc.id }}"
+    a_title: "Set a version policy with a container SAS {{ sc.perms }}"
+    a_as: owner
+    a_secret: "{{ sc.sas }}"
+    a_expect: "{{ sc.expect }}"
+    a_expected: "{{ 'refused (403)' if sc.expect == 'failure' else 'succeeds' }}"
+    a_argv:
+      - az
+      - storage
+      - blob
+      - immutability-policy
+      - set
+      - --account-name
+      - "{{ sa }}"
+      - --container-name
+      - "{{ container }}"
+      - --name
+      - x/sas.bin
+      - --sas-token
+      - "{{ sc.sas }}"
+      - --expiry-time
+      - "{{ sc.until | olympos_iso }}"
+      - --policy-mode
+      - Locked
+      - --output
+      - none
+
+- name: Note the lock of x/sas.bin
+  ansible.builtin.include_tasks: lock_until.yml
+  vars:
+    lu_epoch: "{{ blob_policy.expiry_epoch | int + 7200 }}"

@@ -1,0 +1,13 @@
+---
+# Records one check: r = {id, title, as, expected, observed, outcome, code, detail}. outcome is as_expected,
+# differs, observed (a question, no expectation), error or skipped. A check recorded again replaces the earlier
+# entry (observe updates checks 11 and 12).
+- name: "Record check {{ r.id }}"
+  ansible.builtin.set_fact:
+    results: >-
+      {{ results | rejectattr('id', 'equalto', r.id) | list
+         + [{'as': '', 'expected': '', 'code': '', 'detail': ''} | combine(r)
+            | combine({'at': now_epoch | olympos_iso,
+                       'observed': r.observed | default('') | regex_replace('\s*\n\s*', ' ') | trim,
+                       'expected': r.expected | default('') | regex_replace('\s*\n\s*', ' ') | trim,
+                       'detail': r.detail | default('') | regex_replace('\s*\n\s*', ' ') | trim})] }}

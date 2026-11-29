@@ -1,0 +1,30 @@
+## Azure immutability checks, run {{ state.run_id }}
+
+Checks for [#79](https://github.com/Warewave-Technology/olympos/issues/79), made by `test/azure-immutability/immutability.yml`.
+
+- Started {{ state.started }} by {{ state.owner }} in {{ state.location }}; resource group `{{ state.names.rg }}`.
+- Container default: 1 day, **locked**. Principals: `writer` (the Bicep writer role) and `lock` (writer + `immutableStorage/runAsSuperUser/action`).
+- Latest lock of the run: {{ state.lock_until_epoch | int | olympos_iso if state.lock_until_epoch | int > 0 else 'none' }}.
+- Lifecycle checks: {{ ('on, ' ~ (state.observations | length) ~ ' observation(s)') if state.lifecycle_checks else 'off' }}; Bicep check: {{ 'on' if state.bicep_check else 'off' }}.
+- Environment: {{ ('deleted ' ~ state.cleanup.at) if state.cleaned | default(false) else 'still there' }}.
+
+| # | Check | As | Expected | Observed | Code | Outcome |
+|---|---|---|---|---|---|---|
+{% set order = ['1', '2', '3', '4a', '4b', '5', '6', '7', '8', '9a', '9b', '9c', '9d', '10a', '10b', '11', '12', '13', '14'] %}
+{% set marks = {'as_expected': 'as expected', 'differs': '**differs**', 'observed': 'observed', 'pending': 'pending', 'error': '**error**', 'skipped': 'skipped'} %}
+{% for id in order %}
+{% for r in results | selectattr('id', 'equalto', id) %}
+| {{ r.id }} | {{ r.title }} | {{ r.as }} | {{ r.expected | replace('|', '/') }} | {{ r.observed | replace('|', '/') }} | {{ ('`' ~ r.code ~ '`') if r.code else '' }} | {{ marks[r.outcome] | default(r.outcome) }} |
+{% endfor %}
+{% endfor %}
+{% set details = results | selectattr('detail') | list %}
+{% if details | length > 0 %}
+
+### Details
+
+{% for id in order %}
+{% for r in details | selectattr('id', 'equalto', id) %}
+- **{{ r.id }}**: {{ r.detail }}
+{% endfor %}
+{% endfor %}
+{% endif %}

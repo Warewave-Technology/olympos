@@ -1,0 +1,35 @@
+---
+# Lists every version of the cleanup containers, with its lock, into cleanup_versions
+# ({container, name, version, current, mode, expiry, expiry_epoch}).
+- name: List the versions
+  ansible.builtin.command:
+    argv:
+      - az
+      - storage
+      - blob
+      - list
+      - --account-name
+      - "{{ sa }}"
+      - --container-name
+      - "{{ item }}"
+      - --include
+      - vi
+      - --account-key
+      - "{{ cleanup_key.stdout | trim }}"
+      - --output
+      - json
+  loop: "{{ cleanup_containers }}"
+  register: cleanup_listed
+  changed_when: false
+  no_log: true
+
+- name: Keep them
+  ansible.builtin.set_fact:
+    cleanup_versions: >-
+      {%- set out = [] -%}
+      {%- for res in cleanup_listed.results -%}
+      {%- for b in res.stdout | from_json -%}
+      {%- set _ = out.append(b | olympos_policy | combine({'container': res.item})) -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ out }}

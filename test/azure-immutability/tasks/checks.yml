@@ -1,0 +1,292 @@
+---
+# The checks that need no waiting (numbers as in the list on #79). Each is recorded with what was expected
+# and what happened; a refusal keeps its error code. `writer` and `lock` (writer-lock) are the service
+# principals of principals.yml.
+- name: Name the container and the common arguments
+  ansible.builtin.set_fact:
+    container: "{{ state.names.checks }}"
+    dp: [--account-name, "{{ sa }}", --container-name, "{{ state.names.checks }}", --auth-mode, login]
+    set_policy: [az, storage, blob, immutability-policy, set, --account-name, "{{ sa }}", --container-name, "{{ state.names.checks }}", --auth-mode, login]
+
+# 1: a new version gets the locked 1-day default.
+- name: "Check 1: upload x/a.bin"
+  ansible.builtin.include_tasks: upload.yml
+  vars:
+    up_container: "{{ container }}"
+    up_name: x/a.bin
+    up_tags: [olympos-tier=daily]
+
+- name: Keep x/a.bin's lock
+  ansible.builtin.set_fact:
+    a_exp: "{{ blob_policy.expiry_epoch | int }}"
+    a_created: "{{ blob_policy.created | olympos_epoch if blob_policy.created | length > 0 else 0 }}"
+
+- name: "Record check 1"
+  ansible.builtin.include_tasks: result.yml
+  vars:
+    r:
+      id: "1"
+      title: A new version gets the locked 1-day container default
+      as: writer
+      expected: "Locked, expiry = creation + 1 day"
+      observed: "{{ blob_policy.mode or 'no policy' }}{{ ', expiry ' ~ blob_policy.expiry if blob_policy.expiry else '' }} (created {{ blob_policy.created }})"
+      outcome: >-
+        {{ 'as_expected' if blob_policy.mode == 'locked' and (a_exp | int - a_created | int - 86400) | abs <= 600 else 'differs' }}
+      detail: "{{ blob_policy.error | default('') }}"
+
+- name: Name the dates of checks 2 to 6
+  ansible.builtin.set_fact:
+    e1: "{{ a_exp | int + 3600 }}"
+    e_short: "{{ a_exp | int + 1800 }}"
+
+# 2: the writer role (no runAsSuperUser) cannot set a version policy.
+- name: "Check 2"
+  ansible.builtin.include_tasks: attempt.yml
+  vars:
+    a_id: "2"
+    a_title: writer cannot set a version policy
+    a_as: writer
+    a_argv: "{{ set_policy + ['--name', 'x/a.bin', '--expiry-time', e1 | olympos_iso, '--policy-mode', 'Locked', '--output', 'none'] }}"
+    a_expect: failure
+    a_codes: [AuthorizationPermissionMismatch, AuthorizationFailure]
+    a_expected: refused (403 AuthorizationPermissionMismatch)
+
+# 3: writer-lock extends the locked default of that version.
+- name: "Check 3"
+  ansible.builtin.include_tasks: attempt.yml
+  vars:
+    a_id: "3"
+    a_title: writer-lock extends a version's locked default
+    a_as: lock
+    a_argv: "{{ set_policy + ['--name', 'x/a.bin', '--expiry-time', e1 | olympos_iso, '--policy-mode', 'Locked', '--output', 'none'] }}"
+    a_expect: success
+    a_record: false
+
+- name: "Check 3: read the lock back"
+  ansible.builtin.include_tasks: blob_policy.yml
+  vars:
+    bp_as: lock
+    bp_container: "{{ container }}"
+    bp_name: x/a.bin
+
+- name: "Record check 3"
+  ansible.builtin.include_tasks: result.yml
+  vars:
+    r:
+      id: "3"
+      title: writer-lock extends a version's locked default
+      as: lock
+      expected: "succeeds; Locked, expiry = default + 1 hour ({{ e1 | olympos_iso }})"
+      observed: "{{ 'succeeded' if attempt.rc == 0 else 'refused' }}; now {{ blob_policy.mode or 'no policy' }} {{ blob_policy.expiry }}"
+      code: "{{ attempt_code }}"
+      detail: "{{ attempt_text if attempt.rc != 0 else '' }}"
+      outcome: "{{ 'as_expected' if attempt.rc == 0 and blob_policy.mode == 'locked' and blob_policy.expiry_epoch | int == e1 | int else 'differs' }}"
+
+- name: Note the lock of x/a.bin
+  ansible.builtin.include_tasks: lock_until.yml
+  vars:
+    lu_epoch: "{{ [blob_policy.expiry_epoch | int, e1 | int] | max }}"
+
+# 4: it cannot shorten it, locked or unlocked.
+- name: "Check 4a"
+  ansible.builtin.include_tasks: attempt.yml
+  vars:
+    a_id: 4a
+    a_title: writer-lock cannot shorten a locked version policy (Locked)
+    a_as: lock
+    a_argv: "{{ set_policy + ['--name', 'x/a.bin', '--expiry-time', e_short | olympos_iso, '--policy-mode', 'Locked', '--output', 'none'] }}"
+    a_expect: failure
+    a_expected: refused
+
+- name: "Check 4b"
+  ansible.builtin.include_tasks: attempt.yml
+  vars:
+    a_id: 4b
+    a_title: writer-lock cannot turn a locked version policy into a shorter unlocked one
+    a_as: lock
+    a_argv: "{{ set_policy + ['--name', 'x/a.bin', '--expiry-time', e_short | olympos_iso, '--policy-mode', 'Unlocked', '--output', 'none'] }}"
+    a_expect: failure
+    a_expected: refused
+
+# 5: it cannot delete it.
+- name: "Check 5"
+  ansible.builtin.include_tasks: attempt.yml
+  vars:
+    a_id: "5"
+    a_title: writer-lock cannot delete a locked version policy
+    a_as: lock
+    a_argv: "{{ ['az', 'storage', 'blob', 'immutability-policy', 'delete'] + dp + ['--name', 'x/a.bin', '--output', 'none'] }}"
+    a_expect: failure
+    a_expected: refused
+
+# 6: how many times a locked version policy can be extended (the docs say unlimited, or 5).
+- name: "Check 6: extend x/a.bin by 5 minutes, again and again"
+  ansible.builtin.command:
+    argv: "{{ set_policy + ['--name', 'x/a.bin', '--expiry-time', (e1 | int + 300 * item) | olympos_iso, '--policy-mode', 'Locked', '--output', 'none'] }}"
+  environment:
+    AZURE_CONFIG_DIR: "{{ config_dirs.lock }}"
+  loop: "{{ range(1, extend_steps | int + 1) | list }}"
+  register: extends
+  changed_when: extends.rc == 0
+  failed_when: false
+
+- name: "Count the extensions accepted before the first refusal"
+  ansible.builtin.set_fact:
+    extend_ok: >-
+      {%- set ns = namespace(n=0, stop=false) -%}
+      {%- for rc in extends.results | map(attribute='rc') -%}
+      {%- if not ns.stop and rc | int == 0 -%}{%- set ns.n = ns.n + 1 -%}{%- else -%}{%- set ns.stop = true -%}{%- endif -%}
+      {%- endfor -%}
+      {{ ns.n }}
+    extend_refused: "{{ extends.results | rejectattr('rc', 'equalto', 0) | list }}"
+
+- name: "Record check 6"
+  ansible.builtin.include_tasks: result.yml
+  vars:
+    first: "{{ extend_refused | first | default({}) }}"
+    r:
+      id: "6"
+      title: How many times a locked version policy can be extended
+      as: lock
+      expected: "a question (docs: unlimited, or five times); Olympos needs two"
+      observed: >-
+        {{ extend_ok }} of {{ extend_steps }} more extensions accepted after check 3's
+        (x/a.bin extended {{ extend_ok | int + 1 }} times in all){{ '; the next was refused' if extend_refused | length > 0 else '' }}
+      code: "{{ (first.stderr | default('')) | olympos_error_code }}"
+      detail: "{{ (first.stderr | default('')) | olympos_first_line }}"
+      outcome: observed
+
+- name: Note the lock of x/a.bin
+  ansible.builtin.include_tasks: lock_until.yml
+  vars:
+    lu_epoch: "{{ e1 | int + 300 * (extend_ok | int) }}"
+
+# 7: tags can be changed on a locked version (the native completion re-tags locked objects). Set Blob Tags
+# through az rest: in azure-cli 2.71 `az storage blob tag set` needs the storage-blob-preview extension.
+- name: "Check 7"
+  ansible.builtin.include_tasks: attempt.yml
+  vars:
+    a_id: "7"
+    a_title: Tags can be changed on a locked version
+    a_as: writer
+    a_argv:
+      - az
+      - rest
+      - --method
+      - put
+      - --url
+      - "https://{{ sa }}.blob.core.windows.net/{{ container }}/x/a.bin"
+      - --url-parameters
+      - comp=tags
+      - --resource
+      - https://storage.azure.com
+      - --headers
+      - "{{ {'x-ms-version': '2021-12-02', 'x-ms-date': now_epoch | int | olympos_rfc1123, 'Content-Type': 'application/xml'} | to_json }}"
+      - --body
+      - "{{ tags_xml }}"
+    a_expect: success
+    a_expected: succeeds
+    tags_xml: >-
+      <?xml version="1.0" encoding="utf-8"?><Tags><TagSet>{{
+      '<Tag><Key>olympos-tier</Key><Value>weekly</Value></Tag><Tag><Key>olympos-state</Key><Value>complete</Value></Tag>'
+      }}</TagSet></Tags>
+
+# 8: runAsSuperUser does not grant delete next to notDataActions: the refusal must be the role's (403), not
+# the policy's (409).
+- name: "Check 8"
+  ansible.builtin.include_tasks: attempt.yml
+  vars:
+    a_id: "8"
+    a_title: writer-lock still cannot delete (runAsSuperUser grants no delete)
+    a_as: lock
+    a_argv: "{{ ['az', 'storage', 'blob', 'delete'] + dp + ['--name', 'x/a.bin', '--output', 'none'] }}"
+    a_expect: failure
+    a_codes: [AuthorizationPermissionMismatch, AuthorizationFailure]
+    a_expected: refused by the role (403 AuthorizationPermissionMismatch), not by the policy (409)
+
+# 9: can a writer lock at write time, with the Put Blob / Put Block List headers, and does it need
+# runAsSuperUser? This decides how the server's upload sets the lock.
+- name: Name the date of check 9
+  ansible.builtin.set_fact:
+    hdr_until: "{{ now_epoch | int + 86400 + 3600 }}"
+    block_id: "{{ 'olympos-block-0000001' | b64encode }}"
+    blob_url: "https://{{ sa }}.blob.core.windows.net/{{ container }}"
+
+- name: "Check 9: Put Blob and Put Block List with the immutability headers"
+  ansible.builtin.include_tasks: check_headers.yml
+  loop:
+    - {id: 9a, as: writer, op: put-blob}
+    - {id: 9b, as: lock, op: put-blob}
+    - {id: 9c, as: writer, op: put-block-list}
+    - {id: 9d, as: lock, op: put-block-list}
+  loop_control:
+    loop_var: hc
+
+- name: Note the locks of check 9
+  ansible.builtin.include_tasks: lock_until.yml
+  vars:
+    lu_epoch: "{{ hdr_until }}"
+
+# 10: the SAS letter i (set immutability policy).
+- name: "Check 10"
+  ansible.builtin.include_tasks: check_sas.yml
+
+# 14: an overwrite under the locked default makes a new version; the old one stays, locked.
+- name: "Check 14: upload x/o.bin"
+  ansible.builtin.include_tasks: upload.yml
+  vars:
+    up_container: "{{ container }}"
+    up_name: x/o.bin
+
+- name: Keep its first version
+  ansible.builtin.set_fact:
+    o_v1: "{{ blob_policy.version }}"
+
+- name: "Check 14: overwrite it"
+  ansible.builtin.include_tasks: attempt.yml
+  vars:
+    a_id: "14"
+    a_title: An overwrite under the locked default
+    a_as: writer
+    a_argv: >-
+      {{ ['az', 'storage', 'blob', 'upload'] + dp + ['--name', 'x/o.bin', '--file', run_dir ~ '/payload.bin',
+          '--overwrite', 'true', '--output', 'none'] }}
+    a_expect: success
+    a_record: false
+
+- name: "Check 14: list its versions"
+  ansible.builtin.command:
+    argv: "{{ ['az', 'storage', 'blob', 'list'] + dp + ['--prefix', 'x/o.bin', '--include', 'vi', '--output', 'json'] }}"
+  environment:
+    AZURE_CONFIG_DIR: "{{ config_dirs.writer }}"
+  register: o_versions
+  changed_when: false
+  failed_when: false
+
+- name: "Record check 14"
+  ansible.builtin.include_tasks: result.yml
+  vars:
+    versions: "{{ (o_versions.stdout | from_json | map('olympos_policy') | list) if o_versions.rc == 0 else [] }}"
+    old: "{{ versions | selectattr('version', 'equalto', o_v1) | list }}"
+    r:
+      id: "14"
+      title: An overwrite under the locked default
+      as: writer
+      expected: "a new version; the old one still there and still locked"
+      observed: >-
+        overwrite {{ 'succeeded' if attempt.rc == 0 else 'refused' }}; {{ versions | length }} version(s);
+        old version {{ ('there, ' ~ (old[0].mode or 'no policy') ~ ' ' ~ old[0].expiry) if old | length > 0 else 'gone' }}
+      code: "{{ attempt_code }}"
+      detail: "{{ attempt_text if attempt.rc != 0 else (o_versions.stderr | default('') | olympos_first_line) }}"
+      outcome: >-
+        {{ 'as_expected' if attempt.rc == 0 and versions | length >= 2 and old | length > 0 and old[0].mode == 'locked' else 'differs' }}
+
+- name: Note the lock of the new version
+  ansible.builtin.include_tasks: lock_until.yml
+  vars:
+    lu_epoch: "{{ now_epoch | int + 86400 + 300 }}"
+
+# 11 and 12 are observed over the next days (observe.yml): their blobs are written now.
+- name: "Checks 11 and 12: write the lifecycle blobs"
+  ansible.builtin.include_tasks: lifecycle_blobs.yml
+  when: lifecycle_checks | bool

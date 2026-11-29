@@ -1,0 +1,65 @@
+---
+# Checks 11 and 12: two blobs tagged test, which the run's lifecycle rule matches at once
+# (daysAfterCreationGreaterThan lifecycle_rule_days):
+#   lc/a.bin  only the locked 1-day default: deleted once it ends (11)
+#   lc/b.bin  extended a day further: not deleted while locked, deleted after (12)
+- name: "Checks 11 and 12: upload lc/a.bin"
+  ansible.builtin.include_tasks: upload.yml
+  vars:
+    up_container: "{{ state.names.lifecycle }}"
+    up_name: lc/a.bin
+    up_tags: [olympos-tier=test]
+
+- name: "Checks 11 and 12: upload lc/b.bin"
+  ansible.builtin.include_tasks: upload.yml
+  vars:
+    up_container: "{{ state.names.lifecycle }}"
+    up_name: lc/b.bin
+    up_tags: [olympos-tier=test]
+
+- name: Name lc/b.bin's extended lock
+  ansible.builtin.set_fact:
+    b_until: "{{ blob_policy.expiry_epoch | int + 86400 }}"
+
+- name: "Check 12: extend lc/b.bin by a day"
+  ansible.builtin.command:
+    argv: >-
+      {{ ['az', 'storage', 'blob', 'immutability-policy', 'set', '--account-name', sa,
+          '--container-name', state.names.lifecycle, '--name', 'lc/b.bin', '--auth-mode', 'login',
+          '--expiry-time', b_until | olympos_iso, '--policy-mode', 'Locked', '--output', 'none'] }}
+  environment:
+    AZURE_CONFIG_DIR: "{{ config_dirs.lock }}"
+  register: b_extended
+  changed_when: b_extended.rc == 0
+  failed_when: false
+
+- name: Note the lifecycle blobs
+  ansible.builtin.set_fact:
+    state: >-
+      {{ state | combine({'lifecycle': {
+           'a': {'name': 'lc/a.bin', 'until_epoch': state.blobs[state.names.lifecycle ~ '/lc/a.bin'].expiry_epoch | int},
+           'b': {'name': 'lc/b.bin', 'until_epoch': b_until | int if b_extended.rc == 0 else blob_policy.expiry_epoch | int,
+                 'extended': b_extended.rc == 0,
+                 'extend_error': b_extended.stderr | default('') | olympos_first_line}}}) }}
+
+- name: Note the lock of lc/b.bin
+  ansible.builtin.include_tasks: lock_until.yml
+  vars:
+    lu_epoch: "{{ state.lifecycle.b.until_epoch }}"
+
+- name: "Record checks 11 and 12 as pending"
+  ansible.builtin.include_tasks: result.yml
+  loop:
+    - {id: "11", title: "Lifecycle deletes a version once its locked default ends", until: "{{ state.lifecycle.a.until_epoch }}"}
+    - {id: "12", title: "Lifecycle does not delete a version while it is locked, and deletes it after", until: "{{ state.lifecycle.b.until_epoch }}"}
+  loop_control:
+    loop_var: lc
+    label: "{{ lc.id }}"
+  vars:
+    r:
+      id: "{{ lc.id }}"
+      title: "{{ lc.title }}"
+      as: lifecycle
+      expected: "{{ 'deleted after ' if lc.id == '11' else 'kept until, then deleted after ' }}{{ lc.until | olympos_iso }}"
+      observed: pending (run phase=observe once a day)
+      outcome: pending

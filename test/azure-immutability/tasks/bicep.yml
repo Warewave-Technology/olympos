@@ -1,0 +1,114 @@
+---
+# Check 13: deploy deploy/bicep/backup-storage.bicep with a 1-day default policy, lock the policy as an owner
+# would, then deploy the module again: with the same value, and with 2 days. ARM cannot lock a policy itself,
+# so this decides whether later deployments must leave a locked policy out. The module's account has public
+# network access off; everything here is control plane. Its container holds no blob, so nothing in it
+# holds cleanup up.
+- name: "Check 13: name the module's inputs"
+  ansible.builtin.set_fact:
+    sa_bicep: "{{ state.names.sa_bicep }}"
+    bicep_file: "{{ playbook_dir }}/../../deploy/bicep/backup-storage.bicep"
+
+- name: "Check 13: create the VNet of the private endpoint"
+  ansible.builtin.command:
+    argv: >-
+      {{ ['az', 'network', 'vnet', 'create', '--resource-group', rg, '--name', state.names.vnet, '--location', location,
+          '--address-prefixes', '10.79.0.0/24', '--subnet-name', 'pe', '--subnet-prefixes', '10.79.0.0/27',
+          '--query', 'newVNet.subnets[0].id', '--output', 'tsv'] + az_sub }}
+  environment:
+    AZURE_CONFIG_DIR: "{{ owner_config_dir }}"
+  register: pe_subnet
+  changed_when: true
+
+- name: "Check 13: create the server identity"
+  ansible.builtin.command:
+    argv: >-
+      {{ ['az', 'identity', 'create', '--resource-group', rg, '--name', state.names.identity, '--location', location,
+          '--query', 'principalId', '--output', 'tsv'] + az_sub }}
+  environment:
+    AZURE_CONFIG_DIR: "{{ owner_config_dir }}"
+  register: server_identity
+  changed_when: true
+
+- name: Note them
+  ansible.builtin.set_fact:
+    state: >-
+      {{ state | combine({'created': state.created + ['VNet ' ~ state.names.vnet, 'managed identity ' ~ state.names.identity,
+                                                      'storage account ' ~ sa_bicep ~ ' (Bicep module, with its role, lock and private endpoint)'],
+                          'bicep': {'account': sa_bicep, 'role_name': 'Olympos Backup Writer (' ~ sa_bicep ~ ')'}}) }}
+
+- name: "Check 13: deploy the module with a 1-day default policy"
+  ansible.builtin.include_tasks: bicep_deploy.yml
+  vars:
+    bd_step: first
+    bd_days: 1
+
+- name: "Check 13: lock the module's policy"
+  when: bicep_deploys.first.rc == 0
+  block:
+    - name: Read the policy's etag
+      ansible.builtin.command:
+        argv: >-
+          {{ ['az', 'storage', 'container', 'immutability-policy', 'show', '--resource-group', rg, '--account-name', sa_bicep,
+              '--container-name', 'olympos-backups', '--query', 'etag', '--output', 'tsv'] + az_sub }}
+      environment:
+        AZURE_CONFIG_DIR: "{{ owner_config_dir }}"
+      register: bicep_etag
+      changed_when: false
+
+    - name: Lock it
+      ansible.builtin.command:
+        argv: >-
+          {{ ['az', 'storage', 'container', 'immutability-policy', 'lock', '--resource-group', rg, '--account-name', sa_bicep,
+              '--container-name', 'olympos-backups', '--if-match', bicep_etag.stdout | trim, '--output', 'none'] + az_sub }}
+      environment:
+        AZURE_CONFIG_DIR: "{{ owner_config_dir }}"
+      register: bicep_lock
+      changed_when: bicep_lock.rc == 0
+      failed_when: false
+
+    - name: "Check 13: deploy the module again, same value"
+      ansible.builtin.include_tasks: bicep_deploy.yml
+      vars:
+        bd_step: same
+        bd_days: 1
+
+    - name: "Check 13: deploy the module again, 2 days"
+      ansible.builtin.include_tasks: bicep_deploy.yml
+      vars:
+        bd_step: longer
+        bd_days: 2
+
+- name: "Check 13: read the policy at the end"
+  ansible.builtin.command:
+    argv: >-
+      {{ ['az', 'storage', 'container', 'immutability-policy', 'show', '--resource-group', rg, '--account-name', sa_bicep,
+          '--container-name', 'olympos-backups', '--query', '{state: state, days: immutabilityPeriodSinceCreationInDays}',
+          '--output', 'json'] + az_sub }}
+  environment:
+    AZURE_CONFIG_DIR: "{{ owner_config_dir }}"
+  register: bicep_policy
+  changed_when: false
+  failed_when: false
+
+- name: "Record check 13"
+  ansible.builtin.include_tasks: result.yml
+  vars:
+    d: "{{ bicep_deploys }}"
+    final: "{{ bicep_policy.stdout | from_json if bicep_policy.rc == 0 else {} }}"
+    r:
+      id: "13"
+      title: The Bicep module redeployed over a locked container policy
+      as: owner
+      expected: "a question: does a redeploy go through (a no-op), or fail? can it extend a locked policy?"
+      observed: >-
+        first deploy {{ 'succeeded' if d.first.rc == 0 else 'failed ' ~ d.first.code }};
+        lock {{ ('succeeded' if bicep_lock.rc | default(1) == 0 else 'failed') if d.first.rc == 0 else 'skipped' }};
+        same value {{ ('succeeded' if d.same.rc == 0 else 'failed ' ~ d.same.code) if d.same is defined else 'skipped' }};
+        2 days {{ ('succeeded' if d.longer.rc == 0 else 'failed ' ~ d.longer.code) if d.longer is defined else 'skipped' }};
+        policy now {{ final.state | default('?') }}, {{ final.days | default('?') }} day(s)
+      code: "{{ (d.same.code if d.same is defined and d.same.rc != 0 else '') }}"
+      detail: >-
+        {{ ((d.same.text ~ ' | ') if d.same is defined and d.same.rc != 0 else '')
+           ~ ((d.longer.text) if d.longer is defined and d.longer.rc != 0 else '') }}
+      outcome: observed

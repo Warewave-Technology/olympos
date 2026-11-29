@@ -1,0 +1,8 @@
+---
+- name: Name the run's resources
+  ansible.builtin.set_fact:
+    rg: "{{ state.names.rg }}"
+    rg_id: "/subscriptions/{{ subscription_id }}/resourceGroups/{{ state.names.rg }}"
+    sa: "{{ state.names.sa }}"
+    sa_id: "{{ state.sa_id | default('') }}"
+    config_dirs: "{{ config_dirs | default({}) | combine({'owner': owner_config_dir}) }}"

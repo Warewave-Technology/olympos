@@ -1,0 +1,126 @@
+---
+# Deletes the run's environment. A locked policy cannot be lifted by anyone, so this is refused before the
+# latest lock of the run has ended (state.lock_until_epoch, and every version's own lock read again here).
+# Then: what is left of the test principals, every blob version, the Bicep account's lock and role, and the
+# resource group. It acts only on the group of this run (checked by its tags).
+- name: Read the resource group
+  ansible.builtin.command:
+    argv: "{{ ['az', 'group', 'show', '--name', rg, '--query', 'tags', '--output', 'json'] + az_sub }}"
+  environment:
+    AZURE_CONFIG_DIR: "{{ owner_config_dir }}"
+  register: rg_show
+  changed_when: false
+  failed_when: false
+
+- name: Note a resource group that is gone already
+  ansible.builtin.set_fact:
+    rg_gone: "{{ rg_show.rc != 0 and 'ResourceGroupNotFound' in rg_show.stderr | default('') }}"
+
+- name: Stop when the resource group cannot be read
+  ansible.builtin.fail:
+    msg: "Cannot read resource group {{ rg }}: {{ rg_show.stderr | default('') | olympos_first_line }}"
+  when: rg_show.rc != 0 and not rg_gone | bool
+
+- name: Stop when the resource group is not this run's
+  ansible.builtin.assert:
+    that:
+      - (rg_show.stdout | from_json)['olympos-test'] | default('') == 'immutability-79'
+      - (rg_show.stdout | from_json)['olympos-run'] | default('') == state.run_id
+    fail_msg: "Resource group {{ rg }} does not carry the tags of run {{ state.run_id }}; not touching it."
+    quiet: true
+  when: not rg_gone | bool
+
+- name: Stop while a lock of the run is still active
+  ansible.builtin.fail:
+    msg: >-
+      The run's latest lock ends at {{ state.lock_until_epoch | int | olympos_iso }}; no one can delete the
+      versions before that. Run phase=cleanup again after it.
+  when: not rg_gone | bool and now_epoch | int < state.lock_until_epoch | int + 60
+
+- name: Remove what is left of the test principals
+  ansible.builtin.include_tasks: principals_remove.yml
+
+- name: Delete the blob versions
+  ansible.builtin.include_tasks: cleanup_blobs.yml
+  when: not rg_gone | bool
+
+- name: Remove the Bicep account's lock and role
+  when: not rg_gone | bool and state.bicep is defined
+  block:
+    - name: Delete the module's resource lock
+      ansible.builtin.command:
+        argv: >-
+          {{ ['az', 'lock', 'delete', '--name', 'olympos-backups-cannot-delete', '--resource-group', rg,
+              '--resource', state.bicep.account, '--resource-type', 'Microsoft.Storage/storageAccounts'] + az_sub }}
+      environment:
+        AZURE_CONFIG_DIR: "{{ owner_config_dir }}"
+      register: lock_deleted
+      changed_when: lock_deleted.rc == 0
+      failed_when: false
+
+    - name: Delete the module's role assignments
+      ansible.builtin.command:
+        argv: >-
+          {{ ['az', 'role', 'assignment', 'delete', '--scope', rg_id ~ '/providers/Microsoft.Storage/storageAccounts/' ~ state.bicep.account
+              ~ '/blobServices/default/containers/olympos-backups', '--role', state.bicep.role_name, '--yes'] + az_sub }}
+      environment:
+        AZURE_CONFIG_DIR: "{{ owner_config_dir }}"
+      register: bicep_assignment_deleted
+      changed_when: bicep_assignment_deleted.rc == 0
+      failed_when: false
+
+    - name: Delete the module's role
+      ansible.builtin.command:
+        argv: >-
+          {{ ['az', 'role', 'definition', 'delete', '--name', state.bicep.role_name, '--custom-role-only', 'true',
+              '--scope', rg_id ~ '/providers/Microsoft.Storage/storageAccounts/' ~ state.bicep.account] + az_sub }}
+      environment:
+        AZURE_CONFIG_DIR: "{{ owner_config_dir }}"
+      register: bicep_role_deleted
+      changed_when: bicep_role_deleted.rc == 0
+      failed_when: false
+
+- name: Delete the resource group
+  ansible.builtin.command:
+    argv: "{{ ['az', 'group', 'delete', '--name', rg, '--yes', '--no-wait'] + az_sub }}"
+  environment:
+    AZURE_CONFIG_DIR: "{{ owner_config_dir }}"
+  register: rg_delete
+  changed_when: rg_delete.rc == 0
+  failed_when: false
+  when: not rg_gone | bool
+
+- name: Wait until it is gone (20 minutes at most)
+  ansible.builtin.command:
+    argv: "{{ ['az', 'group', 'exists', '--name', rg] + az_sub }}"
+  environment:
+    AZURE_CONFIG_DIR: "{{ owner_config_dir }}"
+  register: rg_left
+  changed_when: false
+  until: rg_left.stdout | trim == 'false'
+  retries: 80
+  delay: 15
+  failed_when: false
+  when: not rg_gone | bool and rg_delete.rc | default(1) == 0
+
+- name: Note the outcome
+  ansible.builtin.set_fact:
+    cleanup_ok: "{{ rg_gone | bool or rg_left.stdout | default('') | trim == 'false' }}"
+
+- name: Note it in the state
+  ansible.builtin.set_fact:
+    state: >-
+      {{ state | combine({'cleaned': cleanup_ok | bool and state.apps | length == 0 and state.role_definitions | length == 0,
+                          'cleanup': {'at': (now_epoch | olympos_iso),
+                                      'resource_group': 'deleted' if cleanup_ok | bool else
+                                        ('delete refused: ' ~ (rg_delete.stderr | default('') | olympos_error_code) ~ ' '
+                                          ~ (rg_delete.stderr | default('') | olympos_first_line))
+                                        if rg_delete.rc | default(0) != 0 else 'still there after 20 minutes',
+                                      'bicep_role': 'deleted' if bicep_role_deleted.rc | default(0) == 0
+                                        else (bicep_role_deleted.stderr | default('') | olympos_first_line)}}) }}
+
+- name: Say what comes next
+  ansible.builtin.set_fact:
+    next_steps: >-
+      {{ next_steps + (['Environment deleted (resource group ' ~ rg ~ ').'] if state.cleaned | bool
+                       else ['Cleanup not finished: ' ~ state.cleanup.resource_group ~ '. Run phase=cleanup again; the state lists what is left.']) }}

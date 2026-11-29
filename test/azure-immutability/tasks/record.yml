@@ -1,0 +1,22 @@
+---
+# Writes the run's state.json, results.json and results.md (the table to paste on #79). No secrets: the
+# state holds names, IDs, dates and error codes only.
+- name: Record the state and the results
+  ansible.builtin.copy:
+    dest: "{{ run_dir }}/{{ item.file }}"
+    content: "{{ item.content }}"
+    mode: "0600"
+  loop:
+    - {file: state.json, content: "{{ state | to_nice_json }}\n"}
+    - {file: results.json, content: "{{ results | to_nice_json }}\n"}
+    - {file: results.md, content: "{{ lookup('ansible.builtin.template', 'results.md.j2') }}"}
+  loop_control:
+    label: "{{ item.file }}"
+  when: run_dir is defined
+
+- name: Point at the results
+  ansible.builtin.set_fact:
+    next_steps: "{{ next_steps + [pointer] }}"
+  vars:
+    pointer: "Results in {{ run_dir }}/results.md (paste it on #79)"
+  when: run_dir is defined and pointer not in next_steps

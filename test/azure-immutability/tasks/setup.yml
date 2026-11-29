@@ -1,0 +1,112 @@
+---
+# Everything goes into one new resource group, tagged with the run. Each step adds what it made to
+# state.created, so cleanup knows it even when the run stops half way.
+- name: Check that the resource group is new
+  ansible.builtin.command:
+    argv: "{{ ['az', 'group', 'exists', '--name', rg] + az_sub }}"
+  environment:
+    AZURE_CONFIG_DIR: "{{ owner_config_dir }}"
+  register: rg_exists
+  changed_when: false
+
+- name: Stop when it exists
+  ansible.builtin.fail:
+    msg: "Resource group {{ rg }} exists already; the playbook only creates new ones."
+  when: rg_exists.stdout | trim == 'true'
+
+- name: Create the resource group
+  ansible.builtin.command:
+    argv: >-
+      {{ ['az', 'group', 'create', '--name', rg, '--location', location,
+          '--tags', 'olympos-test=immutability-79', 'olympos-run=' ~ run_id, '--output', 'none'] + az_sub }}
+  environment:
+    AZURE_CONFIG_DIR: "{{ owner_config_dir }}"
+  changed_when: true
+
+- name: Note the resource group
+  ansible.builtin.set_fact:
+    state: "{{ state | combine({'created': state.created + ['resource group ' ~ rg]}) }}"
+
+# The account of the checks: versioning on (version-level immutability needs it), blob soft delete off so
+# cleanup can remove versions at once, shared key on for the SAS check (10) and for the owner's reads.
+- name: Create the storage account of the checks
+  ansible.builtin.command:
+    argv: >-
+      {{ ['az', 'storage', 'account', 'create', '--name', sa, '--resource-group', rg, '--location', location,
+          '--sku', 'Standard_LRS', '--kind', 'StorageV2', '--min-tls-version', 'TLS1_2',
+          '--allow-blob-public-access', 'false', '--allow-shared-key-access', 'true',
+          '--query', 'id', '--output', 'tsv'] + az_sub }}
+  environment:
+    AZURE_CONFIG_DIR: "{{ owner_config_dir }}"
+  register: sa_created
+  changed_when: true
+
+- name: Note the storage account
+  ansible.builtin.set_fact:
+    sa_id: "{{ sa_created.stdout | trim }}"
+    state: "{{ state | combine({'sa_id': sa_created.stdout | trim, 'created': state.created + ['storage account ' ~ sa]}) }}"
+
+- name: Turn versioning on and blob soft delete off
+  ansible.builtin.command:
+    argv: >-
+      {{ ['az', 'storage', 'account', 'blob-service-properties', 'update', '--resource-group', rg,
+          '--account-name', sa, '--enable-versioning', 'true', '--enable-delete-retention', 'false',
+          '--output', 'none'] + az_sub }}
+  environment:
+    AZURE_CONFIG_DIR: "{{ owner_config_dir }}"
+  changed_when: true
+
+- name: Create the containers with version-level immutability support
+  ansible.builtin.command:
+    argv: >-
+      {{ ['az', 'storage', 'container-rm', 'create', '--resource-group', rg, '--storage-account', sa,
+          '--name', item, '--enable-vlw', '--output', 'none'] + az_sub }}
+  environment:
+    AZURE_CONFIG_DIR: "{{ owner_config_dir }}"
+  loop: "{{ containers }}"
+  changed_when: true
+  vars:
+    containers: "{{ [state.names.checks] + ([state.names.lifecycle] if lifecycle_checks | bool else []) }}"
+
+# The owner's model: a short LOCKED container default (1 day, the shortest Azure allows). Locked cannot be
+# undone: nothing in a container can be deleted before its version's policy ends.
+- name: Create the 1-day container default policies
+  ansible.builtin.command:
+    argv: >-
+      {{ ['az', 'storage', 'container', 'immutability-policy', 'create', '--resource-group', rg,
+          '--account-name', sa, '--container-name', item, '--period', '1', '--query', 'etag', '--output', 'tsv'] + az_sub }}
+  environment:
+    AZURE_CONFIG_DIR: "{{ owner_config_dir }}"
+  loop: "{{ containers }}"
+  register: policy_created
+  changed_when: true
+  vars:
+    containers: "{{ [state.names.checks] + ([state.names.lifecycle] if lifecycle_checks | bool else []) }}"
+
+- name: Lock the container default policies
+  ansible.builtin.command:
+    argv: >-
+      {{ ['az', 'storage', 'container', 'immutability-policy', 'lock', '--resource-group', rg,
+          '--account-name', sa, '--container-name', item.item, '--if-match', item.stdout | trim, '--output', 'none'] + az_sub }}
+  environment:
+    AZURE_CONFIG_DIR: "{{ owner_config_dir }}"
+  loop: "{{ policy_created.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  changed_when: true
+
+- name: Note the locked defaults
+  ansible.builtin.set_fact:
+    state: >-
+      {{ state | combine({'created': state.created
+           + ['locked 1-day default policies on ' ~ (policy_created.results | map(attribute='item') | join(', '))]}) }}
+
+- name: Set up the lifecycle checks
+  ansible.builtin.include_tasks: setup_lifecycle.yml
+  when: lifecycle_checks | bool
+
+- name: Write the payload of the uploads
+  ansible.builtin.copy:
+    dest: "{{ run_dir }}/payload.bin"
+    content: "olympos immutability check {{ run_id }}\n"
+    mode: "0600"
