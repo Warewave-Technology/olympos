@@ -39,6 +39,7 @@ tags:
   - {name: security}
   - {name: activity}
   - {name: synthetic}
+  - {name: reports}
 
 paths:
   /me:
@@ -1786,6 +1787,27 @@ paths:
         "204": {description: Deleted}
         "404": {description: Not found}
         "409": {description: In use, content: {application/json: {schema: {$ref: "#/components/schemas/InUse"}}}}
+  /reports/runs/{id}/view:
+    parameters: [{$ref: "#/components/parameters/id"}]
+    get:
+      tags: [reports]
+      summary: >-
+        An archived report as HTML (global admins until the role report-admin, milestone F). It is rendered from
+        the archived report.json only, never from the database or live data, once the manifest's ES256 signature
+        (key keyVault.reportSigningKeyName), the run and period it names, and the SHA-256 of report.json and
+        report.pdf all verify. A report that does not verify is not shown at all: the refusal is logged and
+        report.verification_failed is emitted. The page is self-contained (inline CSS and SVG, no script) and
+        served with a sandboxing Content-Security-Policy.
+      responses:
+        "200":
+          description: >-
+            The verified report. X-Olympos-Report-Signed-By is the key version that signed it,
+            X-Olympos-Report-Data-Sha256 the SHA-256 of its report.json.
+          content: {text/html: {schema: {type: string}}}
+        "403": {description: Not a global admin}
+        "404": {description: No such run}
+        "409": {description: "The run is not archived (yet), or its archive does not verify; nothing of it is shown"}
+        "503": {description: The archive destination or Key Vault could not be read}
 
 components:
   parameters:

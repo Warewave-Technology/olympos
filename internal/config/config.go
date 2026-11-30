@@ -74,7 +74,10 @@ type Server struct {
 		// ManifestKeyName is the Key Vault key that signs backup manifests,
 		// default olympos-manifest.
 		ManifestKeyName string `yaml:"manifestKeyName"`
-		LocalDir        string `yaml:"localDir"`
+		// ReportSigningKeyName is the Key Vault key that signs the manifests
+		// of archived reports, default olympos-report-signing.
+		ReportSigningKeyName string `yaml:"reportSigningKeyName"`
+		LocalDir             string `yaml:"localDir"`
 		// ManagedIdentityClientID selects the user-assigned identity.
 		ManagedIdentityClientID string `yaml:"managedIdentityClientID"`
 		// References lets users other than global admins enter kv://
@@ -186,6 +189,14 @@ type Server struct {
 	} `yaml:"security"`
 
 	Synthetic Synthetic `yaml:"synthetic"`
+
+	// Reports configures scheduled reports (docs/design/scheduled-reports.md).
+	Reports struct {
+		// ArchiveRetentionYears is the report tier: how long an archived
+		// report's objects are locked where the destination locks objects
+		// (default 7). Keep the tier's lifecycle rule at least as long.
+		ArchiveRetentionYears int `yaml:"archiveRetentionYears"`
+	} `yaml:"reports"`
 }
 
 // Sign-in modes.
@@ -437,6 +448,10 @@ func (c *Server) defaults() {
 	def(&c.KeyVault.KEKName, "olympos-kek")
 	def(&c.KeyVault.HMACSecretName, "olympos-hmac")
 	def(&c.KeyVault.ManifestKeyName, "olympos-manifest")
+	def(&c.KeyVault.ReportSigningKeyName, "olympos-report-signing")
+	if c.Reports.ArchiveRetentionYears == 0 {
+		c.Reports.ArchiveRetentionYears = 7
+	}
 	def(&c.KeyVault.LocalDir, "/var/lib/olympos/localkv")
 	if c.Database.DSNRef == "" {
 		def(&c.Database.DSN, DefaultDSN)
@@ -502,6 +517,9 @@ func (c *Server) Validate() error {
 	}
 	if c.Ingest.MaxRuns < 0 {
 		errs = append(errs, "ingest.maxRuns must be positive")
+	}
+	if n := c.Reports.ArchiveRetentionYears; n < 1 || n > 100 {
+		errs = append(errs, "reports.archiveRetentionYears must be between 1 and 100")
 	}
 	if c.Ingest.MaxRunDuration < 0 {
 		errs = append(errs, "ingest.maxRunDuration must be positive")

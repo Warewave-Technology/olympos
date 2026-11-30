@@ -23,6 +23,16 @@ All notable changes to this project are documented here. The format follows
   alone with versioned templates, the same snapshot to the same bytes; status by area, the lead sentence and the
   Top actions come from fixed rules, never from a language model. Definitions are created through the UI in a
   later milestone; nothing is sent yet.
+- **Signed archive of scheduled reports** (milestone E). Each generated report is signed and archived to its
+  definition's archive destination under `reports/<definition id>/<period>/`: `report.json` (the snapshot),
+  `manifest.json` (the run, the period and the SHA-256 of the report; `pdf_sha256` is empty until reports have a
+  PDF) and `manifest.json.sig`, an ES256 signature with the new Key Vault key `olympos-report-signing`
+  (`keyVault.reportSigningKeyName`). The objects carry `olympos-tier=report`; on S3 with Object Lock each is locked
+  for the new `report` tier, `reports.archiveRetentionYears` (default 7 years), elsewhere a lifecycle rule keeps
+  them (`reportDays` in `deploy/bicep/backup-storage.bicep`, a `report` rule in the S3 guide). An archived report
+  is viewed from its archive only, after its signature and hashes verify, so it keeps its numbers whatever the data
+  does later; a changed report is not shown at all (`GET /api/v1/reports/runs/{id}/view`, global admins for now).
+  New events `report.archive_failed` and `report.verification_failed`.
 
 ### Fixed
 - The advisory lock of the local-accounts job (`LockLocalUsers`) was missing from the key uniqueness check;
@@ -33,6 +43,15 @@ All notable changes to this project are documented here. The format follows
   days of synthetic aggregates and runtime incidents, and the history of findings, change requests and grants,
   at most 25 months back. It runs once per source, on the leader, in the background. Existing scenarios become
   `customer_facing` with an SLO target of 99.9 %; set `tier: internal` on health checks that are not.
+- **Create the Key Vault key `olympos-report-signing`** before you give a report definition an archive
+  destination: EC P-256, operations `sign` and `verify`, in the KEK's vault, with *Key Vault Crypto User* for the
+  server's identity on it. Redeploying `deploy/bicep/keyvault.bicep` (or the olympos-ansible installer) creates
+  both; by hand, see [install › The report signing key](docs/install.md#the-report-signing-key). Until the key
+  exists the server logs a warning at start and `check-config -db` prints one, and archiving fails with
+  `report.archive_failed`. Keep every version of the key for as long as reports are archived (7 years by default).
+- **Add the `report` lifecycle rule** to S3 destinations that will hold reports (`olympos-tier=report`, 2557 days);
+  `deploy/bicep/backup-storage.bicep` adds it on Azure (`reportDays`). `report.archive_failed` and
+  `report.verification_failed` are routed to every channel that gets `backup.failed`.
 
 ## [0.5.0] - 2026-11-30
 

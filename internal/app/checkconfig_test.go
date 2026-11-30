@@ -2,6 +2,9 @@ package app
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"errors"
 	"strings"
 	"testing"
@@ -93,4 +96,48 @@ func TestCheckDatabasePgcrypto(t *testing.T) {
 	if err := checkDatabase(context.Background(), db); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// The report signing key is checked by signing and verifying, as archiving
+// does; a key that cannot is a warning, never a reason not to start.
+func TestCheckReportSigningKey(t *testing.T) {
+	ctx := context.Background()
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err := checkReportSigningKey(ctx, &signingKV{key: key, name: "olympos-report-signing"}, "olympos-report-signing"); err != nil {
+		t.Fatalf("a key that signs: %v", err)
+	}
+	err := checkReportSigningKey(ctx, &signingKV{key: key, name: "olympos-manifest"}, "olympos-report-signing")
+	if err == nil || !strings.Contains(err.Error(), "not by the report signing key") {
+		t.Fatalf("a signature by another key: %v", err)
+	}
+	err = checkReportSigningKey(ctx, &fakeKV{}, "olympos-report-signing")
+	if err == nil || !strings.Contains(err.Error(), "report signing key olympos-report-signing") {
+		t.Fatalf("a key that cannot sign: %v", err)
+	}
+	cfg := &config.Server{}
+	cfg.KeyVault.Name, cfg.KeyVault.HMACSecretName, cfg.KeyVault.KEKName = "kv", "olympos-hmac", "olympos-kek"
+	cfg.KeyVault.ReportSigningKeyName = "olympos-report-signing"
+	kv := &fakeKV{secrets: map[string][]byte{"kv/olympos-hmac": []byte("0123456789abcdef0123456789abcdef")}}
+	if err := checkKeyVault(ctx, &Deps{Cfg: cfg, KV: kv}); err != nil {
+		t.Fatalf("an unusable report signing key must only warn: %v", err)
+	}
+}
+
+// signingKV signs with key, under the key ID name/1.
+type signingKV struct {
+	fakeKV
+	key  *ecdsa.PrivateKey
+	name string
+}
+
+func (k *signingKV) Sign(_ context.Context, _ string, digest []byte) ([]byte, string, error) {
+	sig, err := ecdsa.SignASN1(rand.Reader, k.key, digest)
+	return sig, k.name + "/1", err
+}
+
+func (k *signingKV) Verify(_ context.Context, _ string, digest, sig []byte) error {
+	if !ecdsa.VerifyASN1(&k.key.PublicKey, digest, sig) {
+		return secrets.ErrSignatureInvalid
+	}
+	return nil
 }

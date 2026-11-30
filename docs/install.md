@@ -107,6 +107,8 @@ az keyvault key create --vault-name kv-platform-weu --name olympos-kek --kty RSA
 az keyvault secret set --vault-name kv-platform-weu --name olympos-hmac --value "$(openssl rand -hex 32)"
 # only for native ClickHouse backups (§5):
 az keyvault key create --vault-name kv-platform-weu --name olympos-manifest --kty EC --curve P-256 --ops sign verify
+# for archived scheduled reports (§4, Archived scheduled reports):
+az keyvault key create --vault-name kv-platform-weu --name olympos-report-signing --kty EC --curve P-256 --ops sign verify
 # only for an external database (postgresql.bundled=false):
 az keyvault secret set --vault-name kv-platform-weu --name olympos-db-dsn \
   --value 'postgres://olympos:<password>@<server>.postgres.database.azure.com:5432/olympos?sslmode=verify-full'
@@ -115,7 +117,9 @@ az keyvault secret set --vault-name kv-platform-weu --name olympos-db-dsn \
 Grant the server identity: *Key Vault Crypto User* on the key (wrap/unwrap), *Key Vault Secrets User*
 on the secrets it reads, and *Key Vault Secrets Officer* if Vault AppRole secret IDs should be stored
 there (Vaults › Configure writes `olympos-vault-<id>-secret-id`). For native ClickHouse backups, also *Key
-Vault Crypto User* on `olympos-manifest` ([The manifest key](#the-manifest-key)); the Bicep template does both.
+Vault Crypto User* on `olympos-manifest` ([The manifest key](#the-manifest-key)), and for archived scheduled
+reports on `olympos-report-signing` ([The report signing key](#the-report-signing-key)); the Bicep template does
+all of them.
 
 ## 2. Server
 
@@ -460,8 +464,9 @@ Use `deploy/bicep/backup-storage.bicep`, or apply the same settings by hand:
    server MI.
 
 **Retention is done by lifecycle rules, not by Olympos.** Every backup blob carries the index tag
-`olympos-tier=daily|weekly|monthly` (GFS decided at write time) and dry runs carry `olympos-tier=test`.
-The Bicep module renders one lifecycle rule per tier, which deletes the current version, and one rule,
+`olympos-tier=daily|weekly|monthly` (GFS decided at write time), dry runs carry `olympos-tier=test` and
+archived scheduled reports `olympos-tier=report` ([Archived scheduled reports](#archived-scheduled-reports)).
+The Bicep module renders one lifecycle rule per tier (`reportDays`, default 2557 days, for reports), which deletes the current version, and one rule,
 `olympos-previous-versions`, which deletes previous versions `previousVersionDays` (default 1) after they were
 written. Azure refuses a rule that pairs a blob index tag filter with a version action
 (`InvalidManagementPolicyRule`), so previous versions are deleted by age alone, whatever their tier. With
@@ -745,6 +750,7 @@ object is ever stored unlocked. The date is counted from the upload with the job
 | `weekly` | the weekly count, in weeks (default 4) |
 | `monthly` | the monthly count, in calendar months (default 12) |
 | dry run (`test`), probe of *Test destination*, audit raw report | 1 day |
+| archived scheduled report (`report`): `report.json`, `report.pdf`, `manifest.json` and its signature | `reports.archiveRetentionYears` (default 7), counted from the report's generation |
 | object of a native ClickHouse run, until the run completes | 1 day, or until the run's credential ends (`ingest.maxRunDuration`) when that is later; then extended to the copy's tier, counted from the copy's start |
 | daily run of a native chain, kept `weekly` by an incremental on it | extended to the weekly retention, counted from that run's start |
 | every run of a native chain, its full included | extended at least to the lock of each incremental on it |
@@ -800,6 +806,7 @@ versioning it replaces the backup at once. S3 has no soft delete: a version a ru
   {"ID": "monthly", "Status": "Enabled", "Filter": {"Tag": {"Key": "olympos-tier", "Value": "monthly"}}, "Expiration": {"Days": 366}, "NoncurrentVersionExpiration": {"NoncurrentDays": 1}},
   {"ID": "test",    "Status": "Enabled", "Filter": {"Tag": {"Key": "olympos-tier", "Value": "test"}},    "Expiration": {"Days": 7},   "NoncurrentVersionExpiration": {"NoncurrentDays": 1}},
   {"ID": "audit",   "Status": "Enabled", "Filter": {"Tag": {"Key": "olympos-tier", "Value": "audit"}},   "Expiration": {"Days": 400}, "NoncurrentVersionExpiration": {"NoncurrentDays": 1}},
+  {"ID": "report",  "Status": "Enabled", "Filter": {"Tag": {"Key": "olympos-tier", "Value": "report"}},  "Expiration": {"Days": 2557}, "NoncurrentVersionExpiration": {"NoncurrentDays": 1}},
   {"ID": "incomplete", "Status": "Enabled", "Filter": {"Tag": {"Key": "olympos-state", "Value": "incomplete"}}, "Expiration": {"Days": 7}, "NoncurrentVersionExpiration": {"NoncurrentDays": 1}},
   {"ID": "probe",   "Status": "Enabled", "Filter": {"Prefix": "olympos/.olympos-probe/"},                 "Expiration": {"Days": 1},   "NoncurrentVersionExpiration": {"NoncurrentDays": 1}},
   {"ID": "markers", "Status": "Enabled", "Filter": {}, "Expiration": {"ExpiredObjectDeleteMarker": true}},
@@ -932,6 +939,71 @@ data, literal env values), at `<prefix>/audit/{cluster}/{tool}/{run_id}.json`. C
 *Audit › Raw reports* (a global admin; `PUT /api/v1/audit/settings`). Until one is chosen only the findings
 are kept. Olympos never deletes raw reports: add a lifecycle rule deleting `audit/` after 400 days (the
 objects carry the tag `olympos-tier=audit` for tag-filtered rules).
+
+### Archived scheduled reports
+
+A scheduled report reaches people who may have no Olympos login, so each one is kept as signed evidence
+([design](design/scheduled-reports.md), milestone E). Once its snapshot is made, the server writes it to the
+definition's **archive destination** (any destination: Azure Blob, S3 or NFS), under
+`<prefix>/reports/<definition id>/<first day>_<last day>/`:
+
+| Object | What it is |
+|---|---|
+| `report.json` | the report's data, byte for byte the snapshot every view of it is rendered from |
+| `report.pdf` | the PDF, from the release that renders one (until then the manifest's `pdf_sha256` is empty) |
+| `manifest.json` | the definition, the run, the period, the SHA-256 of `report.json` and `report.pdf`, the template version and the generation time |
+| `manifest.json.sig` | the ES256 signature of `manifest.json`, as stored, with the key `olympos-report-signing` (`{"alg","key_id","signature"}`, the signature r‖s in base64) |
+
+Every object carries `olympos-tier=report`. A report is **archived** once its objects are written and read back
+verified; until then it is tried again, 1, 2, 4 … minutes apart and at most 4 hours apart, and after 10 attempts
+(about 8 hours) it fails with the event [`report.archive_failed`](findings-and-events.md#events-and-notifications).
+A destination used by a report definition or an archived report cannot be deleted.
+
+**Viewing reads the archive only.** An archived report is rendered from its archived `report.json`, never from
+the database or from live data, so it shows the numbers of its period however the data changed since. Before
+anything is shown the server checks the signature (with the key's public key, which it keeps for an hour), that
+the manifest is the one it signed for this run and period, and the SHA-256 of `report.json` (and `report.pdf`).
+When any of them fails nothing of the report is shown: the server logs the refusal and emits
+[`report.verification_failed`](findings-and-events.md#events-and-notifications), once per report and day. When
+the destination or Key Vault does not answer, the view says so and nothing is emitted.
+
+**How long reports are kept is the report tier**, `reports.archiveRetentionYears` (default 7 years):
+
+- **S3 with Object Lock:** the server locks each object in compliance mode until the report's generation time
+  plus the tier, as it does for backups ([Object Lock](#object-lock-per-object-locks)). Nobody can delete or
+  overwrite it before then. Add the `report` lifecycle rule above (2557 days for 7 years) to delete it after.
+- **S3 without Object Lock, Azure Blob:** a lifecycle rule keeps it: the `report` rule above on S3,
+  `reportDays` (default 2557) in `deploy/bicep/backup-storage.bicep` on Azure. Nothing then stops a compromised
+  server, or anyone holding its credential, from overwriting a report; the signature shows that it changed, but
+  the original is kept only as a previous version, for the 1 day of `NoncurrentVersionExpiration` or
+  `previousVersionDays`. A container default immutability policy ([Immutability
+  (optional)](#immutability-optional)) of at least the tier, on a container of its own for reports, keeps the
+  original instead.
+- **NFS:** as for backups, retention and protection are the storage's (snapshots, WORM); the sidecars carry
+  `{"olympos-tier":"report"}`.
+
+#### The report signing key
+
+The manifests of archived reports are signed with the Key Vault key `olympos-report-signing`
+(`keyVault.reportSigningKeyName`; EC P-256, sign and verify only), in the vault of the KEK (`keyVault.name`). It
+is separate from the KEK, the HMAC key and the backup manifest key. `deploy/bicep/keyvault.bicep` creates it and
+its role; by hand ([§1 Key Vault](#key-vault)):
+
+```bash
+az keyvault key create --vault-name kv-platform-weu --name olympos-report-signing --kty EC --curve P-256 --ops sign verify
+az role assignment create --role "Key Vault Crypto User" --assignee-object-id <managed identity principal id> \
+  --assignee-principal-type ServicePrincipal \
+  --scope "$(az keyvault show --name kv-platform-weu --query id -o tsv)/keys/olympos-report-signing"
+```
+
+The server's identity needs **`keys/sign`** and **`keys/get`** on it, both in *Key Vault Crypto User*; it
+verifies locally with the public key. At start and in `check-config -db` the server signs and verifies a test
+value: a key it cannot use is a warning there (the server still starts) and archiving fails until it works.
+
+**Keep every version of the key for as long as reports are archived** (the report tier, 7 years by default). The
+server signs with the newest version, and a report verifies only with the version that signed it; rotate by
+adding a version (`az keyvault key rotate`). A disabled or deleted version takes effect within the hour: every
+report it signed is refused from then on.
 
 ## 5. Native ClickHouse backups (optional)
 

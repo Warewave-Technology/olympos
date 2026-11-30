@@ -70,6 +70,9 @@ var descriptions = map[string]string{
 	UserRecoveryCodesRegenerated: "A local user made new recovery codes; the old ones stopped working.",
 	UserRecoveryCodeUsed:         "A local user signed in with a recovery code.",
 	AuthModeChanged:              "The server started in another sign-in mode (auth.mode): the other mode's grants stopped authorizing.",
+
+	ReportArchiveFailed:      "A scheduled report could not be signed or written to its archive destination after 10 attempts (about 8 hours).",
+	ReportVerificationFailed: "An archived report was refused: its report.json, PDF or manifest changed, or its signature does not verify (one message per report and day). Nothing of it is shown.",
 }
 
 // IsOptIn reports whether an event type is opt-in.

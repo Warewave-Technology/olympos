@@ -21,6 +21,9 @@ param dailyDays int = 7
 param weeklyDays int = 28
 param monthlyDays int = 372
 @minValue(1)
+@description('Lifecycle: delete archived scheduled reports (olympos-tier=report) after N days. Keep it at least the server\'s reports.archiveRetentionYears (default 7 years = 2557 days); on S3 with Object Lock the server locks each report that long.')
+param reportDays int = 2557
+@minValue(1)
 @description('Lifecycle: delete the objects of a native run that never completed (olympos-state=incomplete) after N days.')
 param incompleteDays int = 7
 @minValue(0)
@@ -102,6 +105,7 @@ var tagRules = [for r in [
   { name: 'olympos-weekly', tag: 'olympos-tier', value: 'weekly', days: weeklyDays }
   { name: 'olympos-monthly', tag: 'olympos-tier', value: 'monthly', days: monthlyDays }
   { name: 'olympos-test', tag: 'olympos-tier', value: 'test', days: 2 }
+  { name: 'olympos-report', tag: 'olympos-tier', value: 'report', days: reportDays }
   { name: 'olympos-incomplete', tag: 'olympos-state', value: 'incomplete', days: incompleteDays }
 ]: {
   name: r.name

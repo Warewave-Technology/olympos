@@ -118,6 +118,17 @@ at start-up; a dump from an older version is upgraded, a dump from a **newer** v
 
 See [Synthetic monitoring](synthetic-monitoring.md).
 
+## Scheduled reports after a restore
+
+- **Reports archived before the dump** are viewed as before: the restored database holds each one's signed
+  manifest, and the archive still holds its objects. Keep every version of `olympos-report-signing` that signed
+  them ([install › The report signing key](install.md#the-report-signing-key)).
+- **Reports made after the dump time are made again**, each for its own period, from what the restored database
+  holds, marked late. Where the earlier report's objects are still in the archive (on S3 with Object Lock they
+  always are, on NFS they are never replaced), the new report cannot be written over them: its archive fails with
+  `report.archive_failed`. The earlier objects stay the record of that period, signed and verifiable with the key,
+  but this Olympos does not show them, because its database has no manifest of theirs.
+
 ## If the KEK is lost
 
 Without the KEK no sealed value can be opened: the internal CA key, destination credentials and Vault
