@@ -46,6 +46,9 @@ type Config struct {
 	RuntimeNamespace    string
 	RuntimeHostEvents   bool
 	RuntimeMaxPerMinute int
+	// RuntimeControlPlane: Falco runs on control-plane nodes too
+	// (runtime.controlPlane). Off, the sensor report leaves them out.
+	RuntimeControlPlane bool
 	// The process baseline (runtime.baseline.*): the agent sends new
 	// (program, parent) pairs; the server learns for LearnDays.
 	RuntimeBaseline          bool
@@ -72,6 +75,7 @@ func ConfigFromEnv() (Config, error) {
 		RuntimeEnabled:       os.Getenv("OLYMPOS_RUNTIME_ENABLED") == "true",
 		RuntimeNamespace:     envOr("OLYMPOS_RUNTIME_NAMESPACE", "olympos-runtime"),
 		RuntimeHostEvents:    os.Getenv("OLYMPOS_RUNTIME_HOST_EVENTS") == "true",
+		RuntimeControlPlane:  os.Getenv("OLYMPOS_RUNTIME_CONTROL_PLANE") == "true",
 		RuntimeBaseline:      os.Getenv("OLYMPOS_RUNTIME_BASELINE") == "true",
 	}
 	if v, ok := os.LookupEnv("OLYMPOS_SENSITIVE_DATA_EXCLUDE"); ok {

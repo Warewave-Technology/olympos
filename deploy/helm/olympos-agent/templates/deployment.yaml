@@ -49,6 +49,7 @@ spec:
         {{- if $rt.enabled }}
         - {name: OLYMPOS_RUNTIME_NAMESPACE, value: {{ $rt.namespace | default "olympos-runtime" | quote }}}
         - {name: OLYMPOS_RUNTIME_HOST_EVENTS, value: {{ $rt.hostEvents | default false | quote }}}
+        - {name: OLYMPOS_RUNTIME_CONTROL_PLANE, value: {{ $rt.controlPlane | default false | quote }}}
         - {name: OLYMPOS_RUNTIME_MAX_EVENTS_PER_MINUTE, value: {{ $rt.maxEventsPerMinute | default 600 | quote }}}
         - {name: OLYMPOS_RUNTIME_BASELINE, value: {{ dig "baseline" "enabled" false $rt | quote }}}
         - {name: OLYMPOS_RUNTIME_BASELINE_LEARN_DAYS, value: {{ dig "baseline" "learnDays" 7 $rt | quote }}}

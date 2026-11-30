@@ -332,7 +332,9 @@ cosign verify ghcr.io/warewave-technology/falco@$D --certificate-identity-regexp
 To pull from the mirror, set `runtime.imageRepository=ghcr.io/warewave-technology/falco`, or copy it with
 `cosign copy` to a registry you run. Clusters that enforce image signatures with Kyverno (1.17 or later) can
 apply [deploy/kyverno/falco-signature.yaml](../deploy/kyverno/falco-signature.yaml): it admits pods in
-`olympos-runtime` only with an image signed by an Olympos release.
+`olympos-runtime` only when every image (init and ephemeral containers too, on create and update) is the
+mirror's, and only with an image signed by an Olympos release. With your own copy, or another
+`runtime.namespace`, edit the repository and the namespace in both of its policies.
 
 ## 3. Agents
 

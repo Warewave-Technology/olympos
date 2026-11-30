@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -222,8 +223,10 @@ func TestRuntimePipelineCap(t *testing.T) {
 		p.Ingest("worker", falcoLine(t, "Terminal shell in container", idA[:12], fmt.Sprintf("sh -c step%d", i), t0, nil), t0)
 	}
 	p.Ingest("worker", falcoLine(t, "Read sensitive file untrusted", idA[:12], "cat /etc/shadow", t0, nil), t0)
+	// The workload's share of a cap of 2 is one event; the first event of
+	// another rule still goes.
 	evs, c := p.Drain()
-	if len(evs) != 2 || c.Sent != 2 || c.DroppedByRule["Terminal shell in container"] != 1 || c.DroppedByRule["Read sensitive file untrusted"] != 1 {
+	if len(evs) != 2 || c.Sent != 2 || c.DroppedByRule["Terminal shell in container"] != 2 || evs[1].Rule != "Read sensitive file untrusted" {
 		t.Fatalf("cap: %d events %+v", len(evs), c)
 	}
 	next := t0.Add(time.Minute)
@@ -334,10 +337,140 @@ func TestRuntimePipelineBaseline(t *testing.T) {
 	}
 	// Past the limit, new pairs are counted, not kept.
 	for i := range maxBaselinePairs {
-		p.pairsSeen[fmt.Sprint(i)] = struct{}{}
+		p.pairsSeen[sha256.Sum256([]byte(fmt.Sprint(i)))] = struct{}{}
 	}
 	p.Ingest("worker", exec(idA[:12], "/bin/cat", "/bin/sh", "cat"), now)
 	if pairs, dropped := p.DrainBaseline(); len(pairs) != 0 || dropped != 1 {
 		t.Fatalf("over the limit: %d pairs, %d dropped", len(pairs), dropped)
+	}
+}
+
+// Security review v0.5, finding 2: one workload's noise cannot use the
+// whole cap. 600 events with a varying command from bb, then a reverse
+// shell from al in the same minute: al's event is sent.
+func TestRuntimePipelineCapPerWorkload(t *testing.T) {
+	t0 := time.Date(2026, 11, 29, 17, 42, 0, 0, time.UTC)
+	p := newTestPipeline(t, RuntimePipelineConfig{})
+	for i := range DefaultRuntimeMaxPerMinute {
+		p.Ingest("worker", falcoLine(t, "Read sensitive file untrusted", idA[:12], fmt.Sprintf("cat /etc/shadow %d", i), t0, nil), t0)
+	}
+	at := t0.Add(10 * time.Second)
+	p.Ingest("worker", falcoLine(t, "Redirect STDOUT/STDIN to Network Connection in Container", idB2, "sh -i", at, nil), at)
+	evs, c := p.Drain()
+	if last := evs[len(evs)-1]; last.Pod != "al" {
+		t.Fatalf("the reverse shell was dropped: last pod %q, %+v", last.Pod, c.DroppedByRule)
+	}
+	if n := len(evs) - 1; n != DefaultRuntimeMaxPerMinute/10 {
+		t.Fatalf("bb sent %d events, want its share %d", n, DefaultRuntimeMaxPerMinute/10)
+	}
+
+	// Ten noisy workloads use the whole cap; the first event of another
+	// (workload, rule) still goes, the second does not.
+	p = newTestPipeline(t, RuntimePipelineConfig{MaxPerMinute: 10})
+	pods := make([]*corev1.Pod, 0, 12)
+	for w := range 12 {
+		id := fmt.Sprintf("%064x", w+1)
+		pods = append(pods, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: fmt.Sprintf("w%d", w)}, Spec: corev1.PodSpec{NodeName: "worker"},
+			Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: "c", ContainerID: "containerd://" + id}}}})
+	}
+	p.lookup = BuildRuntimePodIndex(pods, nil).Lookup
+	for w := range 10 {
+		for i := range 3 {
+			p.Ingest("worker", falcoLine(t, "Terminal shell in container", fmt.Sprintf("%064x", w+1), fmt.Sprintf("sh %d", i), t0, nil), t0)
+		}
+	}
+	if evs, c := p.Drain(); len(evs) != 10 || c.DroppedByRule["Terminal shell in container"] != 20 {
+		t.Fatalf("each workload's share: %d events, %+v", len(evs), c.DroppedByRule)
+	}
+	for i := range 2 {
+		p.Ingest("worker", falcoLine(t, "Redirect STDOUT/STDIN to Network Connection in Container", fmt.Sprintf("%064x", 11), fmt.Sprintf("sh -i %d", i), t0, nil), t0)
+	}
+	if evs, c := p.Drain(); len(evs) != 1 || evs[0].Pod != "w10" || c.DroppedByRule["Redirect STDOUT/STDIN to Network Connection in Container"] != 1 {
+		t.Fatalf("the first of a new (workload, rule) over the cap: %d events %+v", len(evs), c.DroppedByRule)
+	}
+}
+
+// Finding 16: what a workload makes the agent hold and compute is bounded.
+// Events over the cap are never built (redacted), the collapse windows and
+// their held events are bounded, and baseline pairs are kept as hashes,
+// bounded per workload and while they wait to be sent.
+func TestRuntimePipelineBounds(t *testing.T) {
+	t0 := time.Date(2026, 11, 29, 17, 42, 0, 0, time.UTC)
+	p := newTestPipeline(t, RuntimePipelineConfig{MaxPerMinute: 10})
+	long := strings.Repeat("x", 900)
+	for i := range 3000 {
+		p.Ingest("worker", falcoLine(t, "Terminal shell in container", idA[:12], fmt.Sprintf("sh %d %s", i, long), t0, nil), t0)
+	}
+	if p.built > 2*10 {
+		t.Fatalf("%d events built (redacted) for a cap of 10", p.built)
+	}
+	for i := range maxCollapseWindows + 100 {
+		p.Ingest("worker", falcoLine(t, "Read sensitive file untrusted", idA[:12], fmt.Sprintf("cat %d", i), t0, nil), t0)
+	}
+	if len(p.windows) > maxCollapseWindows {
+		t.Fatalf("%d collapse windows", len(p.windows))
+	}
+	// Duplicates of long command lines: the held events are bounded in bytes.
+	huge := strings.Repeat("y", 3500)
+	p = newTestPipeline(t, RuntimePipelineConfig{})
+	for i := range 3000 {
+		for range 2 {
+			p.Ingest("worker", falcoLine(t, "Terminal shell in container", idA[:12], fmt.Sprintf("sh %d %s", i, huge), t0, nil), t0)
+		}
+	}
+	if p.heldBytes > maxCollapseHeldBytes {
+		t.Fatalf("collapse windows hold %d bytes", p.heldBytes)
+	}
+	// Duplicates that were not held are counted under their rule.
+	p.Drain()
+	p.Tick(t0.Add(2 * time.Minute))
+	if _, c := p.Drain(); c.DroppedByRule[""] != 0 || c.DroppedByRule["Terminal shell in container"] == 0 || p.heldBytes != 0 {
+		t.Fatalf("windows closed: %+v, %d bytes held", c.DroppedByRule, p.heldBytes)
+	}
+
+	// Baseline: pairs wait in a bounded queue; the ones over it are counted
+	// and learned again later, not remembered.
+	p = newTestPipeline(t, RuntimePipelineConfig{})
+	exec := func(exe string) []byte {
+		return falcoLine(t, BaselineRule, idA[:12], "run", t0, map[string]any{"proc.exepath": exe, "proc.pexepath": "/bin/sh"})
+	}
+	for i := range maxPendingPairs + 10 {
+		p.Ingest("worker", exec(fmt.Sprintf("/bin/%d", i)), t0)
+	}
+	if pairs, dropped := p.DrainBaseline(); len(pairs) != maxPendingPairs || dropped != 10 {
+		t.Fatalf("pending pairs: %d sent, %d dropped", len(pairs), dropped)
+	}
+	p.Ingest("worker", exec(fmt.Sprintf("/bin/%d", maxPendingPairs)), t0)
+	if pairs, _ := p.DrainBaseline(); len(pairs) != 1 {
+		t.Fatal("a pair dropped from a full queue is never learned")
+	}
+	// One workload cannot fill the agent's memory of pairs.
+	for i := range maxPairsPerWorkload + 10 {
+		p.Ingest("worker", exec(fmt.Sprintf("/w/%d", i)), t0)
+		if i%maxPendingPairs == 0 {
+			p.DrainBaseline()
+		}
+	}
+	p.DrainBaseline()
+	if len(p.pairsSeen) > maxPairsPerWorkload {
+		t.Fatalf("one workload holds %d pairs", len(p.pairsSeen))
+	}
+	p.Ingest("worker", falcoLine(t, BaselineRule, idB2, "run", t0, map[string]any{"proc.exepath": "/bin/other", "proc.pexepath": "/bin/sh"}), t0)
+	if pairs, _ := p.DrainBaseline(); len(pairs) != 1 {
+		t.Fatal("another workload's pairs are refused")
+	}
+}
+
+// Finding 23: process and ancestor names (comm) are redacted too.
+func TestRuntimePipelineRedactsNames(t *testing.T) {
+	now := time.Date(2026, 11, 29, 17, 42, 0, 0, time.UTC)
+	p := newTestPipeline(t, RuntimePipelineConfig{})
+	p.Ingest("worker", falcoLine(t, "Terminal shell in container", idA[:12], "sh", now, map[string]any{
+		"proc.name": "token=Zk9q2Lm", "proc.pname": "pass=Zk9q2Ln", "proc.aname[2]": "secret=Zk9q2Lo",
+	}), now)
+	evs, _ := p.Drain()
+	b, _ := protojson.Marshal(evs[0])
+	if strings.Contains(string(b), "Zk9q2L") {
+		t.Fatalf("a name leaks: %s", b)
 	}
 }

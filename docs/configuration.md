@@ -532,15 +532,17 @@ variables that the chart renders; the chart has no `extraEnv`.
 | `bench.kyverno.policyRefs` | `[]` | Render a `policies.kyverno.io/v1` PolicyException naming these policies (Kyverno CEL policies), e.g. `[{name: require-run-as-nonroot, kind: ValidatingPolicy}]`. |
 | `runtime.enabled` | `false` | [Runtime detection](runtime-security.md) with Falco (v0.5). Renders the runtime Namespace (Pod Security `privileged`), the Falco DaemonSet and its ConfigMaps, and one Role/RoleBinding there that lets the agent get, list and watch pods and read `pods/log`. Nothing cluster-wide. The agent follows the Falco pods' logs (`OLYMPOS_RUNTIME_ENABLED`). |
 | `runtime.hostEvents` | `false` | Keep events of processes on the node itself (`container.id=host`) as events of the workload `Node/<name>` (`OLYMPOS_RUNTIME_HOST_EVENTS`). `false`: the agent drops and counts them. |
-| `runtime.maxEventsPerMinute` | `600` | Events the agent sends per minute (`OLYMPOS_RUNTIME_MAX_EVENTS_PER_MINUTE`). More are counted per rule and not sent. |
+| `runtime.maxEventsPerMinute` | `600` | Events the agent sends per minute (`OLYMPOS_RUNTIME_MAX_EVENTS_PER_MINUTE`). One workload may send a tenth of it (at least 1). The first event of each rule in each workload in a minute goes even over the cap, up to the cap again. More are counted per rule and not sent. |
 | `runtime.baseline.enabled` | `false` | The process baseline (`OLYMPOS_RUNTIME_BASELINE`). Adds a Falco rule that matches every program a container starts. The agent sends each new (program, parent program) pair per workload and image, never as events, and Olympos opens an incident for a pair it did not learn. |
 | `runtime.baseline.learnDays` | `7` | How long Olympos learns each workload's programs per image (`OLYMPOS_RUNTIME_BASELINE_LEARN_DAYS`, 1–90). |
 | `runtime.namespace` | `olympos-runtime` | Namespace for Falco. |
 | `runtime.imageRepository` | `""` (Docker Hub) | Pull the pinned Falco digest from a mirror, e.g. `ghcr.io/warewave-technology/falco`, signed by each release. A repository only. The tag and digest stay the ones in the chart. See [Installing › The Falco image](install.md#the-falco-image). |
 | `runtime.customRulesConfigMap` | `""` | A ConfigMap of yours in the runtime namespace with Falco rules files. Falco loads them last, after its default rules and the Olympos rules. The DaemonSet does not start while the ConfigMap is missing. |
 | `runtime.privileged` | `false` | `false`: Falco runs with the capabilities of the modern eBPF probe's least-privileged mode (`BPF`, `PERFMON`, `SYS_RESOURCE`, `SYS_PTRACE`). `true`: a privileged container, for kernels where that mode does not load. |
+| `runtime.seccompProfile` | `{type: RuntimeDefault}` | The Falco pod's seccomp profile. `{type: Unconfined}` for a container runtime whose default profile stops the probe (the sensor shows *Driver failed* with `Operation not permitted`). A privileged container (`runtime.privileged`) runs unconfined anyway. |
 | `runtime.resources` | requests `100m`/`512Mi`, limit `1Gi` memory | Falco pods. |
-| `runtime.nodeSelector` / `runtime.tolerations` / `runtime.priorityClassName` | `{}` / `[{operator: Exists}]` / `""` | Falco pods. By default Falco runs on every node, tainted ones included. |
+| `runtime.nodeSelector` / `runtime.tolerations` / `runtime.priorityClassName` | `{}` / `[{operator: Exists}]` / `""` | Falco pods. By default Falco runs on every node but control-plane ones, tainted ones included. |
+| `runtime.controlPlane` | `false` | `false`: Falco stays off nodes labelled `node-role.kubernetes.io/control-plane` or `node-role.kubernetes.io/master` (a node affinity), and the agent leaves them out of the sensor report (`OLYMPOS_RUNTIME_CONTROL_PLANE`). `true`: Falco runs there too. A sensor there can read the node's cluster-admin credentials if it is compromised ([Security model](security-model.md)). |
 | `runtime.kyverno.legacyException` / `runtime.kyverno.policyRefs` | `false` / `[]` | Kyverno exceptions for the Falco pods, as `bench.kyverno.*` for kube-bench. |
 | `resources` | requests `50m`/`64Mi`, limit `256Mi` memory | |
 | `nodeSelector` / `tolerations` / `affinity` / `podAnnotations` | `{}` / `[]` / `{}` / `{}` | Agent pod. |
@@ -605,6 +607,7 @@ defaults.
 | `OLYMPOS_RUNTIME_ENABLED` | off | On only when `true` (`runtime.enabled`): the agent follows the logs of the Falco pods, redacts their events and sends them. |
 | `OLYMPOS_RUNTIME_NAMESPACE` | `olympos-runtime` | Where the Falco pods run (`runtime.namespace`). |
 | `OLYMPOS_RUNTIME_HOST_EVENTS` | off | `runtime.hostEvents`. |
+| `OLYMPOS_RUNTIME_CONTROL_PLANE` | off | `runtime.controlPlane`: off, the sensor report leaves control-plane nodes out. |
 | `OLYMPOS_RUNTIME_MAX_EVENTS_PER_MINUTE` | `600` | `runtime.maxEventsPerMinute`; at least 1. |
 | `OLYMPOS_RUNTIME_BASELINE` | off | `runtime.baseline.enabled`. |
 | `OLYMPOS_RUNTIME_BASELINE_LEARN_DAYS` | `7` | `runtime.baseline.learnDays`; 1 to 90. |

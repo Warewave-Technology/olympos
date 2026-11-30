@@ -24,8 +24,9 @@ engine:
 # every container on the node. No socket is mounted. containerd and cri stay
 # enabled because an engine also recognizes its containers' cgroups: without
 # it every process is container.id=host. Their socket is a path under
-# HOST_ROOT that does not exist (only /host/proc and /host/etc are mounted),
-# so container.id comes from the cgroup and the agent maps it to the pod.
+# HOST_ROOT that does not exist (only /host/proc and three files of /host/etc
+# are mounted), so container.id comes from the cgroup and the agent maps it
+# to the pod.
 load_plugins: [container]
 plugins:
   - name: container

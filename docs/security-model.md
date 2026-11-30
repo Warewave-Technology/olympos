@@ -57,7 +57,7 @@ property. The SPEC (§0, §18) is normative; this is the rationale and the map t
    identity Secret (resourceNames-restricted). The kube-bench exception is opt-in, in its own PSA
    `privileged` namespace, with a Job spec compiled into the agent and a pinned image digest.
 4. **Read-only API proxy** for kubescape/polaris: the agent injects its own ServiceAccount token,
-   accepts only `GET`, rejects upgrades, `exec/attach/portforward/proxy` and any path under Secrets
+   accepts only `GET`, rejects upgrades, `exec/attach/portforward/proxy`, pod logs and any path under Secrets
    (after path normalisation), and strips client `Authorization`/`Impersonate-*` headers.
 5. **Agent identity.** One-time bootstrap token (hashed, TTL 1 h, single use) → ECDSA P-256 key
    generated in memory → CSR → client cert with CN = cluster UUID chosen by the server (CSR subject
@@ -312,16 +312,20 @@ It is contained like this:
   `privileged`; `olympos-system` stays `restricted`.
   - Its image is pinned by digest. Each release checks the Falco project's signature, then mirrors and signs the
     image.
-  - It runs with four capabilities (`BPF`, `PERFMON`, `SYS_RESOURCE`, `SYS_PTRACE`), not `privileged`. Its root
-    filesystem is read-only, and host `/proc`, `/etc` and `/sys/kernel/tracing` are mounted read-only.
+  - It runs with four capabilities (`BPF`, `PERFMON`, `SYS_RESOURCE`, `SYS_PTRACE`), not `privileged`, under the
+    runtime's default seccomp profile. Its root filesystem is read-only. Host `/proc` and `/sys/kernel/tracing`
+    are mounted read-only, and of host `/etc` only `os-release`, `passwd` and `group`.
+  - It does not run on control-plane nodes unless `runtime.controlPlane` is set.
   - It has **no Kubernetes API token** (no bindings, no automount) and **no container-runtime socket** (the
     socket is full control of every container on the node), and it listens on no port.
 - **The agent's addition** is one Role in the runtime namespace: `pods` get/list/watch and `pods/log` get. It
-  gets nothing cluster-wide, no exec and no write.
+  gets nothing cluster-wide, no exec and no write. The read-only API proxy refuses pod logs, so the agent's
+  token cannot hand Falco's raw log to the server.
 - **Command lines are redacted in the cluster.** Falco never emits its rendered message. The agent builds each
-  event from a fixed allowlist of fields and redacts every command line before it leaves the cluster:
-  credential options, MySQL's `-p`, `user:password`, sensitive pairs and headers, URL userinfo, query values
-  and gitleaks matches. No wire field can carry a raw command line, an environment or Falco's output (proto
+  event from a fixed allowlist of fields and redacts every command line, program name and sensor reason before
+  it leaves the cluster: credential options, the password options of common clients (`mysql -p`, `sshpass -p`,
+  `redis-cli -a`, …), `user:password`, sensitive pairs and headers, URL userinfo, query values and gitleaks
+  matches. No wire field can carry a raw command line, an environment or Falco's output (proto
   test). Slack messages carry no command line at all.
 - **No false attribution.** An event is attached only to a pod on the node whose sensor saw it. Host events
   are off by default.
@@ -341,14 +345,23 @@ It is contained like this:
 ### Residual risks
 
 - **Raw command lines on the node.** Falco's stdout, in the kubelet's container log, holds unredacted command
-  lines until rotation. Anyone who can read logs in `olympos-runtime`, or the node's disk, can read them. Keep
-  the kubelet's `containerLogMaxSize` small on these clusters, and keep secrets out of command arguments.
-- **The sensor is privileged.** A Falco compromise is a node compromise. The pinned and signed image, no API
-  token, no runtime socket and a namespace of its own limit what else it can reach.
+  lines until rotation. Anyone who can read logs in `olympos-runtime` (other than through the agent's proxy), or
+  the node's disk, can read them. Keep the kubelet's `containerLogMaxSize` small on these clusters, and keep
+  secrets out of command arguments.
+- **The sensor is privileged.** A Falco compromise is a node compromise. With `SYS_PTRACE` and the host's
+  `/proc`, the sensor reaches every container's filesystem on its node through `/proc/<pid>/root`, other pods'
+  ServiceAccount tokens included, and can write there: the read-only mounts, no API token and no runtime socket
+  do not stop that. AppArmor or SELinux on the nodes confines it further; Olympos ships no profile for them. On a
+  control-plane node it would reach cluster-admin credentials, which is why Falco stays off those nodes unless
+  `runtime.controlPlane` is set. The pinned and signed image, the seccomp profile and a namespace of its own make
+  a compromise less likely; they do not shrink what it reaches.
 - **Redaction is pattern-based.** A secret in an unusual form can pass through. The design's redaction table
   guards the known forms.
-- **Detection gaps.** Unsupported kernels, kernel drops and the per-minute cap (600 per cluster) mean missed
-  events. The sensor states and counters show them; they do not recover them.
+- **Detection gaps.** Unsupported kernels, kernel drops and the per-minute cap (600 per cluster, 60 per workload)
+  mean missed events. A workload that makes noise uses only its own share, and the first event of each rule in
+  each workload in a minute goes over the cap, so the noise does not hide another workload's incident. The
+  sensor states and counters show the gaps; they do not recover them. Control-plane nodes have no sensor by
+  default.
 
 ## Native ClickHouse backups: the ingest endpoint
 

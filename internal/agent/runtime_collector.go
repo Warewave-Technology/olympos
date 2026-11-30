@@ -56,6 +56,19 @@ const (
 	falcoLabel      = "app.kubernetes.io/name=olympos-falco"
 )
 
+// controlPlaneLabels mark the nodes Falco leaves out unless
+// runtime.controlPlane is set (the chart's node affinity uses the same).
+var controlPlaneLabels = []string{"node-role.kubernetes.io/control-plane", "node-role.kubernetes.io/master"}
+
+func controlPlaneNode(n *corev1.Node) bool {
+	for _, l := range controlPlaneLabels {
+		if _, ok := n.Labels[l]; ok {
+			return true
+		}
+	}
+	return false
+}
+
 func init() {
 	registerExtender(func(a *Agent, cfg Config, _ *rest.Config) {
 		if !cfg.RuntimeEnabled {
@@ -84,6 +97,9 @@ type runtimeCollector struct {
 	now       func() time.Time
 	started   time.Time
 	falcoPods listersv1.PodLister
+	redact    *sensitive.Redactor
+	// controlPlane: control-plane nodes have a sensor (runtime.controlPlane).
+	controlPlane bool
 
 	mu        sync.Mutex
 	pipe      *RuntimePipeline
@@ -113,7 +129,7 @@ func newRuntimeCollector(a *Agent, cfg Config, r *sensitive.Redactor) *runtimeCo
 	c := &runtimeCollector{
 		log: a.log.With("component", "runtime"), ns: cfg.RuntimeNamespace, kube: a.kube, agent: a,
 		out: newOutbox(DefaultRuntimeBufferBytes, a.log), sendState: a.send, now: time.Now,
-		conts: map[string]*falcoStream{},
+		conts: map[string]*falcoStream{}, redact: r, controlPlane: cfg.RuntimeControlPlane,
 	}
 	c.out.onDrop = func(n int) {
 		c.mu.Lock()
@@ -470,6 +486,9 @@ func (c *runtimeCollector) sensorTick(ctx context.Context, force bool) {
 	var report []*pb.SensorStatus
 	for i := range nodes.Items {
 		n := &nodes.Items[i]
+		if !c.controlPlane && controlPlaneNode(n) {
+			continue
+		}
 		in := SensorInput{Node: *n, Pod: byNode[n.Name], Now: now}
 		s := &pb.SensorStatus{Node: n.Name, KernelVersion: n.Status.NodeInfo.KernelVersion}
 		if in.Pod != nil {
@@ -483,7 +502,9 @@ func (c *runtimeCollector) sensorTick(ctx context.Context, force bool) {
 			}
 		}
 		cl := ClassifySensor(in)
-		s.State, s.Reason = string(cl.State), cl.Reason
+		// The reason can be a raw Falco log line.
+		s.State = string(cl.State)
+		s.Reason, _ = c.redact.RedactCmdline(cl.Reason)
 		s.FalcoVersion = firstNonEmpty(in.Log.Version, in.PreviousLog.Version)
 		if in.Metrics != nil {
 			s.FalcoVersion = firstNonEmpty(in.Metrics.Version, s.FalcoVersion)

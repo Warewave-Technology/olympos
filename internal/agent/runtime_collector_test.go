@@ -335,3 +335,52 @@ func TestRuntimeCollectorSendsBaselinePairs(t *testing.T) {
 		t.Fatalf("baseline delta %+v", msgs)
 	}
 }
+
+// Security review v0.5, finding 23: a sensor's reason is a raw Falco log
+// line; it is redacted like a command line before it is sent.
+func TestRuntimeCollectorRedactsTheSensorReason(t *testing.T) {
+	now := time.Date(2026, 11, 29, 17, 42, 0, 0, time.UTC)
+	crash := corev1.ContainerStatus{
+		ContainerID: "containerd://f4", RestartCount: 1,
+		State:                corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}},
+		LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ContainerID: "containerd://f3", ExitCode: 1}},
+	}
+	logs := &fakeLogs{prev: map[string]string{"falco-w": "Falco version: 0.45.2\nError: plugin init failed: --token=CANARY-reason"}, stream: map[string]string{}}
+	sent := &sentMessages{}
+	c := newTestCollector(t, now, logs, sent, []*corev1.Node{testNode("worker", "6.8.0")}, falcoPod("falco-w", "worker", crash, now.Add(-time.Minute)))
+	c.sensorTick(context.Background(), true)
+	rep := sent.all()[0].GetSensorStatus()
+	if rep == nil || rep.Sensors[0].State != "driver_failed" || strings.Contains(rep.Sensors[0].Reason, "CANARY") ||
+		!strings.Contains(rep.Sensors[0].Reason, "--token=•••") {
+		t.Fatalf("sensor %+v", rep)
+	}
+}
+
+// Finding 4: Falco leaves control-plane nodes out by default
+// (runtime.controlPlane), and the sensor report leaves them out too, so
+// that they are not "not scheduled" sensors that alert. With the opt-in
+// they are reported like any node.
+func TestRuntimeCollectorControlPlaneNodes(t *testing.T) {
+	now := time.Date(2026, 11, 29, 17, 42, 0, 0, time.UTC)
+	cp := testNode("cp", "6.8.0")
+	cp.Labels = map[string]string{"node-role.kubernetes.io/control-plane": ""}
+	old := testNode("master", "6.8.0")
+	old.Labels = map[string]string{"node-role.kubernetes.io/master": ""}
+	nodes := []*corev1.Node{cp, old, testNode("worker", "6.8.0")}
+	for _, tc := range []struct {
+		controlPlane bool
+		want         string
+	}{{false, "worker"}, {true, "cp,master,worker"}} {
+		sent := &sentMessages{}
+		c := newTestCollector(t, now, &fakeLogs{stream: map[string]string{}}, sent, nodes)
+		c.controlPlane = tc.controlPlane
+		c.sensorTick(context.Background(), true)
+		var got []string
+		for _, s := range sent.all()[0].GetSensorStatus().GetSensors() {
+			got = append(got, s.Node)
+		}
+		if strings.Join(got, ",") != tc.want {
+			t.Errorf("controlPlane=%v: sensors %v, want %s", tc.controlPlane, got, tc.want)
+		}
+	}
+}

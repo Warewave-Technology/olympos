@@ -40,11 +40,12 @@ It is off by default and turned on per cluster with one agent Helm value.
   upstream Falco chart). It uses the modern eBPF probe built into the Falco binary: no kernel module, no driver
   download, no init container.
 - **Least privilege.** Falco runs with the four capabilities of the probe's least-privileged mode (`BPF`,
-  `PERFMON`, `SYS_RESOURCE`, `SYS_PTRACE`), not as a privileged container, with host `/proc`, `/etc` and
-  `/sys/kernel/tracing` mounted read-only. It has no Kubernetes API token, no container-runtime socket (which
+  `PERFMON`, `SYS_RESOURCE`, `SYS_PTRACE`), not as a privileged container, under the container runtime's
+  default seccomp profile. It mounts host `/proc` and `/sys/kernel/tracing` read-only, and of the host's `/etc`
+  only `os-release`, `passwd` and `group`. It has no Kubernetes API token, no container-runtime socket (which
   would be full control of every container on the node), no host network or PID namespace, and listens on no
   port. Its image is pinned by digest and its signature is verified at every release ([The Falco
-  image](install.md#the-falco-image)).
+  image](install.md#the-falco-image)). It does not run on control-plane nodes unless you opt in (below).
 - **The agent** follows the Falco pods' logs through one Role in `olympos-runtime` (`pods` get/list/watch and
   `pods/log` get). Nothing cluster-wide is added. It maps each event's container ID to its pod from the
   inventory it already has, on the node that saw it, and every step below happens before anything leaves the
@@ -77,15 +78,27 @@ Before you turn it on:
   `runtime.kyverno.policyRefs` (Kyverno CEL policies) or `runtime.kyverno.legacyException` to render a
   `PolicyException` limited to `olympos-runtime` and the Falco image, as for kube-bench
   ([Configuration](configuration.md#agent-helm-values-deployhelmolympos-agent)). [deploy/kyverno/falco-signature.yaml](../deploy/kyverno/falco-signature.yaml)
-  admits pods in `olympos-runtime` only with an image signed by an Olympos release.
+  admits pods in `olympos-runtime` only when every image (init and ephemeral containers too) is the Olympos
+  mirror's and signed by an Olympos release.
 - **A mirror.** `runtime.imageRepository=ghcr.io/warewave-technology/falco` pulls the same digest from the
   Olympos mirror instead of Docker Hub.
 - **Container log size.** The agent redacts command lines, but Falco writes them in full to its stdout, which
   the kubelet keeps on the node's disk until it rotates the log. Kubernetes has no per-pod limit: the kubelet's
   `containerLogMaxSize` applies to the whole node. On clusters with runtime detection, keep it small (for
   example `10Mi`, the default, rather than more) so raw command lines do not stay on the node for long.
-- **Node taints.** Falco tolerates every taint by default (`runtime.tolerations`), so it runs on every node. A
-  node without a Falco pod shows as *Not scheduled*.
+- **Node taints.** Falco tolerates every taint by default (`runtime.tolerations`), so it runs on every worker
+  node. A node without a Falco pod shows as *Not scheduled*.
+- **Control-plane nodes.** Falco stays off nodes labelled `node-role.kubernetes.io/control-plane` (or the older
+  `node-role.kubernetes.io/master`) by default. On those nodes the host's files and the API server's own
+  containers hold cluster-admin credentials, and a compromised sensor would reach them (see [Security
+  model](security-model.md)). They are not in the sensors list. Set `runtime.controlPlane=true` to run Falco
+  there too, for clusters whose control-plane nodes also run workloads. Managed clusters (AKS, EKS, GKE) show
+  you no control-plane nodes, so nothing changes there.
+- **Seccomp.** The Falco pod runs under the container runtime's default seccomp profile
+  (`runtime.seccompProfile`). If a sensor shows *Driver failed* with an `Operation not permitted` error on a
+  runtime whose default profile does not allow the probe, set `runtime.seccompProfile.type=Unconfined`. On
+  nodes without AppArmor or SELinux, the seccomp profile and the capabilities are what confine the sensor;
+  where your nodes have one of them, keep its default profile on.
 - **Resources.** Each Falco pod requests `100m` CPU and `512Mi` memory, with a `1Gi` limit
   (`runtime.resources`).
 
@@ -186,14 +199,18 @@ Before an event is sent, every command line, file name and ancestor is **redacte
 
 | Pattern | Example | Sent as |
 |---|---|---|
-| Password and token options | `--password=X`, `--token X`, `--pass X`, `--client-secret=X`, `mysql -pX` | `--password=•••` |
-| User and password | `curl -u admin:X`, `--proxy-user u:X` | `-u admin:•••` |
-| Secret headers | `-H "Authorization: Bearer X"`, `-H 'Cookie: s=X'` | `-H "Authorization: •••"` |
-| Userinfo in URLs | `postgres://app:X@db/orders` | `postgres://app:•••@db/orders` |
+| Password and token options | `--password=X`, `--token X`, `--pass X`, `--db-pass X`, `--client-secret=X` | `--password=•••` |
+| Programs' password options | `mysql -pX`, `sshpass -p X`, `docker login -p X`, `az login -p X`, `mongosh -p X`, `redis-cli -a X`, `sqlcmd -P X`, `ldapsearch -w X` | `sshpass -p •••` |
+| User and password | `curl -u admin:X`, `-uadmin:X`, `--user=admin:X`, `--proxy-user u:X` | `-u admin:•••` |
+| Secret headers | `-H "Authorization: Bearer X"`, `-H "Authorization: ApiKey X"`, `-H 'Cookie: a=1; s=X'` | `-H "Authorization: Bearer •••"`, `-H 'Cookie: •••'` |
+| Userinfo in URLs | `postgres://app:X@db/orders`, `https://X@git.example/r.git` | `postgres://app:•••@db/orders` |
+| Other credential arguments | `openssl … -passin pass:X`, `aws configure set aws_secret_access_key X` | `-passin pass:•••` |
 | Secret query values | `?sig=X`, `&token=X` | `?sig=•••` |
-| Secret assignments | `PGPASSWORD=X psql`, `AWS_SECRET_ACCESS_KEY=X …` | `PGPASSWORD=••• psql` |
+| Secret assignments | `PGPASSWORD=X psql`, `AWS_SECRET_ACCESS_KEY=X …`, `--from-literal=DB_PASS=X` | `PGPASSWORD=••• psql` |
 
-The UI marks every removed value with `•••`. A field longer than 1 KiB after redaction is cut and marked *cut
+An `Authorization` header keeps a known scheme (`Bearer`, `Basic`, `ApiKey`, …) in front of `•••`; with any
+other first word, all of it is removed. Program names and their ancestors' names are redacted too, and so is
+the reason a sensor reports. The UI marks every removed value with `•••`. A field longer than 1 KiB after redaction is cut and marked *cut
 at 1 KiB*. Redaction cannot catch a secret that looks like an ordinary word in a free argument: treat command
 lines as sensitive, and keep secrets out of them.
 
@@ -270,10 +287,12 @@ routes the incident events to every channel of `vuln.critical`, the sensor event
 
 The agent protects Olympos and your Slack channels from a noisy cluster:
 
-- **Collapse.** Identical events (same workload, rule, redacted command and parent) within 60 seconds become one
-  with a count. The first is sent at once, so collapsing never delays an alert.
-- **Cap.** At most 600 events a minute per cluster (`runtime.maxEventsPerMinute`). Events over the cap are
-  counted per rule and not sent.
+- **Collapse.** Identical events (same workload, rule, command and parent) within 60 seconds become one with a
+  count. The first is sent at once, so collapsing never delays an alert.
+- **Cap.** At most 600 events a minute per cluster (`runtime.maxEventsPerMinute`), and at most a tenth of that
+  (60) from one workload, so a noisy workload cannot use up the cap of the others. The first event of each rule
+  in each workload in a minute is sent even over the cap (up to the cap again), so the incident still opens.
+  Events over the cap are counted per rule and not sent.
 - **Disconnects.** While the agent cannot reach Olympos it keeps up to 8 MiB of events, dropping the oldest and
   counting them, and sends them when it reconnects. A re-sent event is never stored twice.
 - **Shared kernels.** Where nodes share a kernel (kind, some VM setups), every Falco pod sees every event; only
