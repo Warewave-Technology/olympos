@@ -37,6 +37,11 @@ func cmdlineName(name string) bool {
 // argument or after "=" (--user=admin:x); -u and -U also attached (-uadmin:x).
 var userFlags = map[string]bool{"-u": true, "--user": true, "--proxy-user": true, "-U": true}
 
+// cookieFlags are curl's options that take cookie data ("name=value; …")
+// or a cookie file. The data is redacted up to the next option or URL; a
+// file name (no "=") is kept.
+var cookieFlags = map[string]bool{"-b": true, "--cookie": true}
+
 // passwordFlag is a program's short options whose value is a password,
 // spaced or attached (-p <value>, -p<value>). sub is the subcommand they
 // need (docker login -p, not docker run -p); optional ones prompt when the
@@ -102,6 +107,8 @@ var (
 //     of the OpenLDAP clients;
 //   - the password of user:password after -u, --user and --proxy-user
 //     (spaced, after "=", or attached to -u);
+//   - curl's cookie data after -b and --cookie (spaced, after "=", or
+//     attached to -b);
 //   - the rest of an Authorization or Proxy-Authorization header (a known
 //     auth scheme such as "Bearer" is kept), and all of a Cookie or
 //     Set-Cookie header: to its closing quote, or else up to the next
@@ -217,9 +224,21 @@ func redactArgs(s string) string {
 		}
 	}
 	var prog *passwordFlag
+	curl := false
+	// cookie redacts cookie data that starts at from, over the next words
+	// up to an option or a URL, as an unquoted header value.
+	cookie := func(from int) {
+		if end := unquotedEnd(s, from); from < end {
+			rs = append(rs, repl{from, end})
+		}
+	}
 	for i := range spans {
 		t := strings.Trim(tok(i), `"'`)
 		lead := strings.Index(tok(i), t)
+		if path.Base(t) == "curl" {
+			curl = true
+			continue
+		}
 		if pf, ok := passwordArgs[path.Base(t)]; ok {
 			pf := pf
 			prog = &pf
@@ -249,6 +268,14 @@ func redactArgs(s string) string {
 		}
 		name, val, eq := strings.Cut(t, "=")
 		switch {
+		case curl && cookieFlags[t]:
+			if nextValue && strings.Contains(tok(i+1), "=") {
+				cookie(spans[i+1][0])
+			}
+		case curl && eq && cookieFlags[name] && strings.Contains(val, "="):
+			cookie(spans[i][0] + lead + len(name) + 1)
+		case curl && strings.HasPrefix(t, "-b") && !strings.HasPrefix(t, "--") && strings.Contains(t, "="):
+			cookie(spans[i][0] + lead + 2)
 		case userFlags[t]:
 			if nextValue {
 				v := tok(i + 1)

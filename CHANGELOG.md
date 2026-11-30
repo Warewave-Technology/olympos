@@ -92,10 +92,11 @@ v0.5.0-rc.2 with the fixes of the independent security review (`docs/security-re
     runtime's default seccomp profile (`runtime.seccompProfile`) and stays off control-plane nodes unless
     `runtime.controlPlane=true`.
   - Command-line redaction also removes any `Authorization` scheme's credential, every cookie of a `Cookie` or
-    `Set-Cookie` header, `--user=u:x` and `-uu:x`, a value that starts with `-` after a credential option, the
-    password options of `sshpass`, `docker`/`podman`/`helm`/`az login`, `mongosh`, `redis-cli`, `sqlcmd` and the
-    OpenLDAP clients, openssl's `pass:`, `*_PASS` and `*_PW` names, `config set` of a sensitive name and a token
-    as the user of an HTTP URL. Program names, ancestor names and a sensor's reason are redacted too.
+    `Set-Cookie` header and of curl's `-b`/`--cookie` (found in the v0.5.0-rc.2 lab check), `--user=u:x` and
+    `-uu:x`, a value that starts with `-` after a credential option, the password options of `sshpass`,
+    `docker`/`podman`/`helm`/`az login`, `mongosh`, `redis-cli`, `sqlcmd` and the OpenLDAP clients, openssl's
+    `pass:`, `*_PASS` and `*_PW` names, `config set` of a sensitive name and a token as the user of an HTTP URL.
+    Program names, ancestor names and a sensor's reason are redacted too.
   - The agent's runtime pipeline bounds what a workload can make it hold or compute: events over the cap are no
     longer redacted, and collapse windows, held duplicates, lookup retries and baseline pairs (now hashed, also
     per workload and while waiting to be sent) are bounded.

@@ -217,6 +217,8 @@ Every step happens before anything leaves the cluster, in this order.
      as `Bearer`, `Basic` or `ApiKey` is kept; another first word may be the credential, so all of it goes), and
      all of `Cookie:` and `Set-Cookie:`. A quoted header ends at its quote; an unquoted one, whose words Falco
      joined with spaces, at the next word that starts with `-` or holds `://`;
+   - curl's cookie data after `-b` and `--cookie` (spaced, after `=` or attached to `-b`), up to the same end; a
+     cookie file (no `=`) stays;
    - userinfo in URLs: `scheme://user:pass@host` becomes `scheme://user:•••@host`, and `https://token@host`
      becomes `https://•••@host` (a user name alone in an HTTP URL is a token; `ssh://git@host` is kept);
    - query strings: values of `token`, `sig`, `signature`, `password`, `key` and `secret`;
