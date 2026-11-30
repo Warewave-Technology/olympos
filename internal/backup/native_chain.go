@@ -311,16 +311,27 @@ func tierRank(tier string) int {
 // destination locks objects, locked for it from the copy's start (retag;
 // the lock is only ever extended). A member then lives at least the weekly
 // retention from its creation, and no tier is lowered. An unknown tier, the
-// incremental's or a member's, fails it. ret is the job's retention.
+// incremental's or a member's, fails it. ret is the job's retention, from
+// when the incremental's copy was started.
+//
+// Every member, the ones left at their tier included, is also locked at
+// least as long as the incremental (relock; security review v0.5 #10):
+// with a daily retention longer than the weekly one, the incremental's own
+// lock would otherwise outlast the base it needs, and a compromised server
+// could overwrite the base before the incremental's date.
 //
 // The comparison is with the tier a member's copy was written with (its row
 // is frozen), not with its tags now. That is safe: a member's tags only ever
 // go from its copy's tier to weekly, as every incremental is a daily copy
 // (monthly and weekly copies are fulls), so a re-tag to weekly again is the
-// same, and a member written weekly or monthly is left alone.
-func retagChain(ctx context.Context, chain *nativeChain, tier string, ret Retention) error {
+// same, and a member written weekly or monthly keeps its tags.
+func retagChain(ctx context.Context, chain *nativeChain, tier string, ret Retention, from time.Time) error {
 	if tierRank(tier) < 0 {
 		return fmt.Errorf("the incremental's tier %q is not one Olympos knows", tier)
+	}
+	floor, err := lockUntil(tier, ret, from)
+	if err != nil {
+		return err
 	}
 	target := "weekly"
 	if tierRank(tier) > tierRank(target) {
@@ -329,14 +340,19 @@ func retagChain(ctx context.Context, chain *nativeChain, tier string, ret Retent
 	for _, d := range chain.dests {
 		for i, run := range chain.Runs {
 			cc := chain.copies[i][d.ref.ID]
-			switch rank := tierRank(cc.tier); {
-			case rank < 0:
+			rank := tierRank(cc.tier)
+			if rank < 0 {
 				return fmt.Errorf("run %s: its copy's tier %q is not one Olympos knows", run, cc.tier)
-			case rank >= tierRank(target):
-				continue
 			}
-			rd := &nativeDest{ref: d.ref, w: d.w, dir: cc.dir, tier: target, ret: ret, from: cc.started}
-			if err := retag(ctx, rd, run.String(), chain.manifests[i].Objects); err != nil {
+			rd := &nativeDest{ref: d.ref, w: d.w, dir: cc.dir, tier: target, ret: ret, from: cc.started, atLeast: floor}
+			keep := rank >= tierRank(target)
+			if keep {
+				rd.tier = cc.tier
+				err = relock(ctx, rd, run.String(), chain.manifests[i].Objects)
+			} else {
+				err = retag(ctx, rd, run.String(), chain.manifests[i].Objects)
+			}
+			if err != nil {
 				return fmt.Errorf("run %s: %w", run, err)
 			}
 			until, err := rd.until()
@@ -346,6 +362,9 @@ func retagChain(ctx context.Context, chain *nativeChain, tier string, ret Retent
 			side := ManifestPath(cc.dir, run)
 			if err := blob.ExtendLock(ctx, d.w, side, until); err != nil {
 				return fmt.Errorf("run %s: the manifest: %w", run, err)
+			}
+			if keep {
+				continue
 			}
 			if err := d.w.(tagSetter).SetTags(ctx, side, rd.tags(StateComplete)); err != nil {
 				return fmt.Errorf("run %s: the manifest: %w", run, err)

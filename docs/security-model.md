@@ -156,7 +156,11 @@ that gap. It is the storage owner's choice, off in the Bicep module by default
   nor an overwrite destroys a backup within it. A default applies to every object, whatever its tier: it holds
   every backup, dry run and probe for at least that long, and the lifecycle rules wait for it. Only a default
   of at least the longest tier protects every backup for its whole retention; a shorter one protects each
-  backup for its first days. Who can weaken it:
+  backup for its first days. **On S3 this holds only while the server locks nothing itself**: S3 applies an
+  explicit retention instead of the bucket default, not on top of it. With the permissions of v0.5, every
+  object the server writes carries its own lock (*Per-object locks on S3*, below), so
+  each is held for its tier's retention, and dry runs, probes and audit raw reports for 1 day, however long
+  the default is. Who can weaken it:
   - Azure: an unlocked container policy can be shortened by its owner and removed once the module's
     `CanNotDelete` resource lock is lifted; the version policies under it can be shortened or removed by a
     holder of `blobs/immutableStorage/runAsSuperUser/action`; a locked policy by no one.
@@ -183,21 +187,32 @@ that gap. It is the storage owner's choice, off in the Bicep module by default
 `docs/spec-changes.md` #30). On a bucket with Object Lock, the server writes every object with a
 compliance-mode retention until its tier's retention has passed (the job's daily, weekly or monthly count,
 from the upload; at least 1 day), and extends it when an object is kept longer (a native run's objects when the
-run completes, chain members kept weekly). This closes the gap above for each backup's whole retention without
+run completes, chain members kept weekly, and every member of a chain, its full included, at least as long as
+each incremental that needs it). This closes the gap above for each backup's whole retention without
 the cost of a bucket default: a re-tag or an overwrite destroys nothing before the date, and nothing is kept
 longer than its tier.
 
 - The lock is set **with the upload**, so no version is ever stored unlocked, and a run fails when it cannot
-  be set or extended.
+  be set or extended. A native run's objects are locked from their upload until the run can no longer complete
+  (its credential's lifetime, `ingest.maxRunDuration`, at least 1 day), then for their tier.
+- The per-object lock **replaces** a bucket default retention for that object (see *With immutability on*
+  above): a default longer than the tier no longer holds the server's objects. Keep the lifecycle rules, not
+  the default, as what decides how long a backup is kept.
 - The server needs `s3:PutObjectRetention`, `s3:GetObjectRetention` and
   `s3:GetBucketObjectLockConfiguration`. In compliance mode, `s3:PutObjectRetention` can only extend a
   retention: no one, the server included, can shorten or remove one. The server's code only ever extends.
 - What a compromised server can still do: write **new** objects with short locks, or none at all through a
   path that writes without one. It cannot shorten the lock of an object already written. Objects outside the
   tiers (dry runs, probes, audit raw reports) are locked for 1 day only.
+- An object that already carries a **governance-mode** retention (one written before v0.5 under a governance
+  default) keeps that mode: changing it needs `s3:BypassGovernanceRetention`, which the server does not have.
+  The server extends such a lock in governance mode, and leaves one that is long enough as it is. A principal
+  allowed to bypass governance can shorten it; the server cannot.
 - Which objects get a lock depends on the bucket, which the server reads: Object Lock cannot be turned off on
-  a bucket. A credential that may not read the bucket's configuration (the policy of v0.4) makes the server
-  lock nothing itself; *Test destination* warns.
+  a bucket. A credential that may not read the bucket's configuration (the policy of v0.4, or a later policy
+  edit or bucket-policy deny) makes the server lock nothing itself. *Test destination* warns, and every backup
+  written there sends `backup.unlocked`, once per destination and day; the event goes wherever
+  `backup.failed` goes on an upgrade.
 
 On Azure the same model, a short **locked** container default extended per version with
 `Set Blob Immutability Policy`, is planned; it needs checks on a real storage account first (#79).

@@ -6,6 +6,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/minio/minio-go/v7"
@@ -43,6 +44,7 @@ func TestS3ObjectLockProbe(t *testing.T) {
 	}
 
 	locked := bucket(true)
+	before := time.Now()
 	rep := test(locked, "ok", testutil.NoDeleteS3Policy(locked))
 	if st := stepOf(&rep, destinations.StepObjectLock); !rep.OK || st == nil || !st.OK || !strings.Contains(st.Detail, "compliance mode") {
 		t.Fatalf("lock bucket: %+v", rep)
@@ -53,6 +55,11 @@ func TestS3ObjectLockProbe(t *testing.T) {
 	mode, until, err := rc.GetObjectRetention(ctx, locked, rep.ProbePath, "")
 	if err != nil || mode == nil || *mode != minio.Compliance || until == nil {
 		t.Fatalf("probe retention: %v %v %v", mode, until, err)
+	}
+	// The probe is locked for blob.ShortLock in all, its extension
+	// included (security review v0.5 #22).
+	if until.After(time.Now().Add(blob.ShortLock)) || until.Before(before.Add(blob.ShortLock).Truncate(time.Second)) {
+		t.Fatalf("probe locked until %s, want about %s from the test", until, blob.ShortLock)
 	}
 
 	// No s3:PutObjectRetention: the locked probe cannot be written.

@@ -171,6 +171,27 @@ func TestWorkerGroupAllCopies(t *testing.T) {
 	}
 }
 
+// A copy written to a destination whose Object Lock configuration the
+// credential may not read is written without a lock of Olympos's own: the
+// run emits backup.unlocked, once per destination and day (security review
+// v0.5 #11).
+func TestWorkerUnlockedEvent(t *testing.T) {
+	db := testutil.DB(t)
+	g := seedGroup(t, db, jobOpts{})
+	g.B2.lockDenied = true
+	for range 2 {
+		run := queue(t, db, g.Job, "manual", nil)
+		claimAndRun(t, g.W, run)
+		if r := loadRun(t, db, run); r.Status != "succeeded" {
+			t.Fatalf("run: %+v", r)
+		}
+	}
+	ev := events(t, db, "backup.unlocked")
+	if len(ev) != 1 || ev[0].Payload["destination_id"] != g.Dest2.String() {
+		t.Fatalf("backup.unlocked events: %+v", ev)
+	}
+}
+
 func TestWorkerGroupPartial(t *testing.T) {
 	db := testutil.DB(t)
 	ctx := context.Background()

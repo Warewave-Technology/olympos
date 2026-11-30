@@ -289,11 +289,12 @@ func (s *S3) Retention(ctx context.Context, path string) (mode string, until tim
 }
 
 // ExtendLock implements Locker: it sets a compliance-mode retention until
-// until on the object's current version, unless it is already locked in
-// compliance mode at least that long. It never shortens a lock (the service
-// would refuse that too), and does nothing for a date already past or where
-// the bucket has no Object Lock. It needs s3:GetObjectRetention and
-// s3:PutObjectRetention.
+// until on the object's current version, unless it is already locked at
+// least that long. An object under a governance-mode retention keeps that
+// mode: a lock long enough is left as it is, a shorter one is extended in
+// governance mode. It never shortens a lock (the service would refuse that
+// too), and does nothing for a date already past or where the bucket has no
+// Object Lock. It needs s3:GetObjectRetention and s3:PutObjectRetention.
 func (s *S3) ExtendLock(ctx context.Context, path string, until time.Time) error {
 	if err := validPath(path); err != nil {
 		return err
@@ -310,10 +311,22 @@ func (s *S3) ExtendLock(ctx context.Context, path string, until time.Time) error
 	if err != nil {
 		return fmt.Errorf("read the lock of %s: %s", path, err)
 	}
-	if mode == string(minio.Compliance) && !cur.Before(until) {
+	m := minio.Compliance
+	switch mode {
+	case string(minio.Compliance):
+	case string(minio.Governance):
+		// An object Olympos did not lock itself, under a governance default
+		// (security review v0.5 #21). Changing the mode needs
+		// s3:BypassGovernanceRetention, which the server's credential does
+		// not have, and without it the server cannot shorten or remove the
+		// lock either: it is kept, and extended in governance mode.
+		m = minio.Governance
+	default:
+		cur = time.Time{}
+	}
+	if !cur.Before(until) {
 		return nil
 	}
-	m := minio.Compliance
 	if err := s.c.PutObjectRetention(ctx, s.bucket, path, minio.PutObjectRetentionOptions{Mode: &m, RetainUntilDate: &until}); err != nil {
 		return fmt.Errorf("extend the lock of %s to %s: %s", path, until.Format(time.RFC3339), DescribeS3(err))
 	}

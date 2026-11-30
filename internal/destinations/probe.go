@@ -249,7 +249,9 @@ func (p *Prober) probe(ctx context.Context, rep *Report, st probeStore, prefix s
 	body := []byte("olympos destination probe " + now.UTC().Format(time.RFC3339) + "\n")
 
 	c, cancel := op()
-	_, err := blob.UploadUntil(c, st, path, bytes.NewReader(body), "text/plain", nil, now.Add(blob.ShortLock))
+	// Written locked for half of blob.ShortLock: checkLock extends it to
+	// the whole, so a probe is locked for blob.ShortLock in all.
+	_, err := blob.UploadUntil(c, st, path, bytes.NewReader(body), "text/plain", nil, now.Add(blob.ShortLock/2))
 	cancel()
 	lp, canLock := st.(lockProbe)
 	if err != nil {
@@ -329,11 +331,12 @@ func (p *Prober) probe(ctx context.Context, rep *Report, st probeStore, prefix s
 }
 
 // checkLock is the object_lock step (#79). On a bucket with Object Lock
-// the probe was written locked: its lock is read back, extended by a day
-// and read again, which needs what runs need (s3:PutObjectRetention,
-// s3:GetObjectRetention). It returns false only when the bucket locks
-// objects and that fails: runs would fail too. Without Object Lock the step
-// passes; a configuration the credential may not read is a warning.
+// the probe was written locked for half of blob.ShortLock: its lock is read
+// back, extended to blob.ShortLock from now and read again, which needs what
+// runs need (s3:PutObjectRetention, s3:GetObjectRetention). It returns false
+// only when the bucket locks objects and that fails: runs would fail too.
+// Without Object Lock the step passes; a configuration the credential may
+// not read is a warning.
 func (p *Prober) checkLock(ctx context.Context, rep *Report, lp lockProbe, path string) bool {
 	c, cancel := context.WithTimeout(ctx, p.timeout())
 	defer cancel()
@@ -361,7 +364,7 @@ func (p *Prober) checkLock(ctx context.Context, rep *Report, lp lockProbe, path 
 	case mode != "COMPLIANCE" || !until.After(p.now()):
 		return fail("the probe is not locked in compliance mode (mode %q, until %s)", mode, until.Format(time.RFC3339))
 	}
-	want := until.Add(24 * time.Hour)
+	want := p.now().Add(blob.ShortLock)
 	if err := lp.ExtendLock(c, path, want); err != nil {
 		return fail("the probe's lock cannot be extended (%s)", err.Error())
 	}

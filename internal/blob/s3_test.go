@@ -338,6 +338,36 @@ func TestS3ObjectLock(t *testing.T) {
 		t.Fatalf("plain object: %s until %s", mode, u)
 	}
 
+	// An object under a governance lock, as a v0.4 chain member under a
+	// governance default (security review v0.5 #21): a lock long enough is
+	// kept, a shorter one is extended in governance mode. The server's
+	// credential may not bypass governance, so it cannot shorten either.
+	gov := minio.Governance
+	govUntil := time.Now().Add(48 * time.Hour).UTC().Truncate(time.Second)
+	if _, err := rc.PutObject(ctx, bucket, "x/gov", strings.NewReader("g"), 1,
+		minio.PutObjectOptions{Mode: gov, RetainUntilDate: govUntil, SendContentMd5: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.ExtendLock(ctx, "x/gov", govUntil.Add(-24*time.Hour)); err != nil {
+		t.Fatalf("governance lock long enough: %v", err)
+	}
+	if mode, u := retention("x/gov"); mode != "GOVERNANCE" || !u.Equal(govUntil) {
+		t.Fatalf("governance lock changed to %s until %s", mode, u)
+	}
+	if err := w.ExtendLock(ctx, "x/gov", govUntil.Add(24*time.Hour)); err != nil {
+		t.Fatalf("extend a governance lock: %v", err)
+	}
+	if mode, u := retention("x/gov"); mode != "GOVERNANCE" || !u.Equal(govUntil.Add(24*time.Hour)) {
+		t.Fatalf("extended governance lock %s until %s, want GOVERNANCE until %s", mode, u, govUntil.Add(24*time.Hour))
+	}
+	gst, err := rc.StatObject(ctx, bucket, "x/gov", minio.StatObjectOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rc.RemoveObject(ctx, bucket, "x/gov", minio.RemoveObjectOptions{VersionID: gst.VersionID}); err == nil {
+		t.Fatal("a governance-locked version was removed without the bypass")
+	}
+
 	// The v0.4 policy cannot read the configuration: uploads go on without
 	// a lock of their own (as before), and ExtendLock does nothing.
 	old := open(srv.MinIOUser(t, "nolock-"+bucket[2:10], testutil.NoLockS3Policy(bucket)))

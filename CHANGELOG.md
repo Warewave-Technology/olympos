@@ -6,6 +6,27 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+- **A native chain's full is locked as long as its incrementals** (security review v0.5 #10). On an S3 bucket
+  with Object Lock, an incremental now extends the lock of every run of its chain, a weekly or monthly full
+  included, to at least its own lock. Before, with a daily retention longer than the weekly one (30 days and 4
+  weeks, say), the full's lock ended first, and a compromised server could overwrite the base of incrementals
+  that were still locked.
+- **`backup.unlocked` says when a backup is written without a lock** (security review v0.5 #11). When the
+  destination's key may not read the bucket's Object Lock configuration, Olympos locks nothing itself; until
+  now only *Test destination* said so. Every backup written there now sends `backup.unlocked`, once per
+  destination and day. Migration 00036 routes it wherever `backup.failed` goes.
+- **An S3 object under a governance lock can be kept and extended** (security review v0.5 #21). The server
+  extended every lock in compliance mode, which S3 refuses for a governance-mode version without
+  `s3:BypassGovernanceRetention`: the first incremental on a v0.4 full under a governance default failed. It now
+  leaves a governance lock that is long enough as it is and extends a shorter one in governance mode.
+- **Smaller lock fixes** (security review v0.5 #22). The probe of *Test destination* is locked for 1 day in all,
+  not about 2. A native run's objects stay locked until the run can no longer complete (the credential's
+  lifetime, `ingest.maxRunDuration`), not only for 1 day from their upload. `docs/restore.md` says how to bring
+  back a locked backup that a re-tag and a lifecycle rule hid behind a delete marker.
+- **The security model says that S3 per-object locks replace a bucket default** (security review v0.5 #12), and
+  so do the v0.5 upgrade notes: once Olympos locks its own objects, a long default retention no longer holds them.
+
 ## [0.5.0] - unreleased
 
 Local accounts with a mandatory authenticator code, now the default sign-in mode; runtime detection with Falco,
@@ -76,7 +97,10 @@ opt-in per cluster; and every S3 object locked for its own tier. Release candida
   `s3:GetObjectRetention` (objects) to the Olympos user's policy (`docs/install.md` › *S3 and S3-compatible
   storage*), all three together. Without them, a bucket with Object Lock is written as before (no lock of
   Olympos's own) and *Test destination* warns; with only the first, uploads to such a bucket fail. A long bucket default retention from earlier versions of the guide is no longer
-  needed for Olympos's objects.
+  needed for Olympos's objects, and **no longer holds them**: S3 applies an object's own retention instead of
+  the bucket default, so once the user has the three permissions, each object Olympos writes is locked for its
+  tier only (dry runs, probes and audit raw reports for 1 day), however long the default is. Versions written
+  before keep the default's lock. Keep the lifecycle rules as what decides how long a backup is kept.
 
 ## [0.4.1] - 2026-11-27
 
