@@ -46,6 +46,11 @@ paths=(
   deploy/helm/olympos-agent/templates/bench.yaml
   deploy/helm/olympos-agent/templates/runtime.yaml
   deploy/helm/olympos-agent/templates/_runtime-config.tpl
+  internal/reports/collect.go
+  internal/reports/snapshot.go
+  internal/reports/summary.go
+  internal/reports/render.go
+  internal/reports/templates
 )
 
 case "${1:-}" in

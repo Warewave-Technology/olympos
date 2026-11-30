@@ -1,6 +1,11 @@
 package schedule
 
 import (
+	"go/ast"
+	"go/constant"
+	goparser "go/parser"
+	"go/token"
+	"strings"
 	"testing"
 	"time"
 )
@@ -37,6 +42,39 @@ func TestLockKeysUnique(t *testing.T) {
 			t.Fatalf("advisory lock key %#x used twice", k)
 		}
 		seen[k] = true
+	}
+	// Every Lock constant of schedule.go is in AllLocks: one left out would
+	// not be checked (LockLocalUsers was, from v0.5 to v0.6).
+	f, err := goparser.ParseFile(token.NewFileSet(), "schedule.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, decl := range f.Decls {
+		g, ok := decl.(*ast.GenDecl)
+		if !ok || g.Tok != token.CONST {
+			continue
+		}
+		for _, spec := range g.Specs {
+			v := spec.(*ast.ValueSpec)
+			for i, name := range v.Names {
+				if !strings.HasPrefix(name.Name, "Lock") {
+					continue
+				}
+				lit, ok := v.Values[i].(*ast.BasicLit)
+				if !ok {
+					t.Fatalf("%s: not a literal", name.Name)
+				}
+				k, _ := constant.Int64Val(constant.MakeFromLiteral(lit.Value, lit.Kind, 0))
+				if !seen[k] {
+					t.Errorf("%s is not in AllLocks", name.Name)
+				}
+				n++
+			}
+		}
+	}
+	if n != len(AllLocks) {
+		t.Errorf("%d Lock constants, %d keys in AllLocks", n, len(AllLocks))
 	}
 }
 

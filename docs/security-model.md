@@ -506,6 +506,28 @@ What the allowlist does **not** check, by design or because it cannot:
 - **New egress from the cluster.** The ClickHouse pods connect to the server's ingest port, a path into the
   server besides the agents' gateway. It accepts only signed requests of a running run.
 
+## Scheduled reports: content that leaves Olympos (v0.6)
+
+Scheduled reports ([`docs/design/scheduled-reports.md`](design/scheduled-reports.md)) reach people who may have no
+Olympos login, and from v0.6 a `report-admin` chooses who. What a report shows is therefore fixed by the code,
+not by the reader's grants:
+
+- **A frozen snapshot.** Each report is one JSON snapshot, collected once by the server (`internal/reports`,
+  `collect.go`) and stored with its SHA-256 in an append-only run. The HTML (and, from milestone D, the PDF) is
+  rendered from the snapshot alone, so a report never shows data read after it was made.
+- **Names and aggregate numbers only (spec §8).** The collector selects the names of clusters, namespaces,
+  workloads, databases, vaults, scenarios, images and nodes, and counts. It never reads a credential, a secret
+  value or path, a change request's contents, a finding's title or details, a runtime event (where command lines
+  are), a note or a synthetic response. A canary test fills all of those and checks that none reaches the snapshot
+  or the HTML.
+- **Scope.** A definition's scope is a label selector over clusters, as for grants; its snapshot holds those
+  clusters only, and the install-wide access review only in an all-cluster scope.
+- **Self-contained pages.** The HTML has no script and loads nothing remote, and every value is escaped by
+  `html/template`.
+
+The files that decide this are on `scripts/security-model-paths.sh`. Delivery (Slack, SMTP) and signing come
+with milestones E and G, and this section with them.
+
 ## Residual risks / accepted trade-offs
 
 - A compromised server can *write* Vault secrets (create/patch) but still cannot read them; drift

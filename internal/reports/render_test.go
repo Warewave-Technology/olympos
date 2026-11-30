@@ -1,0 +1,173 @@
+package reports
+
+import (
+	"bytes"
+	"flag"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+var update = flag.Bool("update", false, "rewrite the golden HTML files in testdata")
+
+func render(t *testing.T, s *Snapshot) string {
+	t.Helper()
+	b, err := RenderHTML(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// sample is a snapshot with something in every area, as the mockups.
+func sample() *Snapshot {
+	s := onTrack()
+	s.Current.Backups.Runs = full(4119, 4212)
+	s.Current.Backups.Outcomes = Outcomes{Succeeded: 4119, Partial: 61, Failed: 27, Missed: 5}
+	s.Current.Backups.Coverage = full(35, 38)
+	s.Current.Backups.RPOMet = full(33, 35)
+	s.Current.Backups.RestoreTested = full(27, 38)
+	s.Current.Backups.Restores = RestoreFacts{Succeeded: 9, Coverage: CoverageFull}
+	s.Current.Backups.Engines = []EngineFacts{
+		{Engine: "clickhouse", Targets: 8, Runs: full(93, 100), RestoreTested: full(4, 8)},
+		{Engine: "postgresql", Targets: 24, Runs: full(991, 1000), RestoreTested: full(19, 24)},
+	}
+	s.Current.Availability.Availability = full(99960, 100000)
+	s.Current.Security.CVEMTTRDays.Value = 6.2
+	s.Current.Security.CriticalOpen, s.Current.Security.FixableCriticals = n(7), n(5)
+	s.Current.Security.PolicyViolations = n(23)
+	s.Current.Security.CISClusters = []ClusterScoreFact{{Cluster: "prod-aks-weu-01", Score: 84}, {Cluster: "edge-1", Score: 71}}
+	s.Current.Security.ConfigMapCredentials = n(2)
+	s.Current.Security.NoDefaultDeny, s.Current.Security.NoDefaultDenyProd = n(9), 3
+	s.Current.Runtime.Opened = Severities{Critical: 1, High: 2, Medium: 4}
+	s.Current.Runtime.Acknowledged, s.Current.Runtime.MedianTTASeconds = 3, 72*60
+	s.Current.Platform = &PlatformFacts{Clusters: 14, PastEOL: 2, EOLSoon: 3, Coverage: CoverageFull}
+	s.Current.Change.Approved, s.Current.Change.Outside = 42, 1
+	s.Current.Change.Restores = 3
+	prev := onTrack().Current
+	prev.Backups.Runs = full(991, 1000)
+	prev.Backups.RestoreTested = full(24, 38)
+	prev.Security.CVEMTTRDays.Value = 9.8
+	prev.Security.CriticalOpen = n(12)
+	prev.Security.PolicyViolations = n(31)
+	prev.Security.CISClusters = []ClusterScoreFact{{Cluster: "prod-aks-weu-01", Score: 82}}
+	s.Previous = &prev
+	for i, l := range []string{"Jun", "Jul", "Aug", "Sep", "Oct", "Nov"} {
+		s.Trend = append(s.Trend, TrendPoint{Label: l, BackupSuccess: full(int64(990-i), 1000), CriticalOpen: n(int64(18 - 2*i)),
+			Restores: n(int64(2 + i))})
+	}
+	s.Trend[0].BackupSuccess = RatioFact{Coverage: CoverageNone}
+	eol := func(name, v string, prod bool) Object { o := obj(name, "platform", prod); o.Detail = v; return o }
+	s.Objects.PastEOL = []Object{eol("onprem-factory-01", "1.29", false), eol("onprem-ist-lab", "1.29", false)}
+	soon := eol("prod-aks-weu-01", "1.31", true)
+	soon.Limit = float64(d("2027-02-28").Unix())
+	s.Objects.EOLSoon = []Object{soon}
+	s.Objects.Untested = []Object{obj("billing-pg", "data", true), obj("orders-pg", "data", true), obj("metrics-ch", "data", false),
+		obj("events-ch", "data", false)}
+	s.Objects.NoJob = []Object{obj("billing-replica-pg", "data", true), obj("mes-pg", "factory", false), obj("events-ch-2", "data", false)}
+	gap := obj("metrics-ch", "data", false)
+	gap.Value, gap.Limit = 61*3600, 24*3600
+	s.Objects.RPOMissed = []Object{gap}
+	img := obj("payments-api:2.14.1", "payments", true)
+	img.Count, img.Detail = 3, "openssl 3.0.15"
+	s.Objects.RiskyImages = []Object{img}
+	s.Objects.FixableCVEs = []Object{img}
+	s.Objects.Outside = []Object{obj("openbao", "platform", false)}
+	s.Objects.ConfigMapCredentials = []Object{obj("orders", "payments", true), obj("mes", "factory", false)}
+	s.Summary = Summarize(s)
+	return s
+}
+
+// The same snapshot renders to the same bytes, before and after a round
+// trip through its stored JSON; and the output is the golden file
+// (go test ./internal/reports -run TestRenderDeterministic -update).
+func TestRenderDeterministic(t *testing.T) {
+	for _, typ := range []Type{Executive, Backups, Security} {
+		t.Run(string(typ), func(t *testing.T) {
+			s := sample()
+			s.Report.Type = typ
+			if typ != Executive {
+				if typ == Backups {
+					s.Current.Security, s.Current.Runtime, s.Current.Change, s.Current.Access = nil, nil, nil, nil
+				} else {
+					s.Current.Backups = nil
+				}
+				s.Current.Availability, s.Current.Platform = nil, nil
+				s.Previous = nil
+			}
+			s.Summary = Summarize(s)
+			first := render(t, s)
+			data, err := s.Encode()
+			if err != nil {
+				t.Fatal(err)
+			}
+			again, err := DecodeSnapshot(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i := 0; i < 3; i++ {
+				if got := render(t, again); got != first {
+					t.Fatal("the same snapshot rendered to different HTML")
+				}
+			}
+			data2, _ := again.Encode()
+			if !bytes.Equal(data, data2) {
+				t.Fatal("the snapshot JSON changed on a round trip")
+			}
+			golden := filepath.Join("testdata", "report-"+string(typ)+".html")
+			if *update {
+				if err := os.WriteFile(golden, []byte(first), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want, err := os.ReadFile(golden)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if first != string(want) {
+				t.Fatalf("HTML differs from %s: a change to what a snapshot renders to is a new TemplateVersion (then run with -update)", golden)
+			}
+		})
+	}
+}
+
+// The page is self-contained: no script, no remote resource.
+func TestRenderSelfContained(t *testing.T) {
+	html := render(t, sample())
+	for _, bad := range []string{"<script", "http://", "https://", "<link", "@import", "url("} {
+		if strings.Contains(html, bad) {
+			t.Errorf("HTML contains %q", bad)
+		}
+	}
+	for _, want := range []string{"Monthly executive summary", "Top actions for December 2026", "Restore-test 4 backups",
+		"Page 1 of 4", "billing-replica-pg", "payments-api:2.14.1", "Runtime detection (Falco)", "Thresholds of this report"} {
+		if !strings.Contains(html, want) {
+			t.Errorf("HTML lacks %q", want)
+		}
+	}
+}
+
+// Text from the snapshot is escaped: a name cannot inject markup.
+func TestRenderEscapes(t *testing.T) {
+	s := sample()
+	s.Objects.NoJob = []Object{obj(`<img src=x onerror=alert(1)>`, "data", true)}
+	s.Summary = Summarize(s)
+	if html := render(t, s); strings.Contains(html, "<img src=x") {
+		t.Fatal("a name was not escaped")
+	}
+}
+
+// A snapshot renders with the templates of its version; an unknown version
+// is refused, never rendered with other templates.
+func TestRenderVersion(t *testing.T) {
+	s := sample()
+	s.TemplateVersion = "0"
+	if _, err := RenderHTML(s); err == nil {
+		t.Fatal("unknown template version rendered")
+	}
+	s.TemplateVersion = "../v1"
+	if _, err := RenderHTML(s); err == nil {
+		t.Fatal("path as template version rendered")
+	}
+}

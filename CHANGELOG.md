@@ -16,6 +16,17 @@ All notable changes to this project are documented here. The format follows
 - Backup jobs have a **target RPO** (`target_rpo_seconds` in the API; default 1.5 × the longest interval of
   the schedule) and scenarios a **tier** (`customer_facing` or `internal`) and an **SLO target** (default
   99.9 %). The wizard and the editor gain them later in v0.6.
+- **Report snapshots and HTML** (milestone C). Report definitions (`report_definitions`) and their runs
+  (`report_runs`, append-only): a leader job makes a run for the previous full week, month or quarter in the
+  definition's time zone, catches up on start the runs missed while the server was down (marked late), and
+  collects one JSON snapshot per run. The executive summary, backups and security pages render from the snapshot
+  alone with versioned templates, the same snapshot to the same bytes; status by area, the lead sentence and the
+  Top actions come from fixed rules, never from a language model. Definitions are created through the UI in a
+  later milestone; nothing is sent yet.
+
+### Fixed
+- The advisory lock of the local-accounts job (`LockLocalUsers`) was missing from the key uniqueness check;
+  the check now also fails on a lock constant left out of it.
 
 ### Upgrade notes
 - The first start back-fills `metrics_daily` from what the raw tables hold: all backup runs and restores, 400

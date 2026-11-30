@@ -499,6 +499,12 @@ runtime_baseline_pairs(... workload pk, exe_path, parent_exe_path, learned bool)
 metrics_daily(day date, cluster_id null /*whole install*/, metric, value numeric, dims jsonb)
                                                        -- nightly rollup (leader); unique per key; kept 25 months
 metrics_rollups(source, day pk, rolled_at)             -- the days each source rolled up; a missing day is "no data"
+report_definitions(id, name, type[executive|backups|security], scope_selector, cadence[weekly|monthly|quarterly],
+                   send_day, send_time, timezone, thresholds jsonb, process_owner, owner_principal_id, enabled,
+                   schedule_from, deleted_at)                  -- never deleted; delivery columns: milestones E, G
+report_runs(id, definition_id, period_start, period_end, send_at, late, status[queued|generated|sent|partial|failed],
+            attempts, error, snapshot bytea, data_sha256, template_version, generated_at)
+                                                       -- one per period; append-only (period, snapshot written once)
 ```
 
 ---
@@ -894,6 +900,7 @@ POST   /api/v1/clusters/{id}/probe-token  (Install probe)   DELETE /api/v1/clust
 - [ ] No agent wire field can carry a raw command line, an environment or Falco's output (`TestRuntimeProtoCarriesNoRawCommandLines`); the redaction table of the design passes (`TestRedactCmdline`); fields off the allowlist never leave the agent (`TestRuntimePipelineAllowlistAndRedaction`).
 - [ ] An event maps only to a pod on the emitting node; a re-sent batch changes nothing (event ID); runtime alerts carry no command line (tests).
 - [ ] Runtime exceptions need `security-admin` or `admin` on every cluster they match, never a guest; excepted events store nothing (tests).
+- [ ] A report snapshot holds names and aggregate numbers only: canary secrets, credentials and command lines in every table the collector reads never reach the snapshot JSON or the HTML (`TestSnapshotFromRawTables`); a report's scope holds no other cluster's data (`TestSnapshotScope`).
 
 ---
 
