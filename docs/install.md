@@ -964,6 +964,7 @@ the database or from live data, so it shows the numbers of its period however th
 anything is shown the server checks the signature (with the key's public key, which it keeps for an hour), that
 the manifest is the one it signed for this run and period, and the SHA-256 of `report.json` and `report.pdf`. The
 PDF is served the same way, verified first.
+Who may view a report, make one or retry a failed archive is in [Scheduled reports](reports.md#who-can-do-what): `report-admin` or `admin`, within the report's scope.
 When any of them fails nothing of the report is shown: the server logs the refusal and emits
 [`report.verification_failed`](findings-and-events.md#events-and-notifications), once per report and day. When
 the destination or Key Vault does not answer, the view says so and nothing is emitted.

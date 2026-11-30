@@ -86,7 +86,7 @@ property. The SPEC (§0, §18) is normative; this is the rationale and the map t
   (`internal/server/oidc_test.go` includes foreign-tenant tokens).
 - Authorization is by Entra **object ID** grants stored in Olympos (group claims ignored), with label
   scopes. Out-of-scope objects answer 404. Grants of disabled/deleted users go **stale** daily and stop
-  authorizing. `vault-approver` (and admin) cannot be granted to guests, guests can never approve, and a
+  authorizing. `vault-approver`, `report-admin` (and admin) cannot be granted to guests, guests can never approve, and a
   guest's admin grant gives no admin: one made by typed object ID without Graph (no user type) or held by a
   member who later became a guest. It does not count as the last admin either.
 - **Maker/checker** for every Vault change: maker ≠ checker by principal ID, enforced in code *and* by a DB
@@ -554,7 +554,8 @@ evidence for, can tell whether it is what Olympos made for that period (`interna
 - **Viewing reads the archive only.** The view of an archived report renders its archived `report.json` once it
   verifies, never the database's copy or live data: changing the data later, or the database row, does not
   change what a report shows. The page is served with a sandboxing Content-Security-Policy (no script, no
-  request). Until the role `report-admin` (milestone F) only global admins may view.
+  request) and framed by Olympos pages only (`frame-ancestors 'self'`); the Reports page frames it with the
+  `sandbox` attribute as well. Who may view it: [the report-admin scope rule](#who-decides-what-a-report-covers-milestone-f).
 - **Write-once in the database.** A trigger keeps the manifest, its signature, the destination and the path of a
   run from changing once set, and an archived run archived (`00039_report_archive.sql`).
 - **Kept for the report tier.** On S3 with Object Lock each object is locked in compliance mode for
@@ -569,6 +570,38 @@ that they are the ones Olympos computed then), or anything once the key is compr
 accepted only together with a change of the run's row, which the trigger refuses to the server's own writes but
 not to whoever owns the database; on S3 with Object Lock the original objects stay in any case. Disabling or deleting
 a version of the key makes every report it signed unverifiable within the hour.
+
+### Who decides what a report covers (milestone F)
+
+A report shows its scope's data to whoever receives it, whatever their own grants. So a report's scope can never
+exceed the scope of the person who answers for it (spec §8; `internal/reports/scope.go`):
+
+- **The role.** `report-admin` (or `admin`) creates, edits, enables, disables and previews report definitions,
+  views their archived reports and retries a failed archive. It also reads, like a viewer, in its scope. It is
+  never granted to a guest, and a guest's grant gives none of it (`permAllowed`).
+- **The rule.** A definition for all clusters needs the role with scope `all`. A selector must lie inside the
+  scope of one of the caller's `report-admin` or `admin` grants (`authz.Scope.Within`: `team=payments,env=prod`
+  lies inside `team=payments`; `env=prod` does not, since a cluster labelled later could fall into it). Naming
+  the clusters in scope today is not enough, as it is for runtime exceptions, because a report is made every
+  period long after it was saved.
+- **Checked every time.** At save (the old and the new scope), at preview, in every list (a definition outside
+  the scope is left out, one asked for by ID is not found), and before an archived report or its PDF is read:
+  the run's definition, the scope stored in its snapshot and, once it verifies, the archived snapshot's scope
+  must all lie inside the caller's. A definition narrowed later does not open the reports made over a wider scope.
+- **And again at run time.** The definition's owner is whoever saved it last. Before each run is collected, the
+  scheduler loads the owner's current grants in the install's sign-in mode: when they no longer cover the scope
+  (a grant revoked or narrowed, a disabled, stale or deleted account, the other sign-in mode, a definition with
+  no owner), the run fails at once, holds no data, and `report.scope_refused` is emitted. It does **not** fall
+  back to the intersection: a report that silently left clusters out would read as complete. The definition
+  stays enabled; the next period runs once someone with the scope saves it (and so becomes its owner).
+- **The preview** renders live data for the last full period with the same scope rule and the same sandboxed
+  page; it is not stored, signed or archived.
+- **Recorded.** Every create, edit, enable, disable and archive retry is in the activity log, with the scope.
+
+What this does **not** cover: a report reflects its scope's data at the time it is made, so a cluster relabelled
+into a scope before a run is in that run; and an `admin` with scope `all` can make a report over everything. A
+`report-admin` picks the archive destination from those an admin configured; reports are written under
+`<prefix>/reports/<definition-id>/`, so a destination used for backups also holds reports.
 
 The files that decide this are on `scripts/security-model-paths.sh`. Delivery (Slack, SMTP) comes with
 milestone G, and this section with it.

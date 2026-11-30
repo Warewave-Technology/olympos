@@ -65,6 +65,10 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		"runtime_triage":            subj.CanAny(authz.PermRuntimeTriage),
 		"runtime_exceptions":        subj.CanAny(authz.PermRuntimeExceptions),
 		"runtime_exceptions_global": subj.CanGlobal(authz.PermRuntimeExceptions),
+		// Scheduled reports: the Reports page and the editor; the API checks
+		// that a report's scope lies inside the caller's report-admin scope.
+		"report_edit":        subj.CanAny(authz.PermReportEdit),
+		"report_edit_global": subj.CanGlobal(authz.PermReportEdit),
 	}
 	if c, err := r.Cookie(sessionCookie); err == nil {
 		_ = s.DB.QueryRow(r.Context(), `SELECT csrf_token FROM sessions WHERE id = $1`, hashSession(c.Value)).Scan(&me.CSRFToken)

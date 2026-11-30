@@ -19,6 +19,7 @@ import type {
   ScenarioInput,
   ScenarioPreview,
   ScenarioStep,
+  ScenarioTier,
   ScenarioType,
   StepKind,
   SyntheticCredential,
@@ -57,6 +58,9 @@ interface Draft {
   step_retries: number;
   enabled: boolean;
   store_responses: boolean;
+  /** For scheduled reports: Availability counts customer-facing scenarios; SLO met compares with slo_target (percent, as typed). */
+  tier: ScenarioTier;
+  slo_target: string;
   run_on: 'all' | 'selector';
   run_on_selector: string;
   exclude_selectors: string[];
@@ -95,6 +99,8 @@ function fromScenario(s: Scenario): Draft {
     step_retries: s.step_retries,
     enabled: s.enabled,
     store_responses: s.store_responses,
+    tier: s.tier ?? 'customer_facing',
+    slo_target: String(s.slo_target ?? 99.9),
     run_on: s.run_on,
     run_on_selector: s.run_on_selector,
     exclude_selectors: s.exclude_selectors,
@@ -104,7 +110,7 @@ function fromScenario(s: Scenario): Draft {
 }
 
 function blank(): Draft {
-  return { name: '', type: 'http', owner_selector: '', interval_seconds: 60, timeout_seconds: 10, step_retries: 0, enabled: true, store_responses: true, run_on: 'all', run_on_selector: '', exclude_selectors: [], steps: [wrap(newStep('http'))], alerts: { ...DEFAULT_ALERTS } };
+  return { name: '', type: 'http', owner_selector: '', interval_seconds: 60, timeout_seconds: 10, step_retries: 0, enabled: true, store_responses: true, tier: 'customer_facing', slo_target: '99.9', run_on: 'all', run_on_selector: '', exclude_selectors: [], steps: [wrap(newStep('http'))], alerts: { ...DEFAULT_ALERTS } };
 }
 
 /** The step a draft step sends. A hidden step (headers and body not shown to the caller) is never rebuilt. */
@@ -134,6 +140,7 @@ function toInput(d: Draft, initial?: Draft): ScenarioInput & { id?: string } {
     ...(!initial || enabled !== initial.enabled ? { enabled } : {}),
     ...(!initial || store_responses !== initial.store_responses ? { store_responses } : {}),
     run_on_selector: d.run_on === 'selector' ? d.run_on_selector : '',
+    slo_target: Number(d.slo_target.trim().replace(',', '.')),
     steps: d.steps.map(stepInput),
   };
 }
@@ -318,6 +325,8 @@ const FIELD_NAMES: Record<string, string> = {
   step_retries: 'Retry',
   run_on: 'Runs on',
   run_on_selector: 'Cluster labels',
+  tier: 'Tier',
+  slo_target: 'SLO target',
   'alerts.cluster_fail_after': 'Alert a cluster after',
   'alerts.fleet_critical_clusters': 'Critical when failing in',
   'alerts.recovery_after': 'Recovery after',
@@ -343,7 +352,7 @@ const STEP_INLINE = /^(http\.url|http\.body|http\.headers\..+|dns\.name|tcp\.hos
 
 /** Keys of top-level fields the form shows next to their input. */
 function topInline(k: string): boolean {
-  return /^(name|owner_selector|interval_seconds|timeout_seconds|step_retries|run_on_selector|alerts\.[a-z_]+)$/.test(k);
+  return /^(name|owner_selector|interval_seconds|timeout_seconds|step_retries|run_on_selector|tier|slo_target|alerts\.[a-z_]+)$/.test(k);
 }
 
 /**
@@ -572,6 +581,38 @@ function Editor({ initial, testCluster }: { initial: Draft; testCluster?: string
                 {d.store_responses
                   ? 'Keeps the first 2 KB of each HTTP response for 7 days, redacted on the probe, so a failed run shows what came back.'
                   : 'Off: no response excerpts or response text are kept for this scenario. A privacy control for responses that may hold personal data; runs still record status, timings and assertions.'}
+              </div>
+            </div>
+            <div className="grid-2">
+              <div>
+                <div className="lbl" id="tier-l">
+                  Tier
+                </div>
+                <div className="pills" role="group" aria-labelledby="tier-l" aria-describedby="tier-hint">
+                  {(['customer_facing', 'internal'] as ScenarioTier[]).map((t) => (
+                    <button key={t} type="button" className="pill" aria-pressed={d.tier === t} onClick={() => set({ tier: t })}>
+                      {t === 'customer_facing' ? 'Customer-facing' : 'Internal'}
+                    </button>
+                  ))}
+                </div>
+                <FieldMsg id="tier" text={fields.tier} admin={admin} />
+                {!fields.tier && (
+                  <div className="field-hint" id="tier-hint">
+                    Scheduled reports count customer-facing scenarios in their Availability area.
+                  </div>
+                )}
+              </div>
+              <div>
+                <label className="lbl" htmlFor="slo">
+                  SLO target (%)
+                </label>
+                <input className="in mono" inputMode="decimal" style={{ maxWidth: 140 }} value={d.slo_target} onChange={(e) => set({ slo_target: e.target.value })} {...aria('slo', fields.slo_target, true)} />
+                <FieldMsg id="slo" text={fields.slo_target} admin={admin} />
+                {!fields.slo_target && (
+                  <div className="field-hint" id="slo-hint">
+                    The availability this scenario should reach in a report’s period; below it, the report shows SLO missed.
+                  </div>
+                )}
               </div>
             </div>
           </section>

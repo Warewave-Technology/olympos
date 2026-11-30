@@ -19,6 +19,9 @@ import { RuntimeIncidentPage } from './pages/RuntimeIncident';
 import { RuntimeSensorsPage } from './pages/RuntimeSensors';
 import { MonitoringPage } from './pages/monitoring/MonitoringPage';
 import { ScenarioEditorPage } from './pages/monitoring/ScenarioEditor';
+import { ReportsPage } from './pages/reports/ReportsPage';
+import { ReportEditorPage } from './pages/reports/ReportEditor';
+import { ReportViewPage } from './pages/reports/ReportView';
 import { SettingsAccessPage } from './pages/settings/Access';
 import { SettingsNotificationsPage } from './pages/settings/Notifications';
 import { DestinationsPage } from './pages/settings/Destinations';
@@ -159,6 +162,27 @@ export const monitoringEditorRoute = createRoute({
   component: ScenarioEditorPage,
 });
 
+/** Reports (docs/design/reports-list.html): Schedules and Archive. definition filters the archive to one definition's runs
+ * (the link of report.scope_refused); run marks one run in it (the link of report.archive_failed). */
+export const REPORT_TABS = ['schedules', 'archive'] as const;
+export const reportsRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/reports',
+  validateSearch: opt((s) => ({ tab: pick(s.tab, REPORT_TABS), definition: str(s.definition), run: str(s.run) })),
+  component: ReportsPage,
+});
+
+export const reportEditorRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/reports/editor',
+  // definition: the one being edited (none: a new report)
+  validateSearch: opt((s) => ({ definition: str(s.definition) })),
+  component: ReportEditorPage,
+});
+
+/** An archived report, rendered from its verified archive only. */
+export const reportViewRoute = createRoute({ getParentRoute: () => appRoute, path: '/reports/runs/$id', component: ReportViewPage });
+
 export const settingsRoute = createRoute({ getParentRoute: () => appRoute, path: '/settings', component: SettingsAccessPage });
 export const usersRoute = createRoute({ getParentRoute: () => appRoute, path: '/settings/users', component: UsersPage });
 export const accountRoute = createRoute({ getParentRoute: () => appRoute, path: '/account', component: AccountPage });
@@ -202,6 +226,9 @@ export const routeTree = rootRoute.addChildren([
     runtimeSensorsRoute,
     monitoringRoute,
     monitoringEditorRoute,
+    reportsRoute,
+    reportEditorRoute,
+    reportViewRoute,
     settingsRoute,
     usersRoute,
     accountRoute,

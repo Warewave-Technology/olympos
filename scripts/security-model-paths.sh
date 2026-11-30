@@ -55,6 +55,11 @@ paths=(
   internal/reports/archive.go
   internal/reports/archive_api.go
   internal/store/migrations/00039_report_archive.sql
+  internal/reports/scope.go
+  internal/reports/definitions.go
+  internal/reports/definitions_api.go
+  internal/reports/scheduler.go
+  internal/store/migrations/00040_report_admin.sql
   deploy/bicep/keyvault.bicep
 )
 

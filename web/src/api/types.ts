@@ -1,7 +1,7 @@
 // Types mirror docs/openapi.yaml (components.schemas). Keep them in sync.
 
-export type Role = 'viewer' | 'operator' | 'vault-maker' | 'vault-approver' | 'synthetic-editor' | 'security-admin' | 'admin';
-export const ROLES: Role[] = ['viewer', 'operator', 'vault-maker', 'vault-approver', 'synthetic-editor', 'security-admin', 'admin'];
+export type Role = 'viewer' | 'operator' | 'vault-maker' | 'vault-approver' | 'synthetic-editor' | 'security-admin' | 'report-admin' | 'admin';
+export const ROLES: Role[] = ['viewer', 'operator', 'vault-maker', 'vault-approver', 'synthetic-editor', 'security-admin', 'report-admin', 'admin'];
 
 export interface ItemList<T> {
   items: T[];
@@ -40,6 +40,10 @@ export interface Permissions {
   runtime_exceptions?: boolean;
   /** The same with scope all: exceptions for all clusters. */
   runtime_exceptions_global?: boolean;
+  /** report-admin (or admin) somewhere in scope: Reports, the editor and the archive of reports in scope. */
+  report_edit?: boolean;
+  /** The same with scope all: reports over all clusters. */
+  report_edit_global?: boolean;
 }
 export type Permission = keyof Permissions;
 
@@ -1749,4 +1753,102 @@ export interface RuntimeExceptionInput {
 export interface RuntimeExceptionResult {
   exception: RuntimeException;
   covered_open: number;
+}
+
+// ------------------------------------------------------------ scheduled reports (docs/design/scheduled-reports.md)
+
+export type ReportType = 'executive' | 'backups' | 'security';
+export type ReportCadence = 'weekly' | 'monthly' | 'quarterly';
+
+/** The status thresholds of spec §6: percentages in percent, durations in the unit of their name; a count of 0 turns its condition off. */
+export interface ReportThresholds {
+  backup_success_watch: number;
+  backup_success_act: number;
+  untested_watch: number;
+  untested_act_percent: number;
+  availability_watch: number;
+  cve_mttr_watch_days: number;
+  cve_mttr_act_days: number;
+  runtime_unacked_act: number;
+  runtime_sensors_watch: number;
+  runtime_tta_watch_hours: number;
+  runtime_tta_act_hours: number;
+  eol_soon_watch: number;
+  past_eol_act: number;
+  outside_changes_watch: number;
+  unapproved_act: number;
+}
+
+export interface ReportDefinitionInput {
+  name: string;
+  type: ReportType;
+  scope_selector: string;
+  cadence: ReportCadence;
+  send_day: number;
+  send_time: string;
+  timezone: string;
+  thresholds: Partial<ReportThresholds>;
+  process_owner: string;
+  /** Required to save: a report is viewed from its archive only. */
+  archive_destination_id: string | null;
+  enabled?: boolean;
+}
+
+export interface ReportRun {
+  id: string;
+  definition_id: string;
+  definition_name: string;
+  type: ReportType;
+  period_start: string;
+  period_end: string;
+  send_at: string;
+  late: boolean;
+  status: 'queued' | 'generated' | 'sent' | 'partial' | 'failed';
+  error: string;
+  generated_at: string | null;
+  data_sha256: string;
+  template_version: string;
+  archive_status: 'pending' | 'archived' | 'failed';
+  archive_error: string;
+  archive_attempts: number;
+  archived_at: string | null;
+  archive_locked: boolean;
+  archive_lock_until: string | null;
+  archive_destination_name: string;
+  /** `<key name>/<version>` that signed the manifest. */
+  signature_key_id: string;
+  /** The signed manifest names a report.pdf. */
+  pdf: boolean;
+}
+
+export interface ReportDefinition {
+  id: string;
+  name: string;
+  type: ReportType;
+  scope_selector: string;
+  /** Clusters the scope matches now. */
+  clusters: number;
+  cadence: ReportCadence;
+  send_day: number;
+  send_time: string;
+  timezone: string;
+  /** Effective values: the defaults with the definition's own. */
+  thresholds: ReportThresholds;
+  process_owner: string;
+  archive_destination_id: string | null;
+  archive_destination_name: string;
+  enabled: boolean;
+  /** Who saved it last: its runs are made while they hold report-admin over the scope. */
+  owner: string;
+  created_at: string;
+  updated_at: string;
+  covers: string;
+  next_send_at: string | null;
+  next_period: string;
+  last_run: ReportRun | null;
+}
+
+export interface ReportDefinitionList {
+  items: ReportDefinition[];
+  default_thresholds: ReportThresholds;
 }

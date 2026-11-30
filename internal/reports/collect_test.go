@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/Warewave-Technology/olympos/internal/authz"
 	"github.com/Warewave-Technology/olympos/internal/reports"
 	"github.com/Warewave-Technology/olympos/internal/store"
 	"github.com/Warewave-Technology/olympos/internal/testutil"
@@ -44,13 +45,18 @@ var canaries = []string{
 func quiet() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
 
 func scheduler(db *store.DB, now *time.Time) *reports.Scheduler {
-	return &reports.Scheduler{DB: db, Log: quiet(), Now: func() time.Time { return *now }}
+	return &reports.Scheduler{DB: db, Log: quiet(), Now: func() time.Time { return *now }, Issuer: authz.IssuerLocal}
 }
 
-// definition inserts a report definition.
+// definition inserts a report definition, owned by a local admin with
+// scope all (the scheduler makes a run only while its owner holds the
+// scope; scope_test.go).
 func definition(r raw, typ, cadence string, sendDay int, tz, selector string, from time.Time) string {
-	return r.id(`INSERT INTO report_definitions (name, type, cadence, send_day, send_time, timezone, scope_selector, schedule_from)
-		VALUES ('Report', $1, $2, $3, '08:00', $4, $5, $6) RETURNING id::text`, typ, cadence, sendDay, tz, selector, from)
+	owner := r.id(`INSERT INTO principals (issuer, subject, upn_snapshot, display_name_snapshot, user_type, account_enabled)
+		VALUES ('local', gen_random_uuid()::text, 'owner@contoso.com', 'owner', 'Member', true) RETURNING id::text`)
+	r.exec(`INSERT INTO grants (principal_id, role, scope_selector) VALUES ($1, 'admin', 'all')`, owner)
+	return r.id(`INSERT INTO report_definitions (name, type, cadence, send_day, send_time, timezone, scope_selector, schedule_from, owner_principal_id)
+		VALUES ('Report', $1, $2, $3, '08:00', $4, $5, $6, $7) RETURNING id::text`, typ, cadence, sendDay, tz, selector, from, owner)
 }
 
 type runRow struct {

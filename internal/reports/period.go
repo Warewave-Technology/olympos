@@ -173,3 +173,26 @@ func (s Schedule) ShortLabel(p LocalPeriod) string {
 	}
 	return p.Start.Format("Jan")
 }
+
+// NextSend is the period whose report is sent next after t, and when.
+func (s Schedule) NextSend(t time.Time) (LocalPeriod, time.Time) {
+	p := s.prev(s.periodAt(t))
+	if !s.SendAt(p).After(t) {
+		p = s.periodAt(t)
+	}
+	return p, s.SendAt(p)
+}
+
+// LastFull is the last period that ended by t: what a preview at t shows.
+func (s Schedule) LastFull(t time.Time) LocalPeriod { return s.prev(s.periodAt(t)) }
+
+// Covers says which period a report covers, for the editor.
+func (s Schedule) Covers() string {
+	switch s.Cadence {
+	case Weekly:
+		return "Previous week, Monday to Sunday"
+	case Quarterly:
+		return "Previous calendar quarter"
+	}
+	return "Previous calendar month"
+}

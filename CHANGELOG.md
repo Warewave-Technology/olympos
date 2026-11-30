@@ -15,7 +15,7 @@ All notable changes to this project are documented here. The format follows
   incidents and Kubernetes end of life. Reports themselves come in later milestones.
 - Backup jobs have a **target RPO** (`target_rpo_seconds` in the API; default 1.5 × the longest interval of
   the schedule) and scenarios a **tier** (`customer_facing` or `internal`) and an **SLO target** (default
-  99.9 %). The wizard and the editor gain them later in v0.6.
+  99.9 %). The backup wizard (*Target RPO*) and the scenario editor (*Tier*, *SLO target*) set them.
 - **Report snapshots and HTML** (milestone C). Report definitions (`report_definitions`) and their runs
   (`report_runs`, append-only): a leader job makes a run for the previous full week, month or quarter in the
   definition's time zone, catches up on start the runs missed while the server was down (marked late), and
@@ -37,9 +37,18 @@ All notable changes to this project are documented here. The format follows
   for the new `report` tier, `reports.archiveRetentionYears` (default 7 years), elsewhere a lifecycle rule keeps
   them (`reportDays` in `deploy/bicep/backup-storage.bicep`, a `report` rule in the S3 guide). An archived report
   is viewed from its archive only, after its signature and hashes verify, so it keeps its numbers whatever the data
-  does later; a changed report is not shown at all (`GET /api/v1/reports/runs/{id}/view` and `…/pdf`, global admins for
-  now). A server without Typst cannot archive (the PDF is part of the signed report).
+  does later; a changed report is not shown at all (`GET /api/v1/reports/runs/{id}/view` and `…/pdf`). A server without Typst cannot archive (the PDF is part of the signed report).
   New events `report.archive_failed` and `report.verification_failed`.
+- **Reports in the UI and the role `report-admin`** (milestone F, [Scheduled reports](docs/reports.md)).
+  *Reports*, after Monitoring, lists the schedules and the archive; the editor sets the type, name, scope (with
+  the live cluster count), schedule, thresholds, process owner and archive destination (required), and previews
+  the report from live data. An archived report is shown from its verified archive with *Signature verified*, and
+  its PDF downloads; a failed archive can be retried. The new role `report-admin` makes and edits reports whose
+  scope lies inside its own (a report over all clusters needs scope `all`), never a guest's. The owner of a
+  report is whoever saved it last; a report whose owner no longer holds its scope is not made, and the new event
+  `report.scope_refused` says so. Every create, edit, enable, disable and retry is in the activity log. New
+  endpoints under `/api/v1/reports/` (definitions, preview, runs, retry-archive); the archived view and PDF move
+  from global admins to `report-admin` in scope. Email and Slack delivery come later in v0.6.
 
 ### Fixed
 - The advisory lock of the local-accounts job (`LockLocalUsers`) was missing from the key uniqueness check;
@@ -60,8 +69,10 @@ All notable changes to this project are documented here. The format follows
   exists the server logs a warning at start and `check-config -db` prints one, and archiving fails with
   `report.archive_failed`. Keep every version of the key for as long as reports are archived (7 years by default).
 - **Add the `report` lifecycle rule** to S3 destinations that will hold reports (`olympos-tier=report`, 2557 days);
-  `deploy/bicep/backup-storage.bicep` adds it on Azure (`reportDays`). `report.archive_failed` and
-  `report.verification_failed` are routed to every channel that gets `backup.failed`.
+  `deploy/bicep/backup-storage.bicep` adds it on Azure (`reportDays`). `report.archive_failed`,
+  `report.verification_failed` and `report.scope_refused` are routed to every channel that gets `backup.failed`.
+- The grant dialog offers the new role `report-admin` (migration 00040). Migrating down past it is refused while a
+  `report-admin` grant exists.
 
 ## [0.5.0] - 2026-11-30
 

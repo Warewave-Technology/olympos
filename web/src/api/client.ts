@@ -157,3 +157,29 @@ export function errorMessage(e: unknown): string {
   if (e instanceof Error) return e.message;
   return 'Something went wrong.';
 }
+
+/** A non-JSON GET (an HTML page): the text and the response headers, with request()'s 401 and error handling. */
+export async function requestText(path: string, signal?: AbortSignal): Promise<{ text: string; headers: Headers }> {
+  let res: Response;
+  try {
+    res = await fetch(buildUrl(path), { headers: { Accept: 'text/html' }, credentials: 'same-origin', signal });
+  } catch (e) {
+    if ((e as Error).name === 'AbortError') throw e;
+    throw new ApiError(0, 'Could not reach the Olympos server. Check your network connection and try again.');
+  }
+  if (res.status === 401) {
+    nav.toLogin(currentPath());
+    throw new ApiError(401, 'Your session has ended. Sign in again.');
+  }
+  const text = await res.text();
+  if (!res.ok) {
+    let d: { error?: string; fields?: Record<string, string> } = {};
+    try {
+      d = JSON.parse(text);
+    } catch {
+      /* not JSON */
+    }
+    throw new ApiError(res.status, d.error || defaultMessage(res.status), d.fields ?? {}, d);
+  }
+  return { text, headers: res.headers };
+}

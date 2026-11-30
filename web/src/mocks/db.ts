@@ -183,12 +183,14 @@ const ROLE_PRESETS: Record<string, Role[]> = {
   // synthetic-editor on env=staging only (SYNTHETIC_SCOPE): no scenario on all clusters
   scoped: ['viewer', 'synthetic-editor'],
   security: ['viewer', 'security-admin'],
+  // report-admin on team=billing only (REPORT_SCOPE in reports.ts): no report over all clusters
+  reports: ['viewer', 'report-admin'],
 };
 
 /** The synthetic-editor scope of the "scoped" preset. */
 export const SYNTHETIC_SCOPE = 'env=staging';
 
-/** Switch with localStorage.setItem('olympos.mock.role', 'viewer'|'operator'|'maker'|'approver'|'editor'|'scoped'|'security'|'admin'). */
+/** Switch with localStorage.setItem('olympos.mock.role', 'viewer'|'operator'|'maker'|'approver'|'editor'|'scoped'|'security'|'reports'|'admin'). */
 function authMode(): 'local' | 'entra' {
   try {
     return localStorage.getItem('olympos.mock.authMode') === 'local' ? 'local' : 'entra';
@@ -210,7 +212,7 @@ export function me(): Me {
     principal: people.yigit,
     is_guest: false,
     roles,
-    grants: roles.map((role) => ({ role, scope: preset === 'scoped' && role === 'synthetic-editor' ? SYNTHETIC_SCOPE : 'all' })),
+    grants: roles.map((role) => ({ role, scope: preset === 'scoped' && role === 'synthetic-editor' ? SYNTHETIC_SCOPE : role === 'report-admin' ? 'team=billing' : 'all' })),
     permissions: {
       read: true,
       operate: has('operator') || has('admin'),
@@ -224,6 +226,8 @@ export function me(): Me {
       runtime_triage: has('operator') || has('security-admin') || has('admin'),
       runtime_exceptions: has('security-admin') || has('admin'),
       runtime_exceptions_global: has('security-admin') || has('admin'),
+      report_edit: has('report-admin') || has('admin'),
+      report_edit_global: has('admin'),
     },
     csrf_token: 'mock-csrf',
     dev_mode: true,

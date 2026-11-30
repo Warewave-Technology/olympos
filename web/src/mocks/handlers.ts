@@ -7,6 +7,7 @@ import { fleetRoutes } from './fleet';
 import { credentialAttention, syntheticRoutes } from './synthetic';
 import { runtimeRoutes } from './runtime';
 import { localUserRoutes } from './localUsers';
+import { reportRoutes } from './reports';
 
 export interface MockReq {
   method: string;
@@ -14,7 +15,8 @@ export interface MockReq {
   query: URLSearchParams;
   body: any; // eslint-disable-line @typescript-eslint/no-explicit-any
 }
-export type MockRes = { status: number; body?: unknown };
+/** html: a page (the report views), sent as text/html with headers instead of JSON. */
+export type MockRes = { status: number; body?: unknown; html?: string; headers?: Record<string, string> };
 type Handler = (req: MockReq, params: Record<string, string>) => MockRes | Promise<MockRes>;
 
 const ok = (body: unknown, status = 200): MockRes => ({ status, body });
@@ -435,6 +437,7 @@ const routes: [string, string, Handler][] = [
   ...syntheticRoutes,
   ...runtimeRoutes,
   ...localUserRoutes,
+  ...reportRoutes,
   ['GET', '/me', () => ok(db.me())],
   ['GET', '/dashboard', () => ok(dashboard())],
   ['GET', '/clusters', () => items(liveClusters())],
@@ -954,6 +957,8 @@ const routes: [string, string, Handler][] = [
         paused_reason: '',
         notify_channel_id: b.notify_channel_id ?? null,
         notify_on_success: !!b.notify_on_success,
+        target_rpo_seconds: b.target_rpo_seconds ?? null,
+        effective_target_rpo_seconds: b.target_rpo_seconds ?? 36 * 3600,
         next_run_at: null,
         last_run: null,
         estimated_monthly_bytes: 3.1e9 * runsPerMonth(b.cron ?? '0 2 * * *'),
@@ -1007,6 +1012,7 @@ const routes: [string, string, Handler][] = [
       }
       if (b.notify_channel_id !== undefined) j.notify_channel_id = b.notify_channel_id;
       if (b.notify_on_success !== undefined) j.notify_on_success = b.notify_on_success;
+      if (b.target_rpo_seconds !== undefined) Object.assign(j, { target_rpo_seconds: b.target_rpo_seconds, effective_target_rpo_seconds: b.target_rpo_seconds ?? 36 * 3600 });
       if (b.engine_options) j.engine_options = b.engine_options;
       if (b.credential) j.credential = { ...j.credential, source: b.credential.source, ref: b.credential.ref ?? '', username: b.credential.username };
       db.record(b.enabled ? 'backup.job_enabled' : 'backup.job_updated', 'backup_job', j.target.service, '');

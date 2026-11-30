@@ -5,7 +5,7 @@ export function can(me: Me | null | undefined, perm: Permission): boolean {
   return Boolean(me?.permissions?.[perm]);
 }
 
-const ORDER: Role[] = ['admin', 'operator', 'vault-maker', 'vault-approver', 'synthetic-editor', 'security-admin', 'viewer'];
+const ORDER: Role[] = ['admin', 'operator', 'vault-maker', 'vault-approver', 'synthetic-editor', 'security-admin', 'report-admin', 'viewer'];
 
 /**
  * The roles for the sidebar footer ("admin · Entra ID", "operator, vault-approver · Entra ID"). Roles are not
@@ -50,7 +50,8 @@ export function rejectControl(me: Me | null | undefined, cr: ChangeRequest): boo
 }
 
 /**
- * Roles a guest account may never hold (SPEC §3.2; openapi: vault-approver, synthetic-editor, security-admin and admin are refused
- * for guests). A guest synthetic-editor could attach admin-made credentials and see credentialed headers.
+ * Roles a guest account may never hold (SPEC §3.2; openapi: vault-approver, synthetic-editor, security-admin, report-admin and admin
+ * are refused for guests). A guest synthetic-editor could attach admin-made credentials and see credentialed headers; a guest
+ * report-admin would choose what reaches people without an Olympos login.
  */
-export const GUEST_FORBIDDEN_ROLES: Role[] = ['vault-approver', 'synthetic-editor', 'security-admin', 'admin'];
+export const GUEST_FORBIDDEN_ROLES: Role[] = ['vault-approver', 'synthetic-editor', 'security-admin', 'report-admin', 'admin'];

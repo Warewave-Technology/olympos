@@ -1787,25 +1787,133 @@ paths:
         "204": {description: Deleted}
         "404": {description: Not found}
         "409": {description: In use, content: {application/json: {schema: {$ref: "#/components/schemas/InUse"}}}}
+  /reports/definitions:
+    get:
+      tags: [reports]
+      summary: >-
+        The report definitions in the caller's scope (report-admin or admin), each with its last run, and the default
+        thresholds. A definition whose scope does not lie inside one of the caller's report-admin or admin grants is
+        left out (an admin with scope all sees all). Definitions are never deleted.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: {type: array, items: {$ref: "#/components/schemas/ReportDefinition"}}
+                  default_thresholds: {$ref: "#/components/schemas/ReportThresholds"}
+        "403": {description: No report-admin or admin role}
+    post:
+      tags: [reports]
+      summary: >-
+        Create a definition, owned by the caller (never a guest). Scope "all" needs report-admin or admin with scope
+        all; a selector must lie inside the scope of one of the caller's report-admin or admin grants
+        (team=payments,env=prod inside team=payments). The archive destination is required: a report is viewed from
+        its archive only. Its runs start with the first period sent after now. Activity: report.created.
+      requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/ReportDefinitionInput"}}}}
+      responses:
+        "201": {description: Created, content: {application/json: {schema: {$ref: "#/components/schemas/ReportDefinition"}}}}
+        "400": {description: Not JSON, or an unknown field (recipients, email and Slack come with delivery)}
+        "403": {description: No report-admin role, or the scope reaches outside it}
+        "422": {description: Field errors (fields), thresholds as thresholds.<key>}
+  /reports/definitions/{id}:
+    parameters: [{$ref: "#/components/parameters/id"}]
+    get:
+      tags: [reports]
+      summary: A definition in the caller's scope.
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/ReportDefinition"}}}}
+        "403": {description: No report-admin or admin role}
+        "404": {description: No such definition, or outside the caller's scope}
+    put:
+      tags: [reports]
+      summary: >-
+        Replace a definition's fields, enabled included (omitted: unchanged). The caller needs the scope of the old
+        and of the new definition, and becomes its owner: each run is made only while the owner holds report-admin
+        (or admin) over the scope, else it fails with report.scope_refused. Enabling it again, or changing when it is
+        sent, restarts its schedule from now. Activity: report.edited, or report.enabled / report.disabled when only
+        that changed.
+      requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/ReportDefinitionInput"}}}}
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/ReportDefinition"}}}}
+        "400": {description: Not JSON, or an unknown field}
+        "403": {description: No report-admin role, or the new scope reaches outside it}
+        "404": {description: No such definition, or outside the caller's scope}
+        "422": {description: Field errors (fields)}
+  /reports/preview:
+    get:
+      tags: [reports]
+      summary: >-
+        The editor's preview: a definition rendered as HTML from live data for its last full period, not saved, signed
+        or archived (header X-Olympos-Report-Preview). The archive destination may be empty; the scope rule is that of
+        a save. Served like the archived view (sandboxing Content-Security-Policy, framed by the Reports page only).
+      parameters:
+        - {name: definition, in: query, required: true, description: "The ReportDefinitionInput as JSON", schema: {type: string}}
+      responses:
+        "200": {description: The preview, content: {text/html: {schema: {type: string}}}}
+        "400": {description: definition is not a ReportDefinitionInput}
+        "403": {description: No report-admin role, or the scope reaches outside it}
+        "422": {description: Field errors (fields)}
+  /reports/runs:
+    get:
+      tags: [reports]
+      summary: >-
+        The report runs in the caller's scope, newest first, at most 200: a run is listed when both its definition's
+        scope and the scope its snapshot was made with lie inside the caller's. No snapshot data: an archived report is
+        read from its archive only (view, pdf). The list does not verify archives; the view does, every time.
+      parameters:
+        - {name: definition, in: query, description: Only this definition's runs, schema: {type: string, format: uuid}}
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: {type: object, properties: {items: {type: array, items: {$ref: "#/components/schemas/ReportRun"}}}}
+        "403": {description: No report-admin or admin role}
+        "422": {description: definition is not an ID}
+  /reports/runs/{id}:
+    parameters: [{$ref: "#/components/parameters/id"}]
+    get:
+      tags: [reports]
+      summary: A run in the caller's scope.
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/ReportRun"}}}}
+        "403": {description: No report-admin or admin role}
+        "404": {description: No such run, or outside the caller's scope}
+  /reports/runs/{id}/retry-archive:
+    parameters: [{$ref: "#/components/parameters/id"}]
+    post:
+      tags: [reports]
+      summary: >-
+        Retry a failed archive: archive_status goes back to pending with a new round of attempts (the same signed
+        manifest and bytes when it was signed already). Activity: report.archive_retried.
+      responses:
+        "200": {description: Pending again, content: {application/json: {schema: {$ref: "#/components/schemas/ReportRun"}}}}
+        "403": {description: No report-admin or admin role}
+        "404": {description: No such run, or outside the caller's scope}
+        "409": {description: The archive did not fail, or the report has no archive destination}
   /reports/runs/{id}/view:
     parameters: [{$ref: "#/components/parameters/id"}]
     get:
       tags: [reports]
       summary: >-
-        An archived report as HTML (global admins until the role report-admin, milestone F). It is rendered from
-        the archived report.json only, never from the database or live data, once the manifest's ES256 signature
-        (key keyVault.reportSigningKeyName), the run and period it names, and the SHA-256 of report.json and
-        report.pdf all verify. A report that does not verify is not shown at all: the refusal is logged and
-        report.verification_failed is emitted. The page is self-contained (inline CSS and SVG, no script) and
-        served with a sandboxing Content-Security-Policy.
+        An archived report as HTML, for report-admin or admin when the run's definition, its stored snapshot and the
+        archived snapshot all lie inside the caller's scope. It is rendered from the archived report.json only, never
+        from the database or live data, once the manifest's ES256 signature (key keyVault.reportSigningKeyName), the
+        run and period it names, and the SHA-256 of report.json and report.pdf all verify. A report that does not
+        verify is not shown at all: the refusal is logged and report.verification_failed is emitted. The page is
+        self-contained (inline CSS and SVG, no script) and served with a sandboxing Content-Security-Policy; only
+        Olympos pages may frame it.
       responses:
         "200":
           description: >-
             The verified report. X-Olympos-Report-Signed-By is the key version that signed it,
             X-Olympos-Report-Data-Sha256 the SHA-256 of its report.json.
           content: {text/html: {schema: {type: string}}}
-        "403": {description: Not a global admin}
-        "404": {description: No such run}
+        "403": {description: No report-admin or admin role}
+        "404": {description: No such run, or outside the caller's scope}
         "409": {description: "The run is not archived (yet), or its archive does not verify; nothing of it is shown"}
         "503": {description: The archive destination or Key Vault could not be read}
   /reports/runs/{id}/pdf:
@@ -1813,16 +1921,16 @@ paths:
     get:
       tags: [reports]
       summary: >-
-        An archived report's report.pdf, as an attachment, verified exactly like GET /reports/runs/{id}/view
-        (the signature, the run and period, and the SHA-256 of report.json and report.pdf) before a byte is sent
-        (global admins until report-admin).
+        An archived report's report.pdf, as an attachment, with the access rule of GET /reports/runs/{id}/view and
+        verified exactly like it (the signature, the run and period, and the SHA-256 of report.json and report.pdf)
+        before a byte is sent.
       responses:
         "200":
           description: >-
             The verified PDF. X-Olympos-Report-Pdf-Sha256 is its SHA-256, as the signed manifest names it.
           content: {application/pdf: {schema: {type: string, format: binary}}}
-        "403": {description: Not a global admin}
-        "404": {description: "No such run, or it was archived without a PDF"}
+        "403": {description: No report-admin or admin role}
+        "404": {description: "No such run, outside the caller's scope, or archived without a PDF"}
         "409": {description: "The run is not archived (yet), or its archive does not verify; nothing of it is sent"}
         "503": {description: The archive destination or Key Vault could not be read}
 
@@ -1831,7 +1939,7 @@ components:
     id: {name: id, in: path, required: true, schema: {type: string, format: uuid}}
 
   schemas:
-    Role: {type: string, enum: [viewer, operator, vault-maker, vault-approver, admin, synthetic-editor]}
+    Role: {type: string, enum: [viewer, operator, vault-maker, vault-approver, admin, synthetic-editor, security-admin, report-admin]}
 
     Principal:
       type: object
@@ -3402,3 +3510,88 @@ components:
         created_by_name: {type: string}
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
+    ReportThresholds:
+      type: object
+      description: >-
+        The status thresholds of spec §6 (docs/design/scheduled-reports.md › The rules). Percentages in percent,
+        durations in the unit of their name; a count of 0 turns its condition off. Act is never reached before Watch.
+      properties:
+        backup_success_watch: {type: number, minimum: 0, maximum: 100}
+        backup_success_act: {type: number, minimum: 0, maximum: 100}
+        untested_watch: {type: integer, minimum: 0}
+        untested_act_percent: {type: number, minimum: 0, maximum: 100}
+        availability_watch: {type: number, minimum: 0, maximum: 100}
+        cve_mttr_watch_days: {type: number, minimum: 0, maximum: 3650}
+        cve_mttr_act_days: {type: number, minimum: 0, maximum: 3650}
+        runtime_unacked_act: {type: integer, minimum: 0}
+        runtime_sensors_watch: {type: integer, minimum: 0}
+        runtime_tta_watch_hours: {type: number, minimum: 0, maximum: 8760}
+        runtime_tta_act_hours: {type: number, minimum: 0, maximum: 8760}
+        eol_soon_watch: {type: integer, minimum: 0}
+        past_eol_act: {type: integer, minimum: 0}
+        outside_changes_watch: {type: integer, minimum: 0}
+        unapproved_act: {type: integer, minimum: 0}
+    ReportDefinitionInput:
+      type: object
+      required: [name, type, cadence, archive_destination_id]
+      properties:
+        name: {type: string, maxLength: 120, description: No line breaks or control characters}
+        type: {type: string, enum: [executive, backups, security], description: "availability and platform come later (422)"}
+        scope_selector: {type: string, description: '"all" (default) or a label selector over cluster labels, as for grants'}
+        cadence: {type: string, enum: [weekly, monthly, quarterly]}
+        send_day: {type: integer, description: "ISO weekday 1-7 (weekly), else day 1-28 of the month after; default 1"}
+        send_time: {type: string, pattern: "^([01][0-9]|2[0-3]):[0-5][0-9]$", description: Default 08:00}
+        timezone: {type: string, description: IANA time zone; default UTC}
+        thresholds: {$ref: "#/components/schemas/ReportThresholds"}
+        process_owner: {type: string, maxLength: 80, description: "The team that owns process actions; default Platform team"}
+        archive_destination_id: {type: string, format: uuid}
+        enabled: {type: boolean, description: Default true on create; unchanged on edit when omitted}
+    ReportDefinition:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        type: {type: string, enum: [executive, backups, security]}
+        scope_selector: {type: string}
+        clusters: {type: integer, description: Clusters the scope matches now}
+        cadence: {type: string, enum: [weekly, monthly, quarterly]}
+        send_day: {type: integer}
+        send_time: {type: string}
+        timezone: {type: string}
+        thresholds: {$ref: "#/components/schemas/ReportThresholds"}
+        process_owner: {type: string}
+        archive_destination_id: {type: [string, "null"], format: uuid}
+        archive_destination_name: {type: string}
+        enabled: {type: boolean}
+        owner: {type: string, description: Who saved it last; its runs are made while they hold report-admin over the scope}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+        covers: {type: string, description: '"Previous calendar month" and the like'}
+        next_send_at: {type: [string, "null"], format: date-time, description: null while disabled}
+        next_period: {type: string, description: '"December 2026": the period the next report covers'}
+        last_run: {oneOf: [{$ref: "#/components/schemas/ReportRun"}, {type: "null"}]}
+    ReportRun:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        definition_id: {type: string, format: uuid}
+        definition_name: {type: string}
+        type: {type: string}
+        period_start: {type: string, format: date}
+        period_end: {type: string, format: date}
+        send_at: {type: string, format: date-time}
+        late: {type: boolean}
+        status: {type: string, enum: [queued, generated, sent, partial, failed]}
+        error: {type: string}
+        generated_at: {type: [string, "null"], format: date-time}
+        data_sha256: {type: string}
+        template_version: {type: string}
+        archive_status: {type: string, enum: [pending, archived, failed]}
+        archive_error: {type: string}
+        archive_attempts: {type: integer}
+        archived_at: {type: [string, "null"], format: date-time}
+        archive_locked: {type: boolean}
+        archive_lock_until: {type: [string, "null"], format: date-time}
+        archive_destination_name: {type: string}
+        signature_key_id: {type: string, description: "<key name>/<version> that signed the manifest"}
+        pdf: {type: boolean, description: The signed manifest names a report.pdf}

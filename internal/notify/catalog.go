@@ -73,6 +73,7 @@ var descriptions = map[string]string{
 
 	ReportArchiveFailed:      "A scheduled report could not be signed or written to its archive destination after 10 attempts (about 8 hours).",
 	ReportVerificationFailed: "An archived report was refused: its report.json, PDF or manifest changed, or its signature does not verify (one message per report and day). Nothing of it is shown.",
+	ReportScopeRefused:       "A scheduled report was not made: whoever saved its definition last no longer holds report-admin (or admin) over its scope. The run fails; save the definition again with the scope, or narrow it.",
 }
 
 // IsOptIn reports whether an event type is opt-in.
