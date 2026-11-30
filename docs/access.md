@@ -21,6 +21,7 @@ sign-in mode* until revoked, so nothing is deleted.
 | `vault-approver` | Read, and approve or reject change requests **opened by someone else** |
 | `synthetic-editor` | Read, and create, edit, run, test and delete [synthetic monitoring](synthetic-monitoring.md) scenarios on the clusters in scope, using the existing credentials |
 | `security-admin` | Read, acknowledge and resolve runtime incidents, and create, edit and delete runtime exceptions on the clusters in scope ([Runtime detection](runtime-security.md#who-can-do-what)) |
+| `report-admin` | Read, and create, edit, enable, disable and preview [scheduled reports](reports.md) whose scope lies inside its own, view their archived reports and retry a failed archive |
 | `admin` | All of the above, plus grants, clusters and agents (and their probes), destinations, registries, Vault configuration, the synthetic host allowlist and credentials, and accepting changed target TLS names |
 
 Nobody sees a secret value: not the maker, not the approver, not an admin. A change request shows the keys,
@@ -49,6 +50,7 @@ Some objects belong to no cluster, so changing them needs a role with scope `all
 | Grants, destinations, registries, cluster enrollment and *Install probe*, where raw audit reports go, the Olympos database backup, the synthetic host allowlist and credentials | `admin` with scope `all` |
 | A synthetic scenario that runs on **all** clusters | `synthetic-editor` (or `admin`) with scope `all`; a scenario that runs on a label selector needs the role on every cluster the selector matches now |
 | A runtime exception for **all** clusters | `security-admin` (or `admin`) with scope `all`; an exception for a label selector needs the role on every cluster the selector matches now |
+| A scheduled report over **all** clusters | `report-admin` (or `admin`) with scope `all`; a report over a label selector needs the role through a grant whose scope contains the selector (`team=payments,env=prod` inside `team=payments`), and its owner must keep it for the report to be made ([Scheduled reports](reports.md#who-can-do-what)) |
 | Audit schedules, notification channels and routing | `operator` (or `admin`) with scope `all` |
 
 Destinations and notification channels are readable by every signed-in person (names, kinds, endpoints,
@@ -136,11 +138,13 @@ Notifications*. Failed sign-ins are summed per username and 10 minutes.
 ## Guests, disabled and deleted accounts
 
 - **Guests** (Entra B2B, `userType: Guest` or `#EXT#` in the UPN) cannot be given `vault-approver`,
-  `synthetic-editor`, `security-admin` or `admin`. Whatever grant they hold, they can never approve a change
-  request, edit a synthetic scenario, make a runtime exception or act as admin. An `admin` grant made by typed
+  `synthetic-editor`, `security-admin`, `report-admin` or `admin`. Whatever grant they hold, they can never
+  approve a change request, edit a synthetic scenario, make a runtime exception, make or view a scheduled report
+  or act as admin. An `admin` grant made by typed
   object ID (without Graph), or held by a member who later became a guest, still gives the other permissions
   of the role, but not admin, and it does not count as the last admin. (An editor attaches credentials that admins
-  created and sees the headers and bodies of credentialed steps. An exception silences runtime detection.)
+  created and sees the headers and bodies of credentialed steps. An exception silences runtime detection. A
+  report reaches people who may have no Olympos login.)
 - **Disabled or deleted accounts**: once a day Olympos asks Microsoft Graph about every person with a grant.
   Grants of accounts that are disabled or gone become **stale** and stop authorizing immediately. They stay
   visible in *Settings › Access* until revoked.

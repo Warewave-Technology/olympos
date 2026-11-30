@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -12,17 +13,32 @@ import (
 	"github.com/Warewave-Technology/olympos/internal/store"
 )
 
-// API serves archived reports. Global admins only until milestone F adds
-// the role report-admin and its scope rule.
+// API serves report definitions and runs (definitions_api.go) and the
+// archived reports, to report-admin and admin within their scope
+// (scope.go).
 type API struct {
+	DB      *store.DB
 	Archive *Archiver
 	Log     *slog.Logger
+	// Now is the clock (time.Now when nil).
+	Now func() time.Time
 }
 
 // Routes implements server.Module.
 func (a *API) Routes(r chi.Router) {
-	r.Get("/reports/runs/{id}/view", a.view)
-	r.Get("/reports/runs/{id}/pdf", a.pdf)
+	r.Route("/reports", func(r chi.Router) {
+		r.Use(httpx.RequireAny(authz.PermReportEdit))
+		r.Get("/definitions", a.listDefinitions)
+		r.Post("/definitions", a.createDefinition)
+		r.Get("/definitions/{id}", a.getDefinition)
+		r.Put("/definitions/{id}", a.updateDefinition)
+		r.Get("/preview", a.preview)
+		r.Get("/runs", a.listRuns)
+		r.Get("/runs/{id}", a.getRun)
+		r.Post("/runs/{id}/retry-archive", a.retryArchive)
+		r.Get("/runs/{id}/view", a.view)
+		r.Get("/runs/{id}/pdf", a.pdf)
+	})
 }
 
 // viewCSP lets the report page use what it is built from (inline CSS and
@@ -30,17 +46,21 @@ func (a *API) Routes(r chi.Router) {
 // a sandbox, whatever a name in the snapshot holds.
 const viewCSP = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'self'; base-uri 'none'; form-action 'none'"
 
-// open reads a verified archived run for a global admin, or answers.
+// open reads a verified archived run in the caller's scope, or answers: the
+// run's definition and its stored snapshot must lie inside the caller's
+// report-admin scope before the archive is read, and the archived snapshot
+// too once it is (a run outside the scope is not found).
 func (a *API) open(w http.ResponseWriter, r *http.Request) (*Archived, bool) {
-	if !httpx.Subject(r).CanGlobal(authz.PermAdmin) {
-		httpx.Forbidden(w, "")
-		return nil, false
-	}
-	id, ok := httpx.UUIDParam(w, r, "id")
+	run, ok := a.loadRun(w, r, a.DB, false)
 	if !ok {
 		return nil, false
 	}
+	id := run.ID
 	got, err := a.Archive.Open(r.Context(), id)
+	if err == nil && ScopeRefusal(httpx.Subject(r), got.Snapshot.Scope.Selector) != "" {
+		httpx.NotFound(w)
+		return nil, false
+	}
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		httpx.NotFound(w)
@@ -83,6 +103,8 @@ func (a *API) view(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	h.Set("Content-Security-Policy", viewCSP)
+	// The Reports page shows it in a frame (frame-ancestors 'self').
+	h.Set("X-Frame-Options", "SAMEORIGIN")
 	verifiedHeaders(h, got)
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(html)

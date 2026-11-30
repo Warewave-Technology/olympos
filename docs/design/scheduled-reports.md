@@ -422,12 +422,76 @@ and 13; spec §4 steps 4 and 6.
   matches it and the run's `data_sha256`. A refusal is logged and emits `report.verification_failed`, once per run and
   day; a destination or vault that does not answer is not a refusal (the view says so, no event). The endpoint is
   `GET /api/v1/reports/runs/{id}/view` (HTML, a sandboxing Content-Security-Policy) and `…/pdf` (the archived
-  `report.pdf`, verified the same way), for global admins until milestone F adds `report-admin`, the UI and the
-  *signature verified* column.
+  `report.pdf`, verified the same way), for global admins until milestone F, which adds `report-admin` (below).
 - **Left for later milestones.** F: the editor's archive destination (and whether it is required), the Archive tab,
   a retry of a failed archive (`archive_status` back to `pending`), the view in the UI. G: deliver a run once it is
   archived (or when its definition has no archive destination); the email's link to the archive; attach the archived, verified PDF rather than a new rendering. H: the archive in
   the lab e2e (Object Lock bucket) and the independent review.
+
+## UI and report-admin (milestone F, as built)
+
+Code: `internal/reports` (`scope.go`, `definitions.go`, `definitions_api.go`; the view endpoints in `archive_api.go`;
+the run-time check in `scheduler.go`), `internal/authz` (the role), migration `00040_report_admin.sql`, and
+`web/src/pages/reports/`. User guide: [`docs/reports.md`](../reports.md).
+
+- **The role.** `report-admin`: read in its scope (like `viewer`), and `PermReportEdit`: create, edit, enable,
+  disable and preview definitions, view and download their archived reports, retry a failed archive. `admin` has
+  it too. Never a guest's (refused at grant time, and a guest's grant gives none of it).
+- **The scope rule (spec §8).** A definition over `all` needs the role with scope `all`. A selector must lie
+  inside the scope of one grant that holds it (`authz.Scope.Within`, as for synthetic scenarios and runtime
+  exceptions, without their "names clusters in scope today" alternative: a report is made every period, long
+  after it was saved). The check is made when a definition is saved (its old and its new scope), previewed or
+  listed (one outside the scope is left out, or not found), and before an archived report is read (the run's
+  definition, the scope stored in its snapshot and, once it verifies, the archived snapshot's scope). A
+  definition narrowed later does not open the runs made over the wider scope.
+- **At run time [Claude Code's choice, milestone F; owner may overrule].** The owner (`owner_principal_id`) is
+  whoever saved the definition last. Before a run's snapshot is collected, the scheduler loads the owner's grants
+  in the install's sign-in mode and applies the same rule. When they no longer cover the scope (a grant revoked
+  or narrowed, an account disabled, stale or gone, the other sign-in mode, no owner) the run **fails at once**:
+  no snapshot, the reason in its `error`, and the new event `report.scope_refused` (routed like `backup.failed`).
+  The intersection was rejected: a report that quietly left clusters out would read as complete to people who
+  cannot tell. The definition stays enabled; the next period runs once someone with the scope saves it (so
+  becomes its owner) or the owner's grant is back. The refused period keeps no report (a failed run without a
+  snapshot is append-only, milestone C).
+- **The archive destination is required [Claude Code's choice].** A report is viewed from its archive only, so
+  one without a destination could never be seen in Olympos, and until delivery (G) not anywhere. The column stays
+  nullable for definitions made outside the API. A `report-admin` picks from the destinations an admin made.
+- **The API.** `GET/POST /reports/definitions` (the list carries the default thresholds), `GET/PUT
+  /reports/definitions/{id}` (all fields, `enabled` included; no delete, C made definitions permanent), `GET
+  /reports/preview?definition=<JSON>`, `GET /reports/runs[?definition=]`, `GET /reports/runs/{id}`, `POST
+  /reports/runs/{id}/retry-archive`, and E's `…/view` and `…/pdf`, now for `report-admin` in scope. Every route
+  needs the role (`RequireAny`). Thresholds are stored as the keys that differ from the defaults, each checked
+  (percentages 0–100, counts ≥ 0, Act never before Watch). Names have no control characters (from G they are
+  email subjects). Enabling a definition again, or changing its cadence, day, time or time zone, sets
+  `schedule_from` to now, so the periods in between are not made afterwards. Activity: `report.created`,
+  `report.edited` (with the changed fields), `report.enabled`, `report.disabled`, `report.archive_retried`.
+- **No send-test endpoint.** Nothing is sent before milestone G, which adds *Send test to me* with delivery.
+- **Retry.** A failed archive goes back to `pending` with its attempts at 0 and no retry time; the signed manifest
+  and its destination, once set, stay (E's trigger), so the retry writes the same bytes. `report.archive_failed`
+  is keyed per failed round, so a retry that fails again alerts again.
+- **The preview** collects a snapshot for the definition as typed (no ID, no previous run) for its last full
+  period, in a read-only repeatable-read transaction, and renders it like the view (same sandboxing CSP). It is
+  not stored, signed or archived. It is a GET with the definition in the query, so that the editor can frame it;
+  it changes nothing.
+- **The UI.** *Reports* after Monitoring, shown to `report-admin` and `admin` only, with *Schedules* (name,
+  saved by, type, scope with its cluster count, schedule, last report, next) and *Archive* (generated, report,
+  period, signature, archive, View / PDF / Retry archive). The editor follows the mockup: type cards with
+  Availability and Platform as *Later*, name, process owner, scope chips with the live count (from the clusters
+  the user can read), cadence, day, time, time zone, the covered period and the next report (computed in the
+  browser as the server does), the thresholds of the type's areas (Runtime marked draft), the archive
+  destination, and *Preview* in a dialog. The archived view asks the view endpoint first and shows *Signature
+  verified* from its headers, then frames the same endpoint with `sandbox` (the SPA's own CSP would block the
+  report's inline styles in a `srcdoc`); the server's page allows framing by Olympos only. Recipients, email and
+  Slack controls are **left out** of the editor and the tables until G; a *Delivery* card says so.
+- **B's fields.** The backup wizard sets *Target RPO* in hours (empty: 1.5 × the longest interval; the saved
+  job's effective value is shown), the scenario editor *Tier* and *SLO target*.
+- **Not in this milestone.** The *size* column of the archive mockup (the archive's size is not stored), and
+  the *signature verified* state in the archive list: verifying means reading every archive, so the list shows
+  *Signed* and the view verifies, every time. Screenshots for the docs come with the lab e2e (H).
+- **Left for G:** recipients (addresses in the allowed domains, local users), email + PDF and Slack toggles, the
+  sender note and *Send test to me* in the editor; the delivery column of both tables; deliver a run once archived.
+  **Left for H:** the lab e2e (a report-admin scoped to a team in the lab, the archive on the Object Lock bucket),
+  the docs screenshots, and the independent review of the files above.
 
 ## Milestones
 

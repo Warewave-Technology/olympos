@@ -14,6 +14,7 @@ screenshot, no Azure account needed.
 | [ClickHouse backups](clickhouse-backups.md) | Native or logical: what each keeps, what a native backup needs (versions, egress, trust, privileges), incrementals, limits |
 | [Restoring Olympos itself](restore-olympos.md) | Recovering the server from its `olympos-self` backup |
 | [Synthetic monitoring](synthetic-monitoring.md) | Scenarios that run from inside every cluster: the probe, the host allowlist, credentials, results, alerts, roles |
+| [Scheduled reports](reports.md) | Weekly, monthly and quarterly summaries for leadership: who may make them (`report-admin` and its scope rule), the editor, the signed archive, viewing and retrying |
 | [Runtime detection](runtime-security.md) | Falco in every node, opt-in per cluster: sensors, rules, incidents, what leaves the cluster, exceptions, the process baseline, roles |
 | [Runbook: Vault break-glass](runbooks/vault-break-glass.md) | When Olympos' Vault access is lost or must be bypassed |
 

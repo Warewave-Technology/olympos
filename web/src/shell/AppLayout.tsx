@@ -18,6 +18,8 @@ const NAV = [
   { to: '/audit', label: 'Audit', also: '/activity' },
   { to: '/security', label: 'Security' },
   { to: '/monitoring', label: 'Monitoring' },
+  // Everything under Reports needs report-admin (or admin), so the entry is shown only to them.
+  { to: '/reports', label: 'Reports', perm: 'report_edit' },
   { to: '/settings', label: 'Settings' },
 ] as const;
 
@@ -115,7 +117,7 @@ export function AppLayout() {
         <nav id="sidebar" className={`sidebar${menuOpen ? ' open' : ''}`} aria-label="Main">
           <Brand />
           <div className="nav">
-            {NAV.map((n) => (
+            {NAV.filter((n) => !('perm' in n) || can(me, n.perm)).map((n) => (
               <Link
                 key={n.to}
                 to={n.to}

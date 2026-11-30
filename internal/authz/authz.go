@@ -31,10 +31,15 @@ const (
 	// and triages runtime incidents (docs/design/runtime-security.md ›
 	// Roles). An exception for all clusters needs it with scope all.
 	RoleSecurityAdmin Role = "security-admin"
+	// RoleReportAdmin creates and edits scheduled report definitions and
+	// views their archived reports (docs/design/scheduled-reports.md §8). A
+	// report's scope must lie inside the scope of the grant; an all-cluster
+	// report needs it with scope all.
+	RoleReportAdmin Role = "report-admin"
 )
 
 // Roles lists every valid role.
-var Roles = []Role{RoleViewer, RoleOperator, RoleVaultMaker, RoleVaultApprover, RoleAdmin, RoleSyntheticEditor, RoleSecurityAdmin}
+var Roles = []Role{RoleViewer, RoleOperator, RoleVaultMaker, RoleVaultApprover, RoleAdmin, RoleSyntheticEditor, RoleSecurityAdmin, RoleReportAdmin}
 
 // ParseRole validates a role string.
 func ParseRole(s string) (Role, error) {
@@ -72,6 +77,11 @@ const (
 	// exception for all clusters needs it with scope all; one with a
 	// selector needs it on every cluster the selector matches.
 	PermRuntimeExceptions
+	// PermReportEdit: create, edit, enable and disable report definitions,
+	// preview them, view their archived reports and retry a failed archive.
+	// A report for all clusters needs it with scope all; one with a selector
+	// needs it through a grant whose scope contains the selector.
+	PermReportEdit
 )
 
 var rolePerms = map[Role][]Permission{
@@ -79,9 +89,10 @@ var rolePerms = map[Role][]Permission{
 	RoleOperator:        {PermRead, PermOperate, PermRuntimeTriage},
 	RoleVaultMaker:      {PermRead, PermVaultMake},
 	RoleVaultApprover:   {PermRead, PermVaultApprove},
-	RoleAdmin:           {PermRead, PermOperate, PermVaultMake, PermVaultApprove, PermAdmin, PermSyntheticEdit, PermRuntimeTriage, PermRuntimeExceptions},
+	RoleAdmin:           {PermRead, PermOperate, PermVaultMake, PermVaultApprove, PermAdmin, PermSyntheticEdit, PermRuntimeTriage, PermRuntimeExceptions, PermReportEdit},
 	RoleSyntheticEditor: {PermRead, PermSyntheticEdit},
 	RoleSecurityAdmin:   {PermRead, PermRuntimeTriage, PermRuntimeExceptions},
+	RoleReportAdmin:     {PermRead, PermReportEdit},
 }
 
 // IssuerLocal is the issuer of local users; their subject is the local
@@ -210,6 +221,11 @@ func (s *Subject) permAllowed(p Permission) bool {
 	}
 	// An exception silences detection: not for guests either.
 	if p == PermRuntimeExceptions && s.Principal.IsGuest() {
+		return false
+	}
+	// A report reaches people without an Olympos login: a guest does not
+	// choose what it covers.
+	if p == PermReportEdit && s.Principal.IsGuest() {
 		return false
 	}
 	// Nor admin: granting it to a guest is refused, but a grant by typed

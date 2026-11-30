@@ -39,10 +39,14 @@ type Definition struct {
 	ProcessOwner  string
 	Enabled       bool
 	ScheduleFrom  time.Time
+	// Owner saved the definition last: its runs are made only while the
+	// owner holds report-admin over the scope (scope.go). Nil for one made
+	// outside the API.
+	Owner *uuid.UUID
 }
 
 const definitionColumns = `id, name, type, scope_selector, cadence, send_day, send_time, timezone, thresholds,
-	process_owner, enabled, schedule_from`
+	process_owner, enabled, schedule_from, owner_principal_id`
 
 func scanDefinition(row pgx.Row) (*Definition, error) {
 	var d Definition
@@ -50,7 +54,7 @@ func scanDefinition(row pgx.Row) (*Definition, error) {
 	var sendDay int
 	var thresholds []byte
 	if err := row.Scan(&d.ID, &d.Name, &d.Type, &d.ScopeSelector, &cadence, &sendDay, &sendTime, &tz, &thresholds,
-		&d.ProcessOwner, &d.Enabled, &d.ScheduleFrom); err != nil {
+		&d.ProcessOwner, &d.Enabled, &d.ScheduleFrom, &d.Owner); err != nil {
 		return nil, err
 	}
 	var err error

@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/Warewave-Technology/olympos/internal/notify"
 	"github.com/Warewave-Technology/olympos/internal/schedule"
 	"github.com/Warewave-Technology/olympos/internal/store"
 )
@@ -41,6 +42,10 @@ type Scheduler struct {
 	// Archive signs and archives the generated runs (archive.go); nil:
 	// nothing is archived.
 	Archive *Archiver
+	// Issuer is the install's sign-in mode's issuer (authz.EntraIssuer or
+	// authz.IssuerLocal): a run is made only while the definition's owner,
+	// in that mode, holds report-admin over its scope (scope.go).
+	Issuer string
 }
 
 func (s *Scheduler) now() time.Time {
@@ -176,7 +181,17 @@ func (s *Scheduler) generate(ctx context.Context, now time.Time) error {
 			if now.Before(ReadyAt(q.run)) {
 				continue
 			}
-			err = s.generateRun(ctx, def, q.run, now)
+			refused, rerr := s.refuse(ctx, def, q.run)
+			if refused {
+				if rerr != nil {
+					errs = append(errs, fmt.Errorf("report run %s: %w", q.run.ID, rerr))
+				}
+				continue
+			}
+			err = rerr
+			if err == nil {
+				err = s.generateRun(ctx, def, q.run, now)
+			}
 		}
 		if err == nil {
 			continue
@@ -196,6 +211,45 @@ func (s *Scheduler) generate(ctx context.Context, now time.Time) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// refuse fails a run at once, with report.scope_refused, when the
+// definition's owner no longer holds report-admin over its scope: a report
+// that silently covered fewer clusters would read as complete, and one that
+// covered them all would show data outside anyone's grant. The definition
+// stays enabled; the next period's run is made once someone with the scope
+// saves it (and so becomes its owner) or the owner's grant is back.
+func (s *Scheduler) refuse(ctx context.Context, def *Definition, run Run) (bool, error) {
+	msg, err := OwnerRefusal(ctx, s.DB, def.Owner, s.Issuer, def.ScopeSelector)
+	if err != nil || msg == "" {
+		return false, err
+	}
+	period := run.Period.Start.Format(time.DateOnly) + " – " + run.Period.Last().Format(time.DateOnly)
+	err = store.Tx(ctx, s.DB, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE report_runs SET status = 'failed', attempts = attempts + 1, error = $2 WHERE id = $1 AND status = 'queued'`,
+			run.ID, clip(msg, 500))
+		if err != nil || tag.RowsAffected() == 0 {
+			return err
+		}
+		return notify.Emit(ctx, tx, notify.Event{
+			Type:  notify.ReportScopeRefused,
+			Key:   notify.ReportScopeRefused + ":" + run.ID.String(),
+			Title: "A report was not made: " + def.Name + ", " + period,
+			Link:  "/reports?definition=" + def.ID.String(),
+			Fields: map[string]string{
+				"report": def.Name,
+				"period": period,
+				"scope":  def.ScopeSelector,
+				"reason": "whoever saved the definition last no longer holds report-admin over its scope",
+			},
+			Payload: map[string]any{"run_id": run.ID.String(), "definition_id": def.ID.String()},
+		})
+	})
+	if err != nil {
+		return true, err
+	}
+	s.Log.Warn("report run refused: the owner's scope", "run_id", run.ID, "definition_id", def.ID, "reason", msg)
+	return true, nil
 }
 
 // ReadyAt is when a run's snapshot can be collected: at its send time, but

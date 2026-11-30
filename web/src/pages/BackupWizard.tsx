@@ -54,6 +54,8 @@ interface Form {
   monthly: string;
   notifyChannelId: string;
   notifyOnSuccess: boolean;
+  /** Target RPO in hours; '' for the default (1.5 × the longest interval of the schedule), what scheduled reports measure. */
+  rpo: string;
   /** ClickHouse: '' until chosen on a new job, which then follows the server (Native when it can). */
   method: '' | Method;
   incremental: Incremental;
@@ -67,6 +69,14 @@ const browserTz = (() => {
   }
 })();
 
+/** Seconds as hours for the RPO field: "24", "1.5". */
+function hours(seconds: number): string {
+  return String(Math.round((seconds / 3600) * 100) / 100);
+}
+
+/** The RPO field's limits, as the API's (60 seconds to 400 days). */
+const RPO_MAX_HOURS = 400 * 24;
+
 function parseRef(ref: string): { kv: string; secret: string } {
   const m = /^kv:\/\/([^/]+)\/(.+)$/.exec(ref);
   return m ? { kv: m[1], secret: m[2] } : { kv: '', secret: '' };
@@ -74,7 +84,7 @@ function parseRef(ref: string): { kv: string; secret: string } {
 
 function initialForm(job?: BackupJob): Form {
   if (!job) {
-    return { source: 'keyvault_ref', kvName: '', secretName: '', username: '', databases: [], destinationId: '', groupId: '', cron: '0 2 * * *', custom: false, timezone: browserTz, daily: '14', weekly: '8', monthly: '12', notifyChannelId: '', notifyOnSuccess: false, method: '', incremental: '' };
+    return { source: 'keyvault_ref', kvName: '', secretName: '', username: '', databases: [], destinationId: '', groupId: '', cron: '0 2 * * *', custom: false, timezone: browserTz, daily: '14', weekly: '8', monthly: '12', notifyChannelId: '', notifyOnSuccess: false, rpo: '', method: '', incremental: '' };
   }
   const r = parseRef(job.credential.ref);
   const dbs = (job.engine_options?.databases as string[] | undefined) ?? [];
@@ -94,6 +104,7 @@ function initialForm(job?: BackupJob): Form {
     monthly: String(job.retention.monthly),
     notifyChannelId: job.notify_channel_id ?? '',
     notifyOnSuccess: !!job.notify_on_success,
+    rpo: job.target_rpo_seconds ? hours(job.target_rpo_seconds) : '',
     // existing jobs without a method are logical
     method: job.engine_options?.method === 'native' ? 'native' : 'logical',
     incremental: job.engine_options?.incremental === 'weekly_full_daily' ? 'weekly_full_daily' : '',
@@ -283,6 +294,10 @@ function Wizard({ target, job, crumbs }: { target: Target; job?: BackupJob; crum
         const n = Number(f[k]);
         if (!Number.isInteger(n) || n < 0 || n > 1000) e[k] = 'Use a whole number from 0 to 1000.';
       }
+      if (f.rpo.trim() !== '') {
+        const h = Number(f.rpo);
+        if (!Number.isFinite(h) || h * 3600 < 60 || h > RPO_MAX_HOURS) e.target_rpo_seconds = `Hours from 0.02 (one minute) to ${RPO_MAX_HOURS} (400 days), or empty for the default.`;
+      }
     }
     return e;
   };
@@ -334,6 +349,7 @@ function Wizard({ target, job, crumbs }: { target: Target; job?: BackupJob; crum
     retention: { daily: Number(f.daily), weekly: Number(f.weekly), monthly: Number(f.monthly) },
     notify_channel_id: f.notifyChannelId || null,
     notify_on_success: f.notifyOnSuccess,
+    target_rpo_seconds: f.rpo.trim() === '' ? null : Math.round(Number(f.rpo) * 3600),
   });
 
   const save = useAction<BackupJob>();
@@ -901,6 +917,21 @@ function Wizard({ target, job, crumbs }: { target: Target; job?: BackupJob; crum
                     'This schedule never runs.'
                   )}
                 </div>
+                <div style={{ marginTop: 12 }}>
+                <Field
+                  label="Target RPO (hours)"
+                  htmlFor="w-rpo"
+                  error={fe('target_rpo_seconds')}
+                  hint={
+                    <>
+                      The longest gap between two recovery points this database may have; scheduled reports count it as RPO met or missed. Empty: 1.5 × the longest interval of the schedule
+                      {savedJob?.effective_target_rpo_seconds && !f.rpo.trim() ? ` (${hours(savedJob.effective_target_rpo_seconds)} h for the saved schedule)` : ''}.
+                    </>
+                  }
+                >
+                  <input className="in" style={{ maxWidth: 200 }} inputMode="decimal" placeholder="default" {...aria('w-rpo', fe('target_rpo_seconds'), true)} value={f.rpo} onChange={(e) => set('rpo', e.target.value)} />
+                </Field>
+                </div>
                 </div>
               </div>
 
@@ -1017,6 +1048,8 @@ function Wizard({ target, job, crumbs }: { target: Target; job?: BackupJob; crum
                 <dd>
                   {f.daily} daily · {f.weekly} weekly · {f.monthly} monthly
                 </dd>
+                <dt>Target RPO</dt>
+                <dd>{f.rpo.trim() ? `${f.rpo.trim()} h` : <span className="muted">default: 1.5 × the longest interval of the schedule</span>}</dd>
                 <dt>Notify</dt>
                 <dd className="mono">
                   {channel ? channel.name : 'default routing'}

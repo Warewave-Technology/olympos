@@ -146,9 +146,13 @@ var ErrGuestSyntheticEditor = errors.New("synthetic-editor cannot be granted to 
 // guest: its exceptions silence runtime detection.
 var ErrGuestSecurityAdmin = errors.New("security-admin cannot be granted to guest accounts")
 
+// ErrGuestReportAdmin is returned when report-admin is granted to a guest:
+// its reports reach people without an Olympos login.
+var ErrGuestReportAdmin = errors.New("report-admin cannot be granted to guest accounts")
+
 // CreateGrant inserts a grant after validating the role/guest rules.
 func CreateGrant(ctx context.Context, q store.Querier, principal Principal, role Role, scope Scope, grantedBy *uuid.UUID) (uuid.UUID, error) {
-	if (role == RoleVaultApprover || role == RoleAdmin || role == RoleSyntheticEditor || role == RoleSecurityAdmin) && principal.IsGuest() {
+	if (role == RoleVaultApprover || role == RoleAdmin || role == RoleSyntheticEditor || role == RoleSecurityAdmin || role == RoleReportAdmin) && principal.IsGuest() {
 		switch role {
 		case RoleVaultApprover:
 			return uuid.Nil, ErrGuestApprover
@@ -156,6 +160,8 @@ func CreateGrant(ctx context.Context, q store.Querier, principal Principal, role
 			return uuid.Nil, ErrGuestSyntheticEditor
 		case RoleSecurityAdmin:
 			return uuid.Nil, ErrGuestSecurityAdmin
+		case RoleReportAdmin:
+			return uuid.Nil, ErrGuestReportAdmin
 		}
 		// Admin is refused for guests at check time as well (permAllowed),
 		// for grants whose principal was not known to be a guest here.

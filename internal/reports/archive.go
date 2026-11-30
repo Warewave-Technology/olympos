@@ -392,8 +392,9 @@ func (a *Archiver) failed(ctx context.Context, p pending, cause error, now time.
 		}
 		a.Log.Error("report archive failed", "run_id", p.id, "definition_id", p.def, "attempts", attempts, "err", msg)
 		return notify.Emit(ctx, tx, notify.Event{
-			Type:  notify.ReportArchiveFailed,
-			Key:   notify.ReportArchiveFailed + ":" + p.id.String(),
+			Type: notify.ReportArchiveFailed,
+			// Once per failed round: a retry (Reports › Archive) starts another.
+			Key:   notify.ReportArchiveFailed + ":" + p.id.String() + ":" + now.UTC().Format(time.RFC3339Nano),
 			Title: "A report could not be archived: " + p.start.Format(time.DateOnly) + " to " + p.last.Format(time.DateOnly),
 			Link:  "/reports?run=" + p.id.String(),
 			Fields: map[string]string{

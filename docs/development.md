@@ -112,7 +112,9 @@ which runtime sockets it may use), or what a scheduled report holds and shows, w
 Olympos login (`internal/reports/collect.go`, `snapshot.go`, `summary.go`, `render.go`, `pdf.go` and `templates/`), and
 how a report is signed, archived and verified (`internal/reports/archive.go`, `archive_api.go`, the write-once trigger
 of `internal/store/migrations/00039_report_archive.sql`, and `deploy/bicep/keyvault.bicep`, which grants the
-server its signing keys).
+server its signing keys), and who decides what a report covers (`internal/reports/scope.go`, the scope rule of
+`report-admin`; `definitions.go` and `definitions_api.go`, the endpoints that apply it; `scheduler.go`, which checks
+the owner's scope before each run; `internal/store/migrations/00040_report_admin.sql`, the role).
 CI labels such pull requests `security-model`. Such a release:
 
 1. ships at least one release candidate, and its latest RC contains every one of those commits. `release.yml`

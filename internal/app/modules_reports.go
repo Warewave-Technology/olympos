@@ -9,7 +9,8 @@ import (
 // Scheduled reports (docs/design/scheduled-reports.md): the nightly metrics
 // rollup into metrics_daily and the scheduler that makes the report runs,
 // their snapshots and their signed archives, each on the leader of its lock;
-// and the view of an archived report.
+// and the Reports endpoints (definitions, runs, the archived view) for
+// report-admin.
 func init() {
 	Register(func(d *Deps) (Wiring, error) {
 		log := d.Log.With("component", "reports")
@@ -22,9 +23,9 @@ func init() {
 			RetentionYears: d.Cfg.Reports.ArchiveRetentionYears, Log: log,
 			PDF: (&reports.PDF{Typst: d.Cfg.Reports.TypstBin}).RenderPDF}
 		svc := &reports.Service{DB: d.DB, Log: log, SyntheticAggregateRetention: d.Cfg.Synthetic.AggregateRetention}
-		sched := &reports.Scheduler{DB: d.DB, Log: log, Archive: archive}
+		sched := &reports.Scheduler{DB: d.DB, Log: log, Archive: archive, Issuer: issuerOf(d.Cfg)}
 		return Wiring{
-			Modules: []server.Module{&reports.API{Archive: archive, Log: log}},
+			Modules: []server.Module{&reports.API{DB: d.DB, Archive: archive, Log: log}},
 			Workers: []Worker{svc.Run, sched.Run},
 		}, nil
 	})

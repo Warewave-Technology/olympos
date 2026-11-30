@@ -178,11 +178,13 @@ runtime:
 | `operator` | viewer + run/configure backups, audits, scans, notification routing |
 | `vault-maker` | Open change requests on vaults in scope |
 | `vault-approver` | Approve/reject change requests **opened by someone else** |
+| `report-admin` (v0.6) | viewer + create, edit, enable/disable and preview report definitions, view their archived reports, retry a failed archive, all within scope (`docs/design/scheduled-reports.md`) |
 | `admin` | Everything incl. grants, clusters, destinations, vault configure. Does **not** bypass maker/checker. |
 
 - **Scope**: `all` or a cluster label selector (e.g. `env=prod`). Cluster labels are set in Olympos (Settings › Clusters).
 - Rules:
-  - `vault-approver` MUST NOT be granted to guest accounts (`userType=Guest` / UPN contains `#EXT#`).
+  - `vault-approver` MUST NOT be granted to guest accounts (`userType=Guest` / UPN contains `#EXT#`). Nor `report-admin`: its reports reach people without an Olympos login.
+  - A report's scope never exceeds its owner's (v0.6): `all` needs `report-admin` or `admin` with scope `all`; a selector must lie inside the scope of one of the owner's `report-admin` or `admin` grants (`env=prod,team=a` inside `team=a`), checked at save, preview and view. The owner is whoever saved the definition last; each run checks the owner's grants again and fails with `report.scope_refused` when they no longer cover the scope.
   - Every grant change emits `grant.changed` (Slack) and an audit row.
   - Daily job: principals with `accountEnabled=false` or deleted in Entra → grant marked **stale**, `grant.stale` event. Stale grants do not authorize.
   - Bootstrap admins from config (entra mode) are only applied while no person of the tenant has ever held a grant. Local mode: the first admin comes from `olympos-server user create --admin`.
@@ -502,7 +504,8 @@ metrics_rollups(source, day pk, rolled_at)             -- the days each source r
 report_definitions(id, name, type[executive|backups|security], scope_selector, cadence[weekly|monthly|quarterly],
                    send_day, send_time, timezone, thresholds jsonb, process_owner, owner_principal_id, enabled,
                    schedule_from, deleted_at, archive_destination_id null)
-                                                       -- never deleted; delivery columns: milestone G
+                                                       -- never deleted; owner_principal_id = who saved it last
+                                                       -- (the scope rule, §3.2); delivery columns: milestone G
 report_runs(id, definition_id, period_start, period_end, send_at, late, status[queued|generated|sent|partial|failed],
             attempts, error, snapshot bytea, data_sha256, template_version, generated_at,
             archive_status[pending|archived|failed], archive_destination_id, archive_path, manifest bytea,
@@ -755,7 +758,7 @@ Design and decisions: `docs/design/runtime-security.md`. Constraints (MUST):
 ## 14. Notifications
 
 - Slack app (bot token in Key Vault, `chat:write` scope). Channel objects defined once, reused by any module.
-- **Event catalog** (v1): `backup.failed`, `backup.partial`, `backup.missed`, `backup.succeeded` (opt-in), `cr.opened`, `cr.approved`, `cr.rejected`, `cr.expired`, `cr.failed`, `restore.requested`, `restore.approved`, `restore.rejected`, `restore.started`, `restore.succeeded`, `restore.failed`, `restore.break_glass` (v0.2, §10.4), `vault.unmanaged_write`, `audit.new_findings`, `vuln.critical`, `agent.offline`, `agent.online`, `grant.changed`, `grant.stale`, `sas.expiring`, and for synthetic monitoring (v0.3, §4.6) `synthetic.failing`, `synthetic.critical`, `synthetic.recovered`, `probe.offline`, `probe.online`, `synthetic.credential_expiring` (14 and 3 days), `synthetic.credential_broken` and `synthetic.credential_restored` (one per credential that cannot be resolved, and when it resolves again; routed like `synthetic.credential_expiring` on upgrade), `synthetic.allowlist_changed` (routed like `grant.changed` on upgrade), for local accounts (v0.5, §3.0) `auth.login`, `auth.login_failed` (summed per username and 10 minutes), `auth.locked`, `auth.mode_changed`, `user.created`, `user.invite_reissued`, `user.password_reset`, `user.mfa_reset`, `user.disabled`, `user.enabled`, `user.unlocked`, `user.stale`, `user.recovery_codes_regenerated`, `user.recovery_code_used` (all routed like `grant.changed` on upgrade), and for runtime detection (v0.5, §13.7) `runtime.incident_opened` and `runtime.incident_escalated` (Critical and High only, one per incident and severity; routed like `vuln.critical` on upgrade), `runtime.sensor_degraded` and `runtime.sensor_recovered` (a node not running for 10 min or dropping; routed like `agent.offline`), `runtime.exception_changed` (routed like `grant.changed`), `runtime.baseline_ready` (one per cluster and day, not routed by default), and for scheduled reports (v0.6) `report.archive_failed` (a report not signed or archived after 10 attempts) and `report.verification_failed` (an archived report refused, one per report and day), both routed like `backup.failed` on upgrade.
+- **Event catalog** (v1): `backup.failed`, `backup.partial`, `backup.missed`, `backup.succeeded` (opt-in), `cr.opened`, `cr.approved`, `cr.rejected`, `cr.expired`, `cr.failed`, `restore.requested`, `restore.approved`, `restore.rejected`, `restore.started`, `restore.succeeded`, `restore.failed`, `restore.break_glass` (v0.2, §10.4), `vault.unmanaged_write`, `audit.new_findings`, `vuln.critical`, `agent.offline`, `agent.online`, `grant.changed`, `grant.stale`, `sas.expiring`, and for synthetic monitoring (v0.3, §4.6) `synthetic.failing`, `synthetic.critical`, `synthetic.recovered`, `probe.offline`, `probe.online`, `synthetic.credential_expiring` (14 and 3 days), `synthetic.credential_broken` and `synthetic.credential_restored` (one per credential that cannot be resolved, and when it resolves again; routed like `synthetic.credential_expiring` on upgrade), `synthetic.allowlist_changed` (routed like `grant.changed` on upgrade), for local accounts (v0.5, §3.0) `auth.login`, `auth.login_failed` (summed per username and 10 minutes), `auth.locked`, `auth.mode_changed`, `user.created`, `user.invite_reissued`, `user.password_reset`, `user.mfa_reset`, `user.disabled`, `user.enabled`, `user.unlocked`, `user.stale`, `user.recovery_codes_regenerated`, `user.recovery_code_used` (all routed like `grant.changed` on upgrade), and for runtime detection (v0.5, §13.7) `runtime.incident_opened` and `runtime.incident_escalated` (Critical and High only, one per incident and severity; routed like `vuln.critical` on upgrade), `runtime.sensor_degraded` and `runtime.sensor_recovered` (a node not running for 10 min or dropping; routed like `agent.offline`), `runtime.exception_changed` (routed like `grant.changed`), `runtime.baseline_ready` (one per cluster and day, not routed by default), and for scheduled reports (v0.6) `report.archive_failed` (a report not signed or archived after 10 attempts) and `report.verification_failed` (an archived report refused, one per report and day), both routed like `backup.failed` on upgrade, and `report.scope_refused` (a run not made because its owner no longer holds `report-admin` over its scope; routed like `backup.failed`).
 - Synthetic alerts send one message when an alert opens and one when it resolves, grouped per scenario in one pass; a scenario can name its own channel and critical channel. Messages never carry a credential or a response body.
 - Routing: `notification_routes(event_type → channel)`; jobs/schedules can override with their own channel.
 - **Transactional outbox**: events written in the same DB transaction as the state change; a dispatcher delivers with retries + backoff. At-least-once; messages carry an idempotency key.
@@ -804,6 +807,9 @@ Design and decisions: `docs/design/runtime-security.md`. Constraints (MUST):
 | `monitoring-editor.html` | Scenario editor: steps, assertions, extracts, credentials, allowlist hints, store response excerpts, schedule, runs on + exclude, alerting, test run | §4.6 |
 | `monitoring-run.html` | Run detail: per-step waterfall, assertions, redacted excerpt, Copy as curl | §4.6 |
 | `settings-synthetic.html` | Host allowlist with *check a host*, always-denied note, credentials with bound hosts and expiry | §4.6 |
+| `reports-list.html` | Reports (v0.6, after Monitoring, `report-admin` and `admin` only): *Schedules* (name, type, scope with cluster count, schedule, last report, next) and *Archive* (generated, period, signature, archive, View / PDF, retry a failed archive). Delivery columns come with milestone G | `docs/design/scheduled-reports.md` |
+| `reports-editor.html` | Report editor: type cards (Availability and Platform "Later"), name, scope chips with the live cluster count, schedule (cadence, day, time, time zone, covered period, next report), thresholds, process owner, archive destination (required), *Preview* from live data. Recipients, email and Slack come with milestone G | `docs/design/scheduled-reports.md` |
+| `report-executive.html`, `report-backups.html`, `report-security.html` | The archived report view: the server's page from the verified archive, in a sandboxed frame, with *Signature verified* and *Download PDF* | `docs/design/scheduled-reports.md` |
 | `logo.html` + `logo*.svg`, `app-icon.svg` | Brand sheet and logo files | §15 |
 
 - Mockups are **static visual references**: match layout, hierarchy, copy and tokens; sample data is illustrative. Build real components from the tokens below, not by copying mockup markup.
@@ -864,7 +870,10 @@ GET    /api/v1/synthetic/scenarios      POST   GET /{id}   PUT   PATCH   DELETE 
 GET    /api/v1/synthetic/allowlist      POST   DELETE /{id}   POST /check
 GET    /api/v1/synthetic/credentials    POST   PUT /{id}   DELETE /{id}
 POST   /api/v1/clusters/{id}/probe-token  (Install probe)   DELETE /api/v1/clusters/{id}/probe  (revoke the probe)
-GET    /api/v1/reports/runs/{id}/view  (an archived report as HTML, from its verified archive only; admin)   GET /{id}/pdf
+GET    /api/v1/reports/definitions  POST   GET /{id}   PUT /{id}  (report-admin or admin in scope; never deleted)
+GET    /api/v1/reports/preview?definition=  (live data, not signed or archived)
+GET    /api/v1/reports/runs   GET /{id}   POST /{id}/retry-archive
+GET    /api/v1/reports/runs/{id}/view  (an archived report as HTML, from its verified archive only)   GET /{id}/pdf
 ```
 - Authorization enforced in middleware + per-handler scope checks (cluster labels). 403 responses never leak object existence outside scope.
 
@@ -909,6 +918,7 @@ GET    /api/v1/reports/runs/{id}/view  (an archived report as HTML, from its ver
 - [ ] A report snapshot holds names and aggregate numbers only: canary secrets, credentials and command lines in every table the collector reads never reach the snapshot JSON, the HTML or the PDF (`TestSnapshotFromRawTables`); a report's scope holds no other cluster's data (`TestSnapshotScope`).
 - [ ] The report PDF is rendered by Typst from the snapshot as data, never as Typst source: names with Typst markup and code print as they are (`TestPDFHostileNames`); the templates call no `eval` and read nothing but their data and logo (`TestPDFTemplatesAreClosed`); Typst reads no file outside its private directory, downloads nothing and is stopped at its time limit (`TestPDFSandbox`); the same snapshot gives the same PDF, and the HTML and the PDF carry the same numbers (`TestPDFDeterministic`, `TestPDFMatchesHTML`).
 - [ ] An archived report is signed with `olympos-report-signing` and viewed from its archive only: a changed `report.json`, `report.pdf` or manifest, a wrong signature, another key or another run's archive is refused and shows nothing (`TestVerifyArchiveRefuses`, `TestArchiveAndView`); a view after the data changed shows the archived numbers (`TestArchiveAndView`); on S3 with Object Lock every archived object is locked for the `report` tier (`TestArchiveS3ObjectLock`).
+- [ ] A `report-admin` scoped to `team=payments` cannot create, widen, preview or view a report over all clusters or outside `team=payments`, and its report holds no other cluster's data; when the owner's scope shrinks the next run fails with `report.scope_refused` and holds nothing (`TestReportAdminScope`); `report-admin` is never a guest's (`TestReportAdminGuest`); every route refuses a reader without the role and leaks no report outside the scope (`TestAuthzMatrix`).
 
 ---
 

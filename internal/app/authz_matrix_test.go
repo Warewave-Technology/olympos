@@ -38,9 +38,9 @@ const matrixTenant = "00000000-0000-0000-0000-0000000000aa"
 // TestAuthzMatrix (F11) walks EVERY /api/v1 route of the production module
 // wiring and calls it as:
 //   - a principal without grants: never 2xx (403 at the session check);
-//   - a viewer scoped to env=other: never 2xx on an object of the env=prod
-//     cluster and never a write; lists may answer 200 but must not leak
-//     the prod objects;
+//   - a viewer (and report-admin) scoped to env=other: never 2xx on an
+//     object of the env=prod cluster and never a write; lists may answer
+//     200 but must not leak the prod objects;
 //   - a viewer scoped to env=prod (missing role): never 2xx on a write.
 func TestAuthzMatrix(t *testing.T) {
 	db := testutil.DB(t)
@@ -82,7 +82,7 @@ func TestAuthzMatrix(t *testing.T) {
 		return ""
 	}
 	nobody := principal("nobody")
-	outside := principal("outside", "viewer@env=other")
+	outside := principal("outside", "viewer@env=other", "report-admin@env=other")
 	inside := principal("inside", "viewer@env=prod")
 
 	type route struct{ method, pattern string }
@@ -120,7 +120,8 @@ func TestAuthzMatrix(t *testing.T) {
 		return resp.StatusCode, string(b)
 	}
 	leaks := []string{ids["cluster"], ids["target"], ids["job"], ids["vault"], ids["cr"], ids["restore"], ids["run"], "prod-secret-cluster",
-		ids["scenario"], ids["synthetic_run"], "prod-secret-scenario", "secret-host.prod.test", ids["runtime_incident"], "prod-secret-rule", ids["runtime_exception"], "prod-secret-exception"}
+		ids["scenario"], ids["synthetic_run"], "prod-secret-scenario", "secret-host.prod.test", ids["runtime_incident"], "prod-secret-rule", ids["runtime_exception"], "prod-secret-exception",
+		ids["report_definition"], ids["report_run"], "prod-secret-report"}
 	// Readable by every signed-in reader by design: global configuration
 	// that cluster-scoped operators pick from (destinations, notification
 	// channels; no secret material in the views; docs/security-review-v0.1.md).
@@ -207,6 +208,7 @@ func fill(pattern string, ids map[string]string) string {
 		{"/api/v1/synthetic/scenarios/", "scenario"}, {"/api/v1/synthetic/runs/", "synthetic_run"},
 		{"/api/v1/synthetic/allowlist/", "allow_rule"}, {"/api/v1/synthetic/credentials/", "synthetic_credential"},
 		{"/api/v1/security/runtime/incidents/", "runtime_incident"}, {"/api/v1/security/runtime/exceptions/", "runtime_exception"},
+		{"/api/v1/reports/definitions/", "report_definition"}, {"/api/v1/reports/runs/", "report_run"},
 	}
 	id := uuid.NewString()
 	for _, p := range prefixes {
@@ -309,5 +311,11 @@ func seedProd(t *testing.T, db *store.DB) map[string]string {
 	q("runtime_incident", `INSERT INTO runtime_incidents (cluster_id, rule, namespace, workload_kind, workload_name, severity, first_seen_at, last_seen_at, event_count)
 		VALUES ($1, 'prod-secret-rule', 'shop', 'Deployment', 'web', 'high', now(), now(), 1) RETURNING id::text`, ids["cluster"])
 	q("runtime_exception", `INSERT INTO runtime_exceptions (rule, cluster_selector, reason, expires_at) VALUES ('prod-secret-exception', 'env=prod', 'seed', now() + interval '90 days') RETURNING id::text`)
+	// A report over the prod cluster, with a run whose archive failed (so
+	// a retry would be allowed in scope).
+	q("report_definition", `INSERT INTO report_definitions (name, type, cadence, scope_selector, archive_destination_id) VALUES ('prod-secret-report', 'executive', 'monthly', 'env=prod', $1)
+		RETURNING id::text`, ids["destination"])
+	q("report_run", `INSERT INTO report_runs (definition_id, period_start, period_end, send_at, status, snapshot, data_sha256, template_version, generated_at, archive_status)
+		VALUES ($1, '2026-10-01', '2026-10-31', now(), 'generated', '{"scope":{"selector":"env=prod"}}', 'h', '1', now(), 'failed') RETURNING id::text`, ids["report_definition"])
 	return ids
 }

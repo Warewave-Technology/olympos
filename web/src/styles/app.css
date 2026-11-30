@@ -2462,6 +2462,7 @@ label.chk {
   .grid-2,
   .grid-3,
   fieldset.opts,
+  fieldset.opts.report-types,
   .kinds {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -3502,6 +3503,30 @@ button.cell:focus-visible {
   display: flex;
   flex-direction: column;
   gap: var(--gap);
+}
+/* scheduled reports */
+fieldset.opts.report-types {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.threshold-in {
+  width: 92px;
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+.report-proof {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+}
+/* an archived report or a preview: the server's own A4 page, on its light print palette */
+.report-frame {
+  display: block;
+  width: 100%;
+  height: min(1200px, 80vh);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: #fbf1c7;
 }
 .stack-xs {
   display: flex;

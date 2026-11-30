@@ -23,6 +23,7 @@ import (
 	"github.com/minio/minio-go/v7/pkg/credentials"
 
 	"github.com/Warewave-Technology/olympos/internal/apitest"
+	"github.com/Warewave-Technology/olympos/internal/authz"
 	"github.com/Warewave-Technology/olympos/internal/blob"
 	"github.com/Warewave-Technology/olympos/internal/notify"
 	"github.com/Warewave-Technology/olympos/internal/reports"
@@ -98,7 +99,7 @@ func archivedRunOf(t *testing.T, db *store.DB, def string) archivedRun {
 func TestArchiveAndView(t *testing.T) {
 	arch := &reports.Archiver{}
 	e := apitest.New(t, apitest.Options{Modules: func(e *apitest.Env) []server.Module {
-		return []server.Module{&reports.API{Archive: arch, Log: e.Log}}
+		return []server.Module{&reports.API{DB: e.DB, Archive: arch, Log: e.Log}}
 	}})
 	db, ctx := e.DB, context.Background()
 	r := raw{t, db, ctx}
@@ -115,7 +116,7 @@ func TestArchiveAndView(t *testing.T) {
 	backupWeek(r, 9, 1)
 	def := definition(r, "backups", "weekly", 1, "UTC", "all", ts("2026-11-03T00:00:00Z"))
 	r.exec(`UPDATE report_definitions SET archive_destination_id = $2 WHERE id = $1`, def, dest)
-	sch := &reports.Scheduler{DB: db, Log: quiet(), Now: func() time.Time { return now }, Archive: arch}
+	sch := &reports.Scheduler{DB: db, Log: quiet(), Now: func() time.Time { return now }, Archive: arch, Issuer: authz.IssuerLocal}
 	if err := sch.Tick(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -446,7 +447,7 @@ func TestArchiveS3ObjectLock(t *testing.T) {
 	arch := archiver(db, kv, fixedArchive{s3}, &now)
 	arch.RetentionYears = 7
 	arch.PDF = fakePDF
-	sch := &reports.Scheduler{DB: db, Log: quiet(), Now: func() time.Time { return now }}
+	sch := &reports.Scheduler{DB: db, Log: quiet(), Now: func() time.Time { return now }, Issuer: authz.IssuerLocal}
 	if err := sch.Tick(ctx); err != nil { // generated, not archived
 		t.Fatal(err)
 	}
@@ -496,7 +497,7 @@ func TestArchiveRetriesThenFails(t *testing.T) {
 	now := ts("2026-12-01T09:00:00Z")
 	arch := archiver(db, &secrets.LocalKeyVault{Dir: t.TempDir()}, failingArchive{}, &now)
 	arch.PDF = fakePDF
-	sch := &reports.Scheduler{DB: db, Log: quiet(), Now: func() time.Time { return now }, Archive: arch}
+	sch := &reports.Scheduler{DB: db, Log: quiet(), Now: func() time.Time { return now }, Archive: arch, Issuer: authz.IssuerLocal}
 	var first []byte
 	for i := 0; i < reports.MaxArchiveAttempts; i++ {
 		if err := sch.Tick(ctx); err == nil || !strings.Contains(err.Error(), "storage down") {

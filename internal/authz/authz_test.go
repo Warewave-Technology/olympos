@@ -174,3 +174,38 @@ func TestSecurityAdmin(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestReportAdmin(t *testing.T) {
+	if r, err := ParseRole("report-admin"); err != nil || r != RoleReportAdmin {
+		t.Fatalf("ParseRole: %v %v", r, err)
+	}
+	pay := map[string]string{"team": "payments"}
+	data := map[string]string{"team": "data"}
+	ra := &Subject{ActiveIssuer: IssuerLocal, Principal: Principal{Issuer: IssuerLocal, AccountEnabled: true}, Grants: []Grant{{Role: RoleReportAdmin, Scope: mustScope(t, "team=payments")}}}
+	if !ra.Can(PermReportEdit, pay) || ra.Can(PermReportEdit, data) || ra.CanGlobal(PermReportEdit) {
+		t.Fatal("report-admin scope not applied")
+	}
+	if !ra.CanWithin(PermReportEdit, mustScope(t, "team=payments,env=prod")) || ra.CanWithin(PermReportEdit, mustScope(t, "env=prod")) {
+		t.Fatal("report-admin Within")
+	}
+	if !ra.Can(PermRead, pay) || ra.CanAny(PermOperate) || ra.CanAny(PermAdmin) || ra.CanAny(PermSyntheticEdit) || ra.CanAny(PermRuntimeExceptions) {
+		t.Fatal("report-admin has read only besides reports")
+	}
+	admin := &Subject{ActiveIssuer: IssuerLocal, Principal: Principal{Issuer: IssuerLocal, AccountEnabled: true}, Grants: []Grant{{Role: RoleAdmin, Scope: mustScope(t, "all")}}}
+	if !admin.CanGlobal(PermReportEdit) {
+		t.Fatal("admin edits reports")
+	}
+	for _, r := range []Role{RoleViewer, RoleOperator, RoleVaultMaker, RoleVaultApprover, RoleSyntheticEditor, RoleSecurityAdmin} {
+		s := &Subject{ActiveIssuer: IssuerLocal, Principal: Principal{Issuer: IssuerLocal, AccountEnabled: true}, Grants: []Grant{{Role: r, Scope: mustScope(t, "all")}}}
+		if s.CanAny(PermReportEdit) {
+			t.Fatalf("%s edits reports", r)
+		}
+	}
+	for _, role := range []Role{RoleReportAdmin, RoleAdmin} {
+		g := &Subject{ActiveIssuer: IssuerLocal, Principal: Principal{Issuer: IssuerLocal, AccountEnabled: true, UPN: "bob_contoso.com#EXT#@tenant.onmicrosoft.com"},
+			Grants: []Grant{{Role: role, Scope: mustScope(t, "all")}}}
+		if g.CanAny(PermReportEdit) {
+			t.Fatalf("guest with %s edits reports", role)
+		}
+	}
+}

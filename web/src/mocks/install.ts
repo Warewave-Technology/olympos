@@ -47,6 +47,7 @@ export function installMocks(mode: string) {
       if (!h.get('X-CSRF-Token') && full) return json(403, { error: 'missing or invalid CSRF token' });
     }
     const res = await m.h({ method, path, query: url.searchParams, body }, m.params);
+    if (res.html !== undefined) return new Response(res.html, { status: res.status, headers: { 'Content-Type': 'text/html; charset=utf-8', ...res.headers } });
     return res.status === 204 || res.status === 202 && res.body === undefined ? new Response(null, { status: res.status === 202 ? 202 : 204 }) : json(res.status, res.body);
   };
 
