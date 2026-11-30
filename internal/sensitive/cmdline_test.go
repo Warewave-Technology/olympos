@@ -66,6 +66,13 @@ func TestRedactCmdline(t *testing.T) {
 		{"curl -H Cookie: lang=en; PHPSESSID=" + x + " https://shop", "curl -H Cookie: ••• https://shop", x},
 		{"curl -H 'Cookie: lang=en; PHPSESSID=" + x + "' https://shop", "curl -H 'Cookie: •••' https://shop", x},
 		{"curl --header Set-Cookie: a=1; sid=" + x + "; Path=/", "curl --header Set-Cookie: •••", x},
+		// The v0.5.0-rc.2 lab check: curl's own cookie option, cookie data
+		// as the next argument, after "=" or attached. A cookie file stays.
+		{"curl -s -b sid=" + x + " http://shop", "curl -s -b ••• http://shop", x},
+		{"curl -b lang=en; sid=" + x + " http://shop", "curl -b ••• http://shop", x},
+		{"curl --cookie sid=" + x + " http://shop", "curl --cookie ••• http://shop", x},
+		{"curl --cookie=sid=" + x + " http://shop", "curl --cookie=••• http://shop", x},
+		{"curl -bsid=" + x + " http://shop", "curl -b••• http://shop", x},
 		{"curl --proxy-user=admin:" + x + " https://x", "curl --proxy-user=admin:••• https://x", x},
 		{"curl --user=admin:" + x + " https://x", "curl --user=admin:••• https://x", x},
 		{"curl -uadmin:" + x + " https://x", "curl -uadmin:••• https://x", x},
@@ -105,6 +112,8 @@ func TestRedactCmdline(t *testing.T) {
 		// The tool table applies to its own tool (and subcommand) only.
 		"docker run -p 8080:80 nginx", "ssh -p 2222 host", "redis-server -a", "sort -u /tmp/x",
 		"git clone ssh://git@host/r.git", "mysql -p -h db", "bypass=1 compass=n",
+		// A cookie file; -b of another program (ldapsearch's base DN).
+		"curl -b cookies.txt http://shop", "ldapsearch -x -b dc=example,dc=org",
 	} {
 		if got, _ := r.RedactCmdline(s); got != s {
 			t.Errorf("%q changed to %q", s, got)

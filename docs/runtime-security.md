@@ -202,7 +202,7 @@ Before an event is sent, every command line, file name and ancestor is **redacte
 | Password and token options | `--password=X`, `--token X`, `--pass X`, `--db-pass X`, `--client-secret=X` | `--password=•••` |
 | Programs' password options | `mysql -pX`, `sshpass -p X`, `docker login -p X`, `az login -p X`, `mongosh -p X`, `redis-cli -a X`, `sqlcmd -P X`, `ldapsearch -w X` | `sshpass -p •••` |
 | User and password | `curl -u admin:X`, `-uadmin:X`, `--user=admin:X`, `--proxy-user u:X` | `-u admin:•••` |
-| Secret headers | `-H "Authorization: Bearer X"`, `-H "Authorization: ApiKey X"`, `-H 'Cookie: a=1; s=X'` | `-H "Authorization: Bearer •••"`, `-H 'Cookie: •••'` |
+| Secret headers and cookies | `-H "Authorization: Bearer X"`, `-H "Authorization: ApiKey X"`, `-H 'Cookie: a=1; s=X'`, curl's `-b s=X` and `--cookie=s=X` (a cookie file stays) | `-H "Authorization: Bearer •••"`, `-H 'Cookie: •••'`, `-b •••` |
 | Userinfo in URLs | `postgres://app:X@db/orders`, `https://X@git.example/r.git` | `postgres://app:•••@db/orders` |
 | Other credential arguments | `openssl … -passin pass:X`, `aws configure set aws_secret_access_key X` | `-passin pass:•••` |
 | Secret query values | `?sig=X`, `&token=X` | `?sig=•••` |
