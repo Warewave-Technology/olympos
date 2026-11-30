@@ -35,6 +35,9 @@ contents:
   - src: dist/tools/linux_${ARCH}/clickhouse
     dst: /usr/lib/olympos/bin/clickhouse
     file_info: {mode: 0755}
+  - src: dist/tools/linux_${ARCH}/typst
+    dst: /usr/lib/olympos/bin/typst
+    file_info: {mode: 0755}
   - src: dist/tools/kubescape-artifacts/
     dst: /usr/share/olympos/kubescape-artifacts
     type: tree
@@ -57,6 +60,13 @@ contents:
     dst: /usr/share/doc/olympos-server/restore-olympos.md
   - src: LICENSE
     dst: /usr/share/doc/olympos-server/LICENSE
+  # The licences of the fonts the binary embeds (web UI and report PDFs).
+  - src: internal/reports/fonts/OFL-Inter.txt
+    dst: /usr/share/doc/olympos-server/fonts/OFL-Inter.txt
+  - src: internal/reports/fonts/OFL-JetBrainsMono.txt
+    dst: /usr/share/doc/olympos-server/fonts/OFL-JetBrainsMono.txt
+  - src: internal/reports/fonts/OFL-SpaceGrotesk.txt
+    dst: /usr/share/doc/olympos-server/fonts/OFL-SpaceGrotesk.txt
 
 scripts:
   postinstall: deploy/systemd/scripts/postinstall.sh

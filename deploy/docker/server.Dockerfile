@@ -2,7 +2,8 @@
 # pg_dump/pg_dumpall 13–17 come from PGDG; their shared libraries are copied
 # next to them. trivy, kubescape and polaris are static release binaries
 # verified against the upstream checksum files. clickhouse is the official
-# static binary (restore client).
+# static binary (restore client). typst renders the report PDFs (static
+# binary, verified against the SHA-256 pinned in deploy/tools.env).
 
 ARG PG_VERSIONS="13 14 15 16 17"
 
@@ -33,7 +34,7 @@ ARG TRIVY_VERSION=0.76.2
 ARG KUBESCAPE_VERSION=4.0.21
 ARG POLARIS_VERSION=10.2.6
 ARG CLICKHOUSE_VERSION=26.3.69.4
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl gnupg && \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl gnupg xz-utils && \
     install -d /usr/share/postgresql-common/pgdg && \
     curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc && \
     echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt bookworm-pgdg main" > /etc/apt/sources.list.d/pgdg.list && \
@@ -77,12 +78,19 @@ RUN set -eu; cd /tmp; a=$([ "$TARGETARCH" = arm64 ] && echo arm64 || echo amd64)
     sha512sum -c $f.sha512; \
     tar -xzf $f --strip-components=3 -C /out/usr/local/bin clickhouse-common-static-${CLICKHOUSE_VERSION}/usr/bin/clickhouse; \
     chmod 0755 /out/usr/local/bin/clickhouse; ln -s clickhouse /out/usr/local/bin/clickhouse-client; rm -f $f $f.sha512
+# Typst: the version and the SHA-256 of each archive come from tools.env,
+# read by the same script as the packages and the tests.
+COPY deploy/tools.env /typst/deploy/tools.env
+COPY scripts/fetch-typst.sh /typst/scripts/fetch-typst.sh
+RUN /typst/scripts/fetch-typst.sh linux "$TARGETARCH" /out/usr/local/bin
 # Every directory COPY lays over the base must stay readable for 65532.
 RUN bad=$(find /out -type d ! -perm -0555); test -z "$bad" || { echo "not world-readable: $bad"; exit 1; }
 
 FROM gcr.io/distroless/base-debian12:nonroot
 COPY --from=tools /out/ /
 COPY --from=build /out/olympos-server /olympos-server
+# The licences of the fonts the binary embeds (web UI and report PDFs).
+COPY internal/reports/fonts/OFL-*.txt /usr/share/doc/olympos-server/fonts/
 # Not a shell: an exec-only shim so pg_dumpall can find pg_dump (popen).
 COPY --from=build /out/olympos-sh /bin/sh
 ENV LD_LIBRARY_PATH=/lib PATH=/usr/local/bin:/usr/bin:/bin

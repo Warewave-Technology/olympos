@@ -24,7 +24,7 @@ for a in $assets; do
   grep -q -a -F "${a##*/}" "dist/linux_$arch/olympos-server" ||
     { echo "the binary does not embed ${a##*/}"; exit 1; }
 done
-{ [ -x "dist/tools/linux_$arch/trivy" ] && [ -x "dist/tools/linux_$arch/clickhouse" ]; } || scripts/fetch-tools.sh "$arch"
+{ [ -x "dist/tools/linux_$arch/trivy" ] && [ -x "dist/tools/linux_$arch/clickhouse" ] && [ -x "dist/tools/linux_$arch/typst" ]; } || scripts/fetch-tools.sh "$arch"
 NFPM=${NFPM:-nfpm}
 # nfpm expands variables in arch and version only, not in contents paths.
 cfg=$(mktemp)
@@ -43,6 +43,7 @@ cp "dist/linux_$arch/olympos-server" "$stage/$name/"
 cp "dist/tools/linux_$arch/"* "$stage/$name/tools/"
 cp deploy/systemd/olympos-server.service deploy/systemd/config.yaml deploy/systemd/sysusers.conf deploy/systemd/tmpfiles.conf "$stage/$name/systemd/"
 cp LICENSE docs/install-systemd.md docs/restore-olympos.md "$stage/$name/"
+mkdir -p "$stage/$name/fonts" && cp internal/reports/fonts/OFL-*.txt "$stage/$name/fonts/"
 tar -C "$stage" -czf "dist/$name.tar.gz" "$name"
 rm -rf "$stage"
 ls -l dist/*"$version"* 2>/dev/null || ls -l dist

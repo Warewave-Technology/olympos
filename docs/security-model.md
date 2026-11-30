@@ -513,17 +513,26 @@ Olympos login, and from v0.6 a `report-admin` chooses who. What a report shows i
 not by the reader's grants:
 
 - **A frozen snapshot.** Each report is one JSON snapshot, collected once by the server (`internal/reports`,
-  `collect.go`) and stored with its SHA-256 in an append-only run. The HTML (and, from milestone D, the PDF) is
-  rendered from the snapshot alone, so a report never shows data read after it was made.
+  `collect.go`) and stored with its SHA-256 in an append-only run. The HTML and the PDF are rendered from the
+  snapshot alone, so a report never shows data read after it was made.
 - **Names and aggregate numbers only (spec §8).** The collector selects the names of clusters, namespaces,
   workloads, databases, vaults, scenarios, images and nodes, and counts. It never reads a credential, a secret
   value or path, a change request's contents, a finding's title or details, a runtime event (where command lines
-  are), a note or a synthetic response. A canary test fills all of those and checks that none reaches the snapshot
-  or the HTML.
+  are), a note or a synthetic response. A canary test fills all of those and checks that none reaches the snapshot,
+  the HTML or the PDF.
 - **Scope.** A definition's scope is a label selector over clusters, as for grants; its snapshot holds those
   clusters only, and the install-wide access review only in an all-cluster scope.
 - **Self-contained pages.** The HTML has no script and loads nothing remote, and every value is escaped by
   `html/template`.
+- **The PDF renderer is a subprocess that gets data, not code.** Typst (`reports.typstBin`, pinned and
+  checksum-verified at build time) renders the PDF from the same view as the HTML. The snapshot reaches it as a
+  JSON file that the versioned templates read and print as text: a name with Typst markup or code in it prints as
+  it is (`TestPDFHostileNames`), and the templates call no `eval`, import no package and read no file but their
+  data and logo (`TestPDFTemplatesAreClosed`). Typst runs in a private temporary directory that is its root, so it
+  reads no file outside it; with none of the server's environment (no credentials), a closed proxy and empty
+  package directories, so it has no network; with only the fonts in the server binary; and with a one-minute limit
+  (`TestPDFSandbox`). It is not otherwise confined: a flaw in Typst that the templates or the data could reach
+  runs with the server's rights.
 
 The files that decide this are on `scripts/security-model-paths.sh`. Delivery (Slack, SMTP) and signing come
 with milestones E and G, and this section with them.
