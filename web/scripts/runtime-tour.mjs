@@ -29,8 +29,9 @@ const quiet = (cmd, args) => {
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// runtime.controlPlane: the guide's sensors page shows both kind nodes, the control-plane node too.
 function agent(enabled) {
-  run('helm', ['upgrade', 'olympos-agent', 'deploy/helm/olympos-agent', '-n', 'olympos-system', '--reuse-values', '--set', `runtime.enabled=${enabled}`, '--wait', '--timeout', '4m']);
+  run('helm', ['upgrade', 'olympos-agent', 'deploy/helm/olympos-agent', '-n', 'olympos-system', '--reuse-values', '--set', `runtime.enabled=${enabled}`, '--set', `runtime.controlPlane=${enabled}`, '--wait', '--timeout', '4m']);
 }
 
 async function until(what, minutes, check) {

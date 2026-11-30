@@ -20,7 +20,7 @@ stolen agent token could read values ([trade-offs](docs/security-review-v0.1.md#
 > **Status:** v0.4.1 is the latest release: native ClickHouse backups and restores through the server, and
 > installs with Argo CD or Flux, on top of v0.3's synthetic monitoring and v0.2's restore from the UI and
 > destination groups, on one server instance with Microsoft Entra ID and Azure Key Vault. v0.4.1 adds the web
-> UI to the VM packages, which had shipped without it. v0.5.0-rc.1 is the release candidate for v0.5.0 (local
+> UI to the VM packages, which had shipped without it. v0.5.0-rc.2 is the release candidate for v0.5.0 (local
 > accounts as the default sign-in, runtime detection with Falco, S3 objects locked for their own tier).
 > Changes are in [CHANGELOG.md](CHANGELOG.md), what comes next under [Roadmap](#roadmap).
 
