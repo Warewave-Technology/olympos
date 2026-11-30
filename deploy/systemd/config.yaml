@@ -45,6 +45,8 @@ olympos:
   security:
     trivyBin: /usr/lib/olympos/bin/trivy
     trivyCacheDir: /var/lib/olympos/trivy-cache
+  reports:
+    typstBin: /usr/lib/olympos/bin/typst              # renders the report PDFs
   # targetTLS:
   #   caBundleFile: /etc/olympos/target-ca.crt         # CAs that issue your targets' certificates
   #   systemRoots: false                               # public CAs for targets (off: names come from annotations)

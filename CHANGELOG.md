@@ -23,12 +23,21 @@ All notable changes to this project are documented here. The format follows
   alone with versioned templates, the same snapshot to the same bytes; status by area, the lead sentence and the
   Top actions come from fixed rules, never from a language model. Definitions are created through the UI in a
   later milestone; nothing is sent yet.
+- **Report PDFs** (milestone D). The same report as an A4 PDF in the light print palette, rendered by
+  [Typst](https://typst.app) from the snapshot alone, with the same text and numbers as the HTML. The same snapshot
+  gives the same PDF, byte for byte. The server image and the packages ship a pinned Typst
+  (`/usr/lib/olympos/bin/typst` on systemd; new config key `reports.typstBin`), and the fonts (Inter, Space
+  Grotesk, JetBrains Mono) are in the binary. Typst runs without network, without the server's environment and
+  with a time limit. Archiving and sending the PDF come in later milestones.
 
 ### Fixed
 - The advisory lock of the local-accounts job (`LockLocalUsers`) was missing from the key uniqueness check;
   the check now also fails on a lock constant left out of it.
 
 ### Upgrade notes
+- The server image grows by about 55 MB (amd64) and each package by about 25 MB, for Typst. A systemd install
+  with its own `config.yaml` (kept on upgrade) should add `reports: {typstBin: /usr/lib/olympos/bin/typst}`;
+  `check-config` warns until then. Nothing renders a PDF before reports are archived (a later milestone).
 - The first start back-fills `metrics_daily` from what the raw tables hold: all backup runs and restores, 400
   days of synthetic aggregates and runtime incidents, and the history of findings, change requests and grants,
   at most 25 months back. It runs once per source, on the leader, in the background. Existing scenarios become

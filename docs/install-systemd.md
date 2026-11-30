@@ -80,7 +80,8 @@ What it installs:
 | Path | |
 |---|---|
 | `/usr/bin/olympos-server` | static binary (release build: no dev login, no local key vault) |
-| `/usr/lib/olympos/bin/{trivy,kubescape,polaris,clickhouse}` | pinned tools, verified against the upstream checksums at build time. `clickhouse` is the static ClickHouse client used for ClickHouse restores: about 750 MB installed, and each package is about 200-230 MB larger per architecture |
+| `/usr/lib/olympos/bin/{trivy,kubescape,polaris,clickhouse,typst}` | pinned tools, verified against the upstream checksums at build time (`typst`: against the SHA-256 pinned in `deploy/tools.env`, since Typst publishes none). `clickhouse` is the static ClickHouse client used for ClickHouse restores: about 750 MB installed, and each package is about 200-230 MB larger per architecture. `typst` renders the report PDFs: about 55 MB installed (amd64; 45 MB on arm64), each package about 25 MB larger |
+| `/usr/share/doc/olympos-server/fonts/` | the licences (SIL Open Font License 1.1) of the fonts the binary embeds: Inter, Space Grotesk and JetBrains Mono, used by the web UI and the report PDFs |
 | `/etc/olympos/config.yaml` | configuration, `0640 root:olympos`, kept on upgrade |
 | `/usr/lib/systemd/system/olympos-server.service` | the hardened unit |
 | `/var/lib/olympos` | state: trivy DB cache, NFS mount roots, temp files (`olympos` user, 0750) |

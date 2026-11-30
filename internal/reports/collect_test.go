@@ -204,6 +204,16 @@ func TestSnapshotFromRawTables(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var pdfText string
+	if p := reports.PDFForTest(t); p != nil {
+		pdf, err := p.RenderRunPDF(ctx, db, uuid.MustParse(got[0].id))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pdfText = reports.PDFTextForTest(t, pdf); !strings.Contains(pdfText, "November 2026") {
+			t.Error("the PDF lacks its period")
+		}
+	}
 	// The canaries are in the database, and not in the report.
 	for _, c := range canaries {
 		if n := count(t, db, `SELECT count(*) FROM (
@@ -223,6 +233,9 @@ func TestSnapshotFromRawTables(t *testing.T) {
 		}
 		if strings.Contains(string(html), c) {
 			t.Errorf("canary %s in the HTML", c)
+		}
+		if strings.Contains(pdfText, c) {
+			t.Errorf("canary %s in the PDF", c)
 		}
 	}
 

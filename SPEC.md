@@ -62,7 +62,7 @@ This document is the source of truth for the implementation. Where it says **MUS
 | Slack | `slack-go/slack` |
 | Cron parsing | `robfig/cron/v3` (parser only; scheduling loop is ours, see §10.5) |
 | Web | React 18 + TypeScript + Vite, TanStack Query + TanStack Router, plain CSS with CSS variables (Gruvbox tokens, §15) |
-| External tools in server image | `pg_dump`/`pg_dumpall` 13–17, `trivy`, `kubescape`, `polaris` (pinned versions) |
+| External tools in server image | `pg_dump`/`pg_dumpall` 13–17, `trivy`, `kubescape`, `polaris`, `clickhouse` (restores), `typst` (report PDFs) (pinned versions) |
 | Packaging | Distroless images, Helm charts, SBOM + cosign signatures in CI |
 
 ### 1.2 Repository layout
@@ -900,7 +900,8 @@ POST   /api/v1/clusters/{id}/probe-token  (Install probe)   DELETE /api/v1/clust
 - [ ] No agent wire field can carry a raw command line, an environment or Falco's output (`TestRuntimeProtoCarriesNoRawCommandLines`); the redaction table of the design passes (`TestRedactCmdline`); fields off the allowlist never leave the agent (`TestRuntimePipelineAllowlistAndRedaction`).
 - [ ] An event maps only to a pod on the emitting node; a re-sent batch changes nothing (event ID); runtime alerts carry no command line (tests).
 - [ ] Runtime exceptions need `security-admin` or `admin` on every cluster they match, never a guest; excepted events store nothing (tests).
-- [ ] A report snapshot holds names and aggregate numbers only: canary secrets, credentials and command lines in every table the collector reads never reach the snapshot JSON or the HTML (`TestSnapshotFromRawTables`); a report's scope holds no other cluster's data (`TestSnapshotScope`).
+- [ ] A report snapshot holds names and aggregate numbers only: canary secrets, credentials and command lines in every table the collector reads never reach the snapshot JSON, the HTML or the PDF (`TestSnapshotFromRawTables`); a report's scope holds no other cluster's data (`TestSnapshotScope`).
+- [ ] The report PDF is rendered by Typst from the snapshot as data, never as Typst source: names with Typst markup and code print as they are (`TestPDFHostileNames`); the templates call no `eval` and read nothing but their data and logo (`TestPDFTemplatesAreClosed`); Typst reads no file outside its private directory, downloads nothing and is stopped at its time limit (`TestPDFSandbox`); the same snapshot gives the same PDF, and the HTML and the PDF carry the same numbers (`TestPDFDeterministic`, `TestPDFMatchesHTML`).
 
 ---
 
