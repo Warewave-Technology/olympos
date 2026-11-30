@@ -6,6 +6,66 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - unreleased
+
+Local accounts with a mandatory authenticator code, now the default sign-in mode; runtime detection with Falco,
+opt-in per cluster; and every S3 object locked for its own tier. Release candidates: v0.5.0-rc.1, then
+v0.5.0-rc.2 with the fixes of the independent security review (`docs/security-review-v0.5.md`).
+
+### Added
+- **Runtime detection with Falco** ([#63](https://github.com/Warewave-Technology/olympos/issues/63),
+  [Runtime detection](docs/runtime-security.md)), opt-in per cluster with the agent value `runtime.enabled`.
+  The agent chart runs Falco 0.45.2 (pinned, its upstream signature verified, mirrored and signed by each
+  release) as a DaemonSet in `olympos-runtime` with the modern eBPF probe's four capabilities, no API token, no
+  container-runtime socket and no port; the agent gets one Role there and nothing cluster-wide. The agent
+  redacts command lines before they leave the cluster, maps each event to its workload on the node that saw it,
+  collapses duplicates and caps the rate. Olympos keeps incidents per cluster, rule and workload (also as
+  `runtime` findings), sensors per node, exceptions (new role `security-admin`), an optional process baseline
+  (`runtime.baseline.enabled`) and the events `runtime.*`; alerts carry no command line. *Security › Runtime*,
+  the incident page and *Sensors and exceptions* show them.
+- **`olympos-server auth set-mode local|entra`** ([#121](https://github.com/Warewave-Technology/olympos/issues/121)).
+  It refuses a mode without an admin who could sign in, lists whose grants stop authorizing, and with
+  `--yes` writes `auth.mode` into the config file (with Helm, change `olympos.auth.mode` instead). The server
+  records `auth.mode_changed` at its first start in the other mode. `olympos-server user create` also works
+  in entra mode, to prepare the first local admin. The server chart sets `OLYMPOS_CONFIG`, so
+  `kubectl exec deploy/<release> -- /olympos-server user …` finds the config.
+- **Local accounts in the UI** ([#121](https://github.com/Warewave-Technology/olympos/issues/121)). The
+  sign-in page asks for username and password, then the authenticator code. *Settings › Users* (admins):
+  invite with a one-time link shown once, new link, reset password, reset two-step verification, unlock,
+  sign out everywhere, disable and enable. The setup page behind a link sets the password, enrolls an
+  authenticator (QR code and key) and shows the 10 recovery codes once. *Your account* (click your name):
+  change the password, make new recovery codes, see and end sessions. The grant dialog picks local users.
+  Users who do not sign in for 90 days become stale. The account events go to the channel of `grant.changed`.
+- **Local accounts** ([#121](https://github.com/Warewave-Technology/olympos/issues/121)), the server side.
+  Users managed in Olympos sign in with a username, a password and a mandatory TOTP code (or one of 10
+  single-use recovery codes). Passwords: 14–128 characters, checked against 100,000 common passwords and the
+  person's name, hashed with argon2id (64 MiB, at most 4 at once: `auth.local.maxConcurrentHashes`). Five
+  failures lock the account for 15 minutes, doubling up to 24 hours; 20 attempts a minute per address. There
+  is no self-registration and no email: `olympos-server user create --admin` prints the first admin's
+  one-time setup link, and `user reset`, `user unlock` and `user list` are the recovery path. The UI follows.
+- **Sign-in modes** ([#121](https://github.com/Warewave-Technology/olympos/issues/121), first part of local
+  accounts). `auth.mode` is `local` (the default) or `entra`; one install runs exactly one. The other mode's
+  sign-in routes return 404, and grants of the other mode's people do not authorize: Settings › Access lists
+  them as *inactive · other sign-in mode*, and a mode switch deletes nothing. Principals are identified by
+  `(issuer, subject)` (`entra:<tenant>` + object ID, or `local` + the local user's ID); maker ≠ checker compares
+  principal IDs. Microsoft Graph is optional in entra mode: without `User.ReadBasic.All` the server starts, the
+  grant dialog takes a typed object ID, the daily sync is skipped, and *Needs attention* says so.
+- **Per-object locks on S3** ([#79](https://github.com/Warewave-Technology/olympos/issues/79)). On a bucket
+  with Object Lock, every object is written locked in compliance mode for its own tier: the job's daily,
+  weekly or monthly retention from the upload, at least 1 day (dry runs, probes and audit raw reports: 1 day).
+  A native ClickHouse run's objects are locked for 1 day until the run completes, then extended to their tier;
+  chain members kept weekly are extended too. The server only ever extends a lock, and a run fails when a lock
+  cannot be set. A re-tag or an overwrite by a compromised server then destroys nothing before the tier's
+  date, without a bucket default that holds every object for the longest tier. *Test destination* checks the
+  lock on the probe (step `object_lock`).
+
+### Fixed
+- **The Bicep backup-storage module could not be deployed** ([#79](https://github.com/Warewave-Technology/olympos/issues/79)).
+  Each lifecycle rule paired a blob index tag filter with a version delete, which Azure refuses
+  (`InvalidManagementPolicyRule`). The tier rules now delete current versions; a new rule,
+  `olympos-previous-versions`, deletes previous versions `previousVersionDays` (default 1) after they were written.
+  Found by the real-account checks in `test/azure-immutability/`.
+
 ### Security
 - **Local accounts and sign-in: findings 1, 6–9 and 20 of the
   [v0.5 security review](docs/security-review-v0.5.md)** ([#141](https://github.com/Warewave-Technology/olympos/pull/141)).
@@ -77,72 +137,6 @@ All notable changes to this project are documented here. The format follows
   so do the v0.5 upgrade notes: once Olympos locks its own objects, a long default retention no longer holds them.
 
 ### Upgrade notes
-- Runtime detection: on clusters whose nodes are labelled `node-role.kubernetes.io/control-plane` (kubeadm,
-  kind, k3s, OpenShift), Falco now stays off those nodes and they leave the sensor list. Set
-  `runtime.controlPlane=true` to keep a sensor there. If a sensor shows *Driver failed* with `Operation not
-  permitted` after the upgrade, the runtime's default seccomp profile stops the probe: set
-  `runtime.seccompProfile.type=Unconfined`.
-
-## [0.5.0] - unreleased
-
-Local accounts with a mandatory authenticator code, now the default sign-in mode; runtime detection with Falco,
-opt-in per cluster; and every S3 object locked for its own tier. Release candidate: v0.5.0-rc.1.
-
-### Added
-- **Runtime detection with Falco** ([#63](https://github.com/Warewave-Technology/olympos/issues/63),
-  [Runtime detection](docs/runtime-security.md)), opt-in per cluster with the agent value `runtime.enabled`.
-  The agent chart runs Falco 0.45.2 (pinned, its upstream signature verified, mirrored and signed by each
-  release) as a DaemonSet in `olympos-runtime` with the modern eBPF probe's four capabilities, no API token, no
-  container-runtime socket and no port; the agent gets one Role there and nothing cluster-wide. The agent
-  redacts command lines before they leave the cluster, maps each event to its workload on the node that saw it,
-  collapses duplicates and caps the rate. Olympos keeps incidents per cluster, rule and workload (also as
-  `runtime` findings), sensors per node, exceptions (new role `security-admin`), an optional process baseline
-  (`runtime.baseline.enabled`) and the events `runtime.*`; alerts carry no command line. *Security › Runtime*,
-  the incident page and *Sensors and exceptions* show them.
-- **`olympos-server auth set-mode local|entra`** ([#121](https://github.com/Warewave-Technology/olympos/issues/121)).
-  It refuses a mode without an admin who could sign in, lists whose grants stop authorizing, and with
-  `--yes` writes `auth.mode` into the config file (with Helm, change `olympos.auth.mode` instead). The server
-  records `auth.mode_changed` at its first start in the other mode. `olympos-server user create` also works
-  in entra mode, to prepare the first local admin. The server chart sets `OLYMPOS_CONFIG`, so
-  `kubectl exec deploy/<release> -- /olympos-server user …` finds the config.
-- **Local accounts in the UI** ([#121](https://github.com/Warewave-Technology/olympos/issues/121)). The
-  sign-in page asks for username and password, then the authenticator code. *Settings › Users* (admins):
-  invite with a one-time link shown once, new link, reset password, reset two-step verification, unlock,
-  sign out everywhere, disable and enable. The setup page behind a link sets the password, enrolls an
-  authenticator (QR code and key) and shows the 10 recovery codes once. *Your account* (click your name):
-  change the password, make new recovery codes, see and end sessions. The grant dialog picks local users.
-  Users who do not sign in for 90 days become stale. The account events go to the channel of `grant.changed`.
-- **Local accounts** ([#121](https://github.com/Warewave-Technology/olympos/issues/121)), the server side.
-  Users managed in Olympos sign in with a username, a password and a mandatory TOTP code (or one of 10
-  single-use recovery codes). Passwords: 14–128 characters, checked against 100,000 common passwords and the
-  person's name, hashed with argon2id (64 MiB, at most 4 at once: `auth.local.maxConcurrentHashes`). Five
-  failures lock the account for 15 minutes, doubling up to 24 hours; 20 attempts a minute per address. There
-  is no self-registration and no email: `olympos-server user create --admin` prints the first admin's
-  one-time setup link, and `user reset`, `user unlock` and `user list` are the recovery path. The UI follows.
-- **Sign-in modes** ([#121](https://github.com/Warewave-Technology/olympos/issues/121), first part of local
-  accounts). `auth.mode` is `local` (the default) or `entra`; one install runs exactly one. The other mode's
-  sign-in routes return 404, and grants of the other mode's people do not authorize: Settings › Access lists
-  them as *inactive · other sign-in mode*, and a mode switch deletes nothing. Principals are identified by
-  `(issuer, subject)` (`entra:<tenant>` + object ID, or `local` + the local user's ID); maker ≠ checker compares
-  principal IDs. Microsoft Graph is optional in entra mode: without `User.ReadBasic.All` the server starts, the
-  grant dialog takes a typed object ID, the daily sync is skipped, and *Needs attention* says so.
-- **Per-object locks on S3** ([#79](https://github.com/Warewave-Technology/olympos/issues/79)). On a bucket
-  with Object Lock, every object is written locked in compliance mode for its own tier: the job's daily,
-  weekly or monthly retention from the upload, at least 1 day (dry runs, probes and audit raw reports: 1 day).
-  A native ClickHouse run's objects are locked for 1 day until the run completes, then extended to their tier;
-  chain members kept weekly are extended too. The server only ever extends a lock, and a run fails when a lock
-  cannot be set. A re-tag or an overwrite by a compromised server then destroys nothing before the tier's
-  date, without a bucket default that holds every object for the longest tier. *Test destination* checks the
-  lock on the probe (step `object_lock`).
-
-### Fixed
-- **The Bicep backup-storage module could not be deployed** ([#79](https://github.com/Warewave-Technology/olympos/issues/79)).
-  Each lifecycle rule paired a blob index tag filter with a version delete, which Azure refuses
-  (`InvalidManagementPolicyRule`). The tier rules now delete current versions; a new rule,
-  `olympos-previous-versions`, deletes previous versions `previousVersionDays` (default 1) after they were written.
-  Found by the real-account checks in `test/azure-immutability/`.
-
-### Upgrade notes
 - **From v0.4.1, Entra ID installs: set `auth.mode: entra` before upgrading.** Since this release the default sign-in mode
   is local accounts. Without the setting, an upgraded Entra install runs in local mode, where nobody can sign
   in until a local admin exists. Helm: `--set olympos.auth.mode=entra` (the chart refuses to render with
@@ -157,6 +151,11 @@ opt-in per cluster; and every S3 object locked for its own tier. Release candida
   the bucket default, so once the user has the three permissions, each object Olympos writes is locked for its
   tier only (dry runs, probes and audit raw reports for 1 day), however long the default is. Versions written
   before keep the default's lock. Keep the lifecycle rules as what decides how long a backup is kept.
+- Runtime detection: on clusters whose nodes are labelled `node-role.kubernetes.io/control-plane` (kubeadm,
+  kind, k3s, OpenShift), Falco now stays off those nodes and they leave the sensor list. Set
+  `runtime.controlPlane=true` to keep a sensor there. If a sensor shows *Driver failed* with `Operation not
+  permitted` after the upgrade, the runtime's default seccomp profile stops the probe: set
+  `runtime.seccompProfile.type=Unconfined`.
 
 ## [0.4.1] - 2026-11-27
 
