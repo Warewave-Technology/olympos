@@ -200,6 +200,14 @@ type Server struct {
 		// report's objects are locked where the destination locks objects
 		// (default 7). Keep the tier's lifecycle rule at least as long.
 		ArchiveRetentionYears int `yaml:"archiveRetentionYears"`
+		// MaxDefinitions is how many report definitions the install may
+		// hold, disabled ones included (default 200), and
+		// MaxDefinitionsPerOwner how many of them one person may own
+		// (default 25), so that one report-admin cannot use up the rest.
+		// Each enabled definition collects, archives and delivers a report
+		// every period.
+		MaxDefinitions         int `yaml:"maxDefinitions"`
+		MaxDefinitionsPerOwner int `yaml:"maxDefinitionsPerOwner"`
 	} `yaml:"reports"`
 
 	// Email is outgoing email over SMTP, shared by everything that sends
@@ -492,6 +500,12 @@ func (c *Server) defaults() {
 	if c.Reports.ArchiveRetentionYears == 0 {
 		c.Reports.ArchiveRetentionYears = 7
 	}
+	if c.Reports.MaxDefinitions == 0 {
+		c.Reports.MaxDefinitions = 200
+	}
+	if c.Reports.MaxDefinitionsPerOwner == 0 {
+		c.Reports.MaxDefinitionsPerOwner = 25
+	}
 	def(&c.KeyVault.LocalDir, "/var/lib/olympos/localkv")
 	if c.Database.DSNRef == "" {
 		def(&c.Database.DSN, DefaultDSN)
@@ -561,6 +575,9 @@ func (c *Server) Validate() error {
 	}
 	if n := c.Reports.ArchiveRetentionYears; n < 1 || n > 100 {
 		errs = append(errs, "reports.archiveRetentionYears must be between 1 and 100")
+	}
+	if c.Reports.MaxDefinitions < 1 || c.Reports.MaxDefinitionsPerOwner < 1 || c.Reports.MaxDefinitionsPerOwner > c.Reports.MaxDefinitions {
+		errs = append(errs, "reports.maxDefinitions and reports.maxDefinitionsPerOwner must be positive, the second at most the first")
 	}
 	if c.Ingest.MaxRunDuration < 0 {
 		errs = append(errs, "ingest.maxRunDuration must be positive")

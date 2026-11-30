@@ -521,10 +521,25 @@ not by the reader's grants:
 - **Names and aggregate numbers only (spec §8).** The collector selects the names of clusters, namespaces,
   workloads, databases, vaults, scenarios, images and nodes, and counts. It never reads a credential, a secret
   value or path, a change request's contents, a finding's title or details, a runtime event (where command lines
-  are), a note or a synthetic response. A canary test fills all of those and checks that none reaches the snapshot,
-  the HTML or the PDF.
+  are), a note or a synthetic response. A canary test fills all of those, and the fields no collector reads (a
+  change request's decision and failure, scenario URLs, headers and responses, image scan errors, Kyverno and drift
+  resources, a destination's account and path), and checks that none reaches the snapshot, the HTML, the PDF, the
+  email or the Slack post. An image is named as a workload of the report's clusters references it
+  (`image_usage`), never by the repository and tags that other clusters reported for the same digest.
 - **Scope.** A definition's scope is a label selector over clusters, as for grants; its snapshot holds those
-  clusters only, and the install-wide access review only in an all-cluster scope.
+  clusters only, and the install-wide access review only in an all-cluster scope. That includes the *vs previous*
+  figures: they reuse the previous run's snapshot only when it had the same scope selector and type, and are
+  otherwise computed for the current scope, so a definition narrowed from a wider scope does not carry the wider
+  scope's clusters into its next report. The collector reads `metrics_daily` in SQL for the scope's clusters only.
+  A second canary test puts a canary in every table the collector reads on a cluster outside the scope, narrows
+  a definition from all clusters between two runs, and checks that nothing of that cluster reaches the next
+  report (`TestSnapshotOutOfScope`).
+- **Bounded.** Each list of a snapshot keeps at most 25 objects (those the rules rank first) and counts them all,
+  so `report.json` does not grow with the install. A collection reads only its scope's metrics, those of its
+  type, and the open critical CVEs of its periods' ends. An install holds at most `reports.maxDefinitions`
+  definitions (default 200), one owner at most `reports.maxDefinitionsPerOwner` (25), disabled ones counted. A run
+  is tried at most 5 times, and an attempt is counted before its collection, so one that stops the server is
+  counted too.
 - **Self-contained pages.** The HTML has no script and loads nothing remote, and every value is escaped by
   `html/template`.
 - **The PDF renderer is a subprocess that gets data, not code.** Typst (`reports.typstBin`, pinned and
@@ -597,7 +612,9 @@ exceed the scope of the person who answers for it (spec §8; `internal/reports/s
   back to the intersection: a report that silently left clusters out would read as complete. The definition
   stays enabled; the next period runs once someone with the scope saves it (and so becomes its owner).
 - **The preview** renders live data for the last full period with the same scope rule and the same sandboxed
-  page; it is not stored, signed or archived.
+  page; it is not stored, signed or archived. A server collects at most two previews or test sends at once (a
+  third answers 429), each for at most 30 seconds (503), so a scoped `report-admin` cannot tie up its database
+  connections and memory.
 - **Recorded.** Every create, edit, enable, disable and archive retry is in the activity log, with the scope.
 
 What this does **not** cover: a report reflects its scope's data at the time it is made, so a cluster relabelled

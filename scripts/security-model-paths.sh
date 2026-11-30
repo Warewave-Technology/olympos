@@ -47,6 +47,7 @@ paths=(
   deploy/helm/olympos-agent/templates/runtime.yaml
   deploy/helm/olympos-agent/templates/_runtime-config.tpl
   internal/reports/collect.go
+  internal/reports/metrics.go
   internal/reports/snapshot.go
   internal/reports/summary.go
   internal/reports/render.go

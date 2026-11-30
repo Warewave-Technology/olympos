@@ -65,6 +65,16 @@ All notable changes to this project are documented here. The format follows
   `/api/v1/settings/email`, `/api/v1/reports/delivery-options` and `/api/v1/reports/send-test`.
 
 ### Fixed
+- **Scheduled reports hold their scope's clusters only, and their work is bounded** (the v0.6 security review,
+  [docs/security-review-v0.6.md](docs/security-review-v0.6.md), findings 2, 3, 7, 9 and 14). A report narrowed
+  from a wider scope no longer shows the wider scope's clusters in its *vs previous* figures, and an image is
+  named as the report's own clusters reference it, not by another team's registry and tag. The collector reads
+  only the scope's metrics, and the open critical CVEs only on the periods' ends, so a team's report no longer
+  costs memory for the rest of the install. Previews run two at once, for 30 seconds each. A collection that
+  stops the server now counts as an attempt, so the run fails after 5 instead of starting again on every leader.
+  `report.json` lists at most 25 of each kind of object, with the totals (snapshot schema 2, template version
+  2: reports made before read and render as they did). New config keys `reports.maxDefinitions` (200) and
+  `reports.maxDefinitionsPerOwner` (25).
 - The advisory lock of the local-accounts job (`LockLocalUsers`) was missing from the key uniqueness check;
   the check now also fails on a lock constant left out of it.
 

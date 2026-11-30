@@ -32,6 +32,10 @@ type API struct {
 	PDF    func(context.Context, *Snapshot) ([]byte, error)
 	Link   func(path string) string
 	Issuer string
+	// MaxDefinitions and MaxDefinitionsPerOwner limit the definitions a
+	// create may add, in the install and owned by the caller
+	// (reports.maxDefinitions; 0: the defaults).
+	MaxDefinitions, MaxDefinitionsPerOwner int
 }
 
 // Routes implements server.Module.

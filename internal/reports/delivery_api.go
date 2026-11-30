@@ -245,7 +245,7 @@ func (a *API) sendTest(w http.ResponseWriter, r *http.Request) {
 	}
 	snap, err := a.previewSnapshot(ctx, c)
 	if err != nil {
-		httpx.Internal(w, r, a.Log, err)
+		a.previewFailed(w, r, err)
 		return
 	}
 	var pdf []byte

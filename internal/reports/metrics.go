@@ -176,8 +176,28 @@ type Data struct {
 	Rolled map[string]map[time.Time]bool
 }
 
+// Filter is what Load reads, in SQL: what a report reads in Go must not
+// cost memory for rows it would skip (an install's metrics_daily outside the
+// scope can be millions of rows).
+type Filter struct {
+	// Scope: the rows of its clusters; for All, also the install's (no
+	// cluster). The scenario snapshot, install-wide, is read for every
+	// scope: it only gives tiers and SLO targets.
+	Scope Scope
+	// Metrics are the metrics read; nil reads them all.
+	Metrics []string
+	// StatePeriods, when set, are the only periods whose open critical CVEs
+	// are read: the snapshot of each one's end (stateDay). The CVE snapshot
+	// has a row per open CVE, cluster and day, so the days in between are
+	// most of metrics_daily.
+	StatePeriods []Period
+}
+
+// AllRows is the Filter of every row.
+var AllRows = Filter{Scope: AllClusters}
+
 // Load reads the Data of p.
-func Load(ctx context.Context, q store.Querier, p Period) (*Data, error) {
+func Load(ctx context.Context, q store.Querier, p Period, f Filter) (*Data, error) {
 	d := &Data{Rolled: map[string]map[time.Time]bool{}}
 	rows, err := q.Query(ctx, `SELECT source, day FROM metrics_rollups`)
 	if err != nil {
@@ -197,9 +217,26 @@ func Load(ctx context.Context, q store.Querier, p Period) (*Data, error) {
 		return nil, err
 	}
 	scen, _ := d.scenarioDay(p)
+	clusters := []uuid.UUID{}
+	for id := range f.Scope.Clusters {
+		clusters = append(clusters, id)
+	}
+	var cveDays []pgtype.Date // nil: every day
+	if f.StatePeriods != nil {
+		cveDays = []pgtype.Date{}
+		for _, sp := range f.StatePeriods {
+			if at, cov := d.stateDay(SourceCVEs, sp); cov != CoverageNone {
+				cveDays = append(cveDays, date(at))
+			}
+		}
+	}
 	rows, err = q.Query(ctx, `SELECT day, cluster_id, metric, value::float8, dims FROM metrics_daily
-		WHERE (day >= $1 AND day < $2) OR (metric = $4 AND day = $3)`,
-		date(p.Start.Add(-Lookback)), date(p.End), date(scen), MetricScenario)
+		WHERE ((day >= $1 AND day < $2) OR (metric = $4 AND day = $3))
+		  AND ($5::text[] IS NULL OR metric = ANY($5))
+		  AND ($6 OR cluster_id = ANY($7) OR (cluster_id IS NULL AND metric = $4))
+		  AND ($9::date[] IS NULL OR metric <> $8 OR day = ANY($9))`,
+		date(p.Start.Add(-Lookback)), date(p.End), date(scen), MetricScenario,
+		f.Metrics, f.Scope.All, clusters, MetricCVEOpen, cveDays)
 	if err != nil {
 		return nil, err
 	}

@@ -509,14 +509,16 @@ report_definitions(id, name, type[executive|backups|security], scope_selector, c
                    schedule_from, deleted_at, archive_destination_id null, recipients text[], email, attach_pdf,
                    slack_channel_id null /*a notification channel*/)
                                                        -- never deleted; owner_principal_id = who saved it last
-                                                       -- (the scope rule, §3.2); recipients in the allowed domains
+                                                       -- (the scope rule, §3.2); recipients in the allowed domains;
+                                                       -- at most reports.maxDefinitions (200), 25 per owner
 report_runs(id, definition_id, period_start, period_end, send_at, late, status[queued|generated|sent|partial|failed],
             attempts, error, snapshot bytea, data_sha256, template_version, generated_at,
             archive_status[pending|archived|failed], archive_destination_id, archive_path, manifest bytea,
             signature, signature_key_id, archive_locked, archive_lock_until, archived_at,
             archive_attempts, archive_error, archive_retry_at, delivery['' |none|skipped|pending|done])
                                                        -- one per period; append-only (period, snapshot, signed
-                                                       -- manifest and archive written once)
+                                                       -- manifest and archive written once); an attempt is
+                                                       -- counted before its collection, 5 at most
 report_deliveries(id, run_id, channel[email|slack], recipient, status[pending|accepted|failed], code /*SMTP reply*/,
                   detail, attempts, at)                -- one per recipient; an ended row never changes
 email_settings(host, port, encryption[starttls|tls], auth[password|none], username, password_credential_id null,
@@ -883,7 +885,7 @@ GET    /api/v1/synthetic/allowlist      POST   DELETE /{id}   POST /check
 GET    /api/v1/synthetic/credentials    POST   PUT /{id}   DELETE /{id}
 POST   /api/v1/clusters/{id}/probe-token  (Install probe)   DELETE /api/v1/clusters/{id}/probe  (revoke the probe)
 GET    /api/v1/reports/definitions  POST   GET /{id}   PUT /{id}  (report-admin or admin in scope; never deleted)
-GET    /api/v1/reports/preview?definition=  (live data, not signed or archived)
+GET    /api/v1/reports/preview?definition=  (live data, not signed or archived; 2 at once per server, 30 s each: 429, 503)
 GET    /api/v1/reports/runs   GET /{id}   POST /{id}/retry-archive
 GET    /api/v1/reports/runs/{id}/view  (an archived report as HTML, from its verified archive only)   GET /{id}/pdf
 GET    /api/v1/reports/delivery-options   POST /api/v1/reports/send-test  (to the caller only)
@@ -929,7 +931,7 @@ GET    /api/v1/settings/email   PUT   POST /test  (global admin; the password wr
 - [ ] No agent wire field can carry a raw command line, an environment or Falco's output (`TestRuntimeProtoCarriesNoRawCommandLines`); the redaction table of the design passes (`TestRedactCmdline`); fields off the allowlist never leave the agent (`TestRuntimePipelineAllowlistAndRedaction`).
 - [ ] An event maps only to a pod on the emitting node; a re-sent batch changes nothing (event ID); runtime alerts carry no command line (tests).
 - [ ] Runtime exceptions need `security-admin` or `admin` on every cluster they match, never a guest; excepted events store nothing (tests).
-- [ ] A report snapshot holds names and aggregate numbers only: canary secrets, credentials and command lines in every table the collector reads never reach the snapshot JSON, the HTML or the PDF (`TestSnapshotFromRawTables`); a report's scope holds no other cluster's data (`TestSnapshotScope`).
+- [ ] A report snapshot holds names and aggregate numbers only: canary secrets, credentials and command lines in every table the collector reads never reach the snapshot JSON, the HTML, the PDF, the email or the Slack post, nor do the fields no collector reads (`TestSnapshotFromRawTables`); a report's scope holds no other cluster's data: a cluster outside it with a canary in every table reaches none of them, not even after the definition was narrowed from all clusters (its "vs previous" figures included) or through another team's name for the same image (`TestSnapshotScope`, `TestSnapshotOutOfScope`); a scoped collection reads its clusters' metrics only (`TestCollectMemory`).
 - [ ] The report PDF is rendered by Typst from the snapshot as data, never as Typst source: names with Typst markup and code print as they are (`TestPDFHostileNames`); the templates call no `eval` and read nothing but their data and logo (`TestPDFTemplatesAreClosed`); Typst reads no file outside its private directory, downloads nothing and is stopped at its time limit (`TestPDFSandbox`); the same snapshot gives the same PDF, and the HTML and the PDF carry the same numbers (`TestPDFDeterministic`, `TestPDFMatchesHTML`).
 - [ ] An archived report is signed with `olympos-report-signing` and viewed from its archive only: a changed `report.json`, `report.pdf` or manifest, a wrong signature, another key or another run's archive is refused and shows nothing (`TestVerifyArchiveRefuses`, `TestArchiveAndView`); a view after the data changed shows the archived numbers (`TestArchiveAndView`); on S3 with Object Lock every archived object is locked for the `report` tier (`TestArchiveS3ObjectLock`).
 - [ ] A `report-admin` scoped to `team=payments` cannot create, widen, preview or view a report over all clusters or outside `team=payments`, and its report holds no other cluster's data; when the owner's scope shrinks the next run fails with `report.scope_refused` and holds nothing (`TestReportAdminScope`); `report-admin` is never a guest's (`TestReportAdminGuest`); every route refuses a reader without the role and leaks no report outside the scope (`TestAuthzMatrix`).

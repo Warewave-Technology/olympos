@@ -109,7 +109,8 @@ writer, whose `SetTags` rewrites the tags of stored backups), sign-in and author
 `templates/config.yaml`, which settles the sign-in mode), the agent chart's RBAC templates (`clusterrole.yaml`, `bench.yaml`), or its runtime detection templates
 (`runtime.yaml`, the privileged Falco DaemonSet and the agent's Role; `_runtime-config.tpl`, what Falco emits and
 which runtime sockets it may use), or what a scheduled report holds and shows, which reaches people without an
-Olympos login (`internal/reports/collect.go`, `snapshot.go`, `summary.go`, `render.go`, `pdf.go` and `templates/`), and
+Olympos login (`internal/reports/collect.go`, `metrics.go`, which reads only the scope's metrics, `snapshot.go`,
+`summary.go`, `render.go`, `pdf.go` and `templates/`), and
 how a report is signed, archived and verified (`internal/reports/archive.go`, `archive_api.go`, the write-once trigger
 of `internal/store/migrations/00039_report_archive.sql`, and `deploy/bicep/keyvault.bicep`, which grants the
 server its signing keys), and who decides what a report covers (`internal/reports/scope.go`, the scope rule of

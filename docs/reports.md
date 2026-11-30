@@ -27,6 +27,17 @@ their own grants, so:
 
 You see, edit and view only the reports inside your scope; the others do not appear.
 
+**A report holds its scope's clusters only**, in every figure:
+
+- *vs previous period* comes from the previous report only when that report had the same scope and type.
+  After a report is narrowed (from all clusters to `team=payments`, say) or changes type, the previous period
+  is computed again for the new scope, so the clusters it no longer covers never appear;
+- an image is named as a workload of the report's clusters references it, never by the registry, project or tag
+  another cluster reported for the same image;
+- `report.json` lists at most 25 of each kind of thing (databases without a job, risky images, namespaces
+  without default-deny, unacknowledged incidents and so on): those the report ranks first, production first.
+  It counts them all, and the report's sentences and tables use the counts.
+
 **The owner is whoever saved the report last.** Every time a report is made, Olympos checks that its owner
 still holds `report-admin` (or `admin`) over its scope. When they no longer do (the grant was revoked or
 narrowed, the account was disabled or went stale), that report is **not made**: the run fails, holds no data, and
@@ -74,8 +85,12 @@ was refused stays without a report.
    archiving it. The report made on the send day may differ: data still arrives, and some facts are read at the
    time the report is made. **Send test to me** emails the same live report, with its PDF, to your own address
    only (your local account's email, or your Entra UPN), marked *[Test]*. It is in the activity log, and it never
-   goes to the recipients or to Slack.
+   goes to the recipients or to Slack. A server makes at most two previews or test sends at once, each for at most
+   30 seconds; another one says to try again in a few seconds.
 8. **Save.** Every create, edit, enable and disable is in the activity log, with the scope and the recipients.
+   An install holds at most 200 reports and one person owns at most 25 (`reports.maxDefinitions` and
+   `reports.maxDefinitionsPerOwner` in the [configuration](configuration.md#reports)). Disabled reports count:
+   a report is never deleted, so disable those you no longer need and ask an admin to raise the limit.
 
 ## Who receives a report
 
