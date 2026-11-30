@@ -6,6 +6,33 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+- Runtime detection: findings 2, 3, 4, 5, 15, 16, 19 and 23 of the independent review
+  ([docs/security-review-v0.5.md](docs/security-review-v0.5.md)).
+  - One workload may send a tenth of the per-minute cap, and the first event of each rule in each workload in a
+    minute is sent even over the cap, so a noisy workload no longer hides the rest of its cluster.
+  - The agent's read-only API proxy refuses pod logs: Falco's log holds raw command lines.
+  - The Falco pod mounts only `/etc/os-release`, `passwd` and `group` from the host's `/etc`, runs under the
+    runtime's default seccomp profile (`runtime.seccompProfile`) and stays off control-plane nodes unless
+    `runtime.controlPlane=true`.
+  - Command-line redaction also removes any `Authorization` scheme's credential, every cookie of a `Cookie` or
+    `Set-Cookie` header, `--user=u:x` and `-uu:x`, a value that starts with `-` after a credential option, the
+    password options of `sshpass`, `docker`/`podman`/`helm`/`az login`, `mongosh`, `redis-cli`, `sqlcmd` and the
+    OpenLDAP clients, openssl's `pass:`, `*_PASS` and `*_PW` names, `config set` of a sensitive name and a token
+    as the user of an HTTP URL. Program names, ancestor names and a sensor's reason are redacted too.
+  - The agent's runtime pipeline bounds what a workload can make it hold or compute: events over the cap are no
+    longer redacted, and collapse windows, held duplicates, lookup retries and baseline pairs (now hashed, also
+    per workload and while waiting to be sent) are bounded.
+  - `deploy/kyverno/falco-signature.yaml` also requires every image in `olympos-runtime` (init and ephemeral
+    containers too, on create and update) to be the mirror's.
+
+### Upgrade notes
+- Runtime detection: on clusters whose nodes are labelled `node-role.kubernetes.io/control-plane` (kubeadm,
+  kind, k3s, OpenShift), Falco now stays off those nodes and they leave the sensor list. Set
+  `runtime.controlPlane=true` to keep a sensor there. If a sensor shows *Driver failed* with `Operation not
+  permitted` after the upgrade, the runtime's default seccomp profile stops the probe: set
+  `runtime.seccompProfile.type=Unconfined`.
+
 ## [0.5.0] - unreleased
 
 Local accounts with a mandatory authenticator code, now the default sign-in mode; runtime detection with Falco,

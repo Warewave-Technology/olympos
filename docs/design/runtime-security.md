@@ -102,8 +102,16 @@ The chart's DaemonSet ran on `kind-olympos-edge` (both nodes), in least-privileg
     `SYS_PTRACE`, not `privileged: true`. All other capabilities are dropped, and `allowPrivilegeEscalation` is
     false. The container runs as root, which reading other processes' `/proc` entries needs.
   - `runtime.privileged: true` is the documented exception, for kernels where this mode does not load.
-  - The pod mounts host `/proc`, `/etc` and `/sys/kernel/tracing` read-only. Without tracefs, the probe cannot
-    find the syscall tracepoints of its TOCTOU mitigation programs (a privileged container sees them anyway).
+  - The pod mounts host `/proc` and `/sys/kernel/tracing` read-only, and of host `/etc` only `os-release`,
+    `passwd` and `group`, each as a single file (security review v0.5, finding 4: not `/etc/kubernetes`,
+    `shadow` or the SSH host keys). Without tracefs, the probe cannot find the syscall tracepoints of its TOCTOU
+    mitigation programs (a privileged container sees them anyway).
+  - The pod runs under the runtime's default seccomp profile (`runtime.seccompProfile`). With Docker 29.4's
+    default profile, Falco 0.45.2 opened the modern probe with the four capabilities and only the three files
+    (2026-11-30). A runtime whose profile stops the probe takes `{type: Unconfined}`.
+  - Falco stays off control-plane nodes (a node affinity on `node-role.kubernetes.io/control-plane` and
+    `.../master` not existing) unless `runtime.controlPlane`. There, the host's files and the API server's
+    containers hold cluster-admin credentials. It still tolerates every taint.
   - No `hostPID`, `hostNetwork` or `hostIPC`. Without `hostPID`, Falco does not use BPF iterators at startup
     and reads the existing processes from `/host/proc` instead.
 - **No container-runtime socket.** Falco's container plugin normally mounts the
@@ -111,7 +119,7 @@ The chart's DaemonSet ran on `kind-olympos-edge` (both nodes), in least-privileg
   on the node. Olympos does not mount it:
   - Falco reports the container ID (from the cgroup), which needs no socket. The container plugin finds the ID
     only for engines it has enabled. The chart enables `containerd` and `cri` with a socket path under
-    `HOST_ROOT` that cannot exist (`/host` holds only `proc` and `etc`) and disables the others. With every
+    `HOST_ROOT` that cannot exist (`/host` holds only `proc` and three files of `etc`) and disables the others. With every
     engine off, each process is `container.id=host`.
   - The agent maps the container ID to its pod from the inventory it already has (§4.2:
     `pods.status.containerStatuses[].containerID`).
@@ -169,7 +177,9 @@ The chart's DaemonSet ran on `kind-olympos-edge` (both nodes), in least-privileg
     verbs: [get]
   ```
 
-  There is no `exec`, no `create` and no cluster-wide addition. A golden-file test checks both states.
+  There is no `exec`, no `create` and no cluster-wide addition. A golden-file test checks both states. The
+  read-only API proxy (§4.4) refuses `pods/<name>/log`, so this Role cannot hand Falco's raw log to the
+  server (security review v0.5, finding 3).
 - **Collection.** The agent follows the logs of every Falco pod with `follow=true`, one stream per node, through
   an informer on the Falco pods of the runtime namespace.
   - When a stream ends, it continues from the timestamp of the last line it read (`sinceTime`, with
@@ -191,25 +201,46 @@ Every step happens before anything leaves the cluster, in this order.
    `source`, the `append_output` fields and a few rule-specific fields (`fd.name`, `fd.sip`, `fd.sport`).
    - Every other field is dropped, including Falco's `output` text and any `output_fields` not on the list.
    - Environment variables are never collected, and the agent's proto has no field for a raw command line.
-4. **Redact** every string field that can hold user data: `proc.cmdline`, `proc.pcmdline`, `fd.name` and the
-   ancestor names. The redaction uses the sensitive-data engine (the gitleaks rules embedded in the agent, §13.5),
-   plus argument rules:
-   - value flags: `-p<value>` and `-p <value>` for `mysql`/`mysqldump`/`mariadb`; `--password`, `--passwd`,
-     `--token`, `--secret`, `--api-key`, `--client-secret`, `--pass` and any other option with a sensitive name,
-     each as `=<value>` or `<value>`; the password of `user:password` after `-u`, `--user` and `--proxy-user`;
-   - headers: `Authorization:`, `Proxy-Authorization:`, `Cookie:` and `Set-Cookie:` inside `-H`/`--header`;
-   - userinfo in URLs: `scheme://user:pass@host` becomes `scheme://user:•••@host`;
+4. **Redact** every string field that can hold user data: `proc.cmdline`, `proc.pcmdline`, `fd.name`, the
+   program's and the ancestors' names, and the sensor's reason (a raw Falco log line). The redaction uses the
+   sensitive-data engine (the gitleaks rules embedded in the agent, §13.5), plus argument rules:
+   - value flags: `--password`, `--passwd`, `--token`, `--secret`, `--api-key`, `--client-secret`, `--pass` and
+     any other option with a sensitive name or a name that ends in `_pass`/`-pw`, each as `=<value>` or as the
+     next argument, whatever that argument starts with (`--password -x`; `--no-…` and `--…-stdin` take none);
+   - programs' password options, spaced or attached (`-p<value>`): `-p` of `mysql`/`mysqldump`/`mariadb` and the
+     MongoDB clients (a next argument that starts with `-` is not theirs: `-p` alone prompts), of `sshpass`,
+     and of `docker`/`podman`/`nerdctl`/`buildah`/`skopeo`/`helm`/`az` after `login`; `-a` of `redis-cli`; `-P`
+     of `sqlcmd` and `bcp`; `-w` of the OpenLDAP clients;
+   - the password of `user:password` after `-u`, `--user` and `--proxy-user`, as the next argument, after `=`,
+     or attached to `-u`/`-U` (`-uadmin:x`);
+   - headers inside `-H`/`--header`: the rest of `Authorization:` and `Proxy-Authorization:` (a known scheme such
+     as `Bearer`, `Basic` or `ApiKey` is kept; another first word may be the credential, so all of it goes), and
+     all of `Cookie:` and `Set-Cookie:`. A quoted header ends at its quote; an unquoted one, whose words Falco
+     joined with spaces, at the next word that starts with `-` or holds `://`;
+   - userinfo in URLs: `scheme://user:pass@host` becomes `scheme://user:•••@host`, and `https://token@host`
+     becomes `https://•••@host` (a user name alone in an HTTP URL is a token; `ssh://git@host` is kept);
    - query strings: values of `token`, `sig`, `signature`, `password`, `key` and `secret`;
+   - openssl's `pass:<value>`, and `config set <sensitive name> <value>` (`aws configure set
+     aws_secret_access_key …`);
    - environment-style assignments: `KEY=value` where `KEY` matches the sensitive key names of §13.5
-     (`AWS_SECRET_ACCESS_KEY=…`, `PGPASSWORD=…`).
+     (`AWS_SECRET_ACCESS_KEY=…`, `PGPASSWORD=…`) or ends in `_PASS`/`_PW` (`--from-literal=DB_PASS=…`).
 
    A redacted value becomes `•••`. A field longer than 1 KiB after redaction is cut at 1 KiB and marked
    truncated.
 5. **Collapse.** Identical events within 60 s become one, with a count. "Identical" means the same workload, rule,
-   redacted command and parent. The first one is sent at once, so that collapsing never delays an alert. When
-   its 60 s window ends, the latest of the identical events that followed is sent with their number as `count`.
-6. **Cap.** The default cap is 600 events per minute per cluster (`runtime.maxEventsPerMinute`). Events over the
-   cap are counted per rule (`dropped`) and sent as a counter, never as events.
+   command and parent, compared by a hash of the command lines before redaction, so that a duplicate costs no
+   redaction. The first one is sent at once, so that collapsing never delays an alert. When its 60 s window
+   ends, the latest of the identical events that followed is sent with their number as `count`.
+6. **Cap.** The default cap is 600 events per minute per cluster (`runtime.maxEventsPerMinute`), and one workload
+   may use a tenth of it (60 by default, at least 1), so that one noisy workload cannot hide another's events
+   (security review v0.5, finding 2). The first event of each (workload, rule) in a minute is sent even over its
+   share or the cap, up to the cap again, so that an incident opens for it. Events over the cap are counted per
+   rule (`dropped`) and sent as a counter, never as events. Steps 3 and 4 (building and redacting the event) run
+   only for an event the cap lets through.
+
+   What a workload makes the agent hold is bounded too (finding 16): 20,000 collapse windows (an event past them
+   is not collapsed), 8 MiB of duplicates held by them (past it, a window's duplicates are counted as dropped),
+   and 2,000 events waiting for the lookup retry.
 7. **Send** a `RuntimeEventBatch` on the control stream, every 2 s and at most 500 events per batch. During a
    disconnect the agent keeps batches in a bounded buffer of 8 MiB (an outbox of their own), dropping the oldest
    and counting them (`buffer_dropped`). It re-sends after the reconnect (§4.5).
@@ -273,6 +304,10 @@ Each report also carries the Falco version, the probe, the rule layers loaded (n
 counters (`sent`, `collapsed`, `dropped`, `unmatched`, `host`, `malformed`).
 
 A node without a working sensor is never shown as "no incidents". Pages show the sensor gap next to the counts.
+
+Control-plane nodes (labelled `node-role.kubernetes.io/control-plane` or `.../master`) are left out of the report
+unless `runtime.controlPlane` is set: Falco does not run there by default, and they would otherwise be
+`not_scheduled` sensors that alert. The server drops the nodes a report leaves out.
 
 ## Server
 
@@ -448,7 +483,9 @@ Milestone G, the agent half:
     matched a detection rule is not seen again by the baseline rule. Such an execution is in an incident anyway.
 - **Agent.** The agent routes the rule's events to pairs after the pod lookup, so a new container's first programs
   get the 2 s retry. The events skip the collapse and the cap.
-  - It remembers up to 200,000 sent pairs and counts the ones over that as dropped.
+  - It remembers up to 200,000 sent pairs, as hashes, at most 10,000 per workload and image, and counts the ones
+    over that as dropped. At most 5,000 pairs wait for the next `BaselineDelta`; a pair over that is counted as
+    dropped and not remembered, so it is learned the next time it runs.
   - It sends `BaselineDelta` (field 22) every minute through the runtime outbox, at most 2,000 pairs per message.
   - Each pair carries the first execution's redacted command line, pod and node, for the incident a new pair may
     open.
@@ -563,8 +600,13 @@ table is about 60 px wider than its card and scrolls.
 - **Raw command lines on the node.** Falco's stdout, in the kubelet's container log on the node, holds unredacted
   command lines until rotation. Anyone who can read logs in `olympos-runtime`, or the node's disk, can read them.
   Small log limits shorten the window. They do not close it.
-- **The sensor is privileged.** A Falco compromise is a node compromise. The pinned and signed image, no API
-  token, no runtime socket and a namespace of its own limit what else it can reach.
+- **The sensor is privileged.** A Falco compromise is a node compromise. With `SYS_PTRACE` and the host's
+  `/proc`, the sensor reaches every container's filesystem on its node through `/proc/<pid>/root`, other pods'
+  ServiceAccount tokens included, and can write there: the read-only mounts, no API token and no runtime socket
+  do not stop that (security review v0.5, finding 4). AppArmor or SELinux on the nodes confines it further;
+  Olympos ships no profile for them. On a control-plane node it would reach cluster-admin credentials, so Falco
+  stays off those nodes unless `runtime.controlPlane`. The pinned and signed image, the seccomp profile and a
+  namespace of its own make a compromise less likely.
 - **Redaction is pattern-based.** A secret passed in an unusual form can pass through. Telling people to keep
   secrets out of arguments stays the advice, and the canary tests guard the known forms.
 - **Detection gaps are visible but real.** Unsupported kernels, dropped events and the cap all mean missed
