@@ -1001,7 +1001,7 @@ func (a *API) delete(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, errHasCopies):
 		httpx.Error(w, http.StatusConflict, fmt.Sprintf("destination holds copies of %d backup run(s); it is kept so their restore commands stay valid", copies))
 	case errors.As(err, &pg) && pg.Code == "23503":
-		httpx.Error(w, http.StatusConflict, "destination is still referenced by backup jobs or runs")
+		httpx.Error(w, http.StatusConflict, "destination is still referenced by backup jobs, backup runs or scheduled reports")
 	case err != nil:
 		httpx.Internal(w, r, a.Log, err)
 	default:

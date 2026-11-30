@@ -38,6 +38,9 @@ type Scheduler struct {
 	Log *slog.Logger
 	// Now is the clock (time.Now when nil).
 	Now func() time.Time
+	// Archive signs and archives the generated runs (archive.go); nil:
+	// nothing is archived.
+	Archive *Archiver
 }
 
 func (s *Scheduler) now() time.Time {
@@ -52,11 +55,15 @@ func (s *Scheduler) Run(ctx context.Context) {
 	schedule.RunLeader(ctx, s.DB, schedule.LockReportsScheduler, SchedulerInterval, s.Log.With("loop", "reports-scheduler"), s.Tick)
 }
 
-// Tick is one pass: queue the runs that are due, then collect the snapshots
-// whose data is ready.
+// Tick is one pass: queue the runs that are due, collect the snapshots
+// whose data is ready, then archive the generated runs.
 func (s *Scheduler) Tick(ctx context.Context) error {
 	now := s.now()
-	return errors.Join(s.queue(ctx, now), s.generate(ctx, now))
+	err := errors.Join(s.queue(ctx, now), s.generate(ctx, now))
+	if s.Archive != nil {
+		err = errors.Join(err, s.Archive.Tick(ctx))
+	}
+	return err
 }
 
 // queue makes a run, status queued, for each period of an enabled

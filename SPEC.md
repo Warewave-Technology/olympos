@@ -501,10 +501,15 @@ metrics_daily(day date, cluster_id null /*whole install*/, metric, value numeric
 metrics_rollups(source, day pk, rolled_at)             -- the days each source rolled up; a missing day is "no data"
 report_definitions(id, name, type[executive|backups|security], scope_selector, cadence[weekly|monthly|quarterly],
                    send_day, send_time, timezone, thresholds jsonb, process_owner, owner_principal_id, enabled,
-                   schedule_from, deleted_at)                  -- never deleted; delivery columns: milestones E, G
+                   schedule_from, deleted_at, archive_destination_id null)
+                                                       -- never deleted; delivery columns: milestone G
 report_runs(id, definition_id, period_start, period_end, send_at, late, status[queued|generated|sent|partial|failed],
-            attempts, error, snapshot bytea, data_sha256, template_version, generated_at)
-                                                       -- one per period; append-only (period, snapshot written once)
+            attempts, error, snapshot bytea, data_sha256, template_version, generated_at,
+            archive_status[pending|archived|failed], archive_destination_id, archive_path, manifest bytea,
+            signature, signature_key_id, archive_locked, archive_lock_until, archived_at,
+            archive_attempts, archive_error, archive_retry_at)
+                                                       -- one per period; append-only (period, snapshot, signed
+                                                       -- manifest and archive written once)
 ```
 
 ---
@@ -750,7 +755,7 @@ Design and decisions: `docs/design/runtime-security.md`. Constraints (MUST):
 ## 14. Notifications
 
 - Slack app (bot token in Key Vault, `chat:write` scope). Channel objects defined once, reused by any module.
-- **Event catalog** (v1): `backup.failed`, `backup.partial`, `backup.missed`, `backup.succeeded` (opt-in), `cr.opened`, `cr.approved`, `cr.rejected`, `cr.expired`, `cr.failed`, `restore.requested`, `restore.approved`, `restore.rejected`, `restore.started`, `restore.succeeded`, `restore.failed`, `restore.break_glass` (v0.2, §10.4), `vault.unmanaged_write`, `audit.new_findings`, `vuln.critical`, `agent.offline`, `agent.online`, `grant.changed`, `grant.stale`, `sas.expiring`, and for synthetic monitoring (v0.3, §4.6) `synthetic.failing`, `synthetic.critical`, `synthetic.recovered`, `probe.offline`, `probe.online`, `synthetic.credential_expiring` (14 and 3 days), `synthetic.credential_broken` and `synthetic.credential_restored` (one per credential that cannot be resolved, and when it resolves again; routed like `synthetic.credential_expiring` on upgrade), `synthetic.allowlist_changed` (routed like `grant.changed` on upgrade), for local accounts (v0.5, §3.0) `auth.login`, `auth.login_failed` (summed per username and 10 minutes), `auth.locked`, `auth.mode_changed`, `user.created`, `user.invite_reissued`, `user.password_reset`, `user.mfa_reset`, `user.disabled`, `user.enabled`, `user.unlocked`, `user.stale`, `user.recovery_codes_regenerated`, `user.recovery_code_used` (all routed like `grant.changed` on upgrade), and for runtime detection (v0.5, §13.7) `runtime.incident_opened` and `runtime.incident_escalated` (Critical and High only, one per incident and severity; routed like `vuln.critical` on upgrade), `runtime.sensor_degraded` and `runtime.sensor_recovered` (a node not running for 10 min or dropping; routed like `agent.offline`), `runtime.exception_changed` (routed like `grant.changed`), `runtime.baseline_ready` (one per cluster and day, not routed by default).
+- **Event catalog** (v1): `backup.failed`, `backup.partial`, `backup.missed`, `backup.succeeded` (opt-in), `cr.opened`, `cr.approved`, `cr.rejected`, `cr.expired`, `cr.failed`, `restore.requested`, `restore.approved`, `restore.rejected`, `restore.started`, `restore.succeeded`, `restore.failed`, `restore.break_glass` (v0.2, §10.4), `vault.unmanaged_write`, `audit.new_findings`, `vuln.critical`, `agent.offline`, `agent.online`, `grant.changed`, `grant.stale`, `sas.expiring`, and for synthetic monitoring (v0.3, §4.6) `synthetic.failing`, `synthetic.critical`, `synthetic.recovered`, `probe.offline`, `probe.online`, `synthetic.credential_expiring` (14 and 3 days), `synthetic.credential_broken` and `synthetic.credential_restored` (one per credential that cannot be resolved, and when it resolves again; routed like `synthetic.credential_expiring` on upgrade), `synthetic.allowlist_changed` (routed like `grant.changed` on upgrade), for local accounts (v0.5, §3.0) `auth.login`, `auth.login_failed` (summed per username and 10 minutes), `auth.locked`, `auth.mode_changed`, `user.created`, `user.invite_reissued`, `user.password_reset`, `user.mfa_reset`, `user.disabled`, `user.enabled`, `user.unlocked`, `user.stale`, `user.recovery_codes_regenerated`, `user.recovery_code_used` (all routed like `grant.changed` on upgrade), and for runtime detection (v0.5, §13.7) `runtime.incident_opened` and `runtime.incident_escalated` (Critical and High only, one per incident and severity; routed like `vuln.critical` on upgrade), `runtime.sensor_degraded` and `runtime.sensor_recovered` (a node not running for 10 min or dropping; routed like `agent.offline`), `runtime.exception_changed` (routed like `grant.changed`), `runtime.baseline_ready` (one per cluster and day, not routed by default), and for scheduled reports (v0.6) `report.archive_failed` (a report not signed or archived after 10 attempts) and `report.verification_failed` (an archived report refused, one per report and day), both routed like `backup.failed` on upgrade.
 - Synthetic alerts send one message when an alert opens and one when it resolves, grouped per scenario in one pass; a scenario can name its own channel and critical channel. Messages never carry a credential or a response body.
 - Routing: `notification_routes(event_type → channel)`; jobs/schedules can override with their own channel.
 - **Transactional outbox**: events written in the same DB transaction as the state change; a dispatcher delivers with retries + backoff. At-least-once; messages carry an idempotency key.
@@ -859,6 +864,7 @@ GET    /api/v1/synthetic/scenarios      POST   GET /{id}   PUT   PATCH   DELETE 
 GET    /api/v1/synthetic/allowlist      POST   DELETE /{id}   POST /check
 GET    /api/v1/synthetic/credentials    POST   PUT /{id}   DELETE /{id}
 POST   /api/v1/clusters/{id}/probe-token  (Install probe)   DELETE /api/v1/clusters/{id}/probe  (revoke the probe)
+GET    /api/v1/reports/runs/{id}/view  (an archived report as HTML, from its verified archive only; admin)   GET /{id}/pdf
 ```
 - Authorization enforced in middleware + per-handler scope checks (cluster labels). 403 responses never leak object existence outside scope.
 
@@ -902,6 +908,7 @@ POST   /api/v1/clusters/{id}/probe-token  (Install probe)   DELETE /api/v1/clust
 - [ ] Runtime exceptions need `security-admin` or `admin` on every cluster they match, never a guest; excepted events store nothing (tests).
 - [ ] A report snapshot holds names and aggregate numbers only: canary secrets, credentials and command lines in every table the collector reads never reach the snapshot JSON, the HTML or the PDF (`TestSnapshotFromRawTables`); a report's scope holds no other cluster's data (`TestSnapshotScope`).
 - [ ] The report PDF is rendered by Typst from the snapshot as data, never as Typst source: names with Typst markup and code print as they are (`TestPDFHostileNames`); the templates call no `eval` and read nothing but their data and logo (`TestPDFTemplatesAreClosed`); Typst reads no file outside its private directory, downloads nothing and is stopped at its time limit (`TestPDFSandbox`); the same snapshot gives the same PDF, and the HTML and the PDF carry the same numbers (`TestPDFDeterministic`, `TestPDFMatchesHTML`).
+- [ ] An archived report is signed with `olympos-report-signing` and viewed from its archive only: a changed `report.json`, `report.pdf` or manifest, a wrong signature, another key or another run's archive is refused and shows nothing (`TestVerifyArchiveRefuses`, `TestArchiveAndView`); a view after the data changed shows the archived numbers (`TestArchiveAndView`); on S3 with Object Lock every archived object is locked for the `report` tier (`TestArchiveS3ObjectLock`).
 
 ---
 

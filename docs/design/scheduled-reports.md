@@ -370,6 +370,65 @@ Code: `internal/reports/pdf.go`, `templates/v1/*.typ`, `fonts/`.
 - **API.** `PDF.RenderPDF(ctx, snapshot)` and `PDF.RenderRunPDF(ctx, q, runID)`, next to `RenderRun`. Milestone E
   stores the PDF as `report.pdf` and puts its SHA-256 (`pdf_sha256`) in the signed manifest; G attaches it.
 
+## Sign and archive (milestone E, as built)
+
+Code: `internal/reports` (`archive.go`, `archive_api.go`), migration `00039_report_archive.sql`. Decisions 7, 8
+and 13; spec §4 steps 4 and 6.
+
+- **The key.** `olympos-report-signing` (`keyVault.reportSigningKeyName`), EC P-256 with `sign` and `verify`, in the
+  KEK's vault: signing in Key Vault, verification with the public key the server caches for an hour, as
+  `olympos-manifest`. Every key-vault provider takes any key name, so the local one of the lab creates it at the first
+  signature. `keyvault.bicep` creates it with *Key Vault Crypto User* on it; olympos-ansible does the same. At start
+  and in `check-config -db` the server signs and verifies a test value; a key it cannot use is a **warning**, not a
+  reason not to start: the key is needed only once a definition has an archive destination, and then archiving fails
+  with `report.archive_failed` (below).
+- **The manifest.** Spec §4's fields plus the format and the run, so that a valid archive of another run cannot be
+  shown for this one:
+
+  ```json
+  {"format": "olympos.report.manifest/v1", "run_id": "…", "definition": "…",
+   "period": {"start": "2026-11-01", "last": "2026-11-30"},
+   "data_sha256": "…", "pdf_sha256": "…", "template_version": "1", "generated_at": "2026-12-01T05:30:00Z"}
+  ```
+
+  The signature covers the SHA-256 of `manifest.json` **as stored**, not a canonical form: the manifest is made once,
+  kept in `report_runs.manifest` and written as it is, so nothing re-encodes it, and a retry writes the same bytes.
+  `manifest.json.sig` is `{"alg": "ES256", "key_id": "<name>/<version>", "signature": "<r||s, base64>"}`.
+- **The PDF.** `Archiver.PDF` is `(*PDF).RenderPDF` (milestone D): the archive renders the snapshot's PDF, stores it
+  as `report.pdf` and signs its SHA-256 as `pdf_sha256`. D's PDF is byte for byte the same for the same snapshot, so
+  a retry renders it again and checks it against the signed hash. A server whose Typst does not run cannot archive
+  (the attempt fails, then `report.archive_failed`): the PDF is part of what is signed, never left out silently. A
+  manifest with an empty `pdf_sha256` (an archiver without a renderer, as in tests) has no `report.pdf`, and one
+  found next to it is refused. **No signature line in the PDF [Claude Code's choice, milestone E; owner may overrule].** The PDF cannot carry its own
+  hash, and the key version is known only after signing; a line with the data hash would change template v1 for
+  what the manifest beside it already proves. F or G can add one in a new template version.
+- **The archive.** `report_definitions.archive_destination_id` (NULL: not archived, nothing to view; a destination
+  in use cannot be deleted). The scheduler's leader archives each generated run of such a definition: it signs the
+  manifest and stores it with the destination, the path and the lock date before uploading anything; writes
+  `report.json`, `report.pdf`, `manifest.json` and `manifest.json.sig` (last) under
+  `<prefix>/reports/<definition-id>/<first day>_<last day>/`, each tagged `olympos-tier=report`; reads them back and
+  verifies them; and only then marks the run `archived`. An object a previous attempt wrote is kept when it holds the
+  same bytes, and its lock extended. Attempts are 1, 2, 4 … minutes apart, at most 4 hours; after 10 (about 8 hours)
+  the run's archive is `failed` and `report.archive_failed` is emitted. A run's manifest, signature, destination,
+  path and lock date never change once set, and an archived run stays archived (trigger).
+- **The `report` tier.** `reports.archiveRetentionYears`, default 7, counted from the generation time. Where the
+  destination locks objects (S3 Object Lock since v0.5), every object is locked in compliance mode until then.
+  Elsewhere a lifecycle rule keeps it: `reportDays` (default 2557) in `backup-storage.bicep`, a `report` rule in the
+  S3 guide; on Azure the per-object locks still wait for #79.
+- **Viewing.** `Archiver.Open` reads the archive only, never `report_runs.snapshot` or live data, and shows nothing
+  unless: the signature file is ES256 by a version of the trusted key (checked before the vault is asked); the
+  signature verifies over the archived manifest; that manifest is byte for byte the one stored at archive time; it
+  names this run, definition and period; and the SHA-256 of `report.json` (and of `report.pdf`, when it names one)
+  matches it and the run's `data_sha256`. A refusal is logged and emits `report.verification_failed`, once per run and
+  day; a destination or vault that does not answer is not a refusal (the view says so, no event). The endpoint is
+  `GET /api/v1/reports/runs/{id}/view` (HTML, a sandboxing Content-Security-Policy) and `…/pdf` (the archived
+  `report.pdf`, verified the same way), for global admins until milestone F adds `report-admin`, the UI and the
+  *signature verified* column.
+- **Left for later milestones.** F: the editor's archive destination (and whether it is required), the Archive tab,
+  a retry of a failed archive (`archive_status` back to `pending`), the view in the UI. G: deliver a run once it is
+  archived (or when its definition has no archive destination); the email's link to the archive; attach the archived, verified PDF rather than a new rendering. H: the archive in
+  the lab e2e (Object Lock bucket) and the independent review.
+
 ## Milestones
 
 | # | Milestone | Content | Done when |

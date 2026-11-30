@@ -137,6 +137,7 @@ Read only with `auth.mode: entra`.
 | `keyVault.kekName` | string | `olympos-kek` | no | Name of the RSA key used for envelope encryption. |
 | `keyVault.hmacSecretName` | string | `olympos-hmac` | no | Secret that holds the HMAC key. The server does not start if it cannot read it. |
 | `keyVault.manifestKeyName` | string | `olympos-manifest` | no | Name of the Key Vault key that signs the manifests of native ClickHouse backups. |
+| `keyVault.reportSigningKeyName` | string | `olympos-report-signing` | no | Name of the Key Vault key (EC P-256) that signs the manifests of archived scheduled reports ([install › The report signing key](install.md#the-report-signing-key)). The server signs and verifies a test value with it at start and in `check-config -db`; a key it cannot use is a warning, and archiving reports fails until it works. |
 | `keyVault.managedIdentityClientID` | string | — | no | When set, the server authenticates with the managed identity endpoint (IMDS) for this client ID. When empty, it uses the Azure SDK default credential chain (environment `AZURE_*` variables, Workload Identity, managed identity, Azure CLI). |
 | `keyVault.localDir` | path | `/var/lib/olympos/localkv` | no | **Dev build only.** Storage of the local Key Vault. |
 | `keyVault.references` | list | `[]` | no | Rules that let users other than global admins enter `kv://` references. Without rules only global admins may. See below. |
@@ -356,6 +357,7 @@ Test runs are kept for 7 days and alerts forever; neither is configurable.
 | Key | Type | Default | Required | Description |
 |---|---|---|---|---|
 | `reports.typstBin` | string | `typst` | no | The [Typst](https://typst.app) binary that renders the report PDFs. Path or name on `PATH`; the image and the packages ship the pinned binary (`/usr/lib/olympos/bin/typst` on systemd). It runs with no network, none of the server's environment, a one-minute limit, and only the report's templates, its data and the fonts in the server binary, in a private temporary directory. Missing: `check-config` warns, the server starts, and report PDFs fail with a clear message. |
+| `reports.archiveRetentionYears` | int | `7` | no | The `report` tier: where an archive destination locks objects (S3 Object Lock), each archived report's objects are locked this many years from the report's generation. Keep the tier's lifecycle rule at least as long ([install › Archived scheduled reports](install.md#archived-scheduled-reports)). Between 1 and 100. A change applies to reports archived after it. |
 
 ### Validation errors
 
@@ -384,6 +386,7 @@ Validation collects every problem and fails with `invalid config: <problem>; <pr
 | `backup.s3PartSizeMiB must be between 5 and 5120` | Fix the value. |
 | `set database.dsn or database.dsnRef, not both` | Remove one. `OLYMPOS_DATABASE_DSN` counts as `dsn`. |
 | `synthetic.<key> must not be negative` | Use a positive value, or leave the key out for the default. |
+| `reports.archiveRetentionYears must be between 1 and 100` | Fix the value, or leave the key out for 7 years. |
 
 YAML errors appear as `parse <file>: ...`. Errors the server reports only at start include
 `unknown keyVault.provider`, `azure credential: ...`, `resolve database dsn: ...`,

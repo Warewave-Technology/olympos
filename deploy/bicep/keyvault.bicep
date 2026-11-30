@@ -1,13 +1,15 @@
 // Olympos Key Vault: the KEK (envelope encryption), the key that signs the
-// manifests of native ClickHouse backups, and the server's role assignments.
+// manifests of native ClickHouse backups, the key that signs archived
+// scheduled reports, and the server's role assignments.
 // Secrets (the HMAC key olympos-hmac, the Entra client secret, kv:// secrets)
 // are added afterwards with az keyvault secret set (docs/azure.md). Soft
 // delete and purge protection are ON: every Olympos backup of its own
 // database (olympos-self) is useless without the KEK (docs/restore-olympos.md),
-// and a native ClickHouse backup cannot be restored without the manifest key
-// version that signed it. Both keys are in this vault, so the server's check
-// of the KEK (Dashboard › Needs attention, if purge protection is off) covers
-// the manifest key too.
+// a native ClickHouse backup cannot be restored without the manifest key
+// version that signed it, and an archived report does not verify without the
+// report signing key version that signed it. All three keys are in this
+// vault, so the server's check of the KEK (Dashboard › Needs attention, if
+// purge protection is off) covers the signing keys too.
 @description('Key Vault name (3-24 alphanumerics and dashes).')
 param vaultName string
 param location string = resourceGroup().location
@@ -78,6 +80,36 @@ resource manifestKey 'Microsoft.KeyVault/vaults/keys@2023-07-01' = {
 resource manifestSigner 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   scope: manifestKey
   name: guid(manifestKey.id, serverIdentityPrincipalId, 'crypto-user')
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '12338af0-0e69-4776-bea7-57ae8d297424')
+    principalId: serverIdentityPrincipalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+// The key that signs the manifests of archived scheduled reports
+// (keyVault.reportSigningKeyName, default olympos-report-signing): EC P-256,
+// sign and verify only, separate from the KEK, the HMAC key and the backup
+// manifest key. Like the manifest key it is created once and rotated by
+// adding a version; keep every version enabled while a report it signed is
+// archived (the report tier, default 7 years; docs/install.md, "The report
+// signing key").
+resource reportSigningKey 'Microsoft.KeyVault/vaults/keys@2023-07-01' = {
+  parent: kv
+  name: 'olympos-report-signing'
+  properties: {
+    kty: 'EC'
+    curveName: 'P-256'
+    keyOps: [ 'sign', 'verify' ]
+  }
+}
+
+// Key Vault Crypto User on the report signing key: keys/sign to sign a
+// report's manifest, keys/get to read the public key that the server
+// verifies an archived report with (locally).
+resource reportSigner 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  scope: reportSigningKey
+  name: guid(reportSigningKey.id, serverIdentityPrincipalId, 'crypto-user')
   properties: {
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '12338af0-0e69-4776-bea7-57ae8d297424')
     principalId: serverIdentityPrincipalId

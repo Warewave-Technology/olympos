@@ -15,6 +15,7 @@ property. The SPEC (§0, §18) is normative; this is the rationale and the map t
 | Blob credentials (MI or SAS) | MI: none stored. SAS: Key Vault ref or envelope-encrypted | Server only |
 | Native ClickHouse ingest credentials (one per backup or restore run) | Server memory only, for the run; the database keeps the key ID, scope, expiry and an HMAC fingerprint | ClickHouse, for its own run's prefix only ([below](#native-clickhouse-backups-the-ingest-endpoint)) |
 | Manifest signing key (`olympos-manifest`) | Key Vault, in the KEK's vault; never leaves it | Server: signs (`keys/sign`) and reads the public key (`keys/get`) |
+| Report signing key (`olympos-report-signing`) | Key Vault, in the KEK's vault; never leaves it | Server: signs the manifest of each archived report (`keys/sign`) and reads the public key (`keys/get`) |
 | Registry credentials | Key Vault ref or envelope-encrypted | Server (trivy child env) |
 | Backups | Azure Blob or S3 (versioned, lifecycle retention, immutable only where the storage owner turns it on), or NFS | Written by the server; deleted only by lifecycle rules (on NFS, by the storage) |
 | Synthetic monitoring credentials (bearer, basic, header, OAuth2 client) | Key Vault ref, or a `credentials` row (envelope-encrypted) that `synthetic_credentials` names with its bound hosts | Server, per run; sealed to one probe connection for that run ([below](#synthetic-monitoring-credentials-in-the-cluster)) |
@@ -534,8 +535,43 @@ not by the reader's grants:
   (`TestPDFSandbox`). It is not otherwise confined: a flaw in Typst that the templates or the data could reach
   runs with the server's rights.
 
-The files that decide this are on `scripts/security-model-paths.sh`. Delivery (Slack, SMTP) and signing come
-with milestones E and G, and this section with them.
+### Signed archive (milestone E)
+
+Report content leaves Olympos, so a report must be tamper-evident: whoever reads it later, and the auditor it is
+evidence for, can tell whether it is what Olympos made for that period (`internal/reports/archive.go`).
+
+- **What is signed.** Each generated run gets a manifest: the definition, the run, the period, the SHA-256 of
+  `report.json` (the snapshot) and of `report.pdf`, the template version and the generation time. The manifest is
+  made once, stored in the run before anything is written, and signed as stored (ES256 over the SHA-256 of
+  `manifest.json`, no re-encoding) with the Key Vault key `olympos-report-signing`. The key is separate from the
+  KEK, the HMAC key and the backup manifest key, and never leaves Key Vault; the server's identity can sign with
+  it and read its public key, nothing else.
+- **What the signature guarantees.** A changed `report.json`, `report.pdf` or manifest, a signature by any other
+  key (the key ID is checked against `keyVault.reportSigningKeyName` before the vault is asked: a key ID read
+  from storage can name any key in the vault), or a valid archive of another run or period is refused. The
+  manifest read from storage must also be byte for byte the one stored in the run when it was signed. A refused
+  report shows nothing at all, is logged and emits `report.verification_failed`.
+- **Viewing reads the archive only.** The view of an archived report renders its archived `report.json` once it
+  verifies, never the database's copy or live data: changing the data later, or the database row, does not
+  change what a report shows. The page is served with a sandboxing Content-Security-Policy (no script, no
+  request). Until the role `report-admin` (milestone F) only global admins may view.
+- **Write-once in the database.** A trigger keeps the manifest, its signature, the destination and the path of a
+  run from changing once set, and an archived run archived (`00039_report_archive.sql`).
+- **Kept for the report tier.** On S3 with Object Lock each object is locked in compliance mode for
+  `reports.archiveRetentionYears` (default 7) from the report's generation, so not even a compromised server can
+  delete or overwrite it. Elsewhere the tier's lifecycle rule keeps it and a compromised server can overwrite it:
+  the signature then shows the change, but the original survives only where the storage keeps it (a previous
+  version for a day, an immutability policy).
+
+What the signature does **not** guarantee: that the numbers were right when the report was made (it proves only
+that they are the ones Olympos computed then), or anything once the key is compromised. Anyone who can sign with
+`olympos-report-signing`, the server's identity included, can sign a manifest of their own. Such a forgery is
+accepted only together with a change of the run's row, which the trigger refuses to the server's own writes but
+not to whoever owns the database; on S3 with Object Lock the original objects stay in any case. Disabling or deleting
+a version of the key makes every report it signed unverifiable within the hour.
+
+The files that decide this are on `scripts/security-model-paths.sh`. Delivery (Slack, SMTP) comes with
+milestone G, and this section with it.
 
 ## Residual risks / accepted trade-offs
 

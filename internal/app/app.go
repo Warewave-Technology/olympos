@@ -6,6 +6,7 @@ package app
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -34,6 +35,7 @@ import (
 	"github.com/Warewave-Technology/olympos/internal/localauth"
 	"github.com/Warewave-Technology/olympos/internal/metrics"
 	"github.com/Warewave-Technology/olympos/internal/pki"
+	"github.com/Warewave-Technology/olympos/internal/reports"
 	"github.com/Warewave-Technology/olympos/internal/schedule"
 	"github.com/Warewave-Technology/olympos/internal/secrets"
 	"github.com/Warewave-Technology/olympos/internal/server"
@@ -268,6 +270,9 @@ func checkKeyVault(ctx context.Context, d *Deps) error {
 	if err != nil {
 		return fmt.Errorf("key vault: wrap and unwrap with the KEK %s/%s (needs Key Vault Crypto User): %w", cfg.KeyVault.Name, cfg.KeyVault.KEKName, err)
 	}
+	if err := checkReportSigningKey(ctx, d.KV, cfg.KeyVault.ReportSigningKeyName); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: %v\n", err)
+	}
 	if rc, ok := d.KV.(secrets.RecoveryChecker); ok {
 		okRec, level, err := rc.KEKRecoverable(ctx)
 		switch {
@@ -276,6 +281,28 @@ func checkKeyVault(ctx context.Context, d *Deps) error {
 		case !okRec:
 			fmt.Fprintf(os.Stderr, "warning: Key Vault purge protection is off (%s): enable soft delete and purge protection\n", level)
 		}
+	}
+	return nil
+}
+
+// checkReportSigningKey signs a test digest with the report signing key
+// and verifies it, as archiving a report does (docs/install.md, "The report
+// signing key"). The key is needed only once a report definition has an
+// archive destination, so a failure is a warning, at start and in
+// check-config; archiving then fails with report.archive_failed.
+func checkReportSigningKey(ctx context.Context, kv secrets.KeyVault, name string) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	d := sha256.Sum256([]byte("olympos-check-report-signing"))
+	sig, keyID, err := kv.Sign(ctx, name, d[:])
+	if err == nil {
+		err = reports.CheckKeyID(keyID, name)
+	}
+	if err == nil {
+		err = kv.Verify(ctx, keyID, d[:], sig)
+	}
+	if err != nil {
+		return fmt.Errorf("key vault: sign and verify with the report signing key %s (needs Key Vault Crypto User; archived reports fail until it works): %w", name, err)
 	}
 	return nil
 }
@@ -327,6 +354,9 @@ func Run(cfgPath string) error {
 	}
 	if d.HMAC, err = secrets.NewFingerprinter(hk); err != nil {
 		return err
+	}
+	if err := checkReportSigningKey(ctx, d.KV, cfg.KeyVault.ReportSigningKeyName); err != nil {
+		log.Warn("report signing key unusable", "err", err)
 	}
 	if d.CA, err = pki.LoadOrCreate(ctx, d.DB, d.Envelope); err != nil {
 		return fmt.Errorf("internal ca: %w", err)

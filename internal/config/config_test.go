@@ -48,6 +48,9 @@ func TestIngestDefaults(t *testing.T) {
 	if c.KeyVault.ManifestKeyName != "olympos-manifest" {
 		t.Fatalf("manifestKeyName %q", c.KeyVault.ManifestKeyName)
 	}
+	if c.KeyVault.ReportSigningKeyName != "olympos-report-signing" || c.Reports.ArchiveRetentionYears != 7 {
+		t.Fatalf("report signing defaults %q %d", c.KeyVault.ReportSigningKeyName, c.Reports.ArchiveRetentionYears)
+	}
 	if c.Ingest.MaxRunBytes != 0 {
 		t.Fatalf("maxRunBytes defaults to 0 (automatic), got %d", c.Ingest.MaxRunBytes)
 	}

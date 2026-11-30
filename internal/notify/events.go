@@ -78,6 +78,11 @@ const (
 	UserRecoveryCodesRegenerated = "user.recovery_codes_regenerated"
 	UserRecoveryCodeUsed         = "user.recovery_code_used"
 	AuthModeChanged              = "auth.mode_changed"
+
+	// Scheduled reports (docs/design/scheduled-reports.md, milestone E).
+	// Routed by default to wherever backup.failed goes (migration 00039).
+	ReportArchiveFailed      = "report.archive_failed"
+	ReportVerificationFailed = "report.verification_failed"
 )
 
 // Catalog lists every event type, in display order. backup.succeeded is
@@ -91,6 +96,7 @@ var Catalog = []string{
 	RuntimeIncidentOpened, RuntimeIncidentEscalated, RuntimeSensorDegraded, RuntimeSensorRecovered, RuntimeExceptionChanged, RuntimeBaselineReady,
 	AuthLogin, AuthLoginFailed, AuthLocked, UserCreated, UserInviteReissued, UserPasswordReset, UserMFAReset,
 	UserDisabled, UserEnabled, UserUnlocked, UserStale, UserRecoveryCodesRegenerated, UserRecoveryCodeUsed, AuthModeChanged,
+	ReportArchiveFailed, ReportVerificationFailed,
 }
 
 // Event is what modules emit. Payload MUST NOT contain secret values;

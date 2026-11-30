@@ -52,6 +52,10 @@ paths=(
   internal/reports/render.go
   internal/reports/pdf.go
   internal/reports/templates
+  internal/reports/archive.go
+  internal/reports/archive_api.go
+  internal/store/migrations/00039_report_archive.sql
+  deploy/bicep/keyvault.bicep
 )
 
 case "${1:-}" in
