@@ -137,9 +137,36 @@ Breached-password checks (HIBP) and WebAuthn are not available yet.
 
 ## Auditability
 
-Append-only by trigger (not only by grants): `activity_log`, `change_events`, and `backup_runs` once
-finished. Every user action and every sensitive system transition writes an activity row in the same
-transaction as the change; notifications go through a transactional outbox.
+Append-only by trigger: `activity_log`, `change_events`, and `backup_runs` once finished, and from v0.6
+`report_runs` and `report_deliveries`. Every user action and every sensitive system transition writes an
+activity row in the same transaction as the change; notifications go through a transactional outbox.
+
+### What the triggers do not bind
+
+The triggers guard against the server's code: no code path, and no bug in one, can change or delete an
+audit row, a finished backup run or an archived report's manifest. They do not bind a compromised server. The
+server runs the migrations at start-up with its own login, so that role owns the tables, and an owner can
+`ALTER TABLE … DISABLE TRIGGER`, drop a trigger or `TRUNCATE` a table (a row trigger does not fire on
+`TRUNCATE`). With the bundled PostgreSQL the server's role is the database's superuser, which can do more
+still, such as run programs in the PostgreSQL container (`COPY … TO PROGRAM`).
+
+So whoever controls the server process can rewrite or delete the database's audit trail, and can make Olympos
+show a forged archived report: it can sign with `olympos-report-signing` ([Signed archive](#signed-archive-milestone-e))
+and rewrite the run's manifest and path. What still holds:
+
+- **What left the database before.** `olympos-self` dumps already written, alerts already sent to Slack or email,
+  and logs already shipped elsewhere keep the earlier rows, as long as their storage keeps them.
+- **Locked objects.** On S3 with Object Lock, or under an immutability policy, the archived reports' original
+  objects and the backups cannot be deleted or overwritten for their retention, so a forgery can be shown up
+  against them.
+- **What the server's identity cannot do anyway**: read Vault secret values or delete blobs
+  ([Secrets never shown](#secrets-never-shown), [Backups](#backups)).
+
+The optional hardening [a server role that owns no table](install.md#a-server-role-that-owns-no-table-optional)
+runs the migrations as an owner role and the server as a role that reads and writes rows only. The triggers then
+bind a compromised server too: it can still insert rows and change the ones the triggers allow (a pending run, a
+pending delivery), but it cannot disable, drop or get around a trigger, or `TRUNCATE`. It needs an external
+PostgreSQL or the systemd install, and a migration step on every upgrade, so it is not the default.
 
 ## Backups
 
@@ -551,15 +578,20 @@ evidence for, can tell whether it is what Olympos made for that period (`interna
 - **What the signature guarantees.** A changed `report.json`, `report.pdf` or manifest, a signature by any other
   key (the key ID is checked against `keyVault.reportSigningKeyName` before the vault is asked: a key ID read
   from storage can name any key in the vault), or a valid archive of another run or period is refused. The
-  manifest read from storage must also be byte for byte the one stored in the run when it was signed. A refused
-  report shows nothing at all, is logged and emits `report.verification_failed`.
+  manifest read from storage must also be byte for byte the one stored in the run when it was signed. An object
+  that is missing (deleted) is refused like a changed one. A refused report shows nothing at all, is logged and
+  emits `report.verification_failed`, and its delivery fails instead of waiting. Storage or Key Vault that does not
+  answer is not a refusal: the view answers 503 and delivery tries again. On S3 a deleted key answers 404 only with
+  `s3:ListBucket` ([S3](install.md#s3-and-s3-compatible-storage)); without it, 403 reads as an outage.
 - **Viewing reads the archive only.** The view of an archived report renders its archived `report.json` once it
   verifies, never the database's copy or live data: changing the data later, or the database row, does not
   change what a report shows. The page is served with a sandboxing Content-Security-Policy (no script, no
   request) and framed by Olympos pages only (`frame-ancestors 'self'`); the Reports page frames it with the
   `sandbox` attribute as well. Who may view it: [the report-admin scope rule](#who-decides-what-a-report-covers-milestone-f).
 - **Write-once in the database.** A trigger keeps the manifest, its signature, the destination and the path of a
-  run from changing once set, and an archived run archived (`00039_report_archive.sql`).
+  run from changing once set, and an archived run archived (`00039_report_archive.sql`). Like every trigger it
+  binds the server's code, not a compromised server, which owns the table
+  ([What the triggers do not bind](#what-the-triggers-do-not-bind)).
 - **Kept for the report tier.** On S3 with Object Lock each object is locked in compliance mode for
   `reports.archiveRetentionYears` (default 7) from the report's generation, so not even a compromised server can
   delete or overwrite it. Elsewhere the tier's lifecycle rule keeps it and a compromised server can overwrite it:
@@ -569,9 +601,12 @@ evidence for, can tell whether it is what Olympos made for that period (`interna
 What the signature does **not** guarantee: that the numbers were right when the report was made (it proves only
 that they are the ones Olympos computed then), or anything once the key is compromised. Anyone who can sign with
 `olympos-report-signing`, the server's identity included, can sign a manifest of their own. Such a forgery is
-accepted only together with a change of the run's row, which the trigger refuses to the server's own writes but
-not to whoever owns the database; on S3 with Object Lock the original objects stay in any case. Disabling or deleting
-a version of the key makes every report it signed unverifiable within the hour.
+accepted only together with a change of the run's row. The trigger refuses that change to the server's code, but
+not to a compromised server, whose role owns the table (unless [the server's role owns no
+table](install.md#a-server-role-that-owns-no-table-optional)), nor to anyone else who owns the database: Olympos
+can then be made to show a forged report. On S3 with Object Lock the original objects stay in any case, and a
+forgery can be shown up against them. Disabling or deleting a version of the key makes every report it signed
+unverifiable within the hour.
 
 ### Who decides what a report covers (milestone F)
 

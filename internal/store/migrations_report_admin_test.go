@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5/stdlib"
@@ -56,8 +57,9 @@ func TestReportAdminMigration(t *testing.T) {
 	if err := goose.SetDialect("postgres"); err != nil {
 		t.Fatal(err)
 	}
-	if err := goose.DownToContext(ctx, sqlDB, "migrations", 39); err == nil {
-		t.Fatal("down with a report-admin grant")
+	clearReportRuns(t, db) // 00041's down refuses while runs exist
+	if err := goose.DownToContext(ctx, sqlDB, "migrations", 39); err == nil || !strings.Contains(err.Error(), "report-admin grants exist") {
+		t.Fatalf("down with a report-admin grant: %v", err)
 	}
 	if err := exec(`DELETE FROM grants WHERE id = $1`, g); err != nil {
 		t.Fatal(err)

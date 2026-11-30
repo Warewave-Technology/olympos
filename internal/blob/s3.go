@@ -451,13 +451,16 @@ var _ Reader = (*S3)(nil)
 
 // Open implements Reader: the size comes from StatObject, every ReadAt is
 // one ranged GET pinned to the object's ETag. ctx bounds the returned
-// Object's reads.
+// Object's reads. A missing key is ErrObjectNotFound.
 func (s *S3) Open(ctx context.Context, path string) (Object, error) {
 	if err := validPath(path); err != nil {
 		return nil, err
 	}
 	st, err := s.c.StatObject(ctx, s.bucket, path, minio.StatObjectOptions{})
 	if err != nil {
+		if minio.ToErrorResponse(err).Code == "NoSuchKey" { // 404 needs s3:ListBucket; without it, 403
+			return nil, notFoundError{errors.New(DescribeS3(err))}
+		}
 		return nil, errors.New(DescribeS3(err))
 	}
 	return &rangeObject{ctx: ctx, size: st.Size, scrub: scrubS3,

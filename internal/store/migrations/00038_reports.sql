@@ -100,6 +100,17 @@ CREATE TRIGGER report_runs_freeze BEFORE UPDATE OR DELETE ON report_runs
   FOR EACH ROW EXECUTE FUNCTION olympos_report_runs_freeze();
 
 -- +goose Down
+-- Report runs are audit evidence: down is refused while any exists, as
+-- 00040 is while a report-admin grant exists.
+-- +goose StatementBegin
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM report_runs) THEN
+    RAISE EXCEPTION 'cannot migrate down: report runs exist, and down would drop them';
+  END IF;
+END
+$$;
+-- +goose StatementEnd
 DROP TRIGGER report_runs_freeze ON report_runs;
 DROP FUNCTION olympos_report_runs_freeze();
 DROP TABLE report_runs;

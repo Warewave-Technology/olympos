@@ -4,7 +4,9 @@
 #   (F13). goose runs with allow-missing semantics off: an older number added
 #   later would never run on databases that are already past it;
 # - merged ones are immutable: a database that already ran a migration never
-#   runs it again, so an edit only reaches new installs (#55);
+#   runs it again, so an edit only reaches new installs (#55). The one
+#   exception is the Down section of a migration in no release yet: Down is
+#   read from the binary when it runs, so every database gets the new one;
 # - every one has Up and Down sections.
 set -euo pipefail
 base=${1:-origin/main}
@@ -26,8 +28,16 @@ for f in $(git diff --name-only --diff-filter=A "$base"...HEAD -- "$dir"); do
     echo "$f: number $n is not above the latest migration on $base ($latest)" >&2; fail=1
   fi
 done
-# Changed, deleted or renamed since the branch left the base.
+# up <rev> <file>: the file's Up section (everything before -- +goose Down).
+up() { git show "$1:$2" | sed '/^-- +goose Down/,$d'; }
+# Changed, deleted or renamed since the branch left the base. Only the Down
+# section of a file may change (the latest release is checked below).
+mb=$(git merge-base "$base" HEAD)
 while read -r status f _; do
+  if [ "$status" = M ] && [ "$(up "$mb" "$f")" = "$(up HEAD "$f")" ]; then
+    echo "$f: Down section changed (allowed before its release)"
+    continue
+  fi
   immutable "$status" "$f" "on this branch (against $base)"
 done < <(git diff --name-status --no-renames --diff-filter=MDT "$base"...HEAD -- "$dir")
 

@@ -26,8 +26,8 @@ package reports
 // An archived report is read back only from those objects (Archiver.Open):
 // the signature, the manifest's run and period, the hashes of report.json
 // and report.pdf and the manifest stored at archive time all have to agree,
-// or nothing is shown, the refusal is logged and report.verification_failed
-// is emitted.
+// and every object has to be there, or nothing is shown, the refusal is
+// logged and report.verification_failed is emitted.
 
 import (
 	"bytes"
@@ -82,8 +82,9 @@ const (
 var ErrNotArchived = errors.New("the report is not archived")
 
 // ErrArchiveRefused is returned when an archived report does not verify: a
-// changed report.json, report.pdf or manifest, a wrong signature, a key that
-// is not the report signing key, or objects of another run. Nothing of such
+// changed or missing report.json, report.pdf, manifest or signature, a wrong
+// signature, a key that is not the report signing key, or objects of
+// another run. Nothing of such
 // an archive is shown. Other errors from Open (storage or Key Vault not
 // answering) are not refusals: the archive could not be checked.
 var ErrArchiveRefused = errors.New("the archived report does not verify")
@@ -561,7 +562,9 @@ func readObject(ctx context.Context, r blob.Reader, p string, max int64) ([]byte
 	return b, nil
 }
 
-// readVerified reads a run's archived objects and verifies them.
+// readVerified reads a run's archived objects and verifies them. An object
+// that is not there (blob.ErrObjectNotFound) is refused like a changed one;
+// storage that does not answer is not a refusal.
 func (a *Archiver) readVerified(ctx context.Context, dest uuid.UUID, dir string, want Expected, withPDF bool) (*Manifest, *Snapshot, []byte, error) {
 	r, err := a.Blob.ReaderFor(ctx, dest)
 	if err != nil {
@@ -583,6 +586,10 @@ func (a *Archiver) readVerified(ctx context.Context, dest uuid.UUID, dir string,
 			continue
 		}
 		if *o.into, err = readObject(ctx, r, dir+o.name, o.max); err != nil {
+			if errors.Is(err, blob.ErrObjectNotFound) {
+				// Deleted: the run is archived, so its objects were there.
+				return nil, nil, nil, fmt.Errorf("%w: %s is missing from the archive", ErrArchiveRefused, o.name)
+			}
 			return nil, nil, nil, fmt.Errorf("read %s: %w", o.name, err)
 		}
 	}
@@ -601,7 +608,7 @@ func (a *Archiver) refused(ctx context.Context, runID, def uuid.UUID, cause erro
 	if err := notify.Emit(ctx, a.DB, notify.Event{
 		Type:    notify.ReportVerificationFailed,
 		Key:     notify.ReportVerificationFailed + ":" + runID.String() + ":" + day,
-		Title:   "An archived report does not verify: it was changed, or is not the run's",
+		Title:   "An archived report does not verify: it was changed or deleted, or is not the run's",
 		Link:    "/reports?run=" + runID.String(),
 		Fields:  map[string]string{"reason": clip80(strings.TrimPrefix(cause.Error(), ErrArchiveRefused.Error()+": "))},
 		Payload: map[string]any{"run_id": runID.String(), "definition_id": def.String()},
