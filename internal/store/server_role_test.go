@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -180,7 +181,7 @@ func TestServerRoleOwnsNoTable(t *testing.T) {
 		t.Log("pg_dump not found: the dump as the server role is not checked")
 		return
 	}
-	out, err := exec.CommandContext(ctx, pgDump, "-Fc", "-f", os.DevNull, as(server)).CombinedOutput()
+	out, err := exec.CommandContext(ctx, pgDump, "-Fc", "-f", filepath.Join(t.TempDir(), "olympos.dump"), as(server)).CombinedOutput()
 	if err != nil {
 		t.Fatalf("pg_dump as the server role: %v\n%s", err, out)
 	}
