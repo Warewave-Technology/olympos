@@ -41,6 +41,10 @@ type Server struct {
 		// install, no ingress). Reloaded on SIGHUP.
 		TLSCertFile string `yaml:"tlsCertFile"`
 		TLSKeyFile  string `yaml:"tlsKeyFile"`
+		// TrustedProxyHops is the number of proxies in front of the UI
+		// listener that append to X-Forwarded-For; the client is the entry
+		// the outermost one added. See ProxyHops for the default.
+		TrustedProxyHops *int `yaml:"trustedProxyHops"`
 	} `yaml:"listen"`
 
 	// Auth selects the sign-in mode (docs/design/local-auth.md). One install
@@ -469,11 +473,26 @@ func (c *Server) defaults() {
 	c.Synthetic.defaults()
 }
 
+// ProxyHops is listen.trustedProxyHops. By default one proxy or ingress is
+// in front, and none when the server terminates TLS itself.
+func (c *Server) ProxyHops() int {
+	if c.Listen.TrustedProxyHops != nil {
+		return *c.Listen.TrustedProxyHops
+	}
+	if c.Listen.TLSCertFile != "" {
+		return 0
+	}
+	return 1
+}
+
 // Validate checks required settings.
 func (c *Server) Validate() error {
 	var errs []string
 	if (c.Listen.TLSCertFile == "") != (c.Listen.TLSKeyFile == "") {
 		errs = append(errs, "listen.tlsCertFile and listen.tlsKeyFile must be set together")
+	}
+	if n := c.Listen.TrustedProxyHops; n != nil && (*n < 0 || *n > 10) {
+		errs = append(errs, "listen.trustedProxyHops must be between 0 and 10")
 	}
 	if (c.Gateway.TLSCertFile == "") != (c.Gateway.TLSKeyFile == "") {
 		errs = append(errs, "gateway.tlsCertFile and gateway.tlsKeyFile must be set together")

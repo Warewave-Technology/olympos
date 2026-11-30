@@ -164,7 +164,8 @@ func targetAdmins(ctx context.Context, db *store.DB, next *config.Server, issuer
 	var n int
 	if err := db.QueryRow(ctx, `SELECT count(DISTINCT p.id) FROM grants g JOIN principals p ON p.id = g.principal_id
 		WHERE g.role = 'admin' AND g.scope_selector = 'all' AND g.revoked_at IS NULL AND NOT g.stale
-		  AND p.issuer = $1 AND p.account_enabled`, issuer).Scan(&n); err != nil {
+		  AND p.issuer = $1 AND p.account_enabled
+		  AND lower(p.user_type) <> 'guest' AND upper(p.upn_snapshot) NOT LIKE '%#EXT#%'`, issuer).Scan(&n); err != nil {
 		return 0, "", err
 	}
 	if n > 0 {

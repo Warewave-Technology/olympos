@@ -83,7 +83,16 @@ olympos:
 		t.Fatalf("mode %v", st.Mode().Perm())
 	}
 	// Back to entra: Ada's grant is still there; and a read-only file
-	// (a Helm ConfigMap) is not applied.
+	// (a Helm ConfigMap) is not applied. A guest's admin grant (made by
+	// typed object ID without Graph) gives no admin, so it does not count.
+	eve, err := authz.UpsertPrincipal(ctx, db, authz.Principal{TenantID: "11111111-1111-1111-1111-111111111111", ObjectID: "eeee", DisplayName: "Eve",
+		UserType: "Guest", AccountEnabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO grants (principal_id, role, scope_selector) VALUES ($1, 'admin', 'all')`, eve.ID); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Chmod(dir, 0o555); err != nil {
 		t.Fatal(err)
 	}

@@ -140,6 +140,7 @@ func vaultMsgs(st Status) ruleMsgs {
 	return ruleMsgs{
 		notPending: func() string { return statusReason(st) },
 		expired:    ReasonExpired,
+		otherMode:  otherModeMsg("change request"),
 		own:        ReasonOwnRequest,
 		guest:      ReasonGuest,
 		noRole:     ReasonNoRole,

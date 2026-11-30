@@ -356,7 +356,7 @@ func Run(cfgPath string) error {
 	if srv.TenantID == "" && cfg.DevMode {
 		srv.TenantID = "00000000-0000-0000-0000-000000000000"
 	}
-	srv.DirectTLS = cfg.Listen.TLSCertFile != ""
+	srv.ProxyHops = cfg.ProxyHops()
 	if cfg.Auth.Mode == config.AuthLocal {
 		if srv.Local, err = d.localAuth(); err != nil {
 			return err

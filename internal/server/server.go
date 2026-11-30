@@ -54,9 +54,9 @@ type Server struct {
 	// SessionAbsolute and SessionIdle override the session lifetimes
 	// (auth.local); zero keeps SPEC §3.1's.
 	SessionAbsolute, SessionIdle time.Duration
-	// DirectTLS: the server terminates TLS itself (listen.tlsCertFile), so
-	// no proxy sets forwarded headers and they are not trusted.
-	DirectTLS bool
+	// ProxyHops is the number of proxies in front that append to
+	// X-Forwarded-For (listen.trustedProxyHops); 0 takes the TCP peer.
+	ProxyHops int
 
 	// directoryDown is set while the Graph probe fails (entra mode): people
 	// search falls back to typing an object ID (local-auth decision 12).
@@ -76,9 +76,6 @@ func (s *Server) entra() bool { return s.Mode == config.AuthEntra }
 // Handler builds the user-facing router.
 func (s *Server) Handler() http.Handler {
 	r := chi.NewRouter()
-	if !s.DirectTLS {
-		r.Use(middleware.RealIP)
-	}
 	r.Use(middleware.Recoverer, securityHeaders, s.accessLog)
 
 	// Only the configured mode's sign-in routes exist; the other mode's are

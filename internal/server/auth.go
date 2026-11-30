@@ -383,20 +383,9 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 	})
 }
 
-// clientIP is the client's address. Forwarded headers are trusted only when
-// a proxy or ingress is in front; a server that terminates TLS itself
-// (DirectTLS) takes the TCP peer, so a client cannot choose its address to
-// dodge the per-IP sign-in limit (local-auth decision 21).
-func (s *Server) clientIP(r *http.Request) string {
-	if xf := r.Header.Get("X-Forwarded-For"); xf != "" && !s.DirectTLS {
-		return strings.TrimSpace(strings.Split(xf, ",")[0])
-	}
-	h := r.RemoteAddr
-	if i := strings.LastIndexByte(h, ':'); i > 0 {
-		h = h[:i]
-	}
-	return h
-}
+// clientIP is the client's address, for the per-address sign-in limit,
+// sessions and activity (clientAddr).
+func (s *Server) clientIP(r *http.Request) string { return clientAddr(r, s.ProxyHops) }
 
 // CleanupSessions removes expired sessions and login states.
 func (s *Server) CleanupSessions(ctx context.Context) {

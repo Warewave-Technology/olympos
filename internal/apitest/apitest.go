@@ -108,7 +108,8 @@ func New(t testing.TB, opt Options) *Env {
 	if mode == "" {
 		mode = config.AuthEntra
 	}
-	s := &server.Server{DB: db, Log: log, Mode: mode, TenantID: TenantID, DevMode: true, InsecureCookies: true, Directory: dir,
+	// Browsers send their address as X-Forwarded-For, like an ingress.
+	s := &server.Server{DB: db, Log: log, Mode: mode, TenantID: TenantID, DevMode: true, InsecureCookies: true, Directory: dir, ProxyHops: 1,
 		SPA: fstest.MapFS{"index.html": {Data: []byte("<html>spa</html>")}}}
 	if mode == config.AuthLocal {
 		params := localauth.Params{MemoryKiB: 8 * 1024, Time: 1, Threads: 1}

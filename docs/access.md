@@ -63,7 +63,8 @@ last test result; never credentials), because every job and schedule form offers
    through Microsoft Graph; local: among the local users), ticks one or more roles and sets the scope. The
    dialog shows how many clusters the scope matches today. Without the Graph permission `User.ReadBasic.All`
    the dialog takes the person's Entra object ID instead of a search; their name appears after their next
-   sign-in.
+   sign-in. Olympos cannot tell then whether the person is a guest: if they turn out to be one, an `admin`
+   grant gives them no admin (see [Guests](#guests-disabled-and-deleted-accounts)).
 
 ![Grant access](images/start-16-grant-access.png)
 
@@ -110,7 +111,9 @@ email: Olympos never sends a link, so a stolen mailbox is never a way in.
   passwords, not containing the username or name, not the previous one. Password managers work.
 - **Signing in** takes the password, then a 6-digit code (or a recovery code, each usable once). Five
   failures lock the account for 15 minutes, doubling up to 24 hours; the person is not told it is locked, the
-  admin sees it and can **Unlock**. One address may try 20 times a minute.
+  admin sees it and can **Unlock**. One address may try 20 times a minute and 200 times an hour; an IPv6
+  address counts as its /64. Behind a proxy or ingress, the address is the one your proxy saw
+  ([which one](install.md#client-addresses-behind-a-proxy)).
 - **Reset password** and **Reset two-step verification** make the old password, or the old authenticator and
   recovery codes, stop working at once, end the user's sessions and show a new one-time link. An admin cannot
   reset their own account here: another admin or the server CLI does (`olympos-server user reset --username
@@ -120,7 +123,9 @@ email: Olympos never sends a link, so a stolen mailbox is never a way in.
   **Reactivates** them. The last active admin cannot be disabled.
 - **Your account** (click your name at the bottom of the sidebar): change your password (current password and
   a code; your other sessions end), make new recovery codes, see and end your sessions, change your display
-  name.
+  name. A wrong password or code there counts toward the lockout like a failed sign-in, the answer does not
+  say which of the two was wrong, and a locked account cannot change anything until the lock ends or an
+  admin unlocks it.
 
   ![Your account](images/local-account.png)
 
@@ -132,7 +137,9 @@ Notifications*. Failed sign-ins are summed per username and 10 minutes.
 
 - **Guests** (Entra B2B, `userType: Guest` or `#EXT#` in the UPN) cannot be given `vault-approver`,
   `synthetic-editor`, `security-admin` or `admin`. Whatever grant they hold, they can never approve a change
-  request, edit a synthetic scenario or make a runtime exception. (An editor attaches credentials that admins
+  request, edit a synthetic scenario, make a runtime exception or act as admin. An `admin` grant made by typed
+  object ID (without Graph), or held by a member who later became a guest, still gives the other permissions
+  of the role, but not admin, and it does not count as the last admin. (An editor attaches credentials that admins
   created and sees the headers and bodies of credentialed steps. An exception silences runtime detection.)
 - **Disabled or deleted accounts**: once a day Olympos asks Microsoft Graph about every person with a grant.
   Grants of accounts that are disabled or gone become **stale** and stop authorizing immediately. They stay
@@ -145,6 +152,9 @@ Notifications*. Failed sign-ins are summed per username and 10 minutes.
 Every Vault change needs two different people: the maker opens the request, someone else with
 `vault-approver` in the vault's cluster scope approves it. Olympos compares people by principal ID (one per
 Entra object ID or local user), in code and in the database, and no role bypasses it: an admin cannot approve their own request either.
+One person can hold a local account and an Entra ID account, so a change or restore request opened before a
+[sign-in mode switch](install.md#choosing-a-sign-in-mode) cannot be approved or rejected after it. It
+expires at its usual time; its maker opens it again in the new mode.
 [Getting started](getting-started.md#8-change-a-secret-with-approval) shows the whole flow.
 
 Restores from the UI follow the same rule with other roles, because they copy production data into another
