@@ -41,6 +41,21 @@ All notable changes to this project are documented here. The format follows
     per workload and while waiting to be sent) are bounded.
   - `deploy/kyverno/falco-signature.yaml` also requires every image in `olympos-runtime` (init and ephemeral
     containers too, on create and update) to be the mirror's.
+- **Runtime exceptions always expire** (security review v0.5 #13). An exception needs an expiry, at most 365
+  days ahead; the API, the UI and the OpenAPI no longer offer *never*. Migration 00035 gives an exception saved
+  without one an expiry 365 days after the upgrade and makes the column required.
+- **A runtime exception's selector must lie inside its author's scope** (security review v0.5 #14). With
+  `security-admin` on `env=prod`, `env=prod,team=a` is allowed and `team=a` is not, although it matches only prod
+  clusters today: a cluster registered or relabelled later would fall under it. A selector that names clusters
+  (`olympos.io/cluster=<name>`, as *Create exception* fills it in) is still checked against those clusters.
+- **The server limits what a runtime agent sends** (security review v0.5 #17). Per cluster: an events budget
+  (1,200 a minute, burst 20,000, baseline pairs included; the rest dropped and counted per rule) and an alerts
+  budget (60 incident messages, one more a minute; incidents still open without one). An event stands for at
+  most 1,000,000 identical ones, incident counts and exception hits saturate instead of failing every batch an
+  exception for all clusters matches, batch counters are capped and tags clipped to 64 bytes.
+- **The *Investigate* commands cannot run more than `kubectl`** (security review v0.5 #18). The server drops an
+  event or baseline pair whose namespace, workload, pod or node is not a Kubernetes name (counted as malformed),
+  and the incident page shell-quotes every name it puts into the commands.
 
 ### Upgrade notes
 - Runtime detection: on clusters whose nodes are labelled `node-role.kubernetes.io/control-plane` (kubeadm,

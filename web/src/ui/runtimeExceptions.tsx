@@ -24,17 +24,17 @@ export function appliesTo(x: Pick<RuntimeException, 'cluster_selector' | 'namesp
   return { where, what };
 }
 
-const EXPIRY: { id: string; label: string; days: number | null }[] = [
+// Every exception expires within 365 days.
+const EXPIRY: { id: string; label: string; days: number }[] = [
   { id: '30', label: '30 days', days: 30 },
   { id: '90', label: '90 days (suggested)', days: 90 },
   { id: '180', label: '180 days', days: 180 },
   { id: '365', label: '365 days (the longest)', days: 365 },
-  { id: 'never', label: 'Never', days: null },
 ];
 
 export function ExceptionDialog({ initial, editing, onClose }: { initial: RuntimeExceptionInput; editing?: RuntimeException; onClose: () => void }) {
   const [x, setX] = useState<RuntimeExceptionInput>(initial);
-  const [expiry, setExpiry] = useState(editing ? (editing.expires_at ? 'keep' : 'never') : '90');
+  const [expiry, setExpiry] = useState(editing ? 'keep' : '90');
   const [result, setResult] = useState<RuntimeExceptionResult | null>(null);
   const act = useAction<RuntimeExceptionResult>();
   const resolve = useAction<{ resolved: number }>();
@@ -44,7 +44,7 @@ export function ExceptionDialog({ initial, editing, onClose }: { initial: Runtim
   const expiresAt = (): string | null => {
     if (expiry === 'keep') return editing?.expires_at ?? null;
     const opt = EXPIRY.find((o) => o.id === expiry);
-    return opt?.days ? new Date(Date.now() + opt.days * 864e5).toISOString() : null;
+    return opt ? new Date(Date.now() + opt.days * 864e5).toISOString() : null;
   };
   const save = async () => {
     const body = { ...x, expires_at: expiresAt() };
@@ -122,7 +122,7 @@ export function ExceptionDialog({ initial, editing, onClose }: { initial: Runtim
         </Field>
         <Field label="Expires" htmlFor="ex-exp" error={fe('expires_at')}>
           <select className="in" style={{ width: 240 }} value={expiry} onChange={(e) => setExpiry(e.target.value)} {...aria('ex-exp', fe('expires_at'))}>
-            {editing?.expires_at && <option value="keep">Keep: {dateTime(editing.expires_at)}</option>}
+            {editing && <option value="keep">Keep: {dateTime(editing.expires_at)}</option>}
             {EXPIRY.map((o) => (
               <option key={o.id} value={o.id}>
                 {o.label}
@@ -220,8 +220,8 @@ export function ExceptionsCard() {
     {
       id: 'expires',
       header: 'Expires',
-      sortValue: (x) => x.expires_at ?? '9999',
-      cell: (x) => (x.expired ? <Badge tone="mute">Expired {age(x.expires_at)} ago</Badge> : x.expires_at ? <span title={relDateTime(x.expires_at)}>{timeLeft(x.expires_at)}</span> : <Badge tone="mute">Never</Badge>),
+      sortValue: (x) => x.expires_at,
+      cell: (x) => (x.expired ? <Badge tone="mute">Expired {age(x.expires_at)} ago</Badge> : <span title={relDateTime(x.expires_at)}>{timeLeft(x.expires_at)}</span>),
     },
     {
       id: 'hits',

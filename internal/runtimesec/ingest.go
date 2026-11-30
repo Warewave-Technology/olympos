@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -29,6 +30,9 @@ type Service struct {
 	DB  *store.DB
 	Log *slog.Logger
 	now func() time.Time
+
+	limits     *limits // per-cluster budgets (limits.go)
+	limitsOnce sync.Once
 }
 
 func (s *Service) clock() time.Time {
@@ -76,12 +80,15 @@ const (
 
 // Events stores one batch: each new event attaches to its incident (opening
 // or escalating it); an event the server already has is skipped, and one an
-// exception covers only counts on that exception. The counters go to the
-// cluster's hourly row.
+// exception covers only counts on that exception. An event whose names are
+// not Kubernetes names is dropped and counted as malformed; one past the
+// cluster's events budget is dropped and counted on its rule. The counters
+// go to the cluster's hourly row.
 func (s *Service) Events(ctx context.Context, clusterID uuid.UUID, b *pb.RuntimeEventBatch) error {
 	if len(b.GetEvents()) > maxBatchEvents {
 		return fmt.Errorf("runtime batch with %d events (max %d)", len(b.Events), maxBatchEvents)
 	}
+	lim := s.budgets()
 	return store.Tx(ctx, s.DB, func(tx pgx.Tx) error {
 		var cluster string
 		if err := tx.QueryRow(ctx, `SELECT name FROM clusters WHERE id = $1`, clusterID).Scan(&cluster); err != nil {
@@ -92,22 +99,59 @@ func (s *Service) Events(ctx context.Context, clusterID uuid.UUID, b *pb.Runtime
 			return err
 		}
 		hits := map[uuid.UUID]int64{}
+		c := &pb.RuntimeCounters{DroppedByRule: map[string]uint64{}}
+		if bc := b.GetCounters(); bc != nil {
+			c = &pb.RuntimeCounters{Sent: bc.Sent, Collapsed: bc.Collapsed, Unmatched: bc.Unmatched, Host: bc.Host, Malformed: bc.Malformed,
+				BufferDropped: bc.BufferDropped, DroppedByRule: map[string]uint64{}}
+			for k, v := range bc.DroppedByRule {
+				c.DroppedByRule[k] = v
+			}
+		}
+		var malformed, overBudget, held int
 		for i, e := range b.GetEvents() {
+			if !kubernetesNames(e.GetNamespace(), e.GetWorkloadName(), e.GetPod(), e.GetNode()) {
+				malformed++
+				c.Malformed++
+				continue
+			}
 			// An excepted event is counted on its exception, and nothing
 			// else: no event row, no incident, no alert.
 			if id, ok := excepted(xs, e); ok {
-				hits[id] += int64(max(e.GetCount(), 1))
+				hits[id] += eventCount(e.GetCount())
 				continue
 			}
-			if err := s.event(ctx, tx, clusterID, cluster, e, i); err != nil {
+			if !lim.events.take(clusterID, s.clock()) {
+				overBudget++
+				c.DroppedByRule[clip(e.GetRule(), maxRule)] += uint64(eventCount(e.GetCount()))
+				continue
+			}
+			if err := s.event(ctx, tx, clusterID, cluster, e, i, &held); err != nil {
 				return err
 			}
 		}
+		if malformed > 0 {
+			s.Log.Warn("runtime events with names that are not Kubernetes names: dropped", "cluster_id", clusterID, "events", malformed)
+		}
+		s.overBudget(clusterID, "runtime events", overBudget, held)
 		if err := recordHits(ctx, tx, hits, s.clock()); err != nil {
 			return err
 		}
-		return s.counters(ctx, tx, clusterID, b.GetCounters())
+		if b.GetCounters() == nil && malformed+overBudget == 0 {
+			return nil
+		}
+		return s.counters(ctx, tx, clusterID, c)
 	})
+}
+
+// overBudget logs what a batch dropped past the events budget and the alerts
+// it did not send past the alerts budget.
+func (s *Service) overBudget(clusterID uuid.UUID, what string, dropped, held int) {
+	if dropped > 0 {
+		s.Log.Warn(what+" over the cluster's budget: dropped", "cluster_id", clusterID, "dropped", dropped)
+	}
+	if held > 0 {
+		s.Log.Warn("runtime alerts over the cluster's budget: not sent", "cluster_id", clusterID, "alerts", held)
+	}
 }
 
 func clip(s string, n int) string {
@@ -129,7 +173,9 @@ func workloadRef(ns, kind, name string) string {
 	return ns + "/" + kind + "/" + name
 }
 
-func (s *Service) event(ctx context.Context, tx pgx.Tx, clusterID uuid.UUID, cluster string, e *pb.RuntimeEvent, seq int) error {
+// event stores one event. held counts the alerts the alerts budget did not
+// send.
+func (s *Service) event(ctx context.Context, tx pgx.Tx, clusterID uuid.UUID, cluster string, e *pb.RuntimeEvent, seq int, held *int) error {
 	if e.GetEventId() == "" || e.GetRule() == "" || e.GetWorkloadKind() == "" || e.GetWorkloadName() == "" {
 		s.Log.Warn("runtime event without id, rule or workload: dropped", "cluster_id", clusterID)
 		return nil
@@ -146,7 +192,7 @@ func (s *Service) event(ctx context.Context, tx pgx.Tx, clusterID uuid.UUID, clu
 	if e.TimeUnixNano <= 0 || at.After(s.clock().Add(time.Hour)) {
 		at = s.clock().UTC()
 	}
-	count := int64(max(e.Count, 1))
+	count := eventCount(e.Count)
 
 	var id uuid.UUID
 	var prevSev string
@@ -168,7 +214,7 @@ func (s *Service) event(ctx context.Context, tx pgx.Tx, clusterID uuid.UUID, clu
 		if severityRank[sev] > severityRank[prevSev] {
 			newSev = sev
 		}
-		if _, err := tx.Exec(ctx, `UPDATE runtime_incidents SET severity = $2, event_count = event_count + $3,
+		if _, err := tx.Exec(ctx, `UPDATE runtime_incidents SET severity = $2, event_count = `+addEvents+`,
 			first_seen_at = LEAST(first_seen_at, $4), last_seen_at = GREATEST(last_seen_at, $4) WHERE id = $1`,
 			id, newSev, count, at); err != nil {
 			return err
@@ -185,9 +231,11 @@ func (s *Service) event(ctx context.Context, tx pgx.Tx, clusterID uuid.UUID, clu
 		}
 	}
 	fj, _ := json.Marshal(fields)
-	tags := e.GetTags()
-	if len(tags) > 32 {
-		tags = tags[:32]
+	tags := []string{}
+	for _, t := range e.GetTags() {
+		if len(tags) < maxTags {
+			tags = append(tags, clip(t, maxTag))
+		}
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO runtime_events (cluster_id, event_id, incident_id, rule, priority, severity, event_time,
 		node, pod, container, image_digest, process, ancestors, fields, tags, count)
@@ -221,6 +269,10 @@ func (s *Service) event(ctx context.Context, tx pgx.Tx, clusterID uuid.UUID, clu
 		ev.Type, ev.Key = notify.RuntimeIncidentEscalated, notify.RuntimeIncidentEscalated+":"+id.String()+":"+sev
 		ev.Title = fmt.Sprintf("Runtime incident escalated to %s: %s on %s (%s)", titleCase(sev), rule, workloadRef(ns, kind, name), cluster)
 	default:
+		return nil
+	}
+	if !s.budgets().alerts.take(clusterID, s.clock()) {
+		*held++
 		return nil
 	}
 	return notify.Emit(ctx, tx, ev)
@@ -261,10 +313,10 @@ func (s *Service) counters(ctx context.Context, tx pgx.Tx, clusterID uuid.UUID, 
 	if c == nil {
 		return nil
 	}
-	dropped := map[string]uint64{}
+	dropped := map[string]int64{}
 	for k, v := range c.GetDroppedByRule() {
 		if len(dropped) < 64 {
-			dropped[clip(k, maxRule)] = v
+			dropped[clip(k, maxRule)] = clipCounter(v)
 		}
 	}
 	dj, _ := json.Marshal(dropped)
@@ -276,7 +328,8 @@ func (s *Service) counters(ctx context.Context, tx pgx.Tx, clusterID uuid.UUID, 
 		  buffer_dropped = c.buffer_dropped + EXCLUDED.buffer_dropped,
 		  dropped_by_rule = (SELECT COALESCE(jsonb_object_agg(k, to_jsonb(COALESCE((c.dropped_by_rule->>k)::bigint, 0) + COALESCE((EXCLUDED.dropped_by_rule->>k)::bigint, 0))), '{}')
 		    FROM (SELECT jsonb_object_keys(c.dropped_by_rule) AS k UNION SELECT jsonb_object_keys(EXCLUDED.dropped_by_rule)) keys)`,
-		clusterID, s.clock(), int64(c.Sent), int64(c.Collapsed), int64(c.Unmatched), int64(c.Host), int64(c.Malformed), int64(c.BufferDropped), dj)
+		clusterID, s.clock(), clipCounter(c.Sent), clipCounter(c.Collapsed), clipCounter(c.Unmatched), clipCounter(c.Host), clipCounter(c.Malformed),
+		clipCounter(c.BufferDropped), dj)
 	return err
 }
 

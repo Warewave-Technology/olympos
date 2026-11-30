@@ -82,8 +82,19 @@ describe('Security › Runtime › Exceptions', () => {
     const table = await within(card).findByRole('table', {}, T);
     expect(within(table).getByText('Argo CD talks to the API by design.')).toBeTruthy();
     expect(within(table).getByText(/Expired 4 days ago/)).toBeTruthy();
-    expect(within(table).getByText('Never')).toBeTruthy();
+    expect(within(table).queryByText('Never')).toBeNull();
     expect(within(card).getByRole('button', { name: 'Add exception' })).toBeTruthy();
+  });
+
+  it('offers no exception without an expiry', async () => {
+    const user = userEvent.setup();
+    renderApp('/security/runtime/sensors');
+    const card = await screen.findByRole('region', { name: 'Exceptions' }, T);
+    await user.click(await within(card).findByRole('button', { name: 'Add exception' }, T));
+    const dlg = await screen.findByRole('dialog', { name: 'Add exception' }, T);
+    const exp = within(dlg).getByLabelText('Expires') as HTMLSelectElement;
+    expect(exp.value).toBe('90');
+    expect([...exp.options].map((o) => o.textContent)).toEqual(['30 days', '90 days (suggested)', '180 days', '365 days (the longest)']);
   });
 
   it('creates an exception from an incident and resolves the incidents it covers', async () => {
