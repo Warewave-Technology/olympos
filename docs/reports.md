@@ -141,8 +141,9 @@ their delivery (*Email 2 · Slack*, *Email 1 · 1 failed*):
 **View** reads the report from its archive, never from live data, so it shows the numbers of its period however
 the data changed since. Olympos shows it only after the signature, the period and the SHA-256 of `report.json`
 and `report.pdf` verify; the page then says **Signature verified**, with the key version that signed it. A report
-that does not verify is not shown at all, and `report.verification_failed` goes out. **Download PDF** serves the
-archived PDF, verified the same way.
+that does not verify, or one of whose archived files was deleted, is not shown at all, `report.verification_failed`
+goes out, and it is not sent. When the archive's storage or Key Vault does not answer, the page says to try again
+later and the delivery waits. **Download PDF** serves the archived PDF, verified the same way.
 
 **Retry archive** gives a failed archive a new round of attempts with the same signed files. It is in the activity
 log.

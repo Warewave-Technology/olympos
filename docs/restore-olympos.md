@@ -73,6 +73,11 @@ kubectl -n olympos exec -i statefulset/olympos-postgresql -- \
 **External PostgreSQL**: create an empty database owned by the Olympos role and run the `pg_restore` of
 that server's major version against it.
 
+With [a server role that owns no table](install.md#a-server-role-that-owns-no-table-optional), restore as the
+owner role `olympos` (on systemd, as `root` with `user=olympos` in the connection string, because the `olympos`
+system user reaches only `olympos_server`), then run `deploy/postgres/server-role.sql` against the restored
+database before the server starts.
+
 ## 3. Point the server at it
 
 - systemd: `database.dsn: postgres:///olympos_restored?host=/var/run/postgresql` in

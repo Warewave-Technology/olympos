@@ -17,7 +17,9 @@ helm upgrade olympos oci://ghcr.io/warewave-technology/charts/olympos-server \
 ```
 
 The new server applies database migrations when it starts. v0.1 runs a single instance and the chart uses the
-`Recreate` strategy, so the server is briefly unavailable; agents reconnect on their own within a minute.
+`Recreate` strategy, so the server is briefly unavailable; agents reconnect on their own within a minute. With
+[a server role that owns no table](install.md#a-server-role-that-owns-no-table-optional), run the migrations as
+the owner after the upgrade (step 4 there): the server waits for them.
 
 ## Server on a Linux VM (systemd)
 
@@ -30,7 +32,9 @@ The package restarts a running service, which migrates the database at start. To
 first, stop the service and run `sudo -u olympos olympos-server migrate`.
 `sudo -u olympos olympos-server check-config -db` validates `/etc/olympos/config.yaml`, the database
 connection and Key Vault access. Run both as `olympos`: the local database authenticates the operating
-system user (peer), and only the `olympos` role exists.
+system user (peer), and only the `olympos` role exists. With [a server role that owns no
+table](install.md#a-server-role-that-owns-no-table-optional), migrate as `root` with the owner's DSN instead (step 4
+there).
 
 ## Agents
 
