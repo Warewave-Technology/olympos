@@ -148,7 +148,8 @@ func TestM12RuntimeDetection(t *testing.T) {
 		}
 	}
 	admin.must("POST", "/security/runtime/exceptions", map[string]any{"rule": "Read sensitive file untrusted", "cluster_selector": "all",
-		"namespace": ns, "workload_kind": "Pod", "workload_name": "bb", "reason": "e2e: the test reads /etc/shadow on purpose"}, &ex, 201)
+		"namespace": ns, "workload_kind": "Pod", "workload_name": "bb", "reason": "e2e: the test reads /etc/shadow on purpose",
+		"expires_at": time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339)}, &ex, 201)
 	var res struct{ Resolved int }
 	admin.must("POST", "/security/runtime/exceptions/"+ex.Exception.ID+"/resolve-covered", nil, &res, 200)
 	if res.Resolved != 1 {

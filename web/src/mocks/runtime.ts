@@ -84,17 +84,17 @@ const incidents: Incident[] = [
 
 const D = 24 * H;
 const until = (ms: number) => new Date(Date.now() + ms).toISOString();
-function exception(rule: string, sel: string, ns: string, kind: string, name: string, exe: string, reason: string, by: string, expires: string | null, hits: number, last: number | null): RuntimeException {
+function exception(rule: string, sel: string, ns: string, kind: string, name: string, exe: string, reason: string, by: string, expires: string, hits: number, last: number | null): RuntimeException {
   return {
     id: db.uuid(), rule, cluster_selector: sel, namespace: ns, workload_kind: kind, workload_name: name, exe_path: exe, reason, expires_at: expires, hits,
     last_hit_at: last === null ? null : ago(last), created_by: by, created_at: ago(20 * D), updated_by: by, updated_at: ago(20 * D),
-    expired: !!expires && Date.parse(expires) < Date.now(),
+    expired: Date.parse(expires) < Date.now(),
   };
 }
 const exceptions: RuntimeException[] = [
   exception('Terminal shell in container', 'env=dev', '*', '*', '*', '', 'Developers debug in dev clusters with kubectl exec.', 'mehmet@contoso.com', until(61 * D), 312, 12 * M),
   exception('Launch Package Management Process in Container', 'all', 'ci-runners', 'Deployment', 'gitlab-runner', '/usr/bin/apt-get', 'CI jobs install build tools.', 'ayse@contoso.com', until(23 * D), 1904, 2 * M),
-  exception('Contact K8S API Server From Container', 'olympos.io/cluster=oke-fra-erp', 'argocd', 'StatefulSet', 'argocd-application-controller', '', 'Argo CD talks to the API by design.', 'ayse@contoso.com', null, 88210, 0),
+  exception('Contact K8S API Server From Container', 'olympos.io/cluster=oke-fra-erp', 'argocd', 'StatefulSet', 'argocd-application-controller', '', 'Argo CD talks to the API by design.', 'ayse@contoso.com', until(340 * D), 88210, 0),
   exception('Read sensitive file untrusted', 'all', 'backup', 'CronJob', 'legacy-tar', '', 'Old tar job reads /etc. Removed in Q3.', 'mehmet@contoso.com', ago(4 * D), 0, 12 * D),
 ];
 
@@ -102,7 +102,8 @@ function exceptionInvalid(b: Partial<RuntimeExceptionInput>): MockRes | undefine
   const fields: Record<string, string> = {};
   if (!b.rule?.trim()) fields.rule = 'the Falco rule name, exactly';
   if (!b.reason?.trim()) fields.reason = 'say why this is expected';
-  if (b.expires_at && Date.parse(b.expires_at) - Date.now() > 365 * D) fields.expires_at = 'at most 365 days from now';
+  if (!b.expires_at) fields.expires_at = 'required: at most 365 days from now';
+  else if (Date.parse(b.expires_at) - Date.now() > 365 * D) fields.expires_at = 'at most 365 days from now';
   return Object.keys(fields).length ? { status: 422, body: { error: 'invalid exception', fields } } : undefined;
 }
 
@@ -219,7 +220,7 @@ export const runtimeRoutes: [string, string, Handler][] = [
       const bad = exceptionInvalid(b);
       if (bad) return bad;
       const by = db.me().principal.upn;
-      const x: RuntimeException = { ...b, id: db.uuid(), hits: 0, last_hit_at: null, created_by: by, created_at: new Date().toISOString(), updated_by: by, updated_at: new Date().toISOString(), expired: false };
+      const x: RuntimeException = { ...b, expires_at: b.expires_at ?? '', id: db.uuid(), hits: 0, last_hit_at: null, created_by: by, created_at: new Date().toISOString(), updated_by: by, updated_at: new Date().toISOString(), expired: false };
       exceptions.push(x);
       return ok({ exception: x, covered_open: coveredBy(x).length }, 201);
     },

@@ -308,6 +308,6 @@ func seedProd(t *testing.T, db *store.DB) map[string]string {
 		RETURNING id::text`, ids["scenario"], ids["cluster"])
 	q("runtime_incident", `INSERT INTO runtime_incidents (cluster_id, rule, namespace, workload_kind, workload_name, severity, first_seen_at, last_seen_at, event_count)
 		VALUES ($1, 'prod-secret-rule', 'shop', 'Deployment', 'web', 'high', now(), now(), 1) RETURNING id::text`, ids["cluster"])
-	q("runtime_exception", `INSERT INTO runtime_exceptions (rule, cluster_selector, reason) VALUES ('prod-secret-exception', 'env=prod', 'seed') RETURNING id::text`)
+	q("runtime_exception", `INSERT INTO runtime_exceptions (rule, cluster_selector, reason, expires_at) VALUES ('prod-secret-exception', 'env=prod', 'seed', now() + interval '90 days') RETURNING id::text`)
 	return ids
 }

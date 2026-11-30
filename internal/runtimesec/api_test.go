@@ -157,24 +157,30 @@ func TestExceptionsAPI(t *testing.T) {
 	operator := e.Login(e.Principal("operator", "Member", "operator@env=prod"))
 	devViewer := e.Login(e.Principal("devviewer", "Member", "viewer@env=dev"))
 
+	in90 := now.Add(90 * 24 * time.Hour).UTC().Format(time.RFC3339)
 	body := map[string]any{"rule": "Terminal shell in container", "cluster_selector": "env=prod", "namespace": "shop", "workload_kind": "Deployment",
-		"workload_name": "web", "reason": "Developers debug with kubectl exec."}
+		"workload_name": "web", "reason": "Developers debug with kubectl exec.", "expires_at": in90}
 	// An operator triages but does not make exceptions.
 	if code := operator.Do("POST", "/api/v1/security/runtime/exceptions", body, nil); code != 403 {
 		t.Fatalf("operator creates an exception: %d", code)
 	}
 	// All clusters needs scope all.
-	all := map[string]any{"rule": "Terminal shell in container", "cluster_selector": "all", "reason": "x"}
+	all := map[string]any{"rule": "Terminal shell in container", "cluster_selector": "all", "reason": "x", "expires_at": in90}
 	if code, msg := secProd.Raw("POST", "/api/v1/security/runtime/exceptions", all); code != 403 || !strings.Contains(msg, "needs the security-admin role with scope all") {
 		t.Fatalf("scoped security-admin, all clusters: %d %s", code, msg)
 	}
-	if code, msg := secProd.Raw("POST", "/api/v1/security/runtime/exceptions", map[string]any{"rule": "x", "cluster_selector": "env in (prod,dev)", "reason": "x"}); code != 403 ||
-		!strings.Contains(msg, "1 cluster outside your security-admin scope") {
+	if code, msg := secProd.Raw("POST", "/api/v1/security/runtime/exceptions", map[string]any{"rule": "x", "cluster_selector": "env in (prod,dev)", "reason": "x", "expires_at": in90}); code != 403 ||
+		!strings.Contains(msg, "must lie inside your security-admin scope (env=prod)") {
 		t.Fatalf("selector beyond the scope: %d %s", code, msg)
 	}
 	far := now.Add(400 * 24 * time.Hour).UTC().Format(time.RFC3339)
 	if code := secProd.Do("POST", "/api/v1/security/runtime/exceptions", map[string]any{"rule": "x", "cluster_selector": "env=prod", "reason": " ", "expires_at": far}, nil); code != 422 {
 		t.Fatalf("invalid exception: %d", code)
+	}
+	// Every exception expires within 365 days.
+	never := map[string]any{"rule": "x", "cluster_selector": "env=prod", "reason": "x"}
+	if code, msg := secProd.Raw("POST", "/api/v1/security/runtime/exceptions", never); code != 422 || !strings.Contains(msg, "expires_at") {
+		t.Fatalf("an exception without an expiry: %d %s", code, msg)
 	}
 	var created struct {
 		Exception   Exception
