@@ -1278,14 +1278,16 @@ paths:
     post:
       tags: [security]
       summary: >-
-        Create an exception (security-admin or admin on every cluster the selector matches now, at least one; "all"
-        needs scope all; never a guest). A matching event opens no incident, is not stored and sends no alert. Open
-        incidents it covers stay open (see resolve-covered).
+        Create an exception (never a guest). "all" needs security-admin or admin with scope all. A selector must lie
+        inside the scope of one of the caller's security-admin or admin grants (env=prod,team=a inside env=prod), or
+        name clusters (olympos.io/cluster=<name>) that are all in scope now; either way it matches at least one
+        cluster now. A matching event opens no incident, is not stored and sends no alert. Open incidents it covers
+        stay open (see resolve-covered).
       requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/RuntimeExceptionBody"}}}}
       responses:
         "201": {description: Created, content: {application/json: {schema: {$ref: "#/components/schemas/RuntimeExceptionResult"}}}}
         "403": {description: No security-admin role, or the selector reaches outside it}
-        "422": {description: Invalid fields (expiry at most 365 days), content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
+        "422": {description: Invalid fields (an expiry is required, at most 365 days ahead), content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
   /security/runtime/exceptions/{id}:
     parameters: [{$ref: "#/components/parameters/id"}]
     get:
@@ -2247,7 +2249,7 @@ components:
         workload_name: {type: string, description: "* for any"}
         exe_path: {type: string, description: Empty for any process}
         reason: {type: string}
-        expires_at: {type: string, format: date-time, nullable: true}
+        expires_at: {type: string, format: date-time, description: Every exception expires within 365 days}
         hits: {type: integer}
         last_hit_at: {type: string, format: date-time, nullable: true}
         created_by: {type: string}
@@ -2257,7 +2259,7 @@ components:
         expired: {type: boolean}
     RuntimeExceptionBody:
       type: object
-      required: [rule, reason]
+      required: [rule, reason, expires_at]
       properties:
         rule: {type: string, maxLength: 200}
         cluster_selector: {type: string, default: all}
@@ -2266,7 +2268,7 @@ components:
         workload_name: {type: string, default: "*"}
         exe_path: {type: string}
         reason: {type: string, maxLength: 1024}
-        expires_at: {type: string, format: date-time, nullable: true, description: At most 365 days ahead; none for no expiry}
+        expires_at: {type: string, format: date-time, description: Required, in the future and at most 365 days ahead}
     RuntimeExceptionResult:
       type: object
       properties:

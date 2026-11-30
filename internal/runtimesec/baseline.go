@@ -35,6 +35,7 @@ func (s *Service) Baseline(ctx context.Context, clusterID uuid.UUID, d *pb.Basel
 	if len(d.GetPairs()) > maxBaselinePairs {
 		return errors.New("baseline delta with more than 5000 pairs")
 	}
+	lim := s.budgets()
 	return store.Tx(ctx, s.DB, func(tx pgx.Tx) error {
 		var cluster string
 		var learnDays int
@@ -46,19 +47,27 @@ func (s *Service) Baseline(ctx context.Context, clusterID uuid.UUID, d *pb.Basel
 			return err
 		}
 		hits := map[uuid.UUID]int64{}
+		var overBudget, held int
 		for i, p := range d.GetPairs() {
-			if err := s.pair(ctx, tx, clusterID, cluster, learnDays, xs, hits, p, i); err != nil {
+			// A pair counts on the cluster's events budget.
+			if !lim.events.take(clusterID, s.clock()) {
+				overBudget++
+				continue
+			}
+			if err := s.pair(ctx, tx, clusterID, cluster, learnDays, xs, hits, p, i, &held); err != nil {
 				return err
 			}
 		}
+		s.overBudget(clusterID, "baseline pairs", overBudget, held)
 		return recordHits(ctx, tx, hits, s.clock())
 	})
 }
 
-func (s *Service) pair(ctx context.Context, tx pgx.Tx, clusterID uuid.UUID, cluster string, learnDays int, xs []Exception, hits map[uuid.UUID]int64, p *pb.BaselinePair, seq int) error {
+func (s *Service) pair(ctx context.Context, tx pgx.Tx, clusterID uuid.UUID, cluster string, learnDays int, xs []Exception, hits map[uuid.UUID]int64,
+	p *pb.BaselinePair, seq int, held *int) error {
 	ns, kind, name := clip(p.GetNamespace(), 253), clip(p.GetWorkloadKind(), 63), clip(p.GetWorkloadName(), 253)
 	exe, parent, digest := clip(p.GetExePath(), maxText), clip(p.GetParentExePath(), maxText), clip(p.GetImageDigest(), 100)
-	if kind == "" || name == "" || exe == "" {
+	if kind == "" || exe == "" || !kubernetesNames(p.GetNamespace(), p.GetWorkloadName(), p.GetPod(), p.GetNode()) {
 		return nil
 	}
 	now := s.clock()
@@ -117,7 +126,7 @@ func (s *Service) pair(ctx context.Context, tx pgx.Tx, clusterID uuid.UUID, clus
 		hits[id]++
 		return nil
 	}
-	return s.event(ctx, tx, clusterID, cluster, e, seq)
+	return s.event(ctx, tx, clusterID, cluster, e, seq, held)
 }
 
 // BaselineWorkload is one workload's baseline, for the API.

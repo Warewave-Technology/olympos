@@ -13,6 +13,7 @@ import (
 
 	"github.com/Warewave-Technology/olympos/internal/authz"
 	pb "github.com/Warewave-Technology/olympos/internal/gen/olympos/v1"
+	"github.com/Warewave-Technology/olympos/internal/inventory"
 	"github.com/Warewave-Technology/olympos/internal/store"
 )
 
@@ -20,7 +21,8 @@ import (
 // evaluates them on ingest: a matching event opens no incident, is not
 // stored and sends no alert; the exception counts the hit.
 
-// MaxExceptionTTL is the longest an exception may last.
+// MaxExceptionTTL is the longest an exception may last. Every exception
+// has an expiry (migration 00035).
 const MaxExceptionTTL = 365 * 24 * time.Hour
 
 // Exception is a runtime exception.
@@ -103,13 +105,13 @@ func (x *Exception) validate(now time.Time) map[string]string {
 	case len(x.Reason) > 1024 || !utf8.ValidString(x.Reason):
 		errs["reason"] = "at most 1 KiB of UTF-8"
 	}
-	if x.ExpiresAt != nil {
-		switch {
-		case !x.ExpiresAt.After(now):
-			errs["expires_at"] = "must be in the future"
-		case x.ExpiresAt.Sub(now) > MaxExceptionTTL:
-			errs["expires_at"] = "at most 365 days from now"
-		}
+	switch {
+	case x.ExpiresAt == nil:
+		errs["expires_at"] = "required: at most 365 days from now"
+	case !x.ExpiresAt.After(now):
+		errs["expires_at"] = "must be in the future"
+	case x.ExpiresAt.Sub(now) > MaxExceptionTTL:
+		errs["expires_at"] = "at most 365 days from now"
 	}
 	return errs
 }
@@ -137,7 +139,7 @@ func activeExceptions(ctx context.Context, q store.Querier, clusterID uuid.UUID,
 		return nil, err
 	}
 	rows, err := q.Query(ctx, `SELECT id, rule, cluster_selector, namespace, workload_kind, workload_name, exe_path FROM runtime_exceptions
-		WHERE deleted_at IS NULL AND (expires_at IS NULL OR expires_at > $1)`, now)
+		WHERE deleted_at IS NULL AND expires_at > $1`, now)
 	if err != nil {
 		return nil, err
 	}
@@ -168,7 +170,7 @@ func excepted(xs []Exception, e *pb.RuntimeEvent) (uuid.UUID, bool) {
 // recordHits adds the hits of one batch.
 func recordHits(ctx context.Context, tx pgx.Tx, hits map[uuid.UUID]int64, at time.Time) error {
 	for id, n := range hits {
-		if _, err := tx.Exec(ctx, `UPDATE runtime_exceptions SET hits = hits + $2, last_hit_at = GREATEST(COALESCE(last_hit_at, $3), $3) WHERE id = $1`,
+		if _, err := tx.Exec(ctx, `UPDATE runtime_exceptions SET hits = `+addHits+`, last_hit_at = GREATEST(COALESCE(last_hit_at, $3), $3) WHERE id = $1`,
 			id, n, at); err != nil {
 			return err
 		}
@@ -178,8 +180,12 @@ func recordHits(ctx context.Context, tx pgx.Tx, hits map[uuid.UUID]int64, at tim
 
 // editRefusal says why sub may not have an exception with this cluster
 // selector, or "" when it may: "all" needs PermRuntimeExceptions with scope
-// all; a selector needs it on every cluster the selector matches now, and
-// at least one (the rule of synthetic scenarios).
+// all. A selector needs it through a grant whose scope contains the
+// selector, so that no cluster registered or relabelled later falls under it
+// from outside that scope. A selector that names clusters
+// (olympos.io/cluster=<name>, as Create exception fills it in) may instead
+// name clusters that are in scope now. Either way it must match at least one
+// cluster now (the rule of synthetic scenarios).
 func editRefusal(ctx context.Context, q store.Querier, sub *authz.Subject, selector string) (string, error) {
 	if sub.CanGlobal(authz.PermRuntimeExceptions) {
 		return "", nil
@@ -193,6 +199,11 @@ func editRefusal(ctx context.Context, q store.Querier, sub *authz.Subject, selec
 	}
 	if sc.All() {
 		return "An exception for all clusters needs the security-admin role with scope all. Choose clusters matching labels in your scope.", nil
+	}
+	within := sub.CanWithin(authz.PermRuntimeExceptions, sc)
+	if !within && !sc.Pins(inventory.ClusterNameLabel) {
+		return fmt.Sprintf("The selector must lie inside your security-admin scope (%s): add its labels to the selector, or name clusters with %s=<name>.",
+			strings.Join(sub.Scopes(authz.PermRuntimeExceptions), " or "), inventory.ClusterNameLabel), nil
 	}
 	rows, err := q.Query(ctx, `SELECT labels FROM clusters WHERE status <> 'revoked'`)
 	if err != nil {
@@ -209,7 +220,7 @@ func editRefusal(ctx context.Context, q store.Querier, sub *authz.Subject, selec
 			continue
 		}
 		n++
-		if !sub.Can(authz.PermRuntimeExceptions, lbl) {
+		if !within && !sub.Can(authz.PermRuntimeExceptions, lbl) {
 			outside++
 		}
 	}

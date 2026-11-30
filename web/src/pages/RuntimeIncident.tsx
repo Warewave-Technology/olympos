@@ -11,7 +11,7 @@ import { runtimeIncidentRoute } from '../router';
 import { DataTable, type Column } from '../ui/DataTable';
 import { CopyButton, ErrorState, Field, FormError, Loading, Modal, aria, fieldError, useAction, useToast } from '../ui/kit';
 import { PageHead } from '../ui/status';
-import { IncidentStateBadge, RedactedCommand, SeverityBadge, workloadLabel } from '../ui/runtime';
+import { IncidentStateBadge, RedactedCommand, SeverityBadge, investigateCommands, workloadLabel } from '../ui/runtime';
 import { ExceptionDialog } from '../ui/runtimeExceptions';
 import { useCan } from '../auth/me';
 
@@ -39,16 +39,6 @@ function ProcessTree({ e }: { e: RuntimeEvent }) {
       </span>
     </pre>
   );
-}
-
-function investigate(i: RuntimeIncident, pod: string): string {
-  if (!i.namespace) return `kubectl describe node ${i.workload_name}\nkubectl get pods -A --field-selector spec.nodeName=${i.workload_name}`;
-  return [
-    `kubectl -n ${i.namespace} describe pod ${pod}`,
-    `kubectl -n ${i.namespace} logs ${pod} --all-containers`,
-    `kubectl -n ${i.namespace} logs ${pod} --all-containers --previous`,
-    `kubectl -n ${i.namespace} get events --field-selector involvedObject.name=${pod}`,
-  ].join('\n');
 }
 
 type Action = 'acknowledge' | 'resolve' | 'notes';
@@ -201,10 +191,10 @@ export function RuntimeIncidentPage() {
                   <h2 id="inv-t">Investigate</h2>
                   <div className="desc">Run these yourself with your own cluster access. Olympos runs none of them.</div>
                 </div>
-                <CopyButton text={investigate(i, latest.pod)} label="Copy" className="btn sm" />
+                <CopyButton text={investigateCommands(i, latest.pod)} label="Copy" className="btn sm" />
               </div>
               <div className="card-body">
-                <pre className="code">{investigate(i, latest.pod)}</pre>
+                <pre className="code">{investigateCommands(i, latest.pod)}</pre>
               </div>
             </section>
           )}
