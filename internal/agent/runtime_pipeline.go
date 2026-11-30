@@ -29,15 +29,32 @@ const (
 	// An event this recent whose container is not in the inventory yet is
 	// looked up again once, after runtimeRetryAfter.
 	runtimeRetryRecent = 10 * time.Second
-	// DefaultRuntimeMaxPerMinute is the cap per cluster.
+	// DefaultRuntimeMaxPerMinute is the cap per cluster. A workload may
+	// use a tenth of it (runtimeWorkloadShare); the first event of each
+	// (workload, rule) in a minute goes even over the cap, up to the cap
+	// again.
 	DefaultRuntimeMaxPerMinute = 600
+	runtimeWorkloadShare       = 10
 	runtimeShortID             = 12
 	// BaselineRule is the rule of the process baseline layer
 	// (olympos_baseline.yaml): its events are pairs, never events.
 	BaselineRule = "Olympos baseline execution"
-	// maxBaselinePairs bounds the pairs the agent remembers having sent;
-	// past it, new pairs are counted as dropped.
-	maxBaselinePairs = 200_000
+	// maxBaselinePairs bounds the pairs the agent remembers having sent
+	// (as hashes), maxPairsPerWorkload those of one workload and image, and
+	// maxPendingPairs those waiting for the next BaselineDelta; past one of
+	// them, new pairs are counted as dropped. A pair dropped from a full
+	// queue is not remembered: it is learned the next time it runs.
+	maxBaselinePairs    = 200_000
+	maxPairsPerWorkload = 10_000
+	maxPendingPairs     = 5_000
+	// maxCollapseWindows bounds the collapse windows (an event past it is
+	// not collapsed), and maxCollapseHeldBytes the duplicates they hold
+	// to send when they end (past it, a window keeps the duplicate it
+	// has, or counts the duplicates as dropped).
+	maxCollapseWindows   = 20_000
+	maxCollapseHeldBytes = 8 << 20
+	// maxRuntimeRetry bounds the events waiting for a second lookup.
+	maxRuntimeRetry = 2_000
 )
 
 // RuntimePod is what the inventory says about the pod of a container.
@@ -163,18 +180,28 @@ type RuntimePipelineConfig struct {
 // not safe for concurrent use.
 type RuntimePipeline struct {
 	cfg RuntimePipelineConfig
-	// The process baseline: pairs sent (or pending) and those to send.
-	pairsSeen    map[string]struct{}
-	pairsOut     []*pb.BaselinePair
-	pairsDropped uint64
-	lookup       RuntimeLookup
-	redact       *sensitive.Redactor
-	retry        []pendingRuntimeEvent
-	windows      map[string]*collapseWindow
-	minute       time.Time
-	inCap        int
-	out          []*pb.RuntimeEvent
-	c            *pb.RuntimeCounters
+	// The process baseline: hashes of the pairs sent (or pending), per
+	// workload and image too, and the pairs to send.
+	pairsSeen     map[[32]byte]struct{}
+	pairsWorkload map[[32]byte]int
+	pairsOut      []*pb.BaselinePair
+	pairsDropped  uint64
+	lookup        RuntimeLookup
+	redact        *sensitive.Redactor
+	retry         []pendingRuntimeEvent
+	windows       map[[32]byte]*collapseWindow
+	heldBytes     int // of the windows' held duplicates
+	// The cap of the current minute: events in it, per workload, the
+	// (workload, rule) keys seen and the events let over the cap as the
+	// first of their key.
+	minute     time.Time
+	inCap      int
+	inWorkload map[[32]byte]int
+	keysSeen   map[[32]byte]struct{}
+	overCap    int
+	built      int // events built (redacted), for the tests
+	out        []*pb.RuntimeEvent
+	c          *pb.RuntimeCounters
 }
 
 type pendingRuntimeEvent struct {
@@ -183,10 +210,19 @@ type pendingRuntimeEvent struct {
 	at   time.Time // when to look it up again
 }
 
+// heldEvent is a mapped event that is not built (redacted) yet.
+type heldEvent struct {
+	node string
+	ev   falcoEvent
+	pod  RuntimePod
+}
+
 type collapseWindow struct {
 	until time.Time
-	last  *pb.RuntimeEvent // the latest duplicate, sent with the count
-	n     uint32           // duplicates since the first
+	rule  string
+	last  *heldEvent // the latest duplicate, sent with the count
+	size  int        // of last, in bytes
+	n     uint32     // duplicates since the first
 }
 
 // NewRuntimePipeline returns a pipeline. redact must have its gitleaks
@@ -195,7 +231,8 @@ func NewRuntimePipeline(cfg RuntimePipelineConfig, lookup RuntimeLookup, redact 
 	if cfg.MaxPerMinute <= 0 {
 		cfg.MaxPerMinute = DefaultRuntimeMaxPerMinute
 	}
-	return &RuntimePipeline{cfg: cfg, lookup: lookup, redact: redact, windows: map[string]*collapseWindow{}, c: newRuntimeCounters(), pairsSeen: map[string]struct{}{}}
+	return &RuntimePipeline{cfg: cfg, lookup: lookup, redact: redact, windows: map[[32]byte]*collapseWindow{}, c: newRuntimeCounters(),
+		pairsSeen: map[[32]byte]struct{}{}, pairsWorkload: map[[32]byte]int{}}
 }
 
 func newRuntimeCounters() *pb.RuntimeCounters {
@@ -233,7 +270,7 @@ func (p *RuntimePipeline) mapEvent(node string, e falcoEvent, now time.Time, fir
 	default:
 		var ok bool
 		if pod, ok = p.lookup(node, id); !ok {
-			if first && now.Sub(e.Time) < runtimeRetryRecent {
+			if first && now.Sub(e.Time) < runtimeRetryRecent && len(p.retry) < maxRuntimeRetry {
 				p.retry = append(p.retry, pendingRuntimeEvent{node: node, ev: e, at: now.Add(runtimeRetryAfter)})
 				return
 			}
@@ -245,7 +282,35 @@ func (p *RuntimePipeline) mapEvent(node string, e falcoEvent, now time.Time, fir
 		p.baseline(node, e, pod)
 		return
 	}
-	p.collapse(p.build(node, e, pod), now)
+	p.collapse(&heldEvent{node: node, ev: e.trimmed(), pod: pod}, now)
+}
+
+// trimmed is the event with only the fields build reads.
+func (e falcoEvent) trimmed() falcoEvent {
+	f := make(map[string]any, len(builtFields))
+	for _, k := range builtFields {
+		if v, ok := e.Fields[k]; ok {
+			f[k] = v
+		}
+	}
+	e.Fields = f
+	return e
+}
+
+// size is about how many bytes a held event takes.
+func (e falcoEvent) size() int {
+	n := 256 + len(e.Rule)
+	for _, v := range e.Fields {
+		if s, ok := v.(string); ok {
+			n += len(s)
+		}
+	}
+	return n
+}
+
+// hashKey hashes the parts of a key, separated by NUL.
+func hashKey(parts ...string) [32]byte {
+	return sha256.Sum256([]byte(strings.Join(parts, "\x00")))
 }
 
 // baseline remembers a (workload, image, program, parent program) pair and
@@ -258,15 +323,17 @@ func (p *RuntimePipeline) baseline(node string, e falcoEvent, pod RuntimePod) {
 	if exe == "" {
 		return
 	}
-	k := strings.Join([]string{pod.Namespace, pod.WorkloadKind, pod.WorkloadName, pod.ImageDigest, exe, parent}, "\x00")
+	wk := hashKey(pod.Namespace, pod.WorkloadKind, pod.WorkloadName, pod.ImageDigest)
+	k := hashKey(pod.Namespace, pod.WorkloadKind, pod.WorkloadName, pod.ImageDigest, exe, parent)
 	if _, ok := p.pairsSeen[k]; ok {
 		return
 	}
-	if len(p.pairsSeen) >= maxBaselinePairs {
+	if len(p.pairsSeen) >= maxBaselinePairs || p.pairsWorkload[wk] >= maxPairsPerWorkload || len(p.pairsOut) >= maxPendingPairs {
 		p.pairsDropped++
 		return
 	}
 	p.pairsSeen[k] = struct{}{}
+	p.pairsWorkload[wk]++
 	cmd, cut := p.redact.RedactCmdline(e.str("proc.cmdline"))
 	p.pairsOut = append(p.pairsOut, &pb.BaselinePair{
 		Namespace: pod.Namespace, WorkloadKind: pod.WorkloadKind, WorkloadName: pod.WorkloadName, ImageDigest: pod.ImageDigest,
@@ -283,15 +350,21 @@ func (p *RuntimePipeline) DrainBaseline() ([]*pb.BaselinePair, uint64) {
 	return out, d
 }
 
+// builtFields are the fields of Falco's output that build reads.
+var builtFields = append([]string{"proc.exepath", "proc.name", "proc.pid", "proc.ppid", "user.name", "user.uid", "proc.cmdline", "proc.pcmdline"},
+	append(runtimeAncestors, runtimeFields...)...)
+
 // build applies the allowlist and the redaction.
-func (p *RuntimePipeline) build(node string, e falcoEvent, pod RuntimePod) *pb.RuntimeEvent {
+func (p *RuntimePipeline) build(h *heldEvent) *pb.RuntimeEvent {
+	p.built++
+	node, e, pod := h.node, h.ev, h.pod
 	ev := &pb.RuntimeEvent{
 		Rule: e.Rule, Priority: e.Priority, TimeUnixNano: e.Time.UnixNano(), Tags: e.Tags, Node: node,
 		Namespace: pod.Namespace, WorkloadKind: pod.WorkloadKind, WorkloadName: pod.WorkloadName,
 		Pod: pod.Pod, Container: pod.Container, ImageDigest: pod.ImageDigest, Count: 1,
 	}
 	pr := &pb.RuntimeProcess{
-		ExePath: p.redactShort(e.str("proc.exepath")), Name: e.str("proc.name"),
+		ExePath: p.redactShort(e.str("proc.exepath")), Name: p.redactShort(e.str("proc.name")),
 		Pid: e.num("proc.pid"), Ppid: e.num("proc.ppid"), User: e.str("user.name"), Uid: e.num("user.uid"),
 	}
 	pr.RedactedCmdline, pr.CmdlineTruncated = p.redact.RedactCmdline(e.str("proc.cmdline"))
@@ -301,7 +374,7 @@ func (p *RuntimePipeline) build(node string, e falcoEvent, pod RuntimePod) *pb.R
 		if name == "" {
 			break
 		}
-		a := &pb.RuntimeAncestor{Name: name}
+		a := &pb.RuntimeAncestor{Name: p.redactShort(name)}
 		if i == 0 {
 			a.RedactedCmdline, a.CmdlineTruncated = p.redact.RedactCmdline(e.str("proc.pcmdline"))
 		}
@@ -327,32 +400,71 @@ func (p *RuntimePipeline) redactShort(s string) string {
 
 // collapse sends the first event of a (workload, rule, command, parent) at
 // once and counts the identical ones of the next 60 s; when the window
-// ends, the latest of them is sent with that count.
-func (p *RuntimePipeline) collapse(ev *pb.RuntimeEvent, now time.Time) {
-	parent := ""
-	if len(ev.Ancestors) > 0 {
-		parent = ev.Ancestors[0].RedactedCmdline
-	}
-	k := strings.Join([]string{ev.Namespace, ev.WorkloadKind, ev.WorkloadName, ev.Rule, ev.Process.RedactedCmdline, parent}, "\x00")
+// ends, the latest of them is sent with that count. The key is a hash of
+// the command lines before redaction, so that a duplicate costs no
+// redaction.
+func (p *RuntimePipeline) collapse(h *heldEvent, now time.Time) {
+	e := h.ev
+	k := hashKey(h.pod.Namespace, h.pod.WorkloadKind, h.pod.WorkloadName, e.Rule, e.str("proc.cmdline"), e.str("proc.pcmdline"))
 	if w := p.windows[k]; w != nil && now.Before(w.until) {
 		w.n++
-		w.last = ev
+		if size := e.size(); p.heldBytes-w.size+size <= maxCollapseHeldBytes {
+			p.heldBytes += size - w.size
+			w.last, w.size = h, size
+		}
 		return
 	}
-	p.windows[k] = &collapseWindow{until: now.Add(runtimeCollapseWindow)}
-	p.send(ev, now)
+	if w := p.windows[k]; w != nil {
+		p.closeWindow(k, w, now)
+	}
+	if len(p.windows) < maxCollapseWindows {
+		p.windows[k] = &collapseWindow{until: now.Add(runtimeCollapseWindow), rule: e.Rule}
+	}
+	p.send(h, 1, now)
 }
 
-// send applies the per-minute cap.
-func (p *RuntimePipeline) send(ev *pb.RuntimeEvent, now time.Time) {
-	if m := now.Truncate(time.Minute); !m.Equal(p.minute) {
-		p.minute, p.inCap = m, 0
-	}
-	if p.inCap >= p.cfg.MaxPerMinute {
-		p.c.DroppedByRule[ev.Rule] += uint64(ev.Count)
+// closeWindow sends a window's latest duplicate with their count.
+func (p *RuntimePipeline) closeWindow(k [32]byte, w *collapseWindow, now time.Time) {
+	delete(p.windows, k)
+	p.heldBytes -= w.size
+	if w.n == 0 {
 		return
 	}
-	p.inCap++
+	if w.last == nil {
+		// Over maxCollapseHeldBytes since the window opened.
+		p.c.DroppedByRule[w.rule] += uint64(w.n)
+		return
+	}
+	p.c.Collapsed += uint64(w.n - 1)
+	p.send(w.last, w.n, now)
+}
+
+// send applies the per-minute cap, then builds the event: an event over
+// the cap is never redacted. A workload may send runtimeWorkloadShare-th
+// of the cap; over its share or the cap, the first event of a (workload,
+// rule) in the minute still goes, up to the cap again.
+func (p *RuntimePipeline) send(h *heldEvent, count uint32, now time.Time) {
+	if m := now.Truncate(time.Minute); !m.Equal(p.minute) {
+		p.minute, p.inCap, p.overCap = m, 0, 0
+		p.inWorkload, p.keysSeen = map[[32]byte]int{}, map[[32]byte]struct{}{}
+	}
+	wk := hashKey(h.pod.Namespace, h.pod.WorkloadKind, h.pod.WorkloadName)
+	rk := hashKey(h.pod.Namespace, h.pod.WorkloadKind, h.pod.WorkloadName, h.ev.Rule)
+	_, seen := p.keysSeen[rk]
+	share := max(1, p.cfg.MaxPerMinute/runtimeWorkloadShare)
+	switch {
+	case p.inCap < p.cfg.MaxPerMinute && p.inWorkload[wk] < share:
+		p.inCap++
+		p.inWorkload[wk]++
+	case !seen && p.overCap < p.cfg.MaxPerMinute:
+		p.overCap++
+	default:
+		p.c.DroppedByRule[h.ev.Rule] += uint64(count)
+		return
+	}
+	p.keysSeen[rk] = struct{}{}
+	ev := p.build(h)
+	ev.Count = count
 	p.c.Sent++
 	p.out = append(p.out, ev)
 }
@@ -374,14 +486,8 @@ func (p *RuntimePipeline) Tick(now time.Time) {
 		p.mapEvent(r.node, r.ev, now, false)
 	}
 	for k, w := range p.windows {
-		if now.Before(w.until) {
-			continue
-		}
-		delete(p.windows, k)
-		if w.n > 0 {
-			w.last.Count = w.n
-			p.c.Collapsed += uint64(w.n - 1)
-			p.send(w.last, now)
+		if !now.Before(w.until) {
+			p.closeWindow(k, w, now)
 		}
 	}
 }
