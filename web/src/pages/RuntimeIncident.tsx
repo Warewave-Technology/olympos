@@ -112,8 +112,18 @@ export function RuntimeIncidentPage() {
   const pods = new Set(events.map((e) => e.pod).filter(Boolean));
   const columns: Column<RuntimeEvent>[] = [
     { id: 'time', header: 'Time', sortValue: (e) => e.time, defaultDir: 'desc', cell: (e) => <span title={relDateTime(e.time)}>{dateTime(e.time)}</span> },
-    { id: 'pod', header: 'Pod', sortValue: (e) => e.pod, className: 'mono', cell: (e) => e.pod || '—' },
-    { id: 'node', header: 'Node', sortValue: (e) => e.node, className: 'mono', cell: (e) => e.node },
+    // Pod and node share a cell, like the incidents table's workload, so the table fits its card at 1440 px.
+    {
+      id: 'pod',
+      header: 'Pod · node',
+      sortValue: (e) => e.pod,
+      cell: (e) => (
+        <>
+          <div className="mono">{e.pod || '—'}</div>
+          <div className="muted small mono">{e.node}</div>
+        </>
+      ),
+    },
     { id: 'cmd', header: 'Command (redacted)', cell: (e) => <RedactedCommand text={e.process?.redacted_cmdline} truncated={e.process?.cmdline_truncated} className="cmd sm" /> },
     { id: 'count', header: 'Count', align: 'num', sortValue: (e) => e.count, defaultDir: 'desc', cell: (e) => e.count },
   ];

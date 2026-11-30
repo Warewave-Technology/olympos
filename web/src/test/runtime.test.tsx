@@ -29,6 +29,10 @@ describe('Security › Runtime', () => {
     await screen.findByRole('heading', { name: /Outbound connection to mining pool port/ }, T);
     expect(screen.getByLabelText('Process tree of the latest event').textContent).toContain('curl -s http://203.0.113.50:3333/');
     expect(screen.getByText(/Run these yourself with your own cluster access/)).toBeTruthy();
+    // Pod and node share a column, so Count stays inside the card.
+    const events = screen.getByRole('table', { name: 'Events' });
+    expect(within(events).getAllByRole('columnheader').map((h) => h.textContent?.trim())).toEqual(['Time', 'Pod · node', 'Command (redacted)', 'Count']);
+    expect(within(events).getAllByRole('row')[1].textContent).toMatch(/etl-runner-.*ip-10-2-\d+-17/);
 
     await user.click(screen.getByRole('button', { name: 'Acknowledge' }));
     const ack = await screen.findByRole('dialog', { name: 'Acknowledge incident' }, T);
