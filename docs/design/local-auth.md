@@ -166,11 +166,16 @@ The code is in `internal/localauth` (users, links, sign-in, lockout; the common 
     - A locked account answers the same generic message after the same hash work, so a lock is not visible
       to the person trying.
     - Per IP: 20 attempts a minute and 200 an hour across all usernames, counted in memory per server
-      process (with `experimental.multiReplica`, per replica).
-    - The client address: forwarded headers (`X-Forwarded-For`, `X-Real-IP`) are trusted only when the
-      server does not terminate TLS itself, that is when an ingress or proxy is in front. When it serves TLS
-      directly (`listen.tlsCertFile`, systemd installs), a client could set those headers to dodge the limit,
-      so the TCP peer address is used. This also corrects the IP that activity rows record on such installs.
+      process (with `experimental.multiReplica`, per replica). An IPv6 address counts as its /64, and at
+      most 10,000 addresses are kept, the least recently seen dropped first (security review v0.5 #7).
+    - The client address: `listen.trustedProxyHops` proxies (default 1, or 0 when the server terminates
+      TLS itself with `listen.tlsCertFile`) each append to `X-Forwarded-For`, and the client is the entry
+      the outermost one added, counted from the right. Entries left of it are the client's own and never
+      used; `X-Real-IP` is not read. With 0 hops the TCP peer is used. (Before v0.5.0 the leftmost entry
+      was taken, which the client chooses: security review v0.5 #6.)
+    - The account page's changes (a password change, new recovery codes) check the password and a code
+      under the same lockout: a locked account is refused before either is checked, a failure counts like
+      a sign-in failure, and every failure is one message (security review v0.5 #1).
 22. **Sessions.** The existing `sessions` table and middleware, with two new columns, `user_agent` and `ip`,
     for the account page. Local mode takes the lifetimes from `auth.local.sessionAbsolute` and
     `sessionIdle` (defaults 8 h and 30 min, as SPEC §3.1). Every session of a user ends on a password or MFA

@@ -212,6 +212,12 @@ func (s *Subject) permAllowed(p Permission) bool {
 	if p == PermRuntimeExceptions && s.Principal.IsGuest() {
 		return false
 	}
+	// Nor admin: granting it to a guest is refused, but a grant by typed
+	// object ID (directory unavailable) carries no user type, and a member
+	// can become a guest later (review v0.5 #8).
+	if p == PermAdmin && s.Principal.IsGuest() {
+		return false
+	}
 	return true
 }
 

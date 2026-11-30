@@ -16,6 +16,7 @@ import (
 type ruleMsgs struct {
 	notPending func() string // the request is no longer pending (409)
 	expired    string        // past its TTL (409)
+	otherMode  string        // opened under the other sign-in mode (409)
 	own        string        // the checker is the maker (403)
 	guest      string        // guests never approve (403)
 	noRole     string        // the caller lacks the permission (403)
@@ -26,6 +27,7 @@ func msgsFor(what string) ruleMsgs {
 	return ruleMsgs{
 		notPending: func() string { return "This " + what + " is no longer pending" },
 		expired:    "This " + what + " has expired",
+		otherMode:  otherModeMsg(what),
 		own:        ReasonOwnRequest,
 		guest:      "Guest accounts cannot approve " + what + "s",
 		noRole:     "Your role does not allow approving " + what + "s",
@@ -36,6 +38,9 @@ func msgsFor(what string) ruleMsgs {
 // DecideRule applies the maker/checker rule to approve and reject a request
 // of kind what (e.g. "change request", "restore request"):
 //   - the request must be pending and not past expiresAt;
+//   - the maker must be of the checker's issuer: a request opened under the
+//     other sign-in mode is decided by nobody, since one person may hold a
+//     principal of each (review v0.5 #9). It expires at its TTL;
 //   - the checker MUST NOT be the maker, compared by principal ID.
 //     No role bypasses this, admin included;
 //   - guests never approve, whatever allowed says;
@@ -56,6 +61,9 @@ func decideRule(sub *authz.Subject, maker authz.Principal, pending bool, expires
 	if sub == nil {
 		return deny(m.noRole)
 	}
+	if maker.Issuer != sub.Principal.Issuer {
+		return conflict(m.otherMode)
+	}
 	if sub.Principal.SameAs(maker) {
 		return deny(m.own)
 	}
@@ -66,6 +74,10 @@ func decideRule(sub *authz.Subject, maker authz.Principal, pending bool, expires
 		return deny(m.noRole)
 	}
 	return nil
+}
+
+func otherModeMsg(what string) string {
+	return "This " + what + " was opened under the other sign-in mode; open it again"
 }
 
 // CancelRule: only the maker withdraws a pending request of kind what.

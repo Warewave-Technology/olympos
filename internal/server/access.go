@@ -203,11 +203,13 @@ func (s *Server) handleRevokeGrant(w http.ResponseWriter, r *http.Request) {
 		// Never leave Olympos without an admin.
 		var admins int
 		// In local mode only an active user (set up, not stale or
-		// disabled) can sign in as the admin that remains.
+		// disabled) can sign in as the admin that remains; a guest's admin
+		// grant gives no admin (authz.IsGuest).
 		if err := tx.QueryRow(r.Context(), `SELECT count(*) FROM grants g JOIN principals p ON p.id = g.principal_id
 			LEFT JOIN local_users u ON u.principal_id = p.id
 			WHERE g.role = 'admin' AND g.scope_selector = 'all' AND g.revoked_at IS NULL AND NOT g.stale AND p.account_enabled
-			  AND p.issuer = $1 AND (p.issuer <> 'local' OR u.status = 'active')`, s.Issuer()).Scan(&admins); err != nil {
+			  AND p.issuer = $1 AND (p.issuer <> 'local' OR u.status = 'active')
+			  AND lower(p.user_type) <> 'guest' AND upper(p.upn_snapshot) NOT LIKE '%#EXT#%'`, s.Issuer()).Scan(&admins); err != nil {
 			return err
 		}
 		if admins == 0 && p0.Issuer == s.Issuer() {

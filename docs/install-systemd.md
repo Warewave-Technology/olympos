@@ -110,7 +110,8 @@ sudo -u olympos olympos-server user create --username yigit --display-name "Yiğ
 ### TLS
 
 - **UI:** either a reverse proxy in front of `listen.http` (`:8080`), or HTTPS directly with
-  `listen.tlsCertFile` / `listen.tlsKeyFile`. Binding below 1024 needs
+  `listen.tlsCertFile` / `listen.tlsKeyFile`. Behind a proxy, let only the proxy reach `:8080`
+  ([client addresses](install.md#client-addresses-behind-a-proxy)). Binding below 1024 needs
   `sudo systemctl edit olympos-server` with `AmbientCapabilities=CAP_NET_BIND_SERVICE` and
   `CapabilityBoundingSet=CAP_NET_BIND_SERVICE`; otherwise keep a high port.
 - **Gateway (`:8443`):** by default the internal CA issues the certificate (agents pin that CA) and renews it
