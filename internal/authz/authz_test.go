@@ -50,8 +50,24 @@ func TestGuestNeverApproves(t *testing.T) {
 	if g.CanAny(PermVaultApprove) {
 		t.Fatal("guest can approve")
 	}
-	if !g.CanAny(PermAdmin) {
+	if !g.CanAny(PermOperate) {
 		t.Fatal("other admin permissions should remain")
+	}
+}
+
+// Admin cannot be granted to guests; a grant made without the directory
+// (typed object ID, no user type) or before a member became a guest gives
+// them no admin either (review v0.5 #8).
+func TestGuestNeverAdmin(t *testing.T) {
+	for _, p := range []Principal{{UserType: "Guest"}, {UPN: "bob_contoso.com#EXT#@tenant.onmicrosoft.com"}} {
+		p.Issuer, p.AccountEnabled = IssuerLocal, true
+		g := &Subject{ActiveIssuer: IssuerLocal, Principal: p, Grants: []Grant{{Role: RoleAdmin, Scope: mustScope(t, "all")}}}
+		if g.CanGlobal(PermAdmin) || g.CanAny(PermAdmin) {
+			t.Fatalf("guest %+v has admin", p)
+		}
+		if !g.CanGlobal(PermOperate) || !g.CanGlobal(PermVaultMake) {
+			t.Fatalf("guest %+v lost the admin grant's other permissions", p)
+		}
 	}
 }
 

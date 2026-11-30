@@ -4,8 +4,10 @@ package server_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -243,6 +245,85 @@ func TestAccountPage(t *testing.T) {
 	}
 	if code := c.Do("PATCH", "/api/v1/account", map[string]string{"display_name": "Selin Aksoy"}, nil); code != http.StatusNoContent {
 		t.Fatalf("display name: %d", code)
+	}
+}
+
+// Review v0.5 #1: the account page's two factors are one generic answer,
+// count toward the lockout, and are refused while the account is locked,
+// the right ones included. A stolen session is no password oracle.
+func TestAccountPageLockout(t *testing.T) {
+	e := localEnv(t)
+	a := e.LocalUser("selin", "viewer")
+	c := e.LocalLogin(a)
+	freeSteps := func() {
+		t.Helper()
+		if _, err := e.DB.Exec(context.Background(), `UPDATE local_users SET totp_last_step = totp_last_step - 3 WHERE username = 'selin'`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	regen := func(pw, code string) (int, string) {
+		return c.Raw("POST", "/api/v1/account/recovery-codes", map[string]string{"password": pw, "code": code})
+	}
+	freeSteps()
+	wrongPw, bodyPw := regen("wrong wrong wrong wrong", apitest.TOTPCode(a.Key, time.Now()))
+	wrongCode, bodyCode := regen(a.Password, "000000")
+	if wrongPw != http.StatusUnprocessableEntity || wrongCode != wrongPw || bodyPw != bodyCode || strings.Contains(bodyPw, "current_password") {
+		t.Fatalf("a wrong password (%d %s) and a wrong code (%d %s) must answer alike", wrongPw, bodyPw, wrongCode, bodyCode)
+	}
+	for range 3 {
+		regen("wrong wrong wrong wrong", "000000")
+	}
+	u, _ := localauth.UserByUsername(context.Background(), e.DB, "selin")
+	if !u.Locked {
+		t.Fatal("5 failures on the account page do not lock")
+	}
+	freeSteps()
+	if code, body := regen(a.Password, "000000"); code != wrongPw || body != bodyPw {
+		t.Fatalf("locked, right password and a wrong code: %d %s", code, body)
+	}
+	if code, body := regen(a.Password, apitest.TOTPCode(a.Key, time.Now())); code != wrongPw || body != bodyPw {
+		t.Fatalf("locked, both factors right: %d %s", code, body)
+	}
+	cur := map[string]string{"current_password": a.Password, "code": apitest.TOTPCode(a.Key, time.Now()), "new_password": "another fine passphrase 77"}
+	if code := c.Do("POST", "/api/v1/account/password", cur, nil); code != wrongPw {
+		t.Fatalf("locked, password change: %d", code)
+	}
+	if err := e.Local.Unlock(context.Background(), u.ID, localauth.CLIActor("host")); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := regen(a.Password, apitest.TOTPCode(a.Key, time.Now())); code != http.StatusOK {
+		t.Fatalf("unlocked, both factors right: %d", code)
+	}
+}
+
+// Review v0.5 #20: the account page accepts a TOTP code once, also when
+// requests race.
+func TestAccountPageCodeOnce(t *testing.T) {
+	e := localEnv(t)
+	a := e.LocalUser("selin", "viewer")
+	e.LocalLogin(a)
+	if _, err := e.DB.Exec(context.Background(), `UPDATE local_users SET totp_last_step = totp_last_step - 3 WHERE username = 'selin'`); err != nil {
+		t.Fatal(err)
+	}
+	code := apitest.TOTPCode(a.Key, time.Now())
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	ok := 0
+	for i := range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := e.Local.RegenerateCodes(context.Background(), a.User.PrincipalID, a.Password, code, localauth.Attempt{IP: fmt.Sprintf("192.0.2.%d", i+1)})
+			if err == nil {
+				mu.Lock()
+				ok++
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	if ok != 1 {
+		t.Fatalf("one code accepted %d times", ok)
 	}
 }
 

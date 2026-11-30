@@ -291,7 +291,7 @@ paths:
       tags: [identity]
       summary: "Change one's password: the current password and an authenticator code. Ends every other session."
       requestBody: {content: {application/json: {schema: {type: object, required: [current_password, code, new_password], properties: {current_password: {type: string}, code: {type: string}, new_password: {type: string}}}}}}
-      responses: {"204": {description: Changed}, "422": {description: Wrong password or code, or the new password breaks a rule}}
+      responses: {"204": {description: Changed}, "422": {description: "A wrong password or code, or a locked account: one message, no `fields`, counted toward the lockout. Or the new password breaks a rule (`fields.new_password`)."}, "429": {description: Too many attempts from this address}}
   /account/recovery-codes:
     post:
       tags: [identity]
@@ -299,6 +299,8 @@ paths:
       requestBody: {content: {application/json: {schema: {type: object, required: [password, code], properties: {password: {type: string}, code: {type: string}}}}}}
       responses:
         "200": {description: The codes, content: {application/json: {schema: {type: object, properties: {recovery_codes: {type: array, items: {type: string}}}}}}}
+        "422": {description: "A wrong password or code, or a locked account: one message, counted toward the lockout"}
+        "429": {description: Too many attempts from this address}
   /account/sessions/{id}:
     parameters: [{name: id, in: path, required: true, schema: {type: string, minLength: 16, maxLength: 16}, description: "The session's id from GET /account"}]
     delete:
