@@ -217,6 +217,94 @@ The built-in job `olympos-self` (`pg_dump -Fc`, daily by default, same manifest,
 every job) cannot be deleted; the Dashboard shows *Needs attention* until it has a destination. Restore:
 `docs/restore-olympos.md`.
 
+#### A server role that owns no table (optional)
+
+By default the server runs the migrations at start-up with its own login, so that role owns every table. The
+append-only triggers (`activity_log`, `backup_runs`, `report_runs` and the others) then bind the server's code,
+but not a compromised server: the owner can disable or drop a trigger, or `TRUNCATE` a table
+([security model › What the triggers do not bind](security-model.md#what-the-triggers-do-not-bind)). This
+hardening splits the two. The migrations run as an owner role, `olympos`, and the server logs in as
+`olympos_server`, which reads and writes rows and can do nothing else: no `ALTER`, `DROP`, `TRUNCATE` or
+`session_replication_role`.
+
+It is not the default, because it adds a step to every upgrade: after a new version is installed, the server stops
+at start-up with a migration error (`must be owner of table …` or `permission denied for schema public`, SQLSTATE
+42501) until you run its migrations as the owner (step 4). It
+needs an external PostgreSQL (`postgresql.bundled: false`) or the local PostgreSQL of a systemd install. The
+bundled database does not support it: there the server logs in as `olympos`, the superuser the chart creates.
+
+1. **Create the server's login role**, as an administrator of the PostgreSQL server:
+
+   ```bash
+   sudo -u postgres createuser olympos_server        # systemd: peer authentication, no password
+   ```
+
+   On an external PostgreSQL (on Azure Database for PostgreSQL, as the server admin):
+   `CREATE ROLE olympos_server LOGIN PASSWORD '<password>';`
+2. **Give it the rows**, as the owner role `olympos` in the `olympos` database. This SQL is also in
+   [`deploy/postgres/server-role.sql`](../deploy/postgres/server-role.sql); it can be run again at any time:
+
+   ```sql
+   -- A server role that owns no table (docs/install.md, "A server role that
+   -- owns no table"). Run as the owner role olympos, in the olympos database,
+   -- once the login role olympos_server exists; again after a restore.
+   REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+   GRANT USAGE ON SCHEMA public TO olympos_server;
+   GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO olympos_server;
+   GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO olympos_server;
+   -- The same for what later migrations, run as olympos, create.
+   ALTER DEFAULT PRIVILEGES FOR ROLE olympos IN SCHEMA public
+     GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO olympos_server;
+   ALTER DEFAULT PRIVILEGES FOR ROLE olympos IN SCHEMA public
+     GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO olympos_server;
+   ```
+
+   ```bash
+   sudo -u olympos psql -d olympos -f server-role.sql   # systemd, before step 3
+   psql "<the owner's DSN>" -f server-role.sql          # external PostgreSQL
+   ```
+3. **Let the server log in as `olympos_server` only.**
+   - systemd: map the operating system users in `pg_ident.conf`, so that the `olympos` user (the server) reaches
+     only `olympos_server` and `root` (you, for migrations) reaches the owner:
+
+     ```text
+     # MAPNAME       SYSTEM-USERNAME  PG-USERNAME
+     olympos-server  olympos          olympos_server
+     olympos-owner   root             olympos
+     ```
+
+     and use the maps in `pg_hba.conf`, above the `local all all peer` line:
+
+     ```text
+     local  all  olympos_server  peer  map=olympos-server
+     local  all  olympos         peer  map=olympos-owner
+     ```
+
+     Reload PostgreSQL (`sudo systemctl reload postgresql`), set `database.dsn:
+     postgres:///olympos?host=/var/run/postgresql&user=olympos_server` in `/etc/olympos/config.yaml` and
+     restart the server.
+   - Helm with an external PostgreSQL: store the server's DSN with `olympos_server` and its password in the Key
+     Vault secret `olympos-db-dsn`, and restart the server (`kubectl -n olympos rollout restart deploy/olympos`).
+     Keep the owner's password where the server's identity cannot read it: not in that Key Vault.
+
+   *Backups › Olympos database* (`pg_dump`) works with the server's role: it can read every table.
+4. **On every upgrade, migrate as the owner.** Install the new version as usual ([Upgrading](upgrade.md)); the
+   server then stops at start-up until the migrations ran:
+   - systemd:
+
+     ```bash
+     sudo env OLYMPOS_DATABASE_DSN='postgres:///olympos?host=/var/run/postgresql&user=olympos' olympos-server migrate
+     sudo systemctl restart olympos-server
+     ```
+
+   - Helm: take the server's configuration
+     (`kubectl -n olympos get configmap olympos-config -o jsonpath='{.data.config\.yaml}' > config.yaml`), replace
+     `database.dsnRef` with `database.dsn: <the owner's DSN>`, and run `olympos-server migrate -config
+     config.yaml` of the new version (the release tarball) on a host that reaches the database. Kubernetes
+     restarts the server, which then starts.
+
+   After a [restore](restore-olympos.md), restore as the owner and run step 2 again.
+
 **v0.1 runs as a single replica.** Availability comes from Kubernetes restarting the pod; agents reconnect
 automatically. Multi-replica is planned for v0.2 ([#21](https://github.com/Warewave-Technology/olympos/issues/21)). A tunnel can only be opened on the replica the agent is
 connected to, so more replicas would work only sometimes: the chart refuses `replicas > 1` and uses the

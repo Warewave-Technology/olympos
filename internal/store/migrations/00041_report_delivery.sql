@@ -119,10 +119,26 @@ INSERT INTO notification_routes (event_type, channel_id)
   ON CONFLICT (event_type, channel_id) DO NOTHING;
 
 -- +goose Down
+-- Refused while report runs exist (down would drop their deliveries) or an
+-- outbox event ended failed (the old schema cannot say so, and it must not
+-- read as delivered).
+-- +goose StatementBegin
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM report_runs) OR EXISTS (SELECT 1 FROM outbox WHERE outcome = 'failed') THEN
+    RAISE EXCEPTION 'cannot migrate down: report runs or failed deliveries exist, and down would drop them';
+  END IF;
+END
+$$;
+-- +goose StatementEnd
 DELETE FROM notification_routes WHERE event_type IN ('report.failed', 'report.sent', 'smtp.config_changed');
-UPDATE outbox SET outcome = 'delivered' WHERE outcome = 'failed';
 ALTER TABLE outbox DROP CONSTRAINT outbox_outcome_check;
 ALTER TABLE outbox ADD CONSTRAINT outbox_outcome_check CHECK (outcome IN ('', 'delivered', 'no_route'));
+-- The sealed SMTP password goes with the settings that name it, and so does
+-- the last test's result.
+WITH s AS (DELETE FROM email_settings RETURNING password_credential_id)
+DELETE FROM credentials WHERE id IN (SELECT password_credential_id FROM s);
+DELETE FROM settings WHERE key = 'smtp_last_test';
 DROP TABLE email_settings;
 DROP TABLE report_deliveries;
 DROP FUNCTION olympos_report_deliveries_freeze();

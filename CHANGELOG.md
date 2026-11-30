@@ -68,6 +68,23 @@ All notable changes to this project are documented here. The format follows
 - The advisory lock of the local-accounts job (`LockLocalUsers`) was missing from the key uniqueness check;
   the check now also fails on a lock constant left out of it.
 
+### Security
+- **Findings 8, 10 and 11 of the [v0.6 security review](docs/security-review-v0.6.md)**.
+  - The security model now says what the append-only triggers do not bind: the server's role owns the tables, so
+    a compromised server can disable a trigger and rewrite the audit trail or a report's row, and make Olympos show
+    a forged report; locked archive objects and backups still keep the originals
+    ([What the triggers do not bind](docs/security-model.md#what-the-triggers-do-not-bind)). A new optional
+    hardening runs the migrations as an owner role and the server as a role with row privileges only
+    ([install › A server role that owns no table](docs/install.md#a-server-role-that-owns-no-table-optional),
+    `deploy/postgres/server-role.sql`); it needs an external PostgreSQL or the systemd install, and a migration
+    step on every upgrade.
+  - A deleted `report.json`, `report.pdf`, manifest or signature of an archived report is refused like a changed
+    one: nothing is shown, `report.verification_failed` goes out and its delivery fails instead of retrying.
+    Storage or Key Vault that does not answer is still a 503, and delivery waits.
+  - The down-migrations of 00038, 00039 and 00041 refuse while report runs exist (and 00041's while an outbox
+    event ended failed), so they no longer drop runs, signed manifests or deliveries, or rewrite failed events as
+    delivered; 00041's down deletes the sealed SMTP password with `email_settings`.
+
 ### Upgrade notes
 - The server image grows by about 55 MB (amd64) and each package by about 25 MB, for Typst. A systemd install
   with its own `config.yaml` (kept on upgrade) should add `reports: {typstBin: /usr/lib/olympos/bin/typst}`;

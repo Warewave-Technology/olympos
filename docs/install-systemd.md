@@ -61,6 +61,8 @@ sudo -u postgres createuser olympos
 sudo -u postgres createdb -O olympos olympos
 ```
 
+The server's role then owns the tables it migrates; to run it with a role that owns none, see
+[install › A server role that owns no table](install.md#a-server-role-that-owns-no-table-optional) after the install.
 The default `pg_hba.conf` already has `local all all peer`. The DSN in `/etc/olympos/config.yaml` is
 `postgres:///olympos?host=/var/run/postgresql` (RHEL: the socket is in `/var/run/postgresql` as well).
 An external database (Azure Database for PostgreSQL) works too: `database.dsnRef: kv://<vault>/olympos-db-dsn`.
