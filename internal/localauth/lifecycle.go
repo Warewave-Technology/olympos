@@ -218,48 +218,84 @@ func (s *Service) SignOutEverywhere(ctx context.Context, userID uuid.UUID, by Ac
 	return n, err
 }
 
+// ErrFactors is the account page's one answer for a wrong password, a wrong
+// or used code and a locked account (review v0.5 #1).
+var ErrFactors = errors.New("The password or the code is incorrect, or the code was already used")
+
 // verifyFactors checks a user's own password and a TOTP code (the account
-// page's changes need both, spec §4). Failures count toward the lockout.
+// page's changes need both, spec §4). Failures count toward the lockout,
+// and a locked account is refused before either is checked, so a session
+// alone is no oracle for them. Every failure is ErrFactors.
 func (s *Service) verifyFactors(ctx context.Context, u User, password, code string, at Attempt) error {
 	if !s.Limiter.Allow(at.IP) {
 		return ErrRateLimited
-	}
-	var phc *string
-	var secret, dek []byte
-	var kekVer string
-	var last int64
-	if err := s.DB.QueryRow(ctx, `SELECT password_hash, totp_secret, totp_dek, totp_kek_version, totp_last_step FROM local_users WHERE id = $1`, u.ID).
-		Scan(&phc, &secret, &dek, &kekVer, &last); err != nil {
-		return err
-	}
-	h := ""
-	if phc != nil {
-		h = *phc
-	}
-	ok, _, err := s.Hasher.Verify(ctx, Normalize(password), h)
-	if errors.Is(err, ErrBusy) {
-		return err
 	}
 	row, err := s.loadLogin(ctx, s.DB, "id = $1", u.ID)
 	if err != nil {
 		return err
 	}
-	if !ok || secret == nil {
-		_ = s.fail(ctx, row, "", "account-password", at)
-		return &FieldError{"current_password", "The password is incorrect."}
+	if row == nil {
+		return ErrFactors
 	}
-	plain, err := s.Envelope.Open(ctx, secrets.Sealed{Ciphertext: secret, WrappedDEK: dek, KEKVersion: kekVer}, totpAAD(u.ID))
+	if row.locked {
+		return s.failFactors(ctx, row, "account-locked", at)
+	}
+	h := ""
+	if row.hash != nil {
+		h = *row.hash
+	}
+	ok, _, err := s.Hasher.Verify(ctx, Normalize(password), h)
+	if errors.Is(err, ErrBusy) || errors.Is(err, context.Canceled) {
+		return err
+	}
+	if !ok {
+		return s.failFactors(ctx, row, "account-password", at)
+	}
+	failed := false
+	err = store.Tx(ctx, s.DB, func(tx pgx.Tx) error {
+		var secret, dek []byte
+		var kekVer string
+		var last int64
+		var locked bool
+		// The row lock orders this with sign-in and other account-page
+		// requests, so a code is accepted once (review v0.5 #20).
+		if err := tx.QueryRow(ctx, `SELECT totp_secret, totp_dek, totp_kek_version, totp_last_step, COALESCE(locked_until > now(), false)
+			FROM local_users WHERE id = $1 FOR UPDATE`, u.ID).Scan(&secret, &dek, &kekVer, &last, &locked); err != nil {
+			return err
+		}
+		if locked || secret == nil {
+			failed = true
+			return nil
+		}
+		plain, err := s.Envelope.Open(ctx, secrets.Sealed{Ciphertext: secret, WrappedDEK: dek, KEKVersion: kekVer}, totpAAD(u.ID))
+		if err != nil {
+			return err
+		}
+		step, ok := VerifyTOTP(plain, code, last, s.Now())
+		secrets.Zero(plain)
+		if !ok {
+			failed = true
+			return nil
+		}
+		_, err = tx.Exec(ctx, `UPDATE local_users SET totp_last_step = GREATEST(totp_last_step, $2), failed_count = 0 WHERE id = $1`, u.ID, step)
+		return err
+	})
 	if err != nil {
 		return err
 	}
-	step, ok := VerifyTOTP(plain, code, last, s.Now())
-	secrets.Zero(plain)
-	if !ok {
-		_ = s.fail(ctx, row, "", "account-code", at)
-		return &FieldError{"code", "The code is incorrect or was already used."}
+	if failed {
+		return s.failFactors(ctx, row, "account-code", at)
 	}
-	_, err = s.DB.Exec(ctx, `UPDATE local_users SET totp_last_step = $2, failed_count = 0 WHERE id = $1`, u.ID, step)
-	return err
+	return nil
+}
+
+// failFactors records an account-page failure like a sign-in failure and
+// answers ErrFactors.
+func (s *Service) failFactors(ctx context.Context, row *loginRow, step string, at Attempt) error {
+	if err := s.fail(ctx, row, "", step, at); !errors.Is(err, ErrCodeInvalid) {
+		return err
+	}
+	return ErrFactors
 }
 
 // ChangePassword is the account page's password change: current password

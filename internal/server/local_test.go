@@ -4,6 +4,7 @@ package server_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"sort"
 	"strings"
@@ -195,6 +196,23 @@ func TestLocalPerIPLimit(t *testing.T) {
 	other := e.NewBrowser() // another address
 	if code := other.Do("POST", "/auth/local/password", map[string]string{"username": "other", "password": "x"}, nil); code != http.StatusUnauthorized {
 		t.Fatalf("another address: %d", code)
+	}
+	// Review v0.5 #6: entries the client puts in front of the proxy's own do
+	// not make another address.
+	spoof := e.NewBrowser()
+	limited := 0
+	for i := range 30 {
+		spoof.Header.Set("X-Forwarded-For", fmt.Sprintf("192.0.2.%d, 198.51.100.7", i+1))
+		if spoof.Do("POST", "/auth/local/password", map[string]string{"username": "other", "password": "x"}, nil) == http.StatusTooManyRequests {
+			limited++
+		}
+	}
+	if limited != 10 {
+		t.Fatalf("30 attempts with a chosen first entry: %d limited, want 10", limited)
+	}
+	var ip string
+	if err := e.DB.QueryRow(context.Background(), `SELECT details->>'ip' FROM activity_log WHERE action = 'auth.login_failed' ORDER BY at DESC LIMIT 1`).Scan(&ip); err != nil || ip != "198.51.100.7" {
+		t.Fatalf("recorded address %q %v", ip, err)
 	}
 }
 

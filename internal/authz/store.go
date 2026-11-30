@@ -157,8 +157,8 @@ func CreateGrant(ctx context.Context, q store.Querier, principal Principal, role
 		case RoleSecurityAdmin:
 			return uuid.Nil, ErrGuestSecurityAdmin
 		}
-		// Admin implies approve; approval is refused for guests at check time,
-		// but granting admin to a guest is refused too to keep it obvious.
+		// Admin is refused for guests at check time as well (permAllowed),
+		// for grants whose principal was not known to be a guest here.
 		return uuid.Nil, errors.New("admin cannot be granted to guest accounts")
 	}
 	var id uuid.UUID

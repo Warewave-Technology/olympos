@@ -115,7 +115,7 @@ export const localUserRoutes: [string, string, Handler][] = [
     'POST',
     '/account/password',
     (r) => {
-      if (r.body?.code?.length !== 6) return invalid({ code: 'The code is incorrect or was already used.' });
+      if (r.body?.code?.length !== 6) return { status: 422, body: { error: 'The password or the code is incorrect, or the code was already used' } };
       if ([...(r.body?.new_password ?? '')].length < 14) return invalid({ new_password: 'Use at least 14 characters.' });
       users[0].password_changed_at = new Date().toISOString();
       sessions.splice(1);

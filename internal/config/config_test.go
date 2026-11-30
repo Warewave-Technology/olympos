@@ -266,3 +266,32 @@ func TestLocalAuthSettings(t *testing.T) {
 		t.Fatalf("validate: %v", err)
 	}
 }
+
+// Review v0.5 #6: one proxy in front by default, none when the server
+// terminates TLS itself; an explicit value wins.
+func TestTrustedProxyHops(t *testing.T) {
+	for _, c := range []struct {
+		yaml string
+		want int
+	}{
+		{"listen: {}\n", 1},
+		{"listen: {tlsCertFile: /c, tlsKeyFile: /k}\n", 0},
+		{"listen: {trustedProxyHops: 0}\n", 0},
+		{"listen: {trustedProxyHops: 2, tlsCertFile: /c, tlsKeyFile: /k}\n", 2},
+	} {
+		s := &Server{}
+		if err := yaml.Unmarshal([]byte(c.yaml), s); err != nil {
+			t.Fatal(err)
+		}
+		if got := s.ProxyHops(); got != c.want {
+			t.Fatalf("%q: %d hops, want %d", c.yaml, got, c.want)
+		}
+	}
+	for _, n := range []int{-1, 11} {
+		s := &Server{}
+		s.Listen.TrustedProxyHops = &n
+		if err := s.Validate(); err == nil || !strings.Contains(err.Error(), "listen.trustedProxyHops") {
+			t.Fatalf("%d hops: %v", n, err)
+		}
+	}
+}
