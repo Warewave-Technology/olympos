@@ -6,11 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-## [0.5.0] - unreleased
+## [0.5.0] - 2026-11-30
 
 Local accounts with a mandatory authenticator code, now the default sign-in mode; runtime detection with Falco,
-opt-in per cluster; and every S3 object locked for its own tier. Release candidates: v0.5.0-rc.1, then
-v0.5.0-rc.2 with the fixes of the independent security review (`docs/security-review-v0.5.md`).
+opt-in per cluster; and every S3 object locked for its own tier. The findings of the independent security review
+are fixed or accepted: [docs/security-review-v0.5.md](docs/security-review-v0.5.md).
 
 ### Added
 - **Runtime detection with Falco** ([#63](https://github.com/Warewave-Technology/olympos/issues/63),
@@ -665,7 +665,8 @@ For anyone testing the release candidates. Nothing here needs action when upgrad
   referenceable.
 - Findings of the independent review fixed or accepted: [docs/security-review-v0.1.md](docs/security-review-v0.1.md).
 
-[Unreleased]: https://github.com/Warewave-Technology/olympos/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/Warewave-Technology/olympos/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.5.0
 [0.4.1]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.4.1
 [0.4.0]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.4.0
 [0.3.1]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.3.1
