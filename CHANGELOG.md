@@ -8,7 +8,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Security
 - **Local accounts and sign-in: findings 1, 6–9 and 20 of the
-  [v0.5 security review](docs/security-review-v0.5.md)** ([#PRNUM](https://github.com/Warewave-Technology/olympos/pull/PRNUM)).
+  [v0.5 security review](docs/security-review-v0.5.md)** ([#141](https://github.com/Warewave-Technology/olympos/pull/141)).
   - The account page refuses a locked account before it checks the password or the code, counts every failure
     toward the lockout and answers one message for both, so a stolen session is no oracle for either factor. It
     locks the user's row while it checks the code, so a code is accepted once even when requests race.
