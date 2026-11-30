@@ -20,7 +20,8 @@ These change or settle parts of the spec below. Where they conflict, they win. T
    computes the Runtime metric of §5 (incidents opened in the period by severity, median time to acknowledge);
    milestone C adds the Runtime row of the area table and the Runtime rules T1–T3. The four KPI tiles stay as
    they are, *Restore-tested · 90 d* included: there is no Runtime tile [decided, 2026-11-30]. The Runtime
-   status rules and T1–T3 are drafts for the owner's review ([*The rules*](#status-and-top-actions-the-rules-milestone-c-as-built)).
+   status rules and T1–T3 are approved, provisionally [owner, 2026-11-30]: the owner reviews them in detail
+   before the release ([*The rules*](#status-and-top-actions-the-rules-milestone-c-as-built)).
 3. **"CIS score" is kube-bench [decided]**, the CIS benchmark Olympos already runs per node. A kubescape
    *posture score* can be added later, under its own name.
 4. **Email by SMTP, not Microsoft Graph [decided].** This replaces §7.1. Slack and the archive ship first; email
@@ -45,7 +46,8 @@ These change or settle parts of the spec below. Where they conflict, they win. T
 5. **No live "test send as a second mailbox" check [decided]**, and no `Mail.Send` scoping: it is not needed
    with SMTP. A check that sends real email when it fails would reach someone.
 6. **Top actions come from the rule table below [decided, 2026-11-30]**: the area order, 14 days for *Act* and
-   process actions owned by a team settle its open points. The Runtime rules are drafts for review.
+   process actions owned by a team settle its open points. The Runtime rules are approved, provisionally
+   (decision 2).
 7. **Archive and immutability.** Since #79 (v0.4.0), immutability is the storage owner's choice. The per-object
    locks planned for v0.5 are the way to keep a report unchangeable for its tier, the new `report` tier (default
    7 years). Without them a report is kept by a lifecycle rule only, and the docs say so. The tier needs its
@@ -189,14 +191,14 @@ off.
 | Recoverability | > 0 covered backups not restore-tested in 90 days | > 20 % of the covered backups |
 | Availability | customer-facing availability < 99.95 % | a customer-facing scenario below its own SLO target |
 | Security | critical CVE MTTR > 5 days | > 7 days |
-| Runtime **[draft, owner review]** | ≥ 1 sensor not running since before period end, or median time to acknowledge > 4 h | ≥ 1 critical or high incident open and not acknowledged at period end, or median time to acknowledge > 24 h |
+| Runtime **[approved, provisional]** | ≥ 1 sensor not running since before period end, or median time to acknowledge > 4 h | ≥ 1 critical or high incident open and not acknowledged at period end, or median time to acknowledge > 24 h |
 | Platform | ≥ 1 cluster reaching end of life within 90 days | ≥ 1 cluster past end of life |
 | Change control | ≥ 1 change made outside Olympos | ≥ 1 applied change without a second-person approval, or ≥ 1 break-glass restore |
 
 Two readings of §6 that the spec left open:
 - **Availability *Act* "< SLO"** is per scenario: a customer-facing scenario whose availability is below its own
   `slo_target`. The fleet's availability is compared with the Watch threshold only.
-- **Security with no CVE fixed [draft, owner review].** MTTR has no value when no critical CVE was resolved in the
+- **Security with no CVE fixed [approved, provisional].** MTTR has no value when no critical CVE was resolved in the
   period, which would show a fleet whose criticals are never fixed as *On track*. The age at period end of the
   oldest open critical CVE is then compared with the same thresholds.
 
@@ -259,9 +261,9 @@ vaults, not the secrets.
 | S3 | Security | credentials in ConfigMaps open at period end | "Move {n} credentials out of ConfigMaps: {namespaces}" | team |
 | S4 | Security | production namespaces without default-deny | "Add default-deny NetworkPolicies to {n} production namespaces: {names}" | team |
 | S5 | Security | stale grants not revoked, or guests holding approver roles | "Revoke {n} stale grants" / "Remove approver roles from {n} guests" | process |
-| T1 **[draft, owner review]** | Runtime | critical or high incidents open and not acknowledged at period end | "Acknowledge {n} critical or high runtime incidents open at period end: {workloads}", critical first | team |
-| T2 **[draft, owner review]** | Runtime | sensors not running since before period end | "Restore {n} runtime sensors on {nodes}" | team |
-| T3 **[draft, owner review]** | Runtime | median time to acknowledge over the Watch threshold | "Runtime incidents take {tta} to acknowledge (median) against a target of {target}: review the on-call process" | process |
+| T1 **[approved, provisional]** | Runtime | critical or high incidents open and not acknowledged at period end | "Acknowledge {n} critical or high runtime incidents open at period end: {workloads}", critical first | team |
+| T2 **[approved, provisional]** | Runtime | sensors not running since before period end | "Restore {n} runtime sensors on {nodes}" | team |
+| T3 **[approved, provisional]** | Runtime | median time to acknowledge over the Watch threshold | "Runtime incidents take {tta} to acknowledge (median) against a target of {target}: review the on-call process" | process |
 | P1 | Platform | clusters past Kubernetes end of life | "Upgrade {n} clusters off Kubernetes {versions} (end of life)" | team |
 | P2 | Platform | clusters reaching end of life within 90 days | "Plan upgrades of {n} clusters reaching end of life by {date}" | team |
 | A1 | Availability | customer-facing scenarios below their SLO | "Investigate {scenario} on {clusters}: {availability} against an SLO of {slo}", the worst, and "(and N more scenarios)" | team of the scenario's clusters |
