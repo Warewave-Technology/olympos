@@ -426,6 +426,8 @@ export interface BackupJobInput {
   notify_channel_id?: string | null;
   /** Also send backup.succeeded for this job. */
   notify_on_success?: boolean;
+  /** The job's recovery point objective in seconds; null: 1.5 × the longest interval of the schedule. */
+  target_rpo_seconds?: number | null;
 }
 /** partial = a destination group run that wrote some but not all of its copies. */
 export type RunStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'missed' | 'partial';
@@ -563,6 +565,10 @@ export interface BackupJob {
   paused_reason: string;
   notify_channel_id: string | null;
   notify_on_success?: boolean;
+  /** The job's own recovery point objective in seconds, null for the default. */
+  target_rpo_seconds?: number | null;
+  /** What scheduled reports measure RPO met against. */
+  effective_target_rpo_seconds?: number;
   next_run_at: string | null;
   last_run: BackupRun | null;
   /** Per current destination (member order): when the job last wrote a successful copy there. */
@@ -1255,12 +1261,18 @@ export interface ScenarioInput {
   step_retries: number;
   enabled?: boolean;
   store_responses?: boolean;
+  /** Scheduled reports count customer-facing scenarios in Availability. Default customer_facing. */
+  tier?: ScenarioTier;
+  /** Percent; SLO met compares availability with it. Default 99.9. */
+  slo_target?: number;
   run_on: 'all' | 'selector';
   run_on_selector: string;
   exclude_selectors: string[];
   steps: ScenarioStep[];
   alerts?: ScenarioAlertRule;
 }
+
+export type ScenarioTier = 'customer_facing' | 'internal';
 
 export interface ScenarioTargets {
   runs_on: number;
@@ -1306,6 +1318,8 @@ export interface ScenarioSummary {
   interval_seconds: number;
   timeout_seconds: number;
   enabled: boolean;
+  tier?: ScenarioTier;
+  slo_target?: number;
   run_on: 'all' | 'selector';
   run_on_selector: string;
   exclude_selectors: string[];

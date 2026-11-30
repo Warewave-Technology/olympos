@@ -6,6 +6,23 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **Metrics rollup for scheduled reports** ([#105](https://github.com/Warewave-Technology/olympos/issues/105),
+  milestone B of [the design](docs/design/scheduled-reports.md)). A nightly leader job rolls the raw tables up
+  into `metrics_daily` (kept 25 months), from which every metric of the reports is computed: backup run
+  success, coverage, RPO met, restore-tested in 90 days, availability and SLO met, critical CVE MTTR, fixable
+  criticals, policy violations, the kube-bench CIS score, secret changes approved, access review, runtime
+  incidents and Kubernetes end of life. Reports themselves come in later milestones.
+- Backup jobs have a **target RPO** (`target_rpo_seconds` in the API; default 1.5 × the longest interval of
+  the schedule) and scenarios a **tier** (`customer_facing` or `internal`) and an **SLO target** (default
+  99.9 %). The wizard and the editor gain them later in v0.6.
+
+### Upgrade notes
+- The first start back-fills `metrics_daily` from what the raw tables hold: all backup runs and restores, 400
+  days of synthetic aggregates and runtime incidents, and the history of findings, change requests and grants,
+  at most 25 months back. It runs once per source, on the leader, in the background. Existing scenarios become
+  `customer_facing` with an SLO target of 99.9 %; set `tier: internal` on health checks that are not.
+
 ## [0.5.0] - 2026-11-30
 
 Local accounts with a mandatory authenticator code, now the default sign-in mode; runtime detection with Falco,

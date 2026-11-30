@@ -516,6 +516,56 @@ func TestScenarioRoundTrip(t *testing.T) {
 	}
 }
 
+// The tier and SLO target of a scenario (scheduled reports, Availability and
+// SLO met): customer-facing at 99.9 % by default, validated, kept by a PUT
+// that omits them.
+func TestScenarioTierAndSLO(t *testing.T) {
+	x := newEnv(t)
+	admin := x.login("admin", "admin")
+	x.addRule(admin, "wrw.com", "suffix")
+	id := x.createScenario(admin, scenarioBody("checkout", httpStep("https://api.wrw.com/v1")))
+	path := "/api/v1/synthetic/scenarios/" + id.String()
+	read := func() map[string]any {
+		t.Helper()
+		var m map[string]any
+		if code := admin.Do("GET", path, nil, &m); code != 200 {
+			t.Fatalf("get: %d", code)
+		}
+		return m
+	}
+	if m := read(); m["tier"] != "customer_facing" || m["slo_target"] != 99.9 {
+		t.Fatalf("defaults: %v %v", m["tier"], m["slo_target"])
+	}
+	for _, bad := range []map[string]any{{"tier": "external"}, {"slo_target": 0}, {"slo_target": 100.5}, {"slo_target": 99.9999}} {
+		var verr struct{ Fields map[string]string }
+		body := read()
+		field := ""
+		for k, v := range bad {
+			body[k], field = v, k
+		}
+		if code := admin.Do("PUT", path, body, &verr); code != http.StatusUnprocessableEntity || verr.Fields[field] == "" {
+			t.Fatalf("%v: %d %+v", bad, code, verr)
+		}
+	}
+	if code, raw := admin.Raw("PUT", path, with(read(), "tier", "internal", "slo_target", 99.95)); code != 200 {
+		t.Fatalf("set: %d %s", code, raw)
+	}
+	put := read()
+	delete(put, "tier")
+	delete(put, "slo_target")
+	if code, raw := admin.Raw("PUT", path, put); code != 200 {
+		t.Fatalf("put without them: %d %s", code, raw)
+	}
+	if m := read(); m["tier"] != "internal" || m["slo_target"] != 99.95 {
+		t.Fatalf("kept: %v %v", m["tier"], m["slo_target"])
+	}
+	var list struct{ Items []map[string]any }
+	if code := admin.Do("GET", "/api/v1/synthetic/scenarios", nil, &list); code != 200 || len(list.Items) != 1 ||
+		list.Items[0]["tier"] != "internal" || list.Items[0]["slo_target"] != 99.95 {
+		t.Fatalf("list: %d %+v", code, list)
+	}
+}
+
 // finishedRun stores a finished run of the scenario on the cluster with
 // one step result.
 func (x *env) finishedRun(scenarioID, clusterID uuid.UUID, status, excerpt string) uuid.UUID {

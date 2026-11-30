@@ -406,7 +406,8 @@ destination_groups(id, name, description)                          -- §10.3.2
 destination_group_members(group_id, destination_id, position)      -- 2 to 4 per group
 
 backup_jobs(id, target_id, credential_id, destination_id null, destination_group_id null, engine_options jsonb,
-            cron, timezone, retention jsonb, enabled, notify_channel_id, created_by)  -- exactly one destination target
+            cron, timezone, retention jsonb, enabled, notify_channel_id, created_by,
+            target_rpo interval null)  -- exactly one destination target; target_rpo null = 1.5 × the longest schedule interval
 backup_runs(id, job_id, trigger[schedule|manual|test], status[queued|running|succeeded|partial|failed|missed],
             started_at, finished_at, bytes, wire_bytes, blob_path, sha256, error,
             repair_of null, destination_ids uuid[], not_before null)  -- append-only after finish
@@ -463,7 +464,7 @@ synthetic_credentials(id, name, kind[bearer|basic|header|oauth2_client_credentia
                       expires_at, rotated_at, created_by)
 scenarios(id, name, type[http_flow|http|dns|tcp|tls], owner_selector, interval_seconds ≥ 30, timeout_seconds ≤ 60,
           step_retries ≤ 2, enabled, run_on[all|selector], run_on_selector, exclude_selectors text[],
-          store_responses bool, created_by)
+          store_responses bool, tier[customer_facing|internal], slo_target numeric /*percent, default 99.9*/, created_by)
 scenario_steps(id, scenario_id, position, kind[dns|http|tcp|tls], spec jsonb, credential_id null)
 scenario_assertions(id, step_id, position, subject, operator, value)
 scenario_extracts(id, step_id, name, source[json_path|header|regex], expr)        -- names only, never values
@@ -493,6 +494,11 @@ runtime_exceptions(id, rule, cluster_selector, namespace, workload_kind, workloa
 runtime_baselines(cluster_id, namespace, workload_kind, workload_name pk, image_digest, state[learning|relearning|active],
                   learn_until, last_seen_at)                                -- dropped 30 days after the workload is gone
 runtime_baseline_pairs(... workload pk, exe_path, parent_exe_path, learned bool)
+
+-- scheduled reports (docs/design/scheduled-reports.md, v0.6)
+metrics_daily(day date, cluster_id null /*whole install*/, metric, value numeric, dims jsonb)
+                                                       -- nightly rollup (leader); unique per key; kept 25 months
+metrics_rollups(source, day pk, rolled_at)             -- the days each source rolled up; a missing day is "no data"
 ```
 
 ---

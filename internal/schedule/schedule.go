@@ -77,6 +77,30 @@ func (s Spec) Interval(from time.Time) time.Duration {
 	return ts[len(ts)-1].Sub(ts[0]) / time.Duration(len(ts)-1)
 }
 
+// MaxInterval is the longest time between two consecutive activations in
+// the year after from, looking at most at n activations: for a schedule that
+// skips weekends, the weekend.
+func (s Spec) MaxInterval(from time.Time, n int) time.Duration {
+	end := from.AddDate(1, 0, 0)
+	var longest time.Duration
+	prev := s.Next(from)
+	if prev.IsZero() {
+		return 24 * time.Hour
+	}
+	for i := 1; i < n && !prev.After(end); i++ {
+		t := s.Next(prev)
+		if t.IsZero() {
+			break
+		}
+		longest = max(longest, t.Sub(prev))
+		prev = t
+	}
+	if longest == 0 {
+		return 24 * time.Hour
+	}
+	return longest
+}
+
 // Advisory lock keys. EVERY Olympos advisory lock key lives here so keys
 // cannot collide (a session-level leader lock on a key another module uses
 // for short transaction locks blocks that module forever). The test in
@@ -101,11 +125,14 @@ const (
 	// LockLocalUsers: the stale check and failed sign-in digest of local
 	// accounts.
 	LockLocalUsers int64 = 0x4f4c59a0
+	// LockReportsRollup: the nightly metrics rollup of scheduled reports
+	// (metrics_daily).
+	LockReportsRollup int64 = 0x4f4c59b0
 )
 
 // AllLocks lists every key (for the uniqueness test).
 var AllLocks = []int64{LockBackupScheduler, LockAuditScheduler, LockMaintenance, LockSASExpiry, LockBackupClaim, LockVaults, LockScanner, LockSelfBackup, LockRestores,
-	LockSyntheticScheduler, LockSyntheticAlerts, LockSyntheticMaintenance, LockRuntimeMaintenance}
+	LockSyntheticScheduler, LockSyntheticAlerts, LockSyntheticMaintenance, LockRuntimeMaintenance, LockReportsRollup}
 
 // RunLeader runs tick every interval while holding the advisory lock. Only
 // one replica holds it at a time; others retry each interval.

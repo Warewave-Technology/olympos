@@ -15,10 +15,12 @@ decisions taken in review below. Mockups (Gruvbox palette, A4 sample pages in th
 These change or settle parts of the spec below. Where they conflict, they win. The mockups are updated to them.
 
 1. **Milestone v0.6 [decided].**
-2. **The Runtime area waits for Falco [decided]**
-   ([#63](https://github.com/Warewave-Technology/olympos/issues/63), v0.5). Until then the executive summary has
-   no Runtime row and no Runtime tile; the fourth tile is *Restore-tested · 90 d*. Runtime rules are added with
-   the area.
+2. **The Runtime area is in scope [decided; updated 2026-11-30]**. It waited for Falco
+   ([#63](https://github.com/Warewave-Technology/olympos/issues/63)), which shipped in v0.5.0. Milestone B
+   computes the Runtime metric of §5 (incidents opened in the period by severity, median time to acknowledge);
+   milestone C adds the Runtime row of the area table and the Runtime rules of the rule table. The mockups still
+   show no Runtime row, and their fourth tile is *Restore-tested · 90 d*; whether a Runtime tile replaces one
+   of the four is for the owner's review of C.
 3. **"CIS score" is kube-bench [decided]**, the CIS benchmark Olympos already runs per node. A kubescape
    *posture score* can be added later, under its own name.
 4. **Email by SMTP, not Microsoft Graph [decided].** This replaces §7.1. Slack and the archive ship first; email
@@ -61,7 +63,7 @@ These change or settle parts of the spec below. Where they conflict, they win. T
     HTML and the PDF text carry the same numbers from the same snapshot fields.
 11. **Metrics store.** `metrics_daily` is back-filled on first start from what the raw tables still hold: 30
     days of synthetic runs, 400 days of hourly aggregates, and all backup runs. Periods before that show
-    *no data*, never zeros.
+    *no data*, never zeros. How each source back-fills: [*The metrics store*](#the-metrics-store-milestone-b-as-built).
 12. **Delivery through the notification outbox**, with the same retries and the new events `report.sent` and
     `report.failed`. Slack uses the existing app, which gains the `files:write` scope (documented).
 13. **A security-model change.** Report content reaches people with no Olympos login, and a `report-admin`
@@ -99,6 +101,75 @@ These change or settle parts of the spec below. Where they conflict, they win. T
       send. The e2e send through an SMTP test server is milestone H.
     - **Mockups:** `reports-list.html` shows recipients as addresses and a failed delivery as "1 failed";
       `reports-editor.html` takes an address or a local user.
+
+## The metrics store (milestone B, as built)
+
+What milestone C computes the report snapshot from. Code: `internal/reports` (`Compute` gives every metric of
+§5 for a period and a scope).
+
+- **Rows.** `metrics_daily(day, cluster_id, metric, value, dims)`: one row per UTC day, cluster, metric and
+  dimensions, with string dimension values. `cluster_id` is NULL for what belongs to the whole install
+  (grants). There is no foreign key to `clusters`: the history of a removed cluster stays until it ages out.
+  Rows are kept 25 months. `internal/reports/metrics.go` lists the metrics and their dimensions.
+- **No data is not zero.** `metrics_rollups(source, day)` records each day a source rolled up. A day without
+  a row has no data; a rolled day without rows is zero. Every result carries a coverage: *full*; *partial*
+  (some days of the window, or a snapshot from before the period's last day); or *none*, shown as "no data",
+  never as 0.
+- **The job.** It runs every hour on the leader of `LockReportsRollup`, and rolls a day up 30 minutes after
+  it ends (UTC). *Event* sources are computed again from the raw tables, rows replaced, so rolling a day twice
+  changes nothing: backup runs, restores, synthetic runs, kube-bench, Kyverno, secret changes, grants and
+  runtime incidents. Backup runs roll their last 35 days again: a scheduled activation is retried up to half
+  its interval and counts once its last attempt ends. The others roll their last day again. *State* sources
+  take one snapshot a day, at the first pass after the day ends, as the state at its end: backup targets,
+  CVEs, scenarios, access and platform. They cannot be back-filled, and a day the server was down has none.
+- **Back-fill (decision 11).** On its first pass, each event source back-fills from the first day its raw
+  tables hold, at most 25 months back:
+  - all backup runs and restores;
+  - synthetic runs from `synthetic_hourly` (400 days), without the day the retention cuts into. The hourly
+    rows also hold the 30 days of raw runs, which synthetic maintenance rolls up before it deletes any, so the
+    raw runs are not read again;
+  - runtime incidents for 400 days, after which resolved ones are deleted;
+  - kube-bench runs, Kyverno failures (open at the end of each day, from the findings' history), applied
+    change requests, drift writes and grants, as far back as they go.
+
+  A source with no raw rows starts with the day just ended. State metrics start with the first night. Before
+  it, these have no data: Coverage, Restore-tested, Fixable criticals, Critical CVE MTTR, stale grants, guest
+  approvers and EOL.
+- **Definitions as built** (§5, with the edge cases of §10):
+  - *Backup run success* counts scheduled activations. An activation counts once, with its last attempt: a
+    retry after an agent disconnect is an attempt, and an activation still running counts when it ends.
+    *Missed* counts against. *Partial* is not success, even when a repair later completes the missing copy
+    (**retried copies**). Dry runs and manual runs are not activations. The self-backup belongs to no cluster
+    and is left out.
+  - *RPO met*: a recovery point is a successful or partial scheduled or manual run, at the time it started.
+    A repair copies the same dump, so it is no new point. The gap counts across the period's start (from the
+    last point in the 100 days before) and up to its end. A target with no point in the period has the whole
+    period as its gap; one with no earlier point is not penalised before its first. The targets are those with
+    a scheduled activation in the period, against the smallest RPO of their jobs on the last such day.
+    `backup_jobs.target_rpo` NULL is 1.5 × the longest interval between two activations, not the average: a
+    weekday schedule would otherwise miss its RPO every weekend.
+  - *Restore-tested* counts a restore for the target whose backup was restored, whatever target it went into
+    (**restore from another target**), out of the targets covered at period end.
+  - *Availability* and *SLO met*: `synthetic_hourly` counts no skipped runs (**probe offline**) and no test
+    runs; an error counts as failed. The tiers and SLO targets are those of the scenario snapshot at period
+    end, or of the first snapshot for a back-filled period. A scenario in no snapshot is left out. Scenarios
+    are `customer_facing` at 99.9 % unless set otherwise.
+  - *Critical CVE MTTR* is per cluster. A CVE is resolved in the first snapshot in which no running image
+    (`image_usage`) of the cluster has it, at that snapshot's time. Its first-seen time carries over while it
+    stays open, so a rebuilt image with the same CVE does not restart the clock.
+  - *Secret changes approved*: *approved* is an applied change request with a checker; a change outside
+    Olympos is each version drift detection found (`vault.unmanaged_write`).
+  - *Access review* belongs to the whole install, so it has data only in an all-cluster scope. A guest
+    approver is a guest with an active `vault-approver` or `admin` grant.
+  - *Runtime incidents* count by the day Olympos opened them. The time to acknowledge runs from the opening to
+    the acknowledgement, or to the resolve by a person who did not acknowledge; an incident resolved because it
+    went quiet has none.
+  - *EOL* uses the built-in table (`inventory.EOL`) at period end; *within 90 days* is of period end.
+- **Teams (decision 14).** Results group by the cluster's `team` label; a cluster without one is
+  *Unassigned*. The agent does not report namespace labels, so B does not use them.
+- **Days are UTC.** A period in another time zone (C) covers whole UTC days.
+- **The new fields** are in the API (`target_rpo_seconds` and `effective_target_rpo_seconds` on backup jobs,
+  `tier` and `slo_target` on scenarios). The backup wizard and the scenario editor gain them in milestone F.
 
 ## Top actions: the rule table (draft)
 
@@ -162,7 +233,7 @@ Runtime (Falco, #63) rules are added with the Runtime area.
 | # | Milestone | Content | Done when |
 |---|---|---|---|
 | A | Spec and design | this document and the six mockups | merged |
-| B | Metrics rollup | migrations: `metrics_daily`, `backup_jobs.target_rpo`, `scenarios.tier`/`slo_target`; nightly leader job; back-fill; table-driven tests per definition of spec §5, with the edge cases of spec §10 | every spec §5 metric (except Runtime) from fixtures |
+| B | Metrics rollup | migrations: `metrics_daily`, `backup_jobs.target_rpo`, `scenarios.tier`/`slo_target`; nightly leader job; back-fill; table-driven tests per definition of spec §5, with the edge cases of spec §10 | every spec §5 metric, Runtime included, from fixtures |
 | C | Snapshot and HTML | `report_definitions`, `report_runs` (append-only), the scheduler (period in the definition's timezone, late runs); the snapshot collector; status by thresholds; lead sentence and Top actions by rules; HTML templates | same snapshot → byte-identical HTML; late-run test |
 | D | PDF | Typst pinned in `fetch-tools.sh`, server image, packages; Typst templates; fonts | identical PDF text for a snapshot; image size noted |
 | E | Sign and archive | key `olympos-report-signing` (Bicep, install docs, olympos-ansible); manifest signing and verification; archive to a destination under `reports/<id>/<period>/` with a `report` tier; viewing from the archive only | a changed `report.json` is refused; a view after the data changed shows the archived numbers |
@@ -170,7 +241,8 @@ Runtime (Falco, #63) rules are added with the Runtime area.
 | G | Delivery | Slack (summary blocks + PDF) first, then SMTP email (decisions 4 and 15): Settings › Email, allowed domains at save and send, retries, attachment limit with the archive note above it | the SMTP tests of decision 15; canary test (no secrets in JSON, PDF, email or Slack) |
 | H | Lab and release | e2e: monthly executive report with a shortened period in the lab, PDF + SMTP (Mailpit) + Slack + archive; docs tour screenshots; security review; RC; focused lab test plan | release rule (#60) passes |
 
-Order: A → B → C → D and E (parallel) → F → G → H. Runtime is added once #63 has landed.
+Order: A → B → C → D and E (parallel) → F → G → H. #63 shipped in v0.5.0, so B computes the Runtime metric and
+C adds the Runtime area (decision 2).
 
 SPEC (§8, §14, §15, §18), `docs/spec-changes.md` and `docs/security-model.md` change in the milestone that implements each part, as they did for #62.
 
@@ -236,7 +308,7 @@ metrics_daily(day, cluster_id, metric, value numeric, dims jsonb)               
 | Critical CVE MTTR | mean of (resolved − first seen) for critical CVEs in running images resolved during the period; resolved = no running digest has it. |
 | Fixable criticals | open critical CVEs with a fixed version available, at period end. |
 | Policy violations | open Kyverno failures at period end. |
-| CIS score | mean kubescape compliance score of the latest run per cluster in the period. |
+| CIS score | mean kube-bench score (decision 3: passed ÷ (passed + failed) checks, 0–100) of the latest run per cluster in the period. |
 | Secret changes approved | applied change requests ÷ applied changes (incl. drift-detected changes outside Olympos). |
 | Access review | principals with active grants at period end; grants added/removed in period; stale grants; guests with approver roles. |
 | Runtime incidents | incidents opened in period by severity; time to acknowledge (median). |

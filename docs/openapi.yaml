@@ -1585,7 +1585,7 @@ paths:
       tags: [synthetic]
       summary: >-
         Replace a scenario (checked as on create; the caller must be allowed both the stored and the new
-        clusters). Omitted alerts, enabled and store_responses keep their stored values. A scenario read with
+        clusters). Omitted alerts, enabled, store_responses, tier and slo_target keep their stored values. A scenario read with
         GET can be sent back as it is: its read-only fields (id, targets, requests_per_minute, can_edit,
         credentials, created_by, created_by_name, created_at, updated_at, alerts.channel_name,
         alerts.critical_channel_name, and each step's position, credential and hidden) are ignored.
@@ -2331,6 +2331,7 @@ components:
         enabled: {type: boolean}
         notify_channel_id: {type: [string, "null"]}
         notify_on_success: {type: boolean, description: "Also send backup.succeeded for this job (wizard step 3; default false). Routed like other events; the job's channel overrides the routing."}
+        target_rpo_seconds: {type: [integer, "null"], minimum: 60, maximum: 34560000, description: "The job's recovery point objective (scheduled reports, RPO met). null or omitted on create: 1.5 × the longest interval between two activations of the schedule. On PATCH, null goes back to the default and omitted keeps it."}
     BackupJob:
       type: object
       properties:
@@ -2348,6 +2349,8 @@ components:
         paused_reason: {type: string, description: "e.g. target_gone"}
         notify_channel_id: {type: [string, "null"]}
         notify_on_success: {type: boolean}
+        target_rpo_seconds: {type: [integer, "null"], description: "The job's own recovery point objective; null for the default"}
+        effective_target_rpo_seconds: {type: integer, description: "target_rpo_seconds, or the default (1.5 × the longest interval of the schedule): what scheduled reports measure RPO met against"}
         next_run_at: {type: [string, "null"], format: date-time}
         last_run: {oneOf: [{$ref: "#/components/schemas/BackupRun"}, {type: "null"}], description: "Latest non-test run; a repair waiting for its not_before is skipped"}
         destinations_last_success:
@@ -3030,6 +3033,8 @@ components:
         step_retries: {type: integer, minimum: 0, maximum: 2}
         enabled: {type: boolean, default: true}
         store_responses: {type: boolean, default: true}
+        tier: {type: string, enum: [customer_facing, internal], default: customer_facing, description: "Scheduled reports count the runs of customer-facing scenarios in Availability. Omitted on PUT: kept."}
+        slo_target: {type: number, exclusiveMinimum: 0, maximum: 100, default: 99.9, description: "Percent, at most three decimals: SLO met compares the scenario's availability with it. Omitted on PUT: kept."}
         run_on: {type: string, enum: [all, selector], default: all}
         run_on_selector: {type: string, example: "env=prod", description: "Label selector over the cluster labels (olympos.io/cluster=<name> selects one)"}
         exclude_selectors: {type: array, items: {type: string}}
@@ -3078,6 +3083,8 @@ components:
         interval_seconds: {type: integer}
         timeout_seconds: {type: integer}
         enabled: {type: boolean}
+        tier: {type: string, enum: [customer_facing, internal]}
+        slo_target: {type: number}
         run_on: {type: string}
         run_on_selector: {type: string}
         exclude_selectors: {type: array, items: {type: string}}
