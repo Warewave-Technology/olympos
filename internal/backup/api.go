@@ -94,6 +94,39 @@ func (o *optUUID) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
+// optSeconds is a duration in seconds that can be set to null (the default).
+type optSeconds struct {
+	Set bool
+	V   *int64
+}
+
+func (o *optSeconds) UnmarshalJSON(b []byte) error {
+	o.Set = true
+	if bytes.Equal(bytes.TrimSpace(b), []byte("null")) {
+		o.V = nil
+		return nil
+	}
+	var n int64
+	if err := json.Unmarshal(b, &n); err != nil {
+		return err
+	}
+	o.V = &n
+	return nil
+}
+
+// Bounds of a job's target RPO.
+const (
+	minTargetRPO = 60
+	maxTargetRPO = 400 * 24 * 3600
+)
+
+// checkTargetRPO adds the field error of an out-of-range target RPO.
+func checkTargetRPO(o optSeconds, fields map[string]string) {
+	if o.V != nil && (*o.V < minTargetRPO || *o.V > maxTargetRPO) {
+		fields["target_rpo_seconds"] = "between 60 seconds and 400 days, or null for 1.5 × the longest interval of the schedule"
+	}
+}
+
 // JobInput is BackupJobInput (all fields optional for PATCH).
 type JobInput struct {
 	TargetID      *string          `json:"target_id"`
@@ -109,6 +142,9 @@ type JobInput struct {
 	Enabled            *bool           `json:"enabled"`
 	NotifyChannelID    optUUID         `json:"notify_channel_id"`
 	NotifyOnSuccess    *bool           `json:"notify_on_success"`
+	// TargetRPOSeconds: the job's recovery point objective; null (or
+	// omitted on create) is the default.
+	TargetRPOSeconds optSeconds `json:"target_rpo_seconds"`
 }
 
 // needsCredential reports whether jobs for engine need a user credential
@@ -377,6 +413,7 @@ func (a *API) createJob(w http.ResponseWriter, r *http.Request) {
 			fields["retention"] = "invalid counts"
 		}
 	}
+	checkTargetRPO(in.TargetRPOSeconds, fields)
 	if err := a.checkRefs(ctx, &in, fields); err != nil {
 		httpx.Internal(w, r, a.Log, err)
 		return
@@ -402,16 +439,19 @@ func (a *API) createJob(w http.ResponseWriter, r *http.Request) {
 			credID = &cid
 		}
 		if err := tx.QueryRow(ctx, `INSERT INTO backup_jobs (target_id, credential_id, destination_id, destination_group_id, engine_options, cron, timezone,
-			retention, enabled, notify_channel_id, created_by, last_scheduled_for, notify_on_success)
-			VALUES ($1,$2,$3,$12,$4,$5,$6,$7,$8,$9,$10, CASE WHEN $8 THEN now() END, $11) RETURNING id`,
+			retention, enabled, notify_channel_id, created_by, last_scheduled_for, notify_on_success, target_rpo)
+			VALUES ($1,$2,$3,$12,$4,$5,$6,$7,$8,$9,$10, CASE WHEN $8 THEN now() END, $11, make_interval(secs => $13)) RETURNING id`,
 			*in.TargetID, credID, in.DestinationID, opts, cron, tz, retB, enabled, in.NotifyChannelID.V, httpx.ActorID(r),
-			in.NotifyOnSuccess != nil && *in.NotifyOnSuccess, in.DestinationGroupID).Scan(&id); err != nil {
+			in.NotifyOnSuccess != nil && *in.NotifyOnSuccess, in.DestinationGroupID, in.TargetRPOSeconds.V).Scan(&id); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE targets SET status = 'configured' WHERE id = $1 AND status = 'candidate'`, *in.TargetID); err != nil {
 			return err
 		}
 		details := map[string]any{"target_id": *in.TargetID, "cron": cron, "timezone": tz, "enabled": enabled}
+		if in.TargetRPOSeconds.V != nil {
+			details["target_rpo_seconds"] = *in.TargetRPOSeconds.V
+		}
 		if in.DestinationID != nil {
 			details["destination_id"] = in.DestinationID.String()
 		} else {
@@ -507,6 +547,16 @@ func (a *API) patchJob(w http.ResponseWriter, r *http.Request) {
 		notifyCh = in.NotifyChannelID.V
 		changed = append(changed, "notify_channel_id")
 	}
+	var rpo *int64
+	if j.TargetRPO != nil {
+		sec := int64(*j.TargetRPO / time.Second)
+		rpo = &sec
+	}
+	if in.TargetRPOSeconds.Set {
+		checkTargetRPO(in.TargetRPOSeconds, fields)
+		rpo = in.TargetRPOSeconds.V
+		changed = append(changed, "target_rpo_seconds")
+	}
 	if in.Credential != nil {
 		use, err := a.refUse(ctx, httpx.Subject(r), j.Target.ClusterID)
 		if err != nil {
@@ -543,8 +593,8 @@ func (a *API) patchJob(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.Exec(ctx, `UPDATE backup_jobs SET credential_id = $2, destination_id = $3, destination_group_id = $12, engine_options = $4, cron = $5,
 			timezone = $6, retention = $7, enabled = $8, notify_channel_id = $9,
 			last_scheduled_for = CASE WHEN $10 THEN now() ELSE last_scheduled_for END,
-			notify_on_success = COALESCE($11, notify_on_success) WHERE id = $1`,
-			j.ID, credID, dest, opts, cron, tz, retB, enabled, notifyCh, resetSchedule, in.NotifyOnSuccess, group); err != nil {
+			notify_on_success = COALESCE($11, notify_on_success), target_rpo = make_interval(secs => $13) WHERE id = $1`,
+			j.ID, credID, dest, opts, cron, tz, retB, enabled, notifyCh, resetSchedule, in.NotifyOnSuccess, group, rpo); err != nil {
 			return err
 		}
 		if in.Credential != nil && j.CredentialID != nil {

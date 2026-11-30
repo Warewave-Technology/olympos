@@ -1051,3 +1051,50 @@ func TestJobDestinationsLastSuccess(t *testing.T) {
 	}
 	check("self", sv.DestinationsLastSuccess, entry{d1, "d1", nil}, entry{d2, "d2", ptr(at(2))})
 }
+
+// The target RPO of a job (scheduled reports, RPO met): the default is
+// 1.5 × the longest interval of the schedule; a job can set its own, and
+// null goes back to the default.
+func TestJobsAPITargetRPO(t *testing.T) {
+	a := newAPI(t)
+	e := a.e
+	op := e.Login(e.Principal("ada", "Member", "operator@env=prod"))
+	input := map[string]any{"target_id": a.prod.TargetID, "destination_id": a.prod.DestID, "cron": "0 2 * * 1-5",
+		"credential": map[string]any{"source": "stored", "username": "backup", "password": "pw"}}
+	var job backup.JobView
+	if code := op.Do("POST", "/api/v1/backup/jobs", input, &job); code != http.StatusCreated {
+		t.Fatalf("create: %d", code)
+	}
+	// Weekdays at 02:00: the longest interval is Friday to Monday, 72 h.
+	if job.TargetRPOSeconds != nil || job.EffectiveTargetRPOSeconds != 108*3600 {
+		t.Fatalf("default: %v %d", job.TargetRPOSeconds, job.EffectiveTargetRPOSeconds)
+	}
+	path := "/api/v1/backup/jobs/" + job.ID.String()
+	var verr struct{ Fields map[string]string }
+	for _, bad := range []any{59, 401 * 24 * 3600, "1h"} {
+		code := op.Do("PATCH", path, map[string]any{"target_rpo_seconds": bad}, &verr)
+		if code != http.StatusUnprocessableEntity && code != http.StatusBadRequest {
+			t.Fatalf("%v: %d", bad, code)
+		}
+		if code == http.StatusUnprocessableEntity && verr.Fields["target_rpo_seconds"] == "" {
+			t.Fatalf("%v: %+v", bad, verr)
+		}
+	}
+	if code := op.Do("PATCH", path, map[string]any{"target_rpo_seconds": 86400}, &job); code != http.StatusOK ||
+		job.TargetRPOSeconds == nil || *job.TargetRPOSeconds != 86400 || job.EffectiveTargetRPOSeconds != 86400 {
+		t.Fatalf("set: %d %v %d", code, job.TargetRPOSeconds, job.EffectiveTargetRPOSeconds)
+	}
+	// Omitted, it stays.
+	if code := op.Do("PATCH", path, map[string]any{"enabled": true}, &job); code != http.StatusOK || job.TargetRPOSeconds == nil {
+		t.Fatalf("omitted: %d %v", code, job.TargetRPOSeconds)
+	}
+	if code := op.Do("PATCH", path, map[string]any{"target_rpo_seconds": nil}, &job); code != http.StatusOK ||
+		job.TargetRPOSeconds != nil || job.EffectiveTargetRPOSeconds != 108*3600 {
+		t.Fatalf("clear: %d %v %d", code, job.TargetRPOSeconds, job.EffectiveTargetRPOSeconds)
+	}
+	input["target_rpo_seconds"] = 7200
+	input["target_id"] = a.prod.TargetID
+	if code := op.Do("POST", "/api/v1/backup/jobs", input, &job); code != http.StatusCreated || job.TargetRPOSeconds == nil || *job.TargetRPOSeconds != 7200 {
+		t.Fatalf("create with an RPO: %d %v", code, job.TargetRPOSeconds)
+	}
+}

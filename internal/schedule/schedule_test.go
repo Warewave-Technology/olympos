@@ -39,3 +39,26 @@ func TestLockKeysUnique(t *testing.T) {
 		seen[k] = true
 	}
 }
+
+// MaxInterval is the longest gap of a schedule, not its average.
+func TestMaxInterval(t *testing.T) {
+	from := time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		expr, tz string
+		want     time.Duration
+	}{
+		{"0 2 * * *", "UTC", 24 * time.Hour},
+		{"0 */6 * * *", "UTC", 6 * time.Hour},
+		{"0 2 * * 1-5", "UTC", 72 * time.Hour}, // Friday to Monday
+		{"0 3 1 * *", "UTC", 31 * 24 * time.Hour},
+		{"30 1 * * *", "Europe/Berlin", 25 * time.Hour}, // the night the clocks go back
+	} {
+		s, err := Parse(c.expr, c.tz)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := s.MaxInterval(from, 2000); got != c.want {
+			t.Errorf("%s (%s): %v, want %v", c.expr, c.tz, got, c.want)
+		}
+	}
+}

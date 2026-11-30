@@ -313,6 +313,14 @@ See [Alerts](#alerts).
 **Run once** in the editor sends the draft, as it is now, to one cluster you choose and shows the result in
 place. Test runs never alert and are kept for 7 days. Each person can start 6 test runs a minute.
 
+### Tier and SLO target
+
+Scheduled reports count the runs of **customer-facing** scenarios in their availability figure and compare
+each scenario's availability with its **SLO target** (a percentage, default 99.9). A scenario is
+`customer_facing` unless you set it to `internal`, as you would for a health check that no customer sees.
+For now set them with the API (`tier` and `slo_target` on `PUT /api/v1/synthetic/scenarios/{id}`; a body
+without them keeps the stored values); the editor gains them later in v0.6.
+
 ## Read the results
 
 **Monitoring › Synthetic** shows totals (scenarios, failing, degraded, probes online), filter pills and the

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -32,18 +33,23 @@ const maxAlertThreshold = 1000
 // scenarioInput is the body of POST and PUT /scenarios. Step positions are
 // numbered by the server, in the order given.
 type scenarioInput struct {
-	Name             string      `json:"name"`
-	Type             string      `json:"type"`
-	OwnerSelector    string      `json:"owner_selector"`
-	IntervalSeconds  int         `json:"interval_seconds"`
-	TimeoutSeconds   int         `json:"timeout_seconds"`
-	StepRetries      int         `json:"step_retries"`
-	Enabled          *bool       `json:"enabled"`
-	StoreResponses   *bool       `json:"store_responses"`
-	RunOn            string      `json:"run_on"`
-	RunOnSelector    string      `json:"run_on_selector"`
-	ExcludeSelectors []string    `json:"exclude_selectors"`
-	Steps            []stepInput `json:"steps"`
+	Name             string   `json:"name"`
+	Type             string   `json:"type"`
+	OwnerSelector    string   `json:"owner_selector"`
+	IntervalSeconds  int      `json:"interval_seconds"`
+	TimeoutSeconds   int      `json:"timeout_seconds"`
+	StepRetries      int      `json:"step_retries"`
+	Enabled          *bool    `json:"enabled"`
+	StoreResponses   *bool    `json:"store_responses"`
+	RunOn            string   `json:"run_on"`
+	RunOnSelector    string   `json:"run_on_selector"`
+	ExcludeSelectors []string `json:"exclude_selectors"`
+	// Tier and SLOTarget feed the availability metrics of scheduled
+	// reports (spec §5). Omitted: the defaults on create, the stored values
+	// on update.
+	Tier      *string     `json:"tier"`
+	SLOTarget *float64    `json:"slo_target"`
+	Steps     []stepInput `json:"steps"`
 	// Alerts nil: the defaults on create, the stored rule on update.
 	Alerts *alertInput `json:"alerts"`
 	viewOnly
@@ -160,6 +166,34 @@ type prepared struct {
 	enabled   bool
 	rule      AlertRule
 	ruleGiven bool
+	tier      string
+	sloTarget float64
+}
+
+// The tiers of a scenario, and its default SLO target in percent.
+const (
+	TierCustomerFacing = "customer_facing"
+	TierInternal       = "internal"
+	DefaultSLOTarget   = 99.9
+)
+
+// checkTier sets the tier and SLO target of p from the input, the defaults
+// where it has none.
+func (in *scenarioInput) checkTier(p *prepared, fields map[string]string) {
+	p.tier, p.sloTarget = TierCustomerFacing, DefaultSLOTarget
+	if in.Tier != nil {
+		p.tier = *in.Tier
+		if p.tier != TierCustomerFacing && p.tier != TierInternal {
+			fields["tier"] = "customer_facing or internal"
+		}
+	}
+	if in.SLOTarget != nil {
+		p.sloTarget = *in.SLOTarget
+		// numeric(6,3): three decimals at most.
+		if p.sloTarget <= 0 || p.sloTarget > 100 || math.Abs(p.sloTarget*1000-math.Round(p.sloTarget*1000)) > 1e-6 {
+			fields["slo_target"] = "a percentage above 0 and at most 100, with at most three decimals"
+		}
+	}
 }
 
 // validate checks a scenario input (the carries of Tasks 6, 8, 9 and 10):
@@ -181,6 +215,7 @@ func (a *API) validate(ctx context.Context, tx pgx.Tx, sub *authz.Subject, in *s
 			fields["owner_selector"] = msg
 		}
 		p.owner = owner
+		in.checkTier(p, fields)
 		if err := p.target.Validate(); err != nil {
 			key, msg, ok := strings.Cut(err.Error(), ": ")
 			if !ok {
@@ -499,6 +534,8 @@ type scenarioRow struct {
 	Name, Type, OwnerSelector                    string
 	IntervalSeconds, TimeoutSeconds, StepRetries int
 	Enabled, StoreResponses                      bool
+	Tier                                         string
+	SLOTarget                                    float64
 	Target                                       Targeting
 	CreatedBy                                    *uuid.UUID
 	CreatedByName                                string
@@ -506,14 +543,14 @@ type scenarioRow struct {
 }
 
 const scenarioSelect = `SELECT s.id, s.name, s.type, s.owner_selector, s.interval_seconds, s.timeout_seconds, s.step_retries,
-	s.enabled, s.store_responses, s.run_on, s.run_on_selector, s.exclude_selectors, s.created_by,
+	s.enabled, s.store_responses, s.tier, s.slo_target::float8, s.run_on, s.run_on_selector, s.exclude_selectors, s.created_by,
 	COALESCE(p.display_name_snapshot, ''), s.created_at, s.updated_at
 	FROM scenarios s LEFT JOIN principals p ON p.id = s.created_by`
 
 func scanScenario(r pgx.CollectableRow) (scenarioRow, error) {
 	var s scenarioRow
 	err := r.Scan(&s.ID, &s.Name, &s.Type, &s.OwnerSelector, &s.IntervalSeconds, &s.TimeoutSeconds, &s.StepRetries,
-		&s.Enabled, &s.StoreResponses, &s.Target.RunOn, &s.Target.RunOnSelector, &s.Target.Exclude, &s.CreatedBy,
+		&s.Enabled, &s.StoreResponses, &s.Tier, &s.SLOTarget, &s.Target.RunOn, &s.Target.RunOnSelector, &s.Target.Exclude, &s.CreatedBy,
 		&s.CreatedByName, &s.CreatedAt, &s.UpdatedAt)
 	if s.Target.Exclude == nil {
 		s.Target.Exclude = []string{}
@@ -605,6 +642,7 @@ func auditDetails(p *prepared) map[string]any {
 		creds = append(creds, id.String())
 	}
 	return map[string]any{"name": p.sc.Name, "type": p.sc.Type, "enabled": p.enabled, "interval_seconds": p.sc.IntervalSeconds,
+		"tier": p.tier, "slo_target": p.sloTarget,
 		"run_on": p.target.RunOn, "run_on_selector": p.target.RunOnSelector, "exclude_selectors": p.target.Exclude,
 		"steps": len(p.sc.Steps), "hosts": spec.Hosts(&p.sc), "credential_ids": creds}
 }
@@ -768,6 +806,8 @@ type scenarioView struct {
 	StepRetries       int               `json:"step_retries"`
 	Enabled           bool              `json:"enabled"`
 	StoreResponses    bool              `json:"store_responses"`
+	Tier              string            `json:"tier"`
+	SLOTarget         float64           `json:"slo_target"`
 	RunOn             string            `json:"run_on"`
 	RunOnSelector     string            `json:"run_on_selector"`
 	ExcludeSelectors  []string          `json:"exclude_selectors"`
@@ -828,7 +868,7 @@ func (a *API) scenarioView(ctx context.Context, q store.Querier, sub *authz.Subj
 	return &scenarioView{
 		ID: s.ID, Name: s.Name, Type: s.Type, OwnerSelector: s.OwnerSelector, IntervalSeconds: s.IntervalSeconds,
 		TimeoutSeconds: s.TimeoutSeconds, StepRetries: s.StepRetries, Enabled: s.Enabled, StoreResponses: s.StoreResponses,
-		RunOn: s.Target.RunOn, RunOnSelector: s.Target.RunOnSelector, ExcludeSelectors: s.Target.Exclude,
+		Tier: s.Tier, SLOTarget: s.SLOTarget, RunOn: s.Target.RunOn, RunOnSelector: s.Target.RunOnSelector, ExcludeSelectors: s.Target.Exclude,
 		Steps:       viewSteps(sc.Steps, creds, sub.CanAny(authz.PermSyntheticEdit)),
 		Credentials: credStates,
 		Alerts:      alerts,
@@ -847,6 +887,8 @@ type scenarioSummary struct {
 	IntervalSeconds  int           `json:"interval_seconds"`
 	TimeoutSeconds   int           `json:"timeout_seconds"`
 	Enabled          bool          `json:"enabled"`
+	Tier             string        `json:"tier"`
+	SLOTarget        float64       `json:"slo_target"`
 	RunOn            string        `json:"run_on"`
 	RunOnSelector    string        `json:"run_on_selector"`
 	ExcludeSelectors []string      `json:"exclude_selectors"`
@@ -897,7 +939,7 @@ func (a *API) listScenarios(w http.ResponseWriter, r *http.Request) {
 	out := make([]scenarioSummary, 0, len(ss))
 	for _, s := range ss {
 		out = append(out, scenarioSummary{ID: s.ID, Name: s.Name, Type: s.Type, OwnerSelector: s.OwnerSelector,
-			IntervalSeconds: s.IntervalSeconds, TimeoutSeconds: s.TimeoutSeconds, Enabled: s.Enabled, RunOn: s.Target.RunOn,
+			IntervalSeconds: s.IntervalSeconds, TimeoutSeconds: s.TimeoutSeconds, Enabled: s.Enabled, Tier: s.Tier, SLOTarget: s.SLOTarget, RunOn: s.Target.RunOn,
 			RunOnSelector: s.Target.RunOnSelector, ExcludeSelectors: s.Target.Exclude, Steps: counts[s.ID],
 			Targets: summarize(s.Target, f), CanEdit: edit && editRefusal(sub, s.Target, f) == "",
 			CreatedAt: s.CreatedAt, UpdatedAt: s.UpdatedAt})
@@ -972,10 +1014,10 @@ func (a *API) createScenario(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if err := tx.QueryRow(ctx, `INSERT INTO scenarios (name, type, owner_selector, interval_seconds, timeout_seconds, step_retries,
-				enabled, run_on, run_on_selector, exclude_selectors, store_responses, created_by)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id`,
+				enabled, run_on, run_on_selector, exclude_selectors, store_responses, created_by, tier, slo_target)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id`,
 			p.sc.Name, p.sc.Type, p.owner, p.sc.IntervalSeconds, p.sc.TimeoutSeconds, p.sc.StepRetries, p.enabled,
-			p.target.RunOn, p.target.RunOnSelector, p.target.Exclude, p.sc.StoreResponses, httpx.ActorID(r)).Scan(&id); err != nil {
+			p.target.RunOn, p.target.RunOnSelector, p.target.Exclude, p.sc.StoreResponses, httpx.ActorID(r), p.tier, p.sloTarget).Scan(&id); err != nil {
 			return err
 		}
 		if err := WriteSteps(ctx, tx, id, p.sc.Steps); err != nil {
@@ -1023,15 +1065,21 @@ func (a *API) updateScenario(w http.ResponseWriter, r *http.Request) {
 		if in.StoreResponses == nil {
 			in.StoreResponses = &cur.StoreResponses
 		}
+		if in.Tier == nil {
+			in.Tier = &cur.Tier
+		}
+		if in.SLOTarget == nil {
+			in.SLOTarget = &cur.SLOTarget
+		}
 		p, err := a.validate(ctx, tx, sub, &in, f, &id, forSave)
 		if err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE scenarios SET name = $2, type = $3, owner_selector = $4, interval_seconds = $5,
 				timeout_seconds = $6, step_retries = $7, enabled = $8, run_on = $9, run_on_selector = $10,
-				exclude_selectors = $11, store_responses = $12 WHERE id = $1`,
+				exclude_selectors = $11, store_responses = $12, tier = $13, slo_target = $14 WHERE id = $1`,
 			id, p.sc.Name, p.sc.Type, p.owner, p.sc.IntervalSeconds, p.sc.TimeoutSeconds, p.sc.StepRetries, p.enabled,
-			p.target.RunOn, p.target.RunOnSelector, p.target.Exclude, p.sc.StoreResponses); err != nil {
+			p.target.RunOn, p.target.RunOnSelector, p.target.Exclude, p.sc.StoreResponses, p.tier, p.sloTarget); err != nil {
 			return err
 		}
 		if err := WriteSteps(ctx, tx, id, p.sc.Steps); err != nil {

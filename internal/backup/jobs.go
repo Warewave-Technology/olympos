@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -50,7 +51,42 @@ type Job struct {
 	NotifyChannelID    *uuid.UUID
 	NotifyOnSuccess    bool
 	LastScheduledFor   *time.Time
-	CreatedAt          time.Time
+	// TargetRPO is the job's recovery point objective; nil is the default
+	// (DefaultTargetRPO).
+	TargetRPO *time.Duration
+	CreatedAt time.Time
+}
+
+// DefaultTargetRPO is the recovery point objective of a job that sets none:
+// 1.5 × the longest interval of its schedule, so that one late run is not a
+// miss but a missed run is. The longest, not the average: a weekday schedule
+// would otherwise miss its RPO every weekend. It is measured over the year
+// from a fixed date, so a schedule's default never moves (and is computed
+// once per schedule).
+func DefaultTargetRPO(cron, tz string) time.Duration {
+	key := cron + "\x00" + tz
+	if v, ok := defaultRPOs.Load(key); ok {
+		return v.(time.Duration)
+	}
+	d := 36 * time.Hour
+	if spec, err := schedule.Parse(cron, tz); err == nil {
+		d = spec.MaxInterval(rpoAnchor, 2000) * 3 / 2
+	}
+	defaultRPOs.Store(key, d)
+	return d
+}
+
+var (
+	defaultRPOs sync.Map // cron + NUL + time zone → time.Duration
+	rpoAnchor   = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+)
+
+// EffectiveTargetRPO is the job's TargetRPO, else the default.
+func (j *Job) EffectiveTargetRPO() time.Duration {
+	if j.TargetRPO != nil {
+		return *j.TargetRPO
+	}
+	return DefaultTargetRPO(j.Cron, j.Timezone)
 }
 
 // TargetInfo converts the job's target for engines.
@@ -66,7 +102,7 @@ func (j *Job) TargetInfo() TargetInfo {
 
 const jobSelectBase = `SELECT j.id, j.credential_id, j.destination_id, j.destination_group_id, COALESCE(d.name, g.name, ''),
 	j.engine_options, j.cron, j.timezone, j.retention, j.enabled, j.paused_reason, j.notify_channel_id, j.notify_on_success, j.last_scheduled_for, j.created_at,
-	t.id, t.cluster_id, c.name, c.labels, c.status, c.transfer_mode, c.egress_rate_per_gb::float8, t.namespace, t.service, t.port,
+	extract(epoch FROM j.target_rpo)::bigint, t.id, t.cluster_id, c.name, c.labels, c.status, c.transfer_mode, c.egress_rate_per_gb::float8, t.namespace, t.service, t.port,
 	t.port_name, t.engine, t.vault_provider, t.tls_server_name, t.detected_version, t.tls_ok, t.status, t.first_seen_at, t.last_seen_at
 	FROM backup_jobs j JOIN targets t ON t.id = j.target_id JOIN clusters c ON c.id = t.cluster_id
 	LEFT JOIN destinations d ON d.id = j.destination_id LEFT JOIN destination_groups g ON g.id = j.destination_group_id`
@@ -76,13 +112,18 @@ const jobSelect = jobSelectBase + ` WHERE j.deleted_at IS NULL`
 func scanJob(row pgx.Row) (*Job, error) {
 	var j Job
 	var ret []byte
+	var rpo *int64
 	t := &j.Target
 	if err := row.Scan(&j.ID, &j.CredentialID, &j.DestinationID, &j.DestinationGroupID, &j.DestinationName,
 		&j.EngineOptions, &j.Cron, &j.Timezone, &ret, &j.Enabled, &j.PausedReason, &j.NotifyChannelID, &j.NotifyOnSuccess, &j.LastScheduledFor, &j.CreatedAt,
-		&t.ID, &t.ClusterID, &t.ClusterName, &j.ClusterLabels, &j.ClusterStatus, &j.TransferMode, &j.EgressRatePerGB,
+		&rpo, &t.ID, &t.ClusterID, &t.ClusterName, &j.ClusterLabels, &j.ClusterStatus, &j.TransferMode, &j.EgressRatePerGB,
 		&t.Namespace, &t.Service, &t.Port, &t.PortName, &t.Engine, &t.VaultProvider, &t.TLSServerName, &t.DetectedVersion,
 		&t.TLSOK, &t.Status, &t.FirstSeenAt, &t.LastSeenAt); err != nil {
 		return nil, err
+	}
+	if rpo != nil {
+		d := time.Duration(*rpo) * time.Second
+		j.TargetRPO = &d
 	}
 	j.Retention = DefaultRetention
 	_ = json.Unmarshal(ret, &j.Retention)
@@ -332,8 +373,13 @@ type JobView struct {
 	PausedReason     string               `json:"paused_reason"`
 	NotifyChannelID  *uuid.UUID           `json:"notify_channel_id"`
 	NotifyOnSuccess  bool                 `json:"notify_on_success"`
-	NextRunAt        *time.Time           `json:"next_run_at"`
-	LastRun          *Run                 `json:"last_run"`
+	// TargetRPOSeconds is the job's own recovery point objective, null for
+	// the default; EffectiveTargetRPOSeconds is what reports measure
+	// against (the default when TargetRPOSeconds is null).
+	TargetRPOSeconds          *int64     `json:"target_rpo_seconds"`
+	EffectiveTargetRPOSeconds int64      `json:"effective_target_rpo_seconds"`
+	NextRunAt                 *time.Time `json:"next_run_at"`
+	LastRun                   *Run       `json:"last_run"`
 	// DestinationsLastSuccess: per current destination, in member order,
 	// when the job last wrote a successful copy there.
 	DestinationsLastSuccess []DestinationLastSuccess `json:"destinations_last_success"`
@@ -363,7 +409,12 @@ func MonthlyEstimate(avgWireBytes float64, spec schedule.Spec, now time.Time) in
 // View builds the API shape: next run, last run and transfer estimates.
 func (j *Job) View(ctx context.Context, q store.Querier, creds *Credentials, now time.Time) (*JobView, error) {
 	v := &JobView{ID: j.ID, Target: j.Target, Engine: j.Target.Engine, EngineOptions: j.EngineOptions, Cron: j.Cron, Timezone: j.Timezone,
-		Retention: j.Retention, Enabled: j.Enabled, PausedReason: j.PausedReason, NotifyChannelID: j.NotifyChannelID, NotifyOnSuccess: j.NotifyOnSuccess, CreatedAt: j.CreatedAt}
+		Retention: j.Retention, Enabled: j.Enabled, PausedReason: j.PausedReason, NotifyChannelID: j.NotifyChannelID, NotifyOnSuccess: j.NotifyOnSuccess, CreatedAt: j.CreatedAt,
+		EffectiveTargetRPOSeconds: int64(j.EffectiveTargetRPO() / time.Second)}
+	if j.TargetRPO != nil {
+		sec := int64(*j.TargetRPO / time.Second)
+		v.TargetRPOSeconds = &sec
+	}
 	if j.DestinationID != nil {
 		v.Destination = &JobDestination{ID: *j.DestinationID, Name: j.DestinationName}
 	} else if j.DestinationGroupID != nil {
