@@ -20,7 +20,8 @@ stolen agent token could read values ([trade-offs](docs/security-review-v0.1.md#
 > **Status:** v0.4.1 is the latest release: native ClickHouse backups and restores through the server, and
 > installs with Argo CD or Flux, on top of v0.3's synthetic monitoring and v0.2's restore from the UI and
 > destination groups, on one server instance with Microsoft Entra ID and Azure Key Vault. v0.4.1 adds the web
-> UI to the VM packages, which had shipped without it.
+> UI to the VM packages, which had shipped without it. v0.5.0-rc.1 is the release candidate for v0.5.0 (local
+> accounts as the default sign-in, runtime detection with Falco, S3 objects locked for their own tier).
 > Changes are in [CHANGELOG.md](CHANGELOG.md), what comes next under [Roadmap](#roadmap).
 
 ## Is it for you?
@@ -121,6 +122,7 @@ Next, on the first installation on real Azure: an acceptance run end to end
 
 Planned for v0.5 ([milestone](https://github.com/Warewave-Technology/olympos/milestone/6)):
 
+- Local accounts: sign-in without Entra ID, with an authenticator code, the default mode ([#121](https://github.com/Warewave-Technology/olympos/issues/121))
 - Runtime security: what running containers do, seen by Falco, detection only ([#63](https://github.com/Warewave-Technology/olympos/issues/63))
 - Backups locked at write time for their own tier, on S3 and Azure ([#79](https://github.com/Warewave-Technology/olympos/issues/79))
 

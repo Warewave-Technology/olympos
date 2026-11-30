@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - unreleased
+
+Local accounts with a mandatory authenticator code, now the default sign-in mode; runtime detection with Falco,
+opt-in per cluster; and every S3 object locked for its own tier. Release candidate: v0.5.0-rc.1.
+
 ### Added
 - **Runtime detection with Falco** ([#63](https://github.com/Warewave-Technology/olympos/issues/63),
   [Runtime detection](docs/runtime-security.md)), opt-in per cluster with the agent value `runtime.enabled`.
@@ -61,7 +66,7 @@ All notable changes to this project are documented here. The format follows
   Found by the real-account checks in `test/azure-immutability/`.
 
 ### Upgrade notes
-- **Entra ID installs: set `auth.mode: entra` before upgrading.** Since this release the default sign-in mode
+- **From v0.4.1, Entra ID installs: set `auth.mode: entra` before upgrading.** Since this release the default sign-in mode
   is local accounts. Without the setting, an upgraded Entra install runs in local mode, where nobody can sign
   in until a local admin exists. Helm: `--set olympos.auth.mode=entra` (the chart refuses to render with
   `olympos.entra` set and no mode). systemd: add `auth: {mode: entra}` under `olympos:` in
