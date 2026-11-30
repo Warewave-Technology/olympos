@@ -165,8 +165,10 @@ func pickEndpoint(slices []*discoveryv1.EndpointSlice, namespace, service, portN
 // filter is what keeps values out of the proxy.
 var secretPath = regexp.MustCompile(`(?i)(^|/)secrets(/|$)`)
 
-// forbiddenSub blocks subresources that execute or forward, even via GET.
-var forbiddenSub = regexp.MustCompile(`(?i)/(exec|attach|portforward|proxy)(/|$)`)
+// forbiddenSub blocks subresources that execute or forward, even via GET,
+// and pod logs: the Falco pods' logs hold raw command lines (security
+// review v0.5, finding 3), and kubescape and polaris read no logs.
+var forbiddenSub = regexp.MustCompile(`(?i)/(exec|attach|portforward|proxy)(/|$)|/pods/[^/]+/log(/|$)`)
 
 // APIProxyHandler returns the read-only kube-apiserver proxy handler.
 // Exported for tests.

@@ -40,6 +40,14 @@ func TestAPIProxyReadOnly(t *testing.T) {
 		{"GET", "/api/v1/namespaces/x/pods/p/exec?command=sh", nil, 403},
 		{"GET", "/api/v1/namespaces/x/pods/p/portforward", nil, 403},
 		{"GET", "/api/v1/namespaces/x/services/s/proxy/", nil, 403},
+		// Pod logs (security review v0.5, finding 3): Falco's log holds raw
+		// command lines, and the scanners read no logs.
+		{"GET", "/api/v1/namespaces/olympos-runtime/pods/olympos-falco-abcde/log?container=falco&tailLines=1000", nil, 403},
+		{"GET", "/api/v1/namespaces/olympos-runtime/pods/olympos-falco-abcde/log?previous=true", nil, 403},
+		{"GET", "/api/v1/namespaces/x/pods/p/%6Cog", nil, 403},
+		{"GET", "/api/v1/namespaces/x/pods/p/LOG", nil, 403},
+		{"GET", "/api/v1/nodes/n/proxy/logs/", nil, 403},
+		{"GET", "/api/v1/namespaces/x/pods/logger", nil, 200},
 		{"GET", "/api/v1/pods", map[string]string{"Upgrade": "websocket", "Connection": "Upgrade"}, 403},
 		// Legacy watch prefix and other spellings (F11).
 		{"GET", "/api/v1/watch/secrets", nil, 403},

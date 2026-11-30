@@ -11,7 +11,7 @@ import (
 
 // FuzzAPIProxy (F11): whatever the path, method and headers, the API proxy
 // never forwards a non-GET, an upgrade, an exec/attach/portforward/proxy
-// subresource or any Secret path, as the API server would read the path
+// subresource, a pod's log or any Secret path, as the API server would read the path
 // (decoded once; also checked decoded twice).
 //
 //	go test ./internal/agent -run '^$' -fuzz FuzzAPIProxy -fuzztime 60s
@@ -21,7 +21,7 @@ func FuzzAPIProxy(f *testing.F) {
 		"/api/v1/namespaces/x/pods/../secrets", "/api/v1/namespaces/x/%73ecrets", "/api/v1/namespaces/x/%2573ecrets",
 		"/api/v1/watch/namespaces/x/secrets", "/api/v1/namespaces/x/Secrets", "/api/v1/./namespaces/x/secrets/",
 		"/api/v1/namespaces/x/secrets.", "/apis/example.io/v1/secrets", "/api/v1/namespaces/x/pods/p/exec",
-		"/api/v1/nodes/n/proxy/x", "/api/v1/namespaces/x/pods/p/%61ttach", "/api/v1/namespaces/x/%2e%2e/secrets",
+		"/api/v1/nodes/n/proxy/x", "/api/v1/namespaces/x/pods/p/%61ttach", "/api/v1/namespaces/x/pods/p/log", "/api/v1/namespaces/x/pods/p/%6cog", "/api/v1/namespaces/x/%2e%2e/secrets",
 		"/api/v1/namespaces/x/pods?watch=1", "/api/v1/namespaces/x/configmaps",
 	} {
 		f.Add("GET", s, "", "")
