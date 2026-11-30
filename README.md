@@ -17,11 +17,10 @@ stolen agent token could read values ([trade-offs](docs/security-review-v0.1.md#
 
 ![Fleet overview](docs/images/dashboard.png)
 
-> **Status:** v0.4.1 is the latest release: native ClickHouse backups and restores through the server, and
-> installs with Argo CD or Flux, on top of v0.3's synthetic monitoring and v0.2's restore from the UI and
-> destination groups, on one server instance with Microsoft Entra ID and Azure Key Vault. v0.4.1 adds the web
-> UI to the VM packages, which had shipped without it. v0.5.0-rc.2 is the release candidate for v0.5.0 (local
-> accounts as the default sign-in, runtime detection with Falco, S3 objects locked for their own tier).
+> **Status:** v0.5.0 is the latest release: local accounts with an authenticator code as the default sign-in
+> (Entra ID stays available), runtime detection with Falco, and S3 backups locked for their own tier, on top of
+> v0.4's native ClickHouse backups, v0.3's synthetic monitoring and v0.2's restore from the UI, on one server
+> instance with Azure Key Vault.
 > Changes are in [CHANGELOG.md](CHANGELOG.md), what comes next under [Roadmap](#roadmap).
 
 ## Is it for you?
@@ -100,7 +99,13 @@ scans, with a screenshot for every step. `./test/e2e/env.sh down` removes the la
 
 ## Roadmap
 
-Released in v0.4 ([all roadmap issues](https://github.com/Warewave-Technology/olympos/issues?q=is%3Aissue+label%3Aroadmap)):
+Released in v0.5 ([all roadmap issues](https://github.com/Warewave-Technology/olympos/issues?q=is%3Aissue+label%3Aroadmap)):
+
+- Local accounts: sign-in without Entra ID, with an authenticator code, the default mode ([#121](https://github.com/Warewave-Technology/olympos/issues/121))
+- Runtime security: what running containers do, seen by Falco, detection only ([#63](https://github.com/Warewave-Technology/olympos/issues/63))
+- S3 backups locked at write time for their own tier ([#79](https://github.com/Warewave-Technology/olympos/issues/79))
+
+Released in v0.4:
 
 - ClickHouse backups with ClickHouse's own `BACKUP`/`RESTORE`, written through Olympos ([#62](https://github.com/Warewave-Technology/olympos/issues/62))
 - Identity Secrets and the database password survive GitOps syncs ([#59](https://github.com/Warewave-Technology/olympos/issues/59))
@@ -118,13 +123,11 @@ Released in v0.2:
 
 Next, on the first installation on real Azure: an acceptance run end to end
 ([#58](https://github.com/Warewave-Technology/olympos/issues/58)) and published recovery time and data-loss figures
-([#61](https://github.com/Warewave-Technology/olympos/issues/61)). v0.4.0 was tested in the kind lab, not on real Azure.
+([#61](https://github.com/Warewave-Technology/olympos/issues/61)). v0.4.0 and v0.5.0 were tested in the kind lab, not on real Azure.
 
-Planned for v0.5 ([milestone](https://github.com/Warewave-Technology/olympos/milestone/6)):
-
-- Local accounts: sign-in without Entra ID, with an authenticator code, the default mode ([#121](https://github.com/Warewave-Technology/olympos/issues/121))
-- Runtime security: what running containers do, seen by Falco, detection only ([#63](https://github.com/Warewave-Technology/olympos/issues/63))
-- Backups locked at write time for their own tier, on S3 and Azure ([#79](https://github.com/Warewave-Technology/olympos/issues/79))
+Still planned from the v0.5 milestone ([milestone](https://github.com/Warewave-Technology/olympos/milestone/6)): backups locked
+at write time for their own tier on Azure, after the real-account checks
+([#79](https://github.com/Warewave-Technology/olympos/issues/79)).
 
 Planned for v0.6 ([milestone](https://github.com/Warewave-Technology/olympos/milestone/7)):
 
