@@ -2,17 +2,23 @@ package runtimesec
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/Warewave-Technology/olympos/internal/authz"
 	pb "github.com/Warewave-Technology/olympos/internal/gen/olympos/v1"
 	"github.com/Warewave-Technology/olympos/internal/store"
 )
 
 func mkException(t *testing.T, db *store.DB, rule, selector, ns, kind, name, exe string, expires *time.Time) uuid.UUID {
 	t.Helper()
+	if expires == nil {
+		in90 := time.Now().Add(90 * 24 * time.Hour)
+		expires = &in90
+	}
 	var id uuid.UUID
 	if err := db.QueryRow(context.Background(), `INSERT INTO runtime_exceptions (rule, cluster_selector, namespace, workload_kind, workload_name, exe_path, reason, expires_at)
 		VALUES ($1,$2,$3,$4,$5,$6,'expected',$7) RETURNING id`, rule, selector, ns, kind, name, exe, expires).Scan(&id); err != nil {
@@ -112,15 +118,64 @@ func TestExceptionExpiryNotifiesOnce(t *testing.T) {
 func TestExceptionValidate(t *testing.T) {
 	now := time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
 	far := now.Add(MaxExceptionTTL + time.Hour)
-	ok := Exception{Rule: "Terminal shell in container", ClusterSelector: "env=prod", Reason: "devs debug with kubectl exec"}
+	in90 := now.Add(90 * 24 * time.Hour)
+	ok := Exception{Rule: "Terminal shell in container", ClusterSelector: "env=prod", Reason: "devs debug with kubectl exec", ExpiresAt: &in90}
 	if errs := ok.validate(now); len(errs) != 0 || ok.Namespace != "*" || ok.WorkloadKind != "*" || ok.WorkloadName != "*" {
 		t.Fatalf("valid: %v %+v", errs, ok)
+	}
+	// Every exception expires within 365 days: no expiry is refused.
+	never := ok
+	never.ExpiresAt = nil
+	if errs := never.validate(now); errs["expires_at"] == "" {
+		t.Fatalf("an exception without an expiry: %v", errs)
 	}
 	bad := Exception{Rule: " ", ClusterSelector: "env in (", Namespace: "Shop!", WorkloadKind: "deployment", WorkloadName: "Web_1", ExePath: "apt-get", Reason: "", ExpiresAt: &far}
 	errs := bad.validate(now)
 	for _, f := range []string{"rule", "cluster_selector", "namespace", "workload_kind", "workload_name", "exe_path", "reason", "expires_at"} {
 		if errs[f] == "" {
 			t.Errorf("no error for %s: %v", f, errs)
+		}
+	}
+}
+
+func TestExceptionNeedsExpiryInDB(t *testing.T) {
+	s, _ := newService(t)
+	if _, err := s.DB.Exec(context.Background(), `INSERT INTO runtime_exceptions (rule, reason) VALUES ('x', 'expected')`); err == nil {
+		t.Fatal("the database stored an exception without an expiry")
+	}
+}
+
+// TestEditRefusalScope: a scoped security-admin's selector must lie inside
+// the grant, not only match clusters inside it now (review v0.5 #14).
+func TestEditRefusalScope(t *testing.T) {
+	s, _ := newService(t)
+	ctx := context.Background()
+	mkCluster(t, s.DB, "prod", map[string]string{"env": "prod", "team": "a", "olympos.io/cluster": "prod"})
+	mkCluster(t, s.DB, "dev", map[string]string{"env": "dev", "olympos.io/cluster": "dev"})
+	prod, _ := authz.ParseScope("env=prod")
+	sub := &authz.Subject{Principal: authz.Principal{AccountEnabled: true, Issuer: "local"}, ActiveIssuer: "local",
+		Grants: []authz.Grant{{Role: authz.RoleSecurityAdmin, Scope: prod}}}
+	for sel, want := range map[string]string{
+		"env=prod,team=a":   "",
+		"env=prod":          "",
+		"team=a":            "must lie inside your security-admin scope",
+		"env in (prod,dev)": "must lie inside your security-admin scope",
+		"env=prod,team=b":   "matches no cluster now",
+		"all":               "needs the security-admin role with scope all",
+		// Create exception fills in the cluster's name: checked against the
+		// clusters it names.
+		"olympos.io/cluster=prod":          "",
+		"olympos.io/cluster=prod,team=a":   "",
+		"olympos.io/cluster=dev":           "1 cluster outside your security-admin scope",
+		"olympos.io/cluster in (prod,dev)": "1 cluster outside your security-admin scope",
+		"olympos.io/cluster=gone":          "matches no cluster now",
+	} {
+		msg, err := editRefusal(ctx, s.DB, sub, sel)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (want == "") != (msg == "") || !strings.Contains(msg, want) {
+			t.Errorf("%s: refusal %q, want %q", sel, msg, want)
 		}
 	}
 }

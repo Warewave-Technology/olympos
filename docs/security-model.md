@@ -327,8 +327,16 @@ It is contained like this:
   are off by default.
 - **Detection only.** Olympos never stops, changes or execs into a workload. The *Investigate* commands are
   shown, never run.
-- **Exceptions** silence detection. They need `security-admin` or `admin` on every cluster they match (never a
-  guest), expire within 365 days and are audited. The server keeps only their hit count.
+- **Exceptions** silence detection. They need `security-admin` or `admin` (never a guest) with a scope that
+  contains the exception's selector, so that no cluster registered or relabelled later falls under it from outside
+  that scope. A selector that names clusters (`olympos.io/cluster=<name>`) is checked against those clusters when
+  saved. Every exception expires within 365 days (the database requires an expiry) and is audited. The server
+  keeps only their hit count.
+- **The server limits what an agent sends.** A compromised agent can only report about its own cluster, and the
+  server bounds that too: per cluster, an events budget (1,200 a minute, burst 20,000, baseline pairs included)
+  and an alerts budget (60 incident messages, one more a minute); counts capped and saturating; tags clipped.
+  Workload, pod, node and namespace names must be Kubernetes names, and the *Investigate* commands shell-quote
+  them as well, so a pasted line cannot run more than `kubectl`.
 
 ### Residual risks
 

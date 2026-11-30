@@ -3,6 +3,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api/client';
 import type { RuntimeBaseline, RuntimeClusterSummary, RuntimeIncident, RuntimeIncidentState, RuntimeSensor, RuntimeSeverity, SensorState } from '../api/types';
+import { shellQuote } from '../lib/shell';
 import { Badge, type Tone } from './kit';
 
 const SEVERITY: Record<RuntimeSeverity, { label: string; tone: Tone }> = {
@@ -50,6 +51,23 @@ export function sensorHelp(state: SensorState): string {
 /** "shop · Deployment web", or "Node worker-3" for a host event. */
 export function workloadLabel(i: Pick<RuntimeIncident, 'namespace' | 'workload_kind' | 'workload_name'>): string {
   return i.namespace ? `${i.namespace} · ${i.workload_kind} ${i.workload_name}` : `${i.workload_kind} ${i.workload_name}`;
+}
+
+/**
+ * What to run to investigate an incident. The names come from the agent, so
+ * each one is shell-quoted: the server checks them at ingest, older rows were
+ * not checked.
+ */
+export function investigateCommands(i: Pick<RuntimeIncident, 'namespace' | 'workload_name'>, pod: string): string {
+  const q = shellQuote;
+  if (!i.namespace) return `kubectl describe node ${q(i.workload_name)}\nkubectl get pods -A --field-selector ${q(`spec.nodeName=${i.workload_name}`)}`;
+  const ns = q(i.namespace);
+  return [
+    `kubectl -n ${ns} describe pod ${q(pod)}`,
+    `kubectl -n ${ns} logs ${q(pod)} --all-containers`,
+    `kubectl -n ${ns} logs ${q(pod)} --all-containers --previous`,
+    `kubectl -n ${ns} get events --field-selector ${q(`involvedObject.name=${pod}`)}`,
+  ].join('\n');
 }
 
 /** A redacted command line: "•••" marks a value removed in the cluster. */

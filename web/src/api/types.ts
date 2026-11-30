@@ -1710,7 +1710,8 @@ export interface RuntimeException {
   /** "" for any process. */
   exe_path: string;
   reason: string;
-  expires_at: string | null;
+  /** Every exception expires within 365 days. */
+  expires_at: string;
   hits: number;
   last_hit_at: string | null;
   created_by: string;

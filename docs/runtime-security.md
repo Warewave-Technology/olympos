@@ -167,7 +167,8 @@ badge counts the active Critical incidents.
 Open an incident for the **process tree** of the latest event (the program, its parent and ancestors), the
 **events** (the latest 200, each with the number of identical events collapsed into it), **Investigate**
 (`kubectl` lines with the real names filled in: describe the pod, its logs, its previous logs, its events,
-which Olympos never runs itself), the **notes** (append-only, up to 4 KiB each), the details and the history.
+which Olympos never runs itself; the server accepts only Kubernetes names from the agent, and the page
+shell-quotes any other character, so a pasted line cannot run more than `kubectl`), the **notes** (append-only, up to 4 KiB each), the details and the history.
 *Acknowledge*, *Resolve* (a note is required) and *Add note* show only to people who may triage on that
 cluster. *Create exception* starts an exception for this rule and workload.
 
@@ -212,7 +213,7 @@ debugging image that installs packages.
 | Workload | A kind and a name, `*` for any name |
 | Process path | Optional: only this program (`/usr/bin/cat`) |
 | Reason | Required, shown on the exception and in the activity log |
-| Expires | 30, 90 (suggested), 180 or 365 days, or never |
+| Expires | 30, 90 (suggested), 180 or 365 days. Every exception expires; the upgrade to v0.5.0 gives one saved without an expiry 365 days from the upgrade |
 
 - An event an exception matches opens no incident, sends no alert and is **not stored**: only the exception's
   hit counter and last hit move.
@@ -281,6 +282,19 @@ The agent protects Olympos and your Slack channels from a noisy cluster:
 The sensors page shows the counters of the last 24 hours. Events that map to no pod (a pod that already
 ended), host events and log lines that are not events are counted, not sent.
 
+The server does not rely on the agent for these limits. Per cluster:
+
+- **Events budget.** 1,200 events a minute (twice the agent's cap), with a burst of 20,000 so that a reconnect
+  can send a full buffer at once. Baseline pairs count on it too. An event over the budget is dropped and counted
+  per rule like the agent's cap; the server log says how many.
+- **Alerts budget.** 60 `runtime.incident_opened` and `runtime.incident_escalated` messages, refilled at one a
+  minute. Past it, incidents still open and escalate in Olympos, without a message; the server log says how many
+  it held back.
+- **Names.** An event whose namespace, workload, pod or node is not a Kubernetes name (DNS-1123) is dropped and
+  counted as malformed.
+- **Counts.** One event stands for at most 1,000,000 identical ones; an incident's event count and an
+  exception's hits stop at their maximum instead of failing. Each event keeps at most 32 tags of 64 bytes.
+
 ## Who can do what
 
 | Role | Runtime detection |
@@ -290,8 +304,12 @@ ended), host events and log lines that are not events are counted, not sent.
 | `security-admin` | The same, plus create, edit and delete exceptions |
 | `admin` | All of it |
 
-- An exception for **all** clusters needs `security-admin` or `admin` with scope `all`; one for a label
-  selector needs the role on every cluster it matches. An edit needs it for the old and the new selector.
+- An exception for **all** clusters needs `security-admin` or `admin` with scope `all`. One for a label
+  selector needs the role with a scope that contains the selector: with scope `env=prod`, `env=prod,team=a` is
+  allowed and `team=a` is not, even when only prod clusters have `team=a` today, because a cluster registered or
+  relabelled later would fall under it. *Create exception* on an incident names its cluster
+  (`olympos.io/cluster=<name>`): that is allowed when every cluster it names is in your scope now. Either way the
+  selector must match at least one cluster now. An edit or delete needs the same for the old and the new selector.
 - `security-admin` cannot be granted to a guest, and a guest admin makes no exceptions
   ([Access](access.md)).
 
