@@ -113,8 +113,10 @@ func filterKinds(docs []map[string]any, kinds ...string) []map[string]any {
 }
 
 // Everything that runs privileged is fixed here: no API token, no runtime
-// socket, host /proc, /etc and tracefs read-only, the least-privileged capabilities,
-// an image pinned by digest, and its own PSA-privileged namespace.
+// socket, host /proc, tracefs and three files of /etc read-only (security
+// review v0.5, finding 4: not all of /etc), the least-privileged
+// capabilities, the runtime's default seccomp profile, an image pinned by
+// digest, and its own PSA-privileged namespace.
 func TestRuntimeFalcoPod(t *testing.T) {
 	docs := render(t, "--set", "runtime.enabled=true")
 	ns := find(docs, "Namespace", "olympos-runtime")
@@ -144,13 +146,20 @@ func TestRuntimeFalcoPod(t *testing.T) {
 	for _, v := range p.Volumes {
 		if v.HostPath != nil {
 			hostPaths[v.Name] = v.HostPath.Path
+			if strings.HasPrefix(v.Name, "host-etc-") && (v.HostPath.Type == nil || *v.HostPath.Type != corev1.HostPathFile) {
+				t.Fatalf("%s must be a single file (type File)", v.Name)
+			}
 		}
 		if v.Secret != nil || v.Projected != nil {
 			t.Fatalf("Falco pod mounts %s", v.Name)
 		}
 	}
-	if len(hostPaths) != 3 || hostPaths["host-proc"] != "/proc" || hostPaths["host-etc"] != "/etc" || hostPaths["tracefs"] != "/sys/kernel/tracing" {
-		t.Fatalf("host paths must be /proc, /etc and tracefs only (no runtime socket): %v", hostPaths)
+	if len(hostPaths) != 5 || hostPaths["host-proc"] != "/proc" || hostPaths["tracefs"] != "/sys/kernel/tracing" ||
+		hostPaths["host-etc-os-release"] != "/etc/os-release" || hostPaths["host-etc-passwd"] != "/etc/passwd" || hostPaths["host-etc-group"] != "/etc/group" {
+		t.Fatalf("host paths must be /proc, tracefs and /etc/{os-release,passwd,group} only (no runtime socket, not all of /etc): %v", hostPaths)
+	}
+	if p.SecurityContext == nil || p.SecurityContext.SeccompProfile == nil || p.SecurityContext.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault {
+		t.Fatalf("Falco pod seccomp profile: %+v", p.SecurityContext)
 	}
 	if len(p.Containers) != 1 || len(p.InitContainers) != 0 {
 		t.Fatal("one container, no init container (no driver download, no falcoctl)")
@@ -185,6 +194,55 @@ func TestRuntimeFalcoPod(t *testing.T) {
 	sc = falcoDaemonSet(t, render(t, "--set", "runtime.enabled=true", "--set", "runtime.privileged=true")).Spec.Template.Spec.Containers[0].SecurityContext
 	if sc.Privileged == nil || !*sc.Privileged || sc.Capabilities != nil {
 		t.Fatalf("runtime.privileged=true: %+v", sc)
+	}
+}
+
+// Finding 4: Falco stays off control-plane nodes unless runtime.controlPlane
+// (there, host files and other pods' tokens are cluster-admin). It still
+// tolerates every other taint, and the agent's sensor report follows.
+func TestRuntimeControlPlane(t *testing.T) {
+	agentEnv := func(docs []map[string]any) string {
+		for _, e := range decode[appsv1.Deployment](t, find(docs, "Deployment", "olympos-agent")).Spec.Template.Spec.Containers[0].Env {
+			if e.Name == "OLYMPOS_RUNTIME_CONTROL_PLANE" {
+				return e.Value
+			}
+		}
+		return ""
+	}
+	docs := render(t, "--set", "runtime.enabled=true")
+	p := falcoDaemonSet(t, docs).Spec.Template.Spec
+	if p.Affinity == nil || p.Affinity.NodeAffinity == nil || p.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution == nil {
+		t.Fatalf("no node affinity keeps Falco off control-plane nodes: %+v", p.Affinity)
+	}
+	terms := p.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms
+	var keys []string
+	for _, e := range terms[0].MatchExpressions {
+		if e.Operator != corev1.NodeSelectorOpDoesNotExist {
+			t.Fatalf("expression %+v", e)
+		}
+		keys = append(keys, e.Key)
+	}
+	if len(terms) != 1 || strings.Join(keys, ",") != "node-role.kubernetes.io/control-plane,node-role.kubernetes.io/master" {
+		t.Fatalf("node affinity %+v", terms)
+	}
+	if len(p.Tolerations) != 1 || p.Tolerations[0].Operator != corev1.TolerationOpExists {
+		t.Fatalf("other taints are still tolerated: %+v", p.Tolerations)
+	}
+	if agentEnv(docs) != "false" {
+		t.Fatalf("OLYMPOS_RUNTIME_CONTROL_PLANE=%q", agentEnv(docs))
+	}
+	docs = render(t, "--set", "runtime.enabled=true", "--set", "runtime.controlPlane=true")
+	if a := falcoDaemonSet(t, docs).Spec.Template.Spec.Affinity; a != nil {
+		t.Fatalf("runtime.controlPlane=true: affinity %+v", a)
+	}
+	if agentEnv(docs) != "true" {
+		t.Fatalf("runtime.controlPlane=true: OLYMPOS_RUNTIME_CONTROL_PLANE=%q", agentEnv(docs))
+	}
+	// Another seccomp profile, for a runtime whose default profile stops
+	// the probe.
+	p = falcoDaemonSet(t, render(t, "--set", "runtime.enabled=true", "--set", "runtime.seccompProfile.type=Unconfined")).Spec.Template.Spec
+	if p.SecurityContext.SeccompProfile.Type != corev1.SeccompProfileTypeUnconfined {
+		t.Fatalf("seccompProfile %+v", p.SecurityContext.SeccompProfile)
 	}
 }
 
@@ -224,7 +282,8 @@ func TestRuntimeFalcoConfig(t *testing.T) {
 		}
 	}
 	// containerd and cri recognize container cgroups (container.id), with a
-	// socket path that cannot exist: /host holds only proc and etc.
+	// socket path that cannot exist: /host holds only proc and three files
+	// of etc.
 	for _, e := range []string{"containerd", "cri"} {
 		sockets, _ := engines[e].(map[string]any)["sockets"].([]any)
 		if len(sockets) != 1 || sockets[0] != "/run/olympos/no-runtime-socket" {

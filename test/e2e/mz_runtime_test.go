@@ -30,9 +30,11 @@ func TestM12RuntimeDetection(t *testing.T) {
 		return strings.TrimSpace(run(t, "kubectl", "-n", "olympos", "exec", "statefulset/olympos-postgresql", "--",
 			"psql", "-U", "olympos", "-d", "olympos", "-At", "-c", sql))
 	}
+	// runtime.controlPlane: the lab's two nodes share one kernel, and the
+	// test needs a Falco pod on each (the control-plane node too).
 	agent := func(enabled bool) {
 		run(t, "helm", "upgrade", "olympos-agent", "deploy/helm/olympos-agent", "--namespace", "olympos-system", "--reuse-values",
-			"--set", fmt.Sprintf("runtime.enabled=%v", enabled), "--wait", "--timeout", "4m")
+			"--set", fmt.Sprintf("runtime.enabled=%v", enabled), "--set", "runtime.controlPlane=true", "--wait", "--timeout", "4m")
 	}
 	t.Cleanup(func() {
 		_, _ = runOK(t, "kubectl", "delete", "namespace", ns, "--wait=false")

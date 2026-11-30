@@ -7,6 +7,7 @@ no runtime section (chart_test.go checks the fallbacks). */}}
 {{- if $r.enabled }}
 {{- $ns := $r.namespace | default "olympos-runtime" }}
 {{- $tolerations := ternary $r.tolerations (list (dict "operator" "Exists")) (hasKey $r "tolerations") }}
+{{- $seccomp := $r.seccompProfile | default (dict "type" "RuntimeDefault") }}
 {{- $resources := $r.resources | default (dict "requests" (dict "cpu" "100m" "memory" "512Mi") "limits" (dict "memory" "1Gi")) }}
 {{- $kyverno := $r.kyverno | default dict }}
 {{- $rules := .Files.Get "files/runtime/olympos_rules.yaml" }}
@@ -88,6 +89,20 @@ spec:
       {{- with $tolerations }}
       tolerations: {{- toYaml . | nindent 8 }}
       {{- end }}
+      {{- if not $r.controlPlane }}
+      # Not on control-plane nodes (runtime.controlPlane): there, the host's
+      # files and other pods' tokens are cluster-admin. The agent leaves
+      # nodes with these labels out of the sensor report.
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - {key: node-role.kubernetes.io/control-plane, operator: DoesNotExist}
+              - {key: node-role.kubernetes.io/master, operator: DoesNotExist}
+      {{- end }}
+      securityContext:
+        seccompProfile: {{- toYaml $seccomp | nindent 10 }}
       containers:
       - name: falco
         image: {{ include "olympos-runtime.falcoImage" . }}
@@ -116,7 +131,12 @@ spec:
         - {name: custom, mountPath: /etc/olympos/falco/custom, readOnly: true}
         {{- end }}
         - {name: host-proc, mountPath: /host/proc, readOnly: true}
-        - {name: host-etc, mountPath: /host/etc, readOnly: true}
+        # Of the host's /etc, only what Falco reads: the OS release and the
+        # host's user and group names. Not /etc/kubernetes, shadow or the
+        # SSH host keys.
+        - {name: host-etc-os-release, mountPath: /host/etc/os-release, readOnly: true}
+        - {name: host-etc-passwd, mountPath: /host/etc/passwd, readOnly: true}
+        - {name: host-etc-group, mountPath: /host/etc/group, readOnly: true}
         # The syscall tracepoints' IDs, for the probe's TOCTOU mitigation
         # programs (a privileged container sees them without this mount).
         - {name: tracefs, mountPath: /sys/kernel/tracing, readOnly: true}
@@ -132,8 +152,12 @@ spec:
       {{- end }}
       - name: host-proc
         hostPath: {path: /proc}
-      - name: host-etc
-        hostPath: {path: /etc}
+      - name: host-etc-os-release
+        hostPath: {path: /etc/os-release, type: File}
+      - name: host-etc-passwd
+        hostPath: {path: /etc/passwd, type: File}
+      - name: host-etc-group
+        hostPath: {path: /etc/group, type: File}
       - name: tracefs
         hostPath: {path: /sys/kernel/tracing}
       - name: tmp

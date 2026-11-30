@@ -105,11 +105,21 @@ runtime:
   resources:
     requests: {cpu: 100m, memory: 512Mi}
     limits: {memory: 1Gi}
+  # The Falco pod's seccomp profile. The runtime's default profile allows
+  # the modern probe's least privileged mode on current runtimes; set
+  # {type: Unconfined} where it does not (docs/runtime-security.md).
+  seccompProfile:
+    type: RuntimeDefault
   nodeSelector: {}
   # Falco runs on every node, tainted ones included: a node without a sensor
   # is a detection gap.
   tolerations:
   - operator: Exists
+  # Control-plane nodes (labelled node-role.kubernetes.io/control-plane or
+  # .../master) are left out: there, a compromised sensor reads the
+  # cluster-admin credentials of the node. true runs Falco there too. Left
+  # out, they are not in the sensor list (docs/runtime-security.md).
+  controlPlane: false
   priorityClassName: ""
   # Kyverno exceptions for the Falco pods, as for kube-bench (bench.kyverno).
   kyverno:
