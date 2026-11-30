@@ -14,6 +14,7 @@ var descriptions = map[string]string{
 	BackupPartial:       "A backup was written to some of its destinations but not all.",
 	BackupMissed:        "A scheduled backup run did not start (scheduler down or overlap).",
 	BackupSucceeded:     "A backup run succeeded. Opt-in: noisy, off unless routed explicitly.",
+	BackupUnlocked:      "A backup was written to an S3 bucket whose Object Lock configuration the key may not read: Olympos locked none of its objects (one message per destination and day).",
 	CROpened:            "A Vault change request was opened and waits for approval.",
 	CRApproved:          "A change request was approved.",
 	CRRejected:          "A change request was rejected.",

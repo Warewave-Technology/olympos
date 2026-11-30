@@ -43,8 +43,12 @@ type copyResult struct {
 	SHA256        string
 	Tier          string
 	Err           string // already scrubbed
-	StartedAt     time.Time
-	FinishedAt    time.Time
+	// Unlocked: the destination could not tell whether its bucket locks
+	// objects (blob.LockDenied), so the copy was written without a lock of
+	// Olympos's own.
+	Unlocked   bool
+	StartedAt  time.Time
+	FinishedAt time.Time
 }
 
 // runDestinations resolves the destinations a run writes to and fixes them
@@ -246,6 +250,7 @@ func streamCopies(ctx context.Context, eng Engine, ec EngineContext, dests []des
 			copies[i].Err, copies[i].FinishedAt = scrub("open destination: "+err.Error()), time.Now().UTC()
 			continue
 		}
+		copies[i].Unlocked = blob.LockDenied(ctx, w)
 		o := opened{i: i, w: w, path: path(w.Prefix()), tags: map[string]string{TierTag: tiers[d.ID]}, until: until}
 		live = append(live, o)
 		branches = append(branches, Branch{Name: d.Name, Upload: func(ctx context.Context, r io.Reader) error {

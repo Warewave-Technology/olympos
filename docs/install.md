@@ -716,11 +716,14 @@ statement that denies deletes to everyone but a break-glass role:
 *Test destination* checks the endpoint (reachable, TLS verified, bucket exists), writes/reads/tags a
 probe under `{prefix}/.olympos-probe/` and expects the delete of the probe to be refused
 (`AccessDenied`); if the delete succeeds the destination is saved with a **can delete** warning. On a bucket
-with Object Lock, the step **Object Lock** reads the probe's retention back, extends it by a day and reads it
-again; the test fails when the user lacks `s3:PutObjectRetention` or `s3:GetObjectRetention`, as backups would.
-A user that may not read the bucket's Object Lock configuration (`s3:GetBucketObjectLockConfiguration`, which
-the policy of v0.4 did not have) gets a warning: until it is granted, Olympos cannot tell whether the bucket has
-Object Lock and sets no retention of its own.
+with Object Lock, the probe is written locked for 12 hours, and the step **Object Lock** reads its retention
+back, extends it to a day from the test and reads it again; the test fails when the user lacks
+`s3:PutObjectRetention` or `s3:GetObjectRetention`, as backups would. A user that may not read the bucket's
+Object Lock configuration (`s3:GetBucketObjectLockConfiguration`, which the policy of v0.4 did not have) gets a
+warning: until it is granted, Olympos cannot tell whether the bucket has Object Lock and sets no retention of
+its own. Every backup written there meanwhile sends the event
+[`backup.unlocked`](findings-and-events.md#events-and-notifications), once per destination and day, so a permission
+that a later policy edit or an explicit `Deny` takes away does not go unseen until someone runs the test.
 
 #### Object Lock (per-object locks)
 
@@ -740,10 +743,20 @@ object is ever stored unlocked. The date is counted from the upload with the job
 | `weekly` | the weekly count, in weeks (default 4) |
 | `monthly` | the monthly count, in calendar months (default 12) |
 | dry run (`test`), probe of *Test destination*, audit raw report | 1 day |
-| object of a native ClickHouse run, until the run completes | 1 day; then extended to the copy's tier, counted from the copy's start |
+| object of a native ClickHouse run, until the run completes | 1 day, or until the run's credential ends (`ingest.maxRunDuration`) when that is later; then extended to the copy's tier, counted from the copy's start |
 | daily run of a native chain, kept `weekly` by an incremental on it | extended to the weekly retention, counted from that run's start |
+| every run of a native chain, its full included | extended at least to the lock of each incremental on it |
 
-Every lock is at least 1 day. The server only ever **extends** a lock, never shortens one, and a run fails
+Every lock is at least 1 day. A chain's full is locked at least as long as its last incremental, even when
+the daily retention is longer than the weekly one, so no base can be overwritten while an incremental that
+needs it is still locked. (The lifecycle rules still delete a weekly full at its own date: keep the weekly
+retention at least the daily retention plus 7 days, as [above](#4-backup-storage-hardening-required).)
+An object that already has a **governance**-mode retention, for example one written before v0.5 under a
+governance default, keeps that mode: Olympos extends it in governance mode when it must, and leaves it as it is
+when it is long enough. Changing it to compliance would need `s3:BypassGovernanceRetention`, which Olympos's
+user must not have.
+
+The server only ever **extends** a lock, never shortens one, and a run fails
 when a lock cannot be set or extended: a native run's objects then stay `olympos-state=incomplete`, under
 their 1-day lock, and the `incomplete` rule removes them. With the lock, a compromised server that re-tags a
 backup `test` or overwrites it destroys nothing: the locked version stays until its tier's date, and only then

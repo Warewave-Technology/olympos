@@ -288,11 +288,14 @@ type nativeDest struct {
 	dir  string // the run's directory there (RunDir)
 	tier string
 	// ret and from lock the copy's objects for its tier from when the copy
-	// was started (lockUntil) where the destination locks objects. Until
-	// the run completes they are locked for blob.ShortLock from their
-	// upload.
-	ret  Retention
-	from time.Time
+	// was started (lockUntil) where the destination locks objects, and at
+	// least until atLeast (a chain member, until its incremental's lock
+	// ends). Until the run completes they are locked from their upload for
+	// blob.ShortLock, or until deadline when that is later (incompleteUntil).
+	ret      Retention
+	from     time.Time
+	atLeast  time.Time
+	deadline time.Time
 
 	mu  sync.Mutex
 	err error // its first error: the destination is detached
@@ -304,7 +307,24 @@ func (d *nativeDest) tags(state string) map[string]string {
 
 // until is when the copy's objects stop being locked once complete.
 func (d *nativeDest) until() (time.Time, error) {
-	return lockUntil(d.tier, d.ret, d.from)
+	until, err := lockUntil(d.tier, d.ret, d.from)
+	if err == nil && d.atLeast.After(until) {
+		until = d.atLeast
+	}
+	return until, err
+}
+
+// incompleteUntil is the lock of an object the run is writing now: until
+// the run can no longer complete (its credential's end and completion,
+// deadline), and at least blob.ShortLock, so that no object of a run that
+// lasts longer than that is unlocked before completion locks it for its
+// tier (security review v0.5 #22).
+func (d *nativeDest) incompleteUntil() time.Time {
+	until := time.Now().Add(blob.ShortLock)
+	if d.deadline.After(until) {
+		return d.deadline
+	}
+	return until
 }
 
 func (d *nativeDest) detach(err error) {
@@ -387,7 +407,7 @@ func (s *nativeSink) Put(ctx context.Context, key string, r io.Reader) (ingest.O
 	branches := make([]Branch, len(live))
 	for i, d := range live {
 		branches[i] = Branch{Name: d.ref.Name, Upload: func(ctx context.Context, r io.Reader) error {
-			_, err := blob.UploadUntil(ctx, d.w, d.dir+"/"+rel, r, "application/octet-stream", d.tags(StateIncomplete), time.Now().Add(blob.ShortLock))
+			_, err := blob.UploadUntil(ctx, d.w, d.dir+"/"+rel, r, "application/octet-stream", d.tags(StateIncomplete), d.incompleteUntil())
 			return err
 		}}
 	}
@@ -497,6 +517,7 @@ func (w *Worker) runNative(ctx context.Context, r *runRow, job *Job, n nativeJob
 			copies[i].Err, copies[i].FinishedAt = n.scrub("open destination: "+err.Error()), time.Now().UTC()
 			continue
 		}
+		copies[i].Unlocked = blob.LockDenied(ctx, bw)
 		live = append(live, &nativeDest{i: i, ref: d, w: bw, tier: n.tiers[d.ID], ret: job.Retention, from: started,
 			dir: RunDir(bw.Prefix(), job.Target.ClusterName, job.Target.Namespace, job.Target.Service, n.eng.Name(), r.startedAt, r.id)})
 	}
@@ -551,6 +572,13 @@ func (w *Worker) runNative(ctx context.Context, r *runRow, job *Job, n nativeJob
 	ttl := cfg.MaxRunDuration
 	if ttl <= 0 {
 		ttl = nativeTTL
+	}
+	// No object is written after the credential's end, and completion locks
+	// every object for its tier within nativeCompleteTimeout of the run's
+	// end: until then an incomplete object stays locked.
+	deadline := time.Now().Add(ttl + nativeCompleteTimeout)
+	for _, d := range live {
+		d.deadline = deadline
 	}
 
 	sink := newNativeSink(ctx, runID, live)
@@ -796,11 +824,11 @@ func (w *Worker) completeNative(ctx context.Context, d *nativeDest, runID uuid.U
 	if err != nil {
 		return err
 	}
-	if _, err := blob.UploadUntil(ctx, d.w, side, bytes.NewReader(b), "application/json", d.tags(StateIncomplete), time.Now().Add(blob.ShortLock)); err != nil {
+	if _, err := blob.UploadUntil(ctx, d.w, side, bytes.NewReader(b), "application/json", d.tags(StateIncomplete), d.incompleteUntil()); err != nil {
 		return errors.New("upload manifest: " + err.Error())
 	}
 	if chain != nil {
-		if err := retagChain(ctx, chain, d.tier, d.ret); err != nil {
+		if err := retagChain(ctx, chain, d.tier, d.ret, d.from); err != nil {
 			return errors.New("keep the base chain: " + err.Error())
 		}
 	}
@@ -842,6 +870,31 @@ func retag(ctx context.Context, d *nativeDest, runID string, objects []ingest.Ob
 	if err != nil {
 		return err
 	}
+	return eachObject(ctx, d, runID, objects, func(ctx context.Context, p string) error {
+		if err := blob.ExtendLock(ctx, d.w, p, until); err != nil {
+			return err
+		}
+		return ts.SetTags(ctx, p, maps.Clone(tags))
+	})
+}
+
+// relock is retag without the tags: every object of the run on d is locked
+// at least until d.until, where the destination locks objects, and keeps
+// its tags.
+func relock(ctx context.Context, d *nativeDest, runID string, objects []ingest.ObjectRecord) error {
+	until, err := d.until()
+	if err != nil {
+		return err
+	}
+	return eachObject(ctx, d, runID, objects, func(ctx context.Context, p string) error {
+		return blob.ExtendLock(ctx, d.w, p, until)
+	})
+}
+
+// eachObject calls fn with the path of every object of the run on d,
+// nativeTaggers at a time, and returns the first error; after one, fn is
+// called no more.
+func eachObject(ctx context.Context, d *nativeDest, runID string, objects []ingest.ObjectRecord, fn func(context.Context, string) error) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	paths := make(chan string)
@@ -853,11 +906,7 @@ func retag(ctx context.Context, d *nativeDest, runID string, objects []ingest.Ob
 		go func() {
 			defer wg.Done()
 			for p := range paths {
-				err := blob.ExtendLock(ctx, d.w, p, until)
-				if err == nil {
-					err = ts.SetTags(ctx, p, maps.Clone(tags))
-				}
-				if err != nil {
+				if err := fn(ctx, p); err != nil {
 					once.Do(func() { first = fmt.Errorf("%s: %w", p, err); cancel() })
 				}
 			}

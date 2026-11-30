@@ -6,6 +6,7 @@ package blob
 
 import (
 	"context"
+	"errors"
 	"io"
 	"time"
 
@@ -70,4 +71,17 @@ func ExtendLock(ctx context.Context, w Writer, path string, until time.Time) err
 // Resolver opens a Writer for a destination row.
 type Resolver interface {
 	ForDestination(ctx context.Context, destinationID uuid.UUID) (Writer, error)
+}
+
+// LockDenied reports whether w locks objects where it can but cannot tell
+// whether its bucket does (ErrLockConfigDenied): it then writes objects
+// without a lock of Olympos's own, and runs say so (security review v0.5
+// #11).
+func LockDenied(ctx context.Context, w Writer) bool {
+	l, ok := w.(Locker)
+	if !ok {
+		return false
+	}
+	_, err := l.Locks(ctx)
+	return errors.Is(err, ErrLockConfigDenied)
 }

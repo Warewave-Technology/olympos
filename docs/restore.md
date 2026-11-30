@@ -465,6 +465,38 @@ a complete backup with its own manifest, so restore from whichever copy you can 
 The commands differ by kind: `az storage blob download` for Azure Blob, `aws s3 cp` for S3, and a plain copy
 from the mounted export for NFS. The run's details fill them in for the copy you choose.
 
+## A locked S3 backup hidden by a delete marker
+
+On an S3 bucket with Object Lock, a backup that was re-tagged to a shorter tier (for example by a compromised
+server or a stolen key) is still there until its lock ends, but the lifecycle rule of the new tier adds a
+**delete marker** over it. The locked version becomes noncurrent: Olympos's restore, the run's commands and
+`aws s3 cp` no longer see it, and the restore fails with *not found*. The data survives only until the
+version's lock ends, so act within the backup's retention.
+
+As the break-glass role, which may delete markers (`s3:DeleteObjectVersion`; Olympos's user may not):
+
+1. Find the hidden versions under the run's folder (a native ClickHouse run is a folder of objects, and its
+   manifest is `<run_id>.manifest.json` next to it):
+
+   ```bash
+   aws s3api list-object-versions --bucket olympos-backups --prefix "<prefix>/<cluster>/<namespace>/<service>/<engine>/YYYY/MM/DD/<run_id>" \
+     --query 'DeleteMarkers[?IsLatest].[Key,VersionId]' --output text
+   ```
+
+2. Delete each **delete marker** by its version ID. That removes only the marker, not data, and makes the
+   locked version current again:
+
+   ```bash
+   aws s3api delete-object --bucket olympos-backups --key "<key>" --version-id "<marker version id>"
+   ```
+
+3. Put the tier tag back on each object, so the lifecycle rules keep it for its real tier, for example
+   `aws s3api put-object-tagging --bucket olympos-backups --key "<key>" --tagging 'TagSet=[{Key=olympos-tier,Value=weekly}]'`
+   (a native run's objects also carry `olympos-state=complete`). The run's *Copies* show its tier.
+
+Then restore as usual. Rotate the destination's key if the re-tag was not yours. On MinIO, `mc ls --versions`
+lists the markers and `mc rm --version-id` removes one.
+
 ## PostgreSQL
 
 ### What a backup contains
