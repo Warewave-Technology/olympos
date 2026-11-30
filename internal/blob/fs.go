@@ -481,20 +481,34 @@ func LoadFSTarget(ctx context.Context, q store.Querier, id uuid.UUID) (FSTarget,
 
 var _ Reader = (*FS)(nil)
 
-// Open implements Reader over the safe resolved path of a regular file.
+// notFound marks a missing path as ErrObjectNotFound when the destination
+// directory itself is there.
+func (f *FS) notFound(err error) error {
+	if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if st, serr := os.Stat(f.dir); serr != nil || !st.IsDir() {
+		return err
+	}
+	return notFoundError{err}
+}
+
+// Open implements Reader over the safe resolved path of a regular file. A
+// missing file or directory is ErrObjectNotFound while the destination
+// directory exists; without it (a share that is not mounted) it is not.
 func (f *FS) Open(ctx context.Context, path string) (Object, error) {
 	p, err := f.file(path, false)
 	if err != nil {
-		return nil, err
+		return nil, f.notFound(err)
 	}
 	// file resolved the directory; resolve the last component too so a
 	// symlink in the destination cannot point outside the mount.
 	if p, err = f.safeDir(p); err != nil {
-		return nil, err
+		return nil, f.notFound(err)
 	}
 	fh, err := os.Open(p)
 	if err != nil {
-		return nil, err
+		return nil, f.notFound(err)
 	}
 	st, err := fh.Stat()
 	if err != nil {
