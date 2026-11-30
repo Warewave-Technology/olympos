@@ -196,7 +196,22 @@ type fakeBlobs struct {
 	// uploads counts the stored uploads.
 	uploads int
 	dests   map[uuid.UUID]*fakeBlobs
+	// lockDenied: the destination is an S3 bucket whose Object Lock
+	// configuration the credential may not read (deniedLocker).
+	lockDenied bool
 }
+
+// deniedLocker is a fakeBlobs destination whose lock state cannot be read,
+// as S3 with s3:GetBucketObjectLockConfiguration denied: it locks nothing.
+type deniedLocker struct{ *fakeBlobs }
+
+func (deniedLocker) Locks(context.Context) (bool, error) { return false, blob.ErrLockConfigDenied }
+
+func (d deniedLocker) UploadLocked(ctx context.Context, path string, r io.Reader, ct string, tags map[string]string, _ time.Time) (blob.UploadResult, error) {
+	return d.Upload(ctx, path, r, ct, tags)
+}
+
+func (deniedLocker) ExtendLock(context.Context, string, time.Time) error { return nil }
 
 func newBlobs(prefix string) *fakeBlobs {
 	return &fakeBlobs{prefix: prefix, blobs: map[string][]byte{}, tags: map[string]map[string]string{}}
@@ -223,6 +238,9 @@ func (f *fakeBlobs) ForDestination(ctx context.Context, id uuid.UUID) (blob.Writ
 	}
 	if d.openErr != nil {
 		return nil, d.openErr
+	}
+	if d.lockDenied {
+		return deniedLocker{d}, nil
 	}
 	return d, nil
 }

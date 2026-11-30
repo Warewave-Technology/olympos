@@ -235,6 +235,7 @@ activity log still gets one row per item.
 | `backup.partial` | A run of a job that writes to a destination group wrote some copies but not all. Also fires for `olympos-self`. Not opt-in: route it like `backup.failed` (on an upgrade to v0.2, every channel that gets `backup.failed` is routed `backup.partial` too). | *Backup incomplete: ns/svc* · cluster, target, trigger, missing, error, next_attempt (when a repair is queued). *Backup incomplete: Olympos database (olympos-self)*. | No |
 | `backup.missed` | A scheduled run did not start (scheduler down, or overlap), or a run was marked missed after the agent stayed away (a repair that ends missed sends `backup.failed` when it gives up instead). | *Backup missed: ns/svc*, with *(N runs)* when several slots were missed · cluster, target, scheduled_for, count. | One message per job for a batch of missed slots |
 | `backup.succeeded` | A backup run succeeded, or a repair run wrote every missing copy of a partial run. **Opt-in** (see below). | *Backup succeeded: ns/svc* · cluster, target, trigger, size, tier. | No |
+| `backup.unlocked` | A backup was written to an S3 bucket whose Object Lock configuration the destination's key may not read (`s3:GetBucketObjectLockConfiguration`): Olympos locked none of its objects. The run itself succeeds. On an upgrade to v0.5, every channel that gets `backup.failed` is routed `backup.unlocked` too. | *Backups to X are written without an Object Lock of Olympos's own* · destination, reason. | One per destination and day |
 | `cr.opened` | A Vault change request was opened and waits for approval. | *Change request waiting for approval* (link only). | No |
 | `cr.approved` | A change request was approved. | *Change request approved* · Vault. | No |
 | `cr.rejected` | A change request was rejected. | *Change request rejected* · Vault. | No |
@@ -465,6 +466,15 @@ Network policies* to see its workloads and policies.
 Issue a new SAS with the same permissions (read, create, write, tag; no delete) and paste it under
 *Settings › Destinations*, or update the Key Vault secret it references. A new expiry starts a new
 series of `sas.expiring` messages.
+
+### Letting Olympos read an S3 bucket's Object Lock
+
+`backup.unlocked` means the destination's key may not read the bucket's Object Lock configuration, so Olympos
+cannot tell whether the bucket locks objects and writes them without a retention of its own. Grant
+`s3:GetBucketObjectLockConfiguration` on the bucket, with `s3:PutObjectRetention` and `s3:GetObjectRetention`
+on its objects ([install › Object Lock](install.md#object-lock-per-object-locks)), and check that no bucket
+policy denies them. *Test destination* then passes its **Object Lock** step, and the next backups are locked
+for their tier. Backups written meanwhile keep only the bucket's default retention, if it has one.
 
 ## See also
 

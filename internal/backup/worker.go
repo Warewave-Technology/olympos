@@ -446,6 +446,9 @@ func finishRunTx(ctx context.Context, tx pgx.Tx, runID uuid.UUID, o outcome) (fi
 			return finished{}, err
 		}
 	}
+	if err := emitUnlocked(ctx, tx, o.copies, time.Now()); err != nil {
+		return finished{}, err
+	}
 	f := finished{engine: engine, status: o.status, started: started, copies: o.copies, ok: true}
 	n, err := settleRunTx(ctx, tx, runID, o, time.Now())
 	if err != nil {

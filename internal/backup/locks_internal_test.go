@@ -134,6 +134,21 @@ func TestNativeLocks(t *testing.T) {
 	if m2.tags["p/run/data/x.bin"][StateTag] != StateIncomplete {
 		t.Fatal("tagged complete without its lock")
 	}
+
+	// A run that may last longer than blob.ShortLock keeps its incomplete
+	// objects locked until it can no longer complete (security review v0.5
+	// #22).
+	m3 := newLockMem()
+	deadline := time.Now().UTC().Add(3 * 24 * time.Hour)
+	d3 := &nativeDest{ref: destRef{Name: "c"}, w: m3, dir: "p/run", tier: "daily", ret: DefaultRetention, from: from, deadline: deadline}
+	s3 := newNativeSink(ctx, sinkRun, []*nativeDest{d3})
+	if _, err := s3.Put(ctx, sinkRun+"/data/x.bin", strings.NewReader("abc")); err != nil {
+		t.Fatal(err)
+	}
+	s3.close()
+	if l := m3.lock("p/run/data/x.bin"); !l.Equal(deadline) {
+		t.Fatalf("incomplete object of a long run locked until %s, want its deadline %s", l, deadline)
+	}
 }
 
 // retagChain extends the locks of the members it keeps: from each member's
@@ -152,7 +167,8 @@ func TestRetagChainLocks(t *testing.T) {
 		manifests: []NativeChainManifest{{RunID: full, Objects: []ingest.ObjectRecord{{Key: full + "/.backup"}}},
 			{RunID: inc, Objects: []ingest.ObjectRecord{{Key: inc + "/.backup"}}}}}
 	ret := Retention{Daily: 7, Weekly: 5, Monthly: 12}
-	if err := retagChain(context.Background(), c, "daily", ret); err != nil {
+	now := time.Now().UTC()
+	if err := retagChain(context.Background(), c, "daily", ret, now); err != nil {
 		t.Fatal(err)
 	}
 	want := fullAt.AddDate(0, 0, 35)
@@ -161,9 +177,53 @@ func TestRetagChainLocks(t *testing.T) {
 			t.Errorf("%s locked until %s, want %s", p, l, want)
 		}
 	}
-	// The weekly member is left alone.
-	if l := m.lock("p/" + inc + "/.backup"); !l.IsZero() {
-		t.Errorf("weekly member's lock changed to %s", l)
+	// The weekly member keeps its tags, and is locked for its own tier, or
+	// as long as the new incremental when that is later (security review
+	// v0.5 #10); here its own.
+	for _, p := range []string{"p/" + inc + "/.backup", "p/" + inc + ".manifest.json"} {
+		if l := m.lock(p); !l.Equal(incAt.AddDate(0, 0, 35)) {
+			t.Errorf("weekly member %s locked until %s, want %s", p, l, incAt.AddDate(0, 0, 35))
+		}
+		if _, ok := m.tags[p]; ok {
+			t.Errorf("weekly member %s re-tagged to %v", p, m.tags[p])
+		}
+	}
+}
+
+// Whatever the retention, every member of the chain, a weekly full
+// included, is locked at least until the new incremental is (security
+// review v0.5 #10): no member's lock ends while an incremental that needs
+// it is still locked.
+func TestRetagChainLocksOutlastIncremental(t *testing.T) {
+	const full, inc = "7c2e9d14-3b6a-4e8f-a1d5-9f0b4c7e2a61", "d41e7a90-5c2b-4b8e-9e3f-61a0c8b7d2f4"
+	for _, ret := range []Retention{{Daily: 30, Weekly: 4, Monthly: 12}, {Daily: 14, Weekly: 1, Monthly: 12}, {Daily: 7, Weekly: 0, Monthly: 12}} {
+		m := newLockMem()
+		fullAt := time.Date(2026, 11, 23, 2, 0, 0, 0, time.UTC) // a Monday
+		incAt, now := fullAt.AddDate(0, 0, 1), fullAt.AddDate(0, 0, 6)
+		d := &nativeDest{ref: destRef{ID: uuid.New(), Name: "a"}, w: m}
+		c := &nativeChain{Runs: []uuid.UUID{uuid.MustParse(full), uuid.MustParse(inc)}, dests: []*nativeDest{d},
+			copies: []map[uuid.UUID]chainCopy{{d.ref.ID: {dir: "p/" + full, tier: "weekly", started: fullAt}}, {d.ref.ID: {dir: "p/" + inc, tier: "daily", started: incAt}}},
+			manifests: []NativeChainManifest{{RunID: full, Objects: []ingest.ObjectRecord{{Key: full + "/.backup"}}},
+				{RunID: inc, Objects: []ingest.ObjectRecord{{Key: inc + "/.backup"}}}}}
+		own, _ := lockUntil("weekly", ret, fullAt)
+		for _, p := range []string{"p/" + full + "/.backup", "p/" + full + ".manifest.json"} {
+			m.objs[p], m.locks[p] = []byte("x"), own
+		}
+		for _, p := range []string{"p/" + inc + "/.backup", "p/" + inc + ".manifest.json"} {
+			m.objs[p] = []byte("x")
+		}
+		if err := retagChain(context.Background(), c, "daily", ret, now); err != nil {
+			t.Fatal(err)
+		}
+		want, _ := lockUntil("daily", ret, now)
+		for p := range m.objs {
+			if l := m.lock(p); l.Before(want) {
+				t.Errorf("%+v: %s locked until %s, before the incremental's %s", ret, p, l, want)
+			}
+		}
+		if m.tags["p/"+inc+"/.backup"][TierTag] != "weekly" {
+			t.Errorf("%+v: the daily member is tagged %v, want weekly", ret, m.tags["p/"+inc+"/.backup"])
+		}
 	}
 }
 
