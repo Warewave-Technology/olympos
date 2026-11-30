@@ -337,7 +337,7 @@ function Editor({ initial }: { initial: Draft }) {
                     <tr key={`${r.area}-${r.metric}`}>
                       <td>
                         {r.area}
-                        {r.draft && <div className="muted small">draft rules</div>}
+                        {r.provisional && <div className="muted small">provisional rules</div>}
                       </td>
                       <td className="wrap">{r.metric}</td>
                       {[r.watch, r.act].map((c, i) => (

@@ -478,7 +478,7 @@ the run-time check in `scheduler.go`), `internal/authz` (the role), migration `0
   period, signature, archive, View / PDF / Retry archive). The editor follows the mockup: type cards with
   Availability and Platform as *Later*, name, process owner, scope chips with the live count (from the clusters
   the user can read), cadence, day, time, time zone, the covered period and the next report (computed in the
-  browser as the server does), the thresholds of the type's areas (Runtime marked draft), the archive
+  browser as the server does), the thresholds of the type's areas (Runtime marked provisional), the archive
   destination, and *Preview* in a dialog. The archived view asks the view endpoint first and shows *Signature
   verified* from its headers, then frames the same endpoint with `sandbox` (the SPA's own CSP would block the
   report's inline styles in a `srcdoc`); the server's page allows framing by Olympos only. Recipients, email and

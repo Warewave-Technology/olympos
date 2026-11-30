@@ -61,7 +61,7 @@ was refused stays without a report.
 4. **Thresholds.** The status of each area comes only from these values, so the same numbers always give the
    same status. A count of 0 turns its condition off. The rules behind them are in the
    [design](design/scheduled-reports.md#status-and-top-actions-the-rules-milestone-c-as-built); the Runtime rules
-   are drafts.
+   are approved provisionally and reviewed again before v0.6 ships.
 5. **Archive.** Pick the **destination** the report is archived to; it is required, because a report is viewed
    from its archive only. Any destination works (Azure Blob, S3, NFS): reports go under
    `<prefix>/reports/<report id>/` and are kept for the report tier, 7 years by default

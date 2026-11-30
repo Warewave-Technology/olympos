@@ -133,7 +133,8 @@ export interface ThresholdRow {
   types: ReportType[];
   watch: { key: keyof ReportThresholds; prefix: string; unit: string; step: number } | { text: string };
   act: { key: keyof ReportThresholds; prefix: string; unit: string; step: number } | { text: string };
-  draft?: boolean;
+  /** The Runtime rules: approved provisionally, reviewed again before v0.6 ships. */
+  provisional?: boolean;
 }
 
 export const THRESHOLD_ROWS: ThresholdRow[] = [
@@ -159,7 +160,7 @@ export const THRESHOLD_ROWS: ThresholdRow[] = [
     types: ['executive', 'security'],
     watch: { key: 'runtime_tta_watch_hours', prefix: '>', unit: 'h', step: 1 },
     act: { key: 'runtime_tta_act_hours', prefix: '>', unit: 'h', step: 1 },
-    draft: true,
+    provisional: true,
   },
   {
     area: 'Runtime',
@@ -167,7 +168,7 @@ export const THRESHOLD_ROWS: ThresholdRow[] = [
     types: ['executive', 'security'],
     watch: { key: 'runtime_sensors_watch', prefix: '≥', unit: 'sensors', step: 1 },
     act: { key: 'runtime_unacked_act', prefix: '≥', unit: 'incidents', step: 1 },
-    draft: true,
+    provisional: true,
   },
   { area: 'Platform', metric: 'Clusters near or past end of life', types: ['executive'], watch: { key: 'eol_soon_watch', prefix: '≥', unit: 'within 90 days', step: 1 }, act: { key: 'past_eol_act', prefix: '≥', unit: 'past EOL', step: 1 } },
   {
