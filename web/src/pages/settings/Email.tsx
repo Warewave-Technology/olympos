@@ -151,7 +151,7 @@ function EmailForm({ s }: { s: EmailSettings }) {
               hint={s.password_set && !replacing ? `Stored encrypted${s.password_set_at ? ` · set ${shortDate(s.password_set_at)}` : ''}` : 'Encrypted with the Olympos key and never shown again.'}
             >
               {s.password_set && !replacing ? (
-                <span className="inline-sm" style={{ flexWrap: 'nowrap' }}>
+                <span className="inline-sm" style={{ flexWrap: 'nowrap', width: '100%' }}>
                   <input id="em-pw" className="in" value="••••••••" readOnly aria-describedby="em-pw-hint" />
                   <button type="button" className="btn sm" onClick={() => setReplacing(true)} disabled={locked}>
                     Replace
@@ -165,7 +165,7 @@ function EmailForm({ s }: { s: EmailSettings }) {
         )}
         <div className="grid-2">
           <Field label="From" htmlFor="em-from" error={fields.from_address ?? fields.from_name} hint="The sender name and address. The mail server must be allowed to send as it.">
-            <span className="inline-sm" style={{ flexWrap: 'nowrap' }}>
+            <span className="inline-sm" style={{ flexWrap: 'nowrap', width: '100%' }}>
               <input className="in" value={f.from_name} onChange={(e) => set({ from_name: e.target.value })} placeholder="Olympos" aria-label="Sender name" style={{ maxWidth: 160 }} />
               <input className="in mono" value={f.from_address} onChange={(e) => set({ from_address: e.target.value })} placeholder="olympos@contoso.com" style={{ flex: 1 }} {...aria('em-from', fields.from_address, true)} />
             </span>
@@ -194,7 +194,7 @@ function EmailForm({ s }: { s: EmailSettings }) {
           )}
         </div>
         <Field label="Attachment limit" htmlFor="em-max" error={fields.max_attachment_bytes} hint="A larger PDF is left in the archive, and the email says so.">
-          <span className="inline-sm" style={{ flexWrap: 'nowrap' }}>
+          <span className="inline-sm" style={{ flexWrap: 'nowrap', width: '100%' }}>
             <input className="in mono" type="number" min={0} max={100} value={f.max_mb} onChange={(e) => set({ max_mb: e.target.value })} style={{ maxWidth: 100 }} {...aria('em-max', fields.max_attachment_bytes, true)} />
             <span className="muted small">MB</span>
           </span>

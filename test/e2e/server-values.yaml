@@ -22,6 +22,9 @@ olympos:
   # in-cluster Service olympos-ingest (ClusterIP, :9444), with a certificate
   # from the internal CA. native-ch and restore-native-ch trust that CA.
   ingest: {url: "https://olympos-ingest.olympos.svc:9444"}
+  # Scheduled reports post to the lab's fake Slack API, never to Slack
+  # (test/e2e/manifests/reports.yaml). run.sh writes the token.
+  slack: {botTokenRef: "kv://lab/slack-bot-token", apiURL: "http://fake-slack.olympos.svc:8080/api/"}
 extraVolumes:
 - name: target-ca
   configMap: {name: target-ca}

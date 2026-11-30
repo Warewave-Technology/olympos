@@ -76,6 +76,7 @@ helm upgrade --install olympos deploy/helm/olympos-server --namespace olympos \
 kubectl -n olympos scale deploy/olympos --replicas=1 >/dev/null
 kubectl -n olympos rollout restart deploy/olympos >/dev/null
 kubectl -n olympos rollout status deploy/olympos --timeout=180s >/dev/null
+lab_kv_secret slack-bot-token xoxb-CANARY-lab-slack-token
 
 # 4. Backup destination helper: Azurite container + a container SAS (r c w t).
 kubectl -n olympos port-forward svc/azurite 31000:10000 >/dev/null 2>&1 &

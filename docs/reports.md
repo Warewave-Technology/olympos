@@ -39,6 +39,8 @@ was refused stays without a report.
 
 **Reports › New report** opens the editor.
 
+![The report editor: type, name, scope, schedule and thresholds](images/reports-03-editor.png)
+
 1. **Report.** Pick the type:
    - *Executive summary*: one page with the lead sentence, four figures, the status of every area and the top
      five actions, then the backups and security pages and the definitions;
@@ -70,6 +72,8 @@ was refused stays without a report.
    *Settings › Email* can be added. Tick **Email** to send it to them, and **Attach the PDF** to attach it. Pick a
    **Slack** channel to post the summary and the PDF there; the channels are those an admin made in *Settings ›
    Notifications*.
+
+   ![Recipients: addresses in the allowed domains, email with the PDF, a Slack channel](images/reports-04-recipients.png)
 7. **Preview** builds the report from live data for the last full period, in a dialog, without saving, signing or
    archiving it. The report made on the send day may differ: data still arrives, and some facts are read at the
    time the report is made. **Send test to me** emails the same live report, with its PDF, to your own address
@@ -87,6 +91,8 @@ never a secret, a credential, a command line or a response body. So two people d
   exactly: `contoso.com` does not allow `mail.contoso.com`, which is listed on its own), and the Slack channels in
   *Settings › Notifications*;
 - a **report-admin** decides *what* a report covers (inside their own scope) and *who* of those receives it.
+
+![Settings › Email: the mail server, the private CA and the allowed recipient domains](images/reports-06-settings-email.png)
 
 Your scope limits what a report shows, not who receives it: an address in an allowed domain can receive a report
 whatever its owner's grants. The domains are checked when the report is saved and again when it is sent, so an
@@ -127,8 +133,14 @@ definition. The others are in the archive, marked *not sent (late)*.
 ## Read a report
 
 **Reports › Schedules** lists your reports with their scope, schedule, recipients, last report (with its delivery:
-*sent*, *1 failed*, *sending*) and next send time. **Reports › Archive** lists the reports made, newest first, with
-their delivery (*Email 2 · Slack*, *Email 1 · 1 failed*):
+*sent*, *1 failed*, *sending*) and next send time.
+
+![Reports › Schedules](images/reports-01-schedules.png)
+
+**Reports › Archive** lists the reports made, newest first, with their delivery (*Email 2 · Slack*, *Email 1 · 1
+failed*):
+
+![Reports › Archive](images/reports-02-archive.png)
 
 | Signature | Means |
 |---|---|
@@ -144,6 +156,8 @@ and `report.pdf` verify; the page then says **Signature verified**, with the key
 that does not verify is not shown at all, and `report.verification_failed` goes out. **Download PDF** serves the
 archived PDF, verified the same way.
 
+![An archived report: Signature verified, with the key version and the hash of report.json](images/reports-05-view.png)
+
 **Retry archive** gives a failed archive a new round of attempts with the same signed files. It is in the activity
 log.
 
@@ -155,3 +169,13 @@ log.
 - **Tier** and **SLO target** of a synthetic scenario (scenario editor, *Basics*): Availability counts
   customer-facing scenarios, and a scenario below its SLO target is *SLO missed*. New and existing scenarios are
   customer-facing at 99.9 % until you change them.
+
+## Try it in the lab
+
+The kind lab ([test/e2e](../test/e2e/README.md)) has a mail server and a Slack of its own, so that nothing leaves
+it: Mailpit (STARTTLS, a certificate of the lab CA, a password) and a fake Slack API, which the lab server posts to
+instead of Slack. `TestM13ScheduledReports` sets *Settings › Email* up on Mailpit and makes a monthly executive
+summary and a team's backups report for a shortened period, from the lab's data. It checks the archive on the
+Object Lock bucket, the verified view (a changed `report.json` is refused), the email and its PDF, the Slack post,
+and that no canary of the lab is in any of them. `cd web && pnpm reports-tour` takes the screenshots of this page
+from what the test leaves.

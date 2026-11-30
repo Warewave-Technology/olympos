@@ -127,11 +127,26 @@ func AuthCommand(args []string, stdout, stderr io.Writer) error {
 
 const authUsage = `usage: olympos-server auth set-mode local|entra [--yes] [-config FILE]`
 
+// issuerOf is the issuer whose principals the install authorizes, the
+// HTTP server's (server.Server.Issuer): the reports scheduler checks each
+// run's owner against the grants of this issuer, so the two must agree.
 func issuerOf(c *config.Server) string {
 	if c.Auth.Mode == config.AuthEntra {
-		return authz.EntraIssuer(c.Entra.TenantID)
+		return authz.EntraIssuer(entraTenant(c))
 	}
 	return authz.IssuerLocal
+}
+
+// devTenantID is the Entra tenant of a dev-mode install that names none:
+// the dev login's principals belong to it.
+const devTenantID = "00000000-0000-0000-0000-000000000000"
+
+// entraTenant is the install's Entra tenant ID, lower case.
+func entraTenant(c *config.Server) string {
+	if c.Entra.TenantID == "" && c.DevMode {
+		return devTenantID
+	}
+	return strings.ToLower(c.Entra.TenantID)
 }
 
 // targetAdmins counts who could sign in as admin with scope all in the

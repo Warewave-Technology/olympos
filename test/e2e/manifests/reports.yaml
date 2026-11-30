@@ -1,0 +1,86 @@
+# Where the lab's scheduled reports go (docs/reports.md, TestM13): nothing
+# leaves the lab. Mailpit is the mail server of Settings › Email (STARTTLS
+# required, a certificate of the lab CA, a password); fake-slack stands in
+# for the Slack Web API, which test/e2e/server-values.yaml points the server
+# at. Both keep what they receive in memory; the tests read it through the
+# API server's service proxy.
+#
+# Lab values only: the SMTP password and the bot token are canaries, which
+# no report, email or Slack post may contain.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: mailpit, namespace: olympos}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: mailpit}}
+  template:
+    metadata: {labels: {app: mailpit}}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {runAsNonRoot: true, runAsUser: 65532, seccompProfile: {type: RuntimeDefault}}
+      containers:
+      - name: mailpit
+        image: docker.io/axllent/mailpit:v1.33.1@sha256:aef2aacc11f075ec0fb6874275ee4a421e688e11a96ebb296134d1735c7761ce
+        env:
+        - {name: MP_SMTP_TLS_CERT, value: /tls/tls.crt}
+        - {name: MP_SMTP_TLS_KEY, value: /tls/tls.key}
+        - {name: MP_SMTP_REQUIRE_STARTTLS, value: "true"}
+        - {name: MP_SMTP_AUTH, value: "olympos:CANARY-lab-smtp-password"}
+        - {name: MP_MAX_MESSAGES, value: "500"}
+        # Chaos: PUT /api/v1/chaos makes SMTP answer an error code (a 4xx, a
+        # 5xx) on sign-in, MAIL FROM or RCPT TO, for the failure paths.
+        - {name: MP_ENABLE_CHAOS, value: "true"}
+        ports: [{containerPort: 1025, name: smtp}, {containerPort: 8025, name: http}]
+        readinessProbe: {httpGet: {path: /readyz, port: http}, periodSeconds: 3}
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities: {drop: [ALL]}
+        volumeMounts: [{name: tls, mountPath: /tls, readOnly: true}, {name: tmp, mountPath: /tmp}]
+        resources:
+          requests: {cpu: 10m, memory: 32Mi}
+          limits: {memory: 256Mi}
+      volumes:
+      - {name: tls, secret: {secretName: mailpit-tls}}
+      - {name: tmp, emptyDir: {}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: mailpit, namespace: olympos}
+spec:
+  selector: {app: mailpit}
+  # 587, the submission port of Settings › Email's STARTTLS default.
+  ports: [{name: smtp, port: 587, targetPort: smtp}, {name: http, port: 8025, targetPort: http}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: fake-slack, namespace: olympos}
+spec:
+  # One replica: what was posted lives in its memory.
+  replicas: 1
+  selector: {matchLabels: {app: fake-slack}}
+  template:
+    metadata: {labels: {app: fake-slack}}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {runAsNonRoot: true, runAsUser: 65532, seccompProfile: {type: RuntimeDefault}}
+      containers:
+      - name: api
+        image: olympos-fake-slack:e2e
+        imagePullPolicy: Never
+        env: [{name: FAKE_SLACK_TOKEN, value: xoxb-CANARY-lab-slack-token}]
+        ports: [{containerPort: 8080, name: http}]
+        readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 3}
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities: {drop: [ALL]}
+        resources:
+          requests: {cpu: 10m, memory: 16Mi}
+          limits: {memory: 128Mi}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: fake-slack, namespace: olympos}
+spec:
+  selector: {app: fake-slack}
+  ports: [{name: http, port: 8080, targetPort: http}]

@@ -578,6 +578,58 @@ and 15, spec §7.
   `docs/reports.md`), the independent security review of the files above (now on `scripts/security-model-paths.sh`),
   and the RC.
 
+## Lab and release (milestone H, as built)
+
+Code: `test/e2e/mzz_reports_test.go` (`TestM13ScheduledReports`), `test/e2e/manifests/reports.yaml`,
+`test/e2e/cmd/fake-slack`, `web/scripts/reports-tour.mjs`. The RC's focused lab test plan is in the RC's preparation
+pull request.
+
+- **Nothing leaves the lab.** The lab gains a mail server and a Slack:
+  - Mailpit is the server of *Settings › Email*: STARTTLS required, a certificate of the lab CA, a password, and
+    chaos triggers for the failure paths (an SMTP error code on sign-in, `MAIL FROM` or `RCPT TO`);
+  - `fake-slack` answers the Slack Web API calls Olympos makes (`files.uploadV2`'s three calls, `chat.postMessage`),
+    checks the bot token and keeps what it was sent; the lab server's `slack.apiURL` points at it.
+
+  The SMTP password and the bot token are canaries. A real Slack workspace is not used: it would need the owner's
+  test workspace and token.
+- **A shortened period.** The lab's history is all from the day of the run, and the rollup counts only the days that
+  are over. The test therefore empties the rollup and restarts the server, as an upgrade to v0.6 finds it: the first
+  pass takes the state of the day just ended from the current tables and back-fills the events. It then queues one
+  run per definition, due now, for the month up to that day, as the scheduler does at a send time; the scheduler's
+  next pass collects, archives and delivers it. Between 00:30 and 01:30 UTC the day just rolled is not ready yet,
+  so the period ends a day earlier, without state facts.
+- **What it checks.**
+  - A monthly executive summary over all clusters (by an admin) and a backups report of a `report-admin` scoped to
+    `team=platform`, each sent to Mailpit and to `fake-slack`.
+  - The server runs the pinned Typst, and the PDF says so.
+  - Each of the four objects is on the Object Lock bucket, locked in compliance mode for the report tier.
+  - The view and the PDF verify, and the archived `report.json` and `manifest.json` match them. A `report.json`
+    changed with the destination's own key is refused, with `report.verification_failed`; removing that newer
+    version brings the locked original back.
+  - The email: the subject of spec §7, the recipients, `Auto-Submitted`, the data hash in both bodies, and the
+    archived PDF attached. *Send test* fails without the lab CA and with a wrong password (535).
+  - The Slack post: one share in the channel, with the blocks and the archived PDF, and no interactive element.
+  - Scope: the `report-admin` gets 403 for all clusters, `env=lab`, `team=data` and `team in (platform,data)`, and
+    404 for the all-cluster definition and its runs. Its report covers the `team=platform` clusters only, and
+    another team's cluster is nowhere in it.
+  - No canary of the lab is in the JSON, the view, the PDF, the email or the Slack post.
+- **Found by it.** In dev mode without an Entra tenant (the lab), the scheduler's run-time owner check used the issuer
+  `entra:`, while the HTTP server and the dev login use the zero tenant. Every report of the lab was refused with
+  `report.scope_refused`. The scheduler now uses the server's issuer (`TestIssuerOfIsTheServers`). Installs with a
+  tenant, every real Entra install, and local mode were not affected.
+- **Found by the screenshots.** The archive and the view showed a lock date without its year (*Locked until Nov 30*,
+  for a lock until 2033); they now show the year.
+- **A first report has little data.** The lab's history starts on the day of the run, so the screenshots show *no
+  data* for what needs history (backup run success, restores, events) and only the state facts of the day just
+  ended. That is what a new install's first report looks like. The RC's lab test retakes them on a lab with a few
+  days of history.
+- **For the review.** On S3 with Object Lock, the destination's own key may write a newer version of an archived
+  object (it may write, not delete). The view reads the latest version, so it refuses the report until that
+  version is removed; the locked original stays. This is availability, not integrity.
+- **Screenshots.** `pnpm reports-tour` takes those of [`docs/reports.md`](../reports.md) from the reports the test
+  leaves in the lab. No image holds a secret: Settings › Email shows that a password is set, not the password, and
+  the report pages hold names and numbers only.
+
 ## Milestones
 
 | # | Milestone | Content | Done when |

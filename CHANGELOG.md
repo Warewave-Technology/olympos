@@ -6,13 +6,20 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.6.0] - unreleased
+
+Scheduled reports for leadership: an executive summary, a backups and a security report per week, month or
+quarter, made by fixed rules from a daily rollup, signed with a new Key Vault key, archived (on S3 with Object
+Lock, locked for 7 years) and sent from the archive by email over SMTP and to Slack; and the new role
+`report-admin`. Release candidate: v0.6.0-rc.1.
+
 ### Added
 - **Metrics rollup for scheduled reports** ([#105](https://github.com/Warewave-Technology/olympos/issues/105),
   milestone B of [the design](docs/design/scheduled-reports.md)). A nightly leader job rolls the raw tables up
   into `metrics_daily` (kept 25 months), from which every metric of the reports is computed: backup run
   success, coverage, RPO met, restore-tested in 90 days, availability and SLO met, critical CVE MTTR, fixable
   criticals, policy violations, the kube-bench CIS score, secret changes approved, access review, runtime
-  incidents and Kubernetes end of life. Reports themselves come in later milestones.
+  incidents and Kubernetes end of life.
 - Backup jobs have a **target RPO** (`target_rpo_seconds` in the API; default 1.5 × the longest interval of
   the schedule) and scenarios a **tier** (`customer_facing` or `internal`) and an **SLO target** (default
   99.9 %). The backup wizard (*Target RPO*) and the scenario editor (*Tier*, *SLO target*) set them.
@@ -21,14 +28,13 @@ All notable changes to this project are documented here. The format follows
   definition's time zone, catches up on start the runs missed while the server was down (marked late), and
   collects one JSON snapshot per run. The executive summary, backups and security pages render from the snapshot
   alone with versioned templates, the same snapshot to the same bytes; status by area, the lead sentence and the
-  Top actions come from fixed rules, never from a language model. Definitions are created through the UI in a
-  later milestone; nothing is sent yet.
+  Top actions come from fixed rules, never from a language model.
 - **Report PDFs** (milestone D). The same report as an A4 PDF in the light print palette, rendered by
   [Typst](https://typst.app) from the snapshot alone, with the same text and numbers as the HTML. The same snapshot
   gives the same PDF, byte for byte. The server image and the packages ship a pinned Typst
   (`/usr/lib/olympos/bin/typst` on systemd; new config key `reports.typstBin`), and the fonts (Inter, Space
   Grotesk, JetBrains Mono) are in the binary. Typst runs without network, without the server's environment and
-  with a time limit. The PDF is archived with the report (below); sending it comes in a later milestone.
+  with a time limit. The PDF is archived and sent with the report (below).
 - **Signed archive of scheduled reports** (milestone E). Each generated report is signed and archived to its
   definition's archive destination under `reports/<definition id>/<period>/`: `report.json` (the snapshot),
   `report.pdf`, `manifest.json` (the run, the period and the SHA-256 of `report.json` and `report.pdf`) and
@@ -63,6 +69,13 @@ All notable changes to this project are documented here. The format follows
   After an outage only the latest late report of a definition is sent. The schedules and archive tables show the
   delivery ("1 failed"). New events `report.sent`, `report.failed` and `smtp.config_changed`; new endpoints
   `/api/v1/settings/email`, `/api/v1/reports/delivery-options` and `/api/v1/reports/send-test`.
+- **Reports in the lab** (milestone H). The kind lab gains a mail server, Mailpit (STARTTLS with a certificate of
+  the lab CA, a password), and a fake Slack API (`test/e2e/cmd/fake-slack`), which the lab server posts to instead
+  of Slack. The e2e test `TestM13ScheduledReports` makes a monthly executive summary and a team's backups report
+  for a shortened period from the lab's data, and checks the pinned Typst, the archive on the Object Lock bucket
+  (every object locked for the report tier), the verified view (a changed `report.json` is refused), the email
+  and its PDF, the Slack post, the scope of a `report-admin`, and that no canary of the lab reaches a report.
+  `pnpm reports-tour` takes the screenshots of [Scheduled reports](docs/reports.md).
 
 ### Fixed
 - The advisory lock of the local-accounts job (`LockLocalUsers`) was missing from the key uniqueness check;
@@ -71,7 +84,7 @@ All notable changes to this project are documented here. The format follows
 ### Upgrade notes
 - The server image grows by about 55 MB (amd64) and each package by about 25 MB, for Typst. A systemd install
   with its own `config.yaml` (kept on upgrade) should add `reports: {typstBin: /usr/lib/olympos/bin/typst}`;
-  `check-config` warns until then. Nothing renders a PDF before reports are archived (a later milestone).
+  `check-config` warns until then, and no report can be archived or sent (the PDF is part of the signed report).
 - The first start back-fills `metrics_daily` from what the raw tables hold: all backup runs and restores, 400
   days of synthetic aggregates and runtime incidents, and the history of findings, change requests and grants,
   at most 25 months back. It runs once per source, on the leader, in the background. Existing scenarios become

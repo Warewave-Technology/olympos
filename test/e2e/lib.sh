@@ -59,6 +59,30 @@ reset_olympos() {
   rm -f "$WORK/vault-init.json" "$WORK/openbao-init.json" "$WORK/restore-vault-init.json"
 }
 
+# lab_kv_secret <name> <value>: writes a secret into the server's local key
+# vault (the olympos-localkv volume), where kv://lab/<name> reads it. A
+# reset deletes the volume, so run.sh and env.sh write it after the server.
+lab_kv_secret() {
+  kubectl -n olympos delete pod lab-kv-writer --ignore-not-found --wait=true >/dev/null
+  kubectl apply -f - >/dev/null <<EOF
+apiVersion: v1
+kind: Pod
+metadata: {name: lab-kv-writer, namespace: olympos}
+spec:
+  restartPolicy: Never
+  securityContext: {runAsUser: 65532, runAsGroup: 65532, fsGroup: 65532}
+  containers:
+  - name: c
+    image: busybox:1.36
+    command: [sh, -c, 'mkdir -p /kv/secrets/lab && printf %s "\$VALUE" > "/kv/secrets/lab/\$NAME"']
+    env: [{name: NAME, value: "$1"}, {name: VALUE, value: "$2"}]
+    volumeMounts: [{name: kv, mountPath: /kv}]
+  volumes: [{name: kv, persistentVolumeClaim: {claimName: olympos-localkv}}]
+EOF
+  kubectl -n olympos wait --for=jsonpath='{.status.phase}'=Succeeded pod/lab-kv-writer --timeout=120s >/dev/null
+  kubectl -n olympos delete pod lab-kv-writer --wait=false >/dev/null
+}
+
 # patch_coredns: in the cluster of $KUBECONFIG, CoreDNS answers every
 # *.olympos-lab.test name with the lab's synth-web Service and
 # metadata.olympos-lab.test with 169.254.169.254 (synthetic monitoring:
