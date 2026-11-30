@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Downloads trivy, kubescape, polaris and clickhouse (versions from deploy/tools.env) for
+# Downloads trivy, kubescape, polaris, clickhouse and typst (versions from deploy/tools.env) for
 # linux/<arch> into dist/tools/linux_<arch>/, verified against the upstream
-# checksum files. Used to build the .deb/.rpm/tarball (F16).
+# checksum files (typst: against the SHA-256 pinned in tools.env). Used to
+# build the .deb/.rpm/tarball (F16).
 set -euo pipefail
 arch=${1:?usage: fetch-tools.sh amd64|arm64}
 cd "$(dirname "$0")/.."
@@ -31,7 +32,8 @@ sha512sum -c "$ch.sha512"
 tar -xzf "$ch" --strip-components=3 "clickhouse-common-static-${CLICKHOUSE_VERSION}/usr/bin/clickhouse"
 rm -f "$ch"
 cd - >/dev/null
-install -m 0755 "$tmp/trivy" "$tmp/kubescape" "$tmp/polaris" "$tmp/clickhouse" "$out/"
+scripts/fetch-typst.sh linux "$arch" "$tmp" >/dev/null
+install -m 0755 "$tmp/trivy" "$tmp/kubescape" "$tmp/polaris" "$tmp/clickhouse" "$tmp/typst" "$out/"
 # kubescape artifacts (JSON, arch-independent; F14): downloaded with a
 # kubescape for the build host.
 art=dist/tools/kubescape-artifacts

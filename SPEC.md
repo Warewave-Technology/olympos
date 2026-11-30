@@ -62,7 +62,7 @@ This document is the source of truth for the implementation. Where it says **MUS
 | Slack | `slack-go/slack` |
 | Cron parsing | `robfig/cron/v3` (parser only; scheduling loop is ours, see §10.5) |
 | Web | React 18 + TypeScript + Vite, TanStack Query + TanStack Router, plain CSS with CSS variables (Gruvbox tokens, §15) |
-| External tools in server image | `pg_dump`/`pg_dumpall` 13–17, `trivy`, `kubescape`, `polaris` (pinned versions) |
+| External tools in server image | `pg_dump`/`pg_dumpall` 13–17, `trivy`, `kubescape`, `polaris`, `clickhouse` (restores), `typst` (report PDFs) (pinned versions) |
 | Packaging | Distroless images, Helm charts, SBOM + cosign signatures in CI |
 
 ### 1.2 Repository layout
@@ -864,7 +864,7 @@ GET    /api/v1/synthetic/scenarios      POST   GET /{id}   PUT   PATCH   DELETE 
 GET    /api/v1/synthetic/allowlist      POST   DELETE /{id}   POST /check
 GET    /api/v1/synthetic/credentials    POST   PUT /{id}   DELETE /{id}
 POST   /api/v1/clusters/{id}/probe-token  (Install probe)   DELETE /api/v1/clusters/{id}/probe  (revoke the probe)
-GET    /api/v1/reports/runs/{id}/view  (an archived report as HTML, from its verified archive only; admin)
+GET    /api/v1/reports/runs/{id}/view  (an archived report as HTML, from its verified archive only; admin)   GET /{id}/pdf
 ```
 - Authorization enforced in middleware + per-handler scope checks (cluster labels). 403 responses never leak object existence outside scope.
 
@@ -906,7 +906,8 @@ GET    /api/v1/reports/runs/{id}/view  (an archived report as HTML, from its ver
 - [ ] No agent wire field can carry a raw command line, an environment or Falco's output (`TestRuntimeProtoCarriesNoRawCommandLines`); the redaction table of the design passes (`TestRedactCmdline`); fields off the allowlist never leave the agent (`TestRuntimePipelineAllowlistAndRedaction`).
 - [ ] An event maps only to a pod on the emitting node; a re-sent batch changes nothing (event ID); runtime alerts carry no command line (tests).
 - [ ] Runtime exceptions need `security-admin` or `admin` on every cluster they match, never a guest; excepted events store nothing (tests).
-- [ ] A report snapshot holds names and aggregate numbers only: canary secrets, credentials and command lines in every table the collector reads never reach the snapshot JSON or the HTML (`TestSnapshotFromRawTables`); a report's scope holds no other cluster's data (`TestSnapshotScope`).
+- [ ] A report snapshot holds names and aggregate numbers only: canary secrets, credentials and command lines in every table the collector reads never reach the snapshot JSON, the HTML or the PDF (`TestSnapshotFromRawTables`); a report's scope holds no other cluster's data (`TestSnapshotScope`).
+- [ ] The report PDF is rendered by Typst from the snapshot as data, never as Typst source: names with Typst markup and code print as they are (`TestPDFHostileNames`); the templates call no `eval` and read nothing but their data and logo (`TestPDFTemplatesAreClosed`); Typst reads no file outside its private directory, downloads nothing and is stopped at its time limit (`TestPDFSandbox`); the same snapshot gives the same PDF, and the HTML and the PDF carry the same numbers (`TestPDFDeterministic`, `TestPDFMatchesHTML`).
 - [ ] An archived report is signed with `olympos-report-signing` and viewed from its archive only: a changed `report.json`, `report.pdf` or manifest, a wrong signature, another key or another run's archive is refused and shows nothing (`TestVerifyArchiveRefuses`, `TestArchiveAndView`); a view after the data changed shows the archived numbers (`TestArchiveAndView`); on S3 with Object Lock every archived object is locked for the `report` tier (`TestArchiveS3ObjectLock`).
 
 ---

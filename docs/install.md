@@ -950,19 +950,20 @@ definition's **archive destination** (any destination: Azure Blob, S3 or NFS), u
 | Object | What it is |
 |---|---|
 | `report.json` | the report's data, byte for byte the snapshot every view of it is rendered from |
-| `report.pdf` | the PDF, from the release that renders one (until then the manifest's `pdf_sha256` is empty) |
+| `report.pdf` | the PDF, rendered by Typst from the same snapshot (`reports.typstBin`); byte for byte the same for the same snapshot |
 | `manifest.json` | the definition, the run, the period, the SHA-256 of `report.json` and `report.pdf`, the template version and the generation time |
 | `manifest.json.sig` | the ES256 signature of `manifest.json`, as stored, with the key `olympos-report-signing` (`{"alg","key_id","signature"}`, the signature r‖s in base64) |
 
 Every object carries `olympos-tier=report`. A report is **archived** once its objects are written and read back
-verified; until then it is tried again, 1, 2, 4 … minutes apart and at most 4 hours apart, and after 10 attempts
+verified. Without a working Typst there is no PDF, and the attempt fails like a storage error. Until it is archived it is tried again, 1, 2, 4 … minutes apart and at most 4 hours apart, and after 10 attempts
 (about 8 hours) it fails with the event [`report.archive_failed`](findings-and-events.md#events-and-notifications).
 A destination used by a report definition or an archived report cannot be deleted.
 
 **Viewing reads the archive only.** An archived report is rendered from its archived `report.json`, never from
 the database or from live data, so it shows the numbers of its period however the data changed since. Before
 anything is shown the server checks the signature (with the key's public key, which it keeps for an hour), that
-the manifest is the one it signed for this run and period, and the SHA-256 of `report.json` (and `report.pdf`).
+the manifest is the one it signed for this run and period, and the SHA-256 of `report.json` and `report.pdf`. The
+PDF is served the same way, verified first.
 When any of them fails nothing of the report is shown: the server logs the refusal and emits
 [`report.verification_failed`](findings-and-events.md#events-and-notifications), once per report and day. When
 the destination or Key Vault does not answer, the view says so and nothing is emitted.

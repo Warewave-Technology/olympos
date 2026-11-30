@@ -19,7 +19,8 @@ func init() {
 		}
 		archive := &reports.Archiver{DB: d.DB, KV: d.KV, KeyName: d.Cfg.KeyVault.ReportSigningKeyName,
 			Blob:           &blob.DestResolver{DB: d.DB, KV: d.KV, Env: d.Envelope, Cred: d.Cred, Storage: storage},
-			RetentionYears: d.Cfg.Reports.ArchiveRetentionYears, Log: log}
+			RetentionYears: d.Cfg.Reports.ArchiveRetentionYears, Log: log,
+			PDF: (&reports.PDF{Typst: d.Cfg.Reports.TypstBin}).RenderPDF}
 		svc := &reports.Service{DB: d.DB, Log: log, SyntheticAggregateRetention: d.Cfg.Synthetic.AggregateRetention}
 		sched := &reports.Scheduler{DB: d.DB, Log: log, Archive: archive}
 		return Wiring{

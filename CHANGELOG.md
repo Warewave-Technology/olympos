@@ -23,15 +23,22 @@ All notable changes to this project are documented here. The format follows
   alone with versioned templates, the same snapshot to the same bytes; status by area, the lead sentence and the
   Top actions come from fixed rules, never from a language model. Definitions are created through the UI in a
   later milestone; nothing is sent yet.
+- **Report PDFs** (milestone D). The same report as an A4 PDF in the light print palette, rendered by
+  [Typst](https://typst.app) from the snapshot alone, with the same text and numbers as the HTML. The same snapshot
+  gives the same PDF, byte for byte. The server image and the packages ship a pinned Typst
+  (`/usr/lib/olympos/bin/typst` on systemd; new config key `reports.typstBin`), and the fonts (Inter, Space
+  Grotesk, JetBrains Mono) are in the binary. Typst runs without network, without the server's environment and
+  with a time limit. The PDF is archived with the report (below); sending it comes in a later milestone.
 - **Signed archive of scheduled reports** (milestone E). Each generated report is signed and archived to its
   definition's archive destination under `reports/<definition id>/<period>/`: `report.json` (the snapshot),
-  `manifest.json` (the run, the period and the SHA-256 of the report; `pdf_sha256` is empty until reports have a
-  PDF) and `manifest.json.sig`, an ES256 signature with the new Key Vault key `olympos-report-signing`
+  `report.pdf`, `manifest.json` (the run, the period and the SHA-256 of `report.json` and `report.pdf`) and
+  `manifest.json.sig`, an ES256 signature with the new Key Vault key `olympos-report-signing`
   (`keyVault.reportSigningKeyName`). The objects carry `olympos-tier=report`; on S3 with Object Lock each is locked
   for the new `report` tier, `reports.archiveRetentionYears` (default 7 years), elsewhere a lifecycle rule keeps
   them (`reportDays` in `deploy/bicep/backup-storage.bicep`, a `report` rule in the S3 guide). An archived report
   is viewed from its archive only, after its signature and hashes verify, so it keeps its numbers whatever the data
-  does later; a changed report is not shown at all (`GET /api/v1/reports/runs/{id}/view`, global admins for now).
+  does later; a changed report is not shown at all (`GET /api/v1/reports/runs/{id}/view` and `…/pdf`, global admins for
+  now). A server without Typst cannot archive (the PDF is part of the signed report).
   New events `report.archive_failed` and `report.verification_failed`.
 
 ### Fixed
@@ -39,6 +46,9 @@ All notable changes to this project are documented here. The format follows
   the check now also fails on a lock constant left out of it.
 
 ### Upgrade notes
+- The server image grows by about 55 MB (amd64) and each package by about 25 MB, for Typst. A systemd install
+  with its own `config.yaml` (kept on upgrade) should add `reports: {typstBin: /usr/lib/olympos/bin/typst}`;
+  `check-config` warns until then. Nothing renders a PDF before reports are archived (a later milestone).
 - The first start back-fills `metrics_daily` from what the raw tables hold: all backup runs and restores, 400
   days of synthetic aggregates and runtime incidents, and the history of findings, change requests and grants,
   at most 25 months back. It runs once per source, on the leader, in the background. Existing scenarios become

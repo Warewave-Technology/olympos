@@ -106,6 +106,12 @@ func TestArchiveAndView(t *testing.T) {
 	now := ts("2026-11-09T09:00:00Z")
 	*arch = *archiver(db, e.KV, res, &now)
 	arch.Log = e.Log
+	// The PDF with the pinned Typst (none locally without it: then the run is
+	// archived without one, as a manifest may be).
+	pdf := reports.PDFForTest(t)
+	if pdf != nil {
+		arch.PDF = pdf.RenderPDF
+	}
 	backupWeek(r, 9, 1)
 	def := definition(r, "backups", "weekly", 1, "UTC", "all", ts("2026-11-03T00:00:00Z"))
 	r.exec(`UPDATE report_definitions SET archive_destination_id = $2 WHERE id = $1`, def, dest)
@@ -140,7 +146,7 @@ func TestArchiveAndView(t *testing.T) {
 		t.Fatal(err)
 	}
 	if m.Format != reports.ManifestFormat || m.RunID != run[0].id || m.Definition != def || m.Period.Start != "2026-11-02" ||
-		m.Period.Last != "2026-11-08" || m.DataSHA256 != run[0].sum || m.PDFSHA256 != "" || m.TemplateVersion != reports.TemplateVersion {
+		m.Period.Last != "2026-11-08" || m.DataSHA256 != run[0].sum || (m.PDFSHA256 != "") != (pdf != nil) || m.TemplateVersion != reports.TemplateVersion {
 		t.Fatalf("manifest %+v", m)
 	}
 	var sf reports.SignatureFile
@@ -152,8 +158,17 @@ func TestArchiveAndView(t *testing.T) {
 	if sf.Algorithm != "ES256" || sf.KeyID != a.keyID || e.KV.Verify(ctx, sf.KeyID, d[:], sig) != nil {
 		t.Fatalf("signature file %+v", sf)
 	}
-	if _, err := os.Stat(filepath.Join(dir, a.path, reports.ObjectPDF)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("a PDF without milestone D: %v", err)
+	if pdf != nil {
+		// report.pdf is the snapshot's PDF, byte for byte, and its hash is signed.
+		want, err := pdf.RenderPDF(ctx, mustDecode(t, run[0].snapshot))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := read(reports.ObjectPDF); !bytes.Equal(got, want) || m.PDFSHA256 != sha256Hex(got) {
+			t.Fatal("report.pdf is not the snapshot's PDF, or not the one the manifest names")
+		}
+	} else if _, err := os.Stat(filepath.Join(dir, a.path, reports.ObjectPDF)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a PDF without a renderer: %v", err)
 	}
 
 	// Change the data: a report made now for the same week counts the new
@@ -206,6 +221,52 @@ func TestArchiveAndView(t *testing.T) {
 	}
 	if code, _, _ := view(admin, uuid.NewString()); code != 404 {
 		t.Fatalf("unknown run: %d", code)
+	}
+
+	// The PDF is served only verified; a changed report.pdf is refused.
+	getPDF := func() (int, []byte) {
+		t.Helper()
+		resp, err := admin.HTTP.Get(e.Srv.URL + "/api/v1/reports/runs/" + run[0].id + "/pdf")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, b
+	}
+	if pdf == nil {
+		if code, _ := getPDF(); code != 404 {
+			t.Fatalf("pdf of a run archived without one: %d", code)
+		}
+	} else {
+		orig := read(reports.ObjectPDF)
+		if code, b := getPDF(); code != 200 || !bytes.Equal(b, orig) {
+			t.Fatalf("pdf: %d, %d bytes", code, len(b))
+		}
+		pp := filepath.Join(dir, a.path, reports.ObjectPDF)
+		changedPDF := bytes.Clone(orig)
+		changedPDF[len(changedPDF)/2] ^= 1
+		if err := os.Chmod(pp, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(pp, changedPDF, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := arch.Open(ctx, uuid.MustParse(run[0].id)); !errors.Is(err, reports.ErrArchiveRefused) || !strings.Contains(err.Error(), "pdf_sha256") {
+			t.Fatalf("changed report.pdf: %v", err)
+		}
+		if code, b := getPDF(); code != 409 || bytes.Contains(b, []byte("%PDF")) {
+			t.Fatalf("changed report.pdf served: %d", code)
+		}
+		if code, _, _ := view(admin, run[0].id); code != 409 {
+			t.Fatalf("a report with a changed PDF viewed: %d", code)
+		}
+		if err := os.WriteFile(pp, orig, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := arch.Open(ctx, uuid.MustParse(run[0].id)); err != nil {
+			t.Fatalf("the original PDF back: %v", err)
+		}
 	}
 
 	// Change report.json in the archive: refused, nothing shown, logged and
@@ -384,6 +445,7 @@ func TestArchiveS3ObjectLock(t *testing.T) {
 	now := ts("2026-12-01T09:00:00Z")
 	arch := archiver(db, kv, fixedArchive{s3}, &now)
 	arch.RetentionYears = 7
+	arch.PDF = fakePDF
 	sch := &reports.Scheduler{DB: db, Log: quiet(), Now: func() time.Time { return now }}
 	if err := sch.Tick(ctx); err != nil { // generated, not archived
 		t.Fatal(err)
@@ -407,7 +469,7 @@ func TestArchiveS3ObjectLock(t *testing.T) {
 		t.Fatalf("archive %+v", a)
 	}
 	until := a.generatedAt.AddDate(7, 0, 0)
-	for _, name := range []string{reports.ObjectReport, reports.ObjectManifest, reports.ObjectSignature} {
+	for _, name := range []string{reports.ObjectReport, reports.ObjectPDF, reports.ObjectManifest, reports.ObjectSignature} {
 		mode, got, err := rc.GetObjectRetention(ctx, bucket, pre+name, "")
 		if err != nil || mode == nil || *mode != minio.Compliance || got == nil || !got.Equal(until.UTC().Truncate(time.Second)) {
 			t.Errorf("%s: retention %v until %v (want %s), %v", name, mode, got, until.UTC(), err)
@@ -433,6 +495,7 @@ func TestArchiveRetriesThenFails(t *testing.T) {
 	r.exec(`UPDATE report_definitions SET archive_destination_id = $2 WHERE id = $1`, def, dest)
 	now := ts("2026-12-01T09:00:00Z")
 	arch := archiver(db, &secrets.LocalKeyVault{Dir: t.TempDir()}, failingArchive{}, &now)
+	arch.PDF = fakePDF
 	sch := &reports.Scheduler{DB: db, Log: quiet(), Now: func() time.Time { return now }, Archive: arch}
 	var first []byte
 	for i := 0; i < reports.MaxArchiveAttempts; i++ {
@@ -479,4 +542,23 @@ func (failingArchive) ForDestination(context.Context, uuid.UUID) (blob.Writer, e
 }
 func (failingArchive) ReaderFor(context.Context, uuid.UUID) (blob.Reader, error) {
 	return nil, errors.New("storage down")
+}
+
+// fakePDF is a deterministic stand-in for the Typst renderer.
+func fakePDF(_ context.Context, s *reports.Snapshot) ([]byte, error) {
+	return []byte("%PDF-1.7 report " + s.Report.RunID + "\n"), nil
+}
+
+func mustDecode(t *testing.T, b []byte) *reports.Snapshot {
+	t.Helper()
+	s, err := reports.DecodeSnapshot(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func sha256Hex(b []byte) string {
+	s := sha256.Sum256(b)
+	return hex.EncodeToString(s[:])
 }

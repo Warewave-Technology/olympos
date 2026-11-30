@@ -332,6 +332,44 @@ Code: `internal/reports` (`period.go`, `scheduler.go`, `collect.go`, `snapshot.g
 - **No API yet.** `reports.RenderRun` renders a stored run for tests; the archive view (E) and the UI (F) add the
   endpoints, behind `report-admin`.
 
+## PDF (milestone D, as built)
+
+Code: `internal/reports/pdf.go`, `templates/v1/*.typ`, `fonts/`.
+
+- **One view, two templates.** The PDF renders the same view of the snapshot as the HTML (`newView` in
+  `render.go`), so every string in it, numbers included, is formatted once. `TestPDFMatchesHTML` checks that every
+  text of each HTML page is on the same PDF page and that the two pages hold the same numbers; each section fits
+  one A4 page with the sample data (the test fails if one overflows). The Typst templates sit beside the HTML ones
+  in `templates/v1/` and share their version: a change to either is a new `TemplateVersion`.
+- **Data, never source.** The view goes to Typst as `data.json`, which `report.typ` reads with `json()`. Typst
+  shows a string as text and parses it only when it is passed to `eval`, so no escaping is needed and none is
+  done: a name like `#read("/etc/passwd")` or `*bold*` prints as typed (`TestPDFHostileNames`). The templates
+  call no `eval`, import no package, make no link, and read only `data.json` and `logo.svg`
+  (`TestPDFTemplatesAreClosed`). Technical values (JetBrains Mono) print without ligatures, so `//` or `->` in a
+  name is not drawn as one glyph.
+- **The subprocess.** Each rendering copies the version's templates, the fonts and `data.json` into a new
+  private temporary directory (0700) and runs `typst compile` with that directory as its root (no file outside
+  it can be read), `--ignore-system-fonts --ignore-embedded-fonts --font-path <dir>/fonts` (the PDF does not
+  depend on the host's fonts), empty package directories, an environment of `TZ=UTC` and a closed proxy only (no
+  credentials of the server, and a package download fails at once), and a one-minute limit (`PDF.Timeout`). The
+  directory is removed afterwards. The PDF is read back, at most 32 MiB. `TestPDFSandbox` covers each of these.
+- **Determinism.** `--creation-timestamp` is the snapshot's `generated_at`, so the same snapshot gives the same
+  PDF, byte for byte (`TestPDFDeterministic`), and its metadata dates the report, not the rendering.
+- **Fonts.** Inter 4.1 (Regular, SemiBold, Bold), Space Grotesk 2.0.0 (Bold) and JetBrains Mono 2.304 (Regular),
+  the static TTFs of the upstream releases, embedded in the server binary (about 1.6 MB) and subset into each PDF.
+  They are the web UI's families, under the SIL Open Font License 1.1: `TestFontLicences` checks each file
+  against `fonts/SHA256SUMS`, the licence in its name table and its licence text; the image and the packages ship
+  the licences in `/usr/share/doc/olympos-server/fonts/`. A character the fonts lack (Chinese, emoji) prints as a
+  box. That is also why the PDF is not PDF/A: Typst refuses such a character in PDF/A, and one name would stop the
+  report.
+- **Typst.** Version 0.15.1, the official static (musl) Linux builds, about 55 MB (amd64) and 45 MB (arm64)
+  unpacked. Typst publishes no checksum file, so `deploy/tools.env` pins the SHA-256 of each release archive (the
+  digests GitHub shows for the assets, checked against a download), and `scripts/fetch-typst.sh` verifies it for
+  the image, the packages (`fetch-tools.sh`) and the tests. The tests fetch the pinned Typst for the host
+  (Linux or macOS) into the user cache when it is not on `PATH`.
+- **API.** `PDF.RenderPDF(ctx, snapshot)` and `PDF.RenderRunPDF(ctx, q, runID)`, next to `RenderRun`. Milestone E
+  stores the PDF as `report.pdf` and puts its SHA-256 (`pdf_sha256`) in the signed manifest; G attaches it.
+
 ## Sign and archive (milestone E, as built)
 
 Code: `internal/reports` (`archive.go`, `archive_api.go`), migration `00039_report_archive.sql`. Decisions 7, 8
@@ -350,15 +388,20 @@ and 13; spec §4 steps 4 and 6.
   ```json
   {"format": "olympos.report.manifest/v1", "run_id": "…", "definition": "…",
    "period": {"start": "2026-11-01", "last": "2026-11-30"},
-   "data_sha256": "…", "pdf_sha256": "", "template_version": "1", "generated_at": "2026-12-01T05:30:00Z"}
+   "data_sha256": "…", "pdf_sha256": "…", "template_version": "1", "generated_at": "2026-12-01T05:30:00Z"}
   ```
 
   The signature covers the SHA-256 of `manifest.json` **as stored**, not a canonical form: the manifest is made once,
   kept in `report_runs.manifest` and written as it is, so nothing re-encodes it, and a retry writes the same bytes.
   `manifest.json.sig` is `{"alg": "ES256", "key_id": "<name>/<version>", "signature": "<r||s, base64>"}`.
-- **The PDF.** `pdf_sha256` is part of the format. Until milestone D renders a PDF (`Archiver.PDF`, a function of
-  the snapshot that must give the same bytes for the same snapshot) runs are archived without `report.pdf` and with
-  `pdf_sha256` empty; a manifest signed before then stays without a PDF.
+- **The PDF.** `Archiver.PDF` is `(*PDF).RenderPDF` (milestone D): the archive renders the snapshot's PDF, stores it
+  as `report.pdf` and signs its SHA-256 as `pdf_sha256`. D's PDF is byte for byte the same for the same snapshot, so
+  a retry renders it again and checks it against the signed hash. A server whose Typst does not run cannot archive
+  (the attempt fails, then `report.archive_failed`): the PDF is part of what is signed, never left out silently. A
+  manifest with an empty `pdf_sha256` (an archiver without a renderer, as in tests) has no `report.pdf`, and one
+  found next to it is refused. **No signature line in the PDF [Claude Code's choice, milestone E; owner may overrule].** The PDF cannot carry its own
+  hash, and the key version is known only after signing; a line with the data hash would change template v1 for
+  what the manifest beside it already proves. F or G can add one in a new template version.
 - **The archive.** `report_definitions.archive_destination_id` (NULL: not archived, nothing to view; a destination
   in use cannot be deleted). The scheduler's leader archives each generated run of such a definition: it signs the
   manifest and stores it with the destination, the path and the lock date before uploading anything; writes
@@ -378,11 +421,12 @@ and 13; spec §4 steps 4 and 6.
   names this run, definition and period; and the SHA-256 of `report.json` (and of `report.pdf`, when it names one)
   matches it and the run's `data_sha256`. A refusal is logged and emits `report.verification_failed`, once per run and
   day; a destination or vault that does not answer is not a refusal (the view says so, no event). The endpoint is
-  `GET /api/v1/reports/runs/{id}/view` (HTML, a sandboxing Content-Security-Policy), for global admins until
-  milestone F adds `report-admin`, the UI and the *signature verified* column.
+  `GET /api/v1/reports/runs/{id}/view` (HTML, a sandboxing Content-Security-Policy) and `…/pdf` (the archived
+  `report.pdf`, verified the same way), for global admins until milestone F adds `report-admin`, the UI and the
+  *signature verified* column.
 - **Left for later milestones.** F: the editor's archive destination (and whether it is required), the Archive tab,
   a retry of a failed archive (`archive_status` back to `pending`), the view in the UI. G: deliver a run once it is
-  archived (or when its definition has no archive destination); the email's link to the archive. H: the archive in
+  archived (or when its definition has no archive destination); the email's link to the archive; attach the archived, verified PDF rather than a new rendering. H: the archive in
   the lab e2e (Object Lock bucket) and the independent review.
 
 ## Milestones

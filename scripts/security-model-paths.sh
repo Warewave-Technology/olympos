@@ -50,6 +50,7 @@ paths=(
   internal/reports/snapshot.go
   internal/reports/summary.go
   internal/reports/render.go
+  internal/reports/pdf.go
   internal/reports/templates
   internal/reports/archive.go
   internal/reports/archive_api.go

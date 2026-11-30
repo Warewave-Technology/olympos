@@ -49,6 +49,11 @@ Tests that need Docker skip without it, or fail with `OLYMPOS_REQUIRE_DOCKER=1`.
 even then: CI's release-build job sets it, since the dev-build job runs the same Docker tests and what differs
 between the builds is not in them.
 
+The report PDF tests (`internal/reports`) run the pinned Typst of `deploy/tools.env`: `$OLYMPOS_TYPST`, `typst` on
+`PATH` when it is that version, or else they fetch it once with `scripts/fetch-typst.sh` into the user cache
+directory (`~/.cache/olympos-test` on Linux), checksum-verified. Without the network they skip, except in CI
+(`$CI` set), where they fail.
+
 `internal/testutil.DB(t)` creates a fresh migrated database per test. `internal/apitest` starts the full HTTP
 API with dev login: `e := apitest.New(t, apitest.Options{Modules: ...}); c := e.Login(e.Principal("ada", "Member", "operator@env=prod"))`.
 `e.LogBuf` holds redacted logs for canary-secret checks.
@@ -104,7 +109,7 @@ writer, whose `SetTags` rewrites the tags of stored backups), sign-in and author
 `templates/config.yaml`, which settles the sign-in mode), the agent chart's RBAC templates (`clusterrole.yaml`, `bench.yaml`), or its runtime detection templates
 (`runtime.yaml`, the privileged Falco DaemonSet and the agent's Role; `_runtime-config.tpl`, what Falco emits and
 which runtime sockets it may use), or what a scheduled report holds and shows, which reaches people without an
-Olympos login (`internal/reports/collect.go`, `snapshot.go`, `summary.go`, `render.go` and `templates/`), and
+Olympos login (`internal/reports/collect.go`, `snapshot.go`, `summary.go`, `render.go`, `pdf.go` and `templates/`), and
 how a report is signed, archived and verified (`internal/reports/archive.go`, `archive_api.go`, the write-once trigger
 of `internal/store/migrations/00039_report_archive.sql`, and `deploy/bicep/keyvault.bicep`, which grants the
 server its signing keys).

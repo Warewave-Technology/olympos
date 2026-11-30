@@ -33,7 +33,7 @@ below. It then checks that these files exist: `listen.tlsCertFile`, `listen.tlsK
 `gateway.tlsCertFile`, `gateway.tlsKeyFile`, `ingest.tlsCertFile`, `ingest.tlsKeyFile`,
 `database.passwordFile`, `targetTLS.caBundleFile`. It loads
 the `listen` key pair, and looks up `audit.kubescapeBin`, `audit.polarisBin` and `security.trivyBin`
-on `PATH` (and `backup.clickhouseClient`, with a warning only), parses the `targetTLS.caBundleFile` and
+on `PATH` (and `backup.clickhouseClient` and `reports.typstBin`, with a warning only), parses the `targetTLS.caBundleFile` and
 `backup.storageCABundleFile` certificates and the `keyVault.references` rules. With
 `-db` it also builds the Key Vault client, resolves `database.dsnRef`, connects to the database and checks
 that the `pgcrypto` extension is available, reads the
@@ -352,10 +352,11 @@ Test runs are kept for 7 days and alerts forever; neither is configurable.
 
 ### `reports`
 
-Scheduled reports ([design](design/scheduled-reports.md)).
+[Scheduled reports](design/scheduled-reports.md) (v0.6).
 
 | Key | Type | Default | Required | Description |
 |---|---|---|---|---|
+| `reports.typstBin` | string | `typst` | no | The [Typst](https://typst.app) binary that renders the report PDFs. Path or name on `PATH`; the image and the packages ship the pinned binary (`/usr/lib/olympos/bin/typst` on systemd). It runs with no network, none of the server's environment, a one-minute limit, and only the report's templates, its data and the fonts in the server binary, in a private temporary directory. Missing: `check-config` warns, the server starts, and report PDFs fail with a clear message. |
 | `reports.archiveRetentionYears` | int | `7` | no | The `report` tier: where an archive destination locks objects (S3 Object Lock), each archived report's objects are locked this many years from the report's generation. Keep the tier's lifecycle rule at least as long ([install › Archived scheduled reports](install.md#archived-scheduled-reports)). Between 1 and 100. A change applies to reports archived after it. |
 
 ### Validation errors
@@ -590,7 +591,7 @@ variables that the chart renders; the chart has no `extraEnv`.
 | `PATH` | Used to find `kubescape`, `polaris`, `trivy` (when not absolute paths) and the fallback `pg_dump`. |
 
 Child processes (trivy, kubescape, polaris) see only the variables above, never the full server
-environment. `OLYMPOS_TEST_PG_DSN`, `OLYMPOS_REQUIRE_DB` and `OLYMPOS_REQUIRE_DOCKER` are for the test suite
+environment. Typst (report PDFs) sees none of them. `OLYMPOS_TEST_PG_DSN`, `OLYMPOS_REQUIRE_DB` and `OLYMPOS_REQUIRE_DOCKER` are for the test suite
 only.
 
 ### Agent
@@ -672,6 +673,8 @@ olympos:
   security:
     trivyBin: /usr/lib/olympos/bin/trivy
     trivyCacheDir: /var/lib/olympos/trivy-cache
+  reports:
+    typstBin: /usr/lib/olympos/bin/typst
 ```
 
 Behind a reverse proxy the UI listens on `:8080`; with more than one proxy in front, set

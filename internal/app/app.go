@@ -193,6 +193,9 @@ func CheckConfig(cfgPath string, db bool) error {
 	if _, err := exec.LookPath(cfg.Backup.ClickHouseClient); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: backup.clickhouseClient (%s): %v; restores of ClickHouse backups will fail\n", cfg.Backup.ClickHouseClient, err)
 	}
+	if _, err := exec.LookPath(cfg.Reports.TypstBin); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: reports.typstBin (%s): %v; report PDFs will fail\n", cfg.Reports.TypstBin, err)
+	}
 	// What the server checks at start without the network: the target and
 	// storage CA bundles' contents and the kv:// reference rules.
 	if len(problems) == 0 {

@@ -7,7 +7,7 @@ package reports
 // <prefix>/reports/<definition-id>/<period start>_<period last>/:
 //
 //	report.json        the stored snapshot, byte for byte
-//	report.pdf         the PDF, once milestone D renders one (Archiver.PDF)
+//	report.pdf         the PDF (Archiver.PDF, pdf.go)
 //	manifest.json      Manifest: the run, its period and the SHA-256 of both
 //	manifest.json.sig  the ES256 signature of manifest.json (SignatureFile)
 //
@@ -158,17 +158,13 @@ func CheckKeyID(keyID, trusted string) error {
 		return err
 	}
 	if trusted == "" || !strings.EqualFold(name, trusted) {
-		return fmt.Errorf("signed by key %q, not by the report signing key %q", clip(name), clip(trusted))
+		return fmt.Errorf("signed by key %q, not by the report signing key %q", clip80(name), clip80(trusted))
 	}
 	return nil
 }
 
-func clip(s string) string {
-	if len(s) > 80 {
-		return s[:80] + "…"
-	}
-	return s
-}
+// clip80 shortens a value read from storage for an error message.
+func clip80(s string) string { return clip(s, 80) }
 
 func sha256Hex(b []byte) string {
 	s := sha256.Sum256(b)
@@ -216,10 +212,10 @@ func VerifyArchive(ctx context.Context, kv secrets.KeyVault, keyName string, wan
 	}
 	var sf SignatureFile
 	if err := decodeStrict(f.Signature, &sf); err != nil {
-		return refuse("%s: %s", ObjectSignature, clip(err.Error()))
+		return refuse("%s: %s", ObjectSignature, clip80(err.Error()))
 	}
 	if sf.Algorithm != "ES256" {
-		return refuse("%s: algorithm %q, want ES256", ObjectSignature, clip(sf.Algorithm))
+		return refuse("%s: algorithm %q, want ES256", ObjectSignature, clip80(sf.Algorithm))
 	}
 	if err := CheckKeyID(sf.KeyID, keyName); err != nil {
 		return refuse("%s: %s", ObjectSignature, err)
@@ -241,17 +237,17 @@ func VerifyArchive(ctx context.Context, kv secrets.KeyVault, keyName string, wan
 	}
 	var m Manifest
 	if err := decodeStrict(f.Manifest, &m); err != nil {
-		return refuse("%s: %s", ObjectManifest, clip(err.Error()))
+		return refuse("%s: %s", ObjectManifest, clip80(err.Error()))
 	}
 	switch {
 	case m.Format != ManifestFormat:
-		return refuse("manifest format %q, want %s", clip(m.Format), ManifestFormat)
+		return refuse("manifest format %q, want %s", clip80(m.Format), ManifestFormat)
 	case m.RunID != want.RunID.String():
-		return refuse("the manifest of run %s, not of run %s", clip(m.RunID), want.RunID)
+		return refuse("the manifest of run %s, not of run %s", clip80(m.RunID), want.RunID)
 	case m.Definition != want.Definition.String():
-		return refuse("the manifest of definition %s, not of %s", clip(m.Definition), want.Definition)
+		return refuse("the manifest of definition %s, not of %s", clip80(m.Definition), want.Definition)
 	case m.Period.Start != want.PeriodStart || m.Period.Last != want.PeriodLast:
-		return refuse("the manifest of period %s to %s, not %s to %s", clip(m.Period.Start), clip(m.Period.Last), want.PeriodStart, want.PeriodLast)
+		return refuse("the manifest of period %s to %s, not %s to %s", clip80(m.Period.Start), clip80(m.Period.Last), want.PeriodStart, want.PeriodLast)
 	case m.DataSHA256 != sha256Hex(f.Report):
 		return refuse("%s does not match the manifest's data_sha256", ObjectReport)
 	case m.DataSHA256 != want.DataSHA256:
@@ -263,7 +259,7 @@ func VerifyArchive(ctx context.Context, kv secrets.KeyVault, keyName string, wan
 	}
 	snap, err := DecodeSnapshot(f.Report)
 	if err != nil {
-		return refuse("%s: %s", ObjectReport, clip(err.Error()))
+		return refuse("%s: %s", ObjectReport, clip80(err.Error()))
 	}
 	if snap.Report.RunID != want.RunID.String() || snap.TemplateVersion != m.TemplateVersion {
 		return refuse("%s is of another run or template version", ObjectReport)
@@ -288,11 +284,12 @@ type Archiver struct {
 	// RetentionYears is the report tier (default
 	// DefaultArchiveRetentionYears).
 	RetentionYears int
-	// PDF renders a snapshot's PDF (milestone D). nil: runs are archived
-	// without one and pdf_sha256 is "". It must give the same bytes for the
-	// same snapshot: a retry renders again and checks them against the
-	// signed hash.
-	PDF func(*Snapshot) ([]byte, error)
+	// PDF renders a snapshot's PDF ((*PDF).RenderPDF). nil: runs are
+	// archived without one and pdf_sha256 is "". It must give the same
+	// bytes for the same snapshot: a retry renders again and checks them
+	// against the signed hash. A PDF that cannot be rendered (no Typst)
+	// fails the attempt, like a storage error.
+	PDF func(context.Context, *Snapshot) ([]byte, error)
 	Log *slog.Logger
 	// Now is the clock (time.Now when nil).
 	Now func() time.Time
@@ -423,7 +420,7 @@ func (a *Archiver) archive(ctx context.Context, p pending) error {
 	}
 	var pdf []byte
 	if a.PDF != nil {
-		if pdf, err = a.PDF(snap); err != nil {
+		if pdf, err = a.PDF(ctx, snap); err != nil {
 			return fmt.Errorf("render the PDF: %w", err)
 		}
 	}
@@ -437,7 +434,7 @@ func (a *Archiver) archive(ctx context.Context, p pending) error {
 		return fmt.Errorf("the stored manifest: %w", err)
 	}
 	if m.PDFSHA256 == "" {
-		pdf = nil // signed before PDFs were rendered
+		pdf = nil // signed without a PDF
 	} else if pdf == nil || sha256Hex(pdf) != m.PDFSHA256 {
 		return errors.New("the PDF rendered now is not the one the manifest names: PDF rendering must be deterministic")
 	}
@@ -472,7 +469,7 @@ func (a *Archiver) archive(ctx context.Context, p pending) error {
 	}
 	want := Expected{RunID: p.id, Definition: p.def, PeriodStart: p.start.Format(time.DateOnly), PeriodLast: p.last.Format(time.DateOnly),
 		DataSHA256: p.dataSHA, Manifest: p.manifest}
-	if _, _, err := a.readVerified(ctx, p.dest, p.path, want, m.PDFSHA256 != ""); err != nil {
+	if _, _, _, err := a.readVerified(ctx, p.dest, p.path, want, m.PDFSHA256 != ""); err != nil {
 		if errors.Is(err, ErrArchiveRefused) {
 			a.refused(ctx, p.id, p.def, err)
 		}
@@ -567,10 +564,10 @@ func readObject(ctx context.Context, r blob.Reader, p string, max int64) ([]byte
 }
 
 // readVerified reads a run's archived objects and verifies them.
-func (a *Archiver) readVerified(ctx context.Context, dest uuid.UUID, dir string, want Expected, withPDF bool) (*Manifest, *Snapshot, error) {
+func (a *Archiver) readVerified(ctx context.Context, dest uuid.UUID, dir string, want Expected, withPDF bool) (*Manifest, *Snapshot, []byte, error) {
 	r, err := a.Blob.ReaderFor(ctx, dest)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	var f ArchivedFiles
 	for _, o := range []struct {
@@ -588,10 +585,14 @@ func (a *Archiver) readVerified(ctx context.Context, dest uuid.UUID, dir string,
 			continue
 		}
 		if *o.into, err = readObject(ctx, r, dir+o.name, o.max); err != nil {
-			return nil, nil, fmt.Errorf("read %s: %w", o.name, err)
+			return nil, nil, nil, fmt.Errorf("read %s: %w", o.name, err)
 		}
 	}
-	return VerifyArchive(ctx, a.KV, a.KeyName, want, f)
+	m, snap, err := VerifyArchive(ctx, a.KV, a.KeyName, want, f)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return m, snap, f.PDF, nil
 }
 
 // refused logs a refused archive and emits report.verification_failed, once
@@ -604,7 +605,7 @@ func (a *Archiver) refused(ctx context.Context, runID, def uuid.UUID, cause erro
 		Key:     notify.ReportVerificationFailed + ":" + runID.String() + ":" + day,
 		Title:   "An archived report does not verify: it was changed, or is not the run's",
 		Link:    "/reports?run=" + runID.String(),
-		Fields:  map[string]string{"reason": clip(strings.TrimPrefix(cause.Error(), ErrArchiveRefused.Error()+": "))},
+		Fields:  map[string]string{"reason": clip80(strings.TrimPrefix(cause.Error(), ErrArchiveRefused.Error()+": "))},
 		Payload: map[string]any{"run_id": runID.String(), "definition_id": def.String()},
 	}); err != nil {
 		a.Log.Error("emit report.verification_failed", "run_id", runID, "err", err)
@@ -615,6 +616,8 @@ func (a *Archiver) refused(ctx context.Context, runID, def uuid.UUID, cause erro
 type Archived struct {
 	Manifest *Manifest
 	Snapshot *Snapshot
+	// PDF is the archived report.pdf, nil when the manifest names none.
+	PDF []byte
 	// KeyID is the key version that signed the manifest.
 	KeyID string
 	// Path is the archive directory on Destination.
@@ -652,14 +655,14 @@ func (a *Archiver) Open(ctx context.Context, runID uuid.UUID) (*Archived, error)
 	want.PeriodStart, want.PeriodLast = start.Format(time.DateOnly), last.Format(time.DateOnly)
 	var m Manifest
 	withPDF := decodeStrict(want.Manifest, &m) == nil && m.PDFSHA256 != ""
-	man, snap, err := a.readVerified(ctx, *dest, out.Path, want, withPDF)
+	man, snap, pdf, err := a.readVerified(ctx, *dest, out.Path, want, withPDF)
 	if err != nil {
 		if errors.Is(err, ErrArchiveRefused) {
 			a.refused(ctx, runID, want.Definition, err)
 		}
 		return nil, err
 	}
-	out.Manifest, out.Snapshot, out.Destination = man, snap, *dest
+	out.Manifest, out.Snapshot, out.PDF, out.Destination = man, snap, pdf, *dest
 	if lockUntil != nil {
 		out.LockUntil = *lockUntil
 	}

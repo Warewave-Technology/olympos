@@ -190,8 +190,12 @@ type Server struct {
 
 	Synthetic Synthetic `yaml:"synthetic"`
 
-	// Reports configures scheduled reports (docs/design/scheduled-reports.md).
+	// Reports: scheduled reports (docs/design/scheduled-reports.md).
 	Reports struct {
+		// TypstBin renders the report PDFs (default "typst" on PATH; the
+		// image and the packages ship the pinned binary). Missing: the
+		// server still starts and report PDFs fail with a clear message.
+		TypstBin string `yaml:"typstBin"`
 		// ArchiveRetentionYears is the report tier: how long an archived
 		// report's objects are locked where the destination locks objects
 		// (default 7). Keep the tier's lifecycle rule at least as long.
@@ -467,6 +471,7 @@ func (c *Server) defaults() {
 	def(&c.Audit.PolarisBin, "polaris")
 	def(&c.Security.TrivyBin, "trivy")
 	def(&c.Security.TrivyCacheDir, "/var/cache/trivy")
+	def(&c.Reports.TypstBin, "typst")
 	if c.Backup.GlobalConcurrency == 0 {
 		c.Backup.GlobalConcurrency = 4
 	}
