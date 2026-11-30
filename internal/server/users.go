@@ -71,6 +71,8 @@ func (s *Server) userError(w http.ResponseWriter, r *http.Request, err error) {
 		httpx.Error(w, http.StatusConflict, "This is the last active admin with scope all. Make someone else admin first.")
 	case errors.Is(err, localauth.ErrState):
 		httpx.Error(w, http.StatusConflict, "The user's state does not allow this; reload and try again.")
+	case errors.Is(err, localauth.ErrFactors):
+		httpx.Error(w, http.StatusUnprocessableEntity, err.Error())
 	default:
 		s.signInError(w, r, err)
 	}

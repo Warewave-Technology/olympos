@@ -28,7 +28,9 @@ Switching later: `olympos-server auth set-mode local|entra` checks that the new 
 sign in, lists who stops being authorized, and with `--yes` writes the setting (systemd installs; with
 Helm, change `olympos.auth.mode` in your values). Nothing is deleted: the other mode's grants stay, shown as
 *inactive · other sign-in mode*, and work again if you switch back. The server records the switch
-(`auth.mode_changed`) at its next start.
+(`auth.mode_changed`) at its next start. Change and restore requests still pending from the old mode cannot be
+approved or rejected in the new one (one person may hold an account in each); they expire at their usual
+time, and their makers open them again.
 
 ### The first local admin
 
@@ -157,6 +159,22 @@ ingress: {enabled: true, className: nginx, host: olympos.contoso.internal, tlsSe
 ```bash
 helm upgrade --install olympos deploy/helm/olympos-server -n olympos --create-namespace -f values.yaml
 ```
+
+### Client addresses behind a proxy
+
+Olympos records the client's address in sessions and the activity log, and limits sign-in attempts per
+address. Each proxy or ingress in front of the UI appends the address it received the request from to
+`X-Forwarded-For`; Olympos takes the entry that the outermost of them added, counting
+`olympos.listen.trustedProxyHops` entries from the right, and ignores what a client wrote there itself.
+
+- One ingress or reverse proxy (the chart's `ingress`, or nginx, Caddy or Traefik on a VM): the default, 1.
+- Two layers, for example Azure Front Door or Application Gateway in front of the ingress: set 2.
+- Nothing in front (`kubectl port-forward`, a LoadBalancer straight to the Service): set 0, so the TCP peer
+  is used. A server that terminates TLS itself (`listen.tlsCertFile`) defaults to 0.
+
+Anyone who reaches the UI port without passing the proxies can write their own `X-Forwarded-For`, so keep that
+port reachable only from them: the chart's Service is `ClusterIP`, and a NetworkPolicy can admit only the
+ingress controller.
 
 The gateway (`:8443`) is exposed by an internal LoadBalancer by default. Its TLS certificate is
 issued by Olympos's internal CA for the host of `agentGatewayURL` (agents pin that CA); set

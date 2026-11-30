@@ -3,6 +3,7 @@ package localauth
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -223,6 +224,53 @@ func TestIPLimiter(t *testing.T) {
 	now = now.Add(time.Hour)
 	if !l.Allow("10.0.0.1") {
 		t.Fatal("an hour later the address may try again")
+	}
+}
+
+// Review v0.5 #7: an IPv6 client is one /64, and the limiter keeps at most
+// Max addresses, dropping the least recently seen first.
+func TestIPLimiterBounds(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	l := NewIPLimiter()
+	l.Now = func() time.Time { return now }
+	for i := range 20 {
+		if !l.Allow(fmt.Sprintf("2001:db8:1:2::%x", i+1)) {
+			t.Fatalf("attempt %d from the /64 refused", i+1)
+		}
+	}
+	if l.Allow("2001:db8:1:2:ffff::1") {
+		t.Fatal("a 21st address of the same /64 is allowed")
+	}
+	if !l.Allow("2001:db8:1:3::1") || !l.Allow("::ffff:10.0.0.1") {
+		t.Fatal("another /64 or an IPv4 address is limited")
+	}
+
+	l = &IPLimiter{PerMinute: 20, PerHour: 200, Max: 100, Now: func() time.Time { return now }}
+	for range 20 {
+		l.Allow("192.0.2.1")
+	}
+	for i := range 99 {
+		now = now.Add(time.Millisecond)
+		l.Allow(fmt.Sprintf("10.0.%d.%d", i/250, i%250))
+	}
+	if l.Allow("192.0.2.1") {
+		t.Fatal("the full limiter forgot an address it had room for")
+	}
+	for i := range 10_000 {
+		now = now.Add(time.Millisecond)
+		l.Allow(fmt.Sprintf("10.1.%d.%d", i/250, i%250))
+	}
+	if n := l.size(); n > 100 {
+		t.Fatalf("the limiter keeps %d addresses, want at most 100", n)
+	}
+	if !l.Allow("192.0.2.1") {
+		t.Fatal("the least recently seen address was not dropped for 10,000 others")
+	}
+	// Expired addresses go without a full walk.
+	now = now.Add(2 * time.Hour)
+	l.Allow("198.51.100.1")
+	if n := l.size(); n != 1 {
+		t.Fatalf("after an hour: %d addresses, want 1", n)
 	}
 }
 

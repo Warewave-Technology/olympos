@@ -7,8 +7,24 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Security
-- Runtime detection: findings 2, 3, 4, 5, 15, 16, 19 and 23 of the independent review
-  ([docs/security-review-v0.5.md](docs/security-review-v0.5.md)).
+- **Local accounts and sign-in: findings 1, 6–9 and 20 of the
+  [v0.5 security review](docs/security-review-v0.5.md)** ([#141](https://github.com/Warewave-Technology/olympos/pull/141)).
+  - The account page refuses a locked account before it checks the password or the code, counts every failure
+    toward the lockout and answers one message for both, so a stolen session is no oracle for either factor. It
+    locks the user's row while it checks the code, so a code is accepted once even when requests race.
+  - The client's address behind a proxy is the `X-Forwarded-For` entry that the outermost trusted proxy added,
+    counted from the right (`listen.trustedProxyHops`, default 1, or 0 with `listen.tlsCertFile`), not the
+    leftmost one that the client chooses. It applies to the per-address sign-in limit, sessions and the activity
+    log. **With more than one proxy in front, for example Application Gateway before the ingress, set
+    `listen.trustedProxyHops: 2`**; with nothing in front and no `tlsCertFile`, set 0.
+  - The per-address limiter keeps at most 10,000 addresses, the least recently seen dropped first, and counts
+    an IPv6 client as its /64.
+  - A guest's admin grant, made by typed object ID without Graph or held by a member who became a guest later,
+    gives no admin and does not count as the last admin (in Settings › Access and in `auth set-mode`).
+  - A change or restore request opened under the other sign-in mode cannot be approved or rejected: one
+    person may hold a principal of each. It expires at its usual time.
+- **Runtime detection: findings 2–5, 15, 16 and 19, and part of 23, of the
+  [v0.5 security review](docs/security-review-v0.5.md)** ([#142](https://github.com/Warewave-Technology/olympos/pull/142)).
   - One workload may send a tenth of the per-minute cap, and the first event of each rule in each workload in a
     minute is sent even over the cap, so a noisy workload no longer hides the rest of its cluster.
   - The agent's read-only API proxy refuses pod logs: Falco's log holds raw command lines.

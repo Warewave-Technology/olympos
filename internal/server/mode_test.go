@@ -182,3 +182,36 @@ func TestEntraWithoutGraph(t *testing.T) {
 		t.Fatalf("typed principal: %s %s %q", issuer, subject, name)
 	}
 }
+
+// Review v0.5 #8: without Graph a grant by typed object ID carries no user
+// type. If the person signs in as a guest, the admin grant gives them no
+// admin, and it does not count as the admin that remains.
+func TestGuestAdminWithoutGraph(t *testing.T) {
+	e := apitest.New(t, apitest.Options{Directory: noGraph{}})
+	ap := e.Principal("admin", "Member", "admin")
+	admin := e.Login(ap)
+	oid := "4d1c2a9e-0000-4000-8000-00000000beef"
+	if code := admin.Do("POST", "/api/v1/grants", map[string]any{"object_id": oid, "roles": []string{"admin"}, "scope": "all"}, nil); code != http.StatusCreated {
+		t.Fatalf("grant by typed object ID: %d", code)
+	}
+	// What the callback does at the guest's first sign-in.
+	guest, err := authz.UpsertPrincipal(context.Background(), e.DB, authz.Principal{TenantID: apitest.TenantID, ObjectID: oid,
+		UPN: "eve_fabrikam.com#EXT#@contoso.onmicrosoft.com", DisplayName: "Eve", UserType: "Guest", AccountEnabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := e.Login(guest)
+	if code := g.Do("POST", "/api/v1/grants", map[string]any{"object_id": "4d1c2a9e-0000-4000-8000-00000000cafe", "roles": []string{"admin"}, "scope": "all"}, nil); code != http.StatusForbidden {
+		t.Fatalf("the guest grants admin: %d, want 403", code)
+	}
+	if code := g.Do("GET", "/api/v1/me", nil, nil); code != http.StatusOK {
+		t.Fatalf("the guest keeps read: %d", code)
+	}
+	var id string
+	if err := e.DB.QueryRow(context.Background(), `SELECT id FROM grants WHERE principal_id = $1 AND role = 'admin'`, ap.ID).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if code := admin.Do("DELETE", "/api/v1/grants/"+id, nil, nil); code != http.StatusConflict {
+		t.Fatalf("revoking the last member admin while a guest holds admin: %d, want 409", code)
+	}
+}

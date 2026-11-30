@@ -60,9 +60,17 @@ func TestDecideRule(t *testing.T) {
 		t.Fatalf("same principal ID: %+v", de)
 	}
 	twin := maker
-	twin.ID, twin.Issuer, twin.Subject = uuid.New(), authz.IssuerLocal, maker.ObjectID
+	twin.ID, twin.Subject = uuid.New(), "another-subject"
 	if err := DecideRule(subject(twin), maker, true, exp, now, true, what); err != nil {
 		t.Fatalf("another principal decides: %v", err)
+	}
+	// A request opened under the other sign-in mode is decided by nobody:
+	// one person may hold a principal of each issuer (review v0.5 #9).
+	local := principal("ada", "Member")
+	local.Issuer, local.Subject = authz.IssuerLocal, uuid.NewString()
+	de = denyOf(t, DecideRule(subject(local), maker, true, exp, now, true, what))
+	if !de.Conflict || !strings.Contains(de.Reason, "sign-in mode") || !strings.Contains(de.Reason, what) {
+		t.Fatalf("maker of the other issuer: %+v", de)
 	}
 	// Guests never decide, by user type or by #EXT# UPN, even when allowed.
 	for _, g := range []authz.Principal{guest, extGuest} {

@@ -114,6 +114,7 @@ Durations take Go's form (`90m`, `8h`) or whole days (`90d`).
 | `listen.metrics` | string | `:9090` | no | `/metrics`, `/healthz`, `/readyz`. The ingest endpoint adds `olympos_ingest_requests_total`, `olympos_ingest_bytes_total`, `olympos_ingest_refused_total`, `olympos_ingest_stops_total` (sessions stopped before their run ended, by reason) and `olympos_ingest_runs`. |
 | `listen.tlsCertFile` | path | — | no | Serve the UI over HTTPS directly (no ingress or proxy). Set together with `tlsKeyFile`. Reloaded on `SIGHUP`. |
 | `listen.tlsKeyFile` | path | — | no | Key for `tlsCertFile`. |
+| `listen.trustedProxyHops` | int | `1`, or `0` with `tlsCertFile` | no | Proxies in front of the UI that append to `X-Forwarded-For`, 0 to 10. The client's address is the entry the outermost one added, counted from the right; `0` uses the TCP peer. Set `0` when nothing is in front, `2` for two layers ([Client addresses behind a proxy](install.md#client-addresses-behind-a-proxy)). |
 
 ### `entra`
 
@@ -663,8 +664,8 @@ olympos:
     trivyCacheDir: /var/lib/olympos/trivy-cache
 ```
 
-Behind a reverse proxy the UI listens on `:8080`. To serve HTTPS directly, add `listen.tlsCertFile` and
-`listen.tlsKeyFile`.
+Behind a reverse proxy the UI listens on `:8080`; with more than one proxy in front, set
+`listen.trustedProxyHops`. To serve HTTPS directly, add `listen.tlsCertFile` and `listen.tlsKeyFile`.
 
 ### Minimal Helm values
 
