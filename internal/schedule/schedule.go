@@ -128,11 +128,15 @@ const (
 	// LockReportsRollup: the nightly metrics rollup of scheduled reports
 	// (metrics_daily).
 	LockReportsRollup int64 = 0x4f4c59b0
+	// LockReportsScheduler: the scheduled reports' runs (report_runs).
+	LockReportsScheduler int64 = 0x4f4c59b1
 )
 
-// AllLocks lists every key (for the uniqueness test).
+// AllLocks lists every key (for the uniqueness test, which also checks that
+// every Lock constant above is in it).
 var AllLocks = []int64{LockBackupScheduler, LockAuditScheduler, LockMaintenance, LockSASExpiry, LockBackupClaim, LockVaults, LockScanner, LockSelfBackup, LockRestores,
-	LockSyntheticScheduler, LockSyntheticAlerts, LockSyntheticMaintenance, LockRuntimeMaintenance, LockReportsRollup}
+	LockSyntheticScheduler, LockSyntheticAlerts, LockSyntheticMaintenance, LockRuntimeMaintenance, LockLocalUsers, LockReportsRollup,
+	LockReportsScheduler}
 
 // RunLeader runs tick every interval while holding the advisory lock. Only
 // one replica holds it at a time; others retry each interval.

@@ -71,6 +71,13 @@ signin=$(git rev-parse --short HEAD)
 git tag v1.3.2
 expect fail v1.3.2 "$signin"
 
+# What a scheduled report holds (decision 13 of the reports design) is on the list.
+git tag v1.3.3-rc.1
+change internal/reports/templates/v1/report.html
+report=$(git rev-parse --short HEAD)
+git tag v1.3.3
+expect fail v1.3.3 "$report"
+
 # No RC at all.
 change deploy/helm/olympos-agent/templates/clusterrole.yaml
 git tag v1.4.0

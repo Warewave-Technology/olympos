@@ -1,7 +1,10 @@
-// Package reports holds what scheduled reports (docs/design/scheduled-reports.md,
-// issue #105) are computed from: the nightly rollup of the raw tables into
-// metrics_daily (rollup.go, sources.go) and the metric definitions of spec §5
-// over it (this file). Milestone C builds the report snapshot from Compute.
+// Package reports holds scheduled reports (docs/design/scheduled-reports.md,
+// issue #105): the nightly rollup of the raw tables into metrics_daily
+// (rollup.go, sources.go), the metric definitions of spec §5 over it (this
+// file), the scheduler that makes a run per period (period.go, scheduler.go),
+// the snapshot it collects (collect.go, snapshot.go), the rules that turn a
+// snapshot into status, lead sentence and Top actions (summary.go), and the
+// HTML rendered from the snapshot alone (render.go, templates/).
 package reports
 
 import (

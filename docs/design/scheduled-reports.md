@@ -18,9 +18,9 @@ These change or settle parts of the spec below. Where they conflict, they win. T
 2. **The Runtime area is in scope [decided; updated 2026-11-30]**. It waited for Falco
    ([#63](https://github.com/Warewave-Technology/olympos/issues/63)), which shipped in v0.5.0. Milestone B
    computes the Runtime metric of §5 (incidents opened in the period by severity, median time to acknowledge);
-   milestone C adds the Runtime row of the area table and the Runtime rules of the rule table. The mockups still
-   show no Runtime row, and their fourth tile is *Restore-tested · 90 d*; whether a Runtime tile replaces one
-   of the four is for the owner's review of C.
+   milestone C adds the Runtime row of the area table and the Runtime rules T1–T3. The four KPI tiles stay as
+   they are, *Restore-tested · 90 d* included: there is no Runtime tile [decided, 2026-11-30]. The Runtime
+   status rules and T1–T3 are drafts for the owner's review ([*The rules*](#status-and-top-actions-the-rules-milestone-c-as-built)).
 3. **"CIS score" is kube-bench [decided]**, the CIS benchmark Olympos already runs per node. A kubescape
    *posture score* can be added later, under its own name.
 4. **Email by SMTP, not Microsoft Graph [decided].** This replaces §7.1. Slack and the archive ship first; email
@@ -44,7 +44,8 @@ These change or settle parts of the spec below. Where they conflict, they win. T
      compromised server can email aggregate data to the allowed domains. The security model says both.
 5. **No live "test send as a second mailbox" check [decided]**, and no `Mail.Send` scoping: it is not needed
    with SMTP. A check that sends real email when it fails would reach someone.
-6. **Top actions come from the rule table below [draft, owner review].**
+6. **Top actions come from the rule table below [decided, 2026-11-30]**: the area order, 14 days for *Act* and
+   process actions owned by a team settle its open points. The Runtime rules are drafts for review.
 7. **Archive and immutability.** Since #79 (v0.4.0), immutability is the storage owner's choice. The per-object
    locks planned for v0.5 are the way to keep a report unchangeable for its tier, the new `report` tier (default
    7 years). Without them a report is kept by a lifecycle rule only, and the docs say so. The tier needs its
@@ -167,66 +168,169 @@ What milestone C computes the report snapshot from. Code: `internal/reports` (`C
   - *EOL* uses the built-in table (`inventory.EOL`) at period end; *within 90 days* is of period end.
 - **Teams (decision 14).** Results group by the cluster's `team` label; a cluster without one is
   *Unassigned*. The agent does not report namespace labels, so B does not use them.
-- **Days are UTC.** A period in another time zone (C) covers whole UTC days.
+- **Days are UTC.** A period in another time zone covers the same dates as whole UTC days (milestone C, below).
 - **The new fields** are in the API (`target_rpo_seconds` and `effective_target_rpo_seconds` on backup jobs,
   `tier` and `slo_target` on scenarios). The backup wizard and the scenario editor gain them in milestone F.
 
-## Top actions: the rule table (draft)
+## Status and Top actions: the rules (milestone C, as built)
 
-The rules are deterministic: the same snapshot always gives the same list.
+The rules are deterministic: the same snapshot always gives the same status, lead sentence and list. They live in
+`internal/reports/summary.go`, with the templates; a change that changes what a snapshot says is a new template
+version.
 
-**When a rule fires.** A rule fires only when its area's status (§6 of the spec) is *Watch* or *Act*. An
-*On track* area adds no action.
+**Status by area (spec §6).** Each area is *On track*, *Watch* or *Act*, from the definition's thresholds (the
+defaults below, editable per definition, stored as `thresholds` with only the changed keys). An area without data
+is *No data*, never *On track*. Counts are compared as "at least n"; a count threshold of 0 turns its condition
+off.
 
-**Order.** Sort by:
+| Area | Watch | Act |
+|---|---|---|
+| Backups | backup run success < 99 % | < 97 % |
+| Recoverability | > 0 covered backups not restore-tested in 90 days | > 20 % of the covered backups |
+| Availability | customer-facing availability < 99.95 % | a customer-facing scenario below its own SLO target |
+| Security | critical CVE MTTR > 5 days | > 7 days |
+| Runtime **[draft, owner review]** | ≥ 1 sensor not running since before period end, or median time to acknowledge > 4 h | ≥ 1 critical or high incident open and not acknowledged at period end, or median time to acknowledge > 24 h |
+| Platform | ≥ 1 cluster reaching end of life within 90 days | ≥ 1 cluster past end of life |
+| Change control | ≥ 1 change made outside Olympos | ≥ 1 applied change without a second-person approval, or ≥ 1 break-glass restore |
+
+Two readings of §6 that the spec left open:
+- **Availability *Act* "< SLO"** is per scenario: a customer-facing scenario whose availability is below its own
+  `slo_target`. The fleet's availability is compared with the Watch threshold only.
+- **Security with no CVE fixed [draft, owner review].** MTTR has no value when no critical CVE was resolved in the
+  period, which would show a fleet whose criticals are never fixed as *On track*. The age at period end of the
+  oldest open critical CVE is then compared with the same thresholds.
+
+The status-by-area table lists the areas in the order of spec §2: Backups, Recoverability, Availability, Security,
+Runtime, Platform, Change control. A backups report has the first two, a security report Security, Runtime and
+Change control.
+
+**Runtime in the executive summary [decided, 2026-11-30].** Runtime is a row of the status-by-area table, with the
+rules above and T1–T3 below. The four KPI tiles stay as they are, *Restore-tested · 90 d* included; there is no
+Runtime tile.
+
+**Lead sentence.** From the areas, in table order: the areas on track ("Backups and Availability are on track", or
+"Every area is on track this period"); then, in bold, "{N} things need leadership attention:" and each *Act* area's
+headline; then "Also to watch:" (or "To watch:") and each *Watch* area's headline; then the areas with no data.
+Each area has one headline per state, such as "11 backups were not restore-tested in 90 days".
+
+**When a rule fires.** Only when its area is *Watch* or *Act*. An *On track* or *No data* area adds no action. Top
+actions are on the executive summary only.
+
+**Order [decided, 2026-11-30].** Sort by:
 1. status, *Act* first;
-2. area, in this order: Change control, Recoverability, Backups, Security, Platform, Availability. Data loss
-   and integrity come first;
+2. area, in this order: Change control, Recoverability, Backups, Security, Runtime, Platform, Availability. Data
+   loss and integrity come first, and Runtime comes right after Security;
 3. the rule's number within the area;
 4. the number of affected objects, highest first;
 5. the first object's name, A–Z.
 
 Keep the first five. With none: "No actions this period."
 
-**Owner.**
-- The `team` label of the affected cluster (or namespace, once the agent reports it).
-- When several teams are affected: the team with the most objects, plus "+N teams".
-- No label: "Unassigned".
-- Process actions (marked *process* below) go to the definition's `process_owner` (default "Platform team").
+**Owner [decided, 2026-11-30].**
+- The `team` label of the affected cluster (decision 14; namespaces once the agent reports their labels).
+- When several teams are affected: the team with the most objects, plus "+N teams" (a tie goes to the first name
+  A–Z).
+- No label: "Unassigned", which counts as a team.
+- Process actions (marked *process* below) go to a team, the definition's `process_owner` (default "Platform
+  team"), never to a person.
 
-**Due date.**
-- *Act*: period end + 14 days.
+**Due date [decided, 2026-11-30].**
+- *Act*: the period's last day + 14 days (November → 14 December).
 - *Watch*: the next report's send date.
 
 Both come from the period, not from the generation time, so they are reproducible.
 
 **Text.** Names in an action are capped at three, ordered production first (`env=prod` on the cluster), then by
-the rule's own order. Then "and N more".
+the rule's own order, then by name. Then "and N more". Names are those of spec §8: clusters, namespaces,
+workloads, databases, vaults, scenarios, images and nodes. Vault paths are not on that list, so C1 and C3 name the
+vaults, not the secrets.
 
 | Rule | Area | Fires when (from the snapshot) | Action text | Owner |
 |---|---|---|---|---|
-| C1 | Change control | ≥ 1 applied secret change without a second-person approval (should be impossible) | "Investigate {n} secret changes applied without approval: {paths}" | process |
-| C2 | Change control | ≥ 1 break-glass use, or a restore without approval | "Review break-glass use: {n} in {period}" | process |
-| C3 | Change control | ≥ 1 change made outside Olympos not marked reviewed | "Review {n} changes made outside Olympos: {vault paths}" | team of the vault's cluster |
-| R1 | Recoverability | targets with no successful restore in 90 days | "Restore-test {n} backups not tested in 90 days, starting with {names}" | team |
+| C1 | Change control | ≥ 1 applied secret change without a second-person approval (should be impossible) | "Investigate {n} secret changes applied without approval: {vaults}" | process |
+| C2 | Change control | ≥ 1 break-glass restore (the only restore without an approval) | "Review break-glass use: {n} in {period}" | process |
+| C3 | Change control | ≥ 1 change made outside Olympos (Olympos has no "reviewed" mark, so every one counts) | "Review {n} changes made outside Olympos: {vaults}" | team of the vault's cluster |
+| R1 | Recoverability | covered targets with no successful restore in 90 days | "Restore-test {n} backups not tested in 90 days, starting with {names}" | team |
 | B1 | Backups | discovered targets with no enabled job | "Add backup jobs for {n} databases without one: {names}" | team |
-| B2 | Backups | targets that missed their RPO in the period | "Bring {n} databases back within their RPO: {name} (worst gap {gap} vs {rpo})" | team |
-| B3 | Backups | jobs whose last scheduled run failed or was missed, or with ≥ 2 failed/missed runs in the period | "Fix {n} failing backup jobs: {names}" | team |
-| S1 | Security | open critical CVEs with a fixed version | "Deploy fixes for {n} critical CVEs, starting with {image} → {fixed version}" | team of the workload's cluster |
-| S2 | Security | critical CVE MTTR above the Act/Watch threshold | "Critical fixes take {mttr} days against a target of {target}: review the patch process" | process |
-| S3 | Security | open credentials in ConfigMaps | "Move {n} credentials out of ConfigMaps: {namespaces}" | team |
+| B2 | Backups | targets that missed their RPO in the period | "Bring {n} databases back within their RPO: {worst} (worst gap {gap} vs {rpo})", the worst by gap ÷ RPO | team |
+| B3 | Backups | jobs whose last scheduled run failed or was missed, or with ≥ 2 failed/missed runs in the period | "Fix {n} failing backup jobs: {names}", most failures first | team |
+| S1 | Security | open critical CVEs with a fixed version | "Deploy fixes for {n} critical CVEs, starting with {image} ({package} {fixed version})", the image with the most first | team of the workload's cluster |
+| S2 | Security | critical CVE MTTR (or the oldest open one's age, above) over the Watch threshold | "Critical fixes take {mttr} days against a target of {target}: review the patch process" | process |
+| S3 | Security | credentials in ConfigMaps open at period end | "Move {n} credentials out of ConfigMaps: {namespaces}" | team |
 | S4 | Security | production namespaces without default-deny | "Add default-deny NetworkPolicies to {n} production namespaces: {names}" | team |
 | S5 | Security | stale grants not revoked, or guests holding approver roles | "Revoke {n} stale grants" / "Remove approver roles from {n} guests" | process |
+| T1 **[draft, owner review]** | Runtime | critical or high incidents open and not acknowledged at period end | "Acknowledge {n} critical or high runtime incidents open at period end: {workloads}", critical first | team |
+| T2 **[draft, owner review]** | Runtime | sensors not running since before period end | "Restore {n} runtime sensors on {nodes}" | team |
+| T3 **[draft, owner review]** | Runtime | median time to acknowledge over the Watch threshold | "Runtime incidents take {tta} to acknowledge (median) against a target of {target}: review the on-call process" | process |
 | P1 | Platform | clusters past Kubernetes end of life | "Upgrade {n} clusters off Kubernetes {versions} (end of life)" | team |
 | P2 | Platform | clusters reaching end of life within 90 days | "Plan upgrades of {n} clusters reaching end of life by {date}" | team |
-| A1 | Availability | customer-facing scenarios below their SLO | "Investigate {scenario} on {clusters}: {availability} against an SLO of {slo}" | team of the scenario's clusters |
+| A1 | Availability | customer-facing scenarios below their SLO | "Investigate {scenario} on {clusters}: {availability} against an SLO of {slo}", the worst, and "(and N more scenarios)" | team of the scenario's clusters |
 
-Runtime (Falco, #63) rules are added with the Runtime area.
+## Snapshot and HTML (milestone C, as built)
 
-**Open points for the owner's review:**
-- the area order;
-- 14 days for *Act*;
-- whether process actions should name a person (the definition owner) instead of a team.
+Code: `internal/reports` (`period.go`, `scheduler.go`, `collect.go`, `snapshot.go`, `summary.go`, `render.go`,
+`templates/v1/`).
+
+- **Tables.** `report_definitions` (spec §3 without the delivery and archive columns, which milestones E and G add
+  with their constraints; plus `process_owner` and `schedule_from`) and `report_runs`, one run per definition and
+  period. A definition is never deleted (its runs are the archive's index). A run is never deleted, its period and
+  `late` never change, and its snapshot, `data_sha256` and template version are written once (a trigger, like
+  `backup_runs`).
+- **The scheduler.** A leader job (`LockReportsScheduler`, every minute) makes a run for each period of an enabled
+  definition whose send time has come, since the definition's last run or its `schedule_from` (set at creation,
+  and again by F when a definition is enabled), and no further back than `metrics_daily` keeps (25 months, at most
+  120 periods). Weekly is Monday to Sunday, sent on the ISO weekday `send_day` of the week after; monthly and
+  quarterly are sent on day `send_day` (1–28) of the month after, at `send_time` in the definition's time zone.
+- **Late runs.** The first pass is at leadership, so the runs missed while the server was down are made on start,
+  each for its own period, oldest first, and marked `late` when made more than 10 minutes after their send time.
+  The report says so in its footer. A definition's runs are made whatever the outage; whether all of them are
+  delivered is for milestone G.
+- **A period in a time zone is the same dates in UTC days.** `metrics_daily` is by UTC day, so a report for
+  November in Europe/Istanbul counts the UTC days 1 to 30 November. Its edges are off by the zone's offset (at most
+  14 hours), every UTC day is in exactly one period of a definition, and a period's numbers do not depend on where
+  the reader is. The snapshot records the UTC days, and the definitions page says which they are.
+- **Waiting for the data.** A run is collected at its send time, but not before its last UTC day is rolled up and
+  the state snapshots of that day are taken: 90 minutes after the UTC day ends (`Settle` plus one rollup
+  interval). In UTC+14 the send time comes first, so the run waits. A snapshot that fails is tried again every
+  minute, five times, then the run fails.
+- **The snapshot.** One JSON document per run, stored byte for byte in `report_runs.snapshot` with its SHA-256 (what
+  E signs and archives as `report.json`). The collector reads `metrics_daily` (`Load`, `Compute`) in one
+  repeatable-read transaction for the period, the period before and the six-period trends, and the current tables
+  for names and for what has no daily history. It holds:
+  - the definition as it was (name, type, cadence, time zone, thresholds, process owner) and the period, its UTC
+    days, its send time and the next one;
+  - the scope's clusters with their team and production label;
+  - the period's facts by area, with each metric's coverage (*no data* stays *no data*); the facts of the period
+    before, from the previous run's snapshot when there is one (so "vs October" matches what October's report
+    said), else from `metrics_daily`; and the trends;
+  - the objects the rules and tables name: databases without a job, missing their RPO, failing or not
+    restore-tested; images with open critical CVEs and their first fix; namespaces with credentials in
+    ConfigMaps or without default-deny; clusters past or near end of life; scenarios below their SLO; vaults of
+    unapproved or outside changes; workloads with unacknowledged incidents; nodes whose sensor is not running;
+  - the summary: each area's status, text and change, the lead sentence and the Top actions.
+
+  A report type holds the sections it shows (decision 13): the executive summary all of them, a backups report
+  Backups and Recoverability, a security report Security, Runtime, Change control and Access.
+- **At period end.** State from `metrics_daily` is the last daily snapshot in the period. Credential findings and
+  runtime incidents keep their timestamps, so they are read as they were at period end. NetworkPolicy status and
+  runtime sensors keep only their current state, so they are read when the report is made, and the definitions
+  page says so. Names (databases, images, scenarios, vaults) are read when the report is made.
+- **What a snapshot may hold (spec §8).** Names and aggregate numbers only. Every query of the collector selects
+  names and numbers; it never reads credentials, secret values or paths, change request contents, finding titles or
+  details, runtime events (where command lines are), notes or synthetic responses. A test puts canary values in all
+  of those and checks that none reaches the snapshot or the HTML.
+- **HTML.** `html/template` over the snapshot alone, versioned (`templates/v1/`, the version stored in the
+  snapshot): a stored snapshot renders with the templates of its version, and an unknown version is refused. The
+  pages follow the mockups: the executive summary (lead, four KPI tiles, status by area, Top actions, two trends),
+  the backups page (tiles, needs attention, restores and success trends, by engine), the security page (tiles,
+  critical CVE trend, riskiest images, change and access evidence with the Runtime row, CIS by cluster), and a
+  definitions page with the metric definitions and the report's thresholds. The page is self-contained: inline CSS
+  and SVG, no script, no remote font or image (the email body of G uses it as is). The same snapshot renders to
+  the same bytes, checked against golden files.
+- **Not in the mockups' data.** Storage, egress estimate and median backup duration (backups page) and high CVEs
+  (security trend) are not in `metrics_daily`; the pages leave them out until a rollup source adds them.
+- **No API yet.** `reports.RenderRun` renders a stored run for tests; the archive view (E) and the UI (F) add the
+  endpoints, behind `report-admin`.
 
 ## Milestones
 

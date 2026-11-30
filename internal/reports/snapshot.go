@@ -1,0 +1,360 @@
+package reports
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+)
+
+// The snapshot is a report's data: one JSON document per run, collected once
+// (collect.go) and never changed. Everything a report shows comes from it:
+// the templates (render.go) and, from milestone D, the PDF read nothing
+// else. It holds names of clusters, namespaces, workloads, databases, vaults,
+// scenarios and images, and aggregate numbers (spec §8), never a secret
+// value, a credential, a command line or a response body.
+//
+// SnapshotSchema changes when the JSON changes shape; TemplateVersion when
+// the templates or the text rules (summary.go) change what a snapshot
+// renders to. Both are stored in it, and a stored snapshot renders with the
+// templates of its version.
+const (
+	SnapshotSchema  = 1
+	TemplateVersion = "1"
+)
+
+// Type is a report type (spec §2).
+type Type string
+
+const (
+	Executive Type = "executive"
+	Backups   Type = "backups"
+	Security  Type = "security"
+)
+
+// Snapshot is a report's data.
+type Snapshot struct {
+	Schema          int        `json:"schema"`
+	TemplateVersion string     `json:"template_version"`
+	Report          ReportInfo `json:"report"`
+	Period          PeriodInfo `json:"period"`
+	Scope           ScopeInfo  `json:"scope"`
+	// Current is the period's facts; Previous the period before's ("vs
+	// previous period"), from the previous run's snapshot when there is one,
+	// else from metrics_daily.
+	Current  Facts  `json:"current"`
+	Previous *Facts `json:"previous,omitempty"`
+	// Trend is the last six periods, this one last.
+	Trend   []TrendPoint `json:"trend"`
+	Objects Objects      `json:"objects"`
+	Summary Summary      `json:"summary"`
+}
+
+// ReportInfo is the definition as it was when the run was made.
+type ReportInfo struct {
+	DefinitionID string     `json:"definition_id"`
+	RunID        string     `json:"run_id"`
+	Name         string     `json:"name"`
+	Type         Type       `json:"type"`
+	Cadence      Cadence    `json:"cadence"`
+	Timezone     string     `json:"timezone"`
+	ProcessOwner string     `json:"process_owner"`
+	Thresholds   Thresholds `json:"thresholds"`
+	// GeneratedAt is when the snapshot was collected, RFC 3339 with the
+	// definition's UTC offset.
+	GeneratedAt string `json:"generated_at"`
+	Late        bool   `json:"late"`
+}
+
+// PeriodInfo is the period, as dates in the definition's time zone.
+type PeriodInfo struct {
+	Start string `json:"start"` // first day
+	Last  string `json:"last"`  // last day
+	Label string `json:"label"` // "November 2026"
+	Short string `json:"short"` // "Nov"
+	// PreviousShort and NextLabel name the periods before and after.
+	PreviousShort string `json:"previous_short"`
+	NextLabel     string `json:"next_label"`
+	// UTCStart and UTCEnd are the UTC days the numbers cover, [start, end).
+	UTCStart string `json:"utc_start"`
+	UTCEnd   string `json:"utc_end"`
+	// SendAt is when this report was due, NextSendAt when the next one is
+	// (the due date of Watch actions); RFC 3339 with the zone's offset.
+	SendAt     string `json:"send_at"`
+	NextSendAt string `json:"next_send_at"`
+}
+
+// ScopeInfo is the scope: its selector and the clusters it matched.
+type ScopeInfo struct {
+	Selector string        `json:"selector"`
+	Clusters []ClusterInfo `json:"clusters"` // by name
+}
+
+// ClusterInfo is a cluster of the scope.
+type ClusterInfo struct {
+	Name string `json:"name"`
+	Team string `json:"team"`
+	Prod bool   `json:"prod,omitempty"`
+}
+
+// RatioFact is Num out of Den.
+type RatioFact struct {
+	Num      int64    `json:"num"`
+	Den      int64    `json:"den"`
+	Coverage Coverage `json:"coverage"`
+}
+
+// Value is Num/Den in percent; false when there is no data or nothing to
+// count.
+func (r RatioFact) Value() (float64, bool) {
+	if r.Coverage == CoverageNone || r.Den == 0 {
+		return 0, false
+	}
+	return 100 * float64(r.Num) / float64(r.Den), true
+}
+
+// CountFact is a number of things.
+type CountFact struct {
+	N        int64    `json:"n"`
+	Coverage Coverage `json:"coverage"`
+}
+
+// Known is false when there is no data.
+func (c CountFact) Known() bool { return c.Coverage != CoverageNone }
+
+// MeanFact is the mean of N values; Value means nothing when N is 0.
+type MeanFact struct {
+	Value    float64  `json:"value"`
+	N        int64    `json:"n"`
+	Coverage Coverage `json:"coverage"`
+}
+
+// Facts are a period's numbers. A report type holds the sections it shows:
+// all of them for the executive summary, Backups for the backups report,
+// Security, Runtime, Change and Access for the security report.
+type Facts struct {
+	Backups      *BackupFacts       `json:"backups,omitempty"`
+	Availability *AvailabilityFacts `json:"availability,omitempty"`
+	Security     *SecurityFacts     `json:"security,omitempty"`
+	Runtime      *RuntimeFacts      `json:"runtime,omitempty"`
+	Platform     *PlatformFacts     `json:"platform,omitempty"`
+	Change       *ChangeFacts       `json:"change,omitempty"`
+	Access       *AccessFacts       `json:"access,omitempty"`
+}
+
+// BackupFacts: Backups and Recoverability.
+type BackupFacts struct {
+	Runs          RatioFact     `json:"runs"`
+	Outcomes      Outcomes      `json:"outcomes"`
+	Coverage      RatioFact     `json:"coverage"`
+	RPOMet        RatioFact     `json:"rpo_met"`
+	RestoreTested RatioFact     `json:"restore_tested"`
+	Restores      RestoreFacts  `json:"restores"`
+	Engines       []EngineFacts `json:"engines"` // by engine
+}
+
+// Outcomes are the scheduled activations by outcome.
+type Outcomes struct {
+	Succeeded int64 `json:"succeeded"`
+	Partial   int64 `json:"partial"`
+	Failed    int64 `json:"failed"`
+	Missed    int64 `json:"missed"`
+}
+
+// RestoreFacts are the restores finished in the period.
+type RestoreFacts struct {
+	Succeeded  int64    `json:"succeeded"`
+	Failed     int64    `json:"failed"`
+	BreakGlass int64    `json:"break_glass"`
+	Coverage   Coverage `json:"coverage"`
+}
+
+// EngineFacts are one engine's backup numbers.
+type EngineFacts struct {
+	Engine        string    `json:"engine"`
+	Targets       int64     `json:"targets"`
+	Runs          RatioFact `json:"runs"`
+	RestoreTested RatioFact `json:"restore_tested"`
+}
+
+// AvailabilityFacts: customer-facing availability and SLO met.
+type AvailabilityFacts struct {
+	Availability RatioFact `json:"availability"` // passed out of passed + failed runs
+	SLOMet       RatioFact `json:"slo_met"`
+}
+
+// SecurityFacts: CVEs, policy, CIS, ConfigMaps and NetworkPolicies.
+type SecurityFacts struct {
+	CVEMTTRDays      MeanFact  `json:"cve_mttr_days"`
+	CriticalOpen     CountFact `json:"critical_open"`
+	FixableCriticals CountFact `json:"fixable_criticals"`
+	// OldestOpenDays is the age at period end of the oldest open critical
+	// CVE (0 with none).
+	OldestOpenDays   float64            `json:"oldest_open_days"`
+	PolicyViolations CountFact          `json:"policy_violations"`
+	CIS              MeanFact           `json:"cis"`
+	CISClusters      []ClusterScoreFact `json:"cis_clusters"` // by cluster name
+	// ConfigMapCredentials are the credential findings in ConfigMaps open at
+	// period end.
+	ConfigMapCredentials CountFact `json:"configmap_credentials"`
+	// NoDefaultDeny are the namespaces without a default-deny policy, and
+	// those of them on production clusters, when the report is made
+	// (Olympos keeps no history of them).
+	NoDefaultDeny     CountFact `json:"no_default_deny"`
+	NoDefaultDenyProd int64     `json:"no_default_deny_prod"`
+}
+
+// ClusterScoreFact is a cluster's kube-bench score.
+type ClusterScoreFact struct {
+	Cluster string  `json:"cluster"`
+	Score   float64 `json:"score"`
+}
+
+// RuntimeFacts: runtime detection (Falco).
+type RuntimeFacts struct {
+	// Enabled is true when a cluster of the scope has runtime detection on.
+	Enabled bool `json:"enabled"`
+	// Opened are the incidents opened in the period by severity.
+	Opened   Severities `json:"opened"`
+	Coverage Coverage   `json:"coverage"`
+	// MedianTTASeconds is the median time to acknowledge of the Acknowledged
+	// incidents acknowledged in the period.
+	MedianTTASeconds float64 `json:"median_tta_seconds"`
+	Acknowledged     int64   `json:"acknowledged"`
+	// Unacknowledged are the critical and high incidents open and not
+	// acknowledged at period end.
+	Unacknowledged CountFact `json:"unacknowledged"`
+	// Sensors and SensorsNotRunning count the nodes' sensors, and those not
+	// running since before period end, when the report is made (Olympos
+	// keeps each sensor's current state only).
+	Sensors           int64 `json:"sensors"`
+	SensorsNotRunning int64 `json:"sensors_not_running"`
+}
+
+// Severities counts incidents by severity.
+type Severities struct {
+	Critical int64 `json:"critical"`
+	High     int64 `json:"high"`
+	Medium   int64 `json:"medium"`
+	Low      int64 `json:"low"`
+}
+
+// Total is the sum.
+func (s Severities) Total() int64 { return s.Critical + s.High + s.Medium + s.Low }
+
+// PlatformFacts: Kubernetes end of life.
+type PlatformFacts struct {
+	Clusters int64    `json:"clusters"`
+	PastEOL  int64    `json:"past_eol"`
+	EOLSoon  int64    `json:"eol_soon"`
+	Coverage Coverage `json:"coverage"`
+}
+
+// ChangeFacts: change control.
+type ChangeFacts struct {
+	Approved   int64    `json:"approved"`
+	Unapproved int64    `json:"unapproved"`
+	Outside    int64    `json:"outside"`
+	Coverage   Coverage `json:"coverage"`
+	// Restores and BreakGlass are the restores finished in the period, and
+	// those made by break-glass.
+	Restores        int64    `json:"restores"`
+	BreakGlass      int64    `json:"break_glass"`
+	RestoreCoverage Coverage `json:"restore_coverage"`
+}
+
+// AccessFacts: access review (all-cluster scopes only).
+type AccessFacts struct {
+	PrincipalsActive CountFact `json:"principals_active"`
+	GrantsAdded      CountFact `json:"grants_added"`
+	GrantsRemoved    CountFact `json:"grants_removed"`
+	StaleGrants      CountFact `json:"stale_grants"`
+	GuestApprovers   CountFact `json:"guest_approvers"`
+}
+
+// TrendPoint is one period of a trend.
+type TrendPoint struct {
+	Label         string    `json:"label"`
+	BackupSuccess RatioFact `json:"backup_success"`
+	CriticalOpen  CountFact `json:"critical_open"`
+	Restores      CountFact `json:"restores"` // successful restores
+}
+
+// Object is a thing a rule names: a database, a namespace, a cluster, a
+// scenario, an image, a vault, a workload or a node. Teams are the teams of
+// its clusters, Prod is true when one of them is a production cluster
+// (label env=prod). Detail, Count, Value and Limit mean what the list says.
+type Object struct {
+	Name     string   `json:"name"`
+	Clusters []string `json:"clusters"`
+	Teams    []string `json:"teams"`
+	Prod     bool     `json:"prod,omitempty"`
+	Detail   string   `json:"detail,omitempty"`
+	Count    int64    `json:"count,omitempty"`
+	Value    float64  `json:"value,omitempty"`
+	Limit    float64  `json:"limit,omitempty"`
+}
+
+// Objects are the lists the rules and the tables name, each by name.
+type Objects struct {
+	// NoJob: discovered databases without an enabled job at period end.
+	NoJob []Object `json:"no_job"`
+	// RPOMissed: Value the worst gap and Limit the target RPO, in seconds.
+	RPOMissed []Object `json:"rpo_missed"`
+	// FailingJobs: a job (by its database and engine), Count its failed and
+	// missed activations, Detail the outcome of its last one.
+	FailingJobs []Object `json:"failing_jobs"`
+	// Untested: covered databases not restore-tested in 90 days.
+	Untested []Object `json:"untested"`
+	// FixableCVEs: an image, Count its open fixable critical CVEs, Detail
+	// "package fixed-version" of the first.
+	FixableCVEs []Object `json:"fixable_cves"`
+	// RiskyImages: an image, Count its open critical CVEs, Detail the fixed
+	// version of the first or "none".
+	RiskyImages []Object `json:"risky_images"`
+	// ConfigMapCredentials: a namespace, Count its open findings.
+	ConfigMapCredentials []Object `json:"configmap_credentials"`
+	// NoDefaultDenyProd: a namespace of a production cluster.
+	NoDefaultDenyProd []Object `json:"no_default_deny_prod"`
+	// PastEOL and EOLSoon: a cluster, Detail its version ("1.29"), Limit its
+	// end of life as Unix seconds.
+	PastEOL []Object `json:"past_eol"`
+	EOLSoon []Object `json:"eol_soon"`
+	// SLOMissed: a customer-facing scenario, Value its availability and
+	// Limit its SLO target, in percent.
+	SLOMissed []Object `json:"slo_missed"`
+	// Unapproved and Outside: a vault, Count its changes applied without
+	// approval or made outside Olympos.
+	Unapproved []Object `json:"unapproved"`
+	Outside    []Object `json:"outside"`
+	// Unacknowledged: a workload (namespace/name), Detail the incident's rule
+	// and Count 1 for critical, 2 for high.
+	Unacknowledged []Object `json:"unacknowledged"`
+	// SensorsDown: a node, Detail its sensor's state.
+	SensorsDown []Object `json:"sensors_down"`
+}
+
+// Encode is the snapshot's JSON, the bytes stored and hashed.
+func (s *Snapshot) Encode() ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(s); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// DecodeSnapshot reads a stored snapshot; unknown fields are refused.
+func DecodeSnapshot(b []byte) (*Snapshot, error) {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	var s Snapshot
+	if err := dec.Decode(&s); err != nil {
+		return nil, fmt.Errorf("snapshot: %w", err)
+	}
+	if s.Schema != SnapshotSchema {
+		return nil, fmt.Errorf("snapshot schema %d: this server reads %d", s.Schema, SnapshotSchema)
+	}
+	return &s, nil
+}

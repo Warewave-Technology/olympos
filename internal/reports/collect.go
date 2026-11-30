@@ -1,0 +1,975 @@
+package reports
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/Warewave-Technology/olympos/internal/authz"
+	"github.com/Warewave-Technology/olympos/internal/store"
+)
+
+// The snapshot collector. It reads metrics_daily (Load, Compute) for the
+// period's numbers, and the current tables for names and for the few facts
+// that have no daily history (state at period end where the raw tables keep
+// timestamps, else at the time of collection, which the snapshot says).
+//
+// What it may read is what a report may show (spec §8): every query below
+// selects names and numbers only. It never reads credentials, secret
+// values, change request contents, runtime events (where command lines
+// are), finding titles or details, synthetic responses or notes. The canary
+// test in collect_test.go puts such values in every table it touches.
+
+// Definition is a report definition.
+type Definition struct {
+	ID            uuid.UUID
+	Name          string
+	Type          Type
+	ScopeSelector string
+	Schedule      Schedule
+	Thresholds    Thresholds
+	ProcessOwner  string
+	Enabled       bool
+	ScheduleFrom  time.Time
+}
+
+const definitionColumns = `id, name, type, scope_selector, cadence, send_day, send_time, timezone, thresholds,
+	process_owner, enabled, schedule_from`
+
+func scanDefinition(row pgx.Row) (*Definition, error) {
+	var d Definition
+	var cadence, sendTime, tz string
+	var sendDay int
+	var thresholds []byte
+	if err := row.Scan(&d.ID, &d.Name, &d.Type, &d.ScopeSelector, &cadence, &sendDay, &sendTime, &tz, &thresholds,
+		&d.ProcessOwner, &d.Enabled, &d.ScheduleFrom); err != nil {
+		return nil, err
+	}
+	var err error
+	if d.Schedule, err = NewSchedule(Cadence(cadence), sendDay, sendTime, tz); err != nil {
+		return nil, fmt.Errorf("report definition %s: %w", d.ID, err)
+	}
+	if d.Thresholds, err = ParseThresholds(thresholds); err != nil {
+		return nil, fmt.Errorf("report definition %s: %w", d.ID, err)
+	}
+	if _, err := authz.ParseScope(d.ScopeSelector); err != nil {
+		return nil, fmt.Errorf("report definition %s: %w", d.ID, err)
+	}
+	return &d, nil
+}
+
+// LoadDefinition reads a definition.
+func LoadDefinition(ctx context.Context, q store.Querier, id uuid.UUID) (*Definition, error) {
+	return scanDefinition(q.QueryRow(ctx, `SELECT `+definitionColumns+` FROM report_definitions WHERE id = $1`, id))
+}
+
+// Run is the run a snapshot is collected for.
+type Run struct {
+	ID     uuid.UUID
+	Period LocalPeriod
+	SendAt time.Time
+	Late   bool
+}
+
+// TrendPeriods is the length of a trend, this period included.
+const TrendPeriods = 6
+
+// cluster is what the collector knows of a cluster.
+type cluster struct {
+	name    string
+	team    string
+	prod    bool
+	runtime bool
+}
+
+// ProdLabel and ProdValue mark a production cluster: production first in
+// the names of an action, and the namespaces without default-deny that
+// count.
+const (
+	ProdLabel = "env"
+	ProdValue = "prod"
+)
+
+type collector struct {
+	ctx      context.Context
+	q        store.Querier
+	def      *Definition
+	scope    Scope
+	inScope  []uuid.UUID // the clusters of the scope (all known ones for All)
+	clusters map[uuid.UUID]cluster
+	data     *Data
+}
+
+// Collect builds the snapshot of run.
+func Collect(ctx context.Context, q store.Querier, def *Definition, run Run, now time.Time) (*Snapshot, error) {
+	c := &collector{ctx: ctx, q: q, def: def, clusters: map[uuid.UUID]cluster{}}
+	if err := c.loadClusters(); err != nil {
+		return nil, fmt.Errorf("clusters: %w", err)
+	}
+	sch := def.Schedule
+	p := run.Period
+	periods := []LocalPeriod{p}
+	for len(periods) < TrendPeriods {
+		periods = append([]LocalPeriod{sch.Previous(periods[0])}, periods...)
+	}
+	var err error
+	if c.data, err = Load(ctx, q, Period{Start: periods[0].UTC().Start, End: p.UTC().End}); err != nil {
+		return nil, fmt.Errorf("metrics: %w", err)
+	}
+	loc := sch.Location
+	next := sch.Next(p)
+	s := &Snapshot{
+		Schema: SnapshotSchema, TemplateVersion: TemplateVersion,
+		Report: ReportInfo{
+			DefinitionID: def.ID.String(), RunID: run.ID.String(), Name: def.Name, Type: def.Type,
+			Cadence: sch.Cadence, Timezone: loc.String(), ProcessOwner: def.ProcessOwner, Thresholds: def.Thresholds,
+			GeneratedAt: now.In(loc).Truncate(time.Second).Format(time.RFC3339), Late: run.Late,
+		},
+		Period: PeriodInfo{
+			Start: p.Start.Format(time.DateOnly), Last: p.Last().Format(time.DateOnly),
+			Label: sch.Label(p), Short: sch.ShortLabel(p), PreviousShort: sch.ShortLabel(sch.Previous(p)), NextLabel: sch.Label(next),
+			UTCStart: p.UTC().Start.Format(time.DateOnly), UTCEnd: p.UTC().End.Format(time.DateOnly),
+			SendAt: run.SendAt.In(loc).Format(time.RFC3339), NextSendAt: sch.SendAt(next).In(loc).Format(time.RFC3339),
+		},
+		Scope: c.scopeInfo(),
+	}
+	if s.Current, s.Objects, err = c.facts(p.UTC(), true); err != nil {
+		return nil, err
+	}
+	if s.Previous, err = c.previous(sch.Previous(p)); err != nil {
+		return nil, err
+	}
+	for _, tp := range periods {
+		u := tp.UTC()
+		b := BackupRunSuccess(c.data, u, c.scope)
+		open, _ := c.criticalOpen(u)
+		r := c.restores(u)
+		s.Trend = append(s.Trend, TrendPoint{
+			Label: sch.ShortLabel(tp), BackupSuccess: ratioFact(b.Ratio),
+			CriticalOpen: open, Restores: CountFact{N: r.Succeeded, Coverage: r.Coverage},
+		})
+	}
+	s.Summary = Summarize(s)
+	return s, nil
+}
+
+func (c *collector) loadClusters() error {
+	scope, err := authz.ParseScope(c.def.ScopeSelector)
+	if err != nil {
+		return err
+	}
+	rows, err := c.q.Query(c.ctx, `SELECT id, name, labels, runtime_enabled FROM clusters`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	c.scope = ClusterScope()
+	for rows.Next() {
+		var id uuid.UUID
+		var name string
+		var raw []byte
+		var runtime bool
+		if err := rows.Scan(&id, &name, &raw, &runtime); err != nil {
+			return err
+		}
+		labels := map[string]string{}
+		_ = json.Unmarshal(raw, &labels) // labels are strings; anything else is no label
+		team := labels[TeamLabel]
+		if team == "" {
+			team = Unassigned
+		}
+		c.clusters[id] = cluster{name: name, team: team, prod: labels[ProdLabel] == ProdValue, runtime: runtime}
+		if scope.Matches(labels) {
+			c.scope.Clusters[id] = true
+			c.inScope = append(c.inScope, id)
+		}
+	}
+	if scope.All() {
+		c.scope = AllClusters
+	}
+	return rows.Err()
+}
+
+func (c *collector) scopeInfo() ScopeInfo {
+	sel, _ := authz.ParseScope(c.def.ScopeSelector)
+	info := ScopeInfo{Selector: sel.String(), Clusters: []ClusterInfo{}}
+	for _, id := range c.inScope {
+		cl := c.clusters[id]
+		info.Clusters = append(info.Clusters, ClusterInfo{Name: cl.name, Team: cl.team, Prod: cl.prod})
+	}
+	sort.Slice(info.Clusters, func(i, j int) bool { return info.Clusters[i].Name < info.Clusters[j].Name })
+	return info
+}
+
+// cluster is a cluster by ID; one removed since has no name.
+func (c *collector) cluster(id uuid.UUID) cluster {
+	if cl, ok := c.clusters[id]; ok {
+		return cl
+	}
+	return cluster{name: "removed cluster " + id.String()[:8], team: Unassigned}
+}
+
+// object is an Object on the given clusters.
+func (c *collector) object(name string, ids ...uuid.UUID) Object {
+	o := Object{Name: name, Clusters: []string{}, Teams: []string{}}
+	seen := map[string]bool{}
+	for _, id := range ids {
+		cl := c.cluster(id)
+		o.Clusters = append(o.Clusters, cl.name)
+		o.Prod = o.Prod || cl.prod
+		if !seen[cl.team] {
+			seen[cl.team] = true
+			o.Teams = append(o.Teams, cl.team)
+		}
+	}
+	sort.Strings(o.Clusters)
+	sort.Strings(o.Teams)
+	return o
+}
+
+func ratioFact(r Ratio) RatioFact { return RatioFact{Num: r.Num, Den: r.Den, Coverage: r.Coverage} }
+func countFact(n Count) CountFact { return CountFact{N: n.N, Coverage: n.Coverage} }
+
+// previous is the facts of the period before: the previous run's snapshot,
+// when it has one of this schema, else metrics_daily.
+func (c *collector) previous(p LocalPeriod) (*Facts, error) {
+	var raw []byte
+	err := c.q.QueryRow(c.ctx, `SELECT snapshot FROM report_runs WHERE definition_id = $1 AND period_start = $2 AND snapshot IS NOT NULL`,
+		c.def.ID, p.Start.Format(time.DateOnly)).Scan(&raw)
+	switch {
+	case err == nil:
+		if prev, derr := DecodeSnapshot(raw); derr == nil {
+			return &prev.Current, nil
+		}
+	case !errors.Is(err, pgx.ErrNoRows):
+		return nil, err
+	}
+	f, _, err := c.facts(p.UTC(), false)
+	if err != nil {
+		return nil, err
+	}
+	return &f, nil
+}
+
+// sections are the facts each report type holds.
+func sections(t Type) (backups, security bool) {
+	switch t {
+	case Backups:
+		return true, false
+	case Security:
+		return false, true
+	}
+	return true, true
+}
+
+// facts computes a period's facts; with objects, also the lists that name
+// things, and the facts that exist only as current state.
+func (c *collector) facts(p Period, current bool) (Facts, Objects, error) {
+	var f Facts
+	o := Objects{}
+	m := Compute(c.data, p, c.scope)
+	backups, security := sections(c.def.Type)
+	if backups {
+		f.Backups = c.backupFacts(p, m)
+		if current {
+			if err := c.backupObjects(p, m, &o); err != nil {
+				return f, o, fmt.Errorf("backup objects: %w", err)
+			}
+		}
+	}
+	if c.def.Type == Executive {
+		f.Availability = &AvailabilityFacts{Availability: ratioFact(m.Availability), SLOMet: ratioFact(m.SLOMet.Ratio)}
+		f.Platform = &PlatformFacts{Clusters: m.EOL.Clusters, PastEOL: int64(len(m.EOL.PastEOL)),
+			EOLSoon: int64(len(m.EOL.EOLSoon)), Coverage: m.EOL.Coverage}
+		if current {
+			if err := c.availabilityObjects(p, m, &o); err != nil {
+				return f, o, fmt.Errorf("availability objects: %w", err)
+			}
+			c.platformObjects(m, &o)
+		}
+	}
+	if security {
+		sf, err := c.securityFacts(p, m, current)
+		if err != nil {
+			return f, o, fmt.Errorf("security facts: %w", err)
+		}
+		f.Security = sf
+		rf, err := c.runtimeFacts(p, m, current)
+		if err != nil {
+			return f, o, fmt.Errorf("runtime facts: %w", err)
+		}
+		f.Runtime = rf
+		r := c.restores(p)
+		sc := m.SecretChangesApproved
+		f.Change = &ChangeFacts{Approved: sc.Approved, Unapproved: sc.Unapproved, Outside: sc.Outside, Coverage: sc.Coverage,
+			Restores: r.Succeeded + r.Failed, BreakGlass: r.BreakGlass, RestoreCoverage: r.Coverage}
+		a := m.AccessReview
+		f.Access = &AccessFacts{PrincipalsActive: countFact(a.PrincipalsActive), GrantsAdded: countFact(a.GrantsAdded),
+			GrantsRemoved: countFact(a.GrantsRemoved), StaleGrants: countFact(a.StaleGrants), GuestApprovers: countFact(a.GuestApprovers)}
+		if current {
+			if err := c.securityObjects(p, &o); err != nil {
+				return f, o, fmt.Errorf("security objects: %w", err)
+			}
+			if err := c.changeObjects(p, &o); err != nil {
+				return f, o, fmt.Errorf("change objects: %w", err)
+			}
+			if err := c.runtimeObjects(p, &o); err != nil {
+				return f, o, fmt.Errorf("runtime objects: %w", err)
+			}
+		}
+	}
+	return f, o, nil
+}
+
+// restores counts the restores finished in p from metrics_daily.
+func (c *collector) restores(p Period) RestoreFacts {
+	r := RestoreFacts{Coverage: c.data.coverage(SourceRestores, p.Start, p.End)}
+	c.data.each(MetricRestores, c.scope, p.Start, p.End, func(x Row) {
+		n := int64(x.Value)
+		switch x.Dims["outcome"] {
+		case "succeeded":
+			r.Succeeded += n
+		case "failed":
+			r.Failed += n
+		}
+		if x.Dims["break_glass"] == "true" {
+			r.BreakGlass += n
+		}
+	})
+	return r
+}
+
+type targetRef struct {
+	id      string
+	cluster uuid.UUID
+}
+
+// targetsAt is the backup_targets snapshot of p's end: target → covered,
+// with its cluster and engine.
+func (c *collector) targetsAt(p Period) (map[string]bool, map[string]targetRef, map[string]string) {
+	at, cov := c.data.stateDay(SourceBackupTargets, p)
+	covered, refs, engines := map[string]bool{}, map[string]targetRef{}, map[string]string{}
+	if cov == CoverageNone {
+		return covered, refs, engines
+	}
+	c.data.each(MetricTarget, c.scope, at, at.Add(day), func(x Row) {
+		id := x.Dims["target_id"]
+		covered[id] = x.Value > 0
+		refs[id] = targetRef{id: id, cluster: *x.Cluster}
+		engines[id] = x.Dims["engine"]
+	})
+	return covered, refs, engines
+}
+
+// restoredTargets are the targets with a successful restore of their
+// backups in the 90 days before p's end.
+func (c *collector) restoredTargets(p Period) map[string]bool {
+	out := map[string]bool{}
+	c.data.each(MetricRestores, c.scope, p.End.Add(-RestoreWindow), p.End, func(x Row) {
+		if x.Dims["outcome"] == "succeeded" && x.Value > 0 {
+			out[x.Dims["target_id"]] = true
+		}
+	})
+	return out
+}
+
+func (c *collector) backupFacts(p Period, m Metrics) *BackupFacts {
+	b := m.BackupRunSuccess
+	f := &BackupFacts{
+		Runs:     ratioFact(b.Ratio),
+		Outcomes: Outcomes{Succeeded: b.Succeeded, Partial: b.Partial, Failed: b.Failed, Missed: b.Missed},
+		Coverage: ratioFact(m.Coverage), RPOMet: ratioFact(m.RPOMet.Ratio), RestoreTested: ratioFact(m.RestoreTested),
+		Restores: c.restores(p), Engines: []EngineFacts{},
+	}
+	covered, _, engines := c.targetsAt(p)
+	restored := c.restoredTargets(p)
+	byEngine := map[string]*EngineFacts{}
+	get := func(e string) *EngineFacts {
+		if byEngine[e] == nil {
+			byEngine[e] = &EngineFacts{Engine: e,
+				Runs:          RatioFact{Coverage: b.Coverage},
+				RestoreTested: RatioFact{Coverage: m.RestoreTested.Coverage}}
+		}
+		return byEngine[e]
+	}
+	for id, e := range engines {
+		ef := get(e)
+		ef.Targets++
+		if covered[id] {
+			ef.RestoreTested.Den++
+			if restored[id] {
+				ef.RestoreTested.Num++
+			}
+		}
+	}
+	c.data.each(MetricBackupRuns, c.scope, p.Start, p.End, func(x Row) {
+		ef := get(x.Dims["engine"])
+		n := int64(x.Value)
+		switch x.Dims["outcome"] {
+		case "succeeded":
+			ef.Runs.Num += n
+			ef.Runs.Den += n
+		case "partial", "failed", "missed":
+			ef.Runs.Den += n
+		}
+	})
+	for _, ef := range byEngine {
+		f.Engines = append(f.Engines, *ef)
+	}
+	sort.Slice(f.Engines, func(i, j int) bool { return f.Engines[i].Engine < f.Engines[j].Engine })
+	return f
+}
+
+// targetNames reads the names (service) of targets.
+func (c *collector) targetNames(ids []string) (map[string]string, error) {
+	out := map[string]string{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := c.q.Query(c.ctx, `SELECT id, service FROM targets WHERE id = ANY($1)`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, name string
+		if err := rows.Scan(&id, &name); err != nil {
+			return nil, err
+		}
+		out[id] = name
+	}
+	return out, rows.Err()
+}
+
+func (c *collector) backupObjects(p Period, m Metrics, o *Objects) error {
+	covered, refs, _ := c.targetsAt(p)
+	restored := c.restoredTargets(p)
+	type failing struct {
+		cluster uuid.UUID
+		target  string
+		engine  string
+		n       int64
+	}
+	jobs := map[string]*failing{}
+	c.data.each(MetricBackupRuns, c.scope, p.Start, p.End, func(x Row) {
+		id := x.Dims["job_id"]
+		if jobs[id] == nil {
+			jobs[id] = &failing{cluster: *x.Cluster, target: x.Dims["target_id"], engine: x.Dims["engine"]}
+		}
+		if out := x.Dims["outcome"]; out == "failed" || out == "missed" {
+			jobs[id].n += int64(x.Value)
+		}
+	})
+	last, err := c.lastActivations(p)
+	if err != nil {
+		return err
+	}
+	ids := []string{}
+	for id := range refs {
+		ids = append(ids, id)
+	}
+	for _, t := range m.RPOMet.Targets {
+		ids = append(ids, t.TargetID)
+	}
+	for _, j := range jobs {
+		ids = append(ids, j.target)
+	}
+	names, err := c.targetNames(ids)
+	if err != nil {
+		return err
+	}
+	name := func(id string) string {
+		if n := names[id]; n != "" {
+			return n
+		}
+		return id
+	}
+	o.NoJob, o.Untested = []Object{}, []Object{}
+	for id, ok := range covered {
+		switch {
+		case !ok:
+			o.NoJob = append(o.NoJob, c.object(name(id), refs[id].cluster))
+		case !restored[id]:
+			o.Untested = append(o.Untested, c.object(name(id), refs[id].cluster))
+		}
+	}
+	o.RPOMissed = []Object{}
+	for _, t := range m.RPOMet.Targets {
+		if !t.Met {
+			ob := c.object(name(t.TargetID), t.ClusterID)
+			ob.Value, ob.Limit = t.WorstGap.Seconds(), t.RPO.Seconds()
+			o.RPOMissed = append(o.RPOMissed, ob)
+		}
+	}
+	o.FailingJobs = []Object{}
+	for id, j := range jobs {
+		lastOutcome := last[id]
+		if j.n >= 2 || lastOutcome == "failed" || lastOutcome == "missed" {
+			ob := c.object(name(j.target), j.cluster)
+			ob.Detail, ob.Count = lastOutcome, j.n
+			if j.engine != "" {
+				ob.Name += " (" + j.engine + ")"
+			}
+			o.FailingJobs = append(o.FailingJobs, ob)
+		}
+	}
+	for _, l := range [][]Object{o.NoJob, o.Untested, o.RPOMissed, o.FailingJobs} {
+		sortObjects(l)
+	}
+	return nil
+}
+
+// lastActivations is the outcome of each job's last scheduled activation in
+// p (its last attempt), from backup_runs, which keeps every run.
+func (c *collector) lastActivations(p Period) (map[string]string, error) {
+	rows, err := c.q.Query(c.ctx, `SELECT DISTINCT ON (r.job_id) r.job_id::text, r.status
+		FROM backup_runs r
+		WHERE r.trigger = 'schedule' AND r.repair_of IS NULL AND r.scheduled_for >= $1 AND r.scheduled_for < $2
+		  AND r.status IN ('succeeded', 'partial', 'failed', 'missed')
+		ORDER BY r.job_id, r.scheduled_for DESC, r.attempt DESC`, p.Start, p.End)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var job, status string
+		if err := rows.Scan(&job, &status); err != nil {
+			return nil, err
+		}
+		out[job] = status
+	}
+	return out, rows.Err()
+}
+
+func (c *collector) availabilityObjects(p Period, m Metrics, o *Objects) error {
+	o.SLOMissed = []Object{}
+	missed := map[string]ScenarioSLO{}
+	for _, sc := range m.SLOMet.Scenarios {
+		if sc.Tier == "customer_facing" && !sc.Met {
+			missed[sc.ScenarioID] = sc
+		}
+	}
+	if len(missed) == 0 {
+		return nil
+	}
+	clusters := map[string]map[uuid.UUID]bool{}
+	c.data.each(MetricSyntheticRuns, c.scope, p.Start, p.End, func(x Row) {
+		id := x.Dims["scenario_id"]
+		if _, ok := missed[id]; ok && x.Cluster != nil {
+			if clusters[id] == nil {
+				clusters[id] = map[uuid.UUID]bool{}
+			}
+			clusters[id][*x.Cluster] = true
+		}
+	})
+	var ids []string
+	for id := range missed {
+		ids = append(ids, id)
+	}
+	rows, err := c.q.Query(c.ctx, `SELECT id::text, name FROM scenarios WHERE id::text = ANY($1)`, ids)
+	if err != nil {
+		return err
+	}
+	names := map[string]string{}
+	for rows.Next() {
+		var id, name string
+		if err := rows.Scan(&id, &name); err != nil {
+			rows.Close()
+			return err
+		}
+		names[id] = name
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for id, sc := range missed {
+		var cs []uuid.UUID
+		for cl := range clusters[id] {
+			cs = append(cs, cl)
+		}
+		name := names[id]
+		if name == "" {
+			name = "removed scenario"
+		}
+		ob := c.object(name, cs...)
+		ob.Value = 100 * float64(sc.Passed) / float64(sc.Passed+sc.Failed)
+		ob.Limit = sc.SLO
+		o.SLOMissed = append(o.SLOMissed, ob)
+	}
+	sortObjects(o.SLOMissed)
+	return nil
+}
+
+func (c *collector) platformObjects(m Metrics, o *Objects) {
+	list := func(vs []ClusterVersion) []Object {
+		out := []Object{}
+		for _, v := range vs {
+			ob := c.object(c.cluster(v.ClusterID).name, v.ClusterID)
+			ob.Detail = fmt.Sprintf("1.%d", v.Minor)
+			if !v.EOL.IsZero() {
+				ob.Limit = float64(v.EOL.Unix())
+			}
+			out = append(out, ob)
+		}
+		sortObjects(out)
+		return out
+	}
+	o.PastEOL, o.EOLSoon = list(m.EOL.PastEOL), list(m.EOL.EOLSoon)
+}
+
+// openCVE is an open critical CVE of a cluster at a period's end.
+type openCVE struct {
+	cluster   uuid.UUID
+	cve       string
+	fixable   bool
+	firstSeen time.Time
+}
+
+// openCVEs reads the CVE snapshot of p's end.
+func (c *collector) openCVEs(p Period) ([]openCVE, Coverage) {
+	at, cov := c.data.stateDay(SourceCVEs, p)
+	var out []openCVE
+	if cov == CoverageNone {
+		return nil, cov
+	}
+	c.data.each(MetricCVEOpen, c.scope, at, at.Add(day), func(x Row) {
+		out = append(out, openCVE{cluster: *x.Cluster, cve: x.Dims["cve_id"], fixable: x.Dims["fixable"] == "true",
+			firstSeen: time.Unix(int64(x.Value), 0).UTC()})
+	})
+	return out, cov
+}
+
+// criticalOpen is the number of distinct open critical CVEs at p's end, and
+// the age of the oldest in days.
+func (c *collector) criticalOpen(p Period) (CountFact, float64) {
+	open, cov := c.openCVEs(p)
+	seen := map[string]bool{}
+	var oldest time.Time
+	for _, v := range open {
+		seen[v.cve] = true
+		if oldest.IsZero() || v.firstSeen.Before(oldest) {
+			oldest = v.firstSeen
+		}
+	}
+	age := 0.0
+	if !oldest.IsZero() {
+		age = math.Max(0, p.End.Sub(oldest).Hours()/24)
+	}
+	return CountFact{N: int64(len(seen)), Coverage: cov}, age
+}
+
+func (c *collector) securityFacts(p Period, m Metrics, current bool) (*SecurityFacts, error) {
+	open, oldest := c.criticalOpen(p)
+	f := &SecurityFacts{
+		CVEMTTRDays:      MeanFact{Value: m.CriticalCVEMTTR.Value / 86400, N: m.CriticalCVEMTTR.N, Coverage: m.CriticalCVEMTTR.Coverage},
+		CriticalOpen:     open,
+		FixableCriticals: countFact(m.FixableCriticals),
+		OldestOpenDays:   oldest,
+		PolicyViolations: countFact(m.PolicyViolations),
+		CIS:              MeanFact{Value: m.CISScore.Value, N: m.CISScore.N, Coverage: m.CISScore.Coverage},
+		CISClusters:      []ClusterScoreFact{},
+	}
+	for _, s := range m.CISScore.Clusters {
+		f.CISClusters = append(f.CISClusters, ClusterScoreFact{Cluster: c.cluster(s.ClusterID).name, Score: s.Score})
+	}
+	sort.Slice(f.CISClusters, func(i, j int) bool { return f.CISClusters[i].Cluster < f.CISClusters[j].Cluster })
+	// Credential findings keep their history: open at period end.
+	var n int64
+	if err := c.q.QueryRow(c.ctx, `SELECT count(*) FROM findings WHERE source = 'sensitive-data' AND cluster_id = ANY($1)
+		AND first_seen_at < $2 AND (resolved_at IS NULL OR resolved_at >= $2)`,
+		c.inScope, p.End).Scan(&n); err != nil {
+		return nil, err
+	}
+	f.ConfigMapCredentials = CountFact{N: n, Coverage: CoverageFull}
+	f.NoDefaultDeny = CountFact{Coverage: CoverageNone}
+	if current {
+		// NetworkPolicy state has no history: as it is now.
+		rows, err := c.q.Query(c.ctx, `SELECT cluster_id, count(*) FROM network_policy_status
+			WHERE cluster_id = ANY($1) AND NOT excluded AND NOT default_deny GROUP BY cluster_id`, c.inScope)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		f.NoDefaultDeny.Coverage = CoverageFull
+		for rows.Next() {
+			var id uuid.UUID
+			var k int64
+			if err := rows.Scan(&id, &k); err != nil {
+				return nil, err
+			}
+			f.NoDefaultDeny.N += k
+			if c.cluster(id).prod {
+				f.NoDefaultDenyProd += k
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return f, nil
+}
+
+// imageRef names an image: its repository and first tag, else the start of
+// its digest.
+const imageRef = `i.repo || COALESCE(':' || i.tags[1], '@' || left(i.digest, 19))`
+
+func (c *collector) securityObjects(p Period, o *Objects) error {
+	open, _ := c.openCVEs(p)
+	o.FixableCVEs, o.RiskyImages = []Object{}, []Object{}
+	if len(open) > 0 {
+		clusters, cves := make([]uuid.UUID, len(open)), make([]string, len(open))
+		for i, v := range open {
+			clusters[i], cves[i] = v.cluster, v.cve
+		}
+		// The running images now with the CVEs open at period end, per
+		// image: its clusters, its critical CVEs, and the first fix.
+		rows, err := c.q.Query(c.ctx, `WITH open AS (SELECT * FROM unnest($1::uuid[], $2::text[]) AS x(cluster_id, cve_id)),
+		hits AS (
+			SELECT DISTINCT `+imageRef+` AS image, u.cluster_id, v.cve_id, v.package, v.fixed_in
+			FROM image_vulns v JOIN images i ON i.digest = v.digest
+			JOIN (SELECT DISTINCT digest, cluster_id FROM image_usage) u ON u.digest = v.digest
+			JOIN open ON open.cluster_id = u.cluster_id AND open.cve_id = v.cve_id
+			WHERE v.severity = 'critical')
+		SELECT image, array_agg(DISTINCT cluster_id), count(DISTINCT cve_id),
+		       count(DISTINCT cve_id) FILTER (WHERE fixed_in <> ''),
+		       COALESCE(min(package || ' ' || fixed_in) FILTER (WHERE fixed_in <> ''), '')
+		FROM hits GROUP BY image`, clusters, cves)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var image, fix string
+			var ids []uuid.UUID
+			var crit, fixN int64
+			if err := rows.Scan(&image, &ids, &crit, &fixN, &fix); err != nil {
+				rows.Close()
+				return err
+			}
+			ob := c.object(image, ids...)
+			ob.Count, ob.Detail = crit, fix
+			if fix == "" {
+				ob.Detail = "none"
+			}
+			o.RiskyImages = append(o.RiskyImages, ob)
+			if fixN > 0 {
+				fo := ob
+				fo.Count, fo.Detail = fixN, fix
+				o.FixableCVEs = append(o.FixableCVEs, fo)
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+	}
+	byCount := func(l []Object) {
+		sort.SliceStable(l, func(i, j int) bool {
+			if l[i].Count != l[j].Count {
+				return l[i].Count > l[j].Count
+			}
+			return l[i].Name < l[j].Name
+		})
+	}
+	byCount(o.RiskyImages)
+	byCount(o.FixableCVEs)
+
+	// Credentials in ConfigMaps open at period end, by namespace.
+	o.ConfigMapCredentials = []Object{}
+	rows, err := c.q.Query(c.ctx, `SELECT cluster_id, split_part(resource_ref, '/', 1), count(*) FROM findings
+		WHERE source = 'sensitive-data' AND cluster_id = ANY($1) AND first_seen_at < $2
+		  AND (resolved_at IS NULL OR resolved_at >= $2)
+		GROUP BY 1, 2`, c.inScope, p.End)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var id uuid.UUID
+		var ns string
+		var n int64
+		if err := rows.Scan(&id, &ns, &n); err != nil {
+			rows.Close()
+			return err
+		}
+		ob := c.object(ns, id)
+		ob.Count = n
+		o.ConfigMapCredentials = append(o.ConfigMapCredentials, ob)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	sortObjects(o.ConfigMapCredentials)
+
+	// Production namespaces without default-deny, now.
+	o.NoDefaultDenyProd = []Object{}
+	rows, err = c.q.Query(c.ctx, `SELECT cluster_id, namespace FROM network_policy_status
+		WHERE cluster_id = ANY($1) AND NOT excluded AND NOT default_deny`, c.inScope)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id uuid.UUID
+		var ns string
+		if err := rows.Scan(&id, &ns); err != nil {
+			return err
+		}
+		if c.cluster(id).prod {
+			o.NoDefaultDenyProd = append(o.NoDefaultDenyProd, c.object(ns, id))
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	sortObjects(o.NoDefaultDenyProd)
+	return nil
+}
+
+// changeObjects names the vaults of the changes applied without approval and
+// of those made outside Olympos in p.
+func (c *collector) changeObjects(p Period, o *Objects) error {
+	read := func(sql string) ([]Object, error) {
+		rows, err := c.q.Query(c.ctx, sql, c.inScope, p.Start, p.End)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		out := []Object{}
+		for rows.Next() {
+			var id uuid.UUID
+			var name string
+			var n int64
+			if err := rows.Scan(&id, &name, &n); err != nil {
+				return nil, err
+			}
+			ob := c.object(name, id)
+			ob.Count = n
+			out = append(out, ob)
+		}
+		sortObjects(out)
+		return out, rows.Err()
+	}
+	var err error
+	if o.Unapproved, err = read(`SELECT t.cluster_id, t.service, count(*)
+		FROM change_requests cr JOIN vaults v ON v.id = cr.vault_id JOIN targets t ON t.id = v.target_id
+		WHERE cr.status = 'applied' AND cr.checker_principal_id IS NULL AND t.cluster_id = ANY($1)
+		  AND cr.applied_at >= $2 AND cr.applied_at < $3
+		GROUP BY t.cluster_id, t.service`); err != nil {
+		return err
+	}
+	o.Outside, err = read(`SELECT t.cluster_id, t.service, count(*)
+		FROM activity_log a JOIN vaults v ON v.id::text = a.object_id JOIN targets t ON t.id = v.target_id
+		WHERE a.action = 'vault.unmanaged_write' AND a.cluster_id = ANY($1) AND a.at >= $2 AND a.at < $3
+		GROUP BY t.cluster_id, t.service`)
+	return err
+}
+
+func (c *collector) runtimeFacts(p Period, m Metrics, current bool) (*RuntimeFacts, error) {
+	r := m.RuntimeIncidents
+	f := &RuntimeFacts{
+		Opened:   Severities{Critical: r.Opened["critical"], High: r.Opened["high"], Medium: r.Opened["medium"], Low: r.Opened["low"]},
+		Coverage: r.Coverage, MedianTTASeconds: r.MedianTTA.Seconds(), Acknowledged: r.Acknowledged,
+		Unacknowledged: CountFact{Coverage: r.Coverage},
+	}
+	for _, id := range c.inScope {
+		f.Enabled = f.Enabled || c.clusters[id].runtime
+	}
+	// Incidents keep their timestamps for 400 days: open and not
+	// acknowledged at period end.
+	if err := c.q.QueryRow(c.ctx, `SELECT count(*) FROM runtime_incidents WHERE cluster_id = ANY($1)
+		AND severity IN ('critical', 'high') AND created_at < $2
+		AND (acknowledged_at IS NULL OR acknowledged_at >= $2) AND (resolved_at IS NULL OR resolved_at >= $2)`,
+		c.inScope, p.End).Scan(&f.Unacknowledged.N); err != nil {
+		return nil, err
+	}
+	if current {
+		if err := c.q.QueryRow(c.ctx, `SELECT count(*), count(*) FILTER (WHERE s.state <> 'running' AND s.state_since < $2)
+			FROM runtime_sensors s JOIN clusters c ON c.id = s.cluster_id WHERE s.cluster_id = ANY($1) AND c.runtime_enabled`,
+			c.inScope, p.End).Scan(&f.Sensors, &f.SensorsNotRunning); err != nil {
+			return nil, err
+		}
+	}
+	return f, nil
+}
+
+func (c *collector) runtimeObjects(p Period, o *Objects) error {
+	o.Unacknowledged = []Object{}
+	rows, err := c.q.Query(c.ctx, `SELECT cluster_id, CASE WHEN namespace = '' THEN workload_name ELSE namespace || '/' || workload_name END,
+		rule, severity FROM runtime_incidents WHERE cluster_id = ANY($1)
+		AND severity IN ('critical', 'high') AND created_at < $2
+		AND (acknowledged_at IS NULL OR acknowledged_at >= $2) AND (resolved_at IS NULL OR resolved_at >= $2)`, c.inScope, p.End)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var id uuid.UUID
+		var workload, rule, sev string
+		if err := rows.Scan(&id, &workload, &rule, &sev); err != nil {
+			rows.Close()
+			return err
+		}
+		ob := c.object(workload, id)
+		ob.Detail, ob.Count = rule, 2
+		if sev == "critical" {
+			ob.Count = 1
+		}
+		o.Unacknowledged = append(o.Unacknowledged, ob)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	sort.SliceStable(o.Unacknowledged, func(i, j int) bool {
+		a, b := o.Unacknowledged[i], o.Unacknowledged[j]
+		if a.Count != b.Count {
+			return a.Count < b.Count // critical first
+		}
+		if a.Name != b.Name {
+			return a.Name < b.Name
+		}
+		return a.Detail < b.Detail
+	})
+	o.SensorsDown = []Object{}
+	rows, err = c.q.Query(c.ctx, `SELECT s.cluster_id, s.node, s.state FROM runtime_sensors s JOIN clusters c ON c.id = s.cluster_id
+		WHERE s.cluster_id = ANY($1) AND c.runtime_enabled AND s.state <> 'running' AND s.state_since < $2`, c.inScope, p.End)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id uuid.UUID
+		var node, state string
+		if err := rows.Scan(&id, &node, &state); err != nil {
+			return err
+		}
+		ob := c.object(node, id)
+		ob.Detail = state
+		o.SensorsDown = append(o.SensorsDown, ob)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	sortObjects(o.SensorsDown)
+	return nil
+}
+
+// sortObjects orders a list by name, then clusters: the stable base order
+// that the rules reorder (production first, then their own order).
+func sortObjects(l []Object) {
+	sort.SliceStable(l, func(i, j int) bool {
+		if l[i].Name != l[j].Name {
+			return l[i].Name < l[j].Name
+		}
+		return strings.Join(l[i].Clusters, ",") < strings.Join(l[j].Clusters, ",")
+	})
+}
