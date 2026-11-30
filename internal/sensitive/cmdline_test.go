@@ -49,6 +49,42 @@ func TestRedactCmdline(t *testing.T) {
 		{"curl -u admin:" + x + " https://x", "curl -u admin:••• https://x", x}, // gitleaks:allow
 		{"git clone https://x/r --config http.extraheader=" + gh, "", gh},
 		{"deploy " + gh, "deploy •••", gh},
+		// Security review v0.5, finding 5: forms of the design's table
+		// that passed. Any Authorization scheme, every cookie, user:pass
+		// after "=" or attached to -u, and a value that starts with "-".
+		{"curl -H Authorization: ApiKey " + x + " https://api", "curl -H Authorization: ApiKey ••• https://api", x},
+		{"curl -H Authorization: Splunk " + x, "curl -H Authorization: Splunk •••", x},
+		{"curl -H Authorization: SSWS " + x + " -d {}", "curl -H Authorization: SSWS ••• -d {}", x},
+		{"curl -H Authorization: Negotiate " + x, "curl -H Authorization: Negotiate •••", x},
+		{"curl -H Authorization: Bot " + x, "curl -H Authorization: Bot •••", x},
+		{"curl -H Authorization: " + x + " https://api", "curl -H Authorization: ••• https://api", x},
+		{`curl -H "Authorization: ApiKey ` + x + `" https://api`, `curl -H "Authorization: ApiKey •••" https://api`, x},
+		// An unknown scheme may be the credential itself: all of it goes.
+		{"curl -H Proxy-Authorization: Custom " + x, "curl -H Proxy-Authorization: •••", x},
+		{"curl -H Authorization: TOKENVALUE out.txt", "curl -H Authorization: •••", "TOKENVALUE"},
+		{"wget --header=Authorization: Key " + x + " https://api", "wget --header=Authorization: Key ••• https://api", x},
+		{"curl -H Cookie: lang=en; PHPSESSID=" + x + " https://shop", "curl -H Cookie: ••• https://shop", x},
+		{"curl -H 'Cookie: lang=en; PHPSESSID=" + x + "' https://shop", "curl -H 'Cookie: •••' https://shop", x},
+		{"curl --header Set-Cookie: a=1; sid=" + x + "; Path=/", "curl --header Set-Cookie: •••", x},
+		{"curl --proxy-user=admin:" + x + " https://x", "curl --proxy-user=admin:••• https://x", x},
+		{"curl --user=admin:" + x + " https://x", "curl --user=admin:••• https://x", x},
+		{"curl -uadmin:" + x + " https://x", "curl -uadmin:••• https://x", x},
+		{"app --password -" + x, "app --password •••", "-" + x},
+		{"vault login --token -" + x, "vault login --token •••", "-" + x},
+		// Finding 15: common forms outside the design's table.
+		{"sshpass -p " + x + " ssh host", "sshpass -p ••• ssh host", x},
+		{"sshpass -p" + x + " ssh host", "sshpass -p••• ssh host", x},
+		{"docker login -u bob -p " + x + " registry.example", "docker login -u bob -p ••• registry.example", x},
+		{"az login --service-principal -u app -p " + x + " --tenant t", "az login --service-principal -u app -p ••• --tenant t", x},
+		{"mongosh -u app -p " + x + " db", "mongosh -u app -p ••• db", x},
+		{"redis-cli -h cache -a " + x + " ping", "redis-cli -h cache -a ••• ping", x},
+		{"sqlcmd -S db -U sa -P " + x, "sqlcmd -S db -U sa -P •••", x},
+		{"ldapsearch -x -D cn=admin -w " + x + " -b dc=x", "ldapsearch -x -D cn=admin -w ••• -b dc=x", x},
+		{"openssl pkcs12 -in a.p12 -passin pass:" + x + " -nodes", "openssl pkcs12 -in a.p12 -passin pass:••• -nodes", x},
+		{"kubectl create secret generic db --from-literal=DB_PASS=" + x, "kubectl create secret generic db --from-literal=DB_PASS=•••", x},
+		{"env DB_PW=" + x + " app", "env DB_PW=••• app", x},
+		{"aws configure set aws_secret_access_key " + x, "aws configure set aws_secret_access_key •••", x},
+		{"git clone https://" + x + "@host/r.git", "git clone https://•••@host/r.git", x},
 	} {
 		got, cut := r.RedactCmdline(tc.in)
 		if strings.Contains(got, tc.secret) {
@@ -66,6 +102,9 @@ func TestRedactCmdline(t *testing.T) {
 		"cat /etc/shadow", "apk --version", "/tmp/.x/kworker --url stratum+tcp://pool.example:3333",
 		"mysql -h db -P 3306 shop", "ls -p /tmp", "curl -s -m 2 http://203.0.113.50:3333/",
 		"sh -c /opt/etl/run.sh --since 1h", "java -Dkey.store=/etc/ks -jar app.jar",
+		// The tool table applies to its own tool (and subcommand) only.
+		"docker run -p 8080:80 nginx", "ssh -p 2222 host", "redis-server -a", "sort -u /tmp/x",
+		"git clone ssh://git@host/r.git", "mysql -p -h db", "bypass=1 compass=n",
 	} {
 		if got, _ := r.RedactCmdline(s); got != s {
 			t.Errorf("%q changed to %q", s, got)
@@ -90,5 +129,13 @@ func TestRedactCmdlineTruncates(t *testing.T) {
 	got, _ = r.RedactCmdline(strings.Repeat("é", MaxCmdline))
 	if !strings.HasSuffix(got, "é") || len(got) > MaxCmdline {
 		t.Fatalf("cut inside a rune: len %d", len(got))
+	}
+}
+
+// A pair named like a header but written name=value is still a pair.
+func TestRedactCmdlineHeaderNamedPair(t *testing.T) {
+	got, _ := (&Redactor{}).RedactCmdline("app cookie=a:S3cr3t authorization=x:S3cr3t")
+	if strings.Contains(got, "S3cr3t") {
+		t.Fatalf("leaks: %q", got)
 	}
 }

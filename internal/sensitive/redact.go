@@ -152,6 +152,12 @@ func redactPairs(b []byte) []byte { return redactPairsWith(b, Redacted) }
 
 // redactPairsWith is redactPairs with its own replacement text.
 func redactPairsWith(b []byte, marker string) []byte {
+	return redactPairsFunc(b, marker, func(name string, _ bool) bool { return SensitiveName(name) })
+}
+
+// redactPairsFunc is redactPairs with its own replacement text and test of
+// a pair's name; colon reports a "name: value" pair.
+func redactPairsFunc(b []byte, marker string, sensitive func(name string, colon bool) bool) []byte {
 	out := make([]byte, 0, len(b))
 	last, pos := 0, 0
 	for pos < len(b) {
@@ -159,7 +165,13 @@ func redactPairsWith(b []byte, marker string) []byte {
 		if m == nil {
 			break
 		}
-		if !SensitiveName(string(b[pos+m[2] : pos+m[3]])) {
+		sep := m[8] // the separator ends where the value (or its quote or scheme) starts
+		for _, g := range []int{m[6], m[4]} {
+			if g >= 0 {
+				sep = g
+			}
+		}
+		if !sensitive(string(b[pos+m[2]:pos+m[3]]), bytes.IndexByte(b[pos+m[3]:pos+sep], ':') >= 0) {
 			pos += m[3]
 			continue
 		}
