@@ -13,7 +13,8 @@ import (
 
 // Migration 00039: a definition's archive destination (kept while in use),
 // a run's signed manifest and archive (write-once; an archived run stays
-// archived), the routes of the new report events; down and up again.
+// archived), the routes of the new report events; down is refused while
+// runs exist, and down and up again works without them.
 func TestReportArchiveMigration(t *testing.T) {
 	db := testutil.DB(t)
 	ctx := context.Background()
@@ -83,6 +84,10 @@ func TestReportArchiveMigration(t *testing.T) {
 	if err := goose.SetDialect("postgres"); err != nil {
 		t.Fatal(err)
 	}
+	if err := goose.DownToContext(ctx, sqlDB, "migrations", 38); err == nil {
+		t.Fatal("down with an archived run")
+	}
+	clearReportRuns(t, db)
 	if err := goose.DownToContext(ctx, sqlDB, "migrations", 38); err != nil {
 		t.Fatalf("down: %v", err)
 	}

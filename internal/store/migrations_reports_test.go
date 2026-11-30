@@ -13,7 +13,8 @@ import (
 
 // Migration 00038: report definitions (checked, never deleted) and report
 // runs (one per period, append-only: never deleted, the period and the
-// snapshot written once); down and up again.
+// snapshot written once); down is refused while runs exist, and down and up
+// again works without them.
 func TestReportsMigration(t *testing.T) {
 	db := testutil.DB(t)
 	ctx := context.Background()
@@ -79,6 +80,10 @@ func TestReportsMigration(t *testing.T) {
 	if err := goose.SetDialect("postgres"); err != nil {
 		t.Fatal(err)
 	}
+	if err := goose.DownToContext(ctx, sqlDB, "migrations", 37); err == nil {
+		t.Fatal("down with report runs")
+	}
+	clearReportRuns(t, db)
 	if err := goose.DownToContext(ctx, sqlDB, "migrations", 37); err != nil {
 		t.Fatalf("down: %v", err)
 	}
