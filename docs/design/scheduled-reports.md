@@ -495,6 +495,89 @@ the run-time check in `scheduler.go`), `internal/authz` (the role), migration `0
   **Left for H:** the lab e2e (a report-admin scoped to a team in the lab, the archive on the Object Lock bucket),
   the docs screenshots, and the independent review of the files above.
 
+## Delivery (milestone G, as built)
+
+Code: `internal/reports` (`deliver.go`, `delivery_api.go`, `email.go`, `slack.go`, `templates/email/`),
+`internal/email` (Settings › Email, the SMTP client, `smtptest` for the tests), `internal/notify/handler.go`, migration
+`00041_report_delivery.sql`, and `web/src/pages/reports/ReportEditor.tsx`, `ReportsPage.tsx`,
+`web/src/pages/settings/Email.tsx`. User guide: [`docs/reports.md`](../reports.md#how-a-report-is-sent). Decisions 12
+and 15, spec §7.
+
+- **From the archive only.** A run is delivered once it is archived (E): the email and the Slack post are made from
+  the snapshot `Archiver.Open` returns, once it verifies, and carry the archived `report.pdf`, never a new rendering.
+  A run that is not archived is not delivered; a definition without an archive destination (only possible outside
+  the API) never is.
+- **Through the outbox (decision 12).** The dispatcher gains **handlers**: an event type with a handler is not routed
+  to channels but handed to it, in the dispatcher's transaction after a savepoint, with the handler's own retry delay
+  (`notify.RetryAfter`), a give-up (`notify.Permanent`, outcome `failed`) or the usual backoff. When a run is
+  archived, the scheduler's leader decides its delivery in one transaction: it fixes the recipients
+  (`report_deliveries`, one row per address and one for the Slack channel, `pending`), writes one
+  `report.delivery` event per channel (not in the catalog, never routed) and sets `report_runs.delivery` to
+  `pending` (or `none`, or `skipped`). The handler locks the run's row, so that the email and the Slack handler of
+  one run never finish it both. Delivery is at least once: a crash between a send and its commit sends again.
+- **Email (decision 15).** One SMTP transaction per run for its pending addresses, one `RCPT TO` each, with
+  `net/smtp` and its `textproto` connection (for the reply codes of `RCPT` and `DATA`): no library. STARTTLS is
+  required on `starttls` (a server that does not offer it is refused, before `MAIL FROM`), implicit TLS on `tls`;
+  the certificate is verified against the system CAs plus the private CA, TLS 1.2 at least; PLAIN, or LOGIN when the
+  server offers only that, after TLS. A 2xx on `RCPT` and `DATA` is **accepted**; a 5xx **failed** at once; a 4xx,
+  or a connection that fails, keeps the address pending and is tried again after 1, 5 and 15 minutes, then fails
+  with "still deferred after 3 retries" and the last code. A retry sends only to the addresses still pending. A
+  certificate that does not verify, a server without STARTTLS or a sign-in refused with a 5xx fail every address at
+  once. The allowed domains are read again at send time; an address outside them fails ("refused at send time").
+- **The message.** `templates/email/report.html` is the sample's body (table layout, inline CSS, no script, no remote
+  font or image, nothing but the snapshot's area lines, period and scope count), `report.txt` its plain-text
+  alternative, both executed over the snapshot; a link to the run in Olympos (sign-in required) and the data hash.
+  The subject is spec §7's: `Olympos · <period> <report name> — <N> areas need action` (or *1 area to watch*,
+  *all on track*, *no data*). The PDF is `olympos-<type>-<first day>.pdf`; over the attachment limit, or with
+  *Attach the PDF* off, the body says the PDF is in the Olympos archive. Headers: From, To (every address of the
+  run), Reply-To, Subject (RFC 2047), Date, Message-ID (`report.<run>.<attempt>@<from domain>`),
+  `Auto-Submitted: auto-generated`. CR or LF in any header value is refused before a connection is made.
+- **Slack.** A definition names a **notification channel** an admin made, not a raw Slack ID [Claude Code's
+  choice]: a `report-admin` picks where the bot posts from the channels an admin configured, as F's archive
+  destination. One `files.uploadV2` upload (`files.getUploadURLExternal`, the upload, `files.completeUploadExternal`
+  with the blocks), so the Slack app needs `files:write`. The blocks: a header (Olympos · period · name), the outlook
+  and scope, one section per area (area · status, its line), Act first, and a context line (late note, *Open in
+  Olympos*). No actions or buttons. Retried with the outbox backoff, 8 attempts (about 2 hours), then failed.
+- **The end.** When no row of a run is pending, its status is `sent` (all accepted), `partial` or `failed`,
+  `delivery` is `done`, and `report.sent` or `report.failed` is emitted once, with the counts and up to three failed
+  recipients with their codes. So `report.failed` comes when the run ends, at most about 21 minutes after a 5xx when
+  other addresses are being retried.
+- **Late runs: only the latest is delivered [Claude Code's choice].** A late run with a newer run of its definition
+  (made in the same catch-up pass) is archived but not delivered (`delivery` `skipped`, *not sent (late)* in the UI).
+  After a three-month outage, one email instead of twelve: the latest report is the one that matters, and the others
+  are in the archive. A late run that is the latest is delivered, and says it was made late.
+- **Who may receive a report [Claude Code's choice].** The scope rule (F) limits what a report holds, not who
+  receives it: spec §8 has recipients see a report whatever their grants, and most have no sign-in. Where reports may
+  go is the admin's allowed domains; whom, inside them, is the `report-admin`'s choice. Recipients are stored as
+  addresses; a local user picked in local mode is stored as their address too.
+- **Settings › Email.** One row, `email_settings`, absent until saved; the password a `credentials` row sealed with
+  a fresh DEK (AAD `smtp_password:<id>`), dropped when sign-in is `none` or the password replaced. The config file's
+  `email` block, when it sets `smtp.host`, **is** the settings and the page is read-only (PUT answers 409)
+  [Claude Code's choice]: two sources that both write would leave an admin guessing which one is in effect. The
+  password is then a Key Vault reference, reserved like the other references of the file. A change emits
+  `smtp.config_changed` with the changed field names; *Send test* stores the last result (`smtp_last_test`) for
+  either source and is in the activity log (`smtp.test_sent`).
+- **Send test to me.** The definition as typed, from live data for its last full period (the preview's snapshot),
+  with a freshly rendered PDF, subject `[Test] …`, to the caller's own address only: a local user's email, or an
+  Entra user's UPN when it is an address, in an allowed domain [Claude Code's choice: there is no archived run to
+  send for a definition not saved yet]. Never to the recipients or Slack. Activity `report.test_sent`.
+- **The UI.** The editor's *Recipients* card (the addresses as chips, checked as typed against the allowed domains;
+  the local users in local mode; *Email*, *Attach the PDF*; the Slack channel; the sender note; *Send test to me*,
+  also in the header), the *Recipients* column and the last report's delivery (*sent*, *1 failed*) in Schedules, the
+  *Delivery* column in Archive (*Email 2 · Slack*, *Email 1 · 1 failed*, *Not sent: a newer report was*), and
+  Settings › Email for global admins. The UI says "accepted by mail server", never "delivered".
+- **Tests.** `internal/email`: STARTTLS required, a bad certificate and a wrong name refused, 4xx and 5xx per
+  recipient, a refused sign-in, CR/LF injection, the domain allowlist, the file's block. `internal/reports`:
+  delivery end to end against `smtptest` and a fake Slack API (`TestDeliveryEmailAndSlack`: the archived PDF, not a
+  new rendering; no SMTP password or Slack token in the email, the Slack payload, the logs, the activity log, the
+  outbox; the password stored encrypted), retries (`TestDeliveryRetries`), 5xx, plain SMTP refused, the attachment
+  limit, the domains at send time, late runs, Slack retries, the definition API and Send test to me, Settings ›
+  Email; the canary test (`TestSnapshotFromRawTables`) extended to the email's HTML, text and headers and the Slack
+  payload. `internal/notify`: the handler outcomes and a handler that fails its transaction.
+- **Left for H.** The e2e through Mailpit and a Slack test workspace in the lab (with real screenshots for
+  `docs/reports.md`), the independent security review of the files above (now on `scripts/security-model-paths.sh`),
+  and the RC.
+
 ## Milestones
 
 | # | Milestone | Content | Done when |

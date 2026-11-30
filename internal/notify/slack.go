@@ -1,6 +1,7 @@
 package notify
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -17,7 +18,8 @@ import (
 )
 
 // SlackSink posts Block Kit messages with chat.postMessage (bot token with
-// chat:write). The token is a Key Vault reference resolved at first use and
+// chat:write), and report PDFs with PostFile (files:write). The token is a
+// Key Vault reference resolved at first use and
 // cached in memory only; it is dropped and re-resolved after an auth error
 // so rotation in Key Vault takes effect without a restart.
 //
@@ -110,6 +112,12 @@ func (s *SlackSink) Send(ctx context.Context, ch Channel, m Message) error {
 		slack.MsgOptionDisableLinkUnfurl(),
 		slack.MsgOptionDisableMediaUnfurl(),
 	)
+	return s.slackError(err)
+}
+
+// slackError names a Slack API error; an auth error drops the client so
+// that the token is resolved again.
+func (s *SlackSink) slackError(err error) error {
 	if err == nil {
 		return nil
 	}
@@ -122,6 +130,30 @@ func (s *SlackSink) Send(ctx context.Context, ch Channel, m Message) error {
 		return fmt.Errorf("slack: %s", se.Err)
 	}
 	return fmt.Errorf("slack: %s", secrets.RedactString(err.Error()))
+}
+
+// PostFile shares a file in a channel with blocks as its message, in one
+// files.uploadV2 upload (files.getUploadURLExternal, the upload, then
+// files.completeUploadExternal): the bot needs the files:write scope, and
+// to be in the channel. alt is the file's alternative text.
+func (s *SlackSink) PostFile(ctx context.Context, slackChannelID, alt string, blocks []slack.Block, filename string, data []byte) error {
+	if !SlackChannelID(slackChannelID) {
+		return errors.New("not a Slack channel ID")
+	}
+	c, err := s.getClient(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = c.UploadFileContext(ctx, slack.UploadFileParameters{
+		Channel:  slackChannelID,
+		Filename: filename,
+		Title:    filename,
+		FileSize: len(data),
+		Reader:   bytes.NewReader(data),
+		Blocks:   slack.Blocks{BlockSet: blocks},
+		AltTxt:   secrets.RedactString(alt),
+	})
+	return s.slackError(err)
 }
 
 func slackMetadata(m Message) slack.SlackMetadata {

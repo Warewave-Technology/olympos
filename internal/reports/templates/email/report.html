@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>{{.Subject}}</title>
+</head>
+<body style="margin:0;padding:0;background:#ebdbb2;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#ebdbb2;">
+<tr><td align="center" style="padding:24px 12px;">
+<table role="presentation" width="640" cellpadding="0" cellspacing="0" style="width:100%;max-width:640px;background:#fbf1c7;border:1px solid #d5c4a1;border-radius:10px;font-family:Inter,Arial,Helvetica,sans-serif;color:#3c3836;">
+<tr><td style="padding:28px 32px 8px 32px;">
+<span style="font-family:'Space Grotesk',Arial,Helvetica,sans-serif;font-weight:700;font-size:17px;color:#282828;">olympos</span>
+<span style="display:inline-block;width:56px;height:3px;background:#d65d0e;border-radius:2px;vertical-align:middle;margin-left:8px;"></span>
+</td></tr>
+{{- if .Test}}
+<tr><td style="padding:12px 32px 0 32px;">
+<div style="background:#f5dba0;color:#7a5410;border-radius:6px;padding:10px 12px;font-size:13px;line-height:1.5;"><b>Test.</b> Made from live data for the last full period: not signed, not archived, and sent only to you.</div>
+</td></tr>
+{{- end}}
+<tr><td style="padding:16px 32px 0 32px;font-size:14px;line-height:1.6;">
+Here is the summary for <b>{{.Period}}</b> across {{.ScopeText}}. {{.PDFText}}
+</td></tr>
+{{- if .Late}}
+<tr><td style="padding:10px 32px 0 32px;font-size:13px;line-height:1.5;color:#7a5410;">This report was made late: Olympos was not running when it was due.</td></tr>
+{{- end}}
+<tr><td style="padding:16px 32px 0 32px;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;font-size:13px;">
+{{- range .Areas}}
+<tr>
+<td style="padding:8px 8px 8px 0;border-bottom:1px solid #e0d2a8;vertical-align:top;width:130px;"><b>{{.Area}}</b></td>
+<td style="padding:8px;border-bottom:1px solid #e0d2a8;vertical-align:top;width:90px;white-space:nowrap;"><span style="display:inline-block;font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;padding:3px 8px;border-radius:4px;background:{{.Background}};color:{{.Color}};">{{.Label}}</span></td>
+<td style="padding:8px 0 8px 8px;border-bottom:1px solid #e0d2a8;vertical-align:top;">{{.Text}}</td>
+</tr>
+{{- end}}
+</table>
+</td></tr>
+{{- if .Link}}
+<tr><td style="padding:20px 32px 0 32px;">
+<a href="{{.Link}}" style="display:inline-block;padding:11px 18px;border-radius:7px;background:#b57614;color:#fbf1c7;text-decoration:none;font-weight:600;font-size:14px;">Open in Olympos</a>
+<span style="font-size:12px;color:#7c6f64;margin-left:8px;">sign-in required</span>
+</td></tr>
+{{- end}}
+<tr><td style="padding:20px 32px 28px 32px;font-size:11.5px;line-height:1.6;color:#7c6f64;">
+{{- if .Test}}This test was sent to you from the report editor ("{{.Name}}").{{else}}This report is a signed snapshot (sha256 {{.SHA}}) in the Olympos archive. You receive it because you are a recipient of "{{.Name}}".{{end}}
+{{- if .ReplyTo}} Replies go to {{.ReplyTo}}.{{end}}
+</td></tr>
+</table>
+</td></tr>
+</table>
+</body>
+</html>

@@ -1,8 +1,9 @@
 // Scheduled reports (docs/design/scheduled-reports.md): labels, schedule and period text, the next send time as the
-// server computes it, and the frame an archived report or a preview is shown in.
+// server computes it, a run's delivery in words, and the frame an archived report or a preview is shown in.
 import type { ReportCadence, ReportRun, ReportThresholds, ReportType } from '../api/types';
+import { plural } from '../lib/format';
 import { IconCheck } from './icons';
-import { Badge } from './kit';
+import { Badge, type Tone } from './kit';
 
 export const REPORT_TYPE_LABEL: Record<ReportType, string> = {
   executive: 'Executive summary',
@@ -181,8 +182,52 @@ export const THRESHOLD_ROWS: ThresholdRow[] = [
 ];
 
 /** The archive state of a run, as a badge. */
-export function ArchiveBadge({ r }: { r: Pick<ReportRun, 'status' | 'archive_status' | 'signature_key_id' | 'archive_attempts'> }) {
-  if (r.status === 'failed') return <Badge tone="crit">Not made</Badge>;
+/** A run that failed before its snapshot was made (failed with no generated_at); a delivery that failed is not that. */
+export function notMade(r: Pick<ReportRun, 'status' | 'generated_at'>): boolean {
+  return r.status === 'failed' && !r.generated_at;
+}
+
+/**
+ * A run's delivery in words: "sent", "1 failed", "sending", "not sent (late)". Accepted means accepted by the mail
+ * server (or Slack), never "delivered". Null while there is no delivery to show (not archived yet, or none).
+ */
+export function deliveryState(r: Pick<ReportRun, 'delivery' | 'delivery_counts'>): { text: string; tone: Tone; title: string } | null {
+  const counts = Object.values(r.delivery_counts ?? {});
+  const sum = (k: 'accepted' | 'failed' | 'pending') => counts.reduce((n, c) => n + (c?.[k] ?? 0), 0);
+  const failed = sum('failed');
+  const accepted = sum('accepted');
+  switch (r.delivery) {
+    case 'skipped':
+      return { text: 'not sent (late)', tone: 'mute', title: 'Made late after an outage: only the latest report of the definition is sent. This one is in the archive.' };
+    case 'pending':
+      return { text: 'sending', tone: 'info', title: `${sum('pending')} waiting; ${accepted} accepted so far` };
+    case 'done':
+      if (failed === 0) return { text: 'sent', tone: 'ok', title: `${plural(accepted, 'recipient')} accepted (by the mail server, or Slack)` };
+      if (accepted === 0) return { text: `${failed} failed`, tone: 'crit', title: 'No recipient accepted it' };
+      return { text: `${failed} failed`, tone: 'crit', title: `${accepted} accepted, ${failed} failed` };
+  }
+  return null;
+}
+
+/** The archive table's delivery cell: "Email 2 · Slack", "Email 1 · 1 failed". */
+export function deliverySummary(r: Pick<ReportRun, 'delivery' | 'delivery_counts'>): string {
+  if (r.delivery === 'none') return 'Not delivered (no recipients)';
+  if (r.delivery === 'skipped') return 'Not sent: a newer report was';
+  if (r.delivery === '') return '—';
+  const parts: string[] = [];
+  const e = r.delivery_counts.email;
+  const s = r.delivery_counts.slack;
+  if (e?.accepted) parts.push(`Email ${e.accepted}`);
+  if (s?.accepted) parts.push('Slack');
+  const failed = (e?.failed ?? 0) + (s?.failed ?? 0);
+  const pending = (e?.pending ?? 0) + (s?.pending ?? 0);
+  if (pending) parts.push(`${pending} waiting`);
+  if (failed) parts.push(`${failed} failed`);
+  return parts.join(' · ') || '—';
+}
+
+export function ArchiveBadge({ r }: { r: Pick<ReportRun, 'status' | 'generated_at' | 'archive_status' | 'signature_key_id' | 'archive_attempts'> }) {
+  if (notMade(r)) return <Badge tone="crit">Not made</Badge>;
   if (r.status === 'queued') return <Badge tone="mute">Waiting for data</Badge>;
   switch (r.archive_status) {
     case 'archived':

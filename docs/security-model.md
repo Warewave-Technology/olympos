@@ -17,6 +17,8 @@ property. The SPEC (§0, §18) is normative; this is the rationale and the map t
 | Manifest signing key (`olympos-manifest`) | Key Vault, in the KEK's vault; never leaves it | Server: signs (`keys/sign`) and reads the public key (`keys/get`) |
 | Report signing key (`olympos-report-signing`) | Key Vault, in the KEK's vault; never leaves it | Server: signs the manifest of each archived report (`keys/sign`) and reads the public key (`keys/get`) |
 | Registry credentials | Key Vault ref or envelope-encrypted | Server (trivy child env) |
+| SMTP password (v0.6, outgoing email) | A `credentials` row, envelope-encrypted (AAD `smtp_password:<id>`), write-only in *Settings › Email*; or Key Vault (`email.smtp.passwordRef`) | Server, at each send, over TLS only ([below](#delivery-by-email-and-slack-milestone-g)); never returned by the API |
+| Slack bot token | Key Vault (`slack.botTokenRef`) | Server: notifications (`chat:write`) and, from v0.6, report posts with their PDF (`files:write`) |
 | Backups | Azure Blob or S3 (versioned, lifecycle retention, immutable only where the storage owner turns it on), or NFS | Written by the server; deleted only by lifecycle rules (on NFS, by the storage) |
 | Synthetic monitoring credentials (bearer, basic, header, OAuth2 client) | Key Vault ref, or a `credentials` row (envelope-encrypted) that `synthetic_credentials` names with its bound hosts | Server, per run; sealed to one probe connection for that run ([below](#synthetic-monitoring-credentials-in-the-cluster)) |
 | Agent identity | Client cert + key in the agent's own Secret | The agent |
@@ -603,8 +605,45 @@ into a scope before a run is in that run; and an `admin` with scope `all` can ma
 `report-admin` picks the archive destination from those an admin configured; reports are written under
 `<prefix>/reports/<definition-id>/`, so a destination used for backups also holds reports.
 
-The files that decide this are on `scripts/security-model-paths.sh`. Delivery (Slack, SMTP) comes with
-milestone G, and this section with it.
+### Delivery by email and Slack (milestone G)
+
+From v0.6 report content leaves Olympos by email and Slack (`internal/reports/deliver.go`, `internal/email`):
+
+- **The server now holds an SMTP credential.** It can send mail as the configured From address through your mail
+  server. It is stored envelope-encrypted with the KEK (or read from Key Vault at each send), never shown again,
+  never logged, and sent only over TLS (PLAIN or LOGIN after STARTTLS or implicit TLS). Plain SMTP is not
+  offered: a server that does not offer STARTTLS is refused, and the certificate is always verified against the
+  system CAs plus an optional private CA, with no way to skip it. Give it an account that may send only as that
+  address.
+- **Where reports may go is an admin's choice.** Recipients are bare addresses in the **allowed recipient
+  domains** that a global admin sets in *Settings › Email* (or the config file), matched exactly. A
+  `report-admin` chooses recipients inside them and cannot widen them; each address is checked when the definition
+  is saved and again when the report is sent. Slack posts go only to a notification channel an admin made. The
+  scope rule above limits what a report holds, not who receives it: recipients see a report whatever their Olympos
+  grants (spec §8).
+- **Only the archived report is sent.** The email and the Slack post are made from the archived snapshot, once its
+  signature and hashes verify, and carry the archived `report.pdf`: what reaches people is what the archive holds.
+  A report that does not verify is not sent.
+- **Headers cannot be injected.** A recipient or a subject with CR or LF is refused before a connection is made;
+  addresses are parsed with `net/mail` and must be bare ASCII addresses; names in subjects come from report names,
+  which have no control characters.
+- **The content rule holds in transit.** The email (HTML with inline CSS and nothing remote, a plain-text
+  alternative) and the Slack blocks carry the snapshot's area lines, its period and scope count and a link that
+  needs a sign-in: no secret, credential, command line or response body (the canary test covers the email's HTML,
+  text and headers and the Slack payload). There are no public links to a report.
+- **Send test to me** goes only to the caller's own address (their local account's email, or their Entra UPN),
+  in an allowed domain, and is in the activity log. Settings › Email's *Send test* and every change of it
+  (`smtp.config_changed`) are recorded and notified.
+- **The sender domain is the mail server's.** Olympos does not sign mail: DKIM, SPF and DMARC are set on your mail
+  server ([install › Email](install.md#email-smtp)).
+
+What this does **not** cover: a **compromised server can email aggregate report data to the allowed domains**,
+and post it to the Slack channels the bot is in, as any report could; it holds the SMTP credential and the Slack
+token to do so. It cannot send outside the allowed domains through Olympos's code, but with the credential it could
+use the mail server directly, as far as that server lets the account. "Accepted" is the mail server's 2xx: Olympos
+reads no bounces, so it cannot tell whether a message reached a mailbox, and a mailbox can forward a report on.
+
+The files that decide this are on `scripts/security-model-paths.sh`.
 
 ## Residual risks / accepted trade-offs
 
@@ -627,5 +666,8 @@ milestone G, and this section with it.
 - The runtime detection sensor (Falco) holds four kernel capabilities on every node of a cluster that enables
   it, and its container log holds unredacted command lines until rotation
   ([Runtime detection](#runtime-detection-a-privileged-sensor-per-node-v05)); opt-in only.
+- **Report delivery** puts an SMTP credential on the server and sends aggregate report data to people with no
+  Olympos login: a compromised server can email it to the allowed recipient domains and post it to the bot's Slack
+  channels ([Delivery](#delivery-by-email-and-slack-milestone-g)).
 - Dev mode (local key vault, dev login) must never be enabled in production; the server logs a loud
   warning and the config validator refuses `keyVault.provider=local` without it.

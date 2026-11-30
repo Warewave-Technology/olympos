@@ -85,6 +85,18 @@ const (
 	ReportArchiveFailed      = "report.archive_failed"
 	ReportVerificationFailed = "report.verification_failed"
 	ReportScopeRefused       = "report.scope_refused"
+	// Milestone G: report.failed goes wherever backup.failed goes,
+	// report.sent has no default route (migration 00041).
+	ReportSent   = "report.sent"
+	ReportFailed = "report.failed"
+
+	// Outgoing email (Settings › Email, docs/design/local-auth.md §6). Routed
+	// by default to wherever grant.changed goes (migration 00041).
+	SMTPConfigChanged = "smtp.config_changed"
+
+	// ReportDelivery is not in the catalog and never routed: it is the work
+	// of delivering one report run to one channel, done by a Handler.
+	ReportDelivery = "report.delivery"
 )
 
 // Catalog lists every event type, in display order. backup.succeeded is
@@ -98,7 +110,7 @@ var Catalog = []string{
 	RuntimeIncidentOpened, RuntimeIncidentEscalated, RuntimeSensorDegraded, RuntimeSensorRecovered, RuntimeExceptionChanged, RuntimeBaselineReady,
 	AuthLogin, AuthLoginFailed, AuthLocked, UserCreated, UserInviteReissued, UserPasswordReset, UserMFAReset,
 	UserDisabled, UserEnabled, UserUnlocked, UserStale, UserRecoveryCodesRegenerated, UserRecoveryCodeUsed, AuthModeChanged,
-	ReportArchiveFailed, ReportVerificationFailed, ReportScopeRefused,
+	ReportArchiveFailed, ReportVerificationFailed, ReportScopeRefused, ReportSent, ReportFailed, SMTPConfigChanged,
 }
 
 // Event is what modules emit. Payload MUST NOT contain secret values;

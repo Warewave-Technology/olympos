@@ -1,7 +1,8 @@
 // DEV-ONLY fixtures and handlers for scheduled reports (Reports, docs/design/scheduled-reports.md): four definitions
-// and their runs, one archive failed and one run refused because its owner's scope shrank. The "reports" mock role is
-// report-admin on team=billing only (REPORT_SCOPE), so it sees and saves only what lies inside it.
-import type { ReportDefinition, ReportDefinitionInput, ReportRun, ReportThresholds } from '../api/types';
+// and their runs, one archive failed, one run refused because its owner's scope shrank and one delivered to all but
+// one address; Settings › Email (SMTP) and Send test to me. The "reports" mock role is report-admin on team=billing
+// only (REPORT_SCOPE), so it sees and saves only what lies inside it.
+import type { EmailSettings, EmailSettingsInput, EmailTestResult, ReportDefinition, ReportDefinitionInput, ReportDelivery, ReportRun, ReportThresholds } from '../api/types';
 import { matchesSelector } from '../lib/labels';
 import * as db from './db';
 import type { MockReq, MockRes } from './handlers';
@@ -56,16 +57,48 @@ function definition(name: string, type: ReportDefinition['type'], scope: string,
     next_send_at: null,
     next_period: '',
     last_run: null,
+    recipients: [],
+    email: false,
+    attach_pdf: true,
+    slack_channel_id: null,
+    slack_channel_name: '',
     ...extra,
   };
 }
 
 const definitions: ReportDefinition[] = [
-  definition('Monthly executive summary', 'executive', 'all', 'monthly', 1, 'yigit@contoso.com'),
-  definition('Weekly backup health', 'backups', 'env=prod', 'weekly', 1, 'yigit@contoso.com'),
-  definition('Quarterly security & compliance', 'security', 'all', 'quarterly', 1, 'selin@contoso.com'),
-  definition('Billing team monthly', 'executive', 'team=billing', 'monthly', 1, 'mert@contoso.com', { thresholds: { ...DEFAULT_THRESHOLDS, backup_success_watch: 99.5 } }),
+  definition('Monthly executive summary', 'executive', 'all', 'monthly', 1, 'yigit@contoso.com', { recipients: ['cto@contoso.com', 'it-leadership@contoso.com'], email: true }),
+  definition('Weekly backup health', 'backups', 'env=prod', 'weekly', 1, 'yigit@contoso.com', {
+    recipients: ['platform@contoso.com'],
+    email: true,
+    slack_channel_id: db.channels[0].id,
+    slack_channel_name: db.channels[0].name,
+  }),
+  definition('Quarterly security & compliance', 'security', 'all', 'quarterly', 1, 'selin@contoso.com', { recipients: ['ciso@contoso.com', 'audit@contoso.com.tr'], email: true }),
+  definition('Billing team monthly', 'executive', 'team=billing', 'monthly', 1, 'mert@contoso.com', {
+    thresholds: { ...DEFAULT_THRESHOLDS, backup_success_watch: 99.5 },
+    recipients: ['billing-leads@contoso.com', 'cfo@contoso.com'],
+    email: true,
+  }),
 ];
+
+/** Deliveries of a run, every address accepted unless failed names it. */
+function delivered(d: ReportDefinition, failed: Record<string, [number, string]> = {}): Pick<ReportRun, 'delivery' | 'delivery_counts' | 'deliveries' | 'status'> {
+  const deliveries: ReportDelivery[] = [
+    ...(d.email ? d.recipients : []).map((r): ReportDelivery => {
+      const f = failed[r];
+      return { channel: 'email', recipient: r, status: f ? 'failed' : 'accepted', code: f ? f[0] : 250, detail: f ? f[1] : '2.0.0 Ok: queued as 4QK2T1', attempts: f && f[0] < 500 ? 4 : 1, at: new Date().toISOString() };
+    }),
+    ...(d.slack_channel_name ? [{ channel: 'slack' as const, recipient: d.slack_channel_name, status: 'accepted' as const, code: 0, detail: 'posted with the PDF', attempts: 1, at: new Date().toISOString() }] : []),
+  ];
+  const counts: ReportRun['delivery_counts'] = {};
+  for (const x of deliveries) {
+    const c = (counts[x.channel] ??= {});
+    c[x.status] = (c[x.status] ?? 0) + 1;
+  }
+  const bad = deliveries.filter((x) => x.status === 'failed').length;
+  return { delivery: 'done', delivery_counts: counts, deliveries, status: bad === 0 ? 'sent' : bad === deliveries.length ? 'failed' : 'partial' };
+}
 
 function run(d: ReportDefinition, start: string, end: string, extra: Partial<ReportRun> = {}): ReportRun {
   const sendAt = new Date(new Date(`${end}T05:00:00Z`).getTime() + DAY).toISOString();
@@ -92,17 +125,20 @@ function run(d: ReportDefinition, start: string, end: string, extra: Partial<Rep
     archive_destination_name: archive().name,
     signature_key_id: 'olympos-report-signing/3f9ac21e',
     pdf: true,
+    // not archived: no delivery decided yet
+    delivery: extra.archive_status && extra.archive_status !== 'archived' ? '' : 'none',
+    delivery_counts: {},
     ...extra,
   };
 }
 
 const [exec, weekly, security, billing] = definitions;
 const runs: ReportRun[] = [
-  run(exec, '2026-11-01', '2026-11-30'),
-  run(exec, '2026-10-01', '2026-10-31', { late: true }),
-  run(weekly, '2026-11-23', '2026-11-29'),
+  run(exec, '2026-11-01', '2026-11-30', delivered(exec)),
+  run(exec, '2026-10-01', '2026-10-31', { late: true, delivery: 'skipped' }),
+  run(weekly, '2026-11-23', '2026-11-29', delivered(weekly)),
   run(weekly, '2026-11-16', '2026-11-22', { archive_status: 'failed', archive_attempts: 10, archived_at: null, archive_error: 'upload report.pdf: 403 This request is not authorized to perform this operation' }),
-  run(security, '2026-07-01', '2026-09-30'),
+  run(security, '2026-07-01', '2026-09-30', delivered(security)),
   run(billing, '2026-11-01', '2026-11-30', {
     status: 'failed',
     generated_at: null,
@@ -114,8 +150,64 @@ const runs: ReportRun[] = [
     pdf: false,
     error: 'mert@contoso.com, who saved the definition last, no longer holds report-admin over its scope (team=billing)',
   }),
-  run(billing, '2026-10-01', '2026-10-31'),
+  run(billing, '2026-10-01', '2026-10-31', delivered(billing, { 'cfo@contoso.com': [550, '5.1.1 <cfo@contoso.com>: Recipient address rejected: User unknown'] })),
 ];
+
+// ------------------------------------------------------------ Settings › Email
+
+let email: EmailSettings = {
+  configured: true,
+  source: 'ui',
+  host: 'smtp.contoso.com',
+  port: 587,
+  encryption: 'starttls',
+  auth: 'password',
+  username: 'olympos@contoso.com',
+  password_set: true,
+  password_set_at: new Date(Date.now() - 10 * DAY).toISOString(),
+  from_name: 'Olympos',
+  from_address: 'olympos@contoso.com',
+  reply_to: 'platform@contoso.com',
+  allowed_domains: ['contoso.com', 'contoso.com.tr'],
+  ca_pem: '',
+  ca: [],
+  max_attachment_bytes: 10 << 20,
+  updated_at: new Date(Date.now() - 10 * DAY).toISOString(),
+  last_test: { at: new Date(Date.now() - DAY).toISOString(), to: 'yigit@contoso.com', ok: true, code: 250, reply: '2.0.0 Ok: queued as 9F1C2' },
+};
+
+const ADDRESS = /^[^\s@<>",;]+@[a-z0-9.-]+\.[a-z][a-z0-9-]*$/i;
+const domainOf = (a: string) => a.slice(a.lastIndexOf('@') + 1).toLowerCase();
+
+function emailFields(b: EmailSettingsInput): Record<string, string> {
+  const f: Record<string, string> = {};
+  if (!b.host?.trim()) f.host = 'required';
+  if (b.encryption !== 'starttls' && b.encryption !== 'tls') f.encryption = 'starttls or tls: plain SMTP is not offered';
+  if (b.auth === 'password' && !b.username?.trim()) f.username = 'required for password sign-in';
+  if (b.auth === 'password' && !b.password && !email.password_set) f.password = 'required for password sign-in';
+  if (!ADDRESS.test(b.from_address ?? '')) f.from_address = 'an address such as name@example.com';
+  if (b.reply_to && !ADDRESS.test(b.reply_to)) f.reply_to = 'an address such as name@example.com';
+  for (const d of b.allowed_domains ?? []) if (!/^([a-z0-9-]+\.)+[a-z][a-z0-9-]*$/.test(d)) f.allowed_domains = `"${d}": a domain such as contoso.com`;
+  if (b.ca_pem && !b.ca_pem.includes('BEGIN CERTIFICATE')) f.ca_pem = 'PEM certificates (-----BEGIN CERTIFICATE-----)';
+  return f;
+}
+
+function testSend(to: string): EmailTestResult {
+  const r: EmailTestResult = { at: new Date().toISOString(), to, ok: true, code: 250, reply: '2.0.0 Ok: queued as 7A3D9' };
+  if (to.startsWith('nobody@')) Object.assign(r, { ok: false, code: 550, reply: '5.1.1 User unknown', error: 'the mail server refused the recipient' });
+  return r;
+}
+
+function recipientFields(b: ReportDefinitionInput): Record<string, string> {
+  const f: Record<string, string> = {};
+  for (const r of b.recipients ?? []) {
+    if (/[\r\n]/.test(r) || !ADDRESS.test(r)) f.recipients = `"${r}": an address such as name@example.com`;
+    else if (!email.allowed_domains.includes(domainOf(r))) f.recipients = `${domainOf(r)} is not an allowed recipient domain (Settings › Email)`;
+  }
+  if (b.email && !(b.recipients ?? []).length) f.recipients = 'add at least one address, or turn email off';
+  if (b.slack_channel_id && !db.channels.some((c) => c.id === b.slack_channel_id)) f.slack_channel_id = 'no such notification channel';
+  return f;
+}
 
 /** The report-admin scope of the "reports" mock role. */
 export const REPORT_SCOPE = 'team=billing';
@@ -160,6 +252,7 @@ function check(b: ReportDefinitionInput, existing?: ReportDefinition): MockRes |
   const t = { ...DEFAULT_THRESHOLDS, ...(b.thresholds ?? {}) };
   for (const [k, v] of Object.entries(t)) if (typeof v !== 'number' || Number.isNaN(v) || v < 0) fields[`thresholds.${k}`] = 'a number, 0 or more';
   if (t.backup_success_act > t.backup_success_watch) fields['thresholds.backup_success_act'] = 'at most the Watch value: Act is below Watch';
+  Object.assign(fields, recipientFields(b));
   if (Object.keys(fields).length) return { status: 422, body: { error: 'invalid report definition', fields } };
   const scope = b.scope_selector?.trim() || 'all';
   if (existing && !allowed(existing.scope_selector)) return notFound();
@@ -182,6 +275,11 @@ function save(b: ReportDefinitionInput, d: ReportDefinition): ReportDefinition {
     archive_destination_id: b.archive_destination_id,
     archive_destination_name: dest?.name ?? '',
     enabled: b.enabled ?? d.enabled,
+    recipients: (b.recipients ?? []).map((r) => r.toLowerCase()),
+    email: !!b.email,
+    attach_pdf: b.attach_pdf ?? true,
+    slack_channel_id: b.slack_channel_id ?? null,
+    slack_channel_name: db.channels.find((c) => c.id === b.slack_channel_id)?.name ?? '',
     owner: db.me().principal.upn,
     updated_at: new Date().toISOString(),
   });
@@ -252,6 +350,72 @@ export const reportRoutes: [string, string, Handler][] = [
       }
       if (!allowed(d.scope_selector || 'all')) return forbidden(refusal(d.scope_selector || 'all'));
       return { status: 200, html: reportHtml(d.name || 'Untitled report', 'Preview from live data', 'Preview · not signed or archived'), headers: { 'X-Olympos-Report-Preview': 'live data, not signed or archived' } };
+    },
+  ],
+  [
+    'GET',
+    '/reports/delivery-options',
+    () => {
+      if (!db.me().permissions.report_edit) return forbidden();
+      return ok({
+        email: { configured: email.configured, from: `"${email.from_name}" <${email.from_address}>`, allowed_domains: email.allowed_domains, max_attachment_bytes: email.max_attachment_bytes },
+        local_users: db.me().auth_mode === 'local' ? [{ name: 'Ayşe Yılmaz', email: 'ayse@contoso.com' }] : [],
+        slack_channels: db.channels.map((c) => ({ id: c.id, name: c.name, slack_channel_id: c.slack_channel_id })),
+        me: db.me().principal.upn,
+      });
+    },
+  ],
+  [
+    'POST',
+    '/reports/send-test',
+    (r) => {
+      if (!db.me().permissions.report_edit) return forbidden();
+      const b = r.body as ReportDefinitionInput;
+      if (!allowed(b.scope_selector || 'all')) return forbidden(refusal(b.scope_selector || 'all'));
+      if (!email.configured) return { status: 409, body: { error: 'email is not configured (Settings › Email)' } };
+      const res = testSend(db.me().principal.upn);
+      return ok({ to: res.to, ok: res.ok, code: res.code, reply: res.reply, error: res.error });
+    },
+  ],
+  [
+    'GET',
+    '/settings/email',
+    () => (db.me().permissions.admin_global ? ok(email) : forbidden('Settings › Email needs admin with scope all')),
+  ],
+  [
+    'PUT',
+    '/settings/email',
+    (r) => {
+      if (!db.me().permissions.admin_global) return forbidden('Settings › Email needs admin with scope all');
+      const b = r.body as EmailSettingsInput;
+      const fields = emailFields(b);
+      if (Object.keys(fields).length) return { status: 422, body: { error: 'invalid email settings', fields } };
+      const { password, ...rest } = b;
+      email = {
+        ...email,
+        ...rest,
+        configured: true,
+        source: 'ui',
+        port: b.port || (b.encryption === 'tls' ? 465 : 587),
+        password_set: b.auth === 'password' && (email.password_set || !!password),
+        password_set_at: password ? new Date().toISOString() : email.password_set_at,
+        ca: b.ca_pem ? [{ subject: 'CN=Contoso Internal CA', not_after: new Date(Date.now() + 400 * DAY).toISOString() }] : [],
+        max_attachment_bytes: b.max_attachment_bytes || 10 << 20,
+        updated_at: new Date().toISOString(),
+      };
+      return ok(email);
+    },
+  ],
+  [
+    'POST',
+    '/settings/email/test',
+    (r) => {
+      if (!db.me().permissions.admin_global) return forbidden('Settings › Email needs admin with scope all');
+      const to = String(r.body?.to ?? '').trim().toLowerCase();
+      if (!ADDRESS.test(to)) return { status: 422, body: { error: 'invalid test', fields: { to: 'an address such as name@example.com' } } };
+      if (!email.allowed_domains.includes(domainOf(to))) return { status: 422, body: { error: 'invalid test', fields: { to: `${domainOf(to)} is not an allowed recipient domain (Settings › Email)` } } };
+      email.last_test = testSend(to);
+      return ok(email.last_test);
     },
   ],
   [

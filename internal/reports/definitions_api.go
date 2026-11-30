@@ -42,6 +42,12 @@ type DefinitionView struct {
 	ArchiveDestinationID   *uuid.UUID `json:"archive_destination_id"`
 	ArchiveDestinationName string     `json:"archive_destination_name"`
 	Enabled                bool       `json:"enabled"`
+	// Delivery (milestone G): see DefinitionInput.
+	Recipients       []string   `json:"recipients"`
+	Email            bool       `json:"email"`
+	AttachPDF        bool       `json:"attach_pdf"`
+	SlackChannelID   *uuid.UUID `json:"slack_channel_id"`
+	SlackChannelName string     `json:"slack_channel_name"`
 	// Owner saved the definition last; its runs are made while the owner
 	// holds report-admin over the scope.
 	Owner     string    `json:"owner"`
@@ -83,8 +89,27 @@ type RunView struct {
 	SignatureKeyID         string     `json:"signature_key_id"`
 	// PDF: the signed manifest names a report.pdf.
 	PDF bool `json:"pdf"`
+	// Delivery (milestone G): "" until the run is archived, then none,
+	// skipped (a late run with a newer one: not delivered), pending or done;
+	// DeliveryCounts its recipients by channel and status, and Deliveries
+	// each one (GET /reports/runs/{id} only).
+	Delivery       string                    `json:"delivery"`
+	DeliveryCounts map[string]map[string]int `json:"delivery_counts"`
+	Deliveries     []DeliveryView            `json:"deliveries,omitempty"`
 
 	defScope, snapScope string
+}
+
+// DeliveryView is one recipient of a run: accepted means accepted by the
+// mail server (or by Slack), not delivered to a mailbox.
+type DeliveryView struct {
+	Channel   string     `json:"channel"`
+	Recipient string     `json:"recipient"`
+	Status    string     `json:"status"`
+	Code      int        `json:"code"`
+	Detail    string     `json:"detail"`
+	Attempts  int        `json:"attempts"`
+	At        *time.Time `json:"at"`
 }
 
 func (a *API) now() time.Time {
@@ -96,16 +121,18 @@ func (a *API) now() time.Time {
 
 const defViewCols = `d.id, d.name, d.type, d.scope_selector, d.cadence, d.send_day, d.send_time, d.timezone, d.thresholds,
 	d.process_owner, d.archive_destination_id, COALESCE(dst.name, ''), d.enabled,
-	COALESCE(NULLIF(p.upn_snapshot, ''), p.display_name_snapshot, ''), d.created_at, d.updated_at`
+	COALESCE(NULLIF(p.upn_snapshot, ''), p.display_name_snapshot, ''), d.created_at, d.updated_at,
+	d.recipients, d.email, d.attach_pdf, d.slack_channel_id, COALESCE(nc.name, '')`
 
 const defViewFrom = ` FROM report_definitions d LEFT JOIN destinations dst ON dst.id = d.archive_destination_id
-	LEFT JOIN principals p ON p.id = d.owner_principal_id`
+	LEFT JOIN principals p ON p.id = d.owner_principal_id LEFT JOIN notification_channels nc ON nc.id = d.slack_channel_id`
 
 func scanDefView(row pgx.Row) (*DefinitionView, error) {
 	var v DefinitionView
 	var thresholds []byte
 	if err := row.Scan(&v.ID, &v.Name, &v.Type, &v.ScopeSelector, &v.Cadence, &v.SendDay, &v.SendTime, &v.Timezone, &thresholds,
-		&v.ProcessOwner, &v.ArchiveDestinationID, &v.ArchiveDestinationName, &v.Enabled, &v.Owner, &v.CreatedAt, &v.UpdatedAt); err != nil {
+		&v.ProcessOwner, &v.ArchiveDestinationID, &v.ArchiveDestinationName, &v.Enabled, &v.Owner, &v.CreatedAt, &v.UpdatedAt,
+		&v.Recipients, &v.Email, &v.AttachPDF, &v.SlackChannelID, &v.SlackChannelName); err != nil {
 		return nil, err
 	}
 	var err error
@@ -139,7 +166,10 @@ const snapScopeExpr = `CASE WHEN r.snapshot IS NULL THEN '' ELSE COALESCE(conver
 
 const runViewCols = `r.id, r.definition_id, d.name, d.type, r.period_start::text, r.period_end::text, r.send_at, r.late, r.status, r.error,
 	r.generated_at, r.data_sha256, r.template_version, r.archive_status, r.archive_error, r.archive_attempts, r.archived_at,
-	r.archive_locked, r.archive_lock_until, COALESCE(ad.name, ''), r.signature_key_id, r.manifest, d.scope_selector, ` + snapScopeExpr
+	r.archive_locked, r.archive_lock_until, COALESCE(ad.name, ''), r.signature_key_id, r.manifest, r.delivery,
+	COALESCE((SELECT jsonb_object_agg(g.channel, g.counts) FROM (SELECT x.channel, jsonb_object_agg(x.status, x.n) AS counts
+		FROM (SELECT channel, status, count(*) AS n FROM report_deliveries WHERE run_id = r.id GROUP BY channel, status) x
+		GROUP BY x.channel) g), '{}'), d.scope_selector, ` + snapScopeExpr
 
 const runViewFrom = ` FROM report_runs r JOIN report_definitions d ON d.id = r.definition_id
 	LEFT JOIN destinations ad ON ad.id = COALESCE(r.archive_destination_id, d.archive_destination_id)`
@@ -149,7 +179,8 @@ func scanRunView(row pgx.Row) (*RunView, error) {
 	var manifest []byte
 	if err := row.Scan(&v.ID, &v.DefinitionID, &v.DefinitionName, &v.Type, &v.PeriodStart, &v.PeriodEnd, &v.SendAt, &v.Late, &v.Status,
 		&v.Error, &v.GeneratedAt, &v.DataSHA256, &v.TemplateVersion, &v.ArchiveStatus, &v.ArchiveError, &v.ArchiveAttempts, &v.ArchivedAt,
-		&v.ArchiveLocked, &v.ArchiveLockUntil, &v.ArchiveDestinationName, &v.SignatureKeyID, &manifest, &v.defScope, &v.snapScope); err != nil {
+		&v.ArchiveLocked, &v.ArchiveLockUntil, &v.ArchiveDestinationName, &v.SignatureKeyID, &manifest, &v.Delivery, &v.DeliveryCounts,
+		&v.defScope, &v.snapScope); err != nil {
 		return nil, err
 	}
 	var m Manifest
@@ -316,6 +347,10 @@ func (a *API) readDefinition(w http.ResponseWriter, r *http.Request) (*checked, 
 		if n == 0 {
 			errs["archive_destination_id"] = "no such destination"
 		}
+		if err := a.checkDelivery(r.Context(), a.DB, c, errs); err != nil {
+			httpx.Internal(w, r, a.Log, err)
+			return nil, false
+		}
 	}
 	if len(errs) > 0 {
 		httpx.FieldErrors(w, "invalid report definition", errs)
@@ -335,8 +370,13 @@ func scheduleText(c *checked) string {
 func (c *checked) details() map[string]any {
 	var th map[string]any
 	_ = json.Unmarshal(c.stored, &th)
+	slack := ""
+	if c.SlackChannelID != nil {
+		slack = c.SlackChannelID.String()
+	}
 	return map[string]any{"name": c.Name, "type": c.Type, "scope": c.ScopeSelector, "schedule": scheduleText(c),
-		"thresholds": th, "process_owner": c.ProcessOwner, "archive_destination_id": c.ArchiveDestinationID.String()}
+		"thresholds": th, "process_owner": c.ProcessOwner, "archive_destination_id": c.ArchiveDestinationID.String(),
+		"recipients": c.Recipients, "email": c.Email, "attach_pdf": *c.AttachPDF, "slack_channel_id": slack}
 }
 
 // createDefinition saves a new definition, owned by the caller. Its runs
@@ -351,10 +391,11 @@ func (a *API) createDefinition(w http.ResponseWriter, r *http.Request) {
 	var id uuid.UUID
 	err := store.Tx(ctx, a.DB, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(ctx, `INSERT INTO report_definitions (name, type, scope_selector, cadence, send_day, send_time, timezone,
-			thresholds, process_owner, archive_destination_id, owner_principal_id, enabled, schedule_from)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,now()) RETURNING id`,
+			thresholds, process_owner, archive_destination_id, owner_principal_id, enabled, schedule_from,
+			recipients, email, attach_pdf, slack_channel_id)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,now(),$13,$14,$15,$16) RETURNING id`,
 			c.Name, c.Type, c.ScopeSelector, c.Cadence, c.SendDay, c.SendTime, c.Timezone, c.stored, c.ProcessOwner,
-			c.ArchiveDestinationID, httpx.ActorID(r), enabled).Scan(&id); err != nil {
+			c.ArchiveDestinationID, httpx.ActorID(r), enabled, c.Recipients, c.Email, *c.AttachPDF, c.SlackChannelID).Scan(&id); err != nil {
 			return err
 		}
 		d := c.details()
@@ -411,14 +452,20 @@ func (a *API) updateDefinition(w http.ResponseWriter, r *http.Request) {
 		add("process_owner", old.ProcessOwner != c.ProcessOwner)
 		add("archive_destination_id", old.ArchiveDestinationID == nil || *old.ArchiveDestinationID != *c.ArchiveDestinationID)
 		add("enabled", old.Enabled != enabled)
+		add("recipients", strings.Join(old.Recipients, ",") != strings.Join(c.Recipients, ","))
+		add("email", old.Email != c.Email)
+		add("attach_pdf", old.AttachPDF != *c.AttachPDF)
+		add("slack_channel_id", (old.SlackChannelID == nil) != (c.SlackChannelID == nil) ||
+			old.SlackChannelID != nil && *old.SlackChannelID != *c.SlackChannelID)
 		actor := httpx.ActorID(r)
 		add("owner", actor == nil || oldOwner == nil || *actor != *oldOwner)
 		restart := rescheduled || (enabled && !old.Enabled)
 		if _, err := tx.Exec(ctx, `UPDATE report_definitions SET name = $2, type = $3, scope_selector = $4, cadence = $5, send_day = $6,
 			send_time = $7, timezone = $8, thresholds = $9, process_owner = $10, archive_destination_id = $11, owner_principal_id = $12,
-			enabled = $13, schedule_from = CASE WHEN $14 THEN now() ELSE schedule_from END WHERE id = $1`,
+			enabled = $13, schedule_from = CASE WHEN $14 THEN now() ELSE schedule_from END,
+			recipients = $15, email = $16, attach_pdf = $17, slack_channel_id = $18 WHERE id = $1`,
 			id, c.Name, c.Type, c.ScopeSelector, c.Cadence, c.SendDay, c.SendTime, c.Timezone, c.stored, c.ProcessOwner,
-			c.ArchiveDestinationID, actor, enabled, restart); err != nil {
+			c.ArchiveDestinationID, actor, enabled, restart, c.Recipients, c.Email, *c.AttachPDF, c.SlackChannelID); err != nil {
 			return err
 		}
 		// Turning it on or off alone is its own entry.
@@ -522,9 +569,30 @@ func (a *API) loadRun(w http.ResponseWriter, r *http.Request, q store.Querier, f
 }
 
 func (a *API) getRun(w http.ResponseWriter, r *http.Request) {
-	if v, ok := a.loadRun(w, r, a.DB, false); ok {
-		httpx.JSON(w, http.StatusOK, v)
+	v, ok := a.loadRun(w, r, a.DB, false)
+	if !ok {
+		return
 	}
+	rows, err := a.DB.Query(r.Context(), `SELECT channel, recipient, status, code, detail, attempts, at FROM report_deliveries
+		WHERE run_id = $1 ORDER BY channel, recipient`, v.ID)
+	if err != nil {
+		httpx.Internal(w, r, a.Log, err)
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var d DeliveryView
+		if err := rows.Scan(&d.Channel, &d.Recipient, &d.Status, &d.Code, &d.Detail, &d.Attempts, &d.At); err != nil {
+			httpx.Internal(w, r, a.Log, err)
+			return
+		}
+		v.Deliveries = append(v.Deliveries, d)
+	}
+	if err := rows.Err(); err != nil {
+		httpx.Internal(w, r, a.Log, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, v)
 }
 
 // retryArchive gives a failed archive a new round of attempts (the same
@@ -569,6 +637,21 @@ func (a *API) retryArchive(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// previewSnapshot collects a definition as typed for its last full period
+// from live data, in a read-only repeatable-read transaction: not stored.
+func (a *API) previewSnapshot(ctx context.Context, c *checked) (*Snapshot, error) {
+	now := a.now()
+	def := &Definition{Name: c.Name, Type: c.Type, ScopeSelector: c.ScopeSelector, Schedule: c.schedule, Thresholds: c.thresholds,
+		ProcessOwner: c.ProcessOwner, Enabled: true}
+	p := c.schedule.LastFull(now)
+	tx, err := a.DB.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // read-only
+	return Collect(ctx, tx, def, Run{Period: p, SendAt: c.schedule.SendAt(p)}, now)
+}
+
 // preview renders a definition from live data for its last full period,
 // unsaved, unsigned and not archived: ?definition=<the editor's JSON>. It
 // needs the scope like a save; the archive destination may still be empty.
@@ -589,17 +672,7 @@ func (a *API) preview(w http.ResponseWriter, r *http.Request) {
 		httpx.Forbidden(w, msg)
 		return
 	}
-	ctx, now := r.Context(), a.now()
-	def := &Definition{Name: c.Name, Type: c.Type, ScopeSelector: c.ScopeSelector, Schedule: c.schedule, Thresholds: c.thresholds,
-		ProcessOwner: c.ProcessOwner, Enabled: true}
-	p := c.schedule.LastFull(now)
-	tx, err := a.DB.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		httpx.Internal(w, r, a.Log, err)
-		return
-	}
-	snap, err := Collect(ctx, tx, def, Run{Period: p, SendAt: c.schedule.SendAt(p)}, now)
-	_ = tx.Rollback(ctx)
+	snap, err := a.previewSnapshot(r.Context(), c)
 	if err != nil {
 		httpx.Internal(w, r, a.Log, err)
 		return

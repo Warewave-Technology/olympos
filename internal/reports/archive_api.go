@@ -1,6 +1,7 @@
 package reports
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/Warewave-Technology/olympos/internal/authz"
+	"github.com/Warewave-Technology/olympos/internal/email"
 	"github.com/Warewave-Technology/olympos/internal/httpx"
 	"github.com/Warewave-Technology/olympos/internal/store"
 )
@@ -22,6 +24,14 @@ type API struct {
 	Log     *slog.Logger
 	// Now is the clock (time.Now when nil).
 	Now func() time.Time
+	// Delivery (milestone G, delivery_api.go). Email holds the SMTP
+	// settings (nil: email is not configured); PDF renders the test send's
+	// PDF (nil: none); Link makes absolute links; Issuer is the sign-in
+	// mode's issuer (local users are offered as recipients in local mode).
+	Email  *email.Service
+	PDF    func(context.Context, *Snapshot) ([]byte, error)
+	Link   func(path string) string
+	Issuer string
 }
 
 // Routes implements server.Module.
@@ -33,6 +43,8 @@ func (a *API) Routes(r chi.Router) {
 		r.Get("/definitions/{id}", a.getDefinition)
 		r.Put("/definitions/{id}", a.updateDefinition)
 		r.Get("/preview", a.preview)
+		r.Get("/delivery-options", a.deliveryOptions)
+		r.Post("/send-test", a.sendTest)
 		r.Get("/runs", a.listRuns)
 		r.Get("/runs/{id}", a.getRun)
 		r.Post("/runs/{id}/retry-archive", a.retryArchive)

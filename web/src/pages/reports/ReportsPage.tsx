@@ -1,6 +1,6 @@
-// Reports (docs/design/reports-list.html): the schedules (report definitions) and the archive of their runs, for
-// report-admin and admin within their scope. Recipients and delivery come with milestone G, so neither table has a
-// delivery column yet.
+// Reports (docs/design/reports-list.html): the schedules (report definitions, with their recipients and the last
+// report's delivery) and the archive of their runs (with each run's delivery: "Email 2 · Slack", "1 failed"), for
+// report-admin and admin within their scope. "Accepted" is accepted by the mail server, never "delivered".
 import { Link, useNavigate } from '@tanstack/react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../api/client';
@@ -9,7 +9,7 @@ import { useCan } from '../../auth/me';
 import { dateTime, plural, shortDate, shortId } from '../../lib/format';
 import { REPORT_TABS, reportsRoute } from '../../router';
 import { DataTable, type Column } from '../../ui/DataTable';
-import { ArchiveBadge, REPORT_TYPE_LABEL, periodText, scheduleText } from '../../ui/reports';
+import { ArchiveBadge, REPORT_TYPE_LABEL, deliveryState, deliverySummary, notMade, periodText, scheduleText } from '../../ui/reports';
 import { Badge, Chip, ClampedError, EmptyState, ForbiddenState, useAction, useToast } from '../../ui/kit';
 import { PageHead } from '../../ui/status';
 
@@ -71,13 +71,21 @@ export function ReportsPage() {
 
 function LastRunCell({ r }: { r: ReportRun | null }) {
   if (!r) return <span className="muted">Not yet</span>;
-  if (r.status === 'failed')
+  if (notMade(r))
     return (
       <Badge tone="crit" title={r.error}>
         {shortDate(r.send_at)} · not made
       </Badge>
     );
   if (r.status === 'queued') return <Badge tone="mute">{shortDate(r.send_at)} · waiting for data</Badge>;
+  const sent = r.archive_status === 'archived' ? deliveryState(r) : null;
+  if (sent)
+    return (
+      <Badge tone={sent.tone} title={sent.title}>
+        {shortDate(r.generated_at ?? r.send_at)} · {sent.text}
+        {r.late ? ' · late' : ''}
+      </Badge>
+    );
   const tone = r.archive_status === 'failed' ? 'crit' : r.archive_status === 'archived' ? 'ok' : 'info';
   const what = r.archive_status === 'failed' ? 'archive failed' : r.archive_status === 'archived' ? 'archived' : 'archiving';
   return (
@@ -85,6 +93,24 @@ function LastRunCell({ r }: { r: ReportRun | null }) {
       {shortDate(r.generated_at ?? r.send_at)} · {what}
       {r.late ? ' · late' : ''}
     </Badge>
+  );
+}
+
+/** The recipients: the addresses (email on), then the Slack channel. */
+function RecipientsCell({ d }: { d: ReportDefinition }) {
+  const shown = d.email ? d.recipients.slice(0, 2) : [];
+  const more = d.email ? d.recipients.length - shown.length : 0;
+  if (!shown.length && !d.slack_channel_name) return <span className="muted">Archive only</span>;
+  return (
+    <>
+      {shown.map((r) => (
+        <div key={r} className="mono small">
+          {r}
+        </div>
+      ))}
+      {more > 0 && <div className="muted small">and {more} more</div>}
+      {d.slack_channel_name && <div className="small">{d.slack_channel_name} · Slack</div>}
+    </>
   );
 }
 
@@ -116,6 +142,12 @@ function Schedules() {
           <div className="muted small">{d.timezone}</div>
         </>
       ),
+    },
+    {
+      id: 'recipients',
+      header: 'Recipients',
+      searchText: (d) => d.recipients.join(' ') + ' ' + d.slack_channel_name,
+      cell: (d) => <RecipientsCell d={d} />,
     },
     { id: 'last', header: 'Last report', sortValue: (d) => d.last_run?.send_at, cell: (d) => <LastRunCell r={d.last_run} /> },
     {
@@ -155,7 +187,7 @@ function Schedules() {
       <div className="card-head">
         <div>
           <h2 id="sched-t">Schedules</h2>
-          <div className="desc">Reports in your report-admin scope. Email and Slack delivery come in a later release; until then each report is archived and viewed here.</div>
+          <div className="desc">Reports in your report-admin scope. Each report is archived, then emailed and posted to Slack from its archive; “sent” means accepted by the mail server.</div>
         </div>
       </div>
       <DataTable
@@ -226,8 +258,8 @@ function Archive({ definition, run }: { definition?: string; run?: string }) {
               {shortId(r.data_sha256)}
             </span>
           )}
-          {r.status === 'failed' && <ClampedError text={r.error} />}
-          {r.status !== 'failed' && r.archive_status !== 'archived' && r.archive_error && <ClampedError text={r.archive_error} />}
+          {notMade(r) && <ClampedError text={r.error} />}
+          {!notMade(r) && r.archive_status !== 'archived' && r.archive_error && <ClampedError text={r.archive_error} />}
         </>
       ),
     },
@@ -243,6 +275,18 @@ function Archive({ definition, run }: { definition?: string; run?: string }) {
         ) : (
           <span className="mono muted">{r.archive_destination_name || '—'}</span>
         ),
+    },
+    {
+      id: 'delivery',
+      header: 'Delivery',
+      cell: (r) => {
+        const st = deliveryState(r);
+        return (
+          <span style={st?.tone === 'crit' ? { color: 'var(--crit-fg)' } : undefined} title={st?.title}>
+            {deliverySummary(r)}
+          </span>
+        );
+      },
     },
     {
       id: 'actions',
@@ -262,7 +306,7 @@ function Archive({ definition, run }: { definition?: string; run?: string }) {
               )}
             </>
           )}
-          {r.archive_status === 'failed' && r.status !== 'failed' && (
+          {r.archive_status === 'failed' && !notMade(r) && (
             <button type="button" className="btn sm" onClick={() => void onRetry(r)} disabled={retry.pending}>
               Retry archive
             </button>

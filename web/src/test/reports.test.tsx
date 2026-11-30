@@ -72,8 +72,11 @@ describe('Reports', () => {
     expect(row('Weekly backup health')).toHaveTextContent('Mondays · 08:00');
     expect(row('Monthly executive summary')).toHaveTextContent(/All clusters \(\d+\)/);
     expect(row('Billing team monthly')).toHaveTextContent('not made');
-    // no delivery column until milestone G
-    expect(within(table).queryByRole('columnheader', { name: /Recipients/ })).toBeNull();
+    // the recipients, and the last report's delivery
+    expect(within(table).getByRole('columnheader', { name: /Recipients/ })).toBeInTheDocument();
+    expect(row('Monthly executive summary')).toHaveTextContent(/cto@contoso\.com.*it-leadership@contoso\.com/);
+    expect(row('Monthly executive summary')).toHaveTextContent(/· sent/);
+    expect(row('Weekly backup health')).toHaveTextContent('#infra-backups · Slack');
   });
 
   it('shows the archive: signed reports with View and PDF, a refused run, and a failed archive to retry', async () => {
@@ -85,6 +88,10 @@ describe('Reports', () => {
     expect(view).toHaveAttribute('href', expect.stringMatching(/^\/reports\/runs\/[0-9a-f-]+$/));
     expect(within(table).getAllByRole('link', { name: /^PDF of Monthly executive summary · Nov 2026/ })[0]).toHaveAttribute('href', expect.stringMatching(/^\/api\/v1\/reports\/runs\/.+\/pdf$/));
     expect(within(table).getByText(/no longer holds report-admin over its scope/)).toBeInTheDocument();
+    // the delivery: accepted by the mail server, or what failed; a late run with a newer one is not sent
+    expect(within(table).getAllByText('Email 2')[0]).toBeInTheDocument();
+    expect(within(table).getByText('Email 1 · 1 failed')).toBeInTheDocument();
+    expect(within(table).getByText('Not sent: a newer report was')).toBeInTheDocument();
     const failed = within(table).getByText('Archive failed').closest('tr')!;
     expect(failed).toHaveTextContent('403 This request is not authorized');
     await user.click(within(failed).getByRole('button', { name: 'Retry archive' }));
@@ -138,7 +145,7 @@ describe('report editor', () => {
     await user.click(screen.getByRole('button', { name: 'Weekly' }));
     expect(screen.getByLabelText('Covers')).toHaveValue('Previous week, Monday to Sunday');
     expect(screen.getByText(/^Next: \w{3} \d+ \w{3} \d{4}, 08:00 · covers Week of/)).toBeInTheDocument();
-    expect(screen.getByText(/Email and Slack delivery, with recipients, come in a later release/)).toBeInTheDocument();
+    expect(await screen.findByText(/Sent over SMTP from "Olympos" <olympos@contoso\.com>/, {}, T)).toBeInTheDocument();
   });
 
   it('needs an archive destination, then saves', async () => {

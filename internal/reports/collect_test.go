@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -14,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Warewave-Technology/olympos/internal/authz"
+	"github.com/Warewave-Technology/olympos/internal/email"
 	"github.com/Warewave-Technology/olympos/internal/reports"
 	"github.com/Warewave-Technology/olympos/internal/store"
 	"github.com/Warewave-Technology/olympos/internal/testutil"
@@ -220,6 +222,24 @@ func TestSnapshotFromRawTables(t *testing.T) {
 			t.Error("the PDF lacks its period")
 		}
 	}
+	// The email and the Slack post of the run (milestone G): its HTML, text
+	// and headers, and the Slack blocks.
+	msg, err := reports.ReportEmail(snap, reports.EmailOptions{To: []string{"cto@contoso.com"}, Link: "https://olympos.contoso.test/reports",
+		MaxAttachmentBytes: 10 << 20, DataSHA256: got[0].sum})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mime, err := email.Build(&email.Settings{FromName: "Olympos", FromAddress: "olympos@contoso.com"}, msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slackJSON, err := json.Marshal(reports.SlackBlocks(snap, "https://olympos.contoso.test/reports"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(msg.Text, "November 2026") || !strings.Contains(string(slackJSON), "November 2026") {
+		t.Error("the email or the Slack post lacks its period")
+	}
 	// The canaries are in the database, and not in the report.
 	for _, c := range canaries {
 		if n := count(t, db, `SELECT count(*) FROM (
@@ -242,6 +262,12 @@ func TestSnapshotFromRawTables(t *testing.T) {
 		}
 		if strings.Contains(pdfText, c) {
 			t.Errorf("canary %s in the PDF", c)
+		}
+		for what, v := range map[string]string{"email HTML": msg.HTML, "email text": msg.Text, "email": string(mime),
+			"email subject": msg.Subject, "Slack payload": string(slackJSON)} {
+			if strings.Contains(v, c) {
+				t.Errorf("canary %s in the %s", c, what)
+			}
 		}
 	}
 

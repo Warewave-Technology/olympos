@@ -1,0 +1,14 @@
+{{if .Test}}TEST. Made from live data for the last full period: not signed, not archived, and sent only to you.
+
+{{end}}Here is the summary for {{.Period}} across {{.ScopeText}}. {{.PDFText}}
+{{- if .Late}}
+
+This report was made late: Olympos was not running when it was due.
+{{- end}}
+{{range .Areas}}
+{{.Area}}: {{.Label}}
+  {{.Text}}
+{{end}}{{if .Link}}
+Open in Olympos (sign-in required): {{.Link}}
+{{end}}
+{{if .Test}}This test was sent to you from the report editor ("{{.Name}}").{{else}}This report is a signed snapshot (sha256 {{.SHA}}) in the Olympos archive. You receive it because you are a recipient of "{{.Name}}".{{end}}{{if .ReplyTo}} Replies go to {{.ReplyTo}}.{{end}}

@@ -279,7 +279,7 @@ targets".
 
 | Key | Type | Default | Required | Description |
 |---|---|---|---|---|
-| `slack.botTokenRef` | `kv://` ref | — | no | Slack bot token (`chat:write`) for notifications. |
+| `slack.botTokenRef` | `kv://` ref | — | no | Slack bot token (`chat:write`, and `files:write` for the PDFs of scheduled reports) for notifications. |
 | `slack.apiURL` | URL | — | no | Test use only. |
 
 ### `deadMansSwitch`
@@ -359,6 +359,27 @@ Test runs are kept for 7 days and alerts forever; neither is configurable.
 | `reports.typstBin` | string | `typst` | no | The [Typst](https://typst.app) binary that renders the report PDFs. Path or name on `PATH`; the image and the packages ship the pinned binary (`/usr/lib/olympos/bin/typst` on systemd). It runs with no network, none of the server's environment, a one-minute limit, and only the report's templates, its data and the fonts in the server binary, in a private temporary directory. Missing: `check-config` warns, the server starts, and report PDFs fail with a clear message. |
 | `reports.archiveRetentionYears` | int | `7` | no | The `report` tier: where an archive destination locks objects (S3 Object Lock), each archived report's objects are locked this many years from the report's generation. Keep the tier's lifecycle rule at least as long ([install › Archived scheduled reports](install.md#archived-scheduled-reports)). Between 1 and 100. A change applies to reports archived after it. |
 
+### `email`
+
+Outgoing email over SMTP (v0.6), for [scheduled reports](reports.md#how-a-report-is-sent). Optional: without
+`email.smtp.host` a global admin sets it in **Settings › Email**, and these keys are not read. With it, this block
+is the server's email settings and *Settings › Email* shows them read-only. A block that is set but wrong stops the
+server from starting (`check-config` names the key). See [install › Email](install.md#email-smtp).
+
+| Key | Type | Default | Required | Description |
+|---|---|---|---|---|
+| `email.smtp.host` | string | — | no | The mail server, a host name or IP address. Setting it turns the block on. |
+| `email.smtp.port` | int | `587` (`starttls`), `465` (`tls`) | no | Its submission port. |
+| `email.smtp.encryption` | `starttls` \| `tls` | `starttls` | no | STARTTLS (a server that does not offer it is refused) or implicit TLS. Plain SMTP is not offered. |
+| `email.smtp.caFile` | path | — | no | Private CAs (PEM) added to the system CAs for the server's certificate. The certificate is always verified; there is no way to skip it. |
+| `email.smtp.auth` | `password` \| `none` | `password` with a username, else `none` | no | `none`: a relay that accepts the server by its address. |
+| `email.smtp.username` | string | — | with `password` | The SMTP user. |
+| `email.smtp.passwordRef` | `kv://` ref | — | with `password` | Its password, read from Key Vault at each send (reserved: never referable from the UI). |
+| `email.smtp.from` | string | — | yes | The sender, `Name <address>` or an address. |
+| `email.smtp.replyTo` | address | — | no | Reply-To of the reports. |
+| `email.allowedDomains` | list | `[]` | no | The recipient domains, matched exactly (a subdomain is listed on its own). Empty: no report email can go anywhere. |
+| `email.maxAttachmentMB` | int | `10` | no | A larger PDF is left in the archive and the email says so. 0 to 100. |
+
 ### Validation errors
 
 Validation collects every problem and fails with `invalid config: <problem>; <problem>`. The problems are:
@@ -387,6 +408,8 @@ Validation collects every problem and fails with `invalid config: <problem>; <pr
 | `set database.dsn or database.dsnRef, not both` | Remove one. `OLYMPOS_DATABASE_DSN` counts as `dsn`. |
 | `synthetic.<key> must not be negative` | Use a positive value, or leave the key out for the default. |
 | `reports.archiveRetentionYears must be between 1 and 100` | Fix the value, or leave the key out for 7 years. |
+| `email.<key>: …` (for example `email.smtp.encryption: starttls or tls: plain SMTP is not offered`) | Fix the key named. The block needs `email.smtp.host` and `email.smtp.from`; `auth: password` needs `username` and `passwordRef`. |
+| `email: set email.smtp.host too, or leave the email block out and use Settings › Email` | Set the host, or remove the block. |
 
 YAML errors appear as `parse <file>: ...`. Errors the server reports only at start include
 `unknown keyVault.provider`, `azure credential: ...`, `resolve database dsn: ...`,
