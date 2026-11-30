@@ -269,6 +269,8 @@ export interface Channel {
   name: string;
   slack_channel_id: string;
   routes: string[];
+  /** May carry scheduled reports (their summary and PDF): an admin's decision. */
+  reports: boolean;
   created_at: string;
   /** Last delivery attempt (null = not yet). */
   last_delivery_at?: string | null;
@@ -1820,8 +1822,12 @@ export interface ReportDelivery {
 /** What the editor's Delivery card offers (GET /reports/delivery-options). */
 export interface ReportDeliveryOptions {
   email: { configured: boolean; from: string; allowed_domains: string[]; max_attachment_bytes: number };
-  /** Local users with an email in an allowed domain (local mode only); stored as addresses. */
+  /**
+   * Local users with an email in an allowed domain, stored as addresses: in local mode, and only for a report-admin
+   * with scope all (anyone else types an exact address).
+   */
   local_users: { name: string; email: string }[];
+  /** The notification channels an admin allowed to carry reports. */
   slack_channels: { id: string; name: string; slack_channel_id: string }[];
   /** The caller's own address, where Send test to me goes ("" when none). */
   me: string;

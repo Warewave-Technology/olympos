@@ -22,7 +22,9 @@ import (
 // one: rows are claimed with SELECT … FOR UPDATE SKIP LOCKED inside a
 // transaction that stays open while the batch is sent, so two replicas never
 // work on the same event. Delivery is at-least-once: a crash between a send
-// and the commit resends, and messages carry the idempotency key.
+// and the commit resends, and messages carry the idempotency key. Events
+// with a handler (handler.go) are not in these batches: a loop of their own
+// hands them over one at a time, outside the batch's transaction.
 type Dispatcher struct {
 	DB    *store.DB
 	Sinks map[string]Sink // by channel kind
@@ -42,6 +44,9 @@ type Dispatcher struct {
 	// HandlerTimeout limits one handler call (an SMTP transaction with an
 	// attachment, a Slack upload), default 3m.
 	HandlerTimeout time.Duration
+	// MaxHandlerAttempts ends a handler's event as failed after so many
+	// attempts, default 10.
+	MaxHandlerAttempts int
 }
 
 func (d *Dispatcher) defaults() {
@@ -66,6 +71,9 @@ func (d *Dispatcher) defaults() {
 	if d.HandlerTimeout == 0 {
 		d.HandlerTimeout = 3 * time.Minute
 	}
+	if d.MaxHandlerAttempts == 0 {
+		d.MaxHandlerAttempts = 10
+	}
 	if d.Log == nil {
 		d.Log = slog.Default()
 	}
@@ -88,14 +96,29 @@ func (d *Dispatcher) Backoff(attempts int) time.Duration {
 	return min(b, d.MaxBackoff)
 }
 
-// Run polls until ctx is done.
+// Run polls until ctx is done: the message batches, and the events with a
+// handler in a loop of their own, so that a slow handler delays no message.
 func (d *Dispatcher) Run(ctx context.Context) {
 	d.defaults()
+	if len(d.Handlers) > 0 {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			d.poll(ctx, d.HandleDue)
+		}()
+		defer func() { <-done }()
+	}
+	d.poll(ctx, d.DispatchOnce)
+}
+
+// poll runs once until it drains (fewer than Batch events), then waits for
+// the next tick, until ctx is done.
+func (d *Dispatcher) poll(ctx context.Context, once func(context.Context) (int, error)) {
 	t := time.NewTicker(d.Interval)
 	defer t.Stop()
 	for {
 		for {
-			n, err := d.DispatchOnce(ctx)
+			n, err := once(ctx)
 			if err != nil {
 				if ctx.Err() == nil {
 					d.Log.Error("notification dispatch", "err", err)
@@ -125,8 +148,8 @@ type outboxRow struct {
 	delivered []uuid.UUID
 }
 
-// DispatchOnce claims and processes up to Batch due events. It returns the
-// number of events claimed.
+// DispatchOnce claims and processes up to Batch due events without a
+// handler. It returns the number of events claimed.
 func (d *Dispatcher) DispatchOnce(ctx context.Context) (int, error) {
 	d.defaults()
 	tx, err := d.DB.Begin(ctx)
@@ -136,8 +159,8 @@ func (d *Dispatcher) DispatchOnce(ctx context.Context) (int, error) {
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
 
 	rows, err := tx.Query(ctx, `SELECT id, event_type, payload, channel_id, idempotency_key, attempts, created_at, delivered_channels
-		FROM outbox WHERE delivered_at IS NULL AND next_attempt_at <= now()
-		ORDER BY next_attempt_at, created_at LIMIT $1 FOR UPDATE SKIP LOCKED`, d.Batch)
+		FROM outbox WHERE delivered_at IS NULL AND next_attempt_at <= now() AND NOT event_type = ANY($2)
+		ORDER BY next_attempt_at, created_at LIMIT $1 FOR UPDATE SKIP LOCKED`, d.Batch, d.handlerTypes())
 	if err != nil {
 		return 0, err
 	}
@@ -165,9 +188,6 @@ func (d *Dispatcher) DispatchOnce(ctx context.Context) (int, error) {
 }
 
 func (d *Dispatcher) process(ctx context.Context, tx pgx.Tx, it outboxRow) error {
-	if h := d.Handlers[it.eventType]; h != nil {
-		return d.handle(ctx, tx, it, h)
-	}
 	channels, err := d.resolve(ctx, tx, it)
 	if err != nil {
 		return err

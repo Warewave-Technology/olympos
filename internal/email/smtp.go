@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Warewave-Technology/olympos/internal/secrets"
 	"github.com/Warewave-Technology/olympos/internal/store"
@@ -144,7 +146,7 @@ func (s *Service) Send(ctx context.Context, q store.Querier, st *Settings, m *Me
 	for i, to := range m.To {
 		out[i] = Outcome{Address: to}
 		r, err := cmd(c.Text, 25, "RCPT TO:<%s>", to)
-		if err != nil && r.Code == 0 {
+		if err != nil && !answered(err) {
 			return nil, &Error{Temporary: true, Err: fmt.Errorf("RCPT TO: %w", err)}
 		}
 		out[i].Reply = r
@@ -167,7 +169,7 @@ func (s *Service) Send(ctx context.Context, q store.Querier, st *Settings, m *Me
 		}
 		r, err = readReply(c.Text, 250)
 	}
-	if err != nil && r.Code == 0 {
+	if err != nil && !answered(err) {
 		return nil, &Error{Temporary: true, Err: fmt.Errorf("DATA: %w", err)}
 	}
 	for _, i := range accepted {
@@ -292,12 +294,30 @@ func readReply(t *textproto.Conn, expect int) (Reply, error) {
 	code, msg, err := t.ReadResponse(expect)
 	var te *textproto.Error
 	if errors.As(err, &te) {
-		return Reply{Code: te.Code, Text: clip(te.Msg, 400)}, err
+		return newReply(te.Code, te.Msg), err
 	}
 	if err != nil {
 		return Reply{}, err
 	}
-	return Reply{Code: code, Text: clip(msg, 400)}, nil
+	return newReply(code, msg), nil
+}
+
+// answered: err is the server's answer (a reply code other than the one
+// expected), not a broken connection.
+func answered(err error) bool {
+	var te *textproto.Error
+	return errors.As(err, &te)
+}
+
+// newReply is a server's answer as Olympos keeps it: the text clipped, and
+// a code outside 200 to 599 (which no SMTP server should send) as 0, its
+// digits kept at the start of the text. Such a reply is neither accepted
+// nor temporary: it fails the recipient.
+func newReply(code int, msg string) Reply {
+	if code < 200 || code > 599 {
+		return Reply{Text: clip(strconv.Itoa(code)+" "+msg, 400)}
+	}
+	return Reply{Code: code, Text: clip(msg, 400)}
 }
 
 // replyError is an *Error for a step the server answered: temporary on a
@@ -305,7 +325,7 @@ func readReply(t *textproto.Conn, expect int) (Reply, error) {
 func replyError(step string, err error) *Error {
 	var te *textproto.Error
 	if errors.As(err, &te) {
-		r := Reply{Code: te.Code, Text: clip(te.Msg, 400)}
+		r := newReply(te.Code, te.Msg)
 		return &Error{Reply: r, Temporary: r.Temporary(), Err: fmt.Errorf("%s refused", step)}
 	}
 	return connError(fmt.Errorf("%s: %w", step, err))
@@ -331,10 +351,19 @@ func connError(err error) *Error {
 	return &Error{Temporary: true, Err: err}
 }
 
+// clip makes a server's text safe to keep and show: invalid UTF-8 is
+// dropped, line breaks and other control characters (NUL included, which
+// PostgreSQL refuses in text) become spaces, and it is cut to at most n
+// characters at a character boundary, the last one "…" when it is cut.
 func clip(s string, n int) string {
-	s = strings.ReplaceAll(strings.ReplaceAll(s, "\r", " "), "\n", " ")
-	if len(s) > n {
-		return s[:n] + "…"
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, strings.ToValidUTF8(s, ""))
+	if utf8.RuneCountInString(s) <= n {
+		return s
 	}
-	return s
+	return string([]rune(s)[:n-1]) + "…"
 }

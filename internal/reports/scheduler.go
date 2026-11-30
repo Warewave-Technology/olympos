@@ -208,10 +208,7 @@ func (s *Scheduler) generate(ctx context.Context, now time.Time) error {
 		if q.attempts+1 >= MaxAttempts {
 			status = "failed"
 		}
-		msg := err.Error()
-		if len(msg) > 500 {
-			msg = msg[:500]
-		}
+		msg := clip(err.Error(), 500)
 		if _, uerr := s.DB.Exec(ctx, `UPDATE report_runs SET attempts = attempts + 1, error = $2, status = $3 WHERE id = $1`,
 			q.run.ID, msg, status); uerr != nil {
 			errs = append(errs, uerr)

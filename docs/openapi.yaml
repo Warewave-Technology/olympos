@@ -622,7 +622,8 @@ paths:
       summary: >-
         Save Settings › Email (admin with scope all). Encryption starttls (default, port 587) or tls (465): plain SMTP
         is not offered; the certificate is always verified, against the system CAs plus ca_pem. password is
-        write-only: empty keeps the stored one, which is envelope-encrypted. Activity and event: smtp.config_changed,
+        write-only: empty keeps the stored one, which is envelope-encrypted, but only while host, port, encryption,
+        username and ca_pem stay the same (else 422 on password). Activity and event: smtp.config_changed,
         with the names of the fields that changed.
       requestBody:
         required: true
@@ -1872,7 +1873,7 @@ paths:
         "201": {description: Created, content: {application/json: {schema: {$ref: "#/components/schemas/ReportDefinition"}}}}
         "400": {description: Not JSON, or an unknown field}
         "403": {description: No report-admin role, or the scope reaches outside it}
-        "422": {description: "Field errors (fields), thresholds as thresholds.<key>; recipients: an address that does not parse, outside the allowed recipient domains, or email on without one or without SMTP; slack_channel_id: not a Slack notification channel"}
+        "422": {description: "Field errors (fields), thresholds as thresholds.<key>; recipients: an address that does not parse, outside the allowed recipient domains, or email on without one or without SMTP; slack_channel_id: not a Slack notification channel, or one that may not carry reports"}
   /reports/definitions/{id}:
     parameters: [{$ref: "#/components/parameters/id"}]
     get:
@@ -1933,9 +1934,13 @@ paths:
                       from: {type: string}
                       allowed_domains: {type: array, items: {type: string}}
                       max_attachment_bytes: {type: integer}
-                  local_users: {type: array, items: {type: object, properties: {name: {type: string}, email: {type: string}}}}
+                  local_users:
+                    type: array
+                    description: In local mode, and only for a report-admin (or admin) with scope all; empty otherwise
+                    items: {type: object, properties: {name: {type: string}, email: {type: string}}}
                   slack_channels:
                     type: array
+                    description: The Slack notification channels an admin marked as ones that may carry reports
                     items: {type: object, properties: {id: {type: string, format: uuid}, name: {type: string}, slack_channel_id: {type: string}}}
                   me: {type: string, description: 'The caller''s address ("" when none): a local user''s email, or an Entra user''s UPN'}
         "403": {description: No report-admin or admin role}
@@ -1959,7 +1964,7 @@ paths:
                   to: {type: string}
                   ok: {type: boolean}
                   code: {type: integer, description: The mail server's reply code (0 when it gave none)}
-                  reply: {type: string}
+                  reply: {type: string, description: "The mail server's reply text for an admin with scope all; a generic text for anyone else"}
                   error: {type: string}
         "400": {description: Not JSON, or an unknown field}
         "403": {description: No report-admin role, or the scope reaches outside it}
@@ -2299,6 +2304,7 @@ components:
         name: {type: string, example: "#platform-alerts"}
         slack_channel_id: {type: string, example: C0123ABCD}
         routes: {type: array, items: {type: string}, description: Event types routed here}
+        reports: {type: boolean, description: "May carry scheduled reports (their summary and PDF): an admin's mark (v0.6)"}
         created_at: {type: string, format: date-time}
     ChannelInput:
       type: object
@@ -2306,6 +2312,11 @@ components:
       properties:
         name: {type: string}
         slack_channel_id: {type: string}
+        reports:
+          type: boolean
+          description: >-
+            May carry scheduled reports. Setting or changing it, and changing the Slack ID of a channel that has it,
+            needs admin with scope all (403 otherwise); the rest needs operator with scope all.
     Route:
       type: object
       properties:

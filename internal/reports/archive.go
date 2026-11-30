@@ -371,10 +371,7 @@ func (a *Archiver) Tick(ctx context.Context) error {
 // failed counts a failed attempt; the last one fails the archive and emits
 // report.archive_failed.
 func (a *Archiver) failed(ctx context.Context, p pending, cause error, now time.Time) error {
-	msg := cause.Error()
-	if len(msg) > 500 {
-		msg = msg[:500]
-	}
+	msg := clip(cause.Error(), 500)
 	attempts := p.attempts + 1
 	status := "pending"
 	if attempts >= MaxArchiveAttempts {

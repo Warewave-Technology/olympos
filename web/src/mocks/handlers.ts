@@ -24,6 +24,7 @@ const items = (list: unknown[]) => ok({ items: list });
 const notFound = (): MockRes => ({ status: 404, body: { error: 'not found' } });
 const invalid = (error: string, fields: Record<string, string>): MockRes => ({ status: 422, body: { error, fields } });
 const forbidden = (): MockRes => ({ status: 403, body: { error: 'your role does not allow this action' } });
+const reportsForbidden: MockRes = { status: 403, body: { error: 'which channels carry reports, and their Slack IDs, need admin with scope all' } };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const perms = () => db.me().permissions;
 
@@ -712,9 +713,25 @@ const routes: [string, string, Handler][] = [
       if (!name.startsWith('#')) fields.name = 'Use the Slack channel name, starting with #.';
       if (!/^[CG][A-Z0-9]{6,}$/.test(sid)) fields.slack_channel_id = 'Slack channel IDs look like C0123ABCD (channel details › About).';
       if (Object.keys(fields).length) return invalid('invalid channel', fields);
-      const c = { id: db.uuid(), kind: 'slack' as const, name, slack_channel_id: sid, routes: [], created_at: new Date().toISOString() };
+      const reports = r.body?.reports === true;
+      if (reports && !db.me().permissions.admin_global) return reportsForbidden;
+      const c = { id: db.uuid(), kind: 'slack' as const, name, slack_channel_id: sid, routes: [], reports, created_at: new Date().toISOString() };
       db.channels.push(c);
       return ok(c, 201);
+    },
+  ],
+  [
+    'PATCH',
+    '/notifications/channels/:id',
+    (r, p) => {
+      const c = db.channels.find((x) => x.id === p.id);
+      if (!c) return { status: 404, body: { error: 'not found' } };
+      const reports = typeof r.body?.reports === 'boolean' ? r.body.reports : c.reports;
+      const sid = typeof r.body?.slack_channel_id === 'string' ? r.body.slack_channel_id.trim() : c.slack_channel_id;
+      if ((reports !== c.reports || (c.reports && sid !== c.slack_channel_id)) && !db.me().permissions.admin_global)
+        return reportsForbidden;
+      Object.assign(c, { reports, slack_channel_id: sid, name: typeof r.body?.name === 'string' ? r.body.name.trim() : c.name });
+      return ok(c);
     },
   ],
   [
