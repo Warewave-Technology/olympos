@@ -1,13 +1,11 @@
 # Scheduled reports
 
 A scheduled report sums up one week, month or quarter for leadership: the status of each area (on track, watch,
-act), what changed since the period before and what to do next. Olympos makes it on its send day, signs it and
-keeps it in an archive destination, where it stays as evidence of what Olympos saw for that period. The design is
-in [`design/scheduled-reports.md`](design/scheduled-reports.md).
+act), what changed since the period before and what to do next. Olympos makes it on its send day, signs it, keeps
+it in an archive destination, where it stays as evidence of what Olympos saw for that period, and then sends it by
+email and to Slack. The design is in [`design/scheduled-reports.md`](design/scheduled-reports.md).
 
-Reports are new in v0.6. This release makes, signs and archives them, and shows them in Olympos. **Sending them**
-by email (SMTP) and to Slack comes in a later step of v0.6; until then there are no recipients, and reports are
-read under *Reports › Archive*.
+Reports are new in v0.6.
 
 ## Who can do what
 
@@ -47,8 +45,8 @@ was refused stays without a report.
    - *Backups & recoverability*;
    - *Security & compliance*.
 
-   *Availability* and *Platform lifecycle* come later. Give the report a **name** (no line breaks: from the
-   delivery step on it is an email subject) and a **process owner**, the team that owns process actions such as
+   *Availability* and *Platform lifecycle* come later. Give the report a **name** (no line breaks: it is in the
+   email subject) and a **process owner**, the team that owns process actions such as
    "review the patch process"; other actions go to the team label of the clusters they are about.
 2. **Scope.** Add label chips (`team=payments`), or *Advanced selector* for a full label selector. The line under
    it says how many clusters match today. Without chips the report covers all clusters, which only a
@@ -67,15 +65,70 @@ was refused stays without a report.
    `<prefix>/reports/<report id>/` and are kept for the report tier, 7 years by default
    ([install › Archived scheduled reports](install.md#archived-scheduled-reports)). The server needs the Key Vault
    key `olympos-report-signing` ([install › The report signing key](install.md#the-report-signing-key)).
-6. **Preview** builds the report from live data for the last full period, in a dialog, without saving, signing or
+6. **Recipients** ([below](#who-receives-a-report)). Add email addresses, one chip each; in local mode the list
+   also offers the local users that have an email. Only addresses in the **allowed recipient domains** of
+   *Settings › Email* can be added. Tick **Email** to send it to them, and **Attach the PDF** to attach it. Pick a
+   **Slack** channel to post the summary and the PDF there; the channels are those an admin made in *Settings ›
+   Notifications*.
+7. **Preview** builds the report from live data for the last full period, in a dialog, without saving, signing or
    archiving it. The report made on the send day may differ: data still arrives, and some facts are read at the
-   time the report is made.
-7. **Save.** Every create, edit, enable and disable is in the activity log, with the scope.
+   time the report is made. **Send test to me** emails the same live report, with its PDF, to your own address
+   only (your local account's email, or your Entra UPN), marked *[Test]*. It is in the activity log, and it never
+   goes to the recipients or to Slack.
+8. **Save.** Every create, edit, enable and disable is in the activity log, with the scope and the recipients.
+
+## Who receives a report
+
+**Recipients see the report whatever their Olympos access**: most have no Olympos sign-in at all. A report holds
+names (clusters, namespaces, workloads, databases, images, vaults, scenarios, nodes) and aggregate numbers only,
+never a secret, a credential, a command line or a response body. So two people decide:
+
+- an **admin** decides *where* reports may go: the allowed recipient domains in *Settings › Email* (matched
+  exactly: `contoso.com` does not allow `mail.contoso.com`, which is listed on its own), and the Slack channels in
+  *Settings › Notifications*;
+- a **report-admin** decides *what* a report covers (inside their own scope) and *who* of those receives it.
+
+Your scope limits what a report shows, not who receives it: an address in an allowed domain can receive a report
+whatever its owner's grants. The domains are checked when the report is saved and again when it is sent, so an
+address whose domain an admin removed is not sent to (its delivery fails with "refused at send time").
+
+## How a report is sent
+
+Once a report is archived, Olympos sends it **from the archive**: the email and the Slack post are made from the
+archived, verified snapshot and carry the archived PDF, never a new rendering. A report that cannot be archived is
+not sent.
+
+**Email** goes over SMTP, through the server in *Settings › Email*, always encrypted (STARTTLS or TLS, with a
+verified certificate). One email per report, to all its recipients:
+
+- the subject says the period, the report and what needs attention: *Olympos · November 2026 Monthly executive
+  summary — 2 areas need action* (or *1 area to watch*, *all on track*);
+- the body has a line per area (its status and what happened), **Open in Olympos** (it needs an Olympos sign-in:
+  there are no public links) and the report's signed hash. A plain-text version is in the same email;
+- the **PDF** is attached, unless *Attach the PDF* is off or the PDF is larger than the attachment limit (10 MB by
+  default): then the email says the PDF is in the Olympos archive.
+
+Each address ends **accepted** or **failed**. *Accepted* means the mail server accepted it (an SMTP 2xx), not that
+it reached the mailbox: Olympos reads no bounces. A server that defers an address (a 4xx, such as greylisting) is
+tried again after 1, 5 and 15 minutes, for that address only; still deferred then, it fails. A refusal (a 5xx,
+such as an unknown user) fails at once. The reply code is kept for each address.
+
+**Slack** gets one message in the chosen channel: the report's name and period, a line per area with its status,
+and the PDF. A failed post is tried again for about two hours. The Slack app needs the `files:write` scope
+([install › Slack](install.md#slack)).
+
+When every recipient has ended, the report is **sent** (all accepted), **partial** or **failed**, and
+[`report.sent` or `report.failed`](findings-and-events.md#events-and-notifications) goes out once.
+
+**After an outage only the latest report is sent.** When Olympos was down on send days, it makes every missed
+report on start, each for its own period, and archives them all; it sends only the latest one of each report
+definition. The others are in the archive, marked *not sent (late)*.
 
 ## Read a report
 
-**Reports › Schedules** lists your reports with their scope, schedule, last report and next send time.
-**Reports › Archive** lists the reports made, newest first:
+**Reports › Schedules** lists your reports with their scope, schedule, recipients, last report (with its delivery:
+*sent*, *1 failed*, *sending*) and next send time. **Reports › Archive** lists the reports made, newest first, with
+their delivery (*Email 2 · Slack*, *Email 1 · 1 failed*):
 
 | Signature | Means |
 |---|---|

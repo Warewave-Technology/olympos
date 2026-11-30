@@ -6,14 +6,13 @@ import (
 )
 
 // Notifications (SPEC §14): outbox dispatcher on every replica (rows are
-// claimed with SKIP LOCKED) and the channels/routes API.
+// claimed with SKIP LOCKED), with the event handlers other modules add
+// (report deliveries), and the channels/routes API.
 func init() {
 	Register(func(d *Deps) (Wiring, error) {
 		log := d.Log.With("component", "notify")
-		sinks := map[string]notify.Sink{
-			"slack": &notify.SlackSink{KV: d.KV, TokenRef: d.Cfg.Slack.BotTokenRef, APIURL: d.Cfg.Slack.APIURL, Log: log},
-		}
-		disp := &notify.Dispatcher{DB: d.DB, Sinks: sinks, Link: d.PublicLink, Log: log}
+		sinks := map[string]notify.Sink{"slack": d.slack()}
+		disp := &notify.Dispatcher{DB: d.DB, Sinks: sinks, Handlers: d.outboxHandlers(), Link: d.PublicLink, Log: log}
 		api := &notify.API{DB: d.DB, Log: log, Sinks: sinks, Link: d.PublicLink}
 		return Wiring{Modules: []server.Module{api}, Workers: []Worker{disp.Run}}, nil
 	})

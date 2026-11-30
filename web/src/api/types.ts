@@ -1792,6 +1792,48 @@ export interface ReportDefinitionInput {
   /** Required to save: a report is viewed from its archive only. */
   archive_destination_id: string | null;
   enabled?: boolean;
+  /** Email addresses in the allowed recipient domains (Settings › Email), checked at save and at send. */
+  recipients: string[];
+  /** Email the report to the recipients. */
+  email: boolean;
+  /** Attach the archived PDF, up to the attachment limit (default true). */
+  attach_pdf: boolean;
+  /** A Slack notification channel (Settings › Notifications): the summary and the PDF are posted there. */
+  slack_channel_id: string | null;
+}
+
+export type ReportDeliveryStatus = 'pending' | 'accepted' | 'failed';
+
+/** One recipient of a run: accepted means accepted by the mail server (or by Slack), not delivered to a mailbox. */
+export interface ReportDelivery {
+  channel: 'email' | 'slack';
+  /** An address, or the Slack notification channel's name. */
+  recipient: string;
+  status: ReportDeliveryStatus;
+  /** The SMTP reply code of the last answer (0 when none). */
+  code: number;
+  detail: string;
+  attempts: number;
+  at: string | null;
+}
+
+/** What the editor's Delivery card offers (GET /reports/delivery-options). */
+export interface ReportDeliveryOptions {
+  email: { configured: boolean; from: string; allowed_domains: string[]; max_attachment_bytes: number };
+  /** Local users with an email in an allowed domain (local mode only); stored as addresses. */
+  local_users: { name: string; email: string }[];
+  slack_channels: { id: string; name: string; slack_channel_id: string }[];
+  /** The caller's own address, where Send test to me goes ("" when none). */
+  me: string;
+}
+
+/** Send test to me: ok means accepted by the mail server, with its reply code. */
+export interface ReportSendTestResult {
+  to: string;
+  ok: boolean;
+  code: number;
+  reply: string;
+  error?: string;
 }
 
 export interface ReportRun {
@@ -1819,6 +1861,12 @@ export interface ReportRun {
   signature_key_id: string;
   /** The signed manifest names a report.pdf. */
   pdf: boolean;
+  /** "" until archived; none, skipped (a late run with a newer one: not delivered), pending or done. */
+  delivery: '' | 'none' | 'skipped' | 'pending' | 'done';
+  /** Recipients by channel and status: {email: {accepted: 2, failed: 1}}. */
+  delivery_counts: Partial<Record<'email' | 'slack', Partial<Record<ReportDeliveryStatus, number>>>>;
+  /** GET /reports/runs/{id} only. */
+  deliveries?: ReportDelivery[];
 }
 
 export interface ReportDefinition {
@@ -1838,6 +1886,11 @@ export interface ReportDefinition {
   archive_destination_id: string | null;
   archive_destination_name: string;
   enabled: boolean;
+  recipients: string[];
+  email: boolean;
+  attach_pdf: boolean;
+  slack_channel_id: string | null;
+  slack_channel_name: string;
   /** Who saved it last: its runs are made while they hold report-admin over the scope. */
   owner: string;
   created_at: string;
@@ -1846,6 +1899,44 @@ export interface ReportDefinition {
   next_send_at: string | null;
   next_period: string;
   last_run: ReportRun | null;
+}
+
+/** Settings › Email (GET /settings/email): never the password. */
+export interface EmailSettings {
+  configured: boolean;
+  /** config: the config file's email.smtp sets it (read-only here); ui; "" when not configured. */
+  source: 'config' | 'ui' | '';
+  host: string;
+  port: number;
+  encryption: 'starttls' | 'tls';
+  auth: 'password' | 'none';
+  username: string;
+  password_set: boolean;
+  password_set_at: string | null;
+  from_name: string;
+  from_address: string;
+  reply_to: string;
+  allowed_domains: string[];
+  ca_pem: string;
+  ca: { subject: string; not_after: string }[];
+  max_attachment_bytes: number;
+  updated_at: string | null;
+  last_test: EmailTestResult | null;
+}
+
+export type EmailSettingsInput = Omit<EmailSettings, 'configured' | 'source' | 'password_set' | 'password_set_at' | 'ca' | 'updated_at' | 'last_test'> & {
+  /** Write-only: empty keeps the stored one. */
+  password?: string;
+};
+
+/** A test send: ok means accepted by the mail server (not delivered), with its reply code. */
+export interface EmailTestResult {
+  at: string;
+  to: string;
+  ok: boolean;
+  code: number;
+  reply: string;
+  error?: string;
 }
 
 export interface ReportDefinitionList {

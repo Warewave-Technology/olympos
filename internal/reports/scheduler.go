@@ -42,6 +42,9 @@ type Scheduler struct {
 	// Archive signs and archives the generated runs (archive.go); nil:
 	// nothing is archived.
 	Archive *Archiver
+	// Deliver queues the delivery of the archived runs (deliver.go); nil:
+	// nothing is delivered.
+	Deliver *Deliverer
 	// Issuer is the install's sign-in mode's issuer (authz.EntraIssuer or
 	// authz.IssuerLocal): a run is made only while the definition's owner,
 	// in that mode, holds report-admin over its scope (scope.go).
@@ -61,12 +64,16 @@ func (s *Scheduler) Run(ctx context.Context) {
 }
 
 // Tick is one pass: queue the runs that are due, collect the snapshots
-// whose data is ready, then archive the generated runs.
+// whose data is ready, archive the generated runs, then queue the delivery
+// of the archived ones.
 func (s *Scheduler) Tick(ctx context.Context) error {
 	now := s.now()
 	err := errors.Join(s.queue(ctx, now), s.generate(ctx, now))
 	if s.Archive != nil {
 		err = errors.Join(err, s.Archive.Tick(ctx))
+	}
+	if s.Deliver != nil {
+		err = errors.Join(err, s.Deliver.Queue(ctx))
 	}
 	return err
 }

@@ -151,7 +151,7 @@ olympos:
   # (postgresql.bundled=true). For an external one: postgresql.bundled=false and
   #   database: {dsnRef: kv://kv-platform-weu/olympos-db-dsn}
   slack:
-    botTokenRef: kv://kv-platform-weu/olympos-slack-bot-token   # chat:write
+    botTokenRef: kv://kv-platform-weu/olympos-slack-bot-token   # chat:write, files:write (report PDFs)
   deadMansSwitch:
     url: https://heartbeat.example/olympos                       # strongly recommended
   targetTLS:
@@ -242,6 +242,8 @@ Olympos works without internet egress from the server:
   the generated agent install command point at the mirror, for the agent and the probe
   (`image.repository=…,probe.image.repository=…`).
 - **Entra ID, Key Vault, backup storage** need private endpoints (see §1 and §4).
+- **Scheduled reports by email** need the server to reach your mail server (§6, [Email](#email-smtp)) on its
+  submission port (587, or 465 for implicit TLS), and **Slack** needs `slack.com` and `files.slack.com`.
 
 ## Verifying releases
 
@@ -1137,11 +1139,43 @@ has not read in the last hour), the manifest does not verify: an incremental tha
 backup (the server log says *the base chain cannot be used*), and a restore check answers *the backup's
 manifest does not verify*. Nothing is lost; check again once Key Vault answers.
 
-## 6. Notifications
+## 6. Notifications and email
 
-Create a Slack app with the `chat:write` bot scope, store the bot token in Key Vault, invite the bot to
-the channels, then add channels and routes in *Settings › Notifications*. Messages contain links only —
-no buttons, never secret values.
+### Slack
+
+Create a Slack app with the `chat:write` and `files:write` bot scopes, store the bot token in Key Vault
+(`slack.botTokenRef`), invite the bot to the channels, then add channels and routes in *Settings ›
+Notifications*. Messages contain links only — no buttons, never secret values. `files:write` is for
+[scheduled reports](reports.md#how-a-report-is-sent), which post their PDF with the summary (`files.uploadV2`);
+an app installed before v0.6 needs it added and the app reinstalled to the workspace, else a report's Slack
+post fails with `missing_scope` (the email is not affected). A report goes only to a channel an admin made here.
+
+### Email (SMTP)
+
+Scheduled reports are emailed through your mail server over SMTP. Olympos sends; it never relays mail itself.
+Set the server once, for everything in Olympos that sends email, in **Settings › Email** (global admins), or in
+the config file's [`email`](configuration.md#email) block (then the page is read-only):
+
+- **Encryption**: STARTTLS (the default, port 587) or implicit TLS (port 465). Plain SMTP is not offered: a
+  server that does not offer STARTTLS is refused.
+- **Certificate**: always verified, against the system CAs (the server image's, or the host's on systemd) plus,
+  for a server whose certificate an internal CA issued, a **private CA** (PEM). There is no "skip verify".
+- **Sign-in**: a username and password, or none for a relay that accepts the server by its address. A password
+  typed in *Settings › Email* is envelope-encrypted with the KEK and never shown again; in the config file it is
+  a Key Vault reference (`email.smtp.passwordRef`). PLAIN or LOGIN, only over TLS.
+- **From** and an optional **Reply-To**. Use an address your mail server may send as.
+- **Allowed recipient domains**, matched exactly: reports go only to addresses in them (list `mail.contoso.com`
+  on its own if it is one). A `report-admin` chooses recipients inside them and cannot widen them.
+- **Attachment limit** (10 MB): a larger PDF is left out, and the email says it is in the archive.
+
+**Send test** sends a short email to an address in an allowed domain and shows the server's reply code (such as
+`250 2.0.0 Ok: queued`). Every change emits [`smtp.config_changed`](findings-and-events.md#events-and-notifications)
+and is in the activity log, and so is every test.
+
+**DKIM, SPF and DMARC are your mail server's job.** Olympos does not sign messages. Send through a server that
+signs mail for the From domain with DKIM and is in that domain's SPF record, with a DMARC policy the messages
+pass; else recipients' servers may reject or quarantine the reports. *Accepted* in Olympos means your mail server
+accepted a message, not that it reached the mailbox: Olympos reads no bounces.
 
 ## 7. Operating
 

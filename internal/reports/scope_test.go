@@ -326,8 +326,13 @@ func TestDefinitionValidation(t *testing.T) {
 			t.Errorf("%v: %d %v, want a %s error", c.in[c.field], code, body.Fields, c.field)
 		}
 	}
-	if code, _ := admin.Raw("POST", "/api/v1/reports/definitions", with("recipients", []string{"a@contoso.com"})); code != 400 {
-		t.Errorf("recipients (milestone G): %d", code)
+	// Recipients need Settings › Email (delivery_test.go has the rest).
+	var body struct {
+		Fields map[string]string `json:"fields"`
+	}
+	if code := admin.Do("POST", "/api/v1/reports/definitions", with("recipients", []string{"a@contoso.com"}), &body); code != 422 ||
+		!strings.Contains(body.Fields["recipients"], "Settings › Email") {
+		t.Errorf("recipients without email settings: %d %v", code, body.Fields)
 	}
 
 	in := x.input("  Weekly backups  ", "env = prod")

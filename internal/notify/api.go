@@ -80,6 +80,9 @@ type RoutesView struct {
 
 var slackChannelRe = regexp.MustCompile(`^[CGD][A-Z0-9]{6,20}$`)
 
+// SlackChannelID reports whether s has the form of a Slack channel ID.
+func SlackChannelID(s string) bool { return slackChannelRe.MatchString(s) }
+
 func canWrite(r *http.Request) bool { return httpx.Subject(r).CanGlobal(authz.PermOperate) }
 
 const channelSelect = `SELECT c.id, c.kind, c.name, c.slack_channel_id, c.created_at, c.last_delivery_at, c.last_delivery_ok, c.last_delivery_error,
@@ -283,7 +286,7 @@ func (a *API) deleteChannel(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, store.ErrNotFound):
 		httpx.NotFound(w)
 	case errors.As(err, &pg) && pg.Code == "23503":
-		httpx.Error(w, http.StatusConflict, "channel is used by backup jobs or audit schedules; change them first")
+		httpx.Error(w, http.StatusConflict, "channel is used by backup jobs, audit schedules or report definitions; change them first")
 	case err != nil:
 		httpx.Internal(w, r, a.Log, err)
 	default:

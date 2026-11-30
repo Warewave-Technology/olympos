@@ -29,11 +29,13 @@ import (
 
 	"github.com/Warewave-Technology/olympos/internal/authz"
 	"github.com/Warewave-Technology/olympos/internal/config"
+	"github.com/Warewave-Technology/olympos/internal/email"
 	"github.com/Warewave-Technology/olympos/internal/gateway"
 	"github.com/Warewave-Technology/olympos/internal/ingest"
 	"github.com/Warewave-Technology/olympos/internal/inventory"
 	"github.com/Warewave-Technology/olympos/internal/localauth"
 	"github.com/Warewave-Technology/olympos/internal/metrics"
+	"github.com/Warewave-Technology/olympos/internal/notify"
 	"github.com/Warewave-Technology/olympos/internal/pki"
 	"github.com/Warewave-Technology/olympos/internal/reports"
 	"github.com/Warewave-Technology/olympos/internal/schedule"
@@ -60,6 +62,11 @@ type Deps struct {
 	// Ingest holds the sessions of native ClickHouse runs; nil without
 	// ingest.url (the endpoint is off).
 	Ingest *ingest.Registry
+
+	// Shared by modules, made at first use (shared.go).
+	slackSink *notify.SlackSink
+	handlers  map[string]notify.Handler
+	mail      *email.Service
 }
 
 // Worker is a background loop started with the server.
@@ -208,6 +215,9 @@ func CheckConfig(cfgPath string, db bool) error {
 	}
 	if _, err := storageOptions(cfg); err != nil {
 		problems = append(problems, "backup.storageCABundleFile: "+err.Error())
+	}
+	if _, err := email.FromConfig(cfg.Email); err != nil {
+		problems = append(problems, err.Error())
 	}
 	if len(problems) > 0 {
 		return errors.New("config problems:\n  - " + strings.Join(problems, "\n  - "))
@@ -757,7 +767,7 @@ func agentSets() []string {
 // rules for references users enter (security review #2).
 func configureRefPolicy(cfg *config.Server) error {
 	reserved := []secrets.Ref{{Vault: cfg.KeyVault.Name, Secret: cfg.KeyVault.HMACSecretName}, {Vault: cfg.KeyVault.Name, Secret: cfg.KeyVault.KEKName}}
-	for _, ref := range []string{cfg.Database.DSNRef, cfg.Entra.ClientSecretRef, cfg.Slack.BotTokenRef} {
+	for _, ref := range []string{cfg.Database.DSNRef, cfg.Entra.ClientSecretRef, cfg.Slack.BotTokenRef, cfg.Email.SMTP.PasswordRef} {
 		if r, err := secrets.ParseRef(ref); err == nil {
 			reserved = append(reserved, r)
 		}

@@ -48,7 +48,21 @@ All notable changes to this project are documented here. The format follows
   report is whoever saved it last; a report whose owner no longer holds its scope is not made, and the new event
   `report.scope_refused` says so. Every create, edit, enable, disable and retry is in the activity log. New
   endpoints under `/api/v1/reports/` (definitions, preview, runs, retry-archive); the archived view and PDF move
-  from global admins to `report-admin` in scope. Email and Slack delivery come later in v0.6.
+  from global admins to `report-admin` in scope.
+- **Report delivery by email and Slack** (milestone G, [Scheduled reports](docs/reports.md#how-a-report-is-sent)).
+  Once a report is archived it is sent from its archive: the email and the Slack post carry the archived, verified
+  PDF, never a new rendering. **Email goes over SMTP** through your mail server, set in the new **Settings ›
+  Email** (global admins) or the config file's new `email` block: STARTTLS (default) or implicit TLS, never plain;
+  the certificate always verified (system CAs plus an optional private CA); a password stored envelope-encrypted
+  and never shown again, or no sign-in for a relay; the **allowed recipient domains**; an attachment limit (10 MB,
+  above it the email says the PDF is in the archive); *Send test* with the server's reply code. The report editor
+  gains its *Recipients* card: addresses in the allowed domains (local users with an email in local mode), email
+  and PDF toggles, a Slack channel (a notification channel), and *Send test to me* (to your own address only).
+  Each address ends *accepted by the mail server* or *failed* with its reply code: a 4xx is retried after 1, 5 and
+  15 minutes, a 5xx fails at once. The Slack post holds the summary (area, status, one line each) and the PDF.
+  After an outage only the latest late report of a definition is sent. The schedules and archive tables show the
+  delivery ("1 failed"). New events `report.sent`, `report.failed` and `smtp.config_changed`; new endpoints
+  `/api/v1/settings/email`, `/api/v1/reports/delivery-options` and `/api/v1/reports/send-test`.
 
 ### Fixed
 - The advisory lock of the local-accounts job (`LockLocalUsers`) was missing from the key uniqueness check;
@@ -73,6 +87,17 @@ All notable changes to this project are documented here. The format follows
   `report.verification_failed` and `report.scope_refused` are routed to every channel that gets `backup.failed`.
 - The grant dialog offers the new role `report-admin` (migration 00040). Migrating down past it is refused while a
   `report-admin` grant exists.
+- **Add the `files:write` scope to the Slack app** if reports are to be posted to Slack: *OAuth & Permissions ›
+  Bot Token Scopes*, then reinstall the app to the workspace (the bot token stays the same in most workspaces; if
+  Slack issues a new one, update the Key Vault secret of `slack.botTokenRef`). Without it a report's Slack post
+  fails with `missing_scope` after its retries and `report.failed` says so; notifications are not affected.
+- **Email needs Settings › Email** (or the config file's `email` block, [configuration](docs/configuration.md#email))
+  before a report definition can have recipients. Allow the server to reach your mail server on 587 (or 465), and
+  have that server sign for the From domain (DKIM, SPF, DMARC): Olympos does not sign mail
+  ([install › Email](docs/install.md#email-smtp)).
+- Migration 00041 adds `report_deliveries`, `email_settings` and the delivery columns. The reports made before it
+  are not delivered. `report.failed` is routed to every channel that gets `backup.failed`, `smtp.config_changed` to
+  every channel that gets `grant.changed`; `report.sent` has no route.
 
 ## [0.5.0] - 2026-11-30
 

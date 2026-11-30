@@ -8,6 +8,8 @@ const SECTIONS = [
   // Local accounts; hidden in entra mode.
   { to: '/settings/users', label: 'Users', key: 'users' },
   { to: '/settings/notifications', label: 'Notifications', key: 'notifications' },
+  // Outgoing email (SMTP); global admins only.
+  { to: '/settings/email', label: 'Email', key: 'email' },
   { to: '/settings/destinations', label: 'Destinations', key: 'destinations' },
   { to: '/settings/registries', label: 'Registries', key: 'registries' },
   { to: '/settings/clusters', label: 'Clusters & agents', key: 'clusters' },
@@ -18,7 +20,7 @@ export type SettingsSection = (typeof SECTIONS)[number]['key'];
 
 export function SettingsLayout({ current, sub, actions, children }: { current: SettingsSection; sub: ReactNode; actions?: ReactNode; children: ReactNode }) {
   const me = useMaybeMe();
-  const sections = SECTIONS.filter((s) => s.key !== 'users' || me?.auth_mode === 'local');
+  const sections = SECTIONS.filter((s) => (s.key !== 'users' || me?.auth_mode === 'local') && (s.key !== 'email' || !!me?.permissions.admin_global));
   return (
     <>
       <PageHead title="Settings" sub={sub} actions={actions} />

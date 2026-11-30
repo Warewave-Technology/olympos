@@ -127,6 +127,9 @@ olympos:
     dsnRef: kv://kv-platform-weu/olympos-db-dsn   # external database only
   deadMansSwitch:
     url: https://heartbeat.example/olympos   # optional, see §10.6
+  email:                      # optional (v0.6): else Settings › Email; see docs/configuration.md
+    smtp: {host: smtp.contoso.com, encryption: starttls, username: olympos, passwordRef: kv://kv-platform-weu/olympos-smtp, from: "Olympos <olympos@contoso.com>"}
+    allowedDomains: [contoso.com]
 ```
 
 ### 2.2 Agent
@@ -503,16 +506,22 @@ metrics_daily(day date, cluster_id null /*whole install*/, metric, value numeric
 metrics_rollups(source, day pk, rolled_at)             -- the days each source rolled up; a missing day is "no data"
 report_definitions(id, name, type[executive|backups|security], scope_selector, cadence[weekly|monthly|quarterly],
                    send_day, send_time, timezone, thresholds jsonb, process_owner, owner_principal_id, enabled,
-                   schedule_from, deleted_at, archive_destination_id null)
+                   schedule_from, deleted_at, archive_destination_id null, recipients text[], email, attach_pdf,
+                   slack_channel_id null /*a notification channel*/)
                                                        -- never deleted; owner_principal_id = who saved it last
-                                                       -- (the scope rule, §3.2); delivery columns: milestone G
+                                                       -- (the scope rule, §3.2); recipients in the allowed domains
 report_runs(id, definition_id, period_start, period_end, send_at, late, status[queued|generated|sent|partial|failed],
             attempts, error, snapshot bytea, data_sha256, template_version, generated_at,
             archive_status[pending|archived|failed], archive_destination_id, archive_path, manifest bytea,
             signature, signature_key_id, archive_locked, archive_lock_until, archived_at,
-            archive_attempts, archive_error, archive_retry_at)
+            archive_attempts, archive_error, archive_retry_at, delivery['' |none|skipped|pending|done])
                                                        -- one per period; append-only (period, snapshot, signed
                                                        -- manifest and archive written once)
+report_deliveries(id, run_id, channel[email|slack], recipient, status[pending|accepted|failed], code /*SMTP reply*/,
+                  detail, attempts, at)                -- one per recipient; an ended row never changes
+email_settings(host, port, encryption[starttls|tls], auth[password|none], username, password_credential_id null,
+               from_name, from_address, reply_to, allowed_domains text[], ca_pem, max_attachment_bytes)
+                                                       -- one row (Settings › Email); the config file's email block wins
 ```
 
 ---
@@ -757,13 +766,14 @@ Design and decisions: `docs/design/runtime-security.md`. Constraints (MUST):
 
 ## 14. Notifications
 
-- Slack app (bot token in Key Vault, `chat:write` scope). Channel objects defined once, reused by any module.
-- **Event catalog** (v1): `backup.failed`, `backup.partial`, `backup.missed`, `backup.succeeded` (opt-in), `cr.opened`, `cr.approved`, `cr.rejected`, `cr.expired`, `cr.failed`, `restore.requested`, `restore.approved`, `restore.rejected`, `restore.started`, `restore.succeeded`, `restore.failed`, `restore.break_glass` (v0.2, §10.4), `vault.unmanaged_write`, `audit.new_findings`, `vuln.critical`, `agent.offline`, `agent.online`, `grant.changed`, `grant.stale`, `sas.expiring`, and for synthetic monitoring (v0.3, §4.6) `synthetic.failing`, `synthetic.critical`, `synthetic.recovered`, `probe.offline`, `probe.online`, `synthetic.credential_expiring` (14 and 3 days), `synthetic.credential_broken` and `synthetic.credential_restored` (one per credential that cannot be resolved, and when it resolves again; routed like `synthetic.credential_expiring` on upgrade), `synthetic.allowlist_changed` (routed like `grant.changed` on upgrade), for local accounts (v0.5, §3.0) `auth.login`, `auth.login_failed` (summed per username and 10 minutes), `auth.locked`, `auth.mode_changed`, `user.created`, `user.invite_reissued`, `user.password_reset`, `user.mfa_reset`, `user.disabled`, `user.enabled`, `user.unlocked`, `user.stale`, `user.recovery_codes_regenerated`, `user.recovery_code_used` (all routed like `grant.changed` on upgrade), and for runtime detection (v0.5, §13.7) `runtime.incident_opened` and `runtime.incident_escalated` (Critical and High only, one per incident and severity; routed like `vuln.critical` on upgrade), `runtime.sensor_degraded` and `runtime.sensor_recovered` (a node not running for 10 min or dropping; routed like `agent.offline`), `runtime.exception_changed` (routed like `grant.changed`), `runtime.baseline_ready` (one per cluster and day, not routed by default), and for scheduled reports (v0.6) `report.archive_failed` (a report not signed or archived after 10 attempts) and `report.verification_failed` (an archived report refused, one per report and day), both routed like `backup.failed` on upgrade, and `report.scope_refused` (a run not made because its owner no longer holds `report-admin` over its scope; routed like `backup.failed`).
+- Slack app (bot token in Key Vault, `chat:write` scope, and `files:write` since v0.6 for the report PDFs). Channel objects defined once, reused by any module.
+- **Event catalog** (v1): `backup.failed`, `backup.partial`, `backup.missed`, `backup.succeeded` (opt-in), `cr.opened`, `cr.approved`, `cr.rejected`, `cr.expired`, `cr.failed`, `restore.requested`, `restore.approved`, `restore.rejected`, `restore.started`, `restore.succeeded`, `restore.failed`, `restore.break_glass` (v0.2, §10.4), `vault.unmanaged_write`, `audit.new_findings`, `vuln.critical`, `agent.offline`, `agent.online`, `grant.changed`, `grant.stale`, `sas.expiring`, and for synthetic monitoring (v0.3, §4.6) `synthetic.failing`, `synthetic.critical`, `synthetic.recovered`, `probe.offline`, `probe.online`, `synthetic.credential_expiring` (14 and 3 days), `synthetic.credential_broken` and `synthetic.credential_restored` (one per credential that cannot be resolved, and when it resolves again; routed like `synthetic.credential_expiring` on upgrade), `synthetic.allowlist_changed` (routed like `grant.changed` on upgrade), for local accounts (v0.5, §3.0) `auth.login`, `auth.login_failed` (summed per username and 10 minutes), `auth.locked`, `auth.mode_changed`, `user.created`, `user.invite_reissued`, `user.password_reset`, `user.mfa_reset`, `user.disabled`, `user.enabled`, `user.unlocked`, `user.stale`, `user.recovery_codes_regenerated`, `user.recovery_code_used` (all routed like `grant.changed` on upgrade), and for runtime detection (v0.5, §13.7) `runtime.incident_opened` and `runtime.incident_escalated` (Critical and High only, one per incident and severity; routed like `vuln.critical` on upgrade), `runtime.sensor_degraded` and `runtime.sensor_recovered` (a node not running for 10 min or dropping; routed like `agent.offline`), `runtime.exception_changed` (routed like `grant.changed`), `runtime.baseline_ready` (one per cluster and day, not routed by default), and for scheduled reports (v0.6) `report.archive_failed` (a report not signed or archived after 10 attempts) and `report.verification_failed` (an archived report refused, one per report and day), both routed like `backup.failed` on upgrade, `report.scope_refused` (a run not made because its owner no longer holds `report-admin` over its scope; routed like `backup.failed`), `report.failed` (a report not accepted for some or all of its recipients: a 5xx, a 4xx after 3 retries, or a Slack post that failed; routed like `backup.failed`) and `report.sent` (every recipient accepted; no default route), and `smtp.config_changed` (Settings › Email changed; routed like `grant.changed`).
 - Synthetic alerts send one message when an alert opens and one when it resolves, grouped per scenario in one pass; a scenario can name its own channel and critical channel. Messages never carry a credential or a response body.
 - Routing: `notification_routes(event_type → channel)`; jobs/schedules can override with their own channel.
-- **Transactional outbox**: events written in the same DB transaction as the state change; a dispatcher delivers with retries + backoff. At-least-once; messages carry an idempotency key.
+- **Transactional outbox**: events written in the same DB transaction as the state change; a dispatcher delivers with retries + backoff. At-least-once; messages carry an idempotency key. An event type can have a handler instead of routes (v0.6): the dispatcher hands it the event in its transaction, with the handler's own retry delays (report deliveries, §15 Reports).
+- **Email** (v0.6, `docs/design/scheduled-reports.md` decision 15): SMTP only, STARTTLS (default, 587) or implicit TLS (465), never plain; the certificate always verified (system CAs plus an optional private CA); sign-in with a password (envelope-encrypted, write-only) or none; recipients only in the allowed recipient domains (exact match), checked at save and at send; CR or LF in a recipient or a subject refused, addresses parsed with `net/mail`. Per recipient the state is *accepted* (by the mail server: a 2xx on `RCPT` and `DATA`) or *failed* with the reply code; a 4xx is retried after 1, 5 and 15 minutes, a 5xx fails at once. Bounces are not tracked. DKIM, SPF and DMARC are the mail server's.
 - Messages: Block Kit, short, with a link to the object. **No interactive buttons.** Never include secret values, fingerprints are fine.
-- Internal `Sink` interface so Teams/email can be added later.
+- Internal `Sink` interface so Teams can be added later.
 
 ---
 
@@ -807,8 +817,10 @@ Design and decisions: `docs/design/runtime-security.md`. Constraints (MUST):
 | `monitoring-editor.html` | Scenario editor: steps, assertions, extracts, credentials, allowlist hints, store response excerpts, schedule, runs on + exclude, alerting, test run | §4.6 |
 | `monitoring-run.html` | Run detail: per-step waterfall, assertions, redacted excerpt, Copy as curl | §4.6 |
 | `settings-synthetic.html` | Host allowlist with *check a host*, always-denied note, credentials with bound hosts and expiry | §4.6 |
-| `reports-list.html` | Reports (v0.6, after Monitoring, `report-admin` and `admin` only): *Schedules* (name, type, scope with cluster count, schedule, last report, next) and *Archive* (generated, period, signature, archive, View / PDF, retry a failed archive). Delivery columns come with milestone G | `docs/design/scheduled-reports.md` |
-| `reports-editor.html` | Report editor: type cards (Availability and Platform "Later"), name, scope chips with the live cluster count, schedule (cadence, day, time, time zone, covered period, next report), thresholds, process owner, archive destination (required), *Preview* from live data. Recipients, email and Slack come with milestone G | `docs/design/scheduled-reports.md` |
+| `reports-list.html` | Reports (v0.6, after Monitoring, `report-admin` and `admin` only): *Schedules* (name, type, scope with cluster count, schedule, recipients and Slack channel, last report with its delivery, "1 failed", next) and *Archive* (generated, period, signature, archive, delivery: "Email 2 · Slack", "1 failed", View / PDF, retry a failed archive) | `docs/design/scheduled-reports.md` |
+| `reports-editor.html` | Report editor: type cards (Availability and Platform "Later"), name, scope chips with the live cluster count, schedule (cadence, day, time, time zone, covered period, next report), thresholds, process owner, recipients (addresses in the allowed domains, local users with an email in local mode), email + PDF and Slack (a notification channel), the sender note, archive destination (required), *Preview* and *Send test to me* (to the user only, in the activity log) | `docs/design/scheduled-reports.md` |
+| `report-email.html` | The report email: the summary rows (area, status, one line), *Open in Olympos* (sign-in required), the archived PDF or, above the attachment limit, a note that it is in the archive | `docs/design/scheduled-reports.md` |
+| `settings-email.html` | Settings › Email (v0.6, global admins): SMTP server, STARTTLS or TLS, sign-in, from and reply-to, allowed recipient domains, private CA, attachment limit, *Send test* with the reply code; read-only when the config file sets it | `docs/design/scheduled-reports.md` decision 15 |
 | `report-executive.html`, `report-backups.html`, `report-security.html` | The archived report view: the server's page from the verified archive, in a sandboxed frame, with *Signature verified* and *Download PDF* | `docs/design/scheduled-reports.md` |
 | `logo.html` + `logo*.svg`, `app-icon.svg` | Brand sheet and logo files | §15 |
 
@@ -874,6 +886,8 @@ GET    /api/v1/reports/definitions  POST   GET /{id}   PUT /{id}  (report-admin 
 GET    /api/v1/reports/preview?definition=  (live data, not signed or archived)
 GET    /api/v1/reports/runs   GET /{id}   POST /{id}/retry-archive
 GET    /api/v1/reports/runs/{id}/view  (an archived report as HTML, from its verified archive only)   GET /{id}/pdf
+GET    /api/v1/reports/delivery-options   POST /api/v1/reports/send-test  (to the caller only)
+GET    /api/v1/settings/email   PUT   POST /test  (global admin; the password write-only)
 ```
 - Authorization enforced in middleware + per-handler scope checks (cluster labels). 403 responses never leak object existence outside scope.
 
@@ -919,6 +933,8 @@ GET    /api/v1/reports/runs/{id}/view  (an archived report as HTML, from its ver
 - [ ] The report PDF is rendered by Typst from the snapshot as data, never as Typst source: names with Typst markup and code print as they are (`TestPDFHostileNames`); the templates call no `eval` and read nothing but their data and logo (`TestPDFTemplatesAreClosed`); Typst reads no file outside its private directory, downloads nothing and is stopped at its time limit (`TestPDFSandbox`); the same snapshot gives the same PDF, and the HTML and the PDF carry the same numbers (`TestPDFDeterministic`, `TestPDFMatchesHTML`).
 - [ ] An archived report is signed with `olympos-report-signing` and viewed from its archive only: a changed `report.json`, `report.pdf` or manifest, a wrong signature, another key or another run's archive is refused and shows nothing (`TestVerifyArchiveRefuses`, `TestArchiveAndView`); a view after the data changed shows the archived numbers (`TestArchiveAndView`); on S3 with Object Lock every archived object is locked for the `report` tier (`TestArchiveS3ObjectLock`).
 - [ ] A `report-admin` scoped to `team=payments` cannot create, widen, preview or view a report over all clusters or outside `team=payments`, and its report holds no other cluster's data; when the owner's scope shrinks the next run fails with `report.scope_refused` and holds nothing (`TestReportAdminScope`); `report-admin` is never a guest's (`TestReportAdminGuest`); every route refuses a reader without the role and leaks no report outside the scope (`TestAuthzMatrix`).
+- [ ] Report email is never sent in plain text: a server without STARTTLS is refused, a certificate that does not verify is refused, there is no skip (`TestSTARTTLSRequired`, `TestBadCertificateRefused`, `TestDeliveryRefusesPlainSMTP`); CR or LF in a recipient or a subject is refused before a connection (`TestHeaderInjectionRefused`); recipients outside the allowed domains are refused at save and at send (`TestDomainAllowlist`, `TestDefinitionDelivery`, `TestDeliveryDomainCheckedAtSend`); a 4xx is retried after 1, 5 and 15 minutes and a 5xx fails at once (`TestDeliveryRetries`, `TestDelivery5xxFailsAtOnce`); the email and the Slack post carry the archived, verified PDF, never a new rendering, and above the limit none (`TestDeliveryEmailAndSlack`, `TestDeliveryAttachmentLimit`).
+- [ ] No secret, credential or command line in the report email (HTML, text, headers) or the Slack payload (`TestSnapshotFromRawTables`), and the SMTP password and the Slack token in no email, Slack payload, log, activity entry or outbox row; the SMTP password is stored envelope-encrypted and never shown (`TestDeliveryEmailAndSlack`, `TestEmailSettingsAPI`); Send test to me goes to the caller only (`TestDefinitionDelivery`).
 
 ---
 

@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Warewave-Technology/olympos/internal/authz"
+	"github.com/Warewave-Technology/olympos/internal/email"
 )
 
 // Report definitions as the API takes them (milestone F). The scope rule is
@@ -18,8 +19,7 @@ import (
 
 // DefinitionInput is a definition as the editor sends it. Thresholds hold
 // any of the keys of Thresholds; the stored definition keeps only the ones
-// that differ from the defaults. Recipients, email and Slack come with
-// milestone G.
+// that differ from the defaults.
 type DefinitionInput struct {
 	Name          string          `json:"name"`
 	Type          Type            `json:"type"`
@@ -35,7 +35,19 @@ type DefinitionInput struct {
 	ArchiveDestinationID *uuid.UUID `json:"archive_destination_id"`
 	// Enabled defaults to true on create.
 	Enabled *bool `json:"enabled"`
+	// Delivery (milestone G). Recipients are email addresses in the allowed
+	// recipient domains (Settings › Email), checked here and again at send
+	// time; Email sends them the report, AttachPDF (default true) with the
+	// archived PDF. SlackChannelID is a notification channel an admin made:
+	// the summary and the PDF are posted there.
+	Recipients     []string   `json:"recipients"`
+	Email          bool       `json:"email"`
+	AttachPDF      *bool      `json:"attach_pdf"`
+	SlackChannelID *uuid.UUID `json:"slack_channel_id"`
 }
+
+// MaxRecipients is the most recipients a definition has.
+const MaxRecipients = 50
 
 // checked is a validated input, normalized.
 type checked struct {
@@ -113,12 +125,45 @@ func (in DefinitionInput) check(forSave bool) (*checked, map[string]string) {
 	if forSave && c.ArchiveDestinationID == nil {
 		errs["archive_destination_id"] = "required: a report is viewed from its archive only"
 	}
+	if c.AttachPDF == nil {
+		t := true
+		c.AttachPDF = &t
+	}
+	recipients, msg := checkRecipients(c.Recipients)
+	c.Recipients = recipients
+	if msg != "" {
+		errs["recipients"] = msg
+	} else if c.Email && len(c.Recipients) == 0 {
+		errs["recipients"] = "add at least one address, or turn email off"
+	}
 	return c, errs
 }
 
-// textRule checks a name shown in the report, the UI and, from milestone G,
-// in email subjects and Slack: 1 to max characters of UTF-8, no control
-// characters (no CR or LF in a header).
+// checkRecipients parses the addresses (no CR or LF, net/mail), lowercased
+// and without duplicates. The allowed domains are checked by the caller,
+// with the settings in effect.
+func checkRecipients(in []string) ([]string, string) {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, r := range in {
+		a, err := email.ParseAddress(r)
+		if err != nil {
+			return out, fmt.Sprintf("%q: %v", clip80(r), err)
+		}
+		if !seen[a] {
+			seen[a] = true
+			out = append(out, a)
+		}
+	}
+	if len(out) > MaxRecipients {
+		return out, fmt.Sprintf("at most %d recipients: use a mailing list's address", MaxRecipients)
+	}
+	return out, ""
+}
+
+// textRule checks a name shown in the report, the UI, email subjects and
+// Slack: 1 to max characters of UTF-8, no control characters (no CR or LF
+// in a header).
 func textRule(s string, max int) string {
 	switch {
 	case s == "":

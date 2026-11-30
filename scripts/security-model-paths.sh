@@ -60,6 +60,14 @@ paths=(
   internal/reports/definitions_api.go
   internal/reports/scheduler.go
   internal/store/migrations/00040_report_admin.sql
+  internal/reports/deliver.go
+  internal/reports/delivery_api.go
+  internal/reports/email.go
+  internal/reports/slack.go
+  internal/email
+  internal/notify/handler.go
+  internal/notify/slack.go
+  internal/store/migrations/00041_report_delivery.sql
   deploy/bicep/keyvault.bicep
 )
 

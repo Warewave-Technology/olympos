@@ -201,7 +201,43 @@ type Server struct {
 		// (default 7). Keep the tier's lifecycle rule at least as long.
 		ArchiveRetentionYears int `yaml:"archiveRetentionYears"`
 	} `yaml:"reports"`
+
+	// Email is outgoing email over SMTP, shared by everything that sends
+	// email (docs/design/scheduled-reports.md, decision 15). With smtp.host
+	// set here the file manages it: Settings › Email shows it read-only.
+	// Without, an admin sets it in Settings › Email.
+	Email Email `yaml:"email"`
 }
+
+// Email is the email block (internal/email checks it).
+type Email struct {
+	SMTP struct {
+		Host string `yaml:"host"`
+		// Port defaults to 587 (starttls) or 465 (tls).
+		Port int `yaml:"port"`
+		// Encryption is starttls (default) or tls (implicit). Plain SMTP
+		// is not offered.
+		Encryption string `yaml:"encryption"`
+		// Auth is password (default when username is set) or none (relay
+		// by source address).
+		Auth        string `yaml:"auth"`
+		Username    string `yaml:"username"`
+		PasswordRef string `yaml:"passwordRef"`
+		// From is the sender, "Name <address>" or an address.
+		From    string `yaml:"from"`
+		ReplyTo string `yaml:"replyTo"`
+		// CAFile adds private CAs (PEM) to the system roots for the mail
+		// server's certificate.
+		CAFile string `yaml:"caFile"`
+	} `yaml:"smtp"`
+	// AllowedDomains are the recipient domains, matched exactly.
+	AllowedDomains []string `yaml:"allowedDomains"`
+	// MaxAttachmentMB: a larger PDF is left in the archive (default 10).
+	MaxAttachmentMB int `yaml:"maxAttachmentMB"`
+}
+
+// Managed reports whether the file sets the SMTP server.
+func (e Email) Managed() bool { return e.SMTP.Host != "" }
 
 // Sign-in modes.
 const (

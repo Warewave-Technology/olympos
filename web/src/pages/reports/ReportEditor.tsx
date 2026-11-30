@@ -1,12 +1,13 @@
 // Report editor (docs/design/reports-editor.html): the type, name and scope (with the live cluster count), the
-// schedule and the period it covers, the thresholds, the process owner, the archive destination and a preview from
-// live data. The scope must lie inside the user's report-admin scope; the server checks it on save and on preview.
-// Recipients, email and Slack come with delivery (milestone G): the editor says so and has no controls for them.
+// schedule and the period it covers, the thresholds, the process owner, the archive destination, the delivery
+// (recipients in the allowed domains, email + PDF, Slack, Send test to me) and a preview from live data. The scope
+// must lie inside the user's report-admin scope; the server checks it on save, on preview and on a test send, and
+// checks the recipients' domains on save and again at send time.
 import { useMemo, useState } from 'react';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, api, buildUrl, requestText } from '../../api/client';
-import type { Destination, ItemList, ReportCadence, ReportDefinition, ReportDefinitionInput, ReportThresholds, ReportType } from '../../api/types';
+import type { Destination, ItemList, ReportCadence, ReportDefinition, ReportDefinitionInput, ReportDeliveryOptions, ReportSendTestResult, ReportThresholds, ReportType } from '../../api/types';
 import { useMe } from '../../auth/me';
 import { can } from '../../auth/permissions';
 import { timeZones } from '../../lib/cron';
@@ -19,14 +20,15 @@ import { ErrorState, ForbiddenState, FormError, Loading, Modal, aria, useAction,
 import { CADENCE_LABEL, LATER_TYPES, REPORT_TYPE_DESC, REPORT_TYPE_LABEL, ReportFrame, THRESHOLD_ROWS, WEEKDAYS, coversText, nextReport, ordinal } from '../../ui/reports';
 import { Select } from '../../ui/Select';
 import { PageHead } from '../../ui/status';
-import { ScopeInput } from '../../ui/TagInput';
+import { ScopeInput, TagInput } from '../../ui/TagInput';
 import { reportKeys, useReportDefinitions } from './ReportsPage';
 
-type Draft = Omit<ReportDefinitionInput, 'thresholds' | 'archive_destination_id' | 'enabled'> & {
+type Draft = Omit<ReportDefinitionInput, 'thresholds' | 'archive_destination_id' | 'enabled' | 'slack_channel_id'> & {
   id?: string;
   thresholds: ReportThresholds;
   archive_destination_id: string;
   enabled: boolean;
+  slack_channel_id: string;
 };
 
 function fromDefinition(d: ReportDefinition): Draft {
@@ -43,6 +45,10 @@ function fromDefinition(d: ReportDefinition): Draft {
     process_owner: d.process_owner,
     archive_destination_id: d.archive_destination_id ?? '',
     enabled: d.enabled,
+    recipients: d.recipients ?? [],
+    email: d.email,
+    attach_pdf: d.attach_pdf,
+    slack_channel_id: d.slack_channel_id ?? '',
   };
 }
 
@@ -59,6 +65,10 @@ function blank(defaults: ReportThresholds, scope: string): Draft {
     process_owner: 'Platform team',
     archive_destination_id: '',
     enabled: true,
+    recipients: [],
+    email: false,
+    attach_pdf: true,
+    slack_channel_id: '',
   };
 }
 
@@ -76,6 +86,10 @@ function toInput(d: Draft): ReportDefinitionInput {
     process_owner: d.process_owner,
     archive_destination_id: d.archive_destination_id || null,
     enabled: d.enabled,
+    recipients: d.recipients,
+    email: d.email,
+    attach_pdf: d.attach_pdf,
+    slack_channel_id: d.slack_channel_id || null,
   };
 }
 
@@ -106,6 +120,9 @@ function Editor({ initial }: { initial: Draft }) {
   const navigate = useNavigate();
   const { q: clustersQ, list: clusters } = useClusterList();
   const destQ = useQuery({ queryKey: ['destinations'], queryFn: () => api.get<ItemList<Destination>>('/destinations') });
+  const optsQ = useQuery({ queryKey: ['reports', 'delivery-options'], queryFn: () => api.get<ReportDeliveryOptions>('/reports/delivery-options') });
+  const sendTest = useAction<ReportSendTestResult>();
+  const [tested, setTested] = useState<ReportSendTestResult | null>(null);
   const fields = save.error instanceof ApiError ? save.error.fields : {};
   const zones = useMemo(() => timeZones(), []);
   const next = nextReport(d.cadence, d.send_day, d.send_time, d.timezone);
@@ -128,6 +145,13 @@ function Editor({ initial }: { initial: Draft }) {
     void navigate({ to: '/reports' });
   };
 
+  const onSendTest = async () => {
+    setTested(null);
+    const r = await sendTest.run(() => api.post<ReportSendTestResult>('/reports/send-test', toInput(d)));
+    if (r) setTested(r);
+  };
+  const testable = !!optsQ.data?.email.configured && !!optsQ.data.me;
+
   const previewUrl = () => {
     const { archive_destination_id: _, ...rest } = toInput(d);
     return buildUrl('/reports/preview', { definition: JSON.stringify(rest) });
@@ -149,6 +173,9 @@ function Editor({ initial }: { initial: Draft }) {
             <Link to="/reports" className="btn">
               Cancel
             </Link>
+            <button type="button" className="btn" onClick={() => void onSendTest()} disabled={!testable || sendTest.pending} title={testable ? `Sends this report, from live data, to ${optsQ.data?.me} only` : undefined}>
+              {sendTest.pending ? 'Sending…' : 'Send test to me'}
+            </button>
             <button type="button" className="btn" onClick={() => setPreview(previewUrl())}>
               Preview
             </button>
@@ -367,6 +394,7 @@ function Editor({ initial }: { initial: Draft }) {
         </div>
 
         <aside className="editor-side">
+          <DeliveryCard d={d} set={set} fields={fields} opts={optsQ.data} loading={optsQ.isPending} onSendTest={() => void onSendTest()} testing={sendTest.pending} testable={testable} tested={tested} testError={sendTest.error} />
           <section className="card pad-lg stack-sm" aria-labelledby="arc-h">
             <h2 id="arc-h">Archive</h2>
             <div>
@@ -408,16 +436,143 @@ function Editor({ initial }: { initial: Draft }) {
               Preview report
             </button>
           </section>
-          <section className="card pad-lg stack-sm" aria-labelledby="del-h">
-            <h2 id="del-h">Delivery</h2>
-            <p className="muted small" style={{ margin: 0 }}>
-              Email and Slack delivery, with recipients, come in a later release. Until then reports are archived and viewed in Olympos, under Reports › Archive.
-            </p>
-          </section>
         </aside>
       </div>
       {preview && <PreviewDialog url={preview} onClose={() => setPreview(null)} />}
     </>
+  );
+}
+
+/** A recipient chip: an address, as the server checks it (it checks again, with the allowed domains, on save). */
+function recipientError(domains: string[]) {
+  return (v: string): string | null => {
+    if (/[\r\n]/.test(v)) return 'No line breaks.';
+    if (!/^[^\s@<>",;]+@[a-z0-9.-]+\.[a-z][a-z0-9-]*$/i.test(v)) return `"${v}" is not an address such as name@example.com.`;
+    const domain = v.slice(v.lastIndexOf('@') + 1).toLowerCase();
+    if (domains.length && !domains.includes(domain)) return `${domain} is not an allowed recipient domain (Settings › Email).`;
+    return null;
+  };
+}
+
+function DeliveryCard({
+  d,
+  set,
+  fields,
+  opts,
+  loading,
+  onSendTest,
+  testing,
+  testable,
+  tested,
+  testError,
+}: {
+  d: Draft;
+  set: (p: Partial<Draft>) => void;
+  fields: Record<string, string>;
+  opts?: ReportDeliveryOptions;
+  loading: boolean;
+  onSendTest: () => void;
+  testing: boolean;
+  testable: boolean;
+  tested: ReportSendTestResult | null;
+  testError: unknown;
+}) {
+  const configured = !!opts?.email.configured;
+  const domains = opts?.email.allowed_domains ?? [];
+  const locals = (opts?.local_users ?? []).filter((u) => !d.recipients.includes(u.email));
+  const channels = opts?.slack_channels ?? [];
+  return (
+    <section className="card pad-lg stack-sm" aria-labelledby="del-h">
+      <h2 id="del-h">Recipients</h2>
+      <div>
+        <label className="lbl" htmlFor="rr">
+          Email addresses
+        </label>
+        <TagInput
+          id="rr"
+          mode="values"
+          value={d.recipients}
+          onChange={(v) => set({ recipients: v.map((x) => x.toLowerCase()) })}
+          validate={recipientError(domains)}
+          placeholder={configured ? 'name@' + (domains[0] ?? 'example.com') : 'Email is not configured'}
+          disabled={!configured}
+          listLabel="Recipients"
+          max={50}
+          aria-invalid={!!fields.recipients}
+          aria-describedby="rr-hint"
+        />
+        {fields.recipients && (
+          <div className="field-error" role="alert">
+            {fields.recipients}
+          </div>
+        )}
+      </div>
+      {locals.length > 0 && (
+        <div>
+          <label className="lbl" htmlFor="rlu">
+            Add a local user
+          </label>
+          <Select id="rlu" value="" onChange={(v) => v && set({ recipients: [...d.recipients, v] })} placeholder="Choose a user with an email" options={locals.map((u) => ({ value: u.email, label: `${u.name} · ${u.email}` }))} />
+        </div>
+      )}
+      <label className="chk">
+        <input type="checkbox" checked={d.email} onChange={(e) => set({ email: e.target.checked })} disabled={!configured} /> Email
+      </label>
+      <label className="chk" style={{ marginLeft: 22 }}>
+        <input type="checkbox" checked={d.attach_pdf} onChange={(e) => set({ attach_pdf: e.target.checked })} disabled={!configured || !d.email} /> Attach the PDF
+      </label>
+      <div>
+        <label className="lbl" htmlFor="rsl">
+          Slack · summary and PDF
+        </label>
+        <Select
+          id="rsl"
+          value={d.slack_channel_id}
+          onChange={(v) => set({ slack_channel_id: v })}
+          options={[{ value: '', label: 'No Slack post' }, ...channels.map((c) => ({ value: c.id, label: c.name }))]}
+          invalid={!!fields.slack_channel_id}
+          aria-describedby="rsl-hint"
+        />
+        {fields.slack_channel_id ? (
+          <div className="field-error" role="alert">
+            {fields.slack_channel_id}
+          </div>
+        ) : (
+          <div className="field-hint" id="rsl-hint">
+            {channels.length ? 'A channel of Settings › Notifications; the Slack app needs files:write.' : 'No Slack channel yet: an admin adds one in Settings › Notifications.'}
+          </div>
+        )}
+      </div>
+      <p className="muted small" id="rr-hint" style={{ margin: 0 }}>
+        {loading
+          ? 'Loading the email settings…'
+          : configured
+            ? `Sent over SMTP from ${opts?.email.from} (Settings › Email). Only addresses in ${domains.join(', ') || 'no domain yet'} can be added; others are refused. “Sent” means accepted by the mail server.`
+            : 'Email is not configured: an admin sets the SMTP server in Settings › Email. Slack works without it.'}
+      </p>
+      <p className="muted small" style={{ margin: 0 }}>
+        Recipients need no Olympos access: a report holds only names and aggregate numbers.
+      </p>
+      <button type="button" className="btn self-start" onClick={onSendTest} disabled={!testable || testing}>
+        {testing ? 'Sending…' : 'Send test to me'}
+      </button>
+      <div className="muted small" aria-live="polite">
+        {!loading && !testable && configured && 'Your account has no email address, so there is nowhere to send a test.'}
+        {testable && !tested && `Goes only to ${opts?.me}, from live data, and is in the activity log.`}
+        {tested &&
+          (tested.ok ? (
+            <span>
+              <IconCheck className="ico ico-ok" /> Accepted by the mail server for {tested.to} ({tested.code}).
+            </span>
+          ) : (
+            <span className="field-error">
+              Not sent to {tested.to}
+              {tested.code ? ` (${tested.code} ${tested.reply})` : ''}: {tested.error}
+            </span>
+          ))}
+      </div>
+      <FormError error={testError} />
+    </section>
   );
 }
 

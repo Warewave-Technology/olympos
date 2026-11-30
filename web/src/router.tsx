@@ -28,6 +28,7 @@ import { DestinationsPage } from './pages/settings/Destinations';
 import { RegistriesPage } from './pages/settings/Registries';
 import { ClustersSettingsPage } from './pages/settings/Clusters';
 import { SyntheticSettingsPage } from './pages/settings/Synthetic';
+import { EmailSettingsPage } from './pages/settings/Email';
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v !== '' ? v : typeof v === 'number' ? String(v) : undefined);
 /** Search params are always optional, so links never need to pass them. */
@@ -187,6 +188,7 @@ export const settingsRoute = createRoute({ getParentRoute: () => appRoute, path:
 export const usersRoute = createRoute({ getParentRoute: () => appRoute, path: '/settings/users', component: UsersPage });
 export const accountRoute = createRoute({ getParentRoute: () => appRoute, path: '/account', component: AccountPage });
 export const notificationsRoute = createRoute({ getParentRoute: () => appRoute, path: '/settings/notifications', component: SettingsNotificationsPage });
+export const emailSettingsRoute = createRoute({ getParentRoute: () => appRoute, path: '/settings/email', component: EmailSettingsPage });
 export const destinationsRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/settings/destinations',
@@ -233,6 +235,7 @@ export const routeTree = rootRoute.addChildren([
     usersRoute,
     accountRoute,
     notificationsRoute,
+    emailSettingsRoute,
     destinationsRoute,
     registriesRoute,
     clustersSettingsRoute,

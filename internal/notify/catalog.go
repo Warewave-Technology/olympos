@@ -74,6 +74,9 @@ var descriptions = map[string]string{
 	ReportArchiveFailed:      "A scheduled report could not be signed or written to its archive destination after 10 attempts (about 8 hours).",
 	ReportVerificationFailed: "An archived report was refused: its report.json, PDF or manifest changed, or its signature does not verify (one message per report and day). Nothing of it is shown.",
 	ReportScopeRefused:       "A scheduled report was not made: whoever saved its definition last no longer holds report-admin (or admin) over its scope. The run fails; save the definition again with the scope, or narrow it.",
+	ReportSent:               "A scheduled report was accepted for every recipient: by the mail server for each email address (not a confirmation of delivery to the mailbox) and by Slack for its channel.",
+	ReportFailed:             "A scheduled report could not be sent to some or all of its recipients: a mail server refused them (5xx), kept deferring them (4xx, after 3 retries), or Slack did not take the post. The report stays in the archive.",
+	SMTPConfigChanged:        "The outgoing email settings (Settings › Email) changed: server, encryption, sign-in, sender, CA or allowed recipient domains.",
 }
 
 // IsOptIn reports whether an event type is opt-in.

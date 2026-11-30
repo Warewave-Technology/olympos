@@ -40,6 +40,7 @@ tags:
   - {name: activity}
   - {name: synthetic}
   - {name: reports}
+  - {name: settings}
 
 paths:
   /me:
@@ -606,6 +607,60 @@ paths:
       responses:
         "202": {description: Queued, content: {application/json: {schema: {type: object, properties: {run_id: {type: string}}}}}}
         "409": {description: "Not configured yet, or a run is already queued/running (a repair waiting for its not_before does not count)"}
+  /settings/email:
+    get:
+      tags: [settings]
+      summary: >-
+        Settings › Email (admin with scope all): the SMTP server shared by everything that sends email, never the
+        password. source is config when the config file's email.smtp sets it (then read-only here), ui, or "" when
+        not configured; last_test is the last Send test.
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/EmailSettings"}}}}
+        "403": {description: Not a global admin}
+    put:
+      tags: [settings]
+      summary: >-
+        Save Settings › Email (admin with scope all). Encryption starttls (default, port 587) or tls (465): plain SMTP
+        is not offered; the certificate is always verified, against the system CAs plus ca_pem. password is
+        write-only: empty keeps the stored one, which is envelope-encrypted. Activity and event: smtp.config_changed,
+        with the names of the fields that changed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                host: {type: string}
+                port: {type: integer, description: Default 587 (starttls) or 465 (tls)}
+                encryption: {type: string, enum: [starttls, tls]}
+                auth: {type: string, enum: [password, none], description: "none: relay by source address"}
+                username: {type: string}
+                password: {type: string, writeOnly: true}
+                from_name: {type: string}
+                from_address: {type: string}
+                reply_to: {type: string}
+                allowed_domains: {type: array, items: {type: string}, description: Recipient domains, matched exactly (list subdomains one by one)}
+                ca_pem: {type: string, description: Private CA certificates (PEM), added to the system CAs}
+                max_attachment_bytes: {type: integer, description: "Default 10485760 (10 MB); a larger PDF is left in the archive"}
+      responses:
+        "200": {description: Saved, content: {application/json: {schema: {$ref: "#/components/schemas/EmailSettings"}}}}
+        "400": {description: Not JSON, or an unknown field}
+        "403": {description: Not a global admin}
+        "409": {description: The config file sets email (email.smtp)}
+        "422": {description: Field errors (fields)}
+  /settings/email/test:
+    post:
+      tags: [settings]
+      summary: >-
+        Send a short test email to an address in an allowed recipient domain and show the mail server's reply code
+        (admin with scope all). Activity: smtp.test_sent.
+      requestBody: {required: true, content: {application/json: {schema: {type: object, properties: {to: {type: string}}}}}}
+      responses:
+        "200": {description: "Sent or refused: ok means accepted by the mail server", content: {application/json: {schema: {$ref: "#/components/schemas/EmailTestResult"}}}}
+        "403": {description: Not a global admin}
+        "409": {description: Email is not configured}
+        "422": {description: "to: not an address, or outside the allowed recipient domains"}
   /backup/settings:
     get:
       tags: [backups]
@@ -1815,9 +1870,9 @@ paths:
       requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/ReportDefinitionInput"}}}}
       responses:
         "201": {description: Created, content: {application/json: {schema: {$ref: "#/components/schemas/ReportDefinition"}}}}
-        "400": {description: Not JSON, or an unknown field (recipients, email and Slack come with delivery)}
+        "400": {description: Not JSON, or an unknown field}
         "403": {description: No report-admin role, or the scope reaches outside it}
-        "422": {description: Field errors (fields), thresholds as thresholds.<key>}
+        "422": {description: "Field errors (fields), thresholds as thresholds.<key>; recipients: an address that does not parse, outside the allowed recipient domains, or email on without one or without SMTP; slack_channel_id: not a Slack notification channel"}
   /reports/definitions/{id}:
     parameters: [{$ref: "#/components/parameters/id"}]
     get:
@@ -1856,6 +1911,60 @@ paths:
         "400": {description: definition is not a ReportDefinitionInput}
         "403": {description: No report-admin role, or the scope reaches outside it}
         "422": {description: Field errors (fields)}
+  /reports/delivery-options:
+    get:
+      tags: [reports]
+      summary: >-
+        What the editor's Delivery card offers: whether email is configured, its sender, the allowed recipient domains
+        and the attachment limit; in local mode the local users with an email in an allowed domain (stored as
+        addresses); the Slack notification channels an admin made; and the caller's own address (Send test to me).
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  email:
+                    type: object
+                    properties:
+                      configured: {type: boolean}
+                      from: {type: string}
+                      allowed_domains: {type: array, items: {type: string}}
+                      max_attachment_bytes: {type: integer}
+                  local_users: {type: array, items: {type: object, properties: {name: {type: string}, email: {type: string}}}}
+                  slack_channels:
+                    type: array
+                    items: {type: object, properties: {id: {type: string, format: uuid}, name: {type: string}, slack_channel_id: {type: string}}}
+                  me: {type: string, description: 'The caller''s address ("" when none): a local user''s email, or an Entra user''s UPN'}
+        "403": {description: No report-admin or admin role}
+  /reports/send-test:
+    post:
+      tags: [reports]
+      summary: >-
+        Send test to me: the definition as typed, from live data for its last full period (as the preview), emailed to
+        the caller's own address only, never to the definition's recipients or Slack, with a freshly rendered PDF
+        (attach_pdf) and the subject marked [Test]. Not signed or archived. The scope rule is that of a save.
+        Activity: report.test_sent.
+      requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/ReportDefinitionInput"}}}}
+      responses:
+        "200":
+          description: "Sent or refused: ok means accepted by the mail server (not delivered), with its reply code"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  to: {type: string}
+                  ok: {type: boolean}
+                  code: {type: integer, description: The mail server's reply code (0 when it gave none)}
+                  reply: {type: string}
+                  error: {type: string}
+        "400": {description: Not JSON, or an unknown field}
+        "403": {description: No report-admin role, or the scope reaches outside it}
+        "409": {description: "Email is not configured, or the caller has no address in an allowed recipient domain"}
+        "422": {description: Field errors (fields)}
   /reports/runs:
     get:
       tags: [reports]
@@ -1877,7 +1986,7 @@ paths:
     parameters: [{$ref: "#/components/parameters/id"}]
     get:
       tags: [reports]
-      summary: A run in the caller's scope.
+      summary: A run in the caller's scope, with each recipient of its delivery (deliveries).
       responses:
         "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/ReportRun"}}}}
         "403": {description: No report-admin or admin role}
@@ -3531,6 +3640,36 @@ components:
         past_eol_act: {type: integer, minimum: 0}
         outside_changes_watch: {type: integer, minimum: 0}
         unapproved_act: {type: integer, minimum: 0}
+    EmailTestResult:
+      type: object
+      properties:
+        at: {type: string, format: date-time}
+        to: {type: string}
+        ok: {type: boolean, description: Accepted by the mail server (not a delivery to the mailbox)}
+        code: {type: integer, description: The reply code (0 when the server gave none)}
+        reply: {type: string}
+        error: {type: string}
+    EmailSettings:
+      type: object
+      properties:
+        configured: {type: boolean}
+        source: {type: string, enum: [config, ui, ""]}
+        host: {type: string}
+        port: {type: integer}
+        encryption: {type: string, enum: [starttls, tls]}
+        auth: {type: string, enum: [password, none]}
+        username: {type: string}
+        password_set: {type: boolean}
+        password_set_at: {type: [string, "null"], format: date-time}
+        from_name: {type: string}
+        from_address: {type: string}
+        reply_to: {type: string}
+        allowed_domains: {type: array, items: {type: string}}
+        ca_pem: {type: string}
+        ca: {type: array, items: {type: object, properties: {subject: {type: string}, not_after: {type: string, format: date-time}}}}
+        max_attachment_bytes: {type: integer}
+        updated_at: {type: [string, "null"], format: date-time}
+        last_test: {oneOf: [{$ref: "#/components/schemas/EmailTestResult"}, {type: "null"}]}
     ReportDefinitionInput:
       type: object
       required: [name, type, cadence, archive_destination_id]
@@ -3546,6 +3685,16 @@ components:
         process_owner: {type: string, maxLength: 80, description: "The team that owns process actions; default Platform team"}
         archive_destination_id: {type: string, format: uuid}
         enabled: {type: boolean, description: Default true on create; unchanged on edit when omitted}
+        recipients:
+          type: array
+          maxItems: 50
+          items: {type: string}
+          description: >-
+            Email addresses (bare, ASCII, no line breaks; parsed with net/mail, stored lowercased), each in the allowed
+            recipient domains of Settings › Email (exact match), checked here and again when a report is sent
+        email: {type: boolean, description: Email the report to the recipients (needs at least one); default false}
+        attach_pdf: {type: boolean, description: "Attach the archived PDF, up to the attachment limit; default true"}
+        slack_channel_id: {type: [string, "null"], format: uuid, description: "A Slack notification channel (Settings › Notifications): the summary and the PDF are posted there"}
     ReportDefinition:
       type: object
       properties:
@@ -3563,6 +3712,11 @@ components:
         archive_destination_id: {type: [string, "null"], format: uuid}
         archive_destination_name: {type: string}
         enabled: {type: boolean}
+        recipients: {type: array, items: {type: string}}
+        email: {type: boolean}
+        attach_pdf: {type: boolean}
+        slack_channel_id: {type: [string, "null"], format: uuid}
+        slack_channel_name: {type: string}
         owner: {type: string, description: Who saved it last; its runs are made while they hold report-admin over the scope}
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
@@ -3581,7 +3735,12 @@ components:
         period_end: {type: string, format: date}
         send_at: {type: string, format: date-time}
         late: {type: boolean}
-        status: {type: string, enum: [queued, generated, sent, partial, failed]}
+        status:
+          type: string
+          enum: [queued, generated, sent, partial, failed]
+          description: >-
+            sent: every recipient accepted (by the mail server, or Slack); partial: some failed; failed: the snapshot
+            could not be made, or (delivery done) every recipient failed
         error: {type: string}
         generated_at: {type: [string, "null"], format: date-time}
         data_sha256: {type: string}
@@ -3595,3 +3754,26 @@ components:
         archive_destination_name: {type: string}
         signature_key_id: {type: string, description: "<key name>/<version> that signed the manifest"}
         pdf: {type: boolean, description: The signed manifest names a report.pdf}
+        delivery:
+          type: string
+          enum: ["", none, skipped, pending, done]
+          description: >-
+            "" until the run is archived; none (nothing to deliver), skipped (a late run with a newer run of its
+            definition: only the latest is delivered), pending, done
+        delivery_counts:
+          type: object
+          description: 'Recipients by channel and status: {"email": {"accepted": 2, "failed": 1}, "slack": {"pending": 1}}'
+          additionalProperties: {type: object, additionalProperties: {type: integer}}
+        deliveries:
+          type: array
+          description: GET /reports/runs/{id} only
+          items:
+            type: object
+            properties:
+              channel: {type: string, enum: [email, slack]}
+              recipient: {type: string, description: An address, or the Slack notification channel's name}
+              status: {type: string, enum: [pending, accepted, failed], description: "accepted: by the mail server (a 2xx on RCPT and DATA), not delivered to a mailbox"}
+              code: {type: integer, description: The SMTP reply code of the last answer (0 when none)}
+              detail: {type: string}
+              attempts: {type: integer}
+              at: {type: [string, "null"], format: date-time}

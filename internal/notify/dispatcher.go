@@ -26,6 +26,9 @@ import (
 type Dispatcher struct {
 	DB    *store.DB
 	Sinks map[string]Sink // by channel kind
+	// Handlers deliver the events of their type themselves instead of
+	// routing them to channels (handler.go).
+	Handlers map[string]Handler
 	// Link turns a payload link path into an absolute URL (Deps.PublicLink).
 	Link func(path string) string
 	Log  *slog.Logger
@@ -36,6 +39,9 @@ type Dispatcher struct {
 	MaxBackoff   time.Duration // cap, default 1h
 	SendTimeout  time.Duration // per send, default 20s
 	PendingDelay time.Duration // recheck delay while a sink is not configured, default 1m
+	// HandlerTimeout limits one handler call (an SMTP transaction with an
+	// attachment, a Slack upload), default 3m.
+	HandlerTimeout time.Duration
 }
 
 func (d *Dispatcher) defaults() {
@@ -56,6 +62,9 @@ func (d *Dispatcher) defaults() {
 	}
 	if d.PendingDelay == 0 {
 		d.PendingDelay = time.Minute
+	}
+	if d.HandlerTimeout == 0 {
+		d.HandlerTimeout = 3 * time.Minute
 	}
 	if d.Log == nil {
 		d.Log = slog.Default()
@@ -156,6 +165,9 @@ func (d *Dispatcher) DispatchOnce(ctx context.Context) (int, error) {
 }
 
 func (d *Dispatcher) process(ctx context.Context, tx pgx.Tx, it outboxRow) error {
+	if h := d.Handlers[it.eventType]; h != nil {
+		return d.handle(ctx, tx, it, h)
+	}
 	channels, err := d.resolve(ctx, tx, it)
 	if err != nil {
 		return err
