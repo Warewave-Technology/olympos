@@ -35,6 +35,8 @@ v0.6.1-rc.1.
   is trusted for targets" before Olympos had looked at the port. Olympos now checks the port first (a TLS handshake
   against an empty pool; nothing is sent and no credential is read), and a port without TLS gets the message it
   needs: there is no TLS on this port, so use the cluster's *compressed* transfer mode or enable TLS on the target.
+- Backups › the job wizard: a vault backup job (whose backups use the vault's Olympos AppRole, so it has no
+  credential) crashed the wizard when it was opened to edit or after it was saved ("e.credential is null").
 
 ### Upgrade notes
 - From v0.6.0 nothing needs action: no migration, no configuration change. On a VM, upgrading the package brings

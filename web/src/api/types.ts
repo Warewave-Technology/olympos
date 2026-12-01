@@ -558,7 +558,8 @@ export interface BackupJob {
   id: string;
   target: Target;
   engine: string;
-  credential: { id: string; source: string; ref: string; username: string };
+  /** Null for a vault target: its backups use the vault's Olympos AppRole, not a credential of the job. */
+  credential: { id: string; source: string; ref: string; username: string } | null;
   /** Set for a job that writes to one destination, else null. */
   destination: { id: string; name: string } | null;
   /** Set for a job that writes to a destination group, else null. */

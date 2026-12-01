@@ -86,13 +86,14 @@ function initialForm(job?: BackupJob): Form {
   if (!job) {
     return { source: 'keyvault_ref', kvName: '', secretName: '', username: '', databases: [], destinationId: '', groupId: '', cron: '0 2 * * *', custom: false, timezone: browserTz, daily: '14', weekly: '8', monthly: '12', notifyChannelId: '', notifyOnSuccess: false, rpo: '', method: '', incremental: '' };
   }
-  const r = parseRef(job.credential.ref);
+  // A vault job has no credential (its backups use the vault's Olympos AppRole).
+  const r = parseRef(job.credential?.ref ?? '');
   const dbs = (job.engine_options?.databases as string[] | undefined) ?? [];
   return {
-    source: job.credential.source === 'stored' ? 'stored' : 'keyvault_ref',
+    source: job.credential?.source === 'stored' ? 'stored' : 'keyvault_ref',
     kvName: r.kv,
     secretName: r.secret,
-    username: job.credential.username,
+    username: job.credential?.username ?? '',
     databases: dbs,
     destinationId: job.destination?.id ?? '',
     groupId: job.destination_group?.id ?? '',
@@ -261,7 +262,7 @@ function Wizard({ target, job, crumbs }: { target: Target; job?: BackupJob; crum
   // The stored password is kept when the job already has one, the user stays
   // the same and no new password was typed: the credential is then not sent
   // (the server needs a password with every stored credential it receives).
-  const keepStored = !!savedJob && savedJob.credential.source === 'stored' && f.source === 'stored' && !password && f.username.trim() === savedJob.credential.username;
+  const keepStored = savedJob?.credential?.source === 'stored' && f.source === 'stored' && !password && f.username.trim() === savedJob.credential.username;
   const credential = (): CredentialInput | undefined => {
     if (isVault || keepStored) return undefined;
     if (f.source === 'keyvault_ref') return { source: 'keyvault_ref', ref: `kv://${f.kvName.trim()}/${f.secretName.trim()}`, username: f.username.trim() };
@@ -282,7 +283,7 @@ function Wizard({ target, job, crumbs }: { target: Target; job?: BackupJob; crum
         if (!/^[a-zA-Z0-9-]{1,127}$/.test(f.secretName.trim())) e.secretName = 'Secret names use letters, digits and dashes.';
       } else if (!password && !keepStored) {
         e.password =
-          savedJob?.credential.source === 'stored'
+          savedJob?.credential?.source === 'stored'
             ? `Enter the password of ${f.username.trim()}: the stored one belongs to ${savedJob.credential.username}.`
             : 'Enter the password. It is encrypted with a Key Vault key and never shown again.';
       }
@@ -326,7 +327,7 @@ function Wizard({ target, job, crumbs }: { target: Target; job?: BackupJob; crum
     setConn(null);
     const cred = credential();
     const reuseStored = cred?.source === 'stored' && !password && savedJob;
-    const body = cred && !reuseStored ? { target_id: target.id, credential: cred } : { target_id: target.id, credential_id: savedJob?.credential.id };
+    const body = cred && !reuseStored ? { target_id: target.id, credential: cred } : { target_id: target.id, credential_id: savedJob?.credential?.id };
     const r = await test.run(() => api.post<ConnectionTest>('/backup/test-connection', body));
     if (r) setConn(r);
   };
@@ -600,7 +601,7 @@ function Wizard({ target, job, crumbs }: { target: Target; job?: BackupJob; crum
                         </Field>
                       </>
                     ) : (
-                      <Field label="Password" htmlFor="w-pw" error={fe('password')} hint={savedJob?.credential.source === 'stored' ? 'A password is stored. Leave empty to keep it.' : 'Sent once over TLS, envelope-encrypted, never shown again.'}>
+                      <Field label="Password" htmlFor="w-pw" error={fe('password')} hint={savedJob?.credential?.source === 'stored' ? 'A password is stored. Leave empty to keep it.' : 'Sent once over TLS, envelope-encrypted, never shown again.'}>
                         <input className="in mono" type="password" {...aria('w-pw', fe('password'), true)} value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" />
                       </Field>
                     )}

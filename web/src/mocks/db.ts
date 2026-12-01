@@ -718,7 +718,8 @@ function job(t: Target, p: Partial<BackupJob>): BackupJob {
     id: uuid(),
     target: t,
     engine: t.engine,
-    credential: { id: uuid(), source: 'keyvault_ref', ref: `kv://kv-platform-weu/${t.service}-backup`, username: 'backup_ro' },
+    // As the server: a vault job has none (its backups use the vault's Olympos AppRole).
+    credential: t.engine === 'vault' ? null : { id: uuid(), source: 'keyvault_ref', ref: `kv://kv-platform-weu/${t.service}-backup`, username: 'backup_ro' },
     destination: { id: destinations[0].id, name: destinations[0].name },
     destination_group: null,
     engine_options: {},
@@ -754,7 +755,7 @@ export const jobs: BackupJob[] = [
     cron: '0 */6 * * *',
     next_run_at: isoIn(2 * H),
     estimated_monthly_bytes: 5 * GB,
-    credential: { id: uuid(), source: 'keyvault_ref', ref: 'kv://kv-platform-weu/olympos-approle', username: 'approle' },
+    credential: null, // as the server: the vault's Olympos AppRole, not a credential of the job
   }),
   job(tByService('metrics-ch'), { cron: '30 3 * * *', destination: { id: destinations[1].id, name: destinations[1].name }, estimated_monthly_bytes: 74 * GB, estimated_monthly_cost: 6.66 }),
 ];

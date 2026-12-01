@@ -92,6 +92,19 @@ describe('Backup wizard · configured vault', () => {
     await user.click(next);
     expect(await screen.findByRole('heading', { name: 'Destination & schedule' }, T)).toBeInTheDocument();
   });
+
+  it('edits a vault job, whose credential is null as the server sends it, without crashing', async () => {
+    const user = userEvent.setup();
+    const j = db.jobs.find((x) => x.engine === 'vault')!;
+    expect(j.credential).toBeNull();
+    await renderApp(`/backups/new?target=${j.target.id}&job=${j.id}`);
+    await toStep2(user);
+    await screen.findByText('No credentials needed', {}, T);
+    const next = screen.getByRole('button', { name: 'Next: destination' });
+    await waitFor(() => expect(next).toBeEnabled());
+    await user.click(next);
+    expect(await screen.findByRole('heading', { name: 'Destination & schedule' }, T)).toBeInTheDocument();
+  });
 });
 
 describe('Backup wizard · destination group', () => {
@@ -150,7 +163,7 @@ describe('Backup wizard · destination group', () => {
   it('edit keeps the stored password: the credential is left out, and a refused field is shown on its step', async () => {
     const user = userEvent.setup();
     const j = db.jobs.find((x) => x.target.service === 'billing-pg')!;
-    const saved = j.credential;
+    const saved = j.credential!;
     j.credential = { id: saved.id, source: 'stored', ref: '', username: 'backup' };
     await renderApp(`/backups/new?target=${j.target.id}&job=${j.id}`);
     const sent: { method: string; body: Record<string, unknown> }[] = [];
