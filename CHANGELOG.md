@@ -6,18 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-### Fixed
-- Build: the server image and the packages retry their downloads from GitHub release assets (trivy,
-  kubescape and its artifacts, polaris, ClickHouse, Typst) up to 5 times, also on unusual HTTP errors such as
-  618, which failed CI and release runs on 2026-12-01. The checksum checks are unchanged.
-
-## [0.6.0] - unreleased
+## [0.6.0] - 2026-12-01
 
 Scheduled reports for leadership: an executive summary, a backups and a security report per week, month or
 quarter, made by fixed rules from a daily rollup, signed with a new Key Vault key, archived (on S3 with Object
 Lock, locked for 7 years) and sent from the archive by email over SMTP and to Slack; and the new role
-`report-admin`. Release candidate: v0.6.0-rc.1. The 14 findings of the independent security review are fixed:
-[docs/security-review-v0.6.md](docs/security-review-v0.6.md).
+`report-admin`. The 14 findings of the independent security review are fixed:
+[docs/security-review-v0.6.md](docs/security-review-v0.6.md). Two release candidates were tested in the lab:
+v0.6.0-rc.1, and v0.6.0-rc.2 with the Security and Runtime report rules decided after rc.1's test.
 
 ### Added
 - **Metrics rollup for scheduled reports** ([#105](https://github.com/Warewave-Technology/olympos/issues/105),
@@ -92,6 +88,9 @@ Lock, locked for 7 years) and sent from the archive by email over SMTP and to Sl
   `pnpm reports-tour` takes the screenshots of [Scheduled reports](docs/reports.md).
 
 ### Fixed
+- Build: the server image and the packages retry their downloads from GitHub release assets (trivy,
+  kubescape and its artifacts, polaris, ClickHouse, Typst) up to 5 times, also on unusual HTTP errors such as
+  618, which failed CI and release runs on 2026-12-01. The checksum checks are unchanged.
 - **Delivery fixes from the v0.6 security review** ([findings 1, 4, 5, 6, 12 and 13](docs/security-review-v0.6.md)),
   before the first release candidate:
   - *Settings › Email* asks for the SMTP password again when the server, port, encryption, username or private CA
@@ -833,7 +832,8 @@ For anyone testing the release candidates. Nothing here needs action when upgrad
   referenceable.
 - Findings of the independent review fixed or accepted: [docs/security-review-v0.1.md](docs/security-review-v0.1.md).
 
-[Unreleased]: https://github.com/Warewave-Technology/olympos/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/Warewave-Technology/olympos/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.6.0
 [0.5.0]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.5.0
 [0.4.1]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.4.1
 [0.4.0]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.4.0
