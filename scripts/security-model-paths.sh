@@ -47,6 +47,7 @@ paths=(
   deploy/helm/olympos-agent/templates/runtime.yaml
   deploy/helm/olympos-agent/templates/_runtime-config.tpl
   internal/reports/collect.go
+  internal/reports/metrics.go
   internal/reports/snapshot.go
   internal/reports/summary.go
   internal/reports/render.go
@@ -68,6 +69,8 @@ paths=(
   internal/notify/handler.go
   internal/notify/slack.go
   internal/store/migrations/00041_report_delivery.sql
+  internal/store/migrations/00042_report_slack_channels.sql
+  internal/notify/dispatcher.go
   deploy/bicep/keyvault.bicep
 )
 

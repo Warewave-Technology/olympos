@@ -124,8 +124,12 @@ func Collect(ctx context.Context, q store.Querier, def *Definition, run Run, now
 	for len(periods) < TrendPeriods {
 		periods = append([]LocalPeriod{sch.Previous(periods[0])}, periods...)
 	}
+	f := Filter{Scope: c.scope, Metrics: typeMetrics(def.Type)}
+	for _, tp := range periods {
+		f.StatePeriods = append(f.StatePeriods, tp.UTC())
+	}
 	var err error
-	if c.data, err = Load(ctx, q, Period{Start: periods[0].UTC().Start, End: p.UTC().End}); err != nil {
+	if c.data, err = Load(ctx, q, Period{Start: periods[0].UTC().Start, End: p.UTC().End}, f); err != nil {
 		return nil, fmt.Errorf("metrics: %w", err)
 	}
 	loc := sch.Location
@@ -148,7 +152,7 @@ func Collect(ctx context.Context, q store.Querier, def *Definition, run Run, now
 	if s.Current, s.Objects, err = c.facts(p.UTC(), true); err != nil {
 		return nil, err
 	}
-	if s.Previous, err = c.previous(sch.Previous(p)); err != nil {
+	if s.Previous, err = c.previous(sch.Previous(p), s.Scope.Selector); err != nil {
 		return nil, err
 	}
 	for _, tp := range periods {
@@ -162,7 +166,45 @@ func Collect(ctx context.Context, q store.Querier, def *Definition, run Run, now
 		})
 	}
 	s.Summary = Summarize(s)
+	cut(&s.Objects)
 	return s, nil
+}
+
+// cut keeps at most MaxObjects of each list: those its rule (or its table)
+// puts first, in the list's own order, and counts them all in Totals. The
+// summary is made before, from the whole lists.
+func cut(o *Objects) {
+	for _, l := range []struct {
+		list  *[]Object
+		total *int64
+		less  func(a, b Object) bool
+		prod  bool // ranked production first, as its rule does
+	}{
+		{&o.NoJob, &o.Totals.NoJob, nil, true},
+		{&o.RPOMissed, &o.Totals.RPOMissed, worstGap, true},
+		{&o.FailingJobs, &o.Totals.FailingJobs, mostCount, true},
+		{&o.Untested, &o.Totals.Untested, nil, true},
+		{&o.FixableCVEs, &o.Totals.FixableCVEs, mostCount, true},
+		{&o.RiskyImages, &o.Totals.RiskyImages, nil, false}, // the table shows the list's order: most CVEs first
+		{&o.ConfigMapCredentials, &o.Totals.ConfigMapCredentials, mostCount, true},
+		{&o.NoDefaultDenyProd, &o.Totals.NoDefaultDenyProd, nil, true},
+		{&o.PastEOL, &o.Totals.PastEOL, nil, true},
+		{&o.EOLSoon, &o.Totals.EOLSoon, soonestEOL, true},
+		{&o.SLOMissed, &o.Totals.SLOMissed, lowestValue, true},
+		{&o.Unapproved, &o.Totals.Unapproved, mostCount, true},
+		{&o.Outside, &o.Totals.Outside, mostCount, true},
+		{&o.Unacknowledged, &o.Totals.Unacknowledged, criticalFirst, true},
+		{&o.SensorsDown, &o.Totals.SensorsDown, nil, true},
+	} {
+		*l.total = int64(len(*l.list))
+		switch {
+		case len(*l.list) <= MaxObjects:
+		case l.prod:
+			*l.list = firstOf(*l.list, l.less, MaxObjects)
+		default:
+			*l.list = (*l.list)[:MaxObjects]
+		}
+	}
 }
 
 func (c *collector) loadClusters() error {
@@ -243,14 +285,17 @@ func ratioFact(r Ratio) RatioFact { return RatioFact{Num: r.Num, Den: r.Den, Cov
 func countFact(n Count) CountFact { return CountFact{N: n.N, Coverage: n.Coverage} }
 
 // previous is the facts of the period before: the previous run's snapshot,
-// when it has one of this schema, else metrics_daily.
-func (c *collector) previous(p LocalPeriod) (*Facts, error) {
+// when it has one of this schema with the same scope selector and type,
+// else metrics_daily. A definition narrowed since must not carry the wider
+// scope's clusters into its next report; one whose type changed holds
+// other sections.
+func (c *collector) previous(p LocalPeriod, selector string) (*Facts, error) {
 	var raw []byte
 	err := c.q.QueryRow(c.ctx, `SELECT snapshot FROM report_runs WHERE definition_id = $1 AND period_start = $2 AND snapshot IS NOT NULL`,
 		c.def.ID, p.Start.Format(time.DateOnly)).Scan(&raw)
 	switch {
 	case err == nil:
-		if prev, derr := DecodeSnapshot(raw); derr == nil {
+		if prev, derr := DecodeSnapshot(raw); derr == nil && prev.Scope.Selector == selector && prev.Report.Type == c.def.Type {
 			return &prev.Current, nil
 		}
 	case !errors.Is(err, pgx.ErrNoRows):
@@ -272,6 +317,22 @@ func sections(t Type) (backups, security bool) {
 		return false, true
 	}
 	return true, true
+}
+
+// typeMetrics are the metrics_daily metrics a report type reads (nil: all
+// of them, for the executive summary). Each type also reads backup runs,
+// restores and open critical CVEs for its trend.
+func typeMetrics(t Type) []string {
+	trend := []string{MetricBackupRuns, MetricRestores, MetricCVEOpen}
+	switch t {
+	case Backups:
+		return append(trend, MetricPointFirst, MetricPointLast, MetricPointMaxGap, MetricTargetRPO, MetricTarget)
+	case Security:
+		return append(trend, MetricCVEResolved, MetricPolicyViolations, MetricCISScore, MetricSecretChanges,
+			MetricGrantsAdded, MetricGrantsRemoved, MetricPrincipalsActive, MetricGrantsStale, MetricGuestApprovers,
+			MetricIncidentsOpened, MetricAckSeconds)
+	}
+	return nil
 }
 
 // facts computes a period's facts; with objects, also the lists that name
@@ -723,9 +784,11 @@ func (c *collector) securityFacts(p Period, m Metrics, current bool) (*SecurityF
 	return f, nil
 }
 
-// imageRef names an image: its repository and first tag, else the start of
-// its digest.
-const imageRef = `i.repo || COALESCE(':' || i.tags[1], '@' || left(i.digest, 19))`
+// imageRef names an image as an in-scope cluster's workload references it
+// (image_usage), else by the start of its digest. Not images.repo and tags:
+// an image has one row per digest, with the repository the first cluster
+// reported and the tags of every cluster, another team's among them.
+const imageRef = `CASE WHEN u.image = '' THEN left(u.digest, 19) ELSE u.image END`
 
 func (c *collector) securityObjects(p Period, o *Objects) error {
 	open, _ := c.openCVEs(p)
@@ -740,8 +803,7 @@ func (c *collector) securityObjects(p Period, o *Objects) error {
 		rows, err := c.q.Query(c.ctx, `WITH open AS (SELECT * FROM unnest($1::uuid[], $2::text[]) AS x(cluster_id, cve_id)),
 		hits AS (
 			SELECT DISTINCT `+imageRef+` AS image, u.cluster_id, v.cve_id, v.package, v.fixed_in
-			FROM image_vulns v JOIN images i ON i.digest = v.digest
-			JOIN (SELECT DISTINCT digest, cluster_id FROM image_usage) u ON u.digest = v.digest
+			FROM image_vulns v JOIN image_usage u ON u.digest = v.digest
 			JOIN open ON open.cluster_id = u.cluster_id AND open.cve_id = v.cve_id
 			WHERE v.severity = 'critical')
 		SELECT image, array_agg(DISTINCT cluster_id), count(DISTINCT cve_id),

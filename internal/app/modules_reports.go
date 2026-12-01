@@ -35,7 +35,8 @@ func init() {
 		sched := &reports.Scheduler{DB: d.DB, Log: log, Archive: archive, Deliver: deliver, Issuer: issuerOf(d.Cfg)}
 		return Wiring{
 			Modules: []server.Module{&reports.API{DB: d.DB, Archive: archive, Log: log, Email: mail, PDF: pdf, Link: d.PublicLink,
-				Issuer: issuerOf(d.Cfg)}},
+				Issuer: issuerOf(d.Cfg), MaxDefinitions: d.Cfg.Reports.MaxDefinitions,
+				MaxDefinitionsPerOwner: d.Cfg.Reports.MaxDefinitionsPerOwner}},
 			Workers: []Worker{svc.Run, sched.Run},
 		}, nil
 	})

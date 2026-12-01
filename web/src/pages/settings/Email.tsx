@@ -6,6 +6,8 @@
 //
 // The password is write-only: it lives only in its password input (DOM), never in React state, a query cache or a
 // URL. It is read when the request leaves and the field is emptied once it is saved. Nothing ever shows it again.
+// It stays with the server it was entered for: a new server, port, encryption, username or private CA asks for it
+// again (the server refuses the change without it), so the stored password is never sent to another server.
 import { useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, api } from '../../api/client';
@@ -36,6 +38,17 @@ function toForm(s: EmailSettings): Form {
     ca_pem: s.ca_pem,
     max_mb: String(Math.round((s.max_attachment_bytes || 10 * MB) / MB)),
   };
+}
+
+/** The fields a stored password is bound to changed from the saved settings. */
+function serverChanged(f: Form, s: EmailSettings): boolean {
+  return (
+    f.host.trim().toLowerCase() !== s.host ||
+    (Number(f.port) || 0) !== s.port ||
+    f.encryption !== s.encryption ||
+    f.username.trim() !== s.username ||
+    f.ca_pem.trim() !== s.ca_pem
+  );
 }
 
 function validDomain(v: string): string | null {
@@ -72,6 +85,8 @@ function EmailForm({ s }: { s: EmailSettings }) {
   const toast = useToast();
   const locked = s.source === 'config';
   const fields = save.error instanceof ApiError ? save.error.fields : {};
+  const moved = s.password_set && serverChanged(f, s);
+  const typing = !s.password_set || replacing || moved;
 
   const onSave = async () => {
     const password = pw.current?.value ?? '';
@@ -148,9 +163,15 @@ function EmailForm({ s }: { s: EmailSettings }) {
               label="Password"
               htmlFor="em-pw"
               error={fields.password}
-              hint={s.password_set && !replacing ? `Stored encrypted${s.password_set_at ? ` · set ${shortDate(s.password_set_at)}` : ''}` : 'Encrypted with the Olympos key and never shown again.'}
+              hint={
+                !typing
+                  ? `Stored encrypted${s.password_set_at ? ` · set ${shortDate(s.password_set_at)}` : ''}`
+                  : moved
+                    ? 'Enter the password again: the server, port, encryption, username or private CA changed, and the stored password is never sent to another server.'
+                    : 'Encrypted with the Olympos key and never shown again.'
+              }
             >
-              {s.password_set && !replacing ? (
+              {!typing ? (
                 <span className="inline-sm" style={{ flexWrap: 'nowrap', width: '100%' }}>
                   <input id="em-pw" className="in" value="••••••••" readOnly aria-describedby="em-pw-hint" />
                   <button type="button" className="btn sm" onClick={() => setReplacing(true)} disabled={locked}>

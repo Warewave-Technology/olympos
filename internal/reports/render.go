@@ -420,11 +420,11 @@ func backupsPage(s *Snapshot) *backupsView {
 	for _, x := range prodFirst(o.NoJob, nil) {
 		rows = append(rows, attentionRow{Database: x.Name, Cluster: strings.Join(x.Clusters, ", "), Issue: "No backup job", RPO: "—", Gap: "never backed up"})
 	}
-	for _, x := range prodFirst(o.RPOMissed, func(a, b Object) bool { return a.Value/a.Limit > b.Value/b.Limit }) {
+	for _, x := range prodFirst(o.RPOMissed, worstGap) {
 		rows = append(rows, attentionRow{Database: x.Name, Cluster: strings.Join(x.Clusters, ", "), Issue: "RPO missed",
 			RPO: hours(x.Limit), Gap: hours(x.Value), GapBad: true})
 	}
-	for _, x := range prodFirst(o.FailingJobs, func(a, b Object) bool { return a.Count > b.Count }) {
+	for _, x := range prodFirst(o.FailingJobs, mostCount) {
 		issue := plural(x.Count, "failed or missed run", "failed or missed runs")
 		if x.Detail == "failed" || x.Detail == "missed" {
 			issue += "; the last one " + x.Detail
@@ -435,10 +435,16 @@ func backupsPage(s *Snapshot) *backupsView {
 	for _, x := range untested {
 		rows = append(rows, attentionRow{Database: x.Name, Cluster: strings.Join(x.Clusters, ", "), Issue: "Not restore-tested in 90 days", RPO: "—", Gap: "—"})
 	}
-	if len(rows) > MaxAttentionRows {
-		v.More = fmt.Sprintf("+ %s more (the full lists are in the report's data).", num(int64(len(rows)-MaxAttentionRows)))
-		rows = rows[:MaxAttentionRows]
+	shown := min(len(rows), MaxAttentionRows)
+	if n := total(o.NoJob, o.Totals.NoJob) + total(o.RPOMissed, o.Totals.RPOMissed) + total(o.FailingJobs, o.Totals.FailingJobs) +
+		total(o.Untested, o.Totals.Untested); n > int64(shown) {
+		where := "the full lists are in the report's data"
+		if n > int64(len(rows)) {
+			where = fmt.Sprintf("the report's data lists the first %d of each kind", MaxObjects)
+		}
+		v.More = fmt.Sprintf("+ %s more (%s).", num(n-int64(shown)), where)
 	}
+	rows = rows[:shown]
 	v.Attention = rows
 
 	areas := map[string]Status{}
@@ -533,7 +539,7 @@ func securityPage(s *Snapshot) *securityView {
 		total := cf.Approved + cf.Unapproved
 		v.Evidence = append(v.Evidence,
 			ev("Secret changes approved by a second person", fmt.Sprintf("%s of %s", num(cf.Approved), num(total)), flag(cf.Unapproved > 0, Act)),
-			ev("Changes made outside Olympos", outsideText(cf.Outside, s.Objects.Outside), flag(atLeast(cf.Outside, t.OutsideChangesWatch), Watch)))
+			ev("Changes made outside Olympos", outsideText(cf.Outside, s.Objects.Outside, s.Objects.Totals.Outside), flag(atLeast(cf.Outside, t.OutsideChangesWatch), Watch)))
 	}
 	if cf.RestoreCoverage == CoverageNone {
 		v.Evidence = append(v.Evidence, ev("Restore requests", "no data", NoData))
@@ -550,7 +556,7 @@ func securityPage(s *Snapshot) *securityView {
 			flag(af.StaleGrants.N > 0 || af.GuestApprovers.N > 0, Watch)))
 	}
 	v.Evidence = append(v.Evidence, ev("Credentials in ConfigMaps", fmt.Sprintf("%s open at period end%s", num(sf.ConfigMapCredentials.N),
-		inNames(s.Objects.ConfigMapCredentials)), flag(sf.ConfigMapCredentials.N > 0, Watch)))
+		inNames(s.Objects.ConfigMapCredentials, s.Objects.Totals.ConfigMapCredentials)), flag(sf.ConfigMapCredentials.N > 0, Watch)))
 	if sf.NoDefaultDeny.Known() {
 		v.Evidence = append(v.Evidence, ev("Namespaces without default-deny", fmt.Sprintf("%s · %s in production",
 			num(sf.NoDefaultDeny.N), num(sf.NoDefaultDenyProd)), flag(sf.NoDefaultDenyProd > 0, Watch)))
@@ -588,19 +594,20 @@ func securityPage(s *Snapshot) *securityView {
 	return v
 }
 
-func outsideText(n int64, l []Object) string {
+func outsideText(n int64, l []Object, of int64) string {
 	if n == 0 {
 		return "none"
 	}
-	return num(n) + inNames(l)
+	return num(n) + inNames(l, of)
 }
 
-// inNames is " (a, b and c)" of the objects' names, or "".
-func inNames(l []Object) string {
+// inNames is " (a, b and c)" of the objects' names, or "", for a list cut
+// from n objects.
+func inNames(l []Object, n int64) string {
 	if len(l) == 0 {
 		return ""
 	}
-	return " (" + names(l) + ")"
+	return " (" + namesOf(l, total(l, n)) + ")"
 }
 
 func thresholdRows(t Thresholds) []thresholdRow {

@@ -177,6 +177,30 @@ func (in Input) Check(hasPassword bool) (*Settings, map[string]string) {
 	return s, errs
 }
 
+// CheckChange is Check for a change of Settings › Email, whose stored
+// settings are old (nil: none yet). An empty password keeps the stored one
+// only while the server and the account stay the same: a new host, port,
+// encryption, username or private CA needs the password again, so that the
+// stored password is never sent to a server it was not entered for.
+func (in Input) CheckChange(old *Settings) (*Settings, map[string]string) {
+	st, errs := in.Check(true)
+	if st.Auth == AuthPassword && in.Password == "" && errs["password"] == "" {
+		switch {
+		case old == nil || old.passwordCredential == nil:
+			errs["password"] = "required for password sign-in"
+		case !old.sameServer(st):
+			errs["password"] = "enter the password again: the server, port, encryption, username or private CA changed"
+		}
+	}
+	return st, errs
+}
+
+// sameServer reports whether st signs in to the same server, over the same
+// encryption, as s: the fields a stored password is bound to.
+func (s *Settings) sameServer(st *Settings) bool {
+	return s.Host == st.Host && s.Port == st.Port && s.Encryption == st.Encryption && s.Username == st.Username && s.CAPEM == st.CAPEM
+}
+
 // DefaultPort is the port of an encryption: 587 for STARTTLS (submission),
 // 465 for implicit TLS.
 func DefaultPort(encryption string) int {
@@ -351,8 +375,10 @@ func (s *Service) password(ctx context.Context, q store.Querier, st *Settings) (
 }
 
 // Save stores Settings › Email; password, when not empty, replaces the
-// stored one (sealed with a fresh DEK). It returns the names of the fields
-// that changed (the password as "password", never its value).
+// stored one (sealed with a fresh DEK). An empty password keeps the stored
+// one for the same server only (CheckChange): for another, Save refuses.
+// It returns the names of the fields that changed (the password as
+// "password", never its value).
 func (s *Service) Save(ctx context.Context, tx pgx.Tx, st *Settings, password string, actor *uuid.UUID) ([]string, error) {
 	old, err := s.Load(ctx, tx)
 	if err != nil && !errors.Is(err, ErrNotConfigured) {
@@ -364,6 +390,8 @@ func (s *Service) Save(ctx context.Context, tx pgx.Tx, st *Settings, password st
 	}
 	var drop *uuid.UUID
 	switch {
+	case st.Auth == AuthPassword && password == "" && cred != nil && !old.sameServer(st):
+		return nil, errors.New("the stored SMTP password is not kept for another server: enter it again")
 	case st.Auth == AuthNone:
 		drop, cred = cred, nil
 	case password != "":

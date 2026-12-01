@@ -329,6 +329,12 @@ Code: `internal/reports` (`period.go`, `scheduler.go`, `collect.go`, `snapshot.g
   definitions page with the metric definitions and the report's thresholds. The page is self-contained: inline CSS
   and SVG, no script, no remote font or image (the email body of G uses it as is). The same snapshot renders to
   the same bytes, checked against golden files.
+- **Version 2 (the v0.6 security review).** Snapshot schema 2 cuts each object list at 25 (`MaxObjects`, those the
+  rules rank first, production first) and keeps the full counts in `objects.totals`; the summary is made from the
+  whole lists before the cut. The templates of version 2 are those of version 1; the text "+ N more" names where
+  the rest is. A schema 1 snapshot is still read, and renders with `templates/v1/` as before (checked against the
+  version 1 golden files). The *vs previous* figures reuse the previous run's snapshot only when its scope
+  selector and type are the definition's.
 - **Not in the mockups' data.** Storage, egress estimate and median backup duration (backups page) and high CVEs
   (security trend) are not in `metrics_daily`; the pages leave them out until a rollup source adds them.
 - **No API yet.** `reports.RenderRun` renders a stored run for tests; the archive view (E) and the UI (F) add the
@@ -508,8 +514,12 @@ and 15, spec §7.
   A run that is not archived is not delivered; a definition without an archive destination (only possible outside
   the API) never is.
 - **Through the outbox (decision 12).** The dispatcher gains **handlers**: an event type with a handler is not routed
-  to channels but handed to it, in the dispatcher's transaction after a savepoint, with the handler's own retry delay
-  (`notify.RetryAfter`), a give-up (`notify.Permanent`, outcome `failed`) or the usual backoff. When a run is
+  to channels but handed to it, with the handler's own retry delay (`notify.RetryAfter`), a give-up
+  (`notify.Permanent`, outcome `failed`) or the usual backoff. Since the v0.6 security review (finding 5) handler
+  events are not in the message batches: a loop of their own claims one at a time in a short transaction (the
+  attempt counted, a lease past the handler's timeout), the handler sends outside any transaction (claim the
+  recipients and count their try, send, record the results), and after 10 attempts the event fails. As first built
+  it ran in the dispatcher's transaction after a savepoint, which held up the alerts of its batch. When a run is
   archived, the scheduler's leader decides its delivery in one transaction: it fixes the recipients
   (`report_deliveries`, one row per address and one for the Slack channel, `pending`), writes one
   `report.delivery` event per channel (not in the catalog, never routed) and sets `report_runs.delivery` to
@@ -724,7 +734,7 @@ metrics_daily(day, cluster_id, metric, value numeric, dims jsonb)               
 ### 7. Delivery
 #### 7.1 Email via SMTP [decided]
 - **Superseded:** the Graph `sendMail` design is removed. Email is sent over SMTP as specified in `docs/design/local-auth.md` §6 (STARTTLS/TLS only, verified certificate, allowed recipient domains, per-recipient "accepted by mail server" status, 10 MB attachment limit with archive fallback).
-- Recipients are email addresses (plus local users with an email in local mode). External domains are refused.
+- Recipients are email addresses (plus local users with an email in local mode, offered to a `report-admin` with scope `all` only since the v0.6 security review, finding 6). External domains are refused.
 - Message format, subject pattern and plain-text alternative are unchanged.
 
 #### 7.2 Slack (optional per report)

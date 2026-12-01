@@ -17,6 +17,7 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/blob"
+	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/bloberror"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/blockblob"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/container"
 	"github.com/google/uuid"
@@ -345,7 +346,8 @@ func LoadTarget(ctx context.Context, q store.Querier, kv secrets.KeyVault, env *
 var _ Reader = (*Azure)(nil)
 
 // Open implements Reader: the size comes from the blob's properties, every
-// ReadAt is one ranged GET. ctx bounds the returned Object's reads.
+// ReadAt is one ranged GET. ctx bounds the returned Object's reads. A
+// missing blob is ErrObjectNotFound.
 func (a *Azure) Open(ctx context.Context, path string) (Object, error) {
 	if err := validPath(path); err != nil {
 		return nil, err
@@ -353,6 +355,9 @@ func (a *Azure) Open(ctx context.Context, path string) (Object, error) {
 	bc := a.cc.NewBlobClient(path)
 	props, err := bc.GetProperties(ctx, nil)
 	if err != nil {
+		if bloberror.HasCode(err, bloberror.BlobNotFound) {
+			return nil, notFoundError{errors.New(Describe(err))}
+		}
 		return nil, errors.New(Describe(err))
 	}
 	if props.ContentLength == nil {

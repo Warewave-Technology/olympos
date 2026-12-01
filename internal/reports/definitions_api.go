@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -389,7 +390,12 @@ func (a *API) createDefinition(w http.ResponseWriter, r *http.Request) {
 	enabled := c.Enabled == nil || *c.Enabled
 	ctx := r.Context()
 	var id uuid.UUID
+	var full string
 	err := store.Tx(ctx, a.DB, func(tx pgx.Tx) error {
+		var err error
+		if full, err = a.definitionsFull(ctx, tx, httpx.ActorID(r)); err != nil || full != "" {
+			return err
+		}
 		if err := tx.QueryRow(ctx, `INSERT INTO report_definitions (name, type, scope_selector, cadence, send_day, send_time, timezone,
 			thresholds, process_owner, archive_destination_id, owner_principal_id, enabled, schedule_from,
 			recipients, email, attach_pdf, slack_channel_id)
@@ -406,7 +412,45 @@ func (a *API) createDefinition(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, a.Log, err)
 		return
 	}
+	if full != "" {
+		httpx.Error(w, http.StatusConflict, full)
+		return
+	}
 	a.answerDefinition(w, r, id, http.StatusCreated)
+}
+
+// Definition limits when the API's are 0 (config reports.maxDefinitions).
+const (
+	DefaultMaxDefinitions         = 200
+	DefaultMaxDefinitionsPerOwner = 25
+)
+
+// definitionsFull says why a new definition would be one too many, or "".
+// Definitions are never deleted, so disabled ones count. The table lock
+// serialises creates, so two cannot both take the last one.
+func (a *API) definitionsFull(ctx context.Context, tx pgx.Tx, owner *uuid.UUID) (string, error) {
+	limit, perOwner := a.MaxDefinitions, a.MaxDefinitionsPerOwner
+	if limit <= 0 {
+		limit = DefaultMaxDefinitions
+	}
+	if perOwner <= 0 {
+		perOwner = DefaultMaxDefinitionsPerOwner
+	}
+	if _, err := tx.Exec(ctx, `LOCK TABLE report_definitions IN SHARE ROW EXCLUSIVE MODE`); err != nil {
+		return "", err
+	}
+	var all, mine int
+	if err := tx.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE owner_principal_id = $1) FROM report_definitions
+		WHERE deleted_at IS NULL`, owner).Scan(&all, &mine); err != nil {
+		return "", err
+	}
+	switch {
+	case all >= limit:
+		return fmt.Sprintf("this install has %d report definitions, its limit (reports.maxDefinitions); disabled ones count too", all), nil
+	case mine >= perOwner:
+		return fmt.Sprintf("you own %d report definitions, the limit per person (reports.maxDefinitionsPerOwner); disabled ones count too", mine), nil
+	}
+	return "", nil
 }
 
 // updateDefinition replaces a definition's fields; the caller needs the
@@ -637,19 +681,64 @@ func (a *API) retryArchive(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+const (
+	// MaxPreviews is how many previews (and test sends) a server collects
+	// at once; one more is answered 429. Each holds a database connection
+	// and a snapshot's metrics in memory while it runs.
+	MaxPreviews = 2
+	// PreviewTimeout stops a preview's collection; it is answered 503.
+	PreviewTimeout = 30 * time.Second
+)
+
+var (
+	errPreviewBusy = errors.New("preview busy")
+	previewTimeout = PreviewTimeout // shorter in tests
+	// previews holds a token per preview being collected, for the whole
+	// server (every API value).
+	previews = make(chan struct{}, MaxPreviews)
+)
+
 // previewSnapshot collects a definition as typed for its last full period
 // from live data, in a read-only repeatable-read transaction: not stored.
+// At most MaxPreviews run at once, each for at most PreviewTimeout.
 func (a *API) previewSnapshot(ctx context.Context, c *checked) (*Snapshot, error) {
+	select {
+	case previews <- struct{}{}:
+		defer func() { <-previews }()
+	default:
+		return nil, errPreviewBusy
+	}
+	ctx, cancel := context.WithTimeout(ctx, previewTimeout)
+	defer cancel()
 	now := a.now()
 	def := &Definition{Name: c.Name, Type: c.Type, ScopeSelector: c.ScopeSelector, Schedule: c.schedule, Thresholds: c.thresholds,
 		ProcessOwner: c.ProcessOwner, Enabled: true}
 	p := c.schedule.LastFull(now)
-	tx, err := a.DB.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return nil, err
+	snap, err := func() (*Snapshot, error) {
+		tx, err := a.DB.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+		if err != nil {
+			return nil, err
+		}
+		defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck // read-only
+		return Collect(ctx, tx, def, Run{Period: p, SendAt: c.schedule.SendAt(p)}, now)
+	}()
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return nil, context.DeadlineExceeded
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck // read-only
-	return Collect(ctx, tx, def, Run{Period: p, SendAt: c.schedule.SendAt(p)}, now)
+	return snap, err
+}
+
+// previewFailed answers a preview (or test send) that was not collected.
+func (a *API) previewFailed(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, errPreviewBusy):
+		w.Header().Set("Retry-After", "10")
+		httpx.Error(w, http.StatusTooManyRequests, "other previews are being made: try again in a few seconds")
+	case errors.Is(err, context.DeadlineExceeded):
+		httpx.Error(w, http.StatusServiceUnavailable, "the preview took longer than "+PreviewTimeout.String()+" and was stopped: try again later")
+	default:
+		httpx.Internal(w, r, a.Log, err)
+	}
 }
 
 // preview renders a definition from live data for its last full period,
@@ -674,7 +763,7 @@ func (a *API) preview(w http.ResponseWriter, r *http.Request) {
 	}
 	snap, err := a.previewSnapshot(r.Context(), c)
 	if err != nil {
-		httpx.Internal(w, r, a.Log, err)
+		a.previewFailed(w, r, err)
 		return
 	}
 	html, err := RenderHTML(snap)

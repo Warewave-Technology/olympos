@@ -185,6 +185,8 @@ function emailFields(b: EmailSettingsInput): Record<string, string> {
   if (b.encryption !== 'starttls' && b.encryption !== 'tls') f.encryption = 'starttls or tls: plain SMTP is not offered';
   if (b.auth === 'password' && !b.username?.trim()) f.username = 'required for password sign-in';
   if (b.auth === 'password' && !b.password && !email.password_set) f.password = 'required for password sign-in';
+  else if (b.auth === 'password' && !b.password && (b.host !== email.host || (b.port || 0) !== email.port || b.encryption !== email.encryption || b.username !== email.username || (b.ca_pem ?? '') !== email.ca_pem))
+    f.password = 'enter the password again: the server, port, encryption, username or private CA changed';
   if (!ADDRESS.test(b.from_address ?? '')) f.from_address = 'an address such as name@example.com';
   if (b.reply_to && !ADDRESS.test(b.reply_to)) f.reply_to = 'an address such as name@example.com';
   for (const d of b.allowed_domains ?? []) if (!/^([a-z0-9-]+\.)+[a-z][a-z0-9-]*$/.test(d)) f.allowed_domains = `"${d}": a domain such as contoso.com`;
@@ -205,7 +207,9 @@ function recipientFields(b: ReportDefinitionInput): Record<string, string> {
     else if (!email.allowed_domains.includes(domainOf(r))) f.recipients = `${domainOf(r)} is not an allowed recipient domain (Settings › Email)`;
   }
   if (b.email && !(b.recipients ?? []).length) f.recipients = 'add at least one address, or turn email off';
-  if (b.slack_channel_id && !db.channels.some((c) => c.id === b.slack_channel_id)) f.slack_channel_id = 'no such notification channel';
+  const ch = db.channels.find((c) => c.id === b.slack_channel_id);
+  if (b.slack_channel_id && !ch) f.slack_channel_id = 'no such notification channel';
+  else if (ch && !ch.reports) f.slack_channel_id = 'this channel may not carry reports: an admin allows it in Settings › Notifications';
   return f;
 }
 
@@ -359,8 +363,8 @@ export const reportRoutes: [string, string, Handler][] = [
       if (!db.me().permissions.report_edit) return forbidden();
       return ok({
         email: { configured: email.configured, from: `"${email.from_name}" <${email.from_address}>`, allowed_domains: email.allowed_domains, max_attachment_bytes: email.max_attachment_bytes },
-        local_users: db.me().auth_mode === 'local' ? [{ name: 'Ayşe Yılmaz', email: 'ayse@contoso.com' }] : [],
-        slack_channels: db.channels.map((c) => ({ id: c.id, name: c.name, slack_channel_id: c.slack_channel_id })),
+        local_users: db.me().auth_mode === 'local' && db.me().permissions.report_edit_global ? [{ name: 'Ayşe Yılmaz', email: 'ayse@contoso.com' }] : [],
+        slack_channels: db.channels.filter((c) => c.reports).map((c) => ({ id: c.id, name: c.name, slack_channel_id: c.slack_channel_id })),
         me: db.me().principal.upn,
       });
     },
@@ -374,6 +378,8 @@ export const reportRoutes: [string, string, Handler][] = [
       if (!allowed(b.scope_selector || 'all')) return forbidden(refusal(b.scope_selector || 'all'));
       if (!email.configured) return { status: 409, body: { error: 'email is not configured (Settings › Email)' } };
       const res = testSend(db.me().principal.upn);
+      // The mail server's own text is an admin's; anyone else gets the code and a generic text.
+      if (!db.me().permissions.admin_global) Object.assign(res, res.ok ? { reply: 'accepted by the mail server' } : { reply: 'refused by the mail server', error: 'the mail server refused the test: an admin sees why in Settings › Email (Send test)' });
       return ok({ to: res.to, ok: res.ok, code: res.code, reply: res.reply, error: res.error });
     },
   ],

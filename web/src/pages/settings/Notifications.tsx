@@ -7,7 +7,11 @@ import { Badge, Chip, EmptyState, Field, FormError, Modal, QueryView, aria, fiel
 import { SettingsLayout } from './SettingsLayout';
 import { LastResultCell } from '../../ui/status';
 
-/** Settings › Notifications: Slack channels and event routing (SPEC §14). */
+/**
+ * Settings › Notifications: Slack channels and event routing (SPEC §14). Which channels may carry scheduled reports
+ * (their summary and PDF, which then stay in Slack) is an admin's decision, as the allowed recipient domains are for
+ * email: report-admins pick only those (security review v0.6, finding 13).
+ */
 export function SettingsNotificationsPage() {
   const canRoute = useCan('operate_global');
   const routesQ = useQuery({ queryKey: ['routes'], queryFn: () => api.get<Routes>('/notifications/routes'), retry: false });
@@ -22,6 +26,7 @@ export function SettingsNotificationsPage() {
 function NotificationsSection({ routesQ, chanQ, canRoute }: { routesQ: ReturnType<typeof useQuery<Routes>>; chanQ: ReturnType<typeof useQuery<ItemList<Channel>>>; canRoute: boolean }) {
   const qc = useQueryClient();
   const toast = useToast();
+  const canReports = useCan('admin_global');
   const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState<Record<string, Set<string>> | null>(null);
   const channels = chanQ.data?.items ?? [];
@@ -38,6 +43,14 @@ function NotificationsSection({ routesQ, chanQ, canRoute }: { routesQ: ReturnTyp
     mutationFn: (c: Channel) => api.post<{ ok: boolean; error?: string }>(`/notifications/channels/${c.id}/test`),
     onSuccess: (r, c) => toast(r.ok ? `Test message sent to ${c.name}.` : `Slack refused the test message: ${r.error}`, r.ok ? 'ok' : 'crit'),
     onError: (e) => toast(`Test failed: ${errorMessage(e)}`, 'crit'),
+  });
+  const reportsCh = useMutation({
+    mutationFn: (c: Channel) => api.patch<Channel>(`/notifications/channels/${c.id}`, { reports: !c.reports }),
+    onSuccess: (r) => {
+      toast(r.reports ? `${r.name} may carry reports.` : `${r.name} no longer carries reports.`);
+      void qc.invalidateQueries({ queryKey: ['channels'] });
+    },
+    onError: (e) => toast(`Could not change the channel: ${errorMessage(e)}`, 'crit'),
   });
   const delCh = useMutation({
     mutationFn: (c: Channel) => api.del(`/notifications/channels/${c.id}`),
@@ -70,7 +83,9 @@ function NotificationsSection({ routesQ, chanQ, canRoute }: { routesQ: ReturnTyp
       <div className="card-head">
         <div>
           <h2 id="notif-t">Slack channels</h2>
-          <div className="desc">Defined once; any event can be routed to them. Messages carry a link only, never values.</div>
+          <div className="desc">
+            Defined once; any event can be routed to them. Messages carry a link only, never values. A channel an admin marks may also carry scheduled reports: their summary and PDF, which then stay in Slack under its retention.
+          </div>
         </div>
         {canRoute && (
           <button type="button" className="btn" onClick={() => setAdding(true)}>
@@ -96,6 +111,7 @@ function NotificationsSection({ routesQ, chanQ, canRoute }: { routesQ: ReturnTyp
                   <th>Channel</th>
                   <th>Events routed here</th>
                   <th>Slack ID</th>
+                  <th>Reports</th>
                   <th>Last delivery</th>
                   <th>
                     <span className="sr-only">Actions</span>
@@ -108,6 +124,17 @@ function NotificationsSection({ routesQ, chanQ, canRoute }: { routesQ: ReturnTyp
                     <td className="mono">{c.name}</td>
                     <td className="wrap">{c.routes.length ? c.routes.map((r) => <Chip key={r}>{r}</Chip>) : <span className="muted">nothing routed yet</span>}</td>
                     <td className="mono muted">{c.slack_channel_id}</td>
+                    <td>
+                      {canReports ? (
+                        <label className="chk">
+                          <input type="checkbox" checked={c.reports} onChange={() => reportsCh.mutate(c)} disabled={reportsCh.isPending} aria-label={`${c.name} may carry reports`} /> May carry reports
+                        </label>
+                      ) : c.reports ? (
+                        'May carry reports'
+                      ) : (
+                        <span className="muted">—</span>
+                      )}
+                    </td>
                     <td>
                       <LastResultCell at={c.last_delivery_at} ok={c.last_delivery_ok} error={c.last_delivery_error} okText="Delivered" />
                     </td>

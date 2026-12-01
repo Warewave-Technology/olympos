@@ -177,6 +177,18 @@ func (s *Scheduler) generate(ctx context.Context, now time.Time) error {
 	}
 	var errs []error
 	for _, q := range list {
+		if q.attempts >= MaxAttempts {
+			// Every attempt was counted before its collection, and none
+			// ended: the server stopped while collecting (out of memory,
+			// say), so another try would stop it again.
+			if _, err := s.DB.Exec(ctx, `UPDATE report_runs SET status = 'failed', error = $2 WHERE id = $1 AND status = 'queued'`,
+				q.run.ID, fmt.Sprintf("the snapshot was not collected: the server stopped during each of %d attempts", q.attempts)); err != nil {
+				errs = append(errs, err)
+			}
+			s.Log.Error("report run failed: the server stopped during each collection", "run_id", q.run.ID, "attempts", q.attempts)
+			continue
+		}
+		counted := false
 		def, err := LoadDefinition(ctx, s.DB, q.def)
 		if err == nil {
 			// The stored period, whatever the definition's cadence is now.
@@ -197,7 +209,12 @@ func (s *Scheduler) generate(ctx context.Context, now time.Time) error {
 			}
 			err = rerr
 			if err == nil {
-				err = s.generateRun(ctx, def, q.run, now)
+				// The attempt is counted before collecting: a collection
+				// that stops the server still counts.
+				if _, err = s.DB.Exec(ctx, `UPDATE report_runs SET attempts = attempts + 1 WHERE id = $1 AND status = 'queued'`, q.run.ID); err == nil {
+					counted = true
+					err = s.generateRun(ctx, def, q.run, now)
+				}
 			}
 		}
 		if err == nil {
@@ -208,12 +225,13 @@ func (s *Scheduler) generate(ctx context.Context, now time.Time) error {
 		if q.attempts+1 >= MaxAttempts {
 			status = "failed"
 		}
-		msg := err.Error()
-		if len(msg) > 500 {
-			msg = msg[:500]
+		msg := clip(err.Error(), 500)
+		inc := 1
+		if counted {
+			inc = 0
 		}
-		if _, uerr := s.DB.Exec(ctx, `UPDATE report_runs SET attempts = attempts + 1, error = $2, status = $3 WHERE id = $1`,
-			q.run.ID, msg, status); uerr != nil {
+		if _, uerr := s.DB.Exec(ctx, `UPDATE report_runs SET attempts = attempts + $4, error = $2, status = $3 WHERE id = $1`,
+			q.run.ID, msg, status, inc); uerr != nil {
 			errs = append(errs, uerr)
 		}
 	}
@@ -287,7 +305,7 @@ func (s *Scheduler) generateRun(ctx context.Context, def *Definition, run Run, n
 	}
 	sum := sha256.Sum256(data)
 	_, err = s.DB.Exec(ctx, `UPDATE report_runs SET status = 'generated', snapshot = $2, data_sha256 = $3, template_version = $4,
-		generated_at = $5, attempts = attempts + 1, error = '' WHERE id = $1 AND status = 'queued'`,
+		generated_at = $5, error = '' WHERE id = $1 AND status = 'queued'`,
 		run.ID, data, hex.EncodeToString(sum[:]), snap.TemplateVersion, now)
 	if err == nil {
 		s.Log.Info("report snapshot generated", "run_id", run.ID, "definition_id", def.ID, "period_start", run.Period.Start.Format(time.DateOnly),

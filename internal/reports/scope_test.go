@@ -25,6 +25,7 @@ import (
 type reportsEnv struct {
 	*apitest.Env
 	r    raw
+	api  *reports.API
 	arch *reports.Archiver
 	sch  *reports.Scheduler
 	now  *time.Time
@@ -35,8 +36,10 @@ func newReportsEnv(t *testing.T) *reportsEnv {
 	t.Helper()
 	arch := &reports.Archiver{}
 	clock := ts("2026-11-30T12:00:00Z")
+	api := &reports.API{}
 	e := apitest.New(t, apitest.Options{Modules: func(e *apitest.Env) []server.Module {
-		return []server.Module{&reports.API{DB: e.DB, Archive: arch, Log: e.Log, Now: func() time.Time { return clock }}}
+		*api = reports.API{DB: e.DB, Archive: arch, Log: e.Log, Now: func() time.Time { return clock }}
+		return []server.Module{api}
 	}})
 	ctx := context.Background()
 	r := raw{t, e.DB, ctx}
@@ -50,7 +53,7 @@ func newReportsEnv(t *testing.T) *reportsEnv {
 	*arch = *archiver(e.DB, e.KV, res, &now)
 	arch.Log = e.Log
 	sch := &reports.Scheduler{DB: e.DB, Log: quiet(), Now: func() time.Time { return now }, Archive: arch, Issuer: authz.EntraIssuer(apitest.TenantID)}
-	return &reportsEnv{Env: e, r: r, arch: arch, sch: sch, now: &now, dest: dest}
+	return &reportsEnv{Env: e, r: r, api: api, arch: arch, sch: sch, now: &now, dest: dest}
 }
 
 func (x *reportsEnv) input(name, scope string) map[string]any {
@@ -258,6 +261,37 @@ func TestReportAdminScope(t *testing.T) {
 	}
 }
 
+// The definitions are limited, in the install and per owner; disabled
+// ones count, since definitions are never deleted.
+func TestDefinitionLimits(t *testing.T) {
+	x := newReportsEnv(t)
+	x.api.MaxDefinitions, x.api.MaxDefinitionsPerOwner = 3, 2
+	pay := x.Login(x.Principal("pay-admin", "Member", "report-admin@team=payments"))
+	admin := x.Login(x.Principal("admin", "Member", "admin"))
+	off := x.input("Off", "team=payments")
+	off["enabled"] = false
+	for i, in := range []map[string]any{x.input("One", "team=payments"), off} {
+		if code := pay.Do("POST", "/api/v1/reports/definitions", in, nil); code != 201 {
+			t.Fatalf("definition %d: %d", i, code)
+		}
+	}
+	if code, body := pay.Raw("POST", "/api/v1/reports/definitions", x.input("Three", "team=payments")); code != 409 ||
+		!strings.Contains(body, "you own 2 report definitions") {
+		t.Fatalf("a third of one owner: %d %s", code, body)
+	}
+	if code := admin.Do("POST", "/api/v1/reports/definitions", x.input("Fleet", "all"), nil); code != 201 {
+		t.Fatalf("another owner's: %d", code)
+	}
+	if code, body := admin.Raw("POST", "/api/v1/reports/definitions", x.input("Fleet 2", "all")); code != 409 ||
+		!strings.Contains(body, "this install has 3 report definitions") {
+		t.Fatalf("a fourth in the install: %d %s", code, body)
+	}
+	var n int
+	if err := x.DB.QueryRow(context.Background(), `SELECT count(*) FROM report_definitions`).Scan(&n); err != nil || n != 3 {
+		t.Fatalf("%d definitions, %v", n, err)
+	}
+}
+
 // report-admin is never granted to a guest, nor does a guest's grant
 // authorize it.
 func TestReportAdminGuest(t *testing.T) {
@@ -458,6 +492,22 @@ func TestPreview(t *testing.T) {
 	}
 	if code, _, _ := get(t, payments, x.Srv.URL, "/api/v1/reports/preview?definition=nope"); code != 400 {
 		t.Fatalf("preview of garbage: %d", code)
+	}
+	// Previews are bounded: MaxPreviews at once, each for PreviewTimeout.
+	release := reports.HoldPreviewsForTest()
+	code, h, body = preview("Payments draft", "team=payments")
+	release()
+	if code != 429 || h.Get("Retry-After") == "" || !strings.Contains(body, "try again") {
+		t.Fatalf("a preview while the others run: %d %v %s", code, h, body)
+	}
+	restore := reports.PreviewTimeoutForTest(time.Nanosecond)
+	code, _, body = preview("Payments draft", "team=payments")
+	restore()
+	if code != 503 || !strings.Contains(body, "took longer than") {
+		t.Fatalf("a preview past its timeout: %d %s", code, body)
+	}
+	if code, _, _ := preview("Payments draft", "team=payments"); code != 200 {
+		t.Fatalf("a preview after them: %d", code)
 	}
 	var n int
 	if err := x.DB.QueryRow(context.Background(), `SELECT count(*) FROM report_definitions`).Scan(&n); err != nil || n != 0 {

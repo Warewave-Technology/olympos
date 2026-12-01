@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -208,10 +209,13 @@ func writeTree(to, dir string, fsys fs.FS, keep func(string) bool) error {
 	return nil
 }
 
+// clip cuts s to at most n characters, the last one "…" when it is cut,
+// at a character boundary. Invalid UTF-8 and NUL bytes, which PostgreSQL
+// refuses in text, are dropped.
 func clip(s string, n int) string {
-	s = strings.TrimSpace(s)
-	if len(s) > n {
-		return s[:n] + "…"
+	s = strings.TrimSpace(strings.ReplaceAll(strings.ToValidUTF8(s, ""), "\x00", ""))
+	if utf8.RuneCountInString(s) <= n {
+		return s
 	}
-	return s
+	return string([]rune(s)[:n-1]) + "…"
 }

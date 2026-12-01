@@ -502,7 +502,7 @@ var rules = []rule{
 		if n == 0 {
 			return nil
 		}
-		l := prodFirst(s.Objects.Unapproved, func(a, b Object) bool { return a.Count > b.Count })
+		l := prodFirst(s.Objects.Unapproved, mostCount)
 		return &firing{fmt.Sprintf("Investigate %s applied without approval: %s",
 			plural(n, "secret change", "secret changes"), names(l)), n, l}
 	}},
@@ -518,7 +518,7 @@ var rules = []rule{
 		if n == 0 {
 			return nil
 		}
-		l := prodFirst(s.Objects.Outside, func(a, b Object) bool { return a.Count > b.Count })
+		l := prodFirst(s.Objects.Outside, mostCount)
 		return &firing{fmt.Sprintf("Review %s outside Olympos: %s", plural(n, "change made", "changes made"),
 			names(l)), n, l}
 	}},
@@ -539,8 +539,7 @@ var rules = []rule{
 			plural(int64(len(l)), "database", "databases"), names(l)), int64(len(l)), l}
 	}},
 	{"B2", AreaBackups, false, func(s *Snapshot) *firing {
-		// Worst first: the longest gap against its RPO.
-		l := prodFirst(s.Objects.RPOMissed, func(a, b Object) bool { return a.Value/a.Limit > b.Value/b.Limit })
+		l := prodFirst(s.Objects.RPOMissed, worstGap)
 		if len(l) == 0 {
 			return nil
 		}
@@ -549,7 +548,7 @@ var rules = []rule{
 			plural(int64(len(l)), "database", "databases"), w.Name, hours(w.Value), hours(w.Limit)), int64(len(l)), l}
 	}},
 	{"B3", AreaBackups, false, func(s *Snapshot) *firing {
-		l := prodFirst(s.Objects.FailingJobs, func(a, b Object) bool { return a.Count > b.Count })
+		l := prodFirst(s.Objects.FailingJobs, mostCount)
 		if len(l) == 0 {
 			return nil
 		}
@@ -557,7 +556,7 @@ var rules = []rule{
 			int64(len(l)), l}
 	}},
 	{"S1", AreaSecurity, false, func(s *Snapshot) *firing {
-		l := prodFirst(s.Objects.FixableCVEs, func(a, b Object) bool { return a.Count > b.Count })
+		l := prodFirst(s.Objects.FixableCVEs, mostCount)
 		n := s.Current.Security.FixableCriticals.N
 		if len(l) == 0 || n == 0 {
 			return nil
@@ -579,7 +578,7 @@ var rules = []rule{
 			decimal(days, 0), decimal(target, 0)), 1, nil}
 	}},
 	{"S3", AreaSecurity, false, func(s *Snapshot) *firing {
-		l := prodFirst(s.Objects.ConfigMapCredentials, func(a, b Object) bool { return a.Count > b.Count })
+		l := prodFirst(s.Objects.ConfigMapCredentials, mostCount)
 		n := s.Current.Security.ConfigMapCredentials.N
 		if len(l) == 0 || n == 0 {
 			return nil
@@ -609,7 +608,7 @@ var rules = []rule{
 		return &firing{fmt.Sprintf("Remove approver roles from %s", plural(a.GuestApprovers.N, "guest", "guests")), a.GuestApprovers.N, nil}
 	}},
 	{"T1", AreaRuntime, false, func(s *Snapshot) *firing {
-		l := prodFirst(s.Objects.Unacknowledged, func(a, b Object) bool { return a.Count < b.Count }) // critical first
+		l := prodFirst(s.Objects.Unacknowledged, criticalFirst)
 		if len(l) == 0 {
 			return nil
 		}
@@ -643,7 +642,7 @@ var rules = []rule{
 			versions(l)), int64(len(l)), l}
 	}},
 	{"P2", AreaPlatform, false, func(s *Snapshot) *firing {
-		l := prodFirst(s.Objects.EOLSoon, func(a, b Object) bool { return a.Limit < b.Limit })
+		l := prodFirst(s.Objects.EOLSoon, soonestEOL)
 		if len(l) == 0 {
 			return nil
 		}
@@ -651,7 +650,7 @@ var rules = []rule{
 			lastEOL(l)), int64(len(l)), l}
 	}},
 	{"A1", AreaAvailability, false, func(s *Snapshot) *firing {
-		l := prodFirst(s.Objects.SLOMissed, func(a, b Object) bool { return a.Value < b.Value }) // worst first
+		l := prodFirst(s.Objects.SLOMissed, lowestValue)
 		if len(l) == 0 {
 			return nil
 		}
@@ -781,29 +780,67 @@ func owner(objects []Object) string {
 // order), then by name.
 func prodFirst(l []Object, less func(a, b Object) bool) []Object {
 	out := append([]Object(nil), l...)
-	sort.SliceStable(out, func(i, j int) bool {
-		a, b := out[i], out[j]
-		if a.Prod != b.Prod {
-			return a.Prod
-		}
-		if less != nil && less(a, b) != less(b, a) {
-			return less(a, b)
-		}
-		return a.Name < b.Name
-	})
+	sort.SliceStable(out, func(i, j int) bool { return prodBefore(out[i], out[j], less) })
 	return out
 }
+
+// prodBefore is prodFirst's order.
+func prodBefore(a, b Object, less func(a, b Object) bool) bool {
+	if a.Prod != b.Prod {
+		return a.Prod
+	}
+	if less != nil && less(a, b) != less(b, a) {
+		return less(a, b)
+	}
+	return a.Name < b.Name
+}
+
+// firstOf keeps the n objects of l that prodFirst(l, less) puts first, in
+// l's own order.
+func firstOf(l []Object, less func(a, b Object) bool, n int) []Object {
+	if len(l) <= n {
+		return l
+	}
+	idx := make([]int, len(l))
+	for i := range idx {
+		idx[i] = i
+	}
+	sort.SliceStable(idx, func(i, j int) bool { return prodBefore(l[idx[i]], l[idx[j]], less) })
+	keep := idx[:n]
+	sort.Ints(keep)
+	out := make([]Object, n)
+	for i, k := range keep {
+		out[i] = l[k]
+	}
+	return out
+}
+
+// The orders of the lists in their rules, after production first.
+var (
+	mostCount     = func(a, b Object) bool { return a.Count > b.Count }
+	criticalFirst = func(a, b Object) bool { return a.Count < b.Count } // Unacknowledged: Count 1 is critical
+	worstGap      = func(a, b Object) bool { return a.Value/a.Limit > b.Value/b.Limit }
+	soonestEOL    = func(a, b Object) bool { return a.Limit < b.Limit }
+	lowestValue   = func(a, b Object) bool { return a.Value < b.Value }
+)
 
 // MaxNames is how many names an action lists before "and N more".
 const MaxNames = 3
 
 // names lists the objects' names, at most MaxNames.
-func names(l []Object) string {
-	s := make([]string, len(l))
-	for i, o := range l {
+func names(l []Object) string { return namesOf(l, int64(len(l))) }
+
+// namesOf is names of a list cut from n objects: "a, b, c and 22 more".
+func namesOf(l []Object, n int64) string {
+	k := min(len(l), MaxNames)
+	s := make([]string, k)
+	for i, o := range l[:k] {
 		s[i] = o.Name
 	}
-	return capped(s)
+	if int64(k) >= n {
+		return list(s)
+	}
+	return strings.Join(s, ", ") + fmt.Sprintf(" and %d more", n-int64(k))
 }
 
 // capped lists at most MaxNames of s: "a, b and c", "a, b, c and 2 more".

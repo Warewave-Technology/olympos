@@ -73,6 +73,19 @@ func SequentialSHA256(ctx context.Context, o Object) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// ErrObjectNotFound is returned by Reader.Open for an object that does not
+// exist where its destination does: a deleted object, not storage that does
+// not answer or a share that is not mounted. The error's message is the
+// storage's own.
+var ErrObjectNotFound = errors.New("the object does not exist")
+
+// notFoundError marks a storage error as ErrObjectNotFound and keeps its
+// message and its cause.
+type notFoundError struct{ error }
+
+func (e notFoundError) Is(target error) bool { return target == ErrObjectNotFound }
+func (e notFoundError) Unwrap() error        { return e.error }
+
 // ErrObjectChanged is returned when the blob was replaced between opening it
 // and a later ranged read (the ETag no longer matches).
 var ErrObjectChanged = errors.New("the backup object changed while it was being read")

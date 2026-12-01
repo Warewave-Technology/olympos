@@ -80,9 +80,13 @@ first release); renumbering is not needed. Rules:
   database that already ran it never runs it again, so an edit reaches only new installs, and the two drift
   apart (a lab server once failed to start this way). Fix a merged migration with a new one. The same
   script fails when a file that exists on the base branch changed, or when a file of the latest `v*` tag
-  is not byte-identical on `HEAD`.
+  is not byte-identical on `HEAD`. The one exception is the `Down` section of a migration that is in no
+  release yet: `Down` is read from the binary when it runs, so every database gets the new one, and the
+  script allows a change that leaves the `Up` section byte-identical.
 - Every file has `-- +goose Up` and `-- +goose Down`. `Down` exists for development; production never
-  migrates down.
+  migrates down. A `Down` that would drop audit data refuses while that data exists (`RAISE EXCEPTION` in a
+  `DO` block, as 00038–00041 do for report runs, deliveries and `report-admin` grants), and deletes what goes
+  with what it drops, such as a sealed credential.
 - The server refuses to start on a schema newer than the binary (no downgrades); restore the dump taken
   before the upgrade instead.
 - Upgrade test (`e2e.yml`, job `upgrade`): install the latest `v*` release, create data, upgrade to `HEAD`,
@@ -109,7 +113,8 @@ writer, whose `SetTags` rewrites the tags of stored backups), sign-in and author
 `templates/config.yaml`, which settles the sign-in mode), the agent chart's RBAC templates (`clusterrole.yaml`, `bench.yaml`), or its runtime detection templates
 (`runtime.yaml`, the privileged Falco DaemonSet and the agent's Role; `_runtime-config.tpl`, what Falco emits and
 which runtime sockets it may use), or what a scheduled report holds and shows, which reaches people without an
-Olympos login (`internal/reports/collect.go`, `snapshot.go`, `summary.go`, `render.go`, `pdf.go` and `templates/`), and
+Olympos login (`internal/reports/collect.go`, `metrics.go`, which reads only the scope's metrics, `snapshot.go`,
+`summary.go`, `render.go`, `pdf.go` and `templates/`), and
 how a report is signed, archived and verified (`internal/reports/archive.go`, `archive_api.go`, the write-once trigger
 of `internal/store/migrations/00039_report_archive.sql`, and `deploy/bicep/keyvault.bicep`, which grants the
 server its signing keys), and who decides what a report covers (`internal/reports/scope.go`, the scope rule of

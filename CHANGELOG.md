@@ -11,7 +11,8 @@ All notable changes to this project are documented here. The format follows
 Scheduled reports for leadership: an executive summary, a backups and a security report per week, month or
 quarter, made by fixed rules from a daily rollup, signed with a new Key Vault key, archived (on S3 with Object
 Lock, locked for 7 years) and sent from the archive by email over SMTP and to Slack; and the new role
-`report-admin`. Release candidate: v0.6.0-rc.1.
+`report-admin`. Release candidate: v0.6.0-rc.1. The 14 findings of the independent security review are fixed:
+[docs/security-review-v0.6.md](docs/security-review-v0.6.md).
 
 ### Added
 - **Metrics rollup for scheduled reports** ([#105](https://github.com/Warewave-Technology/olympos/issues/105),
@@ -78,8 +79,53 @@ Lock, locked for 7 years) and sent from the archive by email over SMTP and to Sl
   `pnpm reports-tour` takes the screenshots of [Scheduled reports](docs/reports.md).
 
 ### Fixed
+- **Delivery fixes from the v0.6 security review** ([findings 1, 4, 5, 6, 12 and 13](docs/security-review-v0.6.md)),
+  before the first release candidate:
+  - *Settings › Email* asks for the SMTP password again when the server, port, encryption, username or private CA
+    changes: the stored password is never sent to another server.
+  - A mail server's reply that the database refused (a code outside 200–599, text cut inside a UTF-8 character)
+    made a delivery resend the report every hour. Replies are stored safely, each address is tried at most four
+    times (a Slack post eight), and a delivery event ends after ten attempts with `report.failed`.
+  - Report deliveries run apart from the notifications, outside any database transaction, so a slow mail server
+    or Slack delays no alert.
+  - Only a `report-admin` (or `admin`) with scope `all` is offered the local users as recipients; anyone else types
+    an exact address.
+  - Recipients with `%`, `!` or a source route, and report names with Unicode format characters or line and
+    paragraph separators, are refused. *Send test to me* shows a `report-admin` the reply code and a generic text.
+    `report.failed` names no address: it carries how many failed, with their reply codes.
+  - **Slack channels that may carry reports** are an admin's choice: *May carry reports* in *Settings ›
+    Notifications* (`reports` on `/api/v1/notifications/channels`, admins with scope `all` only; migration 00042).
+    The editor offers only those, and a post is checked again before it is sent. A posted report stays in Slack
+    under its retention ([Slack and its retention](docs/reports.md#slack-and-its-retention)).
+- **Scheduled reports hold their scope's clusters only, and their work is bounded** (the v0.6 security review,
+  [docs/security-review-v0.6.md](docs/security-review-v0.6.md), findings 2, 3, 7, 9 and 14). A report narrowed
+  from a wider scope no longer shows the wider scope's clusters in its *vs previous* figures, and an image is
+  named as the report's own clusters reference it, not by another team's registry and tag. The collector reads
+  only the scope's metrics, and the open critical CVEs only on the periods' ends, so a team's report no longer
+  costs memory for the rest of the install. Previews run two at once, for 30 seconds each. A collection that
+  stops the server now counts as an attempt, so the run fails after 5 instead of starting again on every leader.
+  `report.json` lists at most 25 of each kind of object, with the totals (snapshot schema 2, template version
+  2: reports made before read and render as they did). New config keys `reports.maxDefinitions` (200) and
+  `reports.maxDefinitionsPerOwner` (25).
 - The advisory lock of the local-accounts job (`LockLocalUsers`) was missing from the key uniqueness check;
   the check now also fails on a lock constant left out of it.
+
+### Security
+- **Findings 8, 10 and 11 of the [v0.6 security review](docs/security-review-v0.6.md)**.
+  - The security model now says what the append-only triggers do not bind: the server's role owns the tables, so
+    a compromised server can disable a trigger and rewrite the audit trail or a report's row, and make Olympos show
+    a forged report; locked archive objects and backups still keep the originals
+    ([What the triggers do not bind](docs/security-model.md#what-the-triggers-do-not-bind)). A new optional
+    hardening runs the migrations as an owner role and the server as a role with row privileges only
+    ([install › A server role that owns no table](docs/install.md#a-server-role-that-owns-no-table-optional),
+    `deploy/postgres/server-role.sql`); it needs an external PostgreSQL or the systemd install, and a migration
+    step on every upgrade.
+  - A deleted `report.json`, `report.pdf`, manifest or signature of an archived report is refused like a changed
+    one: nothing is shown, `report.verification_failed` goes out and its delivery fails instead of retrying.
+    Storage or Key Vault that does not answer is still a 503, and delivery waits.
+  - The down-migrations of 00038, 00039 and 00041 refuse while report runs exist (and 00041's while an outbox
+    event ended failed), so they no longer drop runs, signed manifests or deliveries, or rewrite failed events as
+    delivered; 00041's down deletes the sealed SMTP password with `email_settings`.
 
 ### Upgrade notes
 - The server image grows by about 55 MB (amd64) and each package by about 25 MB, for Typst. A systemd install
@@ -111,6 +157,9 @@ Lock, locked for 7 years) and sent from the archive by email over SMTP and to Sl
 - Migration 00041 adds `report_deliveries`, `email_settings` and the delivery columns. The reports made before it
   are not delivered. `report.failed` is routed to every channel that gets `backup.failed`, `smtp.config_changed` to
   every channel that gets `grant.changed`; `report.sent` has no route.
+- **Mark the Slack channels that may carry reports** (migration 00042): in *Settings › Notifications*, tick *May
+  carry reports* on each (admins with scope `all`). No channel carries reports until it is marked, and a post to an
+  unmarked channel fails at send time with `report.failed`.
 
 ## [0.5.0] - 2026-11-30
 

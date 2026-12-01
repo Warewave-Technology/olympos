@@ -22,7 +22,10 @@ import (
 
 // API serves /notifications/channels and /notifications/routes. Reads are
 // open to every role; writes need operator with scope "all" (channels and
-// routes are global objects).
+// routes are global objects). Whether a channel may carry reports, and the
+// Slack ID of one that does, are an admin's (with scope all), as the
+// allowed recipient domains are for email (security review v0.6, finding
+// 13).
 type API struct {
 	DB    *store.DB
 	Log   *slog.Logger
@@ -53,7 +56,10 @@ type ChannelView struct {
 	Name           string    `json:"name"`
 	SlackChannelID string    `json:"slack_channel_id"`
 	Routes         []string  `json:"routes"`
-	CreatedAt      time.Time `json:"created_at"`
+	// Reports: the channel may carry scheduled reports (their summary and
+	// PDF), which an admin decides.
+	Reports   bool      `json:"reports"`
+	CreatedAt time.Time `json:"created_at"`
 	// Last delivery attempt to the channel (F10); nil = not yet.
 	LastDeliveryAt    *time.Time `json:"last_delivery_at"`
 	LastDeliveryOK    *bool      `json:"last_delivery_ok"`
@@ -64,6 +70,7 @@ type ChannelView struct {
 type ChannelInput struct {
 	Name           *string `json:"name"`
 	SlackChannelID *string `json:"slack_channel_id"`
+	Reports        *bool   `json:"reports"`
 }
 
 // RouteView is one event type with its channels.
@@ -85,7 +92,14 @@ func SlackChannelID(s string) bool { return slackChannelRe.MatchString(s) }
 
 func canWrite(r *http.Request) bool { return httpx.Subject(r).CanGlobal(authz.PermOperate) }
 
-const channelSelect = `SELECT c.id, c.kind, c.name, c.slack_channel_id, c.created_at, c.last_delivery_at, c.last_delivery_ok, c.last_delivery_error,
+// canReports: the caller may decide which channels carry reports.
+func canReports(r *http.Request) bool { return httpx.Subject(r).CanGlobal(authz.PermAdmin) }
+
+// reportsRefusal answers a change of the reports mark, or of the Slack ID of
+// a channel that carries reports, by a caller who is not an admin.
+const reportsRefusal = "which channels carry reports, and their Slack IDs, need admin with scope all"
+
+const channelSelect = `SELECT c.id, c.kind, c.name, c.slack_channel_id, c.reports, c.created_at, c.last_delivery_at, c.last_delivery_ok, c.last_delivery_error,
 	COALESCE(array_agg(r.event_type ORDER BY r.event_type) FILTER (WHERE r.event_type IS NOT NULL), '{}')
 	FROM notification_channels c LEFT JOIN notification_routes r ON r.channel_id = c.id`
 
@@ -94,7 +108,7 @@ func scanChannels(rows pgx.Rows) ([]ChannelView, error) {
 	out := []ChannelView{}
 	for rows.Next() {
 		var c ChannelView
-		if err := rows.Scan(&c.ID, &c.Kind, &c.Name, &c.SlackChannelID, &c.CreatedAt, &c.LastDeliveryAt, &c.LastDeliveryOK, &c.LastDeliveryError, &c.Routes); err != nil {
+		if err := rows.Scan(&c.ID, &c.Kind, &c.Name, &c.SlackChannelID, &c.Reports, &c.CreatedAt, &c.LastDeliveryAt, &c.LastDeliveryOK, &c.LastDeliveryError, &c.Routes); err != nil {
 			return nil, err
 		}
 		out = append(out, c)
@@ -176,15 +190,20 @@ func (a *API) createChannel(w http.ResponseWriter, r *http.Request) {
 		httpx.FieldErrors(w, "invalid channel", f)
 		return
 	}
+	reports := in.Reports != nil && *in.Reports
+	if reports && !canReports(r) {
+		httpx.Forbidden(w, reportsRefusal)
+		return
+	}
 	var out ChannelView
 	err := store.Tx(r.Context(), a.DB, func(tx pgx.Tx) error {
 		var id uuid.UUID
-		if err := tx.QueryRow(r.Context(), `INSERT INTO notification_channels (kind, slack_channel_id, name) VALUES ('slack', $1, $2) RETURNING id`,
-			sid, name).Scan(&id); err != nil {
+		if err := tx.QueryRow(r.Context(), `INSERT INTO notification_channels (kind, slack_channel_id, name, reports) VALUES ('slack', $1, $2, $3) RETURNING id`,
+			sid, name, reports).Scan(&id); err != nil {
 			return err
 		}
 		if err := httpx.Record(r, tx, "notification.channel.created", "notification_channel", id.String(), nil,
-			map[string]any{"name": name, "slack_channel_id": sid}); err != nil {
+			map[string]any{"name": name, "slack_channel_id": sid, "reports": reports}); err != nil {
 			return err
 		}
 		var err error
@@ -219,17 +238,25 @@ func (a *API) patchChannel(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		name, sid := cur.Name, cur.SlackChannelID
+		name, sid, reports := cur.Name, cur.SlackChannelID, cur.Reports
 		if in.Name != nil {
 			name = strings.TrimSpace(*in.Name)
 		}
 		if in.SlackChannelID != nil {
 			sid = strings.TrimSpace(*in.SlackChannelID)
 		}
+		if in.Reports != nil {
+			reports = *in.Reports
+		}
 		if fields = validateChannel(name, sid); len(fields) > 0 {
 			return errInvalid
 		}
-		if _, err := tx.Exec(r.Context(), `UPDATE notification_channels SET name = $2, slack_channel_id = $3 WHERE id = $1`, id, name, sid); err != nil {
+		// Moving a channel that carries reports moves where reports go.
+		if (reports != cur.Reports || (cur.Reports && sid != cur.SlackChannelID)) && !canReports(r) {
+			return errReportsRefused
+		}
+		if _, err := tx.Exec(r.Context(), `UPDATE notification_channels SET name = $2, slack_channel_id = $3, reports = $4 WHERE id = $1`,
+			id, name, sid, reports); err != nil {
 			return err
 		}
 		details := map[string]any{}
@@ -238,6 +265,9 @@ func (a *API) patchChannel(w http.ResponseWriter, r *http.Request) {
 		}
 		if sid != cur.SlackChannelID {
 			details["slack_channel_id"] = map[string]string{"from": cur.SlackChannelID, "to": sid}
+		}
+		if reports != cur.Reports {
+			details["reports"] = map[string]bool{"from": cur.Reports, "to": reports}
 		}
 		if err := httpx.Record(r, tx, "notification.channel.updated", "notification_channel", id.String(), nil, details); err != nil {
 			return err
@@ -250,6 +280,8 @@ func (a *API) patchChannel(w http.ResponseWriter, r *http.Request) {
 		httpx.NotFound(w)
 	case errors.Is(err, errInvalid):
 		httpx.FieldErrors(w, "invalid channel", fields)
+	case errors.Is(err, errReportsRefused):
+		httpx.Forbidden(w, reportsRefusal)
 	case err != nil:
 		httpx.Internal(w, r, a.Log, err)
 	default:
@@ -257,7 +289,10 @@ func (a *API) patchChannel(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-var errInvalid = errors.New("invalid input")
+var (
+	errInvalid        = errors.New("invalid input")
+	errReportsRefused = errors.New(reportsRefusal)
+)
 
 func (a *API) deleteChannel(w http.ResponseWriter, r *http.Request) {
 	if !canWrite(r) {
