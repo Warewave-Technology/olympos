@@ -1,12 +1,10 @@
 package localauth
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"image/png"
 	"strings"
 	"time"
 
@@ -185,16 +183,28 @@ func (s *Service) SetupTOTP(ctx context.Context, claim string) (TOTPEnrollment, 
 		return TOTPEnrollment{}, err
 	}
 	uri := TOTPURI(secret, "Olympos", st.Username+"@"+hostOf(s.Cfg.PublicURL))
-	code, err := qr.Encode(uri, qr.M)
+	img, err := qrPNG(uri)
 	if err != nil {
 		return TOTPEnrollment{}, err
 	}
-	code.Scale = 6
-	var buf bytes.Buffer
-	if err := png.Encode(&buf, code.Image()); err != nil {
-		return TOTPEnrollment{}, err
+	return TOTPEnrollment{Key: TOTPKey(secret), URI: uri, QRPNG: "data:image/png;base64," + base64.StdEncoding.EncodeToString(img)}, nil
+}
+
+// qrScale is the pixels per QR module: a 49-module code (an otpauth URI)
+// is 342 px with its quiet zone, sharp when the page shows it at 200 px.
+const qrScale = 6
+
+// qrPNG is the QR code of uri as a PNG, scaled and with the 4-module quiet
+// zone. It uses the library's own encoder: its Image's Bounds are scaled but
+// its At is not, so encoding Image drew the code at 1 px per module in the
+// corner of an otherwise white image, too small to scan.
+func qrPNG(uri string) ([]byte, error) {
+	code, err := qr.Encode(uri, qr.M)
+	if err != nil {
+		return nil, err
 	}
-	return TOTPEnrollment{Key: TOTPKey(secret), URI: uri, QRPNG: "data:image/png;base64," + base64.StdEncoding.EncodeToString(buf.Bytes())}, nil
+	code.Scale = qrScale
+	return code.PNG(), nil
 }
 
 func setupAAD(tokenHMAC string) []byte { return []byte("local_setup_tokens:" + tokenHMAC) }
