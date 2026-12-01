@@ -134,8 +134,6 @@ export interface ThresholdRow {
   types: ReportType[];
   watch: { key: keyof ReportThresholds; prefix: string; unit: string; step: number } | { text: string };
   act: { key: keyof ReportThresholds; prefix: string; unit: string; step: number } | { text: string };
-  /** The Runtime rules: approved provisionally, reviewed again before v0.6 ships. */
-  provisional?: boolean;
 }
 
 export const THRESHOLD_ROWS: ThresholdRow[] = [
@@ -154,22 +152,31 @@ export const THRESHOLD_ROWS: ThresholdRow[] = [
     watch: { key: 'availability_watch', prefix: '<', unit: '%', step: 0.01 },
     act: { text: 'a scenario below its own SLO' },
   },
-  { area: 'Security', metric: 'Critical CVE MTTR', types: ['executive', 'security'], watch: { key: 'cve_mttr_watch_days', prefix: '>', unit: 'days', step: 0.5 }, act: { key: 'cve_mttr_act_days', prefix: '>', unit: 'days', step: 0.5 } },
+  { area: 'Security', metric: 'Critical CVE MTTR (or the oldest open one, when none was fixed)', types: ['executive', 'security'], watch: { key: 'cve_mttr_watch_days', prefix: '>', unit: 'days', step: 0.5 }, act: { key: 'cve_mttr_act_days', prefix: '>', unit: 'days', step: 0.5 } },
+  { area: 'Security', metric: 'Open critical CVEs with a fix not deployed', types: ['executive', 'security'], watch: { key: 'cve_fixable_watch', prefix: '≥', unit: 'CVEs', step: 1 }, act: { text: '—' } },
+  { area: 'Security', metric: 'Credentials in ConfigMaps', types: ['executive', 'security'], watch: { key: 'configmap_credentials_watch', prefix: '≥', unit: 'credentials', step: 1 }, act: { text: '—' } },
+  { area: 'Security', metric: 'Production namespaces without default-deny', types: ['executive', 'security'], watch: { key: 'no_default_deny_watch', prefix: '≥', unit: 'namespaces', step: 1 }, act: { text: '—' } },
+  { area: 'Security', metric: 'Stale grants and guest approvers (all-cluster reports)', types: ['executive', 'security'], watch: { key: 'stale_access_watch', prefix: '≥', unit: '', step: 1 }, act: { text: '—' } },
   {
     area: 'Runtime',
     metric: 'Median time to acknowledge',
     types: ['executive', 'security'],
     watch: { key: 'runtime_tta_watch_hours', prefix: '>', unit: 'h', step: 1 },
     act: { key: 'runtime_tta_act_hours', prefix: '>', unit: 'h', step: 1 },
-    provisional: true,
   },
   {
     area: 'Runtime',
-    metric: 'Sensors not running · critical or high incidents not acknowledged',
+    metric: 'Sensors down over 1 h · critical or high open over 4 h and not acknowledged at period end',
     types: ['executive', 'security'],
     watch: { key: 'runtime_sensors_watch', prefix: '≥', unit: 'sensors', step: 1 },
     act: { key: 'runtime_unacked_act', prefix: '≥', unit: 'incidents', step: 1 },
-    provisional: true,
+  },
+  {
+    area: 'Runtime',
+    metric: 'Incidents that went quiet without being acknowledged',
+    types: ['executive', 'security'],
+    watch: { key: 'runtime_unattended_high_watch', prefix: '≥', unit: 'critical or high', step: 1 },
+    act: { key: 'runtime_unattended_critical_act', prefix: '≥', unit: 'critical', step: 1 },
   },
   { area: 'Platform', metric: 'Clusters near or past end of life', types: ['executive'], watch: { key: 'eol_soon_watch', prefix: '≥', unit: 'within 90 days', step: 1 }, act: { key: 'past_eol_act', prefix: '≥', unit: 'past EOL', step: 1 } },
   {

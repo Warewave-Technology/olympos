@@ -20,8 +20,9 @@ These change or settle parts of the spec below. Where they conflict, they win. T
    computes the Runtime metric of §5 (incidents opened in the period by severity, median time to acknowledge);
    milestone C adds the Runtime row of the area table and the Runtime rules T1–T3. The four KPI tiles stay as
    they are, *Restore-tested · 90 d* included: there is no Runtime tile [decided, 2026-11-30]. The Runtime
-   status rules and T1–T3 are approved, provisionally [owner, 2026-11-30]: the owner reviews them in detail
-   before the release ([*The rules*](#status-and-top-actions-the-rules-milestone-c-as-built)).
+   status rules and T1–T3, approved provisionally on 2026-11-30, are **decided [owner, 2026-12-01]** after the
+   rc.1 lab test, with the Security conditions, incidents closed without being acknowledged and the grace at
+   period end of [*The rules*](#status-and-top-actions-the-rules-milestone-c-as-built).
 3. **"CIS score" is kube-bench [decided]**, the CIS benchmark Olympos already runs per node. A kubescape
    *posture score* can be added later, under its own name.
 4. **Email by SMTP, not Microsoft Graph [decided].** This replaces §7.1. Slack and the archive ship first; email
@@ -46,8 +47,8 @@ These change or settle parts of the spec below. Where they conflict, they win. T
 5. **No live "test send as a second mailbox" check [decided]**, and no `Mail.Send` scoping: it is not needed
    with SMTP. A check that sends real email when it fails would reach someone.
 6. **Top actions come from the rule table below [decided, 2026-11-30]**: the area order, 14 days for *Act* and
-   process actions owned by a team settle its open points. The Runtime rules are approved, provisionally
-   (decision 2).
+   process actions owned by a team settle its open points. The Security and Runtime rules are decided
+   (decision 2, 2026-12-01).
 7. **Archive and immutability.** Since #79 (v0.4.0), immutability is the storage owner's choice. The per-object
    locks planned for v0.5 are the way to keep a report unchangeable for its tier, the new `report` tier (default
    7 years). Without them a report is kept by a lifecycle rule only, and the docs say so. The tier needs its
@@ -166,7 +167,7 @@ What milestone C computes the report snapshot from. Code: `internal/reports` (`C
     approver is a guest with an active `vault-approver` or `admin` grant.
   - *Runtime incidents* count by the day Olympos opened them. The time to acknowledge runs from the opening to
     the acknowledgement, or to the resolve by a person who did not acknowledge; an incident resolved because it
-    went quiet has none.
+    went quiet has none, and counts as *closed without being acknowledged* when nobody acknowledged it (template 3).
   - *EOL* uses the built-in table (`inventory.EOL`) at period end; *within 90 days* is of period end.
 - **Teams (decision 14).** Results group by the cluster's `team` label; a cluster without one is
   *Unassigned*. The agent does not report namespace labels, so B does not use them.
@@ -190,17 +191,37 @@ off.
 | Backups | backup run success < 99 % | < 97 % |
 | Recoverability | > 0 covered backups not restore-tested in 90 days | > 20 % of the covered backups |
 | Availability | customer-facing availability < 99.95 % | a customer-facing scenario below its own SLO target |
-| Security | critical CVE MTTR > 5 days | > 7 days |
-| Runtime **[approved, provisional]** | ≥ 1 sensor not running since before period end, or median time to acknowledge > 4 h | ≥ 1 critical or high incident open and not acknowledged at period end, or median time to acknowledge > 24 h |
+| Security **[decided, 2026-12-01]** | critical CVE MTTR > 5 days; or ≥ 1 open critical CVE with a fix, ≥ 1 credential in a ConfigMap, ≥ 1 production namespace without default-deny, or ≥ 1 stale grant or guest approver (all-cluster reports) | critical CVE MTTR > 7 days |
+| Runtime **[decided, 2026-12-01]** | ≥ 1 sensor not running for more than 1 h at period end, ≥ 1 critical or high incident closed without being acknowledged, or median time to acknowledge > 4 h | ≥ 1 critical or high incident open for more than 4 h and not acknowledged at period end, ≥ 1 critical incident closed without being acknowledged, or median time to acknowledge > 24 h |
 | Platform | ≥ 1 cluster reaching end of life within 90 days | ≥ 1 cluster past end of life |
 | Change control | ≥ 1 change made outside Olympos | ≥ 1 applied change without a second-person approval, or ≥ 1 break-glass restore |
 
 Two readings of §6 that the spec left open:
 - **Availability *Act* "< SLO"** is per scenario: a customer-facing scenario whose availability is below its own
   `slo_target`. The fleet's availability is compared with the Watch threshold only.
-- **Security with no CVE fixed [approved, provisional].** MTTR has no value when no critical CVE was resolved in the
+- **Security with no CVE fixed [decided, 2026-12-01].** MTTR has no value when no critical CVE was resolved in the
   period, which would show a fleet whose criticals are never fixed as *On track*. The age at period end of the
   oldest open critical CVE is then compared with the same thresholds.
+
+Three more rules, decided with the owner on 2026-12-01 after the rc.1 lab test:
+- **Fixes not deployed and hygiene make Security Watch.** The time rules alone missed two cases. A CVE's age
+  counts from when Olympos first saw it, so a fleet whose criticals all appeared this week, or a new install,
+  is *On track* however many have a fix (the rc.1 lab: 18 open, 15 with a fix, the oldest 0 days old, and S1
+  silent). And S3–S5 fire only when the area is *Watch* or *Act*, which the CVE times alone decided. So each of
+  open critical CVEs with a fix, credentials in ConfigMaps, production namespaces without default-deny, and stale
+  grants or guest approvers makes Security at least *Watch* at its threshold (default 1; 0 turns it off). *Act*
+  stays the time rule. When one of them alone makes the area *Watch*, the first in that order is the headline.
+- **Incidents closed without being acknowledged.** An incident goes quiet and resolves after 24 hours without
+  events. One nobody acknowledged has no time to acknowledge and is not open at period end, so a team that
+  ignored every incident looked *On track*. Critical and high incidents that went quiet in the period without
+  an acknowledgement now count: ≥ 1 critical is *Act*, ≥ 1 critical or high *Watch* (each a threshold), and T1 lists them.
+- **Grace at period end.** A report is made right after its period, so the state at period end catches what
+  just happened: an incident opened minutes before it, a sensor restarting. An incident counts as open and not
+  acknowledged at period end once open for more than 4 hours (`UnackedGrace`, the default *Watch* time to
+  acknowledge, fixed: it does not follow the threshold), a sensor as not running once down for more than 1 hour (`SensorGrace`).
+
+The thresholds, T1–T3's texts and their owners stay as they were. These rules are template 3: a report made
+before keeps the status, headline and actions it was made with.
 
 The status-by-area table lists the areas in the order of spec §2: Backups, Recoverability, Availability, Security,
 Runtime, Platform, Change control. A backups report has the first two, a security report Security, Runtime and
@@ -261,9 +282,10 @@ vaults, not the secrets.
 | S3 | Security | credentials in ConfigMaps open at period end | "Move {n} credentials out of ConfigMaps: {namespaces}" | team |
 | S4 | Security | production namespaces without default-deny | "Add default-deny NetworkPolicies to {n} production namespaces: {names}" | team |
 | S5 | Security | stale grants not revoked, or guests holding approver roles | "Revoke {n} stale grants" / "Remove approver roles from {n} guests" | process |
-| T1 **[approved, provisional]** | Runtime | critical or high incidents open and not acknowledged at period end | "Acknowledge {n} critical or high runtime incidents open at period end: {workloads}", critical first | team |
-| T2 **[approved, provisional]** | Runtime | sensors not running since before period end | "Restore {n} runtime sensors on {nodes}" | team |
-| T3 **[approved, provisional]** | Runtime | median time to acknowledge over the Watch threshold | "Runtime incidents take {tta} to acknowledge (median) against a target of {target}: review the on-call process" | process |
+| T1 **[decided, 2026-12-01]** | Runtime | critical or high incidents open for more than 4 h and not acknowledged at period end | "Acknowledge {n} critical or high runtime incidents open at period end: {workloads}", critical first | team |
+| T1 **[decided, 2026-12-01]** | Runtime | critical or high incidents that closed (went quiet) in the period without being acknowledged | "Review {n} critical or high runtime incidents that closed without being acknowledged: {workloads}", critical first | team |
+| T2 **[decided, 2026-12-01]** | Runtime | sensors not running for more than 1 h at period end | "Restore {n} runtime sensors on {nodes}" | team |
+| T3 **[decided, 2026-12-01]** | Runtime | median time to acknowledge over the Watch threshold | "Runtime incidents take {tta} to acknowledge (median) against a target of {target}: review the on-call process" | process |
 | P1 | Platform | clusters past Kubernetes end of life | "Upgrade {n} clusters off Kubernetes {versions} (end of life)" | team |
 | P2 | Platform | clusters reaching end of life within 90 days | "Plan upgrades of {n} clusters reaching end of life by {date}" | team |
 | A1 | Availability | customer-facing scenarios below their SLO | "Investigate {scenario} on {clusters}: {availability} against an SLO of {slo}", the worst, and "(and N more scenarios)" | team of the scenario's clusters |
@@ -335,6 +357,12 @@ Code: `internal/reports` (`period.go`, `scheduler.go`, `collect.go`, `snapshot.g
   the rest is. A schema 1 snapshot is still read, and renders with `templates/v1/` as before (checked against the
   version 1 golden files). The *vs previous* figures reuse the previous run's snapshot only when its scope
   selector and type are the definition's.
+- **Version 3 (the rules decided on 2026-12-01).** Snapshot schema 3 adds the incidents closed without being
+  acknowledged (`unattended_critical`, `unattended_high`, `objects.unattended`) and the new threshold keys; the
+  summary follows the rules above. The templates of version 3 are those of version 2 with the definitions
+  updated and the thresholds table's new rows (smaller in the PDF, so the page still fits). A schema 2 snapshot
+  renders exactly as before, with the summary it was made with (checked against stored version 2 snapshots and
+  their golden files).
 - **Not in the mockups' data.** Storage, egress estimate and median backup duration (backups page) and high CVEs
   (security trend) are not in `metrics_daily`; the pages leave them out until a rollup source adds them.
 - **No API yet.** `reports.RenderRun` renders a stored run for tests; the archive view (E) and the UI (F) add the
@@ -486,7 +514,7 @@ the run-time check in `scheduler.go`), `internal/authz` (the role), migration `0
   period, signature, archive, View / PDF / Retry archive). The editor follows the mockup: type cards with
   Availability and Platform as *Later*, name, process owner, scope chips with the live count (from the clusters
   the user can read), cadence, day, time, time zone, the covered period and the next report (computed in the
-  browser as the server does), the thresholds of the type's areas (Runtime marked provisional), the archive
+  browser as the server does), the thresholds of the type's areas, the archive
   destination, and *Preview* in a dialog. The archived view asks the view endpoint first and shows *Signature
   verified* from its headers, then frames the same endpoint with `sandbox` (the SPA's own CSP would block the
   report's inline styles in a `srcdoc`); the server's page allows framing by Olympos only. Recipients, email and

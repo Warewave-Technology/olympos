@@ -18,9 +18,12 @@ import (
 // renders to. Both are stored in it, and a stored snapshot renders with the
 // templates of its version. Schema 2 caps the object lists (MaxObjects) and
 // adds their totals; a schema 1 snapshot, without totals, is still read.
+// Schema 3 and template 3 add the Security and Runtime conditions decided on
+// 2026-12-01 (thresholds.go) and the incidents that closed without being
+// acknowledged; older snapshots keep the summary they were made with.
 const (
-	SnapshotSchema  = 2
-	TemplateVersion = "2"
+	SnapshotSchema  = 3
+	TemplateVersion = "3"
 )
 
 // MaxObjects is how many objects each list of a snapshot keeps: more than
@@ -229,11 +232,16 @@ type RuntimeFacts struct {
 	MedianTTASeconds float64 `json:"median_tta_seconds"`
 	Acknowledged     int64   `json:"acknowledged"`
 	// Unacknowledged are the critical and high incidents open and not
-	// acknowledged at period end.
+	// acknowledged at period end, opened more than UnackedGrace before it.
 	Unacknowledged CountFact `json:"unacknowledged"`
+	// UnattendedCritical and UnattendedHigh are the incidents of that
+	// severity that went quiet in the period (resolved after 24 h without
+	// events) without anyone acknowledging them.
+	UnattendedCritical int64 `json:"unattended_critical"`
+	UnattendedHigh     int64 `json:"unattended_high"`
 	// Sensors and SensorsNotRunning count the nodes' sensors, and those not
-	// running since before period end, when the report is made (Olympos
-	// keeps each sensor's current state only).
+	// running since more than SensorGrace before period end, when the report
+	// is made (Olympos keeps each sensor's current state only).
 	Sensors           int64 `json:"sensors"`
 	SensorsNotRunning int64 `json:"sensors_not_running"`
 }
@@ -339,6 +347,9 @@ type Objects struct {
 	Unacknowledged []Object `json:"unacknowledged"`
 	// SensorsDown: a node, Detail its sensor's state.
 	SensorsDown []Object `json:"sensors_down"`
+	// Unattended: a workload, as Unacknowledged, of the critical and high
+	// incidents that went quiet in the period without being acknowledged.
+	Unattended []Object `json:"unattended"`
 	// Totals are the lists' lengths before they were cut at MaxObjects.
 	Totals ObjectTotals `json:"totals"`
 }
@@ -360,6 +371,7 @@ type ObjectTotals struct {
 	Outside              int64 `json:"outside"`
 	Unacknowledged       int64 `json:"unacknowledged"`
 	SensorsDown          int64 `json:"sensors_down"`
+	Unattended           int64 `json:"unattended"`
 }
 
 // total is a list's length before it was cut: its total, or (a schema 1

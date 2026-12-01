@@ -80,7 +80,7 @@ dl{margin:0;font-size:11.5px;line-height:1.5}dt{font-weight:600;margin-top:8px}d
 <tr><td class="mono">edge-1</td><td class="num">71 %</td><td class="num">—</td></tr>
 </tbody></table>
 </div>
-<div class="foot"><span>Monthly · All clusters (1 cluster) · generated Dec 01 2026 08:00 Europe/Istanbul</span><span class="mono">UTC days 2026-11-01 to 2026-11-30 · template 2</span><span>Page 1 of 2</span></div>
+<div class="foot"><span>Monthly · All clusters (1 cluster) · generated Dec 01 2026 08:00 Europe/Istanbul</span><span class="mono">UTC days 2026-11-01 to 2026-11-30 · template 3</span><span>Page 1 of 2</span></div>
 </div>
 
 <div class="pg">
@@ -100,7 +100,7 @@ dl{margin:0;font-size:11.5px;line-height:1.5}dt{font-weight:600;margin-top:8px}d
 <dt>CIS score</dt><dd>The mean kube-bench score (passed ÷ (passed + failed) checks) of each cluster's latest run in the period.</dd>
 <dt>Secret changes approved</dt><dd>Applied change requests with a second-person approval ÷ applied changes, changes found outside Olympos included.</dd>
 <dt>Access review</dt><dd>People with active grants at period end, grants added and removed in the period, stale grants and guests with approver roles. All-cluster reports only.</dd>
-<dt>Runtime incidents</dt><dd>Incidents opened in the period by severity, and the median time to acknowledge. Sensors are counted as they are when the report is made.</dd>
+<dt>Runtime incidents</dt><dd>Incidents opened in the period by severity, and the median time to acknowledge. Open at period end: open over 4 h and not acknowledged. Closed unacknowledged: went quiet (24 h without events) before anyone acknowledged it. Sensors as they are when the report is made, once down for an hour.</dd>
 <dt>End of life</dt><dd>A cluster's Kubernetes minor version past its upstream end of life at period end; "within 90 days" is of period end.</dd>
 <dt>Owners and due dates</dt><dd>An action's owner is the team label of the affected clusters (the team with the most, "+N teams" for the others, "Unassigned" without a label); process actions go to the report's process owner. Act actions are due 14 days after the period; Watch actions by the next report.</dd>
 </dl>
@@ -113,15 +113,17 @@ dl{margin:0;font-size:11.5px;line-height:1.5}dt{font-weight:600;margin-top:8px}d
 <tr><td>Backups: run success</td><td>below 99.0 %</td><td>below 97.0 %</td></tr>
 <tr><td>Recoverability: backups not restore-tested in 90 days</td><td>more than 0</td><td>more than 20 % of covered</td></tr>
 <tr><td>Availability: customer-facing</td><td>below 99.95 %</td><td>a scenario below its SLO</td></tr>
-<tr><td>Security: critical CVE MTTR (or oldest open, when none fixed)</td><td>over 5.0 d</td><td>over 7.0 d</td></tr>
-<tr><td>Runtime: critical or high incidents not acknowledged at period end</td><td>—</td><td>at least 1</td></tr>
-<tr><td>Runtime: sensors not running</td><td>at least 1</td><td>—</td></tr>
-<tr><td>Runtime: median time to acknowledge</td><td>over 4 h</td><td>over 24 h</td></tr>
+<tr><td>Security: critical CVE MTTR (or oldest open, when none fixed)</td><td>over 5.0 d</td><td>over 7.0 d</td></tr>
+<tr><td>Security: fixable CVEs · ConfigMap credentials · no default-deny (production) · stale access</td><td>at least 1 each</td><td>—</td></tr>
+<tr><td>Runtime: critical or high unacknowledged at period end, open over 4 h</td><td>—</td><td>at least 1</td></tr>
+<tr><td>Runtime: incidents closed unacknowledged</td><td>at least 1 critical or high</td><td>at least 1 critical</td></tr>
+<tr><td>Runtime: sensors down over 1 h</td><td>at least 1</td><td>—</td></tr>
+<tr><td>Runtime: median time to acknowledge</td><td>over 4 h</td><td>over 24 h</td></tr>
 <tr><td>Platform: clusters</td><td>at least 1 reaching end of life in 90 days</td><td>at least 1 past end of life</td></tr>
 <tr><td>Change control</td><td>at least 1 change outside Olympos</td><td>at least 1 unapproved change or break-glass restore</td></tr>
 </tbody></table>
 </div>
-<div class="foot"><span>Monthly · All clusters (1 cluster) · generated Dec 01 2026 08:00 Europe/Istanbul</span><span class="mono">UTC days 2026-11-01 to 2026-11-30 · template 2</span><span>Page 2 of 2</span></div>
+<div class="foot"><span>Monthly · All clusters (1 cluster) · generated Dec 01 2026 08:00 Europe/Istanbul</span><span class="mono">UTC days 2026-11-01 to 2026-11-30 · template 3</span><span>Page 2 of 2</span></div>
 </div>
 
 </body>

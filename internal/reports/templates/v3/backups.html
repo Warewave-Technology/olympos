@@ -1,0 +1,25 @@
+{{define "backups"}}<div class="pg">
+{{template "head" .PageHead}}
+{{template "kpis" .KPIs}}
+<div>
+<div class="h2">Needs attention</div>
+{{if .Attention}}<table class="tab">
+<thead><tr><th>Database</th><th>Cluster</th><th>Issue</th><th style="width: 80px">Target RPO</th><th style="width: 100px">Worst gap</th></tr></thead>
+<tbody>{{range .Attention}}
+<tr><td class="mono">{{.Database}}</td><td class="mono">{{.Cluster}}</td><td>{{.Issue}}</td><td class="mono">{{.RPO}}</td><td class="mono{{if .GapBad}} bad{{end}}">{{.Gap}}</td></tr>{{end}}
+</tbody></table>
+{{with .More}}<div class="sub">{{.}}</div>{{end}}{{else}}<p class="sub">Nothing needs attention this period.</p>{{end}}
+</div>
+<div class="two">{{range .Trends}}{{template "chart" .}}{{end}}</div>
+<div>
+<div class="h2">By engine</div>
+<table class="tab">
+<thead><tr><th>Engine</th><th class="num">Databases</th><th class="num">Run success</th><th class="num">Restore-tested</th></tr></thead>
+<tbody>{{range .Engines}}
+<tr><td>{{.Engine}}</td><td class="num">{{.Targets}}</td><td class="num">{{.Success}}</td><td class="num">{{.RestoreTested}}</td></tr>{{else}}
+<tr><td colspan="4">No databases discovered.</td></tr>{{end}}
+</tbody></table>
+</div>
+{{template "foot" .Foot}}
+</div>
+{{end}}

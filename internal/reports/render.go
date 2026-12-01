@@ -212,7 +212,7 @@ func newView(s *Snapshot) (*view, error) {
 		v.Security.PageHead = head("Security and compliance")
 		heads = append(heads, &v.Security.PageHead)
 	}
-	v.Definitions = &defsView{Thresholds: thresholdRows(s.Report.Thresholds),
+	v.Definitions = &defsView{Thresholds: thresholdRows(s.Report.Thresholds, s.TemplateVersion),
 		Days: s.Period.UTCStart + " to " + dayBefore(s.Period.UTCEnd), Version: s.TemplateVersion}
 	v.Definitions.PageHead = head("Definitions")
 	heads = append(heads, &v.Definitions.PageHead)
@@ -610,7 +610,55 @@ func inNames(l []Object, n int64) string {
 	return " (" + namesOf(l, total(l, n)) + ")"
 }
 
-func thresholdRows(t Thresholds) []thresholdRow {
+// thresholdRows are the table of a snapshot's thresholds, as its template
+// version had them: an archived report renders as it was made.
+func thresholdRows(t Thresholds, version string) []thresholdRow {
+	if version == "1" || version == "2" {
+		return thresholdRowsV2(t)
+	}
+	n := func(v int64) string { return num(v) }
+	// least is a count condition; 0 turns it off.
+	least := func(v int64, what string) string {
+		if v == 0 {
+			return "off"
+		}
+		return "at least " + num(v) + what
+	}
+	return []thresholdRow{
+		{"Backups: run success", "below " + pct(t.BackupSuccessWatch, 1), "below " + pct(t.BackupSuccessAct, 1)},
+		{"Recoverability: backups not restore-tested in 90 days", "more than " + n(t.UntestedWatch), "more than " + pct(t.UntestedActPercent, 0) + " of covered"},
+		{"Availability: customer-facing", "below " + pct(t.AvailabilityWatch, 2), "a scenario below its SLO"},
+		{"Security: critical CVE MTTR (or oldest open, when none fixed)", "over " + decimal(t.CVEMTTRWatchDays, 1) + " d", "over " + decimal(t.CVEMTTRActDays, 1) + " d"},
+		{"Security: fixable CVEs · ConfigMap credentials · no default-deny (production) · stale access",
+			each(least, t.CVEFixableWatch, t.ConfigMapCredentialsWatch, t.NoDefaultDenyWatch, t.StaleAccessWatch), "—"},
+		{"Runtime: critical or high unacknowledged at period end, open over 4 h", "—", least(t.RuntimeUnackedAct, "")},
+		{"Runtime: incidents closed unacknowledged", least(t.RuntimeUnattendedHighWatch, " critical or high"), least(t.RuntimeUnattendedCriticalAct, " critical")},
+		{"Runtime: sensors down over 1 h", least(t.RuntimeSensorsWatch, ""), "—"},
+		{"Runtime: median time to acknowledge", "over " + decimal(t.RuntimeTTAWatchHours, 0) + " h", "over " + decimal(t.RuntimeTTAActHours, 0) + " h"},
+		{"Platform: clusters", least(t.EOLSoonWatch, " reaching end of life in 90 days"), least(t.PastEOLAct, " past end of life")},
+		{"Change control", least(t.OutsideChangesWatch, " change outside Olympos"), least(t.UnapprovedAct, " unapproved change or break-glass restore")},
+	}
+}
+
+// each is one count condition per value, or "at least n each" when they
+// are the same.
+func each(least func(int64, string) string, v ...int64) string {
+	same := true
+	for _, x := range v[1:] {
+		same = same && x == v[0]
+	}
+	if same && v[0] > 0 {
+		return least(v[0], " each")
+	}
+	parts := make([]string, len(v))
+	for i, x := range v {
+		parts[i] = least(x, "")
+	}
+	return strings.Join(parts, " · ")
+}
+
+// thresholdRowsV2 is the table of templates 1 and 2.
+func thresholdRowsV2(t Thresholds) []thresholdRow {
 	n := func(v int64) string { return num(v) }
 	return []thresholdRow{
 		{"Backups: run success", "below " + pct(t.BackupSuccessWatch, 1), "below " + pct(t.BackupSuccessAct, 1)},

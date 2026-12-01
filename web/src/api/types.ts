@@ -1771,8 +1771,14 @@ export interface ReportThresholds {
   availability_watch: number;
   cve_mttr_watch_days: number;
   cve_mttr_act_days: number;
+  cve_fixable_watch: number;
+  configmap_credentials_watch: number;
+  no_default_deny_watch: number;
+  stale_access_watch: number;
   runtime_unacked_act: number;
   runtime_sensors_watch: number;
+  runtime_unattended_critical_act: number;
+  runtime_unattended_high_watch: number;
   runtime_tta_watch_hours: number;
   runtime_tta_act_hours: number;
   eol_soon_watch: number;

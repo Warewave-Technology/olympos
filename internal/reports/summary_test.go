@@ -42,7 +42,7 @@ func onTrack() *Snapshot {
 		Objects: Objects{NoJob: []Object{}, RPOMissed: []Object{}, FailingJobs: []Object{}, Untested: []Object{},
 			FixableCVEs: []Object{}, RiskyImages: []Object{}, ConfigMapCredentials: []Object{}, NoDefaultDenyProd: []Object{},
 			PastEOL: []Object{}, EOLSoon: []Object{}, SLOMissed: []Object{}, Unapproved: []Object{}, Outside: []Object{},
-			Unacknowledged: []Object{}, SensorsDown: []Object{}},
+			Unacknowledged: []Object{}, SensorsDown: []Object{}, Unattended: []Object{}},
 	}
 }
 
@@ -107,6 +107,45 @@ func TestAreaStatus(t *testing.T) {
 			s.Current.Security.CVEMTTRDays.Coverage = CoverageNone
 			s.Current.Security.CriticalOpen = CountFact{Coverage: CoverageNone}
 		}, NoData},
+		// Decided 2026-12-01: what makes Security Watch whatever the time.
+		{"security fixes not deployed, all recent (the rc.1 lab)", AreaSecurity, func(s *Snapshot) {
+			s.Current.Security.CVEMTTRDays.N = 0
+			s.Current.Security.CriticalOpen, s.Current.Security.FixableCriticals, s.Current.Security.OldestOpenDays = n(18), n(15), 0
+		}, Watch},
+		{"security fixes not deployed, MTTR on track", AreaSecurity, func(s *Snapshot) {
+			s.Current.Security.CriticalOpen, s.Current.Security.FixableCriticals = n(3), n(1)
+		}, Watch},
+		{"security fixable rule off", AreaSecurity, func(s *Snapshot) {
+			s.Current.Security.CriticalOpen, s.Current.Security.FixableCriticals = n(3), n(1)
+			s.Report.Thresholds.CVEFixableWatch = 0
+		}, OnTrack},
+		{"security fixable below its threshold", AreaSecurity, func(s *Snapshot) {
+			s.Current.Security.CriticalOpen, s.Current.Security.FixableCriticals = n(3), n(2)
+			s.Report.Thresholds.CVEFixableWatch = 3
+		}, OnTrack},
+		{"security fixes not deployed and MTTR 8 d", AreaSecurity, func(s *Snapshot) {
+			s.Current.Security.CriticalOpen, s.Current.Security.FixableCriticals = n(3), n(1)
+			s.Current.Security.CVEMTTRDays.Value = 8
+		}, Act},
+		{"security credential in a ConfigMap", AreaSecurity, func(s *Snapshot) { s.Current.Security.ConfigMapCredentials = n(1) }, Watch},
+		{"security production namespace without default-deny", AreaSecurity, func(s *Snapshot) {
+			s.Current.Security.NoDefaultDeny, s.Current.Security.NoDefaultDenyProd = n(3), 1
+		}, Watch},
+		{"security namespaces without default-deny, none production", AreaSecurity, func(s *Snapshot) {
+			s.Current.Security.NoDefaultDeny = n(3)
+		}, OnTrack},
+		{"security stale grant", AreaSecurity, func(s *Snapshot) { s.Current.Access.StaleGrants = n(1) }, Watch},
+		{"security guest approver", AreaSecurity, func(s *Snapshot) { s.Current.Access.GuestApprovers = n(1) }, Watch},
+		{"security stale access off", AreaSecurity, func(s *Snapshot) {
+			s.Current.Access.StaleGrants = n(2)
+			s.Report.Thresholds.StaleAccessWatch = 0
+		}, OnTrack},
+		{"security stale access, scoped report (no access facts)", AreaSecurity, func(s *Snapshot) { s.Current.Access = nil }, OnTrack},
+		{"security no CVE data, a credential in a ConfigMap", AreaSecurity, func(s *Snapshot) {
+			s.Current.Security.CVEMTTRDays.Coverage = CoverageNone
+			s.Current.Security.CriticalOpen, s.Current.Security.FixableCriticals = CountFact{Coverage: CoverageNone}, CountFact{Coverage: CoverageNone}
+			s.Current.Security.ConfigMapCredentials = n(3)
+		}, Watch},
 
 		{"runtime on track", AreaRuntime, func(s *Snapshot) {}, OnTrack},
 		{"runtime unacknowledged", AreaRuntime, func(s *Snapshot) { s.Current.Runtime.Unacknowledged = n(1) }, Act},
@@ -122,6 +161,21 @@ func TestAreaStatus(t *testing.T) {
 			s.Current.Runtime.Unacknowledged = n(4)
 			s.Report.Thresholds.RuntimeUnackedAct = 0
 		}, OnTrack},
+		// Decided 2026-12-01: incidents that went quiet unacknowledged.
+		{"runtime critical closed unacknowledged", AreaRuntime, func(s *Snapshot) { s.Current.Runtime.UnattendedCritical = 1 }, Act},
+		{"runtime high closed unacknowledged", AreaRuntime, func(s *Snapshot) { s.Current.Runtime.UnattendedHigh = 1 }, Watch},
+		{"runtime closed unacknowledged, rules off", AreaRuntime, func(s *Snapshot) {
+			s.Current.Runtime.UnattendedCritical, s.Current.Runtime.UnattendedHigh = 2, 3
+			s.Report.Thresholds.RuntimeUnattendedCriticalAct, s.Report.Thresholds.RuntimeUnattendedHighWatch = 0, 0
+		}, OnTrack},
+		{"runtime critical closed unacknowledged, critical rule off", AreaRuntime, func(s *Snapshot) {
+			s.Current.Runtime.UnattendedCritical = 1
+			s.Report.Thresholds.RuntimeUnattendedCriticalAct = 0
+		}, Watch},
+		{"runtime high closed unacknowledged and TTA 25 h", AreaRuntime, func(s *Snapshot) {
+			s.Current.Runtime.UnattendedHigh = 1
+			s.Current.Runtime.Acknowledged, s.Current.Runtime.MedianTTASeconds = 3, 25*3600
+		}, Act},
 
 		{"platform on track", AreaPlatform, func(s *Snapshot) {}, OnTrack},
 		{"platform EOL soon", AreaPlatform, func(s *Snapshot) { s.Current.Platform.EOLSoon = 1 }, Watch},
@@ -185,8 +239,7 @@ func TestRules(t *testing.T) {
 			s.Objects.FailingJobs = []Object{a, b}
 		}, "Fix 2 failing backup jobs: b-ch (clickhouse) and a-pg (postgresql)", "data"},
 		{"S1", func(s *Snapshot) {
-			s.Current.Security.CVEMTTRDays.Value = 6
-			s.Current.Security.FixableCriticals = n(5)
+			s.Current.Security.FixableCriticals = n(5) // Watch by itself (decided 2026-12-01)
 			im := obj("payments-api:2.14.1", "payments", true)
 			im.Count, im.Detail = 3, "openssl 3.0.15"
 			s.Objects.FixableCVEs = []Object{im}
@@ -214,6 +267,12 @@ func TestRules(t *testing.T) {
 			s.Current.Runtime.Unacknowledged = n(1)
 			s.Objects.Unacknowledged = []Object{obj("payments/api", "payments", true)}
 		}, "Acknowledge 1 critical or high runtime incident open at period end: payments/api", "payments"},
+		{"T1", func(s *Snapshot) {
+			s.Current.Runtime.UnattendedHigh = 2
+			a, b := obj("shop/web", "shop", false), obj("payments/api", "payments", true)
+			a.Count, b.Count = 2, 1
+			s.Objects.Unattended = []Object{a, b}
+		}, "Review 2 critical or high runtime incidents that closed without being acknowledged: payments/api and shop/web", "payments +1 team"},
 		{"T2", func(s *Snapshot) {
 			s.Current.Runtime.SensorsNotRunning = 1
 			s.Objects.SensorsDown = []Object{obj("node-1", "platform", false)}
@@ -264,6 +323,57 @@ func TestRules(t *testing.T) {
 				t.Errorf("owner %q, want %q", got[0].Owner, c.owner)
 			}
 		})
+	}
+}
+
+// The decided Security and Runtime conditions name the area's headline when
+// they alone make it Watch or Act, and the text says what they found.
+func TestDecidedRulesText(t *testing.T) {
+	area := func(s *Snapshot, name string) AreaSummary {
+		for _, a := range Summarize(s).Areas {
+			if a.Area == name {
+				return a
+			}
+		}
+		t.Fatalf("no %s", name)
+		return AreaSummary{}
+	}
+	s := onTrack()
+	sf := s.Current.Security
+	sf.CVEMTTRDays.N = 0
+	sf.CriticalOpen, sf.FixableCriticals, sf.OldestOpenDays = n(18), n(15), 0
+	sf.ConfigMapCredentials, sf.NoDefaultDeny, sf.NoDefaultDenyProd = n(2), n(4), 1
+	s.Current.Access.StaleGrants, s.Current.Access.GuestApprovers = n(3), n(1)
+	a := area(s, AreaSecurity)
+	if a.Status != Watch || a.Headline != "15 critical CVEs have a fix not deployed" {
+		t.Errorf("security: %s %q", a.Status, a.Headline)
+	}
+	want := "18 critical CVEs open (15 have a fix). No critical CVE was fixed this period; the oldest open one is 0 days old. " +
+		"2 credentials in ConfigMaps. 1 production namespace without default-deny. 3 stale grants and 1 guest approver."
+	if a.Text != want {
+		t.Errorf("security text:\n got %q\nwant %q", a.Text, want)
+	}
+	s.Report.Thresholds.CVEFixableWatch = 0
+	if a := area(s, AreaSecurity); a.Headline != "2 credentials are in ConfigMaps" {
+		t.Errorf("security, fixable off: %q", a.Headline)
+	}
+
+	s = onTrack()
+	rf := s.Current.Runtime
+	rf.Opened = Severities{Critical: 1, High: 2}
+	rf.UnattendedCritical, rf.UnattendedHigh = 1, 1
+	rf.Acknowledged, rf.MedianTTASeconds = 1, 2*3600
+	a = area(s, AreaRuntime)
+	if a.Status != Act || a.Headline != "2 critical or high runtime incidents closed without being acknowledged" {
+		t.Errorf("runtime: %s %q", a.Status, a.Headline)
+	}
+	if want := "3 incidents opened (1 critical, 2 high). Median time to acknowledge 2\u00a0h 0\u00a0m. 2 critical or high closed without being acknowledged."; a.Text != want {
+		t.Errorf("runtime text:\n got %q\nwant %q", a.Text, want)
+	}
+	// Act's conditions name the headline before Watch's.
+	rf.UnattendedCritical, rf.MedianTTASeconds = 0, 30*3600
+	if a := area(s, AreaRuntime); a.Status != Act || a.Headline != "runtime incidents take 30\u00a0h 0\u00a0m to acknowledge" {
+		t.Errorf("runtime, TTA 30 h and a high closed unacknowledged: %s %q", a.Status, a.Headline)
 	}
 }
 

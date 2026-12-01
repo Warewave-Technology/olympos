@@ -195,6 +195,7 @@ func cut(o *Objects) {
 		{&o.Outside, &o.Totals.Outside, mostCount, true},
 		{&o.Unacknowledged, &o.Totals.Unacknowledged, criticalFirst, true},
 		{&o.SensorsDown, &o.Totals.SensorsDown, nil, true},
+		{&o.Unattended, &o.Totals.Unattended, criticalFirst, true},
 	} {
 		*l.total = int64(len(*l.list))
 		switch {
@@ -951,17 +952,23 @@ func (c *collector) runtimeFacts(p Period, m Metrics, current bool) (*RuntimeFac
 		f.Enabled = f.Enabled || c.clusters[id].runtime
 	}
 	// Incidents keep their timestamps for 400 days: open and not
-	// acknowledged at period end.
+	// acknowledged at period end, opened more than UnackedGrace before it;
+	// and those that went quiet in the period without being acknowledged.
 	if err := c.q.QueryRow(c.ctx, `SELECT count(*) FROM runtime_incidents WHERE cluster_id = ANY($1)
-		AND severity IN ('critical', 'high') AND created_at < $2
+		AND severity IN ('critical', 'high') AND created_at < $3
 		AND (acknowledged_at IS NULL OR acknowledged_at >= $2) AND (resolved_at IS NULL OR resolved_at >= $2)`,
-		c.inScope, p.End).Scan(&f.Unacknowledged.N); err != nil {
+		c.inScope, p.End, p.End.Add(-UnackedGrace)).Scan(&f.Unacknowledged.N); err != nil {
+		return nil, err
+	}
+	if err := c.q.QueryRow(c.ctx, `SELECT count(*) FILTER (WHERE severity = 'critical'), count(*) FILTER (WHERE severity = 'high')
+		FROM runtime_incidents WHERE cluster_id = ANY($1) AND resolution = 'quiet' AND acknowledged_at IS NULL
+		AND resolved_at >= $2 AND resolved_at < $3`, c.inScope, p.Start, p.End).Scan(&f.UnattendedCritical, &f.UnattendedHigh); err != nil {
 		return nil, err
 	}
 	if current {
 		if err := c.q.QueryRow(c.ctx, `SELECT count(*), count(*) FILTER (WHERE s.state <> 'running' AND s.state_since < $2)
 			FROM runtime_sensors s JOIN clusters c ON c.id = s.cluster_id WHERE s.cluster_id = ANY($1) AND c.runtime_enabled`,
-			c.inScope, p.End).Scan(&f.Sensors, &f.SensorsNotRunning); err != nil {
+			c.inScope, p.End.Add(-SensorGrace)).Scan(&f.Sensors, &f.SensorsNotRunning); err != nil {
 			return nil, err
 		}
 	}
@@ -969,45 +976,18 @@ func (c *collector) runtimeFacts(p Period, m Metrics, current bool) (*RuntimeFac
 }
 
 func (c *collector) runtimeObjects(p Period, o *Objects) error {
-	o.Unacknowledged = []Object{}
-	rows, err := c.q.Query(c.ctx, `SELECT cluster_id, CASE WHEN namespace = '' THEN workload_name ELSE namespace || '/' || workload_name END,
-		rule, severity FROM runtime_incidents WHERE cluster_id = ANY($1)
-		AND severity IN ('critical', 'high') AND created_at < $2
-		AND (acknowledged_at IS NULL OR acknowledged_at >= $2) AND (resolved_at IS NULL OR resolved_at >= $2)`, c.inScope, p.End)
-	if err != nil {
+	var err error
+	if o.Unacknowledged, err = c.incidents(`AND created_at < $3
+		AND (acknowledged_at IS NULL OR acknowledged_at >= $2) AND (resolved_at IS NULL OR resolved_at >= $2)`, p.End, p.End.Add(-UnackedGrace)); err != nil {
 		return err
 	}
-	for rows.Next() {
-		var id uuid.UUID
-		var workload, rule, sev string
-		if err := rows.Scan(&id, &workload, &rule, &sev); err != nil {
-			rows.Close()
-			return err
-		}
-		ob := c.object(workload, id)
-		ob.Detail, ob.Count = rule, 2
-		if sev == "critical" {
-			ob.Count = 1
-		}
-		o.Unacknowledged = append(o.Unacknowledged, ob)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+	if o.Unattended, err = c.incidents(`AND resolution = 'quiet' AND acknowledged_at IS NULL
+		AND resolved_at >= $2 AND resolved_at < $3`, p.Start, p.End); err != nil {
 		return err
 	}
-	sort.SliceStable(o.Unacknowledged, func(i, j int) bool {
-		a, b := o.Unacknowledged[i], o.Unacknowledged[j]
-		if a.Count != b.Count {
-			return a.Count < b.Count // critical first
-		}
-		if a.Name != b.Name {
-			return a.Name < b.Name
-		}
-		return a.Detail < b.Detail
-	})
 	o.SensorsDown = []Object{}
-	rows, err = c.q.Query(c.ctx, `SELECT s.cluster_id, s.node, s.state FROM runtime_sensors s JOIN clusters c ON c.id = s.cluster_id
-		WHERE s.cluster_id = ANY($1) AND c.runtime_enabled AND s.state <> 'running' AND s.state_since < $2`, c.inScope, p.End)
+	rows, err := c.q.Query(c.ctx, `SELECT s.cluster_id, s.node, s.state FROM runtime_sensors s JOIN clusters c ON c.id = s.cluster_id
+		WHERE s.cluster_id = ANY($1) AND c.runtime_enabled AND s.state <> 'running' AND s.state_since < $2`, c.inScope, p.End.Add(-SensorGrace))
 	if err != nil {
 		return err
 	}
@@ -1027,6 +1007,46 @@ func (c *collector) runtimeObjects(p Period, o *Objects) error {
 	}
 	sortObjects(o.SensorsDown)
 	return nil
+}
+
+// incidents lists the critical and high incidents of the scope that match
+// where (over $2 and $3) by workload, Detail their rule, Count 1 for critical
+// and 2 for high: critical first.
+func (c *collector) incidents(where string, a, b time.Time) ([]Object, error) {
+	out := []Object{}
+	rows, err := c.q.Query(c.ctx, `SELECT cluster_id, CASE WHEN namespace = '' THEN workload_name ELSE namespace || '/' || workload_name END,
+		rule, severity FROM runtime_incidents WHERE cluster_id = ANY($1) AND severity IN ('critical', 'high') `+where, c.inScope, a, b)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id uuid.UUID
+		var workload, rule, sev string
+		if err := rows.Scan(&id, &workload, &rule, &sev); err != nil {
+			return nil, err
+		}
+		ob := c.object(workload, id)
+		ob.Detail, ob.Count = rule, 2
+		if sev == "critical" {
+			ob.Count = 1
+		}
+		out = append(out, ob)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		x, y := out[i], out[j]
+		if x.Count != y.Count {
+			return x.Count < y.Count // critical first
+		}
+		if x.Name != y.Name {
+			return x.Name < y.Name
+		}
+		return x.Detail < y.Detail
+	})
+	return out, nil
 }
 
 // sortObjects orders a list by name, then clusters: the stable base order

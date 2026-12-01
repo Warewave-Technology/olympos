@@ -71,8 +71,12 @@ was refused stays without a report.
    periods in between.
 4. **Thresholds.** The status of each area comes only from these values, so the same numbers always give the
    same status. A count of 0 turns its condition off. The rules behind them are in the
-   [design](design/scheduled-reports.md#status-and-top-actions-the-rules-milestone-c-as-built); the Runtime rules
-   are approved provisionally and reviewed again before v0.6 ships.
+   [design](design/scheduled-reports.md#status-and-top-actions-the-rules-milestone-c-as-built). Besides the time
+   to fix critical CVEs, Security is at least *Watch* when a critical CVE has a fix not deployed, a credential is
+   in a ConfigMap, a production namespace has no default-deny, or (in all-cluster reports) a grant is stale or a
+   guest holds an approver role. Runtime counts the incidents that went quiet without anyone acknowledging them
+   (a critical one is *Act*, a high one *Watch*), and at period end it counts an incident only once it has been
+   open for 4 hours and a sensor once it has been down for an hour.
 5. **Archive.** Pick the **destination** the report is archived to; it is required, because a report is viewed
    from its archive only. Any destination works (Azure Blob, S3, NFS): reports go under
    `<prefix>/reports/<report id>/` and are kept for the report tier, 7 years by default
