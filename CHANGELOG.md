@@ -7,6 +7,10 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Fixed
+- Local accounts: the QR code of the authenticator setup was drawn at one pixel per module in the corner of
+  its image, too small to scan; it fills its image now, with its quiet zone. The QR code library's image did not
+  scale its pixels, and the setup now uses the library's own PNG encoder. Typing the key in still worked. Since
+  v0.5.0.
 - UI: an empty list no longer repeats its header's button. Destinations and groups, clusters (also on the
   dashboard), the synthetic monitoring allowlist and credentials, scenarios, reports and notification channels
   showed the same action twice; the empty state now only says what the list is for.
