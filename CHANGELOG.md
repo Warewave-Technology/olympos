@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.6.1] - unreleased
+
+Two fixes from the first real installation: the authenticator QR code of the local-account setup could not be
+scanned, and empty pages repeated their action and did not say what to set up first. Release candidate:
+v0.6.1-rc.1.
+
 ### Fixed
 - Local accounts: the QR code of the authenticator setup was drawn at one pixel per module in the corner of
   its image, too small to scan; it fills its image now, with its quiet zone. The QR code library's image did not
@@ -18,6 +24,11 @@ All notable changes to this project are documented here. The format follows
   with a link to the install guide, as nothing reaches a channel then (the channel list's API gives
   `slack_configured`). With no channel yet, the steps are listed (the Slack app and its scopes, inviting it, the
   channel ID, routing), and Routing lists the events a channel can get.
+
+### Upgrade notes
+- From v0.6.0 nothing needs action: no migration, no configuration change. On a VM, upgrading the package brings
+  the fixes; for example, run olympos-ansible again with `olympos_version: v0.6.1`. A local user who has not set up
+  the authenticator yet can scan the setup page's QR code now; one who has is not affected.
 
 ## [0.6.0] - 2026-12-01
 
