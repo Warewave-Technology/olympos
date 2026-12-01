@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.6.1] - unreleased
+
+Two fixes from the first real installation: the authenticator QR code of the local-account setup could not be
+scanned, and empty pages repeated their action and did not say what to set up first. Release candidate:
+v0.6.1-rc.1.
+
 ### Fixed
 - Local accounts: the QR code of the authenticator setup was drawn at one pixel per module in the corner of
   its image, too small to scan; it fills its image now, with its quiet zone. The QR code library's image did not
