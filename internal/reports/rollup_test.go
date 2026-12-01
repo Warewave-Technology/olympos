@@ -55,7 +55,7 @@ func service(db *store.DB, now *time.Time) *reports.Service {
 
 func compute(t *testing.T, db *store.DB, p reports.Period, s reports.Scope) reports.Metrics {
 	t.Helper()
-	d, err := reports.Load(context.Background(), db, p)
+	d, err := reports.Load(context.Background(), db, p, reports.Filter{Scope: s})
 	if err != nil {
 		t.Fatal(err)
 	}

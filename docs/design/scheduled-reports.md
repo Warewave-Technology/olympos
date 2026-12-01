@@ -329,6 +329,12 @@ Code: `internal/reports` (`period.go`, `scheduler.go`, `collect.go`, `snapshot.g
   definitions page with the metric definitions and the report's thresholds. The page is self-contained: inline CSS
   and SVG, no script, no remote font or image (the email body of G uses it as is). The same snapshot renders to
   the same bytes, checked against golden files.
+- **Version 2 (the v0.6 security review).** Snapshot schema 2 cuts each object list at 25 (`MaxObjects`, those the
+  rules rank first, production first) and keeps the full counts in `objects.totals`; the summary is made from the
+  whole lists before the cut. The templates of version 2 are those of version 1; the text "+ N more" names where
+  the rest is. A schema 1 snapshot is still read, and renders with `templates/v1/` as before (checked against the
+  version 1 golden files). The *vs previous* figures reuse the previous run's snapshot only when its scope
+  selector and type are the definition's.
 - **Not in the mockups' data.** Storage, egress estimate and median backup duration (backups page) and high CVEs
   (security trend) are not in `metrics_daily`; the pages leave them out until a rollup source adds them.
 - **No API yet.** `reports.RenderRun` renders a stored run for tests; the archive view (E) and the UI (F) add the

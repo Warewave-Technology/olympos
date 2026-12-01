@@ -16,11 +16,19 @@ import (
 // SnapshotSchema changes when the JSON changes shape; TemplateVersion when
 // the templates or the text rules (summary.go) change what a snapshot
 // renders to. Both are stored in it, and a stored snapshot renders with the
-// templates of its version.
+// templates of its version. Schema 2 caps the object lists (MaxObjects) and
+// adds their totals; a schema 1 snapshot, without totals, is still read.
 const (
-	SnapshotSchema  = 1
-	TemplateVersion = "1"
+	SnapshotSchema  = 2
+	TemplateVersion = "2"
 )
+
+// MaxObjects is how many objects each list of a snapshot keeps: more than
+// any table or sentence of the report shows (MaxAttentionRows, MaxNames,
+// the five riskiest images), so the lists cannot grow with the install.
+// The kept ones are those the rules rank first; Objects.Totals counts them
+// all.
+const MaxObjects = 25
 
 // Type is a report type (spec §2).
 type Type string
@@ -331,7 +339,32 @@ type Objects struct {
 	Unacknowledged []Object `json:"unacknowledged"`
 	// SensorsDown: a node, Detail its sensor's state.
 	SensorsDown []Object `json:"sensors_down"`
+	// Totals are the lists' lengths before they were cut at MaxObjects.
+	Totals ObjectTotals `json:"totals"`
 }
+
+// ObjectTotals are how many objects each list of Objects had.
+type ObjectTotals struct {
+	NoJob                int64 `json:"no_job"`
+	RPOMissed            int64 `json:"rpo_missed"`
+	FailingJobs          int64 `json:"failing_jobs"`
+	Untested             int64 `json:"untested"`
+	FixableCVEs          int64 `json:"fixable_cves"`
+	RiskyImages          int64 `json:"risky_images"`
+	ConfigMapCredentials int64 `json:"configmap_credentials"`
+	NoDefaultDenyProd    int64 `json:"no_default_deny_prod"`
+	PastEOL              int64 `json:"past_eol"`
+	EOLSoon              int64 `json:"eol_soon"`
+	SLOMissed            int64 `json:"slo_missed"`
+	Unapproved           int64 `json:"unapproved"`
+	Outside              int64 `json:"outside"`
+	Unacknowledged       int64 `json:"unacknowledged"`
+	SensorsDown          int64 `json:"sensors_down"`
+}
+
+// total is a list's length before it was cut: its total, or (a schema 1
+// snapshot, whose lists were whole) its length.
+func total(l []Object, n int64) int64 { return max(n, int64(len(l))) }
 
 // Encode is the snapshot's JSON, the bytes stored and hashed.
 func (s *Snapshot) Encode() ([]byte, error) {
@@ -353,8 +386,8 @@ func DecodeSnapshot(b []byte) (*Snapshot, error) {
 	if err := dec.Decode(&s); err != nil {
 		return nil, fmt.Errorf("snapshot: %w", err)
 	}
-	if s.Schema != SnapshotSchema {
-		return nil, fmt.Errorf("snapshot schema %d: this server reads %d", s.Schema, SnapshotSchema)
+	if s.Schema < 1 || s.Schema > SnapshotSchema {
+		return nil, fmt.Errorf("snapshot schema %d: this server reads 1 to %d", s.Schema, SnapshotSchema)
 	}
 	return &s, nil
 }

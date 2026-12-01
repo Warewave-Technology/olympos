@@ -2,7 +2,9 @@ package reports
 
 import (
 	"bytes"
+	"encoding/json"
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -85,18 +87,7 @@ func sample() *Snapshot {
 func TestRenderDeterministic(t *testing.T) {
 	for _, typ := range []Type{Executive, Backups, Security} {
 		t.Run(string(typ), func(t *testing.T) {
-			s := sample()
-			s.Report.Type = typ
-			if typ != Executive {
-				if typ == Backups {
-					s.Current.Security, s.Current.Runtime, s.Current.Change, s.Current.Access = nil, nil, nil, nil
-				} else {
-					s.Current.Backups = nil
-				}
-				s.Current.Availability, s.Current.Platform = nil, nil
-				s.Previous = nil
-			}
-			s.Summary = Summarize(s)
+			s := sampleOf(typ)
 			first := render(t, s)
 			data, err := s.Encode()
 			if err != nil {
@@ -129,6 +120,54 @@ func TestRenderDeterministic(t *testing.T) {
 				t.Fatalf("HTML differs from %s: a change to what a snapshot renders to is a new TemplateVersion (then run with -update)", golden)
 			}
 		})
+	}
+}
+
+// sampleOf is sample as a report of type typ.
+func sampleOf(typ Type) *Snapshot {
+	s := sample()
+	s.Report.Type = typ
+	if typ != Executive {
+		if typ == Backups {
+			s.Current.Security, s.Current.Runtime, s.Current.Change, s.Current.Access = nil, nil, nil, nil
+		} else {
+			s.Current.Backups = nil
+		}
+		s.Current.Availability, s.Current.Platform = nil, nil
+		s.Previous = nil
+	}
+	s.Summary = Summarize(s)
+	return s
+}
+
+// A snapshot stored before the lists were cut (schema 1, template 1)
+// renders as it did then: the golden files of template 1.
+func TestRenderVersion1(t *testing.T) {
+	for _, typ := range []Type{Executive, Backups, Security} {
+		s := sampleOf(typ)
+		s.Schema, s.TemplateVersion = 1, "1"
+		data, err := s.Encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(data, &doc); err != nil {
+			t.Fatal(err)
+		}
+		delete(doc["objects"].(map[string]any), "totals") // schema 1 had none
+		if data, err = json.Marshal(doc); err != nil {
+			t.Fatal(err)
+		}
+		if s, err = DecodeSnapshot(data); err != nil {
+			t.Fatal(err)
+		}
+		want, err := os.ReadFile(filepath.Join("testdata", "v1", "report-"+string(typ)+".html"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := render(t, s); got != string(want) {
+			t.Errorf("%s: a template 1 snapshot renders differently from before", typ)
+		}
 	}
 }
 
@@ -169,5 +208,49 @@ func TestRenderVersion(t *testing.T) {
 	s.TemplateVersion = "../v1"
 	if _, err := RenderHTML(s); err == nil {
 		t.Fatal("path as template version rendered")
+	}
+}
+
+// A snapshot keeps at most MaxObjects of a list, those its rule puts first,
+// and the total; the summary, made before the cut, and the tables count
+// them all.
+func TestObjectCaps(t *testing.T) {
+	s := sampleOf(Executive)
+	s.Objects.NoJob, s.Objects.Outside = nil, nil
+	for i := 0; i < 40; i++ {
+		s.Objects.NoJob = append(s.Objects.NoJob, obj(fmt.Sprintf("db-%02d", i), "data", i >= 30))
+		o := obj(fmt.Sprintf("vault-%02d", i), "platform", false)
+		o.Count = int64(i)
+		s.Objects.Outside = append(s.Objects.Outside, o)
+	}
+	s.Current.Change.Outside = 40
+	s.Summary = Summarize(s)
+	cut(&s.Objects)
+	o := s.Objects
+	if len(o.NoJob) != MaxObjects || o.Totals.NoJob != 40 || len(o.Outside) != MaxObjects || o.Totals.Outside != 40 {
+		t.Fatalf("cut: %d of %d, %d of %d", len(o.NoJob), o.Totals.NoJob, len(o.Outside), o.Totals.Outside)
+	}
+	// Production first, then by name, kept in the list's order.
+	if o.NoJob[0].Name != "db-00" || o.NoJob[MaxObjects-11].Name != "db-14" || o.NoJob[MaxObjects-10].Name != "db-30" ||
+		o.NoJob[MaxObjects-1].Name != "db-39" {
+		t.Fatalf("kept %s … %s, %s … %s", o.NoJob[0].Name, o.NoJob[MaxObjects-11].Name, o.NoJob[MaxObjects-10].Name, o.NoJob[MaxObjects-1].Name)
+	}
+	// The most changed vaults.
+	if o.Outside[0].Name != "vault-15" || o.Outside[MaxObjects-1].Name != "vault-39" {
+		t.Fatalf("kept %s … %s", o.Outside[0].Name, o.Outside[MaxObjects-1].Name)
+	}
+	html := render(t, s)
+	for _, want := range []string{"Add backup jobs for 40 databases without one: db-30, db-31, db-32 and 37 more",
+		fmt.Sprintf("more (the report&#39;s data lists the first %d of each kind).", MaxObjects), "and 37 more)"} {
+		if !strings.Contains(html, want) {
+			t.Errorf("HTML lacks %q", want)
+		}
+	}
+	data, err := s.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "db-29") || strings.Contains(string(data), "vault-14") {
+		t.Error("a cut object is in the JSON")
 	}
 }

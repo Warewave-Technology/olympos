@@ -358,6 +358,8 @@ Test runs are kept for 7 days and alerts forever; neither is configurable.
 |---|---|---|---|---|
 | `reports.typstBin` | string | `typst` | no | The [Typst](https://typst.app) binary that renders the report PDFs. Path or name on `PATH`; the image and the packages ship the pinned binary (`/usr/lib/olympos/bin/typst` on systemd). It runs with no network, none of the server's environment, a one-minute limit, and only the report's templates, its data and the fonts in the server binary, in a private temporary directory. Missing: `check-config` warns, the server starts, and report PDFs fail with a clear message. |
 | `reports.archiveRetentionYears` | int | `7` | no | The `report` tier: where an archive destination locks objects (S3 Object Lock), each archived report's objects are locked this many years from the report's generation. Keep the tier's lifecycle rule at least as long ([install › Archived scheduled reports](install.md#archived-scheduled-reports)). Between 1 and 100. A change applies to reports archived after it. |
+| `reports.maxDefinitions` | int | `200` | no | How many report definitions the install may hold. Disabled ones count: a definition is never deleted. A create above it answers 409. |
+| `reports.maxDefinitionsPerOwner` | int | `25` | no | How many of them one person may own (the owner is whoever saved a definition last), so that one `report-admin` cannot use up the install's limit. At most `reports.maxDefinitions`. |
 
 ### `email`
 
@@ -408,6 +410,7 @@ Validation collects every problem and fails with `invalid config: <problem>; <pr
 | `set database.dsn or database.dsnRef, not both` | Remove one. `OLYMPOS_DATABASE_DSN` counts as `dsn`. |
 | `synthetic.<key> must not be negative` | Use a positive value, or leave the key out for the default. |
 | `reports.archiveRetentionYears must be between 1 and 100` | Fix the value, or leave the key out for 7 years. |
+| `reports.maxDefinitions and reports.maxDefinitionsPerOwner must be positive, the second at most the first` | Fix the values, or leave the keys out for 200 and 25. |
 | `email.<key>: …` (for example `email.smtp.encryption: starttls or tls: plain SMTP is not offered`) | Fix the key named. The block needs `email.smtp.host` and `email.smtp.from`; `auth: password` needs `username` and `passwordRef`. |
 | `email: set email.smtp.host too, or leave the email block out and use Settings › Email` | Set the host, or remove the block. |
 

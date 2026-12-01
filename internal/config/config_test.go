@@ -51,6 +51,9 @@ func TestIngestDefaults(t *testing.T) {
 	if c.KeyVault.ReportSigningKeyName != "olympos-report-signing" || c.Reports.ArchiveRetentionYears != 7 {
 		t.Fatalf("report signing defaults %q %d", c.KeyVault.ReportSigningKeyName, c.Reports.ArchiveRetentionYears)
 	}
+	if c.Reports.MaxDefinitions != 200 || c.Reports.MaxDefinitionsPerOwner != 25 {
+		t.Fatalf("report definition limits %d %d", c.Reports.MaxDefinitions, c.Reports.MaxDefinitionsPerOwner)
+	}
 	if c.Ingest.MaxRunBytes != 0 {
 		t.Fatalf("maxRunBytes defaults to 0 (automatic), got %d", c.Ingest.MaxRunBytes)
 	}
@@ -115,16 +118,18 @@ func TestIngestOnlyWithURL(t *testing.T) {
 func TestIngestValidation(t *testing.T) {
 	const ok = "https://olympos-ingest.example:9444"
 	for name, mod := range map[string]func(*Server){
-		"cert without key":     func(c *Server) { c.Ingest.TLSCertFile = "/c.crt" },
-		"no scheme":            func(c *Server) { c.Ingest.URL = "olympos-ingest.example:9444" },
-		"other scheme":         func(c *Server) { c.Ingest.URL = "ftp://olympos-ingest.example" },
-		"no host":              func(c *Server) { c.Ingest.URL = "https://" },
-		"path":                 func(c *Server) { c.Ingest.URL = ok + "/s3" },
-		"query":                func(c *Server) { c.Ingest.URL = ok + "?a=b" },
-		"empty listener":       func(c *Server) { c.Listen.Ingest = "" },
-		"negative maxRuns":     func(c *Server) { c.Ingest.MaxRuns = -1 },
-		"negative maxRunTime":  func(c *Server) { c.Ingest.MaxRunDuration = -time.Hour },
-		"negative maxRunBytes": func(c *Server) { c.Ingest.MaxRunBytes = -1 },
+		"cert without key":            func(c *Server) { c.Ingest.TLSCertFile = "/c.crt" },
+		"no scheme":                   func(c *Server) { c.Ingest.URL = "olympos-ingest.example:9444" },
+		"other scheme":                func(c *Server) { c.Ingest.URL = "ftp://olympos-ingest.example" },
+		"no host":                     func(c *Server) { c.Ingest.URL = "https://" },
+		"path":                        func(c *Server) { c.Ingest.URL = ok + "/s3" },
+		"query":                       func(c *Server) { c.Ingest.URL = ok + "?a=b" },
+		"empty listener":              func(c *Server) { c.Listen.Ingest = "" },
+		"negative maxRuns":            func(c *Server) { c.Ingest.MaxRuns = -1 },
+		"negative maxRunTime":         func(c *Server) { c.Ingest.MaxRunDuration = -time.Hour },
+		"negative maxRunBytes":        func(c *Server) { c.Ingest.MaxRunBytes = -1 },
+		"negative report definitions": func(c *Server) { c.Reports.MaxDefinitions = -1 },
+		"more per owner than in all":  func(c *Server) { c.Reports.MaxDefinitions, c.Reports.MaxDefinitionsPerOwner = 10, 20 },
 	} {
 		c := validServer()
 		c.Ingest.URL = ok
