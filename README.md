@@ -17,11 +17,10 @@ stolen agent token could read values ([trade-offs](docs/security-review-v0.1.md#
 
 ![Fleet overview](docs/images/dashboard.png)
 
-> **Status:** v0.5.0 is the latest release: local accounts with an authenticator code as the default sign-in
-> (Entra ID stays available), runtime detection with Falco, and S3 backups locked for their own tier, on top of
-> v0.4's native ClickHouse backups, v0.3's synthetic monitoring and v0.2's restore from the UI, on one server
-> instance with Azure Key Vault. v0.6.0-rc.1 is the release candidate for v0.6.0 (scheduled reports for
-> leadership, signed, archived and sent by email and to Slack).
+> **Status:** v0.6.0 is the latest release: scheduled reports for leadership (an executive summary, backups and
+> security), made by fixed rules, signed, archived and sent by email and to Slack. They come on top of v0.5's local
+> accounts and runtime detection with Falco, v0.4's native ClickHouse backups, v0.3's synthetic monitoring and
+> v0.2's restore from the UI, on one server instance with Azure Key Vault.
 > Changes are in [CHANGELOG.md](CHANGELOG.md), what comes next under [Roadmap](#roadmap).
 
 ## Is it for you?
@@ -100,7 +99,12 @@ scans, with a screenshot for every step. `./test/e2e/env.sh down` removes the la
 
 ## Roadmap
 
-Released in v0.5 ([all roadmap issues](https://github.com/Warewave-Technology/olympos/issues?q=is%3Aissue+label%3Aroadmap)):
+Released in v0.6 ([all roadmap issues](https://github.com/Warewave-Technology/olympos/issues?q=is%3Aissue+label%3Aroadmap)):
+
+- Scheduled reports for leadership: executive, backup and security summaries as signed, archived snapshots,
+  sent to Slack and by email ([#105](https://github.com/Warewave-Technology/olympos/issues/105), [Scheduled reports](docs/reports.md))
+
+Released in v0.5:
 
 - Local accounts: sign-in without Entra ID, with an authenticator code, the default mode ([#121](https://github.com/Warewave-Technology/olympos/issues/121))
 - Runtime security: what running containers do, seen by Falco, detection only ([#63](https://github.com/Warewave-Technology/olympos/issues/63))
@@ -124,16 +128,11 @@ Released in v0.2:
 
 Next, on the first installation on real Azure: an acceptance run end to end
 ([#58](https://github.com/Warewave-Technology/olympos/issues/58)) and published recovery time and data-loss figures
-([#61](https://github.com/Warewave-Technology/olympos/issues/61)). v0.4.0 and v0.5.0 were tested in the kind lab, not on real Azure.
+([#61](https://github.com/Warewave-Technology/olympos/issues/61)). v0.4.0, v0.5.0 and v0.6.0 were tested in the kind lab, not on real Azure.
 
 Still planned from the v0.5 milestone ([milestone](https://github.com/Warewave-Technology/olympos/milestone/6)): backups locked
 at write time for their own tier on Azure, after the real-account checks
 ([#79](https://github.com/Warewave-Technology/olympos/issues/79)).
-
-In v0.6.0-rc.1, the release candidate for v0.6 ([milestone](https://github.com/Warewave-Technology/olympos/milestone/7)):
-
-- Scheduled reports for leadership: executive, backup and security summaries as signed, archived snapshots,
-  sent to Slack and by email ([#105](https://github.com/Warewave-Technology/olympos/issues/105), [Scheduled reports](docs/reports.md))
 
 Later, not scheduled ([milestone](https://github.com/Warewave-Technology/olympos/milestone/4)): more than one approval for
 Vault changes ([#23](https://github.com/Warewave-Technology/olympos/issues/23)), S3 destinations with IAM roles
