@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- Build: the server image and the packages retry their downloads from GitHub release assets (trivy,
+  kubescape and its artifacts, polaris, ClickHouse, Typst) up to 5 times, also on unusual HTTP errors such as
+  618, which failed CI and release runs on 2026-12-01. The checksum checks are unchanged.
+
 ## [0.6.0] - unreleased
 
 Scheduled reports for leadership: an executive summary, a backups and a security report per week, month or
