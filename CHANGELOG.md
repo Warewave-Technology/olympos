@@ -25,6 +25,11 @@ v0.6.1-rc.1.
   `slack_configured`). With no channel yet, the steps are listed (the Slack app and its scopes, inviting it, the
   channel ID, routing), and Routing lists the events a channel can get.
 
+### Upgrade notes
+- From v0.6.0 nothing needs action: no migration, no configuration change. On a VM, upgrading the package brings
+  the fixes; for example, run olympos-ansible again with `olympos_version: v0.6.1`. A local user who has not set up
+  the authenticator yet can scan the setup page's QR code now; one who has is not affected.
+
 ## [0.6.0] - 2026-12-01
 
 Scheduled reports for leadership: an executive summary, a backups and a security report per week, month or
