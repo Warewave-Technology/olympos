@@ -17,11 +17,11 @@ stolen agent token could read values ([trade-offs](docs/security-review-v0.1.md#
 
 ![Fleet overview](docs/images/dashboard.png)
 
-> **Status:** v0.6.0 is the latest release: scheduled reports for leadership (an executive summary, backups and
+> **Status:** v0.6.1 is the latest release: v0.6.0's scheduled reports for leadership (an executive summary, backups and
 > security), made by fixed rules, signed, archived and sent by email and to Slack. They come on top of v0.5's local
 > accounts and runtime detection with Falco, v0.4's native ClickHouse backups, v0.3's synthetic monitoring and
-> v0.2's restore from the UI, on one server instance with Azure Key Vault. v0.6.1-rc.1 is the release candidate
-> for v0.6.1 (a scannable authenticator QR code, and clearer empty pages).
+> v0.2's restore from the UI, on one server instance with Azure Key Vault. v0.6.1 fixes what the first real
+> installation found.
 > Changes are in [CHANGELOG.md](CHANGELOG.md), what comes next under [Roadmap](#roadmap).
 
 ## Is it for you?
