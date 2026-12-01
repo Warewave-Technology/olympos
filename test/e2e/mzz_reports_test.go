@@ -207,20 +207,28 @@ func labEmail(t *testing.T, admin *client) {
 }
 
 // slackChannel is the notification channel reports post to: fake-slack's
-// channel, since the lab's slack.apiURL is fake-slack.
+// channel, since the lab's slack.apiURL is fake-slack. An admin marks it as
+// one that may carry reports (Settings › Notifications); no channel does
+// until then.
 func slackChannel(t *testing.T, admin *client) string {
 	t.Helper()
 	var list struct {
-		Items []struct{ ID, Name, SlackChannelID string }
+		Items []struct {
+			ID, Name, SlackChannelID string
+			Reports                  bool
+		}
 	}
 	admin.must("GET", "/notifications/channels", nil, &list, 200)
 	for _, c := range list.Items {
 		if c.Name == "lab-reports" {
+			if !c.Reports {
+				admin.must("PATCH", "/notifications/channels/"+c.ID, map[string]any{"reports": true}, nil, 200)
+			}
 			return c.ID
 		}
 	}
 	var c struct{ ID string }
-	admin.must("POST", "/notifications/channels", map[string]string{"name": "lab-reports", "slack_channel_id": reportsSlackID}, &c, 201)
+	admin.must("POST", "/notifications/channels", map[string]any{"name": "lab-reports", "slack_channel_id": reportsSlackID, "reports": true}, &c, 201)
 	return c.ID
 }
 
