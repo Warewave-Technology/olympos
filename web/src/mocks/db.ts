@@ -646,6 +646,7 @@ export const channels: Channel[] = [
     name: '#infra-backups',
     slack_channel_id: 'C0123ABCD',
     routes: ['backup.failed', 'backup.missed'],
+    reports: true,
     created_at: iso(60 * D),
     last_delivery_at: iso(2 * H),
     last_delivery_ok: true,
@@ -657,13 +658,14 @@ export const channels: Channel[] = [
     name: '#vault-approvals',
     slack_channel_id: 'C0456EFGH',
     routes: ['cr.opened', 'cr.expired', 'vault.unmanaged_write'],
+    reports: false,
     created_at: iso(60 * D),
     last_delivery_at: iso(5 * H),
     last_delivery_ok: false,
     last_delivery_error: 'slack: not_in_channel',
   },
-  { id: uuid(), kind: 'slack', name: '#infra-audit', slack_channel_id: 'C0789IJKL', routes: ['audit.new_findings', 'vuln.critical'], created_at: iso(60 * D) },
-  { id: uuid(), kind: 'slack', name: '#platform-access', slack_channel_id: 'C0ABCMNOP', routes: ['grant.changed', 'grant.stale', 'agent.offline', 'sas.expiring'], created_at: iso(60 * D) },
+  { id: uuid(), kind: 'slack', name: '#infra-audit', slack_channel_id: 'C0789IJKL', routes: ['audit.new_findings', 'vuln.critical'], reports: false, created_at: iso(60 * D) },
+  { id: uuid(), kind: 'slack', name: '#platform-access', slack_channel_id: 'C0ABCMNOP', routes: ['grant.changed', 'grant.stale', 'agent.offline', 'sas.expiring'], reports: false, created_at: iso(60 * D) },
 ];
 
 export const catalog: Routes['catalog'] = [

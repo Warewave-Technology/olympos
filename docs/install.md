@@ -1236,7 +1236,9 @@ Create a Slack app with the `chat:write` and `files:write` bot scopes, store the
 Notifications*. Messages contain links only — no buttons, never secret values. `files:write` is for
 [scheduled reports](reports.md#how-a-report-is-sent), which post their PDF with the summary (`files.uploadV2`);
 an app installed before v0.6 needs it added and the app reinstalled to the workspace, else a report's Slack
-post fails with `missing_scope` (the email is not affected). A report goes only to a channel an admin made here.
+post fails with `missing_scope` (the email is not affected). A report goes only to a channel an admin marked
+*May carry reports* in *Settings › Notifications*; no channel carries reports until it is marked. A posted report
+stays in Slack under your workspace's retention ([Slack and its retention](reports.md#slack-and-its-retention)).
 
 ### Email (SMTP)
 
@@ -1250,14 +1252,16 @@ the config file's [`email`](configuration.md#email) block (then the page is read
   for a server whose certificate an internal CA issued, a **private CA** (PEM). There is no "skip verify".
 - **Sign-in**: a username and password, or none for a relay that accepts the server by its address. A password
   typed in *Settings › Email* is envelope-encrypted with the KEK and never shown again; in the config file it is
-  a Key Vault reference (`email.smtp.passwordRef`). PLAIN or LOGIN, only over TLS.
+  a Key Vault reference (`email.smtp.passwordRef`). PLAIN or LOGIN, only over TLS. The stored password stays with
+  the server it was typed for: a change of the server, port, encryption, username or private CA asks for it again,
+  so it is never sent to another server.
 - **From** and an optional **Reply-To**. Use an address your mail server may send as.
 - **Allowed recipient domains**, matched exactly: reports go only to addresses in them (list `mail.contoso.com`
   on its own if it is one). A `report-admin` chooses recipients inside them and cannot widen them.
 - **Attachment limit** (10 MB): a larger PDF is left out, and the email says it is in the archive.
 
-**Send test** sends a short email to an address in an allowed domain and shows the server's reply code (such as
-`250 2.0.0 Ok: queued`). Every change emits [`smtp.config_changed`](findings-and-events.md#events-and-notifications)
+**Send test** sends a short email to an address in an allowed domain and shows the server's reply code and text
+(such as `250 2.0.0 Ok: queued`); a `report-admin`'s *Send test to me* shows the code only, with a generic text. Every change emits [`smtp.config_changed`](findings-and-events.md#events-and-notifications)
 and is in the activity log, and so is every test.
 
 **DKIM, SPF and DMARC are your mail server's job.** Olympos does not sign messages. Send through a server that

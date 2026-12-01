@@ -78,10 +78,16 @@ func DomainAllowed(addr string, domains []string) bool {
 }
 
 // CheckRecipient parses addr and checks it against the allowed domains.
+// The old relaying forms are refused, so that only the domain after the
+// last @ can receive: a % or ! in the local part (user%other@domain,
+// a!b!user@domain) and a source route (@relay:user@domain).
 func CheckRecipient(addr string, domains []string) (string, error) {
 	a, err := ParseAddress(addr)
 	if err != nil {
 		return "", err
+	}
+	if local := a[:strings.LastIndexByte(a, '@')]; strings.ContainsAny(local, "%!@:") {
+		return "", errors.New("no %, ! or source route in an address: they ask a mail server to relay it elsewhere")
 	}
 	if !DomainAllowed(a, domains) {
 		if len(domains) == 0 {

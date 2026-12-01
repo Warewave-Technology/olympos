@@ -539,7 +539,9 @@ function DeliveryCard({
           </div>
         ) : (
           <div className="field-hint" id="rsl-hint">
-            {channels.length ? 'A channel of Settings › Notifications; the Slack app needs files:write.' : 'No Slack channel yet: an admin adds one in Settings › Notifications.'}
+            {channels.length
+              ? 'A channel an admin allowed to carry reports (Settings › Notifications); the Slack app needs files:write. The post and its PDF stay in Slack under its retention.'
+              : 'No Slack channel may carry reports yet: an admin allows one in Settings › Notifications.'}
           </div>
         )}
       </div>

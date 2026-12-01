@@ -59,6 +59,18 @@ describe('the editor’s Delivery card', () => {
     expect(row).toHaveTextContent('#infra-backups · Slack');
   });
 
+  it('offers only the Slack channels an admin allowed to carry reports', async () => {
+    const user = userEvent.setup();
+    await renderApp('/reports/editor');
+    await screen.findByRole('heading', { name: 'New report' }, T);
+    const card = screen.getByRole('region', { name: 'Recipients' });
+    await within(card).findByText(/Sent over SMTP/, {}, T);
+    expect(within(card).getByText(/A channel an admin allowed to carry reports/)).toBeInTheDocument();
+    await user.click(within(card).getByRole('combobox', { name: /Slack/ }));
+    expect(await screen.findByRole('option', { name: '#infra-backups' }, T)).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: '#vault-approvals' })).toBeNull();
+  });
+
   it('refuses email on with no address, from the server', async () => {
     const user = userEvent.setup();
     await renderApp('/reports/editor');
@@ -109,7 +121,9 @@ describe('Settings › Email', () => {
     expect(screen.getByText(/Stored encrypted · set/)).toBeInTheDocument();
     await user.click(within(enc).getByRole('radio', { name: /TLS \(implicit/ }));
     expect(screen.getByLabelText('Port')).toHaveValue(465);
-    await user.click(screen.getByRole('button', { name: 'Replace' }));
+    // Another encryption and port: the stored password is not kept for them.
+    expect(screen.queryByRole('button', { name: 'Replace' })).toBeNull();
+    expect(screen.getByText(/Enter the password again: the server, port, encryption, username or private CA changed/)).toBeInTheDocument();
     const pw = screen.getByLabelText('Password');
     await user.type(pw, 'n3w-s3cret');
     await user.click(screen.getByRole('button', { name: 'Save' }));
@@ -117,6 +131,24 @@ describe('Settings › Email', () => {
     // the password is never shown again
     await waitFor(() => expect(document.body.innerHTML).not.toContain('n3w-s3cret'), T);
     expect(screen.getByText(/Stored encrypted · set/)).toBeInTheDocument();
+  });
+
+  it('asks for the password again for another server, and keeps it for the same one', async () => {
+    const user = userEvent.setup();
+    await renderApp('/settings/email');
+    await screen.findByRole('heading', { name: 'Email (SMTP)' }, T);
+    expect(screen.getByRole('button', { name: 'Replace' })).toBeInTheDocument();
+    const host = screen.getByLabelText('Server');
+    await user.clear(host);
+    await user.type(host, 'smtp.elsewhere.example');
+    expect(screen.queryByRole('button', { name: 'Replace' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText(/enter the password again/, {}, T)).toBeInTheDocument();
+    await user.clear(host);
+    await user.type(host, 'smtp.contoso.com');
+    expect(screen.getByRole('button', { name: 'Replace' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText('Saved the email settings.', {}, T)).toBeInTheDocument();
   });
 
   it('sends a test to an allowed address and shows the reply code', async () => {
@@ -133,5 +165,18 @@ describe('Settings › Email', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Send test' }));
     expect(await within(dialog).findByText(/Accepted by the mail server/, {}, T)).toBeInTheDocument();
     expect(within(dialog).getByText(/250 2\.0\.0/)).toBeInTheDocument();
+  });
+});
+
+describe('Settings › Notifications', () => {
+  it('lets an admin mark the channels that may carry reports', async () => {
+    const user = userEvent.setup();
+    await renderApp('/settings/notifications');
+    const box = await screen.findByRole('checkbox', { name: '#vault-approvals may carry reports' }, T);
+    expect(box).not.toBeChecked();
+    expect(screen.getByRole('checkbox', { name: '#infra-backups may carry reports' })).toBeChecked();
+    await user.click(box);
+    expect(await screen.findByText('#vault-approvals may carry reports.', {}, T)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('checkbox', { name: '#vault-approvals may carry reports' })).toBeChecked(), T);
   });
 });

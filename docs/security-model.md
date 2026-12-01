@@ -649,32 +649,53 @@ From v0.6 report content leaves Olympos by email and Slack (`internal/reports/de
   never logged, and sent only over TLS (PLAIN or LOGIN after STARTTLS or implicit TLS). Plain SMTP is not
   offered: a server that does not offer STARTTLS is refused, and the certificate is always verified against the
   system CAs plus an optional private CA, with no way to skip it. Give it an account that may send only as that
-  address.
+  address. **The stored password stays with its server:** a change of the host, port, encryption, username or
+  private CA in *Settings › Email* needs the password typed again, else it is refused, so an admin session (or a
+  stolen cookie) cannot make Olympos sign in to another server with it and so read it.
 - **Where reports may go is an admin's choice.** Recipients are bare addresses in the **allowed recipient
   domains** that a global admin sets in *Settings › Email* (or the config file), matched exactly. A
   `report-admin` chooses recipients inside them and cannot widen them; each address is checked when the definition
-  is saved and again when the report is sent. Slack posts go only to a notification channel an admin made. The
-  scope rule above limits what a report holds, not who receives it: recipients see a report whatever their Olympos
-  grants (spec §8).
+  is saved and again when the report is sent. An address that asks a mail server to relay it elsewhere (`%` or
+  `!` before the `@`, a source route) is refused. Slack posts go only to a notification channel that an admin with
+  scope `all` marked as one that may carry reports (*Settings › Notifications*), checked at save and again before
+  each post; only such an admin changes the mark, or the Slack ID of a channel that has it. In local mode only a
+  `report-admin` with scope `all`, who may list users anyway, is offered the local users as recipients; anyone else
+  types an exact address. The scope rule above limits what a report holds, not who receives it: recipients see a
+  report whatever their Olympos grants (spec §8).
 - **Only the archived report is sent.** The email and the Slack post are made from the archived snapshot, once its
   signature and hashes verify, and carry the archived `report.pdf`: what reaches people is what the archive holds.
   A report that does not verify is not sent.
 - **Headers cannot be injected.** A recipient or a subject with CR or LF is refused before a connection is made;
   addresses are parsed with `net/mail` and must be bare ASCII addresses; names in subjects come from report names,
-  which have no control characters.
+  which have no control characters, format characters or line and paragraph separators (Unicode Cc, Cf, Zl and
+  Zp: no right-to-left override can reverse part of a subject or a Slack header).
 - **The content rule holds in transit.** The email (HTML with inline CSS and nothing remote, a plain-text
   alternative) and the Slack blocks carry the snapshot's area lines, its period and scope count and a link that
   needs a sign-in: no secret, credential, command line or response body (the canary test covers the email's HTML,
   text and headers and the Slack payload). There are no public links to a report.
 - **Send test to me** goes only to the caller's own address (their local account's email, or their Entra UPN),
-  in an allowed domain, and is in the activity log. Settings › Email's *Send test* and every change of it
-  (`smtp.config_changed`) are recorded and notified.
+  in an allowed domain, and is in the activity log. It shows a `report-admin` the reply code and a generic text:
+  the mail server's own text (its greeting, its host names) is shown to admins only, in Settings › Email's *Send
+  test*. That test and every change of Settings › Email (`smtp.config_changed`) are recorded and notified.
+- **Delivery holds up no alert, and a reply cannot make it loop.** Report deliveries run apart from the
+  notification batches, one at a time, and the SMTP or Slack call is made outside any database transaction: the
+  try is counted and committed, the call made, then the result recorded. A recipient is tried at most four times
+  (a Slack post eight), even when its result cannot be recorded, then fails; any outbox handler's event ends after
+  ten attempts, failing what is still pending with `report.failed`. Replies are stored as valid UTF-8 without
+  control characters, and a reply code outside 200–599 as 0 with its text.
+- **`report.failed` names no recipient.** It carries the number of failed addresses with their reply codes, and the
+  failed Slack channel: the alert channels it is routed to may be read by more people than the report. Each
+  recipient and its reply are on the run, for whoever may see the report.
 - **The sender domain is the mail server's.** Olympos does not sign mail: DKIM, SPF and DMARC are set on your mail
   server ([install › Email](install.md#email-smtp)).
 
 What this does **not** cover: a **compromised server can email aggregate report data to the allowed domains**,
 and post it to the Slack channels the bot is in, as any report could; it holds the SMTP credential and the Slack
-token to do so. It cannot send outside the allowed domains through Olympos's code, but with the credential it could
+token to do so. The bot token is shared with the notifications, so with `files:write` it can upload files to any
+channel the bot is in, marked or not: invite the app only where it is needed. **A posted report stays in Slack**
+under the workspace's retention, outside Olympos's control, for everyone who can read the channel, including
+another organisation's members in a Slack Connect channel ([Slack and its
+retention](reports.md#slack-and-its-retention)). It cannot send outside the allowed domains through Olympos's code, but with the credential it could
 use the mail server directly, as far as that server lets the account. "Accepted" is the mail server's 2xx: Olympos
 reads no bounces, so it cannot tell whether a message reached a mailbox, and a mailbox can forward a report on.
 

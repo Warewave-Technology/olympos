@@ -10,6 +10,7 @@ import (
 	"net/mail"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/Warewave-Technology/olympos/internal/config"
 	"github.com/Warewave-Technology/olympos/internal/email"
@@ -183,6 +184,50 @@ func TestRecipientReplies(t *testing.T) {
 	}
 }
 
+// Replies a database would refuse are kept in a form it accepts (security
+// review v0.6, finding 4): a code outside 200 to 599 is 0, with its digits
+// kept in the text, and the text is valid UTF-8, without control
+// characters, cut at a character boundary.
+func TestOddReplies(t *testing.T) {
+	long := strings.Repeat("a", 393) + "üüüü"
+	srv := smtptest.Start(t, smtptest.Options{Rcpt: func(a string) (int, string) {
+		switch {
+		case strings.HasPrefix(a, "odd"):
+			return 699, "odd"
+		case strings.HasPrefix(a, "long"):
+			return 550, long
+		case strings.HasPrefix(a, "bytes"):
+			return 550, "5.1.1 bad \xff\xfe text \x00 here"
+		}
+		return 250, "2.1.5 ok"
+	}})
+	svc, st := settings(t, srv, "starttls", "")
+	out, err := svc.Send(context.Background(), nil, st, message("ok@contoso.com", "odd@contoso.com", "long@contoso.com", "bytes@contoso.com"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !out[0].Reply.Accepted() {
+		t.Fatalf("ok: %+v", out[0])
+	}
+	if r := out[1].Reply; r.Code != 0 || r.Text != "699 odd" || r.Accepted() || r.Temporary() || r.String() != "699 odd" {
+		t.Fatalf("699: %+v", r)
+	}
+	for _, o := range out[2:] {
+		if !utf8.ValidString(o.Reply.Text) || utf8.RuneCountInString(o.Reply.Text) > 400 || strings.ContainsAny(o.Reply.Text, "\x00\r\n") ||
+			o.Reply.Code != 550 {
+			t.Errorf("%s: %+v", o.Address, o.Reply)
+		}
+	}
+	// 397 characters, 401 bytes: kept whole, where a cut at 400 bytes made
+	// invalid UTF-8.
+	if r := out[2].Reply.Text; r != long {
+		t.Errorf("long %q", r)
+	}
+	if r := out[3].Reply.Text; r != "5.1.1 bad  text   here" {
+		t.Errorf("bytes %q", r)
+	}
+}
+
 func TestSignInRefused(t *testing.T) {
 	srv := smtptest.Start(t, smtptest.Options{Username: "olympos", Password: "another"})
 	svc, st := settings(t, srv, "starttls", "olympos")
@@ -231,6 +276,13 @@ func TestDomainAllowlist(t *testing.T) {
 		"a@contoso.co": false, "a@evilcontoso.com": false, "a@contoso.com.evil.io": false} {
 		if _, err := email.CheckRecipient(addr, domains); (err == nil) != ok {
 			t.Errorf("%s: %v", addr, err)
+		}
+	}
+	// The old relaying forms: only the domain after the last @ receives.
+	for _, addr := range []string{"user%evil.com@contoso.com", "a!evil.com!b@contoso.com", "@relay.evil.com:a@contoso.com",
+		`"a@evil.com"@contoso.com`, `"a:b"@contoso.com`} {
+		if _, err := email.CheckRecipient(addr, domains); err == nil {
+			t.Errorf("%s accepted", addr)
 		}
 	}
 	if _, err := email.CheckRecipient("a@contoso.com", nil); err == nil {

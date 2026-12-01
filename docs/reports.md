@@ -65,16 +65,17 @@ was refused stays without a report.
    `<prefix>/reports/<report id>/` and are kept for the report tier, 7 years by default
    ([install › Archived scheduled reports](install.md#archived-scheduled-reports)). The server needs the Key Vault
    key `olympos-report-signing` ([install › The report signing key](install.md#the-report-signing-key)).
-6. **Recipients** ([below](#who-receives-a-report)). Add email addresses, one chip each; in local mode the list
-   also offers the local users that have an email. Only addresses in the **allowed recipient domains** of
-   *Settings › Email* can be added. Tick **Email** to send it to them, and **Attach the PDF** to attach it. Pick a
-   **Slack** channel to post the summary and the PDF there; the channels are those an admin made in *Settings ›
-   Notifications*.
+6. **Recipients** ([below](#who-receives-a-report)). Add email addresses, one chip each; in local mode, with
+   scope `all`, the list also offers the local users that have an email. Only addresses in the **allowed recipient
+   domains** of *Settings › Email* can be added. Tick **Email** to send it to them, and **Attach the PDF** to
+   attach it. Pick a **Slack** channel to post the summary and the PDF there; the channels are those an admin
+   marked *May carry reports* in *Settings › Notifications*.
 7. **Preview** builds the report from live data for the last full period, in a dialog, without saving, signing or
    archiving it. The report made on the send day may differ: data still arrives, and some facts are read at the
    time the report is made. **Send test to me** emails the same live report, with its PDF, to your own address
    only (your local account's email, or your Entra UPN), marked *[Test]*. It is in the activity log, and it never
-   goes to the recipients or to Slack.
+   goes to the recipients or to Slack. It shows the mail server's reply code; its reply text only to an admin with
+   scope `all` (*Settings › Email*'s *Send test* shows it in full).
 8. **Save.** Every create, edit, enable and disable is in the activity log, with the scope and the recipients.
 
 ## Who receives a report
@@ -84,13 +85,19 @@ names (clusters, namespaces, workloads, databases, images, vaults, scenarios, no
 never a secret, a credential, a command line or a response body. So two people decide:
 
 - an **admin** decides *where* reports may go: the allowed recipient domains in *Settings › Email* (matched
-  exactly: `contoso.com` does not allow `mail.contoso.com`, which is listed on its own), and the Slack channels in
-  *Settings › Notifications*;
+  exactly: `contoso.com` does not allow `mail.contoso.com`, which is listed on its own), and the Slack channels
+  that may carry reports, marked *May carry reports* in *Settings › Notifications* ([Slack](#slack-and-its-retention));
 - a **report-admin** decides *what* a report covers (inside their own scope) and *who* of those receives it.
 
 Your scope limits what a report shows, not who receives it: an address in an allowed domain can receive a report
-whatever its owner's grants. The domains are checked when the report is saved and again when it is sent, so an
-address whose domain an admin removed is not sent to (its delivery fails with "refused at send time").
+whatever its owner's grants. The domains and the Slack channel's mark are checked when the report is saved and
+again when it is sent, so an address whose domain an admin removed is not sent to (its delivery fails with
+"refused at send time"), and nothing is posted to a channel whose mark an admin took back.
+
+A recipient is a plain address. Addresses that ask a mail server to relay elsewhere are refused: a `%` or `!` in
+the part before the `@` (`user%other.example@contoso.com`), or a source route (`@relay:user@contoso.com`). In
+local sign-in mode the editor offers the local users with an address in the allowed domains, to a `report-admin`
+(or `admin`) with scope `all` only, who may list users anyway; anyone else types the exact address.
 
 ## How a report is sent
 
@@ -117,8 +124,32 @@ such as an unknown user) fails at once. The reply code is kept for each address.
 and the PDF. A failed post is tried again for about two hours. The Slack app needs the `files:write` scope
 ([install › Slack](install.md#slack)).
 
+Sending happens apart from the notifications: a slow mail server or Slack delays no alert. Each address is tried
+at most four times, and a Slack post eight, even when Olympos stops in the middle of a send; then it fails. So a
+recipient can get a report twice only when Olympos stops between the mail server's answer and recording it, and
+never more than four times.
+
 When every recipient has ended, the report is **sent** (all accepted), **partial** or **failed**, and
 [`report.sent` or `report.failed`](findings-and-events.md#events-and-notifications) goes out once.
+`report.failed` says how many addresses failed, with their reply codes, and which Slack channel, but names no
+address: the channels it is routed to may be read by more people than the report. Each address and its reply are
+in the report's row in *Reports*.
+
+### Slack and its retention
+
+A report posted to Slack is a message and a file in Slack, and **it stays there under your workspace's Slack
+retention**, outside Olympos: Olympos cannot delete or expire it, and deleting the report's archive or the
+notification channel does not remove it. Whoever can read the channel can read the report, including the members
+of another organisation in a Slack Connect channel, and anyone it is shared on to.
+
+So an admin marks the channels that may carry reports, as the allowed domains do for email: in *Settings ›
+Notifications*, *May carry reports* on the channel (only an admin with scope `all` can change it, and only an admin
+can change the Slack ID of a channel that carries reports). No channel carries reports until it is marked. Mark
+only channels whose members may read every report sent there, whose retention suits the reports, and that are not
+shared with another organisation unless it may read them. The mark and its changes are in the activity log.
+
+The bot token is shared with the notifications. With `files:write`, a compromised server could upload files to any
+channel the bot is in, whatever the marks: invite the Olympos app only to the channels it needs.
 
 **After an outage only the latest report is sent.** When Olympos was down on send days, it makes every missed
 report on start, each for its own period, and archives them all; it sends only the latest one of each report

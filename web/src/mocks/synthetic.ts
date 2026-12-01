@@ -43,7 +43,7 @@ export const CLUSTER_CAP = 600;
 // ------------------------------------------------------------ settings: channels, allowlist, credentials
 
 for (const name of ['#payments-alerts', '#platform-oncall']) {
-  if (!db.channels.some((c) => c.name === name)) db.channels.push({ id: db.stableId(name), kind: 'slack', name, slack_channel_id: 'C0' + name.length + 'SYN', routes: ['synthetic.failing'], created_at: db.iso(20 * D) });
+  if (!db.channels.some((c) => c.name === name)) db.channels.push({ id: db.stableId(name), kind: 'slack', name, slack_channel_id: 'C0' + name.length + 'SYN', routes: ['synthetic.failing'], reports: false, created_at: db.iso(20 * D) });
 }
 const chan = (name: string) => db.channels.find((c) => c.name === name)!;
 
