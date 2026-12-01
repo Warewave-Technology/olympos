@@ -393,11 +393,8 @@ func Run(cfgPath string) error {
 	d.Inventory.Hooks(&d.Gateway.Hooks)
 
 	srv := &server.Server{
-		DB: d.DB, Log: log.With("component", "http"), Mode: cfg.Auth.Mode, TenantID: strings.ToLower(cfg.Entra.TenantID),
+		DB: d.DB, Log: log.With("component", "http"), Mode: cfg.Auth.Mode, TenantID: entraTenant(cfg),
 		BootstrapAdmins: cfg.BootstrapAdmins, DevMode: cfg.DevMode, InsecureCookies: cfg.DevMode && strings.HasPrefix(cfg.PublicURL, "http://"),
-	}
-	if srv.TenantID == "" && cfg.DevMode {
-		srv.TenantID = "00000000-0000-0000-0000-000000000000"
 	}
 	srv.ProxyHops = cfg.ProxyHops()
 	if cfg.Auth.Mode == config.AuthLocal {

@@ -4,12 +4,15 @@
 (OrbStack works), with its own kubeconfig at `test/e2e/.work/kubeconfig`. Your current kube context
 is never used or changed.
 
-It builds `olympos-server:e2e` / `olympos-agent:e2e` / `olympos-probe:e2e` / `olympos-synth-web:e2e`, deploys:
+It builds `olympos-server:e2e` / `olympos-agent:e2e` / `olympos-probe:e2e` / `olympos-synth-web:e2e` /
+`olympos-fake-slack:e2e`, deploys:
 
 | Namespace | Workload | Purpose |
 |---|---|---|
 | `olympos` | `olympos` (Helm chart, dev mode, local key vault on a PVC) | the server, UI at http://127.0.0.1:28080 |
 | `olympos` | `olympos-postgresql`, `azurite`, `minio` | Olympos's database (the chart's bundled PostgreSQL), Blob and S3 fakes |
+| `olympos` | `mailpit` ([manifests/reports.yaml](manifests/reports.yaml)): SMTP on 587 with STARTTLS required (a lab CA certificate) and a password, its API on 8025 | the mail server of Settings › Email: scheduled reports are emailed here, never out of the lab (`TestM13ScheduledReports`) |
+| `olympos` | `fake-slack` ([cmd/fake-slack](cmd/fake-slack)): the Slack Web API calls Olympos makes, with the lab's bot token (`kv://lab/slack-bot-token`, written by `run.sh`) | the server's `slack.apiURL` ([server-values.yaml](server-values.yaml)): reports and notifications are posted here, never to Slack; `GET /posts` shows what it received |
 | `olympos-system` | `olympos-agent`, `olympos-probe` (installed by the tests from the local chart) | the agent and the synthetic monitoring probe |
 | `lab` | `orders-pg` (TLS, lab CA), `vault` and `openbao` (TLS, raft), `metrics-ch` | annotated targets |
 | `lab` | `native-ch` (ClickHouse 24.8, embedded Keeper, the Olympos CA in `config.d`, a least-privilege `backup` user) | native ClickHouse backups through the server's ingest endpoint (`TestM10ClickHouseNative`, the docs tour) |
@@ -37,6 +40,8 @@ E2E_RUN='^(TestM1EnrollInventoryDiscovery|TestM10ClickHouseNative)$' ./test/e2e/
 E2E_RUN='^(TestM1EnrollInventoryDiscovery|TestM9SyntheticMonitoring)$' ./test/e2e/run.sh
 # runtime detection (M12 needs the enrolled lab cluster; it pulls the pinned Falco image from Docker Hub)
 E2E_RUN='^(TestM1EnrollInventoryDiscovery|TestM12RuntimeDetection)$' ./test/e2e/run.sh
+# scheduled reports (M13 needs the enrolled lab cluster; the rest of the suite gives the reports their data)
+E2E_RUN='^(TestM1EnrollInventoryDiscovery|TestM13ScheduledReports)$' ./test/e2e/run.sh
 E2E_CPUS=4 ./test/e2e/run.sh     # nodes limited to 4 CPUs, like a GitHub runner
 ./test/e2e/run.sh down           # delete the cluster
 ```
@@ -52,3 +57,12 @@ Olympos to empty, for trying Olympos by hand: [docs/getting-started.md](../../do
 through it. `cd web && pnpm docs-tour` then replays that guide in Chrome and writes its screenshots to
 `docs/images/` (needs a freshly reset lab).
 
+`TestM13ScheduledReports` leaves its reports in the lab, archived and sent: `cd web && pnpm reports-tour` then
+takes the screenshots of [docs/reports.md](../../docs/reports.md) from them. Mailpit's messages and fake-slack's
+posts are read through the API server, without a port-forward:
+
+```bash
+export KUBECONFIG=$PWD/test/e2e/.work/kubeconfig
+kubectl get --raw /api/v1/namespaces/olympos/services/mailpit:8025/proxy/api/v1/messages
+kubectl get --raw /api/v1/namespaces/olympos/services/fake-slack:8080/proxy/posts
+```

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Olympos e2e lab on kind (SPEC §19): agent + probe + server + Postgres +
-# Vault + OpenBao + ClickHouse + Azurite + synth-web. Uses its OWN kubeconfig; never touches the
-# caller's current kube context.
+# Vault + OpenBao + ClickHouse + Azurite + synth-web + Mailpit + fake-slack.
+# Uses its OWN kubeconfig; never touches the caller's current kube context.
 #
 #   ./test/e2e/run.sh            # create/reuse lab, build images, deploy, test
 #   SKIP_BUILD=1 ./test/e2e/run.sh
@@ -46,9 +46,10 @@ if [ -z "${SKIP_BUILD:-}" ]; then
   docker build -q -f deploy/docker/probe.Dockerfile -t olympos-probe:e2e . >/dev/null
   docker build -q -f deploy/docker/server.Dockerfile -t olympos-server:e2e --build-arg PG_VERSIONS="16 17" --build-arg GO_TAGS=dev . >/dev/null
   docker build -q -f test/e2e/cmd/synth-web/Dockerfile -t olympos-synth-web:e2e . >/dev/null
+  docker build -q -f test/e2e/cmd/fake-slack/Dockerfile -t olympos-fake-slack:e2e . >/dev/null
 fi
 log "loading images into kind"
-kind load docker-image olympos-agent:e2e olympos-probe:e2e olympos-server:e2e olympos-synth-web:e2e --name "$CLUSTER" >/dev/null
+kind load docker-image olympos-agent:e2e olympos-probe:e2e olympos-server:e2e olympos-synth-web:e2e olympos-fake-slack:e2e --name "$CLUSTER" >/dev/null
 
 # Lab CA for target TLS (Postgres verify-full against orders-pg.lab.svc).
 if [ ! -f "$WORK/lab-ca.crt" ]; then
@@ -78,6 +79,14 @@ for name in openbao restore-vault; do
       -days 30 -extfile "$WORK/$name.ext" -out "$WORK/$name.crt" 2>/dev/null
   fi
 done
+# mailpit: the lab's mail server (STARTTLS) for scheduled reports.
+if [ ! -f "$WORK/mailpit.crt" ]; then
+  openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=mailpit.olympos.svc" \
+    -keyout "$WORK/mailpit.key" -out "$WORK/mailpit.csr" 2>/dev/null
+  printf 'subjectAltName=DNS:mailpit.olympos.svc,DNS:mailpit.olympos.svc.cluster.local\n' > "$WORK/mailpit.ext"
+  openssl x509 -req -in "$WORK/mailpit.csr" -CA "$WORK/lab-ca.crt" -CAkey "$WORK/lab-ca.key" -CAcreateserial \
+    -days 30 -extfile "$WORK/mailpit.ext" -out "$WORK/mailpit.crt" 2>/dev/null
+fi
 if [ ! -f "$WORK/vault.crt" ]; then
   openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=vault.lab.svc" \
     -keyout "$WORK/vault.key" -out "$WORK/vault.csr" 2>/dev/null
@@ -95,7 +104,10 @@ kubectl -n lab create secret tls restore-pg-tls --cert "$WORK/restore-pg.crt" --
 kubectl -n lab create secret tls restore-vault-tls --cert "$WORK/restore-vault.crt" --key "$WORK/restore-vault.key" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 kubectl -n lab create secret tls vault-tls --cert "$WORK/vault.crt" --key "$WORK/vault.key" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 kubectl -n olympos create configmap target-ca --from-file=ca.crt="$WORK/lab-ca.crt" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+kubectl -n olympos create secret tls mailpit-tls --cert "$WORK/mailpit.crt" --key "$WORK/mailpit.key" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 kubectl apply -f test/e2e/manifests/targets.yaml >/dev/null
+# Scheduled reports: Mailpit and the fake Slack API.
+kubectl apply -f test/e2e/manifests/reports.yaml >/dev/null
 # Synthetic monitoring: synth-web answers every *.olympos-lab.test name.
 kubectl apply -f test/e2e/manifests/synthetic.yaml >/dev/null
 patch_coredns
@@ -133,6 +145,8 @@ helm upgrade --install olympos deploy/helm/olympos-server --namespace olympos \
 # Same image tag on every build: restart so freshly loaded images are used.
 kubectl -n olympos rollout restart deploy/olympos >/dev/null
 kubectl -n olympos rollout status deploy/olympos --timeout=180s >/dev/null
+# The bot token of slack.botTokenRef (server-values.yaml), which fake-slack checks.
+lab_kv_secret slack-bot-token xoxb-CANARY-lab-slack-token
 if kubectl -n olympos-system get deploy olympos-agent >/dev/null 2>&1; then
   # Pick up chart changes (RBAC) and the freshly loaded images. A release
   # from before the probe has no probe.image values to reuse.
@@ -153,6 +167,9 @@ kubectl -n lab rollout status deploy/metrics-ch --timeout=240s >/dev/null
 for d in native-ch restore-pg restore-ch restore-native-ch restore-vault; do kubectl -n lab rollout status "deploy/$d" --timeout=240s >/dev/null; done
 kubectl -n olympos rollout status deploy/azurite --timeout=180s >/dev/null
 kubectl -n lab rollout status deploy/synth-web --timeout=120s >/dev/null
+# Same image tag on every build: restart so the freshly loaded fake-slack is used.
+kubectl -n olympos rollout restart deploy/fake-slack >/dev/null
+for d in mailpit fake-slack; do kubectl -n olympos rollout status "deploy/$d" --timeout=180s >/dev/null; done
 
 # Vault and OpenBao run on raft storage with TLS (snapshots need raft):
 # init + unseal once per pod; keys in $WORK/<name>-init.json.
@@ -167,5 +184,6 @@ if [ -n "${SETUP_ONLY:-}" ]; then
 fi
 
 log "running e2e tests"
+# The whole suite takes about 25 minutes on a workstation.
 OLYMPOS_E2E_KUBECONFIG=$KUBECONFIG OLYMPOS_E2E_URL=http://127.0.0.1:28080 \
-  go test -tags e2e -count=1 -timeout 30m -v ${E2E_RUN:+-run "$E2E_RUN"} ./test/e2e/... 2>&1 | tee "$WORK/e2e.log"
+  go test -tags e2e -count=1 -timeout 40m -v ${E2E_RUN:+-run "$E2E_RUN"} ./test/e2e/... 2>&1 | tee "$WORK/e2e.log"

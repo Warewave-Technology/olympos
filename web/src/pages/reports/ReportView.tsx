@@ -6,7 +6,7 @@ import { useQuery } from '@tanstack/react-query';
 import { ApiError, api, requestText } from '../../api/client';
 import type { ReportRun } from '../../api/types';
 import { useCan } from '../../auth/me';
-import { dateTime, shortDate, shortId } from '../../lib/format';
+import { date, dateTime, shortId } from '../../lib/format';
 import { reportViewRoute } from '../../router';
 import { IconCheck } from '../../ui/icons';
 import { Badge, ErrorState, ForbiddenState, Loading } from '../../ui/kit';
@@ -102,7 +102,7 @@ export function ReportViewPage() {
         <span className="muted small">
           signed by <span className="mono">{keyId}</span> · report.json <span className="mono" title={data}>{shortId(data, 6, 6)}</span> · archived to{' '}
           <span className="mono">{r.archive_destination_name}</span>
-          {r.archive_locked ? `, locked until ${shortDate(r.archive_lock_until)}` : ', kept by the destination’s lifecycle rule'}
+          {r.archive_locked ? `, locked until ${date(r.archive_lock_until)}` : ', kept by the destination’s lifecycle rule'}
         </span>
       </div>
       <p className="muted small" style={{ margin: 0 }}>

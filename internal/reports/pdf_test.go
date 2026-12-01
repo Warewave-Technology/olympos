@@ -23,6 +23,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf16"
+
+	"github.com/Warewave-Technology/olympos/internal/testutil/pdftext"
 )
 
 // The PDF tests run the pinned Typst (deploy/tools.env): $OLYMPOS_TYPST, or
@@ -118,7 +120,7 @@ func renderPDF(t *testing.T, p *PDF, s *Snapshot) []byte {
 
 func textOf(t *testing.T, pdf []byte) []string {
 	t.Helper()
-	pages, err := pdfText(pdf)
+	pages, err := pdftext.Pages(pdf)
 	if err != nil {
 		t.Fatal(err)
 	}

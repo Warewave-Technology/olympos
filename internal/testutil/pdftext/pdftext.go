@@ -1,4 +1,6 @@
-package reports
+// Package pdftext reads the text of the PDFs the pinned Typst writes, for
+// tests: the reports package's PDF tests and the lab e2e.
+package pdftext
 
 import (
 	"bytes"
@@ -12,7 +14,7 @@ import (
 	"unicode/utf16"
 )
 
-// A PDF reader for the tests, enough for what the pinned Typst writes:
+// A PDF reader for tests, enough for what the pinned Typst writes:
 // plain indirect objects (no object streams), Flate streams, Type0 fonts
 // with a ToUnicode CMap, and text shown with Tj and TJ. It returns each
 // page's text, one line per text object (BT … ET).
@@ -232,8 +234,8 @@ func pdfLiteral(b []byte, i int) ([]byte, int) {
 	return out, i
 }
 
-// pdfText is the text of each page, a line per text object.
-func pdfText(b []byte) ([]string, error) {
+// Pages is the text of each page, a line per text object.
+func Pages(b []byte) ([]string, error) {
 	d, err := parsePDF(b)
 	if err != nil {
 		return nil, err

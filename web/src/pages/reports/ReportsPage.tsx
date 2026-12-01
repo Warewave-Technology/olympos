@@ -6,7 +6,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../api/client';
 import type { ItemList, ReportDefinition, ReportDefinitionList, ReportRun } from '../../api/types';
 import { useCan } from '../../auth/me';
-import { dateTime, plural, shortDate, shortId } from '../../lib/format';
+import { date, dateTime, plural, shortDate, shortId } from '../../lib/format';
 import { REPORT_TABS, reportsRoute } from '../../router';
 import { DataTable, type Column } from '../../ui/DataTable';
 import { ArchiveBadge, REPORT_TYPE_LABEL, deliveryState, deliverySummary, notMade, periodText, scheduleText } from '../../ui/reports';
@@ -270,7 +270,7 @@ function Archive({ definition, run }: { definition?: string; run?: string }) {
         r.archive_status === 'archived' ? (
           <>
             <span className="mono">{r.archive_destination_name}</span>
-            <div className="muted small">{r.archive_locked ? `Locked until ${shortDate(r.archive_lock_until)}` : 'Kept by the destination’s lifecycle rule'}</div>
+            <div className="muted small">{r.archive_locked ? `Locked until ${date(r.archive_lock_until)}` : 'Kept by the destination’s lifecycle rule'}</div>
           </>
         ) : (
           <span className="mono muted">{r.archive_destination_name || '—'}</span>

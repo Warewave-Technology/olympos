@@ -20,7 +20,8 @@ stolen agent token could read values ([trade-offs](docs/security-review-v0.1.md#
 > **Status:** v0.5.0 is the latest release: local accounts with an authenticator code as the default sign-in
 > (Entra ID stays available), runtime detection with Falco, and S3 backups locked for their own tier, on top of
 > v0.4's native ClickHouse backups, v0.3's synthetic monitoring and v0.2's restore from the UI, on one server
-> instance with Azure Key Vault.
+> instance with Azure Key Vault. v0.6.0-rc.1 is the release candidate for v0.6.0 (scheduled reports for
+> leadership, signed, archived and sent by email and to Slack).
 > Changes are in [CHANGELOG.md](CHANGELOG.md), what comes next under [Roadmap](#roadmap).
 
 ## Is it for you?
@@ -129,10 +130,10 @@ Still planned from the v0.5 milestone ([milestone](https://github.com/Warewave-T
 at write time for their own tier on Azure, after the real-account checks
 ([#79](https://github.com/Warewave-Technology/olympos/issues/79)).
 
-Planned for v0.6 ([milestone](https://github.com/Warewave-Technology/olympos/milestone/7)):
+In v0.6.0-rc.1, the release candidate for v0.6 ([milestone](https://github.com/Warewave-Technology/olympos/milestone/7)):
 
 - Scheduled reports for leadership: executive, backup and security summaries as signed, archived snapshots,
-  sent to Slack and by email ([#105](https://github.com/Warewave-Technology/olympos/issues/105))
+  sent to Slack and by email ([#105](https://github.com/Warewave-Technology/olympos/issues/105), [Scheduled reports](docs/reports.md))
 
 Later, not scheduled ([milestone](https://github.com/Warewave-Technology/olympos/milestone/4)): more than one approval for
 Vault changes ([#23](https://github.com/Warewave-Technology/olympos/issues/23)), S3 destinations with IAM roles
