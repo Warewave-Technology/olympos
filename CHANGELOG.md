@@ -27,6 +27,10 @@ v0.6.1-rc.1.
 - Reports › the editor: a preview or *Send test to me* refused for a field (a report with no name, say) said
   "Check the highlighted fields" but highlighted none, and the preview's dialog covered the form. The editor now
   highlights the fields every one of the three refuses, and the preview names them in its dialog.
+- Backups › the job wizard: a failed connection test always said "Check the username and the secret value", also
+  when the target's certificate was not trusted (no CA set, `targetTLS.caBundleFile`) or the agent was offline.
+  The test now says what failed (`error_kind`: `tls`, `auth` or `offline`, for PostgreSQL and ClickHouse targets),
+  and the wizard points at the CAs and *install › Target certificates*, at the credential, or at the agent.
 
 ### Upgrade notes
 - From v0.6.0 nothing needs action: no migration, no configuration change. On a VM, upgrading the package brings

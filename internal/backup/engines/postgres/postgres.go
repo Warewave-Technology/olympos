@@ -247,6 +247,19 @@ func (s *session) connectAny(ctx context.Context) (*pgx.Conn, error) {
 	return nil, firstErr
 }
 
+// connErrKind is what a failed connection test checks next: the CAs, or the
+// credential (28P01 invalid_password, 28000 invalid_authorization_specification).
+func connErrKind(err error) string {
+	if backup.IsTLSError(err) {
+		return backup.ConnErrTLS
+	}
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) && (pg.Code == "28P01" || pg.Code == "28000") {
+		return backup.ConnErrAuth
+	}
+	return ""
+}
+
 type serverInfo struct {
 	versionNum int
 	version    string
@@ -633,7 +646,7 @@ func (e *Engine) TestConnection(ctx context.Context, ec backup.EngineContext) (*
 	}
 	s, err := e.open(ctx, ec)
 	if err != nil {
-		ct.Error = err.Error()
+		ct.Error, ct.ErrorKind = err.Error(), connErrKind(err)
 		return ct, nil
 	}
 	s.cred = cred
@@ -653,7 +666,7 @@ func (e *Engine) TestConnection(ctx context.Context, ec backup.EngineContext) (*
 	conn, err := s.connectAny(ctx)
 	if err != nil {
 		ct.Privileges = append(ct.Privileges, backup.Privilege{Name: "connect", OK: false, Detail: err.Error()}, tlsLine)
-		ct.Error = "connect: " + err.Error()
+		ct.Error, ct.ErrorKind = "connect: "+err.Error(), connErrKind(err)
 		return ct, nil
 	}
 	defer conn.Close(context.Background())

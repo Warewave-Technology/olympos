@@ -26,6 +26,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ClickHouse/ch-go"
+	"github.com/ClickHouse/ch-go/proto"
+
 	"github.com/Warewave-Technology/olympos/internal/backup"
 )
 
@@ -53,6 +56,18 @@ func (Engine) ContentType() string { return "application/zip" }
 // privileges (SHOW GRANTS plus real SHOW/SELECT checks on the selected
 // databases) and the visible databases. Target-side failures are reported
 // in the result (OK=false, Error); only invalid options return an error.
+// connErrKind is what a failed connection test checks next: the CAs, or
+// the credential (ClickHouse's authentication, unknown-user and password errors).
+func connErrKind(err error) string {
+	switch {
+	case backup.IsTLSError(err):
+		return backup.ConnErrTLS
+	case ch.IsErr(err, proto.ErrAuthenticationFailed, proto.ErrUnknownUser, proto.ErrWrongPassword, proto.ErrRequiredPassword):
+		return backup.ConnErrAuth
+	}
+	return ""
+}
+
 func (Engine) TestConnection(ctx context.Context, ec backup.EngineContext) (*backup.ConnectionTest, error) {
 	opts, err := ParseOptions(ec.Options)
 	if err != nil {
@@ -64,7 +79,7 @@ func (Engine) TestConnection(ctx context.Context, ec backup.EngineContext) (*bac
 		if errors.Is(err, ErrNoTLS) {
 			ct.TLS, ct.Reached = false, true
 		}
-		ct.Error = err.Error()
+		ct.Error, ct.ErrorKind = err.Error(), connErrKind(err)
 		ct.Privileges = append(ct.Privileges, backup.Privilege{Name: "connect", OK: false, Detail: err.Error()})
 		return ct, nil
 	}

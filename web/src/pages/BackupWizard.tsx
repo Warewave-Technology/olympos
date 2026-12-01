@@ -8,7 +8,7 @@ import { CRON_PRESETS, describeCron, formatInZone, nextRuns, presetFor, timeZone
 import { age, between, bytes, daysUntil, duration, engineLabel, joinPath, money } from '../lib/format';
 import { backupWizardRoute } from '../router';
 import { CheckIcon } from '../ui/icons';
-import { WithDocLinks } from '../ui/DocLinks';
+import { DocLink, WithDocLinks } from '../ui/DocLinks';
 import { Badge, EmptyState, ErrorState, Field, FormError, Loading, Spinner, aria, fieldError, useAction, useToast } from '../ui/kit';
 import { PageHead, RunBadge } from '../ui/status';
 import { GroupName, KIND_LABEL, KindBadge, authLabel, destLocation } from '../ui/destinations';
@@ -660,7 +660,7 @@ function Wizard({ target, job, crumbs }: { target: Target; job?: BackupJob; crum
                         </>
                       ) : (
                         <>
-                          {conn.error} <span className="muted">Check the username and the secret value, then test again.</span>
+                          {conn.error} <span className="muted"><ConnectionHint kind={conn.error_kind} /></span>
                         </>
                       )}
                     </span>
@@ -1219,4 +1219,23 @@ function VaultCredentialStep({ vault, target, loading, error, onRetry }: { vault
       </div>
     </div>
   );
+}
+
+/** What to check after a failed connection test: the server says which part failed when it can tell. */
+function ConnectionHint({ kind }: { kind?: ConnectionTest['error_kind'] }) {
+  switch (kind) {
+    case 'tls':
+      return (
+        <>
+          The target&apos;s certificate is not trusted: give the server the CA that issues it (<span className="mono">targetTLS.caBundleFile</span>), and check the name it is issued for, then test
+          again (<DocLink path="docs/install.md#target-certificates">install › Target certificates</DocLink>).
+        </>
+      );
+    case 'auth':
+      return <>Check the username and the secret value, then test again.</>;
+    case 'offline':
+      return <>The cluster&apos;s agent is not connected: check it in Settings › Clusters &amp; agents, then test again.</>;
+    default:
+      return <>Fix what the message says, then test again.</>;
+  }
 }

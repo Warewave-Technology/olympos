@@ -86,6 +86,9 @@ type ConnectionTest struct {
 	Privileges    []Privilege `json:"privileges"`
 	Databases     []string    `json:"databases"`
 	Error         string      `json:"error,omitempty"`
+	// ErrorKind is what failed, when the engine can tell: ConnErrTLS,
+	// ConnErrAuth or ConnErrOffline.
+	ErrorKind string `json:"error_kind,omitempty"`
 	// Reached: the target answered (TLS is known) even if the test failed,
 	// so the tls.missing finding is opened or resolved.
 	Reached bool `json:"-"`

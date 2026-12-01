@@ -2731,6 +2731,7 @@ components:
         privileges: {type: array, items: {type: object, properties: {name: {type: string}, ok: {type: boolean}, detail: {type: string}}}}
         databases: {type: array, items: {type: string}}
         error: {type: string}
+        error_kind: {type: string, enum: [tls, auth, offline], description: "What failed, when the server can tell: tls (the target's certificate is not trusted, no CA is set, or it is for another name), auth (the credential), offline (the cluster's agent)"}
 
     # ---------------------------------------------------- vaults
     KVMount:
