@@ -31,6 +31,10 @@ v0.6.1-rc.1.
   when the target's certificate was not trusted (no CA set, `targetTLS.caBundleFile`) or the agent was offline.
   The test now says what failed (`error_kind`: `tls`, `auth` or `offline`, for PostgreSQL and ClickHouse targets),
   and the wizard points at the CAs and *install › Target certificates*, at the credential, or at the agent.
+- ClickHouse targets: with no CA trusted for targets, a port without TLS (a plain native port) failed with "no CA
+  is trusted for targets" before Olympos had looked at the port. Olympos now checks the port first (a TLS handshake
+  against an empty pool; nothing is sent and no credential is read), and a port without TLS gets the message it
+  needs: there is no TLS on this port, so use the cluster's *compressed* transfer mode or enable TLS on the target.
 
 ### Upgrade notes
 - From v0.6.0 nothing needs action: no migration, no configuration change. On a VM, upgrading the package brings
