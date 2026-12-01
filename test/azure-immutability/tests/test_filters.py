@@ -67,6 +67,21 @@ class Filters(unittest.TestCase):
         none = f.olympos_policy({"name": "y", "properties": {"immutabilityPolicy": {"expiryTime": None, "policyMode": None}}})
         self.assertEqual((none["mode"], none["expiry_epoch"], none["current"]), ("", 0, None))
 
+    def test_lifecycle_runs(self):
+        # As a real account sends them: errorList an empty string, the first run read at two observations.
+        first = {"id": "1", "eventTime": "2026-11-30T01:10:08.0398167",
+                 "data": {"scheduleTime": "2026/11/30 00:23:35.5032433", "policyRunSummary": {"completionStatus": "CompletedWithError"},
+                          "deleteSummary": {"errorList": "", "successCount": 0, "totalObjectsCount": 2}}}
+        second = {"id": "2", "eventTime": "2026-12-01T01:14:02.7537142",
+                  "data": {"scheduleTime": "2026/12/01 00:25:22.7456922", "policyRunSummary": {"completionStatus": "CompletedWithError"},
+                           "deleteSummary": {"errorList": "", "successCount": 1, "totalObjectsCount": 2}}}
+        runs = f.olympos_lifecycle_runs([second, first, first])
+        self.assertEqual([r["text"] for r in runs], ["2026/11/30 00:23 CompletedWithError, 0 of 2 deleted",
+                                                      "2026/12/01 00:25 CompletedWithError, 1 of 2 deleted"])
+        self.assertEqual([r["errors"] for r in runs], [[], []])
+        self.assertEqual(f.olympos_lifecycle_runs([{"id": "3", "data": {"deleteSummary": {"errorList": "x: refused"}}}])[0]["errors"],
+                         ["x: refused"])
+
 
 if __name__ == "__main__":
     unittest.main()

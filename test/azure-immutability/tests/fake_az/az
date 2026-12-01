@@ -708,8 +708,9 @@ class Az:
         for an, a in self.s["accounts"].items():
             if not a["rules"]:
                 continue
-            total, ok, errors = 0, 0, []
+            total, ok, blocked, demoted = 0, 0, 0, set()
             # baseBlob acts on current versions (deleting one makes it a previous version), version on previous ones.
+            # As on a real account, a version made previous by this run is left to the next one.
             for r in a["rules"]:
                 f = r["definition"]["filters"]
                 for kind, act in r["definition"]["actions"].items():
@@ -719,7 +720,7 @@ class Az:
                             if not any((cn + "/" + name).startswith(p) for p in f.get("prefixMatch", [""])):
                                 continue
                             for v in list(vs):
-                                if v["current"] != (kind == "baseBlob"):
+                                if v["current"] != (kind == "baseBlob") or id(v) in demoted:
                                     continue
                                 if any(v["tags"].get(m["name"]) != m["value"] for m in f.get("blobIndexMatch", [])):
                                     continue
@@ -727,13 +728,15 @@ class Az:
                                     continue
                                 total += 1
                                 key = "/%s/%s/%s" % (an, cn, name)
+                                # As on a real account: a delete a lock refuses is only counted, with an empty
+                                # errorList and no log row.
                                 if self.locked(v):
-                                    errors.append("%s/%s version %s: BlobImmutableDueToPolicy" % (cn, name, v["version"]))
-                                    self.s["logs"].append([iso(now()), "DeleteBlob", 409, "BlobImmutableDueToPolicy", key])
+                                    blocked += 1
                                     continue
                                 ok += 1
                                 if kind == "baseBlob":
                                     v["current"] = False
+                                    demoted.add(id(v))
                                 else:
                                     vs.remove(v)
                                 self.s["logs"].append([iso(now()), "DeleteBlob", 202, "Success", key])
@@ -741,7 +744,8 @@ class Az:
                 for name in [n for n, vs in c["blobs"].items() if not vs]:
                     del c["blobs"][name]
             event = {"id": str(uuid.uuid4()), "eventType": "Microsoft.Storage.LifecyclePolicyCompleted", "eventTime": iso(now()),
-                     "data": {"scheduleTime": iso(now()), "deleteSummary": {"totalObjectsCount": total, "successCount": ok, "errorList": errors}}}
+                     "data": {"scheduleTime": iso(now()), "policyRunSummary": {"completionStatus": "CompletedWithError" if blocked else "Completed"},
+                              "deleteSummary": {"totalObjectsCount": total, "successCount": ok, "errorList": ""}}}
             for t in self.s["topics"].values():
                 if t["source"] != a["id"]:
                     continue
