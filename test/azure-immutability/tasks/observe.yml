@@ -2,6 +2,8 @@
 # Checks 11 and 12, once a day after the run. Each observe records:
 #   - the versions of lc/a.bin and lc/b.bin left, with their locks;
 #   - the LifecyclePolicyCompleted events in the queue (deleteSummary, errorList);
+#     on a real account, a delete refused by a lock shows only as CompletedWithError and a successCount
+#     below totalObjectsCount: errorList is an empty string, and no DeleteBlob row is logged for it;
 #   - the StorageDelete / StorageWrite log rows of the two blobs in Log Analytics.
 # The lifecycle runs about once a day, at a time Azure picks: a version can stay up to a day past the end of
 # its lock before a run deletes it.
@@ -142,9 +144,8 @@
           {%- endfor -%}
           {{ out }}
         lc_deadline: "{{ state.started_epoch | int + 86400 * (lifecycle_max_days | int) }}"
-        lc_errors: >-
-          {{ state.observations | map(attribute='events') | flatten
-             | map(attribute='data') | map(attribute='deleteSummary', default={}) | map(attribute='errorList', default=[]) | flatten | unique | list }}
+        # One entry per lifecycle run, each event once (an observation reads it again until it leaves the queue).
+        lc_runs: "{{ state.observations | map(attribute='events') | flatten | olympos_lifecycle_runs }}"
         lc_log_lines: >-
           {%- set lines = [] -%}
           {%- for o in state.observations[-1:] -%}
@@ -180,9 +181,11 @@
             {{ ('gone at the observation of ' ~ ev.gone_at) if ev.gone_at | length > 0
                else ('still there after ' ~ lifecycle_max_days ~ ' days' if late | bool else 'still there (pending)') }};
             observed {{ ev.kept_while_locked }} time(s) while locked, {{ ev.seen | length }} observation(s) in all;
-            {{ lc_errors | length }} lifecycle error(s) reported in LifecyclePolicyCompleted
+            {{ lc_runs | length }} lifecycle run(s){{ ': ' if lc_runs | length > 0 else '' }}{{
+               lc_runs | map(attribute='text') | join('; ') }}
           detail: >-
-            {{ ('errorList: ' ~ (lc_errors | join('; ')) ~ ' | ') if lc_errors | length > 0 else '' }}{{
+            {{ ('errorList: ' ~ (lc_runs | map(attribute='errors') | flatten | unique | join('; ')) ~ ' | ')
+               if lc_runs | map(attribute='errors') | flatten | length > 0 else '' }}{{
                ('logs: ' ~ (lc_log_lines | join('; '))) if lc_log_lines | length > 0 else '' }}
           outcome: >-
             {{ 'pending' if not decided | bool

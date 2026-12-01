@@ -57,7 +57,8 @@ elif stage == "done":
         outcome("12", "as_expected", r"^gone")
         want(state["observe_done"], "observe not done")
         want(len(state["observations"]) >= 2, "observations: %d" % len(state["observations"]))
-        want(any("BlobImmutableDueToPolicy" in json.dumps(o["events"]) for o in state["observations"]), "the blocked delete is not in any event")
+        outcome("12", "as_expected", r"lifecycle run\(s\): .*CompletedWithError, \d+ of \d+ deleted")
+        want("error(s)" not in results["12"]["observed"], "check 12 still counts errors: %r" % results["12"]["observed"])
     want(state["cleaned"], "not cleaned: %s" % state.get("cleanup"))
     if name == "broken":
         want(results == {}, "a check recorded although setup failed: %s" % list(results))

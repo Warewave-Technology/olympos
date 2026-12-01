@@ -138,6 +138,29 @@ def olympos_policy(blob):
     }
 
 
+def olympos_lifecycle_runs(events):
+    """One entry per lifecycle run from LifecyclePolicyCompleted events, oldest first, each event once.
+
+    An observation reads the same event again until it leaves the queue. errorList is a string on a real
+    account, and empty even when a lock refused a delete: such a run shows only as CompletedWithError with a
+    successCount below totalObjectsCount. Returns {at, status, ok, total, errors, text}."""
+    runs, seen = [], set()
+    for e in sorted(events or [], key=lambda e: str(e.get("eventTime", ""))):
+        if e.get("id") in seen:
+            continue
+        seen.add(e.get("id"))
+        data = e.get("data") or {}
+        d = data.get("deleteSummary") or {}
+        errors = d.get("errorList") or []
+        errors = [errors] if isinstance(errors, str) else list(errors)
+        status = (data.get("policyRunSummary") or {}).get("completionStatus") or "no status"
+        at = str(data.get("scheduleTime") or e.get("eventTime") or "")[:16]
+        ok, total = d.get("successCount", 0), d.get("totalObjectsCount", 0)
+        runs.append({"at": at, "status": status, "ok": ok, "total": total, "errors": errors,
+                     "text": "%s %s, %s of %s deleted" % (at, status, ok, total)})
+    return runs
+
+
 class FilterModule(object):
     def filters(self):
         return {
@@ -150,4 +173,5 @@ class FilterModule(object):
             "olympos_first_line": olympos_first_line,
             "olympos_event": olympos_event,
             "olympos_policy": olympos_policy,
+            "olympos_lifecycle_runs": olympos_lifecycle_runs,
         }
