@@ -963,7 +963,7 @@ const routes: [string, string, Handler][] = [
         id: db.uuid(),
         target: t,
         engine: t.engine,
-        credential: b.credential ? { id: db.uuid(), source: b.credential.source, ref: b.credential.ref ?? '', username: b.credential.username } : { id: '', source: 'approle', ref: '', username: 'approle' },
+        credential: b.credential ? { id: db.uuid(), source: b.credential.source, ref: b.credential.ref ?? '', username: b.credential.username } : null,
         destination: dest ? { id: dest.id, name: dest.name } : null,
         destination_group: group ? { id: group.id, name: group.name, members: group.members.map((m) => m.name) } : null,
         engine_options: b.engine_options ?? {},
@@ -1031,7 +1031,7 @@ const routes: [string, string, Handler][] = [
       if (b.notify_on_success !== undefined) j.notify_on_success = b.notify_on_success;
       if (b.target_rpo_seconds !== undefined) Object.assign(j, { target_rpo_seconds: b.target_rpo_seconds, effective_target_rpo_seconds: b.target_rpo_seconds ?? 36 * 3600 });
       if (b.engine_options) j.engine_options = b.engine_options;
-      if (b.credential) j.credential = { ...j.credential, source: b.credential.source, ref: b.credential.ref ?? '', username: b.credential.username };
+      if (b.credential) j.credential = { id: j.credential?.id ?? db.uuid(), source: b.credential.source, ref: b.credential.ref ?? '', username: b.credential.username };
       db.record(b.enabled ? 'backup.job_enabled' : 'backup.job_updated', 'backup_job', j.target.service, '');
       return ok(j);
     },
