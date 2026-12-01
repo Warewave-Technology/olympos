@@ -84,7 +84,7 @@ func (a *API) open(w http.ResponseWriter, r *http.Request) (*Archived, bool) {
 		httpx.Error(w, http.StatusConflict, "the report is not archived (yet): it is viewed from its archive only")
 	case errors.Is(err, ErrArchiveRefused):
 		// Logged and report.verification_failed emitted by Open.
-		httpx.Error(w, http.StatusConflict, "the archived report does not verify: it was changed or is not this run's, so nothing of it is shown")
+		httpx.Error(w, http.StatusConflict, "the archived report does not verify: it was changed or deleted, or is not this run's, so nothing of it is shown")
 	case err != nil:
 		a.Log.Warn("archived report unavailable", "run_id", id, "err", err)
 		httpx.Error(w, http.StatusServiceUnavailable, "the archive or Key Vault could not be read; try again later")

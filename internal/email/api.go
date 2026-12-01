@@ -143,7 +143,7 @@ func (a *API) put(w http.ResponseWriter, r *http.Request) {
 		if err != nil && !errors.Is(err, ErrNotConfigured) {
 			return err
 		}
-		st, errs := in.Check(old != nil && old.passwordCredential != nil)
+		st, errs := in.CheckChange(old)
 		if len(errs) > 0 {
 			httpx.FieldErrors(w, "invalid email settings", errs)
 			return errAnswered

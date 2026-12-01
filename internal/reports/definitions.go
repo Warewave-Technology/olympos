@@ -163,15 +163,17 @@ func checkRecipients(in []string) ([]string, string) {
 
 // textRule checks a name shown in the report, the UI, email subjects and
 // Slack: 1 to max characters of UTF-8, no control characters (no CR or LF
-// in a header).
+// in a header), and no format characters or line and paragraph separators
+// (Unicode Cf, Zl and Zp), which can reverse or hide part of a subject or
+// a Slack header (U+202E, U+2028).
 func textRule(s string, max int) string {
 	switch {
 	case s == "":
 		return "required"
 	case !utf8.ValidString(s) || utf8.RuneCountInString(s) > max:
 		return fmt.Sprintf("at most %d characters", max)
-	case strings.IndexFunc(s, unicode.IsControl) >= 0:
-		return "no line breaks or control characters"
+	case strings.IndexFunc(s, func(r rune) bool { return unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) }) >= 0:
+		return "no line breaks, control or format characters"
 	}
 	return ""
 }

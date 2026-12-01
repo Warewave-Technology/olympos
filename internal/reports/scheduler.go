@@ -225,10 +225,7 @@ func (s *Scheduler) generate(ctx context.Context, now time.Time) error {
 		if q.attempts+1 >= MaxAttempts {
 			status = "failed"
 		}
-		msg := err.Error()
-		if len(msg) > 500 {
-			msg = msg[:500]
-		}
+		msg := clip(err.Error(), 500)
 		inc := 1
 		if counted {
 			inc = 0

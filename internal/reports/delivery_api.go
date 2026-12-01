@@ -25,12 +25,13 @@ import (
 // whatever their Olympos grants (most have no sign-in). A report-admin
 // therefore chooses whom, inside the domains an admin allowed, and what,
 // inside the report-admin's own scope. The Slack channel is a notification
-// channel an admin made, picked by name: a report-admin cannot point the
-// bot at another channel.
+// channel an admin made and marked as one that may carry reports (Settings ›
+// Notifications; security review v0.6, finding 13), picked by name: a
+// report-admin cannot point the bot at another channel.
 
 // checkDelivery checks the delivery fields against the settings in effect:
 // each address in an allowed domain, email configured when it is on, and
-// the Slack channel a Slack notification channel.
+// the Slack channel a Slack notification channel that may carry reports.
 func (a *API) checkDelivery(ctx context.Context, q store.Querier, c *checked, errs map[string]string) error {
 	if len(c.Recipients) > 0 || c.Email {
 		st, err := a.emailSettings(ctx, q)
@@ -50,7 +51,8 @@ func (a *API) checkDelivery(ctx context.Context, q store.Querier, c *checked, er
 	}
 	if c.SlackChannelID != nil {
 		var kind string
-		err := q.QueryRow(ctx, `SELECT kind FROM notification_channels WHERE id = $1`, *c.SlackChannelID).Scan(&kind)
+		var reports bool
+		err := q.QueryRow(ctx, `SELECT kind, reports FROM notification_channels WHERE id = $1`, *c.SlackChannelID).Scan(&kind, &reports)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			errs["slack_channel_id"] = "no such notification channel"
@@ -58,6 +60,8 @@ func (a *API) checkDelivery(ctx context.Context, q store.Querier, c *checked, er
 			return err
 		case kind != "slack":
 			errs["slack_channel_id"] = "not a Slack channel"
+		case !reports:
+			errs["slack_channel_id"] = "this channel may not carry reports: an admin allows it in Settings › Notifications"
 		}
 	}
 	return nil
@@ -78,11 +82,13 @@ type DeliveryOptions struct {
 		AllowedDomains     []string `json:"allowed_domains"`
 		MaxAttachmentBytes int64    `json:"max_attachment_bytes"`
 	} `json:"email"`
-	// LocalUsers are the local users with an email in an allowed domain
-	// (local mode only), for the recipient picker; they are stored as
-	// addresses.
-	LocalUsers    []LocalRecipient `json:"local_users"`
-	SlackChannels []SlackOption    `json:"slack_channels"`
+	// LocalUsers are the local users with an email in an allowed domain,
+	// for the recipient picker; they are stored as addresses. Listed in
+	// local mode only, and only to a report-admin with scope all (who may
+	// list users anyway): any other caller types an exact address.
+	LocalUsers []LocalRecipient `json:"local_users"`
+	// SlackChannels are the notification channels that may carry reports.
+	SlackChannels []SlackOption `json:"slack_channels"`
 	// Me is the caller's own address, where Send test to me goes ("": none).
 	Me string `json:"me"`
 }
@@ -113,7 +119,7 @@ func (a *API) deliveryOptions(w http.ResponseWriter, r *http.Request) {
 	if st != nil {
 		out.Email.Configured, out.Email.From = true, st.From().String()
 		out.Email.AllowedDomains, out.Email.MaxAttachmentBytes = st.AllowedDomains, st.MaxAttachmentBytes
-		if a.Issuer == authz.IssuerLocal {
+		if a.Issuer == authz.IssuerLocal && httpx.Subject(r).CanGlobal(authz.PermReportEdit) {
 			rows, err := a.DB.Query(ctx, `SELECT display_name, email FROM local_users
 				WHERE email IS NOT NULL AND status IN ('active','invited') ORDER BY display_name, email`)
 			if err != nil {
@@ -138,7 +144,8 @@ func (a *API) deliveryOptions(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	rows, err := a.DB.Query(ctx, `SELECT id, name, slack_channel_id FROM notification_channels WHERE kind = 'slack' ORDER BY name, id`)
+	rows, err := a.DB.Query(ctx, `SELECT id, name, slack_channel_id FROM notification_channels WHERE kind = 'slack' AND reports
+		ORDER BY name, id`)
 	if err != nil {
 		httpx.Internal(w, r, a.Log, err)
 		return
@@ -203,7 +210,10 @@ type SendTestResult struct {
 
 // sendTest emails the definition as typed, from live data for its last
 // full period (as Preview shows it), to the caller only: never to the
-// definition's recipients or Slack. It is in the activity log.
+// definition's recipients or Slack. It is in the activity log. A global
+// admin sees the mail server's reply text; anyone else its code and a
+// generic text (testReply), since Settings › Email, not a report-admin,
+// chooses the server.
 func (a *API) sendTest(w http.ResponseWriter, r *http.Request) {
 	var in DefinitionInput
 	if err := httpx.Decode(r, &in); err != nil {
@@ -276,6 +286,9 @@ func (a *API) sendTest(w http.ResponseWriter, r *http.Request) {
 			res.Error = "the mail server refused your address"
 		}
 	}
+	if !sub.CanGlobal(authz.PermAdmin) {
+		res.Reply, res.Error = testReply(res)
+	}
 	if err := httpx.Record(r, a.DB, "report.test_sent", "report_definition", "", nil, map[string]any{
 		"name": c.Name, "type": c.Type, "scope": c.ScopeSelector, "to": me, "ok": res.OK, "code": res.Code,
 		"pdf_attached": len(msg.Attachments) > 0, "at": now.UTC().Format(time.RFC3339)}); err != nil {
@@ -283,4 +296,19 @@ func (a *API) sendTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.JSON(w, http.StatusOK, res)
+}
+
+// testReply is the generic text of a test's answer, by its code: the mail
+// server's own text (a greeting, a host name, an internal address) stays
+// with the admins, in Settings › Email's Send test.
+func testReply(res SendTestResult) (reply, errText string) {
+	switch {
+	case res.OK:
+		return "accepted by the mail server", ""
+	case res.Code >= 400 && res.Code < 500:
+		return "deferred by the mail server", "the mail server deferred the test: try again later, or ask an admin (Settings › Email, Send test)"
+	case res.Code >= 500:
+		return "refused by the mail server", "the mail server refused the test: an admin sees why in Settings › Email (Send test)"
+	}
+	return "", "the test could not be sent: an admin sees why in Settings › Email (Send test)"
 }

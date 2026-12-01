@@ -103,15 +103,20 @@ func link(p string) string { return "https://olympos.contoso.test" + p }
 // newDeliveryEnv is newReportsEnv with email (an in-test SMTP server, set
 // through Settings › Email with its private CA), Slack (a fake API) and the
 // outbox dispatcher with the delivery handler.
-func newDeliveryEnv(t *testing.T, o smtptest.Options) *deliveryEnv {
+func newDeliveryEnv(t *testing.T, o smtptest.Options, configure ...func(*reports.API)) *deliveryEnv {
 	t.Helper()
 	arch := &reports.Archiver{}
 	mail := &email.Service{}
+	api := &reports.API{}
 	clock := ts("2026-11-30T12:00:00Z")
 	e := apitest.New(t, apitest.Options{Modules: func(e *apitest.Env) []server.Module {
 		*mail = email.Service{DB: e.DB, Env: e.Envelope, KV: e.KV, Log: e.Log, HelloName: "olympos.test"}
-		return []server.Module{&reports.API{DB: e.DB, Archive: arch, Log: e.Log, Now: func() time.Time { return clock }, Email: mail,
-			PDF: fakePDF, Link: link, Issuer: authz.EntraIssuer(apitest.TenantID)}, &email.API{Svc: mail}}
+		*api = reports.API{DB: e.DB, Archive: arch, Log: e.Log, Now: func() time.Time { return clock }, Email: mail,
+			PDF: fakePDF, Link: link, Issuer: authz.EntraIssuer(apitest.TenantID)}
+		for _, c := range configure {
+			c(api)
+		}
+		return []server.Module{api, &email.API{Svc: mail}, &notify.API{DB: e.DB, Log: e.Log}}
 	}})
 	ctx := context.Background()
 	r := raw{t, e.DB, ctx}
@@ -159,7 +164,8 @@ func newDeliveryEnv(t *testing.T, o smtptest.Options) *deliveryEnv {
 	if code, body := x.admin.Raw("PUT", "/api/v1/settings/email", settings); code != 200 {
 		t.Fatalf("Settings › Email: %d %s", code, body)
 	}
-	x.channel = r.id(`INSERT INTO notification_channels (kind, name, slack_channel_id) VALUES ('slack', 'leadership', 'C0LEADERS1') RETURNING id::text`)
+	x.channel = r.id(`INSERT INTO notification_channels (kind, name, slack_channel_id, reports) VALUES ('slack', 'leadership', 'C0LEADERS1', true)
+		RETURNING id::text`)
 	return x
 }
 
@@ -180,9 +186,13 @@ func (x *deliveryEnv) define(t *testing.T, recipients []string, slack bool) stri
 	return d.ID.String()
 }
 
-// dispatch runs the outbox dispatcher once.
+// dispatch runs the outbox dispatcher once: the delivery handler's events,
+// then the messages.
 func (x *deliveryEnv) dispatch(t *testing.T) {
 	t.Helper()
+	if _, err := x.disp.HandleDue(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := x.disp.DispatchOnce(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -444,10 +454,13 @@ func TestDeliveryRetries(t *testing.T) {
 	if status, delivery := x.runState(t, run); status != "partial" || delivery != "done" || x.events(t, notify.ReportFailed) != 1 {
 		t.Fatalf("run %s %s, report.failed %d", status, delivery, x.events(t, notify.ReportFailed))
 	}
+	// report.failed carries the count and the codes, no address (security
+	// review v0.6, finding 12): the alert channels may be wider than the
+	// report's readers.
 	var fields string
-	if err := x.DB.QueryRow(context.Background(), `SELECT payload->'fields'->>'failed' FROM outbox WHERE event_type = 'report.failed'`).Scan(&fields); err != nil ||
-		!strings.Contains(fields, "later@contoso.com (451)") || !strings.Contains(fields, "nobody@contoso.com (550)") {
-		t.Fatalf("report.failed fields %q %v", fields, err)
+	if err := x.DB.QueryRow(context.Background(), `SELECT payload::text FROM outbox WHERE event_type = 'report.failed'`).Scan(&fields); err != nil ||
+		!strings.Contains(fields, `"failed": "2 email addresses (451, 550)"`) || strings.Contains(fields, "@contoso.com") {
+		t.Fatalf("report.failed %q %v", fields, err)
 	}
 	// ok@ got the report once: each retry sent to the deferred address only.
 	if n := x.smtp.Sessions(); n != 4 {

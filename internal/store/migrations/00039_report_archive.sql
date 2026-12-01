@@ -88,6 +88,18 @@ INSERT INTO notification_routes (event_type, channel_id)
   ON CONFLICT (event_type, channel_id) DO NOTHING;
 
 -- +goose Down
+-- Refused while report runs exist: down would drop their signed manifests
+-- and archive state, and an up again would sign every run anew, over
+-- objects that are already archived.
+-- +goose StatementBegin
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM report_runs) THEN
+    RAISE EXCEPTION 'cannot migrate down: report runs exist, and down would drop their signed manifests';
+  END IF;
+END
+$$;
+-- +goose StatementEnd
 DELETE FROM notification_routes WHERE event_type IN ('report.archive_failed', 'report.verification_failed');
 
 -- +goose StatementBegin
