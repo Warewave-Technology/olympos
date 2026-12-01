@@ -598,6 +598,8 @@ export interface ConnectionTest {
   privileges: { name: string; ok: boolean; detail: string }[];
   databases: string[];
   error: string;
+  /** What failed, when the server can tell: the target's certificate (CAs), the credential, or the agent. */
+  error_kind?: 'tls' | 'auth' | 'offline';
 }
 export interface SchedulePreview {
   next: string[];

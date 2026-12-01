@@ -933,7 +933,7 @@ func (a *API) testConnection(w http.ResponseWriter, r *http.Request) {
 	ec, _ := newEngineContext(a.Dialer, t, opts, credFn, false)
 	var ct *ConnectionTest
 	if !a.Dialer.Connected(clusterID) {
-		ct = &ConnectionTest{Error: "agent_offline: the cluster's agent is not connected to this server"}
+		ct = &ConnectionTest{Error: "agent_offline: the cluster's agent is not connected to this server", ErrorKind: ConnErrOffline}
 	} else {
 		ct, err = eng.TestConnection(tctx, ec)
 		if err != nil {

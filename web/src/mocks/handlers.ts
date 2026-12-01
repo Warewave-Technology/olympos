@@ -1198,7 +1198,9 @@ const routes: [string, string, Handler][] = [
       if (c.source === 'keyvault_ref' && !/^kv:\/\/[^/]+\/[^/]+$/.test(c.ref ?? '')) return invalid('invalid credential', { ref: 'Use kv://<vault>/<secret>.' });
       if (c.source === 'stored' && !c.password) return invalid('invalid credential', { password: 'Enter the password.' });
       const t = db.targets.find((x) => x.id === r.body?.target_id);
-      if (c.username === 'nobody') return ok({ ok: false, server_version: '', tls: !!t?.tls_ok, privileges: [], databases: [], error: 'password authentication failed for user "nobody"' });
+      if (c.username === 'nobody') return ok({ ok: false, server_version: '', tls: !!t?.tls_ok, privileges: [], databases: [], error: 'password authentication failed for user "nobody"', error_kind: 'auth' });
+      if (c.username === 'untrusted')
+        return ok({ ok: false, server_version: '', tls: true, privileges: [], databases: [], error: "connect: tls: failed to verify certificate: x509: certificate signed by unknown authority", error_kind: 'tls' });
       return ok({
         ok: true,
         server_version: t?.detected_version ?? '16.4',

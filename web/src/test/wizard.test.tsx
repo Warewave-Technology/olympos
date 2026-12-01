@@ -54,6 +54,32 @@ describe('Backup wizard · step 2', () => {
   });
 });
 
+describe('Backup wizard · a failed connection test says what to check', () => {
+  async function failWith(username: string) {
+    const user = userEvent.setup();
+    await renderApp(`/backups/new?target=${db.tByService('orders-pg').id}`);
+    await toStep2(user);
+    await user.click(screen.getByRole('radio', { name: /Store in Olympos/ }));
+    await user.type(screen.getByLabelText('Username'), username);
+    await user.type(screen.getByLabelText('Password'), 'x');
+    await user.click(screen.getByRole('button', { name: 'Test connection' }));
+    await screen.findByText('Failed', {}, T);
+  }
+
+  it('an untrusted certificate points at the CAs, not at the credential', async () => {
+    await failWith('untrusted');
+    expect(screen.getByText(/The target's certificate is not trusted/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'install › Target certificates' })).toHaveAttribute('href', expect.stringContaining('docs/install.md#target-certificates'));
+    expect(screen.queryByText(/Check the username and the secret value/)).toBeNull();
+  });
+
+  it('a refused password points at the credential', async () => {
+    await failWith('nobody');
+    expect(screen.getByText(/Check the username and the secret value/)).toBeInTheDocument();
+    expect(screen.queryByText(/certificate is not trusted/)).toBeNull();
+  });
+});
+
 describe('Backup wizard · configured vault', () => {
   it('explains the Olympos AppRole and lets the job continue without a password', async () => {
     const user = userEvent.setup();
