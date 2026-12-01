@@ -254,11 +254,12 @@ function view(d: ReportDefinition): ReportDefinition {
   };
 }
 
-function check(b: ReportDefinitionInput, existing?: ReportDefinition): MockRes | null {
+// check is the server's: a save needs the archive destination, a preview not (check(false) there).
+function check(b: ReportDefinitionInput, existing?: ReportDefinition, archive = true): MockRes | null {
   const fields: Record<string, string> = {};
   if (!b.name?.trim()) fields.name = 'required';
   if (/[\r\n]/.test(b.name ?? '')) fields.name = 'no line breaks or control characters';
-  if (!b.archive_destination_id) fields.archive_destination_id = 'required: a report is viewed from its archive only';
+  if (archive && !b.archive_destination_id) fields.archive_destination_id = 'required: a report is viewed from its archive only';
   const t = { ...DEFAULT_THRESHOLDS, ...(b.thresholds ?? {}) };
   for (const [k, v] of Object.entries(t)) if (typeof v !== 'number' || Number.isNaN(v) || v < 0) fields[`thresholds.${k}`] = 'a number, 0 or more';
   if (t.backup_success_act > t.backup_success_watch) fields['thresholds.backup_success_act'] = 'at most the Watch value: Act is below Watch';
@@ -358,7 +359,8 @@ export const reportRoutes: [string, string, Handler][] = [
       } catch {
         return { status: 400, body: { error: 'definition: the editor’s definition as JSON' } };
       }
-      if (!allowed(d.scope_selector || 'all')) return forbidden(refusal(d.scope_selector || 'all'));
+      const refused = check(d, undefined, false);
+      if (refused) return refused;
       return { status: 200, html: reportHtml(d.name || 'Untitled report', 'Preview from live data', 'Preview · not signed or archived'), headers: { 'X-Olympos-Report-Preview': 'live data, not signed or archived' } };
     },
   ],
