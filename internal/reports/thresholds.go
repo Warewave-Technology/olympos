@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"time"
 )
 
 // Thresholds decide each area's status (spec §6). A definition stores only
@@ -25,14 +26,28 @@ type Thresholds struct {
 	// period end is compared instead.
 	CVEMTTRWatchDays float64 `json:"cve_mttr_watch_days"`
 	CVEMTTRActDays   float64 `json:"cve_mttr_act_days"`
-	// Runtime [draft, owner review]: Act at this many critical or high
-	// incidents open and not acknowledged at period end; Watch at this many
-	// sensors not running at period end. The median time to acknowledge
-	// above these, in hours.
-	RuntimeUnackedAct    int64   `json:"runtime_unacked_act"`
-	RuntimeSensorsWatch  int64   `json:"runtime_sensors_watch"`
-	RuntimeTTAWatchHours float64 `json:"runtime_tta_watch_hours"`
-	RuntimeTTAActHours   float64 `json:"runtime_tta_act_hours"`
+	// Security, Watch at this many [decided, 2026-12-01]: open critical CVEs
+	// with a fixed version; credentials in ConfigMaps; production namespaces
+	// without default-deny; stale grants and guests with approver roles
+	// (all-cluster reports only). So a fleet with fixes not deployed is not
+	// On track however recent its CVEs are.
+	CVEFixableWatch           int64 `json:"cve_fixable_watch"`
+	ConfigMapCredentialsWatch int64 `json:"configmap_credentials_watch"`
+	NoDefaultDenyWatch        int64 `json:"no_default_deny_watch"`
+	StaleAccessWatch          int64 `json:"stale_access_watch"`
+	// Runtime [decided, 2026-12-01]: Act at this many critical or high
+	// incidents open and not acknowledged at period end (for longer than
+	// UnackedGrace); Watch at this many sensors not running at period end
+	// (for longer than SensorGrace). Incidents that went quiet in the period
+	// without anyone acknowledging them: Act at this many critical, Watch at
+	// this many critical or high. The median time to acknowledge above these,
+	// in hours.
+	RuntimeUnackedAct            int64   `json:"runtime_unacked_act"`
+	RuntimeSensorsWatch          int64   `json:"runtime_sensors_watch"`
+	RuntimeUnattendedCriticalAct int64   `json:"runtime_unattended_critical_act"`
+	RuntimeUnattendedHighWatch   int64   `json:"runtime_unattended_high_watch"`
+	RuntimeTTAWatchHours         float64 `json:"runtime_tta_watch_hours"`
+	RuntimeTTAActHours           float64 `json:"runtime_tta_act_hours"`
 	// Platform: Watch at this many clusters reaching end of life within 90
 	// days, Act at this many past it.
 	EOLSoonWatch int64 `json:"eol_soon_watch"`
@@ -44,25 +59,41 @@ type Thresholds struct {
 	UnapprovedAct       int64 `json:"unapproved_act"`
 }
 
-// DefaultThresholds are the defaults of spec §6, and the Runtime row's
-// drafted ones.
+// DefaultThresholds are the defaults of spec §6, with the Security and
+// Runtime conditions decided with the owner on 2026-12-01.
 var DefaultThresholds = Thresholds{
-	BackupSuccessWatch:   99,
-	BackupSuccessAct:     97,
-	UntestedWatch:        0,
-	UntestedActPercent:   20,
-	AvailabilityWatch:    99.95,
-	CVEMTTRWatchDays:     5,
-	CVEMTTRActDays:       7,
-	RuntimeUnackedAct:    1,
-	RuntimeSensorsWatch:  1,
-	RuntimeTTAWatchHours: 4,
-	RuntimeTTAActHours:   24,
-	EOLSoonWatch:         1,
-	PastEOLAct:           1,
-	OutsideChangesWatch:  1,
-	UnapprovedAct:        1,
+	BackupSuccessWatch:           99,
+	BackupSuccessAct:             97,
+	UntestedWatch:                0,
+	UntestedActPercent:           20,
+	AvailabilityWatch:            99.95,
+	CVEMTTRWatchDays:             5,
+	CVEMTTRActDays:               7,
+	CVEFixableWatch:              1,
+	ConfigMapCredentialsWatch:    1,
+	NoDefaultDenyWatch:           1,
+	StaleAccessWatch:             1,
+	RuntimeUnackedAct:            1,
+	RuntimeSensorsWatch:          1,
+	RuntimeUnattendedCriticalAct: 1,
+	RuntimeUnattendedHighWatch:   1,
+	RuntimeTTAWatchHours:         4,
+	RuntimeTTAActHours:           24,
+	EOLSoonWatch:                 1,
+	PastEOLAct:                   1,
+	OutsideChangesWatch:          1,
+	UnapprovedAct:                1,
 }
+
+// UnackedGrace and SensorGrace are how long an incident must have been open,
+// and a sensor not running, at period end to count [decided, 2026-12-01]:
+// an incident opened minutes before the period ended is not yet a lapse.
+// UnackedGrace equals the default Watch time to acknowledge, but is fixed: it
+// does not follow a definition's runtime_tta_watch_hours.
+const (
+	UnackedGrace = 4 * time.Hour
+	SensorGrace  = time.Hour
+)
 
 // ParseThresholds lays a definition's stored values over the defaults.
 // Unknown keys are refused, so a typo does not silently keep a default.

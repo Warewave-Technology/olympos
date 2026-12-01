@@ -140,25 +140,51 @@ func sampleOf(typ Type) *Snapshot {
 	return s
 }
 
+// storedV2 is the sample as template 2 stored it, with the summary its
+// rules made (testdata/v2, written before template 3).
+func storedV2(t *testing.T, typ Type) []byte {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", "v2", "snapshot-"+string(typ)+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+// A snapshot stored by template 2 renders as it did then, with the summary
+// it was made with: the golden files of template 2.
+func TestRenderVersion2(t *testing.T) {
+	for _, typ := range []Type{Executive, Backups, Security} {
+		s, err := DecodeSnapshot(storedV2(t, typ))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := os.ReadFile(filepath.Join("testdata", "v2", "report-"+string(typ)+".html"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := render(t, s); got != string(want) {
+			t.Errorf("%s: a template 2 snapshot renders differently from before", typ)
+		}
+	}
+}
+
 // A snapshot stored before the lists were cut (schema 1, template 1)
 // renders as it did then: the golden files of template 1.
 func TestRenderVersion1(t *testing.T) {
 	for _, typ := range []Type{Executive, Backups, Security} {
-		s := sampleOf(typ)
-		s.Schema, s.TemplateVersion = 1, "1"
-		data, err := s.Encode()
+		var doc map[string]any
+		if err := json.Unmarshal(storedV2(t, typ), &doc); err != nil {
+			t.Fatal(err)
+		}
+		doc["schema"], doc["template_version"] = 1, "1"
+		delete(doc["objects"].(map[string]any), "totals") // schema 1 had none
+		data, err := json.Marshal(doc)
 		if err != nil {
 			t.Fatal(err)
 		}
-		var doc map[string]any
-		if err := json.Unmarshal(data, &doc); err != nil {
-			t.Fatal(err)
-		}
-		delete(doc["objects"].(map[string]any), "totals") // schema 1 had none
-		if data, err = json.Marshal(doc); err != nil {
-			t.Fatal(err)
-		}
-		if s, err = DecodeSnapshot(data); err != nil {
+		s, err := DecodeSnapshot(data)
+		if err != nil {
 			t.Fatal(err)
 		}
 		want, err := os.ReadFile(filepath.Join("testdata", "v1", "report-"+string(typ)+".html"))

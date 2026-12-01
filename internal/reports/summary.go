@@ -219,7 +219,23 @@ func area(s *Snapshot, name string) AreaSummary {
 	case AreaSecurity:
 		sf := cur.Security
 		days, fixed, ok := securityDays(sf)
+		hygiene := securityWatch(s)
 		if !ok {
+			// No CVE data (no image scanned in the scope): the findings with
+			// data still make the area Watch; else it has no data.
+			var texts []string
+			for _, h := range hygiene {
+				if h.text != "" {
+					texts = append(texts, h.text)
+				}
+			}
+			for _, h := range hygiene {
+				if h.watch {
+					a.Status, a.Headline = Watch, h.headline
+					a.Text = "No image was scanned. " + strings.Join(texts, " ")
+					break
+				}
+			}
 			break
 		}
 		a.Status = above(days, t.CVEMTTRWatchDays, t.CVEMTTRActDays)
@@ -235,6 +251,22 @@ func area(s *Snapshot, name string) AreaSummary {
 			}
 			a.Text += "."
 			a.Headline = fmt.Sprintf("the oldest open critical CVE is %s days old", decimal(days, 0))
+		}
+		// Fixes not deployed and the hygiene findings make the area at least
+		// Watch, whatever the time to fix (decided 2026-12-01). The first one
+		// that does is the headline when the time rule alone is On track.
+		for _, h := range hygiene {
+			if h.text != "" {
+				a.Text += " " + h.text
+			}
+		}
+		if a.Status == OnTrack {
+			for _, h := range hygiene {
+				if h.watch {
+					a.Status, a.Headline = Watch, h.headline
+					break
+				}
+			}
 		}
 		if ps := prev.Security; ps != nil {
 			if pd, pfixed, ok := securityDays(ps); ok && pfixed && fixed {
@@ -253,12 +285,33 @@ func area(s *Snapshot, name string) AreaSummary {
 		}
 		tta := time.Duration(rf.MedianTTASeconds * float64(time.Second))
 		ttaHours := tta.Hours()
-		a.Status = OnTrack
-		switch {
-		case atLeast(rf.Unacknowledged.N, t.RuntimeUnackedAct) || (rf.Acknowledged > 0 && t.RuntimeTTAActHours > 0 && ttaHours > t.RuntimeTTAActHours):
-			a.Status = Act
-		case atLeast(rf.SensorsNotRunning, t.RuntimeSensorsWatch) || (rf.Acknowledged > 0 && t.RuntimeTTAWatchHours > 0 && ttaHours > t.RuntimeTTAWatchHours):
-			a.Status = Watch
+		unattended := rf.UnattendedCritical + rf.UnattendedHigh
+		ttaText := "runtime incidents take " + duration(tta) + " to acknowledge"
+		unattendedText := fmt.Sprintf("%s without being acknowledged", plural(unattended,
+			"critical or high runtime incident closed", "critical or high runtime incidents closed"))
+		// Act's conditions, then Watch's: the first that holds sets the
+		// status and names the headline.
+		conds := []struct {
+			status   Status
+			holds    bool
+			headline string
+		}{
+			{Act, atLeast(rf.Unacknowledged.N, t.RuntimeUnackedAct), fmt.Sprintf("%s not acknowledged",
+				plural(rf.Unacknowledged.N, "critical or high runtime incident was", "critical or high runtime incidents were"))},
+			{Act, atLeast(rf.UnattendedCritical, t.RuntimeUnattendedCriticalAct), unattendedText},
+			{Act, rf.Acknowledged > 0 && t.RuntimeTTAActHours > 0 && ttaHours > t.RuntimeTTAActHours, ttaText},
+			// A critical one is at least as bad as a high one: Watch counts both.
+			{Watch, atLeast(unattended, t.RuntimeUnattendedHighWatch), unattendedText},
+			{Watch, atLeast(rf.SensorsNotRunning, t.RuntimeSensorsWatch), fmt.Sprintf("%s not running",
+				plural(rf.SensorsNotRunning, "runtime sensor is", "runtime sensors are"))},
+			{Watch, rf.Acknowledged > 0 && t.RuntimeTTAWatchHours > 0 && ttaHours > t.RuntimeTTAWatchHours, ttaText},
+		}
+		a.Status, a.Headline = OnTrack, ttaText
+		for _, c := range conds {
+			if c.holds {
+				a.Status, a.Headline = c.status, c.headline
+				break
+			}
 		}
 		a.Text = fmt.Sprintf("%s opened (%s critical, %s high).", plural(rf.Opened.Total(), "incident", "incidents"),
 			num(rf.Opened.Critical), num(rf.Opened.High))
@@ -268,16 +321,11 @@ func area(s *Snapshot, name string) AreaSummary {
 		if n := rf.Unacknowledged.N; n > 0 {
 			a.Text += fmt.Sprintf(" %s critical or high open and not acknowledged at period end.", num(n))
 		}
+		if unattended > 0 {
+			a.Text += fmt.Sprintf(" %s critical or high closed without being acknowledged.", num(unattended))
+		}
 		if rf.SensorsNotRunning > 0 {
 			a.Text += fmt.Sprintf(" %s of %s not running.", num(rf.SensorsNotRunning), plural(rf.Sensors, "sensor", "sensors"))
-		}
-		switch {
-		case rf.Unacknowledged.N > 0:
-			a.Headline = fmt.Sprintf("%s not acknowledged", plural(rf.Unacknowledged.N, "critical or high runtime incident was", "critical or high runtime incidents were"))
-		case rf.SensorsNotRunning > 0 && a.Status == Watch && !(ttaHours > t.RuntimeTTAWatchHours):
-			a.Headline = fmt.Sprintf("%s not running", plural(rf.SensorsNotRunning, "runtime sensor is", "runtime sensors are"))
-		default:
-			a.Headline = "runtime incidents take " + duration(tta) + " to acknowledge"
 		}
 		if pr := prev.Runtime; pr != nil && pr.Coverage != CoverageNone {
 			a.Change, a.Trend = change(float64(rf.Opened.Total()), float64(pr.Opened.Total()), num(pr.Opened.Total()), true)
@@ -364,6 +412,50 @@ func area(s *Snapshot, name string) AreaSummary {
 		a.Headline = ""
 	}
 	return a
+}
+
+// securityFinding is a Security fact that the area's text names and that,
+// at its threshold, makes the area Watch.
+type securityFinding struct {
+	text, headline string
+	watch          bool
+}
+
+// securityWatch: the open critical CVEs with a fix, the credentials in
+// ConfigMaps, the production namespaces without default-deny, and the stale
+// grants and guest approvers, in the order their headline is chosen.
+func securityWatch(s *Snapshot) []securityFinding {
+	sf, t := s.Current.Security, s.Report.Thresholds
+	var out []securityFinding
+	if n := sf.FixableCriticals.N; sf.FixableCriticals.Known() && n > 0 {
+		// The area's text names the fixable count already ("n have a fix").
+		out = append(out, securityFinding{"", fmt.Sprintf("%s a fix not deployed", plural(n, "critical CVE has", "critical CVEs have")),
+			atLeast(n, t.CVEFixableWatch)})
+	}
+	if n := sf.ConfigMapCredentials.N; sf.ConfigMapCredentials.Known() && n > 0 {
+		out = append(out, securityFinding{fmt.Sprintf("%s in ConfigMaps.", plural(n, "credential", "credentials")),
+			fmt.Sprintf("%s in ConfigMaps", plural(n, "credential is", "credentials are")), atLeast(n, t.ConfigMapCredentialsWatch)})
+	}
+	if n := sf.NoDefaultDenyProd; sf.NoDefaultDeny.Known() && n > 0 {
+		out = append(out, securityFinding{fmt.Sprintf("%s without default-deny.", plural(n, "production namespace", "production namespaces")),
+			fmt.Sprintf("%s no default-deny", plural(n, "production namespace has", "production namespaces have")), atLeast(n, t.NoDefaultDenyWatch)})
+	}
+	if a := s.Current.Access; a != nil {
+		var n int64
+		var parts []string
+		if a.StaleGrants.Known() && a.StaleGrants.N > 0 {
+			n += a.StaleGrants.N
+			parts = append(parts, plural(a.StaleGrants.N, "stale grant", "stale grants"))
+		}
+		if a.GuestApprovers.Known() && a.GuestApprovers.N > 0 {
+			n += a.GuestApprovers.N
+			parts = append(parts, plural(a.GuestApprovers.N, "guest approver", "guest approvers"))
+		}
+		if n > 0 {
+			out = append(out, securityFinding{capital(list(parts)) + ".", list(parts) + " to review", atLeast(n, t.StaleAccessWatch)})
+		}
+	}
+	return out
 }
 
 // securityDays is what Security compares with its thresholds: the critical
@@ -613,6 +705,14 @@ var rules = []rule{
 			return nil
 		}
 		return &firing{fmt.Sprintf("Acknowledge %s open at period end: %s",
+			plural(int64(len(l)), "critical or high runtime incident", "critical or high runtime incidents"), names(l)), int64(len(l)), l}
+	}},
+	{"T1", AreaRuntime, false, func(s *Snapshot) *firing {
+		l := prodFirst(s.Objects.Unattended, criticalFirst)
+		if len(l) == 0 {
+			return nil
+		}
+		return &firing{fmt.Sprintf("Review %s that closed without being acknowledged: %s",
 			plural(int64(len(l)), "critical or high runtime incident", "critical or high runtime incidents"), names(l)), int64(len(l)), l}
 	}},
 	{"T2", AreaRuntime, false, func(s *Snapshot) *firing {

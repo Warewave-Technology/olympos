@@ -35,6 +35,14 @@ Lock, locked for 7 years) and sent from the archive by email over SMTP and to Sl
   collects one JSON snapshot per run. The executive summary, backups and security pages render from the snapshot
   alone with versioned templates, the same snapshot to the same bytes; status by area, the lead sentence and the
   Top actions come from fixed rules, never from a language model.
+- **The Security and Runtime rules of the reports, decided** with the owner after the rc.1 lab test (template 3).
+  Security is at least *Watch* when an open critical CVE has a fix not deployed, a credential is in a ConfigMap,
+  a production namespace has no default-deny, or a grant is stale or a guest holds an approver role: before, only
+  the time to fix decided it, so a fleet whose critical CVEs were all recent showed *On track* with fixes waiting
+  and S1 to S5 stayed silent. Runtime counts the critical and high incidents that went quiet without anyone
+  acknowledging them (a critical one is *Act*, a high one *Watch*, and T1 lists them), and at period end counts
+  an incident only once it has been open for 4 hours and a sensor once it has been down for an hour. Each is a
+  threshold of the report editor; 0 turns it off. Reports made before keep the status they were made with.
 - **Report PDFs** (milestone D). The same report as an A4 PDF in the light print palette, rendered by
   [Typst](https://typst.app) from the snapshot alone, with the same text and numbers as the HTML. The same snapshot
   gives the same PDF, byte for byte. The server image and the packages ship a pinned Typst

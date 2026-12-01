@@ -3643,8 +3643,14 @@ components:
         availability_watch: {type: number, minimum: 0, maximum: 100}
         cve_mttr_watch_days: {type: number, minimum: 0, maximum: 3650}
         cve_mttr_act_days: {type: number, minimum: 0, maximum: 3650}
-        runtime_unacked_act: {type: integer, minimum: 0}
-        runtime_sensors_watch: {type: integer, minimum: 0}
+        cve_fixable_watch: {type: integer, minimum: 0, description: "Security is at least Watch at this many open critical CVEs with a fix"}
+        configmap_credentials_watch: {type: integer, minimum: 0, description: "Security is at least Watch at this many credentials in ConfigMaps"}
+        no_default_deny_watch: {type: integer, minimum: 0, description: "Security is at least Watch at this many production namespaces without default-deny"}
+        stale_access_watch: {type: integer, minimum: 0, description: "Security is at least Watch at this many stale grants and guest approvers (all-cluster reports)"}
+        runtime_unacked_act: {type: integer, minimum: 0, description: "Act at this many critical or high incidents open over 4 h and not acknowledged at period end"}
+        runtime_sensors_watch: {type: integer, minimum: 0, description: "Watch at this many sensors not running for over 1 h at period end"}
+        runtime_unattended_critical_act: {type: integer, minimum: 0, description: "Act at this many critical incidents that went quiet in the period without being acknowledged"}
+        runtime_unattended_high_watch: {type: integer, minimum: 0, description: "Watch at this many critical or high incidents that went quiet in the period without being acknowledged"}
         runtime_tta_watch_hours: {type: number, minimum: 0, maximum: 8760}
         runtime_tta_act_hours: {type: number, minimum: 0, maximum: 8760}
         eol_soon_watch: {type: integer, minimum: 0}

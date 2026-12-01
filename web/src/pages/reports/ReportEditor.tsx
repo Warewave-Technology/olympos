@@ -362,10 +362,7 @@ function Editor({ initial }: { initial: Draft }) {
                 <tbody>
                   {rows.map((r) => (
                     <tr key={`${r.area}-${r.metric}`}>
-                      <td>
-                        {r.area}
-                        {r.provisional && <div className="muted small">provisional rules</div>}
-                      </td>
+                      <td>{r.area}</td>
                       <td className="wrap">{r.metric}</td>
                       {[r.watch, r.act].map((c, i) => (
                         <td key={i}>

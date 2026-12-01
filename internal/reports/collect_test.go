@@ -205,7 +205,44 @@ func TestSnapshotFromRawTables(t *testing.T) {
 		'{"redacted_cmdline":"mysql -pCANARY-cmdline-password"}')`, prod, inc, nov(20, "10:00"))
 	r.exec(`INSERT INTO runtime_incident_notes (incident_id, author_id, body) VALUES ($1, $2, 'CANARY-incident-note')`, inc, maker)
 	r.exec(`INSERT INTO runtime_sensors (cluster_id, node, state, reason, state_since) VALUES
-		($1, 'node-1', 'driver_failed', 'CANARY-sensor-reason', '2026-11-25'), ($1, 'node-2', 'running', '', '2026-11-01')`, prod)
+		($1, 'node-1', 'driver_failed', 'CANARY-sensor-reason', '2026-11-25'), ($1, 'node-2', 'running', '', '2026-11-01'),
+		($1, 'node-3', 'driver_failed', '', '2026-11-30T23:30:00Z')`, prod)
+	// Decided 2026-12-01: a high incident opened 3 hours before period end is
+	// not yet unacknowledged (UnackedGrace), node-3 down for 30 minutes is not
+	// yet down (SensorGrace); a high incident that went quiet without being
+	// acknowledged counts, one acknowledged before it went quiet does not.
+	r.exec(`INSERT INTO runtime_incidents (cluster_id, rule, namespace, workload_kind, workload_name, severity,
+		first_seen_at, last_seen_at, created_at) VALUES ($1, 'Late shell', 'payments', 'Deployment', 'late', 'high', $2, $2, $2)`,
+		prod, nov(30, "21:00"))
+	r.exec(`INSERT INTO runtime_incidents (cluster_id, rule, namespace, workload_kind, workload_name, severity,
+		first_seen_at, last_seen_at, created_at, state, resolved_at, resolution) VALUES
+		($1, 'Quiet shell', 'payments', 'Deployment', 'worker', 'high', $2, $2, $2, 'resolved', $3, 'quiet')`, prod, nov(10, "10:00"), nov(11, "10:00"))
+	r.exec(`INSERT INTO runtime_incidents (cluster_id, rule, namespace, workload_kind, workload_name, severity,
+		first_seen_at, last_seen_at, created_at, state, acknowledged_at, resolved_at, resolution) VALUES
+		($1, 'Seen shell', 'payments', 'Deployment', 'seen', 'high', $2, $2, $2, 'resolved', $2, $3, 'quiet')`, prod, nov(12, "10:00"), nov(13, "10:00"))
+	// The edges: a critical opened in October that went quiet in the period
+	// counts; one resolved by hand, a medium one, one gone quiet just before
+	// the period and one exactly at its end do not (the last was open until
+	// the end, so it is unacknowledged at period end instead); one opened
+	// exactly 4 hours before period end is not yet unacknowledged.
+	incident := func(rule, workload, sev string, created time.Time, resolved *time.Time, resolution string) {
+		if resolved == nil {
+			r.exec(`INSERT INTO runtime_incidents (cluster_id, rule, namespace, workload_kind, workload_name, severity,
+				first_seen_at, last_seen_at, created_at) VALUES ($1, $2, 'payments', 'Deployment', $3, $4, $5, $5, $5)`,
+				prod, rule, workload, sev, created)
+			return
+		}
+		r.exec(`INSERT INTO runtime_incidents (cluster_id, rule, namespace, workload_kind, workload_name, severity,
+			first_seen_at, last_seen_at, created_at, state, resolved_at, resolution) VALUES
+			($1, $2, 'payments', 'Deployment', $3, $4, $5, $5, $5, 'resolved', $6, $7)`, prod, rule, workload, sev, created, *resolved, resolution)
+	}
+	at := func(s string) *time.Time { v := ts(s); return &v }
+	incident("Quiet miner", "miner", "critical", ts("2026-10-31T20:00:00Z"), at("2026-11-01T10:00:00Z"), "quiet")
+	incident("Manual shell", "manual", "high", nov(14, "10:00"), at("2026-11-15T10:00:00Z"), "manual")
+	incident("Quiet medium", "medium", "medium", nov(14, "10:00"), at("2026-11-15T10:00:00Z"), "quiet")
+	incident("Quiet before", "before", "high", ts("2026-10-29T10:00:00Z"), at("2026-10-31T23:59:59Z"), "quiet")
+	incident("Quiet at end", "atend", "high", nov(28, "10:00"), at("2026-12-01T00:00:00Z"), "quiet")
+	incident("Edge shell", "edge", "high", ts("2026-11-30T20:00:00Z"), nil, "")
 
 	r.exec(`INSERT INTO grants (principal_id, role, granted_at, stale) VALUES ($1, 'viewer', '2026-10-01', true)`, checker)
 
@@ -287,7 +324,8 @@ func TestSnapshotFromRawTables(t *testing.T) {
 	check("configmap credentials", c.Security.ConfigMapCredentials.N, 1)
 	check("no default-deny", []int64{c.Security.NoDefaultDeny.N, c.Security.NoDefaultDenyProd}, []int64{1, 1})
 	check("runtime", []int64{c.Runtime.Opened.Critical, c.Runtime.Unacknowledged.N, c.Runtime.Sensors, c.Runtime.SensorsNotRunning},
-		[]int64{1, 1, 2, 1})
+		[]int64{1, 2, 3, 1})
+	check("runtime unattended", []int64{c.Runtime.UnattendedCritical, c.Runtime.UnattendedHigh}, []int64{1, 1})
 	check("change", []int64{c.Change.Unapproved, c.Change.Outside, c.Change.Restores}, []int64{1, 1, 1})
 	check("platform", []int64{c.Platform.Clusters, c.Platform.PastEOL}, []int64{2, 1})
 
@@ -311,8 +349,9 @@ func TestSnapshotFromRawTables(t *testing.T) {
 	check("slo", names(o.SLOMissed), []string{"checkout@payments"})
 	check("unapproved", names(o.Unapproved), []string{"vault-x@payments"})
 	check("outside", names(o.Outside), []string{"vault-x@payments"})
-	check("unacknowledged", names(o.Unacknowledged), []string{"payments/api@payments"})
+	check("unacknowledged", names(o.Unacknowledged), []string{"payments/api@payments", "payments/atend@payments"})
 	check("sensors", names(o.SensorsDown), []string{"node-1@payments"})
+	check("unattended", names(o.Unattended), []string{"payments/miner@payments", "payments/worker@payments"})
 
 	status := map[string]string{}
 	for _, a := range snap.Summary.Areas {
@@ -594,6 +633,11 @@ func fillCluster(r raw, cluster, prefix, dest, digest, ref string) {
 		r.exec(`INSERT INTO runtime_incidents (cluster_id, rule, namespace, workload_kind, workload_name, severity,
 			first_seen_at, last_seen_at, created_at) VALUES ($1, $2, $3, 'Deployment', $4, 'critical', $5, $5, $5)`,
 			cluster, "Terminal shell in container "+month, prefix+"-ns", prefix+"-workload", at(20, "10:00"))
+		// One that went quiet without being acknowledged (template 3).
+		r.exec(`INSERT INTO runtime_incidents (cluster_id, rule, namespace, workload_kind, workload_name, severity,
+			first_seen_at, last_seen_at, created_at, state, resolved_at, resolution) VALUES
+			($1, $2, $3, 'Deployment', $4, 'high', $5, $5, $5, 'resolved', $6, 'quiet')`,
+			cluster, "Quiet shell "+month, prefix+"-ns", prefix+"-quiet", at(21, "10:00"), at(22, "10:00"))
 	}
 	r.exec(`INSERT INTO image_usage (digest, cluster_id, namespace, workload_kind, workload_name, container, image)
 		VALUES ($1, $2, $3, 'Deployment', $4, 'api', $5)`, digest, cluster, prefix+"-ns", prefix+"-workload", ref)
@@ -679,7 +723,7 @@ func TestSnapshotOutOfScope(t *testing.T) {
 		t.Fatalf("risky images %+v", l)
 	}
 	// The payments report has its own data: what the canaries would be.
-	for _, want := range []string{"pay-nojob", "pay-db (postgresql)", "pay-checkout", "pay-ns", "pay-ns/pay-workload", "pay-node", "pay-vault"} {
+	for _, want := range []string{"pay-nojob", "pay-db (postgresql)", "pay-checkout", "pay-ns", "pay-ns/pay-workload", "pay-ns/pay-quiet", "pay-node", "pay-vault"} {
 		if !strings.Contains(string(got[1].snapshot), `"`+want+`"`) {
 			t.Errorf("the payments snapshot lacks %s", want)
 		}
@@ -691,7 +735,7 @@ func TestSnapshotOutOfScope(t *testing.T) {
 		t.Fatalf("fleet runs %v", f)
 	}
 	for _, want := range []string{"CANARY-oos-cluster", "CANARY-oos-nojob", "CANARY-oos-db (postgresql)", "CANARY-oos-checkout",
-		"CANARY-oos-ns", "CANARY-oos-ns/CANARY-oos-workload", "CANARY-oos-node", "CANARY-oos-vault",
+		"CANARY-oos-ns", "CANARY-oos-ns/CANARY-oos-workload", "CANARY-oos-ns/CANARY-oos-quiet", "CANARY-oos-node", "CANARY-oos-vault",
 		"registry.data.internal/CANARY-oos-project/api:CANARY-oos-tag"} {
 		if !strings.Contains(string(f[0].snapshot), `"`+want+`"`) {
 			t.Errorf("the fleet snapshot lacks %s", want)

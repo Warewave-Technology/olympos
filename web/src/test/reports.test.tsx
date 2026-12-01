@@ -137,6 +137,11 @@ describe('report editor', () => {
     await waitFor(() => expect(screen.getByText('Matches 1 cluster today')).toBeInTheDocument(), T);
     // the thresholds follow the type
     expect(within(screen.getByRole('table', { name: 'Thresholds' })).getByText('Availability')).toBeInTheDocument();
+    // the Security and Runtime conditions decided on 2026-12-01, editable, no longer provisional
+    const all = screen.getByRole('table', { name: 'Thresholds' });
+    expect(within(all).getByLabelText('Security Watch: Open critical CVEs with a fix not deployed')).toHaveValue(1);
+    expect(within(all).getByLabelText('Runtime Act: Incidents that went quiet without being acknowledged')).toHaveValue(1);
+    expect(within(all).queryByText('provisional rules')).toBeNull();
     await user.click(within(types).getByRole('radio', { name: /Backups & recoverability/ }));
     const thresholds = screen.getByRole('table', { name: 'Thresholds' });
     expect(within(thresholds).queryByText('Availability')).toBeNull();

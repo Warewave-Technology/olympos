@@ -1,0 +1,33 @@
+{{define "definitions"}}<div class="pg">
+{{template "head" .PageHead}}
+<div>
+<div class="h2">How the numbers are computed</div>
+<dl>
+<dt>Period</dt><dd>The report's period in its time zone, counted as the same dates in UTC days ({{.Days}}). Olympos rolls its numbers up once a day per UTC day.</dd>
+<dt>No data</dt><dd>A number Olympos had no data for is shown as "no data", never as zero. "Data for part of the period only" means some days had none.</dd>
+<dt>Backup run success</dt><dd>Succeeded ÷ (succeeded + partial + failed + missed) scheduled runs in the period. A retried run counts once, with its last attempt. Dry runs and manual runs are not counted. Partial is not success.</dd>
+<dt>Coverage</dt><dd>Discovered databases (not gone) with at least one enabled backup job ÷ all discovered databases, at period end.</dd>
+<dt>RPO met</dt><dd>Databases whose longest gap between recovery points (successful runs, any destination) during the period is within their target RPO. The default RPO is 1.5 × the longest interval of the job's schedule.</dd>
+<dt>Restore-tested (90 d)</dt><dd>Databases with at least one successful restore of their backups (into any target) in the 90 days before period end.</dd>
+<dt>Availability and SLO met</dt><dd>Passed ÷ (passed + failed) runs of customer-facing scenarios; runs skipped while a probe was offline are not counted. A scenario meets its SLO when its availability is at least its SLO target.</dd>
+<dt>Critical CVE MTTR</dt><dd>The mean time from first seen to resolved of the critical CVEs in running images resolved during the period; resolved means no running image of the cluster has it.</dd>
+<dt>Fixable criticals and policy violations</dt><dd>Open critical CVEs with a fixed version available, and open Kyverno failures, at period end.</dd>
+<dt>CIS score</dt><dd>The mean kube-bench score (passed ÷ (passed + failed) checks) of each cluster's latest run in the period.</dd>
+<dt>Secret changes approved</dt><dd>Applied change requests with a second-person approval ÷ applied changes, changes found outside Olympos included.</dd>
+<dt>Access review</dt><dd>People with active grants at period end, grants added and removed in the period, stale grants and guests with approver roles. All-cluster reports only.</dd>
+<dt>Runtime incidents</dt><dd>Incidents opened in the period by severity, and the median time to acknowledge. Open at period end: open over 4 h and not acknowledged. Closed unacknowledged: went quiet (24 h without events) before anyone acknowledged it. Sensors as they are when the report is made, once down for an hour.</dd>
+<dt>End of life</dt><dd>A cluster's Kubernetes minor version past its upstream end of life at period end; "within 90 days" is of period end.</dd>
+<dt>Owners and due dates</dt><dd>An action's owner is the team label of the affected clusters (the team with the most, "+N teams" for the others, "Unassigned" without a label); process actions go to the report's process owner. Act actions are due 14 days after the period; Watch actions by the next report.</dd>
+</dl>
+</div>
+<div>
+<div class="h2">Thresholds of this report</div>
+<table class="tab">
+<thead><tr><th>Area</th><th>Watch</th><th>Act</th></tr></thead>
+<tbody>{{range .Thresholds}}
+<tr><td>{{.Area}}</td><td>{{.Watch}}</td><td>{{.Act}}</td></tr>{{end}}
+</tbody></table>
+</div>
+{{template "foot" .Foot}}
+</div>
+{{end}}

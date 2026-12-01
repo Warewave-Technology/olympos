@@ -1,0 +1,21 @@
+{{define "executive"}}<div class="pg">
+{{template "head" .PageHead}}
+<p class="lead">{{range .Lead}}{{if .Strong}}<b>{{.Text}}</b>{{else}}{{.Text}}{{end}}{{end}}</p>
+{{template "kpis" .KPIs}}
+<div>
+<div class="h2">Status by area</div>
+<table class="tab">
+<thead><tr><th style="width: 120px">Area</th><th style="width: 80px">Status</th><th>What happened</th><th style="width: 100px">{{.ChangeHeader}}</th></tr></thead>
+<tbody>{{range .Areas}}
+<tr><td><b>{{.Area}}</b></td><td><span class="rag {{.Class}}">{{.Status}}</span></td><td>{{.Text}}</td><td{{with .Trend}} class="{{.}}"{{end}}>{{.Change}}</td></tr>{{end}}
+</tbody></table>
+</div>
+<div>
+<div class="h2">{{.ActionsTitle}}</div>
+{{if .NoActions}}<p class="sub">{{.NoActions}}</p>{{else}}<div class="act th"><span></span><span>Action</span><span>Owner</span><span>Due</span></div>{{range .Actions}}
+<div class="act"><span class="i">{{.N}}</span><span>{{.Text}}</span><span>{{.Owner}}</span><span class="mono">{{.Due}}</span></div>{{end}}{{end}}
+</div>
+<div class="two">{{range .Trends}}{{template "chart" .}}{{end}}</div>
+{{template "foot" .Foot}}
+</div>
+{{end}}
