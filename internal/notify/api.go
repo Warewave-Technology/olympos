@@ -32,6 +32,10 @@ type API struct {
 	Sinks map[string]Sink
 	// Link builds absolute links for test messages (Deps.PublicLink).
 	Link func(path string) string
+	// SlackConfigured: the server has a Slack bot token (slack.botTokenRef).
+	// Without one a channel can be added, but nothing reaches it, so the
+	// settings page says so.
+	SlackConfigured bool
 }
 
 // Routes mounts the module under /api/v1.
@@ -142,7 +146,7 @@ func (a *API) listChannels(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, a.Log, err)
 		return
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"items": cs})
+	httpx.JSON(w, http.StatusOK, map[string]any{"items": cs, "slack_configured": a.SlackConfigured})
 }
 
 func (a *API) getChannel(w http.ResponseWriter, r *http.Request) {

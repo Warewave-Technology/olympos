@@ -30,7 +30,7 @@ func TestChannelsAndRoutesAPI(t *testing.T) {
 		_ = e.KV.SetSecret(context.Background(), "local", "slack-bot", []byte(canaryToken))
 		sink := &notify.SlackSink{KV: e.KV, TokenRef: "kv://local/slack-bot", APIURL: slackSrv.URL + "/api/", Log: e.Log}
 		return []server.Module{&notify.API{DB: e.DB, Log: e.Log, Sinks: map[string]notify.Sink{"slack": sink},
-			Link: func(p string) string { return "https://olympos.example" + p }}}
+			Link: func(p string) string { return "https://olympos.example" + p }, SlackConfigured: true}}
 	}})
 	op := e.Login(e.Principal("olga", "Member", "operator"))
 	scopedOp := e.Login(e.Principal("sam", "Member", "operator@env=prod"))
@@ -57,8 +57,11 @@ func TestChannelsAndRoutesAPI(t *testing.T) {
 	op.Do("POST", "/api/v1/notifications/channels", map[string]any{"name": "#db", "slack_channel_id": "C0DBTEAM1"}, &ch2)
 
 	// Reads: any role; no grants at all → 403.
-	var list struct{ Items []notify.ChannelView }
-	if code := viewer.Do("GET", "/api/v1/notifications/channels", nil, &list); code != 200 || len(list.Items) != 2 {
+	var list struct {
+		Items           []notify.ChannelView
+		SlackConfigured bool `json:"slack_configured"`
+	}
+	if code := viewer.Do("GET", "/api/v1/notifications/channels", nil, &list); code != 200 || len(list.Items) != 2 || !list.SlackConfigured {
 		t.Fatalf("viewer list: %d %+v", code, list)
 	}
 	if code := nobody.Do("GET", "/api/v1/notifications/channels", nil, nil); code != 403 && code != 401 {

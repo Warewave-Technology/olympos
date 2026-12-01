@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- UI: an empty list no longer repeats its header's button. Destinations and groups, clusters (also on the
+  dashboard), the synthetic monitoring allowlist and credentials, scenarios, reports and notification channels
+  showed the same action twice; the empty state now only says what the list is for.
+- Settings › Notifications says what to set up first. Without a Slack bot token (`slack.botTokenRef`) it says so,
+  with a link to the install guide, as nothing reaches a channel then (the channel list's API gives
+  `slack_configured`). With no channel yet, the steps are listed (the Slack app and its scopes, inviting it, the
+  channel ID, routing), and Routing lists the events a channel can get.
+
 ## [0.6.0] - 2026-12-01
 
 Scheduled reports for leadership: an executive summary, a backups and a security report per week, month or

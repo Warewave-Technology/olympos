@@ -317,7 +317,7 @@ paths:
       responses:
         "200":
           description: Channels
-          content: {application/json: {schema: {type: object, properties: {items: {type: array, items: {$ref: "#/components/schemas/Channel"}}}}}}
+          content: {application/json: {schema: {type: object, properties: {items: {type: array, items: {$ref: "#/components/schemas/Channel"}}, slack_configured: {type: boolean, description: "The server has a Slack bot token (slack.botTokenRef); without one nothing reaches a channel"}}}}}
     post:
       tags: [notifications]
       requestBody: {content: {application/json: {schema: {$ref: "#/components/schemas/ChannelInput"}}}}

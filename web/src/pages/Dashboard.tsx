@@ -136,13 +136,6 @@ export function DashboardPage() {
             <section className="card">
               <EmptyState
                 title="No clusters yet"
-                action={
-                  canAdd ? (
-                    <button type="button" className="btn pri" onClick={() => setSearch({ add: true })}>
-                      Add cluster
-                    </button>
-                  ) : undefined
-                }
               >
                 {canAdd
                   ? 'Add a cluster to get a one-time Helm command for the agent. The agent dials out, so no inbound port is needed.'
