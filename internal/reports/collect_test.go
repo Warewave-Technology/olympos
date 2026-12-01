@@ -738,7 +738,12 @@ func TestCollectMemory(t *testing.T) {
 	add(11, 210) // 20 times the rows: about 36,000 more
 	scoped2, fleet2 := alloc("team=payments"), alloc("all")
 	t.Logf("allocated: scoped %d → %d bytes, fleet %d → %d bytes", scoped, scoped2, fleet, fleet2)
-	if scoped2 > scoped+scoped/2 {
+	// TotalAlloc counts every goroutine of the test binary, so a scoped
+	// collection of about 100 kB varies by tens of kB from run to run. Were
+	// the out-of-scope rows read, it would grow as the fleet's does (about
+	// 1.7 MB), so a fixed 1 MiB margin keeps the noise out and the regression
+	// in.
+	if scoped2 > scoped+(1<<20) {
 		t.Errorf("a scoped collection grew with out-of-scope rows: %d → %d bytes", scoped, scoped2)
 	}
 	// The fleet reads the CVEs of its six period ends: 200 more CVEs on 6
