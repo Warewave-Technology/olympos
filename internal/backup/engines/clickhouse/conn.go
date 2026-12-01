@@ -3,6 +3,7 @@ package clickhouse
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -60,6 +61,11 @@ func connectIn(ctx context.Context, ec backup.EngineContext, opts Options, datab
 	var tlsCfg *tls.Config
 	if ec.UseTLS {
 		cfg, err := tlsConfig(ec, opts)
+		if errors.Is(err, targettls.ErrNoRoots) && !speaksTLS(ctx, ec) {
+			// No CA would matter: the port has no TLS at all, which is
+			// what the user needs to hear (the transfer mode), not the CAs.
+			return nil, ErrNoTLS
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -127,6 +133,33 @@ func (s *session) close() {
 	if s != nil && s.client != nil {
 		_ = s.client.Close()
 	}
+}
+
+// speaksTLS reports whether the target's port answers a TLS handshake,
+// for the error of a test with no CA trusted: it starts one against an
+// empty pool, so nothing is verified or sent (no credential is read), and
+// only a plaintext answer (a RecordHeaderError) is "no".
+func speaksTLS(ctx context.Context, ec backup.EngineContext) bool {
+	if ec.Dial == nil {
+		return true
+	}
+	raw, err := ec.Dial(ctx)
+	if err != nil {
+		return true
+	}
+	defer raw.Close()
+	name := ec.TLSServerName
+	if name == "" {
+		name = ec.Target.TLSServerName
+	}
+	if name == "" {
+		name = "olympos-probe.invalid"
+	}
+	hctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
+	defer cancel()
+	err = tls.Client(raw, &tls.Config{ServerName: name, RootCAs: x509.NewCertPool(), MinVersion: tls.VersionTLS12}).HandshakeContext(hctx)
+	var rhe tls.RecordHeaderError
+	return !errors.As(err, &rhe)
 }
 
 func tlsConfig(ec backup.EngineContext, opts Options) (*tls.Config, error) {
