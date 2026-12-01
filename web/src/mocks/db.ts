@@ -639,6 +639,9 @@ export const destinationMounts: DestinationMount[] = [
   { name: 'archive', path: '/var/lib/olympos/nfs/archive', writable: false },
 ];
 
+/** Whether the mock server has a Slack bot token (slack.botTokenRef). */
+export const slack = { configured: true };
+
 export const channels: Channel[] = [
   {
     id: uuid(),

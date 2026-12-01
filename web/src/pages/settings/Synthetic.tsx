@@ -146,13 +146,6 @@ function AllowlistCard({ canAdmin, canCheck, channel }: { canAdmin: boolean; can
         empty={
           <EmptyState
             title="No rules yet"
-            action={
-              canAdmin ? (
-                <button type="button" className="btn pri" onClick={() => setAdding(true)}>
-                  Add rule
-                </button>
-              ) : undefined
-            }
           >
             Probes cannot call any host until a rule allows it. {canAdmin ? 'Add one for the hosts your scenarios check.' : 'Ask an admin to add the hosts your scenarios check.'}
           </EmptyState>
@@ -458,13 +451,6 @@ function CredentialsCard({ canAdmin }: { canAdmin: boolean }) {
         empty={
           <EmptyState
             title="No credentials yet"
-            action={
-              canAdmin ? (
-                <button type="button" className="btn pri" onClick={() => setEditing(null)}>
-                  New credential
-                </button>
-              ) : undefined
-            }
           >
             A scenario step can send a bearer token, a basic login, a header or an OAuth2 client credential, attached only to the hosts it is bound to.
           </EmptyState>

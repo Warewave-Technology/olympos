@@ -70,7 +70,7 @@ export function DestinationGroupsCard() {
         rowKey={(g) => g.id}
         initialSort={{ id: 'name', dir: 'asc' }}
         empty={
-          <EmptyState title="No groups yet" action={newButton || undefined}>
+          <EmptyState title="No groups yet">
             Group two to four destinations, of any kind, to keep every backup in more than one place: a job that writes to a group sends one dump to each member.
           </EmptyState>
         }

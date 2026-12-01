@@ -116,13 +116,6 @@ export function ClustersSettingsPage() {
           empty={
             <EmptyState
               title="No clusters yet"
-              action={
-                canAdmin ? (
-                  <button type="button" className="btn pri" onClick={() => setAdding(true)}>
-                    Add cluster
-                  </button>
-                ) : undefined
-              }
             >
               {canAdmin ? 'Add a cluster to get a one-time Helm command for the agent.' : 'No clusters are in your access scope.'}
             </EmptyState>

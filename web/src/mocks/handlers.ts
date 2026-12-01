@@ -702,7 +702,7 @@ const routes: [string, string, Handler][] = [
   ],
 
   // -------------------------------------------------------- notifications
-  ['GET', '/notifications/channels', () => items(db.channels)],
+  ['GET', '/notifications/channels', () => ok({ items: [...db.channels], slack_configured: db.slack.configured })],
   [
     'POST',
     '/notifications/channels',

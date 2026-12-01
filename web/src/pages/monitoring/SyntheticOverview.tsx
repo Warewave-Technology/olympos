@@ -125,13 +125,6 @@ function NoScenarios({ canEdit }: { canEdit: boolean }) {
     <section className="card">
       <EmptyState
         title="No scenarios yet"
-        action={
-          canEdit && (
-            <Link to="/monitoring/editor" className="btn pri">
-              New scenario
-            </Link>
-          )
-        }
       >
         A scenario is an HTTP flow, an HTTP request, a DNS lookup, a TCP connect or a TLS certificate check. It runs from the probe in every cluster and alerts when it fails.
         {!canEdit && ' Ask an admin for the synthetic-editor role to create one.'}

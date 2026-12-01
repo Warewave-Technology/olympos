@@ -52,13 +52,6 @@ export function DestinationsPage() {
           empty={
             <EmptyState
               title="No destinations yet"
-              action={
-                canAdmin ? (
-                  <button type="button" className="btn pri" onClick={openNew}>
-                    New destination
-                  </button>
-                ) : undefined
-              }
             >
               Backups need somewhere to go: an Azure Blob container (Managed Identity recommended: read, write and tag, but no delete), an S3 bucket on AWS or any S3-compatible service, or an NFS share mounted into the server.
             </EmptyState>

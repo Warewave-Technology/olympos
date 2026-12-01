@@ -204,11 +204,6 @@ function Schedules() {
         empty={
           <EmptyState
             title="No reports yet"
-            action={
-              <Link to="/reports/editor" className="btn pri">
-                New report
-              </Link>
-            }
           >
             A report sums up a period for leadership: status per area, what changed and what to do next.
           </EmptyState>

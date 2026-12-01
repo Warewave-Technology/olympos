@@ -6,6 +6,10 @@ import { useCan } from '../../auth/me';
 import { Badge, Chip, EmptyState, Field, FormError, Modal, QueryView, aria, fieldError, useToast } from '../../ui/kit';
 import { SettingsLayout } from './SettingsLayout';
 import { LastResultCell } from '../../ui/status';
+import { DocLink } from '../../ui/DocLinks';
+
+/** The channel list, and whether the server has a Slack bot token at all (slack.botTokenRef). */
+type ChannelList = ItemList<Channel> & { slack_configured?: boolean };
 
 /**
  * Settings › Notifications: Slack channels and event routing (SPEC §14). Which channels may carry scheduled reports
@@ -15,15 +19,15 @@ import { LastResultCell } from '../../ui/status';
 export function SettingsNotificationsPage() {
   const canRoute = useCan('operate_global');
   const routesQ = useQuery({ queryKey: ['routes'], queryFn: () => api.get<Routes>('/notifications/routes'), retry: false });
-  const chanQ = useQuery({ queryKey: ['channels'], queryFn: () => api.get<ItemList<Channel>>('/notifications/channels') });
+  const chanQ = useQuery({ queryKey: ['channels'], queryFn: () => api.get<ChannelList>('/notifications/channels') });
   return (
-    <SettingsLayout current="notifications" sub="Notifications · Slack channels are defined once; any event can be routed to them">
+    <SettingsLayout current="notifications" sub="Notifications · alerts to Slack: add a channel once, then choose which events go to it">
       <NotificationsSection routesQ={routesQ} chanQ={chanQ} canRoute={canRoute} />
     </SettingsLayout>
   );
 }
 
-function NotificationsSection({ routesQ, chanQ, canRoute }: { routesQ: ReturnType<typeof useQuery<Routes>>; chanQ: ReturnType<typeof useQuery<ItemList<Channel>>>; canRoute: boolean }) {
+function NotificationsSection({ routesQ, chanQ, canRoute }: { routesQ: ReturnType<typeof useQuery<Routes>>; chanQ: ReturnType<typeof useQuery<ChannelList>>; canRoute: boolean }) {
   const qc = useQueryClient();
   const toast = useToast();
   const canReports = useCan('admin_global');
@@ -84,7 +88,7 @@ function NotificationsSection({ routesQ, chanQ, canRoute }: { routesQ: ReturnTyp
         <div>
           <h2 id="notif-t">Slack channels</h2>
           <div className="desc">
-            Defined once; any event can be routed to them. Messages carry a link only, never values. A channel an admin marks may also carry scheduled reports: their summary and PDF, which then stay in Slack under its retention.
+            Olympos sends alerts (a failed backup, a new critical CVE, a runtime incident…) to Slack channels. Add each channel once, then choose in Routing which events go to it. Messages carry a link only, never values. A channel an admin marks may also carry scheduled reports: their summary and PDF, which then stay in Slack under its retention.
           </div>
         </div>
         {canRoute && (
@@ -93,13 +97,29 @@ function NotificationsSection({ routesQ, chanQ, canRoute }: { routesQ: ReturnTyp
           </button>
         )}
       </div>
+      {chanQ.data && chanQ.data.slack_configured === false && (
+        <div className="note warn" role="note">
+          <b>Slack is not set up on this server:</b> it has no bot token (<span className="mono">slack.botTokenRef</span>), so nothing reaches a channel yet. Create the Slack app and set the token first:{' '}
+          <DocLink path="docs/install.md#slack">install › Slack</DocLink>.
+        </div>
+      )}
       <QueryView
         q={chanQ}
         what="notification channels"
         isEmpty={(d) => d.items.length === 0}
         empty={
-          <EmptyState title="No channels yet" action={canRoute ? <button type="button" className="btn" onClick={() => setAdding(true)}>Add channel</button> : undefined}>
-            Add a Slack channel (the Olympos app must be invited to it), then route events such as backup.failed to it.
+          <EmptyState title="No channels yet">
+            <ol className="note-list">
+              <li>
+                Create a Slack app with the <span className="mono">chat:write</span> bot scope (and <span className="mono">files:write</span> for scheduled reports), store its bot token in Key Vault and set{' '}
+                <span className="mono">slack.botTokenRef</span> (<DocLink path="docs/install.md#slack">install › Slack</DocLink>).
+              </li>
+              <li>Invite the app to the Slack channel.</li>
+              <li>
+                <b>Add channel</b> here, with the channel&apos;s ID (in Slack: channel details › About, e.g. <span className="mono">C0123ABCD</span>).
+              </li>
+              <li>In Routing below, choose the events that go to it.</li>
+            </ol>
           </EmptyState>
         }
       >
@@ -159,6 +179,46 @@ function NotificationsSection({ routesQ, chanQ, canRoute }: { routesQ: ReturnTyp
       </QueryView>
       <div className="card-spacer" />
     </section>
+
+      {channels.length === 0 && chanQ.data && (
+        <section className="card" aria-labelledby="matrix-t">
+          <div className="card-head">
+            <div>
+              <h2 id="matrix-t">Routing</h2>
+              <div className="desc">Which events go to which channel. Add a channel first; then each event below gets a column to tick.</div>
+            </div>
+          </div>
+          <QueryView q={routesQ} what="routing" isEmpty={(r) => r.catalog.length === 0}>
+            {(r) => (
+              <div className="table-wrap">
+                <table className="t" aria-labelledby="matrix-t">
+                  <thead>
+                    <tr>
+                      <th>Event</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {r.catalog.map((e) => (
+                      <tr key={e.event_type}>
+                        <td className="wrap">
+                          <span className="mono">{e.event_type}</span>
+                          {e.opt_in && (
+                            <>
+                              {' '}
+                              <Badge tone="mute">opt-in</Badge>
+                            </>
+                          )}
+                          <div className="muted small">{e.description}</div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </QueryView>
+        </section>
+      )}
 
       {channels.length > 0 && (
         <section className="card" aria-labelledby="matrix-t">
