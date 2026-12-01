@@ -21,7 +21,8 @@ mkdir -p "$out"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 f=typst-$t.tar.xz
-curl -fsSL -o "$tmp/$f" "https://github.com/typst/typst/releases/download/v${TYPST_VERSION}/$f"
+# Retries: GitHub release assets fail now and then with odd HTTP codes (618).
+curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 --retry-max-time 120 -o "$tmp/$f" "https://github.com/typst/typst/releases/download/v${TYPST_VERSION}/$f"
 if command -v sha256sum >/dev/null; then
   echo "$sum  $tmp/$f" | sha256sum -c - >/dev/null
 else
