@@ -3,7 +3,7 @@
 // (recipients in the allowed domains, email + PDF, Slack, Send test to me) and a preview from live data. The scope
 // must lie inside the user's report-admin scope; the server checks it on save, on preview and on a test send, and
 // checks the recipients' domains on save and again at send time.
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, api, buildUrl, requestText } from '../../api/client';
@@ -123,7 +123,9 @@ function Editor({ initial }: { initial: Draft }) {
   const optsQ = useQuery({ queryKey: ['reports', 'delivery-options'], queryFn: () => api.get<ReportDeliveryOptions>('/reports/delivery-options') });
   const sendTest = useAction<ReportSendTestResult>();
   const [tested, setTested] = useState<ReportSendTestResult | null>(null);
-  const fields = save.error instanceof ApiError ? save.error.fields : {};
+  // The fields the server refused, from Save, Preview or Send test to me: all three check the same definition.
+  const [previewFields, setPreviewFields] = useState<Record<string, string>>({});
+  const fields: Record<string, string> = { ...previewFields, ...fieldsOf(sendTest.error), ...fieldsOf(save.error) };
   const zones = useMemo(() => timeZones(), []);
   const next = nextReport(d.cadence, d.send_day, d.send_time, d.timezone);
   const scope = d.scope_selector.trim();
@@ -435,7 +437,7 @@ function Editor({ initial }: { initial: Draft }) {
           </section>
         </aside>
       </div>
-      {preview && <PreviewDialog url={preview} onClose={() => setPreview(null)} />}
+      {preview && <PreviewDialog url={preview} onClose={() => setPreview(null)} onFields={setPreviewFields} />}
     </>
   );
 }
@@ -593,7 +595,36 @@ function ThresholdInput({ id, label, prefix, unit, step, value, onChange, error 
 }
 
 /** The preview from live data, framed from the server (its page brings its own sandboxing policy). */
-function PreviewDialog({ url, onClose }: { url: string; onClose: () => void }) {
+function fieldsOf(error: unknown): Record<string, string> {
+  return error instanceof ApiError ? error.fields : {};
+}
+
+/** The editor's names of the definition's fields, for a refusal shown over the form. */
+const FIELD_LABELS: Record<string, string> = {
+  name: 'Name',
+  type: 'Report type',
+  process_owner: 'Process owner',
+  scope_selector: 'Scope',
+  cadence: 'Schedule',
+  send_day: 'Send on',
+  send_time: 'At',
+  timezone: 'Time zone',
+  recipients: 'Email addresses',
+  email: 'Email',
+  slack_channel_id: 'Slack',
+  archive_destination_id: 'Archive destination',
+  thresholds: 'Thresholds',
+};
+
+function fieldLabel(key: string): string {
+  if (key.startsWith('thresholds.')) {
+    const row = THRESHOLD_ROWS.find((r) => [r.watch, r.act].some((c) => 'key' in c && c.key === key.slice('thresholds.'.length)));
+    return row ? `Thresholds: ${row.area}, ${row.metric}` : 'Thresholds';
+  }
+  return FIELD_LABELS[key] ?? key;
+}
+
+function PreviewDialog({ url, onClose, onFields }: { url: string; onClose: () => void; onFields: (f: Record<string, string>) => void }) {
   const q = useQuery({
     queryKey: ['reports', 'preview', url],
     // Asked first, so that a refusal (the scope, a field) shows as a message rather than inside the frame.
@@ -601,9 +632,35 @@ function PreviewDialog({ url, onClose }: { url: string; onClose: () => void }) {
     retry: false,
     gcTime: 0,
   });
+  // A refused field is highlighted in the form too, and cleared by a preview that works.
+  useEffect(() => {
+    if (q.isError) onFields(fieldsOf(q.error));
+    else if (q.isSuccess) onFields({});
+  }, [q.isError, q.isSuccess, q.error, onFields]);
+  const refused = Object.entries(fieldsOf(q.error));
   return (
     <Modal open onClose={onClose} size="xl" eyebrow="Preview" title="Report preview" description="Live data for the last full period. Not signed or archived: the report made on the send day may differ.">
-      {q.isPending ? <Loading label="Building the preview…" /> : q.isError ? <FormError error={q.error} /> : <ReportFrame src={url} html={q.data.text} title="Report preview" />}
+      {q.isPending ? (
+        <Loading label="Building the preview…" />
+      ) : q.isError ? (
+        refused.length > 0 ? (
+          // The form is behind this dialog: say which fields, not "the highlighted fields".
+          <div className="note crit" role="alert">
+            <b>The report cannot be previewed yet.</b> Fix these fields, then preview again; they are highlighted in the form:
+            <ul className="note-list">
+              {refused.map(([k, v]) => (
+                <li key={k}>
+                  <b>{fieldLabel(k)}</b>: {v}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : (
+          <FormError error={q.error} />
+        )
+      ) : (
+        <ReportFrame src={url} html={q.data.text} title="Report preview" />
+      )}
     </Modal>
   );
 }

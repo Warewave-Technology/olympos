@@ -24,6 +24,9 @@ v0.6.1-rc.1.
   with a link to the install guide, as nothing reaches a channel then (the channel list's API gives
   `slack_configured`). With no channel yet, the steps are listed (the Slack app and its scopes, inviting it, the
   channel ID, routing), and Routing lists the events a channel can get.
+- Reports › the editor: a preview or *Send test to me* refused for a field (a report with no name, say) said
+  "Check the highlighted fields" but highlighted none, and the preview's dialog covered the form. The editor now
+  highlights the fields every one of the three refuses, and the preview names them in its dialog.
 
 ### Upgrade notes
 - From v0.6.0 nothing needs action: no migration, no configuration change. On a VM, upgrading the package brings

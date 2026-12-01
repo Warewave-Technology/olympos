@@ -202,6 +202,26 @@ describe('report editor', () => {
     const frame = await within(dialog).findByTitle('Report preview', {}, T);
     expect(frame).toHaveAttribute('sandbox', '');
   });
+
+  it('a preview refused for a field names it over the form and highlights it in the form', async () => {
+    const user = userEvent.setup();
+    await renderApp('/reports/editor');
+    await screen.findByRole('heading', { name: 'New report' }, T);
+    // No name: the server refuses the preview with fields.name.
+    await user.click(screen.getByRole('button', { name: 'Preview' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Report preview' }, T);
+    const alert = await within(dialog).findByRole('alert', {}, T);
+    expect(alert).toHaveTextContent('The report cannot be previewed yet');
+    expect(alert).toHaveTextContent('Name: required');
+    expect(alert).not.toHaveTextContent('Check the highlighted fields');
+    await user.click(within(dialog).getByRole('button', { name: /close/i }));
+    expect(screen.getByLabelText('Name')).toHaveAttribute('aria-invalid', 'true');
+    // A preview that works clears it.
+    await user.type(screen.getByLabelText('Name'), 'Draft');
+    await user.click(screen.getByRole('button', { name: 'Preview' }));
+    await within(await screen.findByRole('dialog', { name: 'Report preview' }, T)).findByTitle('Report preview', {}, T);
+    expect(screen.getByLabelText('Name')).not.toHaveAttribute('aria-invalid', 'true');
+  });
 });
 
 describe('fields scheduled reports read', () => {
