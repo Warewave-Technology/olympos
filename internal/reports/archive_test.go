@@ -452,13 +452,15 @@ func TestArchiveS3ObjectLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A first attempt that stopped after report.json, locked for a day only.
+	// MinIO refuses a retain-until date in its past, so the day runs from
+	// the real clock, not from the test's fixed now.
 	run := runs(t, db, def)
 	if len(run) != 1 || run[0].status != "generated" {
 		t.Fatalf("runs %+v", run)
 	}
 	pre := reports.ArchivePath("olympos", uuid.MustParse(def), "2026-11-01", "2026-11-30")
 	if _, err := s3.UploadLocked(ctx, pre+reports.ObjectReport, bytes.NewReader(run[0].snapshot), "application/json",
-		map[string]string{"olympos-tier": reports.ReportTier}, now.Add(blob.ShortLock)); err != nil {
+		map[string]string{"olympos-tier": reports.ReportTier}, time.Now().Add(blob.ShortLock)); err != nil {
 		t.Fatal(err)
 	}
 	sch.Archive = arch
