@@ -365,29 +365,48 @@ class Az:
     def c_group_show(self, o):
         self.owner()
         g = self.group(o["--name"])
-        return {"name": o["--name"], "tags": g["tags"]}
+        return {"name": o["--name"], "tags": g["tags"], "properties": {"provisioningState": "Succeeded"}}
 
     def c_group_delete(self, o):
         self.owner()
         name = o["--name"]
         self.group(name)
-        for an, a in list(self.s["accounts"].items()):
-            if a["rg"] != name:
-                continue
-            if a.get("locks"):
-                arm_error("ScopeLocked", "The scope cannot perform delete operation because of a lock.")
-            vlw = sorted(cn for cn, c in a["containers"].items() if c.get("vlw"))
-            if vlw:
-                # What Azure answered on a real account (2026-11-29), for empty containers too.
-                arm_error("AccountProtectedFromDeletion", "%s is protected from deletion.The container(s) %s have object level "
-                          "immutability enabled." % (an, ",".join(vlw)))
-            for c in a["containers"].values():
-                for vs in c["blobs"].values():
-                    if any(self.locked(v) for v in vs):
-                        arm_error("ImmutableStorageContainersPresent", "The account has containers with blobs under an immutability policy.")
+        try:
+            self.group_delete_blocked(name)
+        except Fail:
+            # With --no-wait a real account accepts the delete, fails it later and rolls the group back to
+            # Succeeded (ResourceGroupDeletionBlocked in its activity log, seen 2026-12-03).
+            # What can be deleted is deleted (the checks account went, seen 2026-12-03).
+            if o.get("--no-wait"):
+                for an in [n for n, a in self.s["accounts"].items() if a["rg"] == name]:
+                    try:
+                        self.account_delete_blocked(self.s["accounts"][an], an)
+                    except Fail:
+                        continue
+                    del self.s["accounts"][an]
+                return
+            raise
         for an in [n for n, a in self.s["accounts"].items() if a["rg"] == name]:
             del self.s["accounts"][an]
         del self.s["groups"][name]
+
+    def group_delete_blocked(self, name):
+        for an, a in list(self.s["accounts"].items()):
+            if a["rg"] == name:
+                self.account_delete_blocked(a, an)
+
+    def account_delete_blocked(self, a, an):
+        if a.get("locks"):
+            arm_error("ScopeLocked", "The scope cannot perform delete operation because of a lock.")
+        vlw = sorted(cn for cn, c in a["containers"].items() if c.get("vlw"))
+        if vlw:
+            # What Azure answered on a real account (2026-11-29), for empty containers too.
+            arm_error("AccountProtectedFromDeletion", "%s is protected from deletion.The container(s) %s have object level "
+                      "immutability enabled." % (an, ",".join(vlw)))
+        for c in a["containers"].values():
+            for vs in c["blobs"].values():
+                if any(self.locked(v) for v in vs):
+                    arm_error("ImmutableStorageContainersPresent", "The account has containers with blobs under an immutability policy.")
 
     def c_storage_account_create(self, o):
         self.owner()
@@ -442,6 +461,8 @@ class Az:
         c = a["containers"].get(o["--name"])
         if c is None:
             arm_error("ContainerNotFound", "The specified container does not exist.", 3)
+        if a.get("locks"):
+            arm_error("ScopeLocked", "The scope cannot perform delete operation because following scope(s) are locked.")
         if any(c["blobs"].values()):
             arm_error("ContainerOperationFailure", "The container has blobs under an immutability policy.")
         del a["containers"][o["--name"]]

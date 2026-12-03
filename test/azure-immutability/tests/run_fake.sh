@@ -69,7 +69,28 @@ broken() {
   python3 -I "$here/check_fake.py" broken "$dir" done
 }
 
+# A cleanup whose group delete fails half way (here the Bicep lock stays, so its container cannot go): the
+# group is back to Succeeded without the checks account, and a second cleanup finishes the job.
+stuck() {
+  local dir="$work/stuck"
+  mkdir -p "$dir/owner" "$dir/results"
+  export FAKE_AZ_STATE="$dir/az-state.json" FAKE_AZ_LOG="$dir/az.log" FAKE_AZ_OWNER_DIR="$dir/owner" AZURE_CONFIG_DIR="$dir/owner"
+  local args=(-e subscription_id=00000000-0000-0000-0000-0000000000a1 -e "results_dir=$dir/results" -e rbac_wait_retries=2
+              -e lifecycle_checks=false -e clock_skew=$((2 * 86400)))
+  ansible-playbook "$root/immutability.yml" "${args[@]:0:8}" >>"$dir/ansible.log" 2>&1 || { tail -30 "$dir/ansible.log"; echo "FAIL stuck: run"; exit 1; }
+  export FAKE_AZ_SKEW=$((2 * 86400))
+  FAKE_AZ_FAIL="lock delete" ansible-playbook "$root/immutability.yml" "${args[@]}" -e phase=cleanup >>"$dir/ansible.log" 2>&1
+  grep -q "delete failed, the group is back to Succeeded (containers not deleted: .*olympos-backups)" "$dir/ansible.log" \
+    || { tail -30 "$dir/ansible.log"; echo "FAIL stuck: the failed group delete was not reported"; exit 1; }
+  echo "ok   stuck: a failed group delete is reported"
+  ansible-playbook "$root/immutability.yml" "${args[@]}" -e phase=cleanup >>"$dir/ansible.log" 2>&1 \
+    || { tail -30 "$dir/ansible.log"; echo "FAIL stuck: second cleanup"; exit 1; }
+  python3 -I "$here/check_fake.py" stuck "$dir" done
+  unset FAKE_AZ_SKEW
+}
+
 scenario full
 scenario quick -e lifecycle_checks=false -e bicep_check=false
 broken
+stuck
 echo "PASS"

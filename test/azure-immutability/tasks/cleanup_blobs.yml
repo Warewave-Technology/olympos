@@ -2,15 +2,7 @@
 # Deletes every blob version of the checks account once no version is locked. Current blobs go with
 # delete-batch (each becomes a previous version, versioning being on); previous versions are deleted by
 # version ID through az rest with a container SAS (d, x): azure-cli 2.71 has no --version-id on blob delete.
-- name: Read the account key
-  ansible.builtin.command:
-    argv: "{{ ['az', 'storage', 'account', 'keys', 'list', '--resource-group', rg, '--account-name', sa, '--query', '[0].value', '--output', 'tsv'] + az_sub }}"
-  environment:
-    AZURE_CONFIG_DIR: "{{ owner_config_dir }}"
-  register: cleanup_key
-  changed_when: false
-  no_log: true
-
+# cleanup.yml reads the account key (cleanup_key) first.
 - name: Name the containers
   ansible.builtin.set_fact:
     cleanup_containers: "{{ [state.names.checks] + ([state.names.lifecycle] if state.lifecycle_checks | bool else []) }}"
