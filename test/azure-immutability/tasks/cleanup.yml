@@ -44,26 +44,6 @@
   ansible.builtin.include_tasks: cleanup_blobs.yml
   when: not rg_gone | bool
 
-# Azure refuses to delete an account that has a container with version-level immutability support, even an
-# empty one (AccountProtectedFromDeletion, seen 2026-11-29): the containers go first, once they are empty.
-- name: Delete the containers with version-level immutability
-  ansible.builtin.command:
-    argv: >-
-      {{ ['az', 'storage', 'container-rm', 'delete', '--resource-group', rg, '--storage-account', item.split('/')[0],
-          '--name', item.split('/')[1], '--yes'] + az_sub }}
-  environment:
-    AZURE_CONFIG_DIR: "{{ owner_config_dir }}"
-  loop: >-
-    {{ ([state.names.checks] + ([state.names.lifecycle] if state.lifecycle_checks | bool else []))
-       | map('regex_replace', '^', sa ~ '/') | list
-       + ([state.bicep.account ~ '/olympos-backups'] if state.bicep is defined else []) }}
-  loop_control:
-    label: "{{ item }}"
-  register: containers_deleted
-  changed_when: containers_deleted.rc == 0
-  failed_when: false
-  when: not rg_gone | bool
-
 - name: Remove the Bicep account's lock and role
   when: not rg_gone | bool and state.bicep is defined
   block:
@@ -100,6 +80,27 @@
       changed_when: bicep_role_deleted.rc == 0
       failed_when: false
 
+# Azure refuses to delete an account that has a container with version-level immutability support, even an
+# empty one (AccountProtectedFromDeletion, seen 2026-11-29): the containers go first, once they are empty, and
+# after the Bicep account's CanNotDelete lock (ScopeLocked otherwise, seen 2026-12-03).
+- name: Delete the containers with version-level immutability
+  ansible.builtin.command:
+    argv: >-
+      {{ ['az', 'storage', 'container-rm', 'delete', '--resource-group', rg, '--storage-account', item.split('/')[0],
+          '--name', item.split('/')[1], '--yes'] + az_sub }}
+  environment:
+    AZURE_CONFIG_DIR: "{{ owner_config_dir }}"
+  loop: >-
+    {{ ([state.names.checks] + ([state.names.lifecycle] if state.lifecycle_checks | bool else []))
+       | map('regex_replace', '^', sa ~ '/') | list
+       + ([state.bicep.account ~ '/olympos-backups'] if state.bicep is defined else []) }}
+  loop_control:
+    label: "{{ item }}"
+  register: containers_deleted
+  changed_when: containers_deleted.rc == 0
+  failed_when: false
+  when: not rg_gone | bool
+
 - name: Delete the resource group
   ansible.builtin.command:
     argv: "{{ ['az', 'group', 'delete', '--name', rg, '--yes', '--no-wait'] + az_sub }}"
@@ -110,14 +111,16 @@
   failed_when: false
   when: not rg_gone | bool
 
+# The delete is accepted at once and fails later, if it fails: the group then goes back from Deleting to
+# Succeeded, and its activity log says why (ResourceGroupDeletionBlocked).
 - name: Wait until it is gone (20 minutes at most)
   ansible.builtin.command:
-    argv: "{{ ['az', 'group', 'exists', '--name', rg] + az_sub }}"
+    argv: "{{ ['az', 'group', 'show', '--name', rg, '--query', 'properties.provisioningState', '--output', 'tsv'] + az_sub }}"
   environment:
     AZURE_CONFIG_DIR: "{{ owner_config_dir }}"
   register: rg_left
   changed_when: false
-  until: rg_left.stdout | trim == 'false'
+  until: rg_left.rc != 0 or rg_left.stdout | trim != 'Deleting'
   retries: 80
   delay: 15
   failed_when: false
@@ -125,7 +128,10 @@
 
 - name: Note the outcome
   ansible.builtin.set_fact:
-    cleanup_ok: "{{ rg_gone | bool or rg_left.stdout | default('') | trim == 'false' }}"
+    cleanup_ok: "{{ rg_gone | bool or (rg_left.rc | default(0) != 0 and 'ResourceGroupNotFound' in rg_left.stderr | default('')) }}"
+    containers_left: >-
+      {{ containers_deleted.results | default([]) | selectattr('rc', 'defined') | rejectattr('rc', 'equalto', 0)
+         | map(attribute='item') | list }}
 
 - name: Note it in the state
   ansible.builtin.set_fact:
@@ -135,7 +141,11 @@
                                       'resource_group': 'deleted' if cleanup_ok | bool else
                                         ('delete refused: ' ~ (rg_delete.stderr | default('') | olympos_error_code) ~ ' '
                                           ~ (rg_delete.stderr | default('') | olympos_first_line))
-                                        if rg_delete.rc | default(0) != 0 else 'still there after 20 minutes',
+                                        if rg_delete.rc | default(0) != 0
+                                        else ('still deleting after 20 minutes' if rg_left.stdout | default('') | trim == 'Deleting'
+                                              else 'delete failed, the group is back to ' ~ (rg_left.stdout | default('') | trim)
+                                                   ~ (' (containers not deleted: ' ~ (containers_left | join(', ')) ~ ')' if containers_left | length > 0 else '')
+                                                   ~ '; its activity log says why'),
                                       'bicep_role': 'deleted' if bicep_role_deleted.rc | default(0) == 0
                                         else (bicep_role_deleted.stderr | default('') | olympos_first_line)}}) }}
 
