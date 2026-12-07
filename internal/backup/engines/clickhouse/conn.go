@@ -299,6 +299,16 @@ func (s *session) selectHeader(ctx context.Context, from string) ([]string, []st
 	return h.names, h.types, nil
 }
 
+// dataSettings are the settings of the queries that read table data. One
+// thread: a SELECT * of a partition otherwise reads with as many threads as
+// the server has cores, and each holds blocks of every column. On a small
+// server (a 4 GiB pod with 18 cores) that is enough to hit its total memory
+// limit (MEMORY_LIMIT_EXCEEDED) for a partition of wide rows: measured on
+// 24.8, 406 MiB at the default against 53 MiB with one thread, for a 4.4 GiB
+// partition read in under a second either way. A backup is bound by its
+// destination, not by this read.
+var dataSettings = []ch.Setting{{Key: "max_threads", Value: "1"}}
+
 // streamNative runs a SELECT and writes its blocks as Native format into
 // the writer returned by open (called lazily on the first non-empty block,
 // so empty results produce no entry).
@@ -310,8 +320,9 @@ func (s *session) streamNative(ctx context.Context, body string, open func() (io
 		rows uint64
 	)
 	err := s.client.Do(ctx, ch.Query{
-		Body:   body,
-		Result: &res,
+		Body:     body,
+		Result:   &res,
+		Settings: dataSettings,
 		OnResult: func(context.Context, proto.Block) error {
 			if res.rows == 0 {
 				return nil
@@ -344,8 +355,9 @@ func (s *session) streamRowBinary(ctx context.Context, from, where string, names
 		rows uint64
 	)
 	err := s.client.Do(ctx, ch.Query{
-		Body:   "SELECT formatRow('RowBinary', *) FROM " + from + where,
-		Result: &res,
+		Body:     "SELECT formatRow('RowBinary', *) FROM " + from + where,
+		Result:   &res,
+		Settings: dataSettings,
 		OnResult: func(context.Context, proto.Block) error {
 			if res.rows == 0 {
 				return nil
