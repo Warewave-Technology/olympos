@@ -101,7 +101,7 @@ func TestSlackSinkBlockKit(t *testing.T) {
 	sink := &notify.SlackSink{KV: newKV(t), TokenRef: "kv://local/slack-bot", APIURL: srv.URL + "/api/", Log: quiet}
 	ch := notify.Channel{ID: uuid.New(), Kind: "slack", Name: "#ops", SlackChannelID: "C0ABCDEF"}
 	m := notify.Message{Key: "backup.failed:run-42", EventType: notify.BackupFailed, Title: "Backup of orders-pg <prod> failed",
-		Link: "https://olympos.example/backups/runs/42", CreatedAt: time.Now(),
+		Link: "https://olympos.example/backups/runs/42?tab=copies&sig=CANARYSIG888", CreatedAt: time.Now(),
 		Fields: map[string]string{"cluster": "prod-aks", "error": "403 on https://acct.blob.core.windows.net/c/x?sv=2024&sig=CANARYSIG999"}}
 	if err := sink.Send(context.Background(), ch, m); err != nil {
 		t.Fatal(err)
@@ -117,8 +117,15 @@ func TestSlackSinkBlockKit(t *testing.T) {
 	if c.Channel != "C0ABCDEF" {
 		t.Fatalf("channel %q", c.Channel)
 	}
-	if strings.Contains(c.Raw, canaryToken) || strings.Contains(c.Raw, "CANARYSIG999") {
+	if strings.Contains(c.Raw, canaryToken) || strings.Contains(c.Raw, "CANARYSIG999") || strings.Contains(c.Raw, "CANARYSIG888") {
 		t.Fatalf("secret in message body: %s", c.Raw)
+	}
+	// The notification's text is mrkdwn too: escaped like the blocks.
+	if c.Text != ":red_circle: Backup of orders-pg &lt;prod&gt; failed" {
+		t.Fatalf("text %q", c.Text)
+	}
+	if !strings.Contains(c.Attachments, `?tab=copies\u0026amp;sig=[REDACTED]|Open in Olympos`) {
+		t.Fatalf("& in the link not escaped: %s", c.Attachments)
 	}
 	if !strings.Contains(c.Attachments, "https://olympos.example/backups/runs/42") {
 		t.Fatalf("link missing: %s", c.Attachments)

@@ -145,6 +145,10 @@ the error's `current RSS` is what the server held, with its other queries, merge
 - On ClickHouse 24.8 or later, use the [native method](clickhouse-backups.md): ClickHouse's own `BACKUP`
   copies the files of the parts as they are, without reading the rows.
 
+A logical run sets `max_threads` to 1 on each query that reads table data. A settings profile of the backup user
+that constrains `max_threads` (`CONST`, or a `MIN` above 1) refuses those queries with a settings constraint
+error: allow `max_threads` 1 for that user.
+
 
 Olympos warns 14 and 3 days before an Azure Blob SAS token expires (`sas.expiring`) and backups to that
 destination fail once it has. Issue a new SAS with the same permissions (read, create, write, tag; no

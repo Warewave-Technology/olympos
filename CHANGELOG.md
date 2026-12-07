@@ -25,7 +25,12 @@ list).
   blocks of every column. Olympos now reads table data with one thread (`max_threads` 1), about an eighth of
   the memory for a partition of wide rows; the read was never what made a backup slow. A run that still runs out
   of memory says so, and [Troubleshooting](docs/troubleshooting.md#a-clickhouse-backup-runs-out-of-memory)
-  says what to do. Since v0.1.0.
+  says what to do. Since v0.1.0. A settings profile that constrains `max_threads` refuses those reads;
+  Troubleshooting says so too.
+- Slack: a message's text, which Slack shows in the notification, was redacted but not escaped, so a title with
+  `<!channel>` or a `<url|label>` reached it as Slack markup; it is escaped like the message's blocks now. The
+  *Open in Olympos* link is redacted, and its `&` escaped. Both since v0.1.0; found by the independent review
+  of v0.6.2.
 
 ### Upgrade notes
 - From v0.6.1 nothing needs action: no migration, no configuration change. On a VM, upgrading the package brings
