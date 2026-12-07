@@ -9,15 +9,19 @@ All notable changes to this project are documented here. The format follows
 ## [0.6.2] - unreleased
 
 Two more from the field: a logical ClickHouse backup ran out of memory on a small server, and a failed and a
-succeeded backup looked alike in Slack. Release candidate: v0.6.2-rc.1 (the Slack sink is on the security-model
-list).
+succeeded backup looked alike in Slack, and its messages were hard to read. Release candidates: v0.6.2-rc.1, and
+v0.6.2-rc.2 for the new Slack layout (the Slack sink is on the security-model list).
 
 ### Changed
 - Slack: a message shows its event's tone at a glance, so that *Backup failed* and *Backup succeeded* no
-  longer look alike. The title starts with an emoji (:red_circle: failure, :warning: warning,
-  :white_check_mark: success, :information_source: info), also in the notification, and the fields and the
-  link sit beside a bar of the tone's color. [Events and
+  longer look alike: its title starts with an emoji (:red_circle: failure, :warning: warning,
+  :white_check_mark: success, :information_source: info), also in the notification. [Events and
   notifications](docs/findings-and-events.md#events-and-notifications) lists each event's tone.
+- Slack: a message is laid out to be read at a glance. Its fields, which were one line of small grey text, are a
+  grid of two columns, each label in bold above its value, with the cluster and the target first; long ones,
+  such as the error, run across the message under the grid, in a code block, where a value cannot pass for
+  other fields. Times read `2026-12-07 12:00:02 UTC`, and the last
+  line holds *Open in Olympos*, the event type and when the event happened.
 
 ### Fixed
 - Backups › ClickHouse (logical): a partition read could fail with `MEMORY_LIMIT_EXCEEDED` on a small server (a
@@ -35,8 +39,8 @@ list).
 ### Upgrade notes
 - From v0.6.1 nothing needs action: no migration, no configuration change. On a VM, upgrading the package brings
   the fixes; for example, run olympos-ansible again with `olympos_version: v0.6.2`. A Slack workflow or bot that
-  reads Olympos' messages finds the fields and the link in the message's attachment now, not in its blocks; the
-  message's metadata (`event_type`, `idempotency_key`) is unchanged.
+  reads Olympos' messages finds the fields in a section's `fields` now (`*Label:*` and the value on the next
+  line), not in a context block; the message's metadata (`event_type`, `idempotency_key`) is unchanged.
 
 ## [0.6.1] - 2026-12-01
 

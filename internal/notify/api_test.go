@@ -132,7 +132,7 @@ func TestChannelsAndRoutesAPI(t *testing.T) {
 		t.Fatalf("test failing: %d %+v", code, res)
 	}
 	calls := fs.all()
-	if len(calls) != 2 || !strings.Contains(calls[0].Attachments, "https://olympos.example/settings/notifications") {
+	if len(calls) != 2 || !strings.Contains(calls[0].Blocks, "https://olympos.example/settings/notifications") {
 		t.Fatalf("slack calls: %+v", calls)
 	}
 
