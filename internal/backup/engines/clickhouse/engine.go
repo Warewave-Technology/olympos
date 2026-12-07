@@ -384,6 +384,10 @@ func (s *session) backupTable(ctx context.Context, a *archive, db string, t *tab
 		} else {
 			rows, err = s.streamRowBinary(ctx, from, where, names, types, open)
 		}
+		if ch.IsErr(err, proto.ErrMemoryLimitExceeded) {
+			return fmt.Errorf("partition %s: the ClickHouse server ran out of memory reading it, with one thread: "+
+				"give the server more memory, or schedule the backup when its load is lower: %w", p.ID, err)
+		}
 		if err != nil {
 			return fmt.Errorf("partition %s: %w", p.ID, err)
 		}

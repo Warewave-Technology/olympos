@@ -564,6 +564,13 @@ func testBackupRestore(t *testing.T, env *chEnv) {
 	if len(m.Warnings) != 0 {
 		t.Fatalf("warnings: %v", m.Warnings)
 	}
+	// Every read of table data ran with one thread (dataSettings).
+	chq(t, "SYSTEM FLUSH LOGS")
+	reads := chq(t, `SELECT count(), countIf(Settings['max_threads'] = '1') FROM system.query_log
+		WHERE type = 'QueryFinish' AND user = '`+chUser+`' AND (query LIKE 'SELECT * FROM `+"`shop`"+`.%' OR query LIKE 'SELECT formatRow(%') AND query NOT LIKE '% LIMIT 0'`)
+	if n, one, _ := strings.Cut(reads, "\t"); n == "0" || one != n {
+		t.Fatalf("data reads, with max_threads 1: %q", reads)
+	}
 	for _, n := range z.names {
 		if strings.Contains(n, "other") {
 			t.Fatalf("unselected database in archive: %s", n)

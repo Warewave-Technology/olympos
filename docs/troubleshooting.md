@@ -132,7 +132,19 @@ destination. Once the destination test passes, choose **Run now** on the job (a 
 block it), or wait for the next scheduled run: both write to every member again. *Backup incomplete* goes
 away when a repair or a later run has written every copy, or 48 hours after the run.
 
-## A destination's SAS token expired
+## A ClickHouse backup runs out of memory
+
+A logical ClickHouse run fails with `partition …: the ClickHouse server ran out of memory reading it, with one
+thread: …` and ClickHouse's `MEMORY_LIMIT_EXCEEDED (241): … (total) memory limit exceeded`. The ClickHouse
+server reached its total memory limit (`max_server_memory_usage`, by default 90% of the memory of its pod or
+host) while Olympos read one partition, and stopped the query that used the most (`OvercommitTracker
+decision`). Olympos reads each partition with one thread, so most of that memory was in use by something else:
+the error's `current RSS` is what the server held, with its other queries, merges and caches.
+
+- Give ClickHouse more memory (its pod's memory limit), or schedule the job when the server's load is lower.
+- On ClickHouse 24.8 or later, use the [native method](clickhouse-backups.md): ClickHouse's own `BACKUP`
+  copies the files of the parts as they are, without reading the rows.
+
 
 Olympos warns 14 and 3 days before an Azure Blob SAS token expires (`sas.expiring`) and backups to that
 destination fail once it has. Issue a new SAS with the same permissions (read, create, write, tag; no
