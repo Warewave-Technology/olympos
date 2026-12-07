@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.6.2] - unreleased
+
+Two more from the field: a logical ClickHouse backup ran out of memory on a small server, and a failed and a
+succeeded backup looked alike in Slack. Release candidate: v0.6.2-rc.1 (the Slack sink is on the security-model
+list).
+
 ### Changed
 - Slack: a message shows its event's tone at a glance, so that *Backup failed* and *Backup succeeded* no
   longer look alike. The title starts with an emoji (:red_circle: failure, :warning: warning,
@@ -20,6 +26,12 @@ All notable changes to this project are documented here. The format follows
   the memory for a partition of wide rows; the read was never what made a backup slow. A run that still runs out
   of memory says so, and [Troubleshooting](docs/troubleshooting.md#a-clickhouse-backup-runs-out-of-memory)
   says what to do. Since v0.1.0.
+
+### Upgrade notes
+- From v0.6.1 nothing needs action: no migration, no configuration change. On a VM, upgrading the package brings
+  the fixes; for example, run olympos-ansible again with `olympos_version: v0.6.2`. A Slack workflow or bot that
+  reads Olympos' messages finds the fields and the link in the message's attachment now, not in its blocks; the
+  message's metadata (`event_type`, `idempotency_key`) is unchanged.
 
 ## [0.6.1] - 2026-12-01
 
