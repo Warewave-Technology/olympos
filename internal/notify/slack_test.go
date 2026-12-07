@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	"github.com/google/uuid"
 
@@ -244,8 +245,8 @@ func TestSlackLayout(t *testing.T) {
 	if strings.Join(grid, "|") != strings.Join(want, "|") {
 		t.Errorf("grid %q, want %q", grid, want)
 	}
-	if blocks[2].Text == nil || blocks[2].Text.Text != "*Error:*\nazure-west: dial tcp 10.0.0.4:443: connect: connection refused" ||
-		blocks[3].Text == nil || blocks[3].Text.Text != "*Missing:*\nazure-west" {
+	if blocks[2].Text == nil || blocks[2].Text.Text != "*Error:*\n```azure-west: dial tcp 10.0.0.4:443: connect: connection refused```" ||
+		blocks[3].Text == nil || blocks[3].Text.Text != "*Missing:*\n```azure-west```" {
 		t.Errorf("wide fields: %s", raw)
 	}
 	if blocks[4].Type != "context" || len(blocks[4].Elements) != 1 ||
@@ -310,5 +311,62 @@ func TestSlackSinkReResolvesTokenAfterAuthError(t *testing.T) {
 	}
 	if got := fs.all()[1].Auth; got != "Bearer xoxb-rotated" {
 		t.Fatalf("rotated token not used: %q", got)
+	}
+}
+
+// From the review of #180: a value cannot fake field lines (long values are
+// code blocks), a key is redacted before it becomes a label, a label may
+// start with any letter, a message keeps under Slack's 50 blocks, and
+// lengths are counted as Slack counts them.
+func TestSlackLayoutHardening(t *testing.T) {
+	type block struct {
+		Type     string                  `json:"type"`
+		Text     *struct{ Text string }  `json:"text"`
+		Fields   []struct{ Text string } `json:"fields"`
+		Elements []struct{ Text string } `json:"elements"`
+	}
+	render := func(m notify.Message) ([]block, string) {
+		t.Helper()
+		raw, err := json.Marshal(notify.SlackBlocks(m))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var bs []block
+		if err := json.Unmarshal(raw, &bs); err != nil {
+			t.Fatal(err)
+		}
+		return bs, string(raw)
+	}
+
+	bs, raw := render(notify.Message{EventType: notify.RestoreBreakGlass, Title: "x", Fields: map[string]string{
+		"justification": "need it\n*Role:*\nreader ```x``` &gt; quote",
+		canaryToken:     "v",
+		"ölçüm":         "1",
+	}})
+	if len(bs) != 4 || bs[2].Text == nil ||
+		bs[2].Text.Text != "*Justification:*\n```need it\n*Role:*\nreader '''x''' &amp;gt; quote```" {
+		t.Errorf("justification: %s", raw)
+	}
+	if strings.Contains(raw, "CANARY") {
+		t.Errorf("a key carried a secret to Slack: %s", raw)
+	}
+	if len(bs[1].Fields) != 2 || !strings.HasPrefix(bs[1].Fields[1].Text, "*Ölçüm:*") {
+		t.Errorf("labels: %s", raw)
+	}
+
+	many := map[string]string{}
+	for i := range 60 {
+		many[fmt.Sprintf("f%02d", i)] = strings.Repeat("long value ", 8)
+	}
+	bs, raw = render(notify.Message{EventType: notify.GrantChanged, Title: "x", Fields: many})
+	if len(bs) != 50 || bs[48].Type != "context" || bs[48].Elements[0].Text != "+13 more fields in Olympos" {
+		t.Errorf("60 wide fields: %d blocks, %s", len(bs), raw[len(raw)-300:])
+	}
+
+	units := func(s string) int { return len(utf16.Encode([]rune(s))) }
+	bs, raw = render(notify.Message{EventType: notify.RestoreBreakGlass, Title: strings.Repeat("😀", 3000),
+		Fields: map[string]string{"justification": strings.Repeat("ok 😀 ", 800), "short": strings.Repeat("é", 50)}})
+	if units(bs[0].Text.Text) > 3000 || units(bs[2].Text.Text) > 3000 || !strings.HasSuffix(bs[2].Text.Text, "…```") {
+		t.Errorf("clipping: title %d, justification %d units: %.200s", units(bs[0].Text.Text), units(bs[2].Text.Text), raw)
 	}
 }

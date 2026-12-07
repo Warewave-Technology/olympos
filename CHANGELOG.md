@@ -19,7 +19,8 @@ v0.6.2-rc.2 for the new Slack layout (the Slack sink is on the security-model li
   notifications](docs/findings-and-events.md#events-and-notifications) lists each event's tone.
 - Slack: a message is laid out to be read at a glance. Its fields, which were one line of small grey text, are a
   grid of two columns, each label in bold above its value, with the cluster and the target first; long ones,
-  such as the error, run across the message under the grid. Times read `2026-12-07 12:00:02 UTC`, and the last
+  such as the error, run across the message under the grid, in a code block, where a value cannot pass for
+  other fields. Times read `2026-12-07 12:00:02 UTC`, and the last
   line holds *Open in Olympos*, the event type and when the event happened.
 
 ### Fixed

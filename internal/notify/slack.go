@@ -11,6 +11,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/slack-go/slack"
 
@@ -182,9 +185,11 @@ var slackEmoji = map[Tone]string{
 	ToneInfo:    ":information_source:",
 }
 
-// Slack's limits: a section holds at most 10 fields, a field at most 2,000
-// characters and a section's text at most 3,000.
+// Slack's limits: a message holds at most 50 blocks, a section at most 10
+// fields, a field at most 2,000 characters and a section's text at most
+// 3,000 (counted here in UTF-16 units, with room to spare).
 const (
+	slackMaxBlocks        = 50
 	slackFieldsPerSection = 10
 	slackFieldChars       = 1900
 	slackTextChars        = 2900
@@ -201,13 +206,16 @@ var slackWide = map[string]bool{"error": true, "reason": true, "cause": true, "m
 
 // SlackBlocks renders a message: a section with the tone's emoji and the
 // title; the fields as a grid of two columns (label above value), with long
-// ones across the message; and a context with the link, the event type and
-// the time. No actions blocks, no buttons, no accessories.
+// ones across the message in a code block, where Slack formats nothing (a
+// value cannot show lines that look like other fields); and a context with
+// the link, the event type and the time. No actions blocks, no buttons, no
+// accessories. Every label and value is redacted before it is shaped,
+// escaped or cut.
 func SlackBlocks(m Message) []slack.Block {
 	md := func(s string) *slack.TextBlockObject {
 		return slack.NewTextBlockObject(slack.MarkdownType, s, false, false)
 	}
-	blocks := []slack.Block{slack.NewSectionBlock(md(slackEmoji[m.tone()]+" *"+esc(m.Title)+"*"), nil, nil)}
+	blocks := []slack.Block{slack.NewSectionBlock(md(slackEmoji[m.tone()]+" *"+clipUTF16(esc(m.Title), slackTextChars)+"*"), nil, nil)}
 
 	keys := make([]string, 0, len(m.Fields))
 	for k := range m.Fields {
@@ -227,22 +235,41 @@ func SlackBlocks(m Message) []slack.Block {
 		}
 		return strings.ToLower(keys[i]) < strings.ToLower(keys[j])
 	})
+	type section struct {
+		block  slack.Block
+		fields int
+	}
 	var grid []*slack.TextBlockObject
-	var wide []slack.Block
+	var wide []section
 	for _, k := range keys {
+		label := "*" + esc(slackLabel(secrets.RedactString(k))) + ":*\n"
 		v := slackValue(m.Fields[k])
-		if slackWide[strings.ToLower(k)] || len(v) > 60 || strings.Contains(v, "\n") {
-			wide = append(wide, slack.NewSectionBlock(md(clipRunes("*"+esc(slackLabel(k))+":*\n"+esc(v), slackTextChars)), nil, nil))
+		if slackWide[strings.ToLower(k)] || utf8.RuneCountInString(v) > 60 || strings.Contains(v, "\n") {
+			code := strings.ReplaceAll(esc(v), "```", "'''")
+			text := label + "```" + clipUTF16(code, slackTextChars-utf16Len(label)-6) + "```"
+			wide = append(wide, section{slack.NewSectionBlock(md(text), nil, nil), 1})
 			continue
 		}
-		grid = append(grid, md(clipRunes("*"+esc(slackLabel(k))+":*\n"+esc(v), slackFieldChars)))
+		grid = append(grid, md(label+clipUTF16(esc(v), slackFieldChars-utf16Len(label))))
 	}
+	var body []section
 	for len(grid) > 0 {
 		n := min(len(grid), slackFieldsPerSection)
-		blocks = append(blocks, slack.NewSectionBlock(nil, grid[:n], nil))
+		body = append(body, section{slack.NewSectionBlock(nil, grid[:n], nil), n})
 		grid = grid[n:]
 	}
-	blocks = append(blocks, wide...)
+	body = append(body, wide...)
+	// Room for the title, the footer and a note of what is left out.
+	if room := slackMaxBlocks - 3; len(body) > room {
+		left := 0
+		for _, x := range body[room:] {
+			left += x.fields
+		}
+		body = append(body[:room], section{slack.NewContextBlock("", md(fmt.Sprintf("+%d more fields in Olympos", left))), 0})
+	}
+	for _, x := range body {
+		blocks = append(blocks, x.block)
+	}
 
 	var foot []string
 	if m.Link != "" && (strings.HasPrefix(m.Link, "https://") || strings.HasPrefix(m.Link, "http://")) {
@@ -259,10 +286,11 @@ func SlackBlocks(m Message) []slack.Block {
 // attempt", Cluster stays "Cluster".
 func slackLabel(k string) string {
 	k = strings.ReplaceAll(k, "_", " ")
-	if k == "" {
+	r, n := utf8.DecodeRuneInString(k)
+	if n == 0 {
 		return k
 	}
-	return strings.ToUpper(k[:1]) + k[1:]
+	return string(unicode.ToUpper(r)) + k[n:]
 }
 
 // slackValue shows an RFC 3339 time as "2006-01-02 15:04:05 UTC", like the
@@ -274,11 +302,27 @@ func slackValue(v string) string {
 	return v
 }
 
-// clipRunes cuts s to at most n runes, ending it with an ellipsis.
-func clipRunes(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n {
+// utf16Len is the length of s in UTF-16 units, as Slack counts.
+func utf16Len(s string) int {
+	n := 0
+	for _, r := range s {
+		n += max(utf16.RuneLen(r), 1)
+	}
+	return n
+}
+
+// clipUTF16 cuts s to at most n UTF-16 units, ending it with an ellipsis.
+func clipUTF16(s string, n int) string {
+	if utf16Len(s) <= n {
 		return s
 	}
-	return string(r[:n-1]) + "…"
+	used := 0
+	for i, r := range s {
+		l := max(utf16.RuneLen(r), 1)
+		if used+l > n-1 {
+			return s[:i] + "…"
+		}
+		used += l
+	}
+	return s
 }

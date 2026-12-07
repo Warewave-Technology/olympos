@@ -229,7 +229,8 @@ fields and an *Open in Olympos* link, never secret values.
 A Slack message starts with its event's tone, so that a failure and a success do not look alike: an emoji
 before the title, also in the notification. Under the title, the fields are a grid of two columns, each label in
 bold above its value (the cluster and the target first); long ones, such as the error, run across the message
-under the grid. The last line holds *Open in Olympos*, the event type and when the event happened (UTC).
+under the grid, in a code block. A message holds at most 50 blocks (Slack's limit): past that, its last line
+before the footer says how many fields are left out, and Olympos shows them all. The last line holds *Open in Olympos*, the event type and when the event happened (UTC).
 
 | Tone | Emoji | Events |
 |---|---|---|
