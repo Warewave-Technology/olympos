@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -64,8 +65,15 @@ func OpenWithPassword(ctx context.Context, dsn, password string) (*DB, error) {
 	return pool, nil
 }
 
+// migrateMu serializes Migrate: goose keeps its base FS, logger and dialect
+// in globals, which two migrations at once (parallel tests, say) would set
+// and read together.
+var migrateMu sync.Mutex
+
 // Migrate applies all pending migrations.
 func Migrate(ctx context.Context, pool *DB) error {
+	migrateMu.Lock()
+	defer migrateMu.Unlock()
 	goose.SetBaseFS(migrations)
 	goose.SetLogger(goose.NopLogger())
 	if err := goose.SetDialect("postgres"); err != nil {
