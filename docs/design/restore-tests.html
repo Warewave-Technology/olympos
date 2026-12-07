@@ -1,0 +1,311 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Olympos — Restore tests</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Space+Grotesk:wght@600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap">
+<style>
+body{margin:0;background:#1d2021}
+a{color:#83a598}a:hover{color:#8ec07c}
+.card{background:#282828;border:1px solid #3c3836;border-radius:10px}
+.dlg{max-width:980px;box-sizing:border-box;padding:24px;border-color:#504945;box-shadow:0 24px 64px rgba(0,0,0,.5);display:flex;flex-direction:column;gap:18px}
+.t{width:100%;border-collapse:collapse;font-size:13px}
+.t th{text-align:left;font-weight:500;color:#a89984;padding:10px 14px;border-bottom:1px solid #3c3836;font-size:11.5px;text-transform:uppercase;letter-spacing:.05em;white-space:nowrap}
+.t td{padding:12px 14px;border-bottom:1px solid #3c3836;color:#ebdbb2;white-space:nowrap;vertical-align:top}
+.t td.num,.t th.num{text-align:right}
+.mono{font-family:'JetBrains Mono',monospace;font-size:12.5px}
+.badge{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:999px;font-size:12px;font-weight:500;white-space:nowrap}
+.ok{background:#2f3317;color:#b8bb26}.warn{background:#3d3014;color:#fabd2f}.crit{background:#3c1f1e;color:#fc7f6f}.info{background:#273436;color:#83a598}.mute{background:#3c3836;color:#d5c4a1}
+.btn{font:inherit;font-size:13px;font-weight:500;padding:9px 14px;border-radius:7px;border:1px solid #504945;background:#3c3836;color:#ebdbb2;cursor:pointer;min-height:40px;display:inline-flex;align-items:center;justify-content:center;gap:8px;text-decoration:none;box-sizing:border-box}
+.btn.pri{background:#d79921;border-color:#d79921;color:#1d2021}
+.btn.sm{min-height:32px;padding:5px 11px;font-size:12.5px}
+.btn.danger{background:#351a19;border-color:#cc241d;color:#fc7f6f}
+.in{font:inherit;font-size:13px;background:#1d2021;border:1px solid #504945;border-radius:7px;color:#ebdbb2;padding:10px 12px;box-sizing:border-box;min-height:40px;width:100%}
+.lbl{display:block;font-size:12px;color:#a89984;margin-bottom:6px}
+.muted{color:#a89984}
+.hint{font-size:12px;color:#a89984;margin-top:6px}
+.tabs{display:flex;gap:4px;border-bottom:1px solid #3c3836;flex-wrap:wrap}
+.tabs a{padding:10px 14px;color:#bdae93;text-decoration:none;font-size:14px;border-bottom:2px solid transparent;margin-bottom:-1px}
+.tabs a.on{color:#fbf1c7;border-bottom-color:#fabd2f}
+.note{padding:14px 16px;border-radius:8px;background:#1d2021;border:1px solid #3c3836;font-size:12.5px;line-height:1.55;color:#a89984}
+.note.warn{border-color:#d79921;background:#2b2516;color:#d5c4a1}
+.note.crit{border-color:#cc241d;background:#2c1a19;color:#ebdbb2}
+.note-title{font-weight:600;color:#ebdbb2;margin-bottom:4px;font-size:13px}
+.chk{display:flex;gap:10px;align-items:flex-start;font-size:13px;padding:4px 0}
+.ico-ok{color:#b8bb26}.ico-crit{color:#fc7f6f}.ico-warn{color:#fabd2f}
+.kv{display:grid;grid-template-columns:170px minmax(0,1fr);gap:8px 16px;font-size:13px;margin:0}
+.kv dt{color:#a89984}.kv dd{margin:0}
+.state{font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:#a89984;margin:8px 0 -6px}
+.steps{display:flex;flex-wrap:wrap;gap:8px}
+.step{display:inline-flex;align-items:center;gap:8px;padding:7px 12px;border:1px solid #3c3836;border-radius:8px;font-size:12.5px}
+.db{border:1px solid #3c3836;border-radius:8px;overflow:hidden}
+.db-head{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:10px 14px;background:#32302f;font-size:13px}
+.sub{font-size:12px;color:#a89984;margin-top:3px}
+</style>
+</head>
+<body>
+<div style="min-height: 1100px; font-family: Inter, system-ui, sans-serif; color: #ebdbb2; background: #1d2021; padding: 28px 32px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px">
+<header>
+<h1 style="margin: 0; font-size: 24px; font-weight: 600">Restore tests</h1>
+<p class="muted" style="margin: 6px 0 0; font-size: 13px; max-width: 860px">Mockup for issue #182, RT0 (design <a href="restore-tests.md">restore-tests.md</a>). A restore test restores a job's latest backup into a test server kept for it, on a schedule. It checks what was restored, drops what it wrote and reports the result. It is approved once by two people. The page around the tab is <a href="backups.html">backups.html</a>; a run's result is the restore detail with a test header and a cleanup section.</p>
+</header>
+
+<p class="state">Backups › Restore tests: the only “New restore test” button is in the tab's header. One test is passing, one failed and its cleanup is pending, one waits for a checker, one expires soon</p>
+<section class="card" style="max-width: 1180px">
+<nav class="tabs" aria-label="Backup sections" style="padding: 0 12px">
+<a href="#">Candidates</a>
+<a href="#">Jobs</a>
+<a href="#">Runs</a>
+<a href="#" class="on">Restore tests</a>
+</nav>
+<div style="padding: 16px 20px 6px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; align-items: center">
+<div>
+<h2 style="margin: 0; font-size: 15px; font-weight: 600">Restore tests</h2>
+<p class="muted" style="margin: 4px 0 0; font-size: 12.5px">Each test restores its job's latest backup into a test server, checks it and drops it again.</p>
+</div>
+<a href="#setup" class="btn pri">New restore test</a>
+</div>
+<div style="overflow-x: auto">
+<table class="t">
+<thead><tr><th>Backup job</th><th>Test target</th><th>Schedule</th><th>Last test</th><th>Approval</th><th></th></tr></thead>
+<tbody>
+<tr>
+<td><span class="mono">events-ch</span><div class="sub">eks-fra-data · ClickHouse native</div></td>
+<td><span class="mono">events-ch-test</span><div class="sub">eks-fra-dr / restore-tests</div></td>
+<td>Sun 04:00<div class="sub">next Sun 14 Dec 04:00</div></td>
+<td><a href="#run-ok"><span class="badge ok">Passed</span></a><div class="sub">Sun 04:00 · backup 1 h 30 m old</div></td>
+<td><span class="badge ok">Active</span><div class="sub">until 6 Mar 2027</div></td>
+<td><button class="btn sm">Run now</button> <button class="btn sm">Disable</button></td>
+</tr>
+<tr>
+<td><span class="mono">billing-pg</span><div class="sub">prod-aks-weu-02 · PostgreSQL</div></td>
+<td><span class="mono">billing-pg-test</span><div class="sub">aks-neu-dr / restore-tests</div></td>
+<td>Sat 05:00<div class="sub">next Sat 13 Dec 05:00</div></td>
+<td><a href="#run-failed"><span class="badge crit">Failed</span></a> <span class="badge crit">Cleanup pending</span><div class="sub">Sat 05:00 · backup 3 h old</div></td>
+<td><span class="badge ok">Active</span><div class="sub">until 12 Feb 2027</div></td>
+<td><button class="btn sm">Run now</button> <button class="btn sm">Disable</button></td>
+</tr>
+<tr>
+<td><span class="mono">metrics-ch</span><div class="sub">oke-fra-erp · ClickHouse logical</div></td>
+<td><span class="mono">metrics-ch-test</span><div class="sub">oke-fra-erp / restore-tests</div></td>
+<td>Wed 03:00</td>
+<td><span class="muted">Never</span></td>
+<td><a href="#approve"><span class="badge warn">Waiting for a checker</span></a></td>
+<td></td>
+</tr>
+<tr>
+<td><span class="mono">orders-pg</span><div class="sub">prod-aks-weu-01 · PostgreSQL</div></td>
+<td><span class="mono">orders-pg-test</span><div class="sub">aks-neu-dr / restore-tests</div></td>
+<td>Daily 06:00<div class="sub">next tomorrow 06:00</div></td>
+<td><span class="badge ok">Passed</span><div class="sub">today 06:00 · backup 4 h old</div></td>
+<td><span class="badge warn">Expires in 9 days</span><div class="sub">renew to keep it running</div></td>
+<td><button class="btn sm">Run now</button> <button class="btn sm">Disable</button></td>
+</tr>
+</tbody>
+</table>
+</div>
+<div style="height: 8px"></div>
+</section>
+
+<p class="state">The same tab with no tests: the empty state explains, it does not repeat the header's button</p>
+<section class="card" style="max-width: 1180px; padding: 28px 24px; box-sizing: border-box">
+<div style="max-width: 640px">
+<div class="note-title">No restore tests yet</div>
+<p class="muted" style="margin: 6px 0 0; font-size: 13px; line-height: 1.6">A restore test proves that a backup restores, on a schedule. First deploy an empty PostgreSQL or ClickHouse server for the tests, in any cluster with an Olympos agent, annotate its Service like any target and wait until it is discovered. The test drops everything it restores, so the server only needs room for one backup at a time.</p>
+</div>
+</section>
+
+<p class="state" id="setup">New restore test: the check passed. The target is empty, the credential works; the schedule runs at most once a day</p>
+<section class="card dlg" role="dialog" aria-labelledby="s-t">
+<div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 12px">
+<div>
+<div class="muted" style="font-size: 12px; text-transform: uppercase; letter-spacing: .05em">Restore test</div>
+<h2 id="s-t" style="margin: 6px 0 0; font-size: 19px; font-weight: 600">New restore test</h2>
+</div>
+<button class="btn" aria-label="Close" style="padding: 8px; min-width: 40px"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="#ebdbb2" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M3 3l10 10M13 3 3 13"/></svg></button>
+</div>
+<div class="note">Every run copies the job's latest backup into the test target, checks it and drops what it wrote. A second person with operate on both clusters approves the test once; then it runs on its schedule until the approval runs out (90 days). The test target is kept for this test: restore requests and backup jobs cannot use it.</div>
+
+<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px">
+<div><label class="lbl" for="s-job">Backup job</label><select id="s-job" class="in mono"><option>eks-fra-data / analytics / events-ch · ClickHouse native</option></select></div>
+<div><label class="lbl" for="s-tg">Test target (ClickHouse)</label><select id="s-tg" class="in mono"><option>eks-fra-dr / restore-tests / events-ch-test · ClickHouse 25.8</option></select><div class="hint">Discovered targets of the same engine, in any cluster: not the job's own, not backed up by a job, not used by another test.</div></div>
+</div>
+<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px">
+<div><label class="lbl" for="s-u">Username</label><input id="s-u" class="in mono" value="olympos_test"></div>
+<div><label class="lbl" for="s-kv">Key Vault</label><input id="s-kv" class="in mono" value="kv-dr-fra"></div>
+<div><label class="lbl" for="s-sec">Secret name (holds the password)</label><input id="s-sec" class="in mono" value="events-ch-test-admin"></div>
+</div>
+<p class="hint" style="margin: -8px 0 0">A Key Vault reference is recommended: a password rotated in Key Vault needs no new approval. The credential is kept while the test exists and deleted with it; it is never shown again.</p>
+<div style="display: flex; justify-content: flex-end"><button class="btn">Check again</button></div>
+
+<div style="border: 1px solid #3c3836; border-radius: 8px; padding: 16px; display: flex; flex-direction: column; gap: 10px">
+<div style="display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px"><b style="font-weight: 600; font-size: 13px">Target check</b><span class="muted mono" style="font-size: 12px">ClickHouse 25.8 · nothing was written</span></div>
+<div class="chk"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" class="ico-ok" aria-label="Passed" role="img"><path d="M5 12l5 5 9-10"/></svg><span>The credential works, and may run <span class="mono">SYSTEM DROP REPLICA</span> for the cleanup</span></div>
+<div class="chk"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" class="ico-ok" aria-label="Passed" role="img"><path d="M5 12l5 5 9-10"/></svg><span>Server <span class="mono">serverUUID 3f9a…c41e</span> over verified TLS (CA certificate of the target, name <span class="mono">events-ch-test.restore-tests.svc</span>). Every run and cleanup checks that it is still this server.</span></div>
+<div class="chk"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" class="ico-ok" aria-label="Passed" role="img"><path d="M5 12l5 5 9-10"/></svg><span>The target is empty: no database holds tables, views or dictionaries (<span class="mono">default</span> is empty)</span></div>
+<div class="chk"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" class="ico-ok" aria-label="Passed" role="img"><path d="M5 12l5 5 9-10"/></svg><span>The latest backup's signed manifests verify (Sun 7 Dec 03:30, 2.4 GB)</span></div>
+</div>
+
+<fieldset style="border: 0; padding: 0; margin: 0">
+<legend class="lbl">Databases (2 of 3 in the latest backup)</legend>
+<label class="chk"><input type="checkbox" checked> <span class="mono">analytics</span> <span class="muted" style="font-size: 12px">2.1 GB</span></label>
+<label class="chk"><input type="checkbox" checked> <span class="mono">dicts</span> <span class="muted" style="font-size: 12px">4 MB</span></label>
+<label class="chk"><input type="checkbox"> <span class="mono">scratch</span> <span class="muted" style="font-size: 12px">310 MB</span></label>
+<label class="chk" style="opacity: .55"><input type="checkbox" disabled> <span class="mono">default</span> <span class="muted" style="font-size: 12px">exists on the test server: a test never restores into an existing database</span></label>
+<div class="hint">The selection is part of the approval. A database added to the job later is not tested until the test is changed.</div>
+</fieldset>
+
+<label class="chk" style="align-items: flex-start"><input type="checkbox" checked style="margin-top: 3px"> <span>The test server's Keeper is not shared with production<div class="hint" style="margin-top: 2px">Olympos cannot check this. Without it, Replicated tables are left out of the test: an admin login on a server that shares Keeper with production could reach production's tables.</div></span></label>
+<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px">
+<div><label class="lbl" for="s-cron">Schedule</label><select id="s-cron" class="in"><option>Weekly, Sunday 04:00</option></select><div class="hint">At most once a day. Time zone Europe/Istanbul.</div></div>
+<div><label class="lbl" for="s-max">Maximum duration</label><select id="s-max" class="in"><option>6 hours</option></select><div class="hint">A run that takes longer is stopped, cleaned up and fails.</div></div>
+</div>
+<div><label class="lbl" for="s-why">Justification</label><textarea id="s-why" class="in" rows="2">Prove every week that events-ch restores (DR plan section 4.2).</textarea><div class="hint">10 to 2000 characters. The checker and the audit log see it.</div></div>
+<div style="display: flex; gap: 10px; flex-wrap: wrap; justify-content: flex-end; align-items: center">
+<span class="muted" style="font-size: 12px">Testing <span class="mono">events-ch</span> → <span class="mono">eks-fra-dr / restore-tests / events-ch-test</span></span>
+<button class="btn">Cancel</button>
+<button class="btn pri">Submit for approval</button>
+</div>
+</section>
+
+<p class="state">The check refused: the test target is not empty. Nothing can be submitted, and Olympos never drops what it did not write</p>
+<div class="note crit" role="alert" style="max-width: 980px; box-sizing: border-box"><div class="note-title">The test target is not empty</div>The database <span class="mono">reporting</span> on <span class="mono">eks-fra-dr / restore-tests / events-ch-test</span> holds 4 tables. A restore test needs a server that holds nothing else, because it drops what it restores. Choose another target, or empty this one yourself.</div>
+
+<p class="state" id="approve">Approvals: the restore test waiting for a checker, next to Vault changes and restore requests</p>
+<section class="card dlg" aria-labelledby="a-t">
+<div>
+<div class="muted" style="font-size: 12px; text-transform: uppercase; letter-spacing: .05em">Restore test · waiting for a checker</div>
+<h2 id="a-t" style="margin: 6px 0 0; font-size: 19px; font-weight: 600">Test events-ch every week in events-ch-test</h2>
+</div>
+<dl class="kv">
+<dt>Backup job</dt><dd><span class="mono">eks-fra-data / analytics / events-ch</span> <span class="badge info">Native</span></dd>
+<dt>Test target</dt><dd><span class="mono">eks-fra-dr / restore-tests / events-ch-test</span> · ClickHouse 25.8</dd>
+<dt>Server</dt><dd><span class="mono">serverUUID 3f9a…c41e</span> · <span class="badge ok">Verified TLS</span> · Keeper not shared with production (stated by the maker)</dd>
+<dt>Databases</dt><dd><span class="mono">analytics</span>, <span class="mono">dicts</span> <span class="muted">(not <span class="mono">scratch</span>)</span></dd>
+<dt>Left out</dt><dd><span class="mono">analytics.events_all</span> (Distributed), <span class="mono">analytics.live_events</span> (live view), <span class="mono">dicts.geo</span> (source names a host) <div class="sub">A run whose backup leaves out anything else fails until the test is approved again.</div></dd>
+<dt>Copy</dt><dd>the job's destination <span class="mono">blob-weu-backups</span></dd>
+<dt>Schedule</dt><dd>Weekly, Sunday 04:00 Europe/Istanbul · at most 6 hours</dd>
+<dt>Credential</dt><dd><span class="mono">olympos_test</span> · Key Vault <span class="mono">kv-dr-fra</span> / <span class="mono">events-ch-test-admin</span></dd>
+<dt>Check</dt><dd><span class="badge ok">Target empty</span> <span class="badge ok">Credential works</span> <span class="badge ok">Manifests verify</span></dd>
+<dt>Maker</dt><dd>ayse@contoso.com · 8 Dec 10:12</dd>
+<dt>Justification</dt><dd>Prove every week that events-ch restores (DR plan section 4.2).</dd>
+</dl>
+<div class="note warn"><div class="note-title">What you approve</div>Every run copies production data from <span class="mono">events-ch</span> into the test target <b>without asking again</b>, until <b>8 Mar 2027</b>. Then the test stops until someone renews it. A change to anything above needs a new approval. If you or the maker lose the rights on these clusters, the test stops.</div>
+<div><label class="lbl" for="a-c">Comment (required to reject)</label><textarea id="a-c" class="in" rows="2"></textarea></div>
+<div style="display: flex; gap: 10px; justify-content: flex-end">
+<button class="btn danger">Reject</button>
+<button class="btn pri">Approve restore test</button>
+</div>
+</section>
+
+<p class="state" id="details">A test's details: configuration, approval and run history (opened from the table's row)</p>
+<section class="card dlg" role="dialog" aria-labelledby="d-t">
+<div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 12px">
+<div>
+<div class="muted" style="font-size: 12px; text-transform: uppercase; letter-spacing: .05em">Restore test</div>
+<h2 id="d-t" style="margin: 6px 0 0; font-size: 19px; font-weight: 600">events-ch → events-ch-test</h2>
+<div class="muted" style="font-size: 13px; margin-top: 6px">Weekly, Sunday 04:00 · next Sun 14 Dec 04:00</div>
+</div>
+<div style="display: flex; gap: 8px; flex-wrap: wrap"><button class="btn sm">Change…</button><button class="btn sm">Renew…</button></div>
+</div>
+<dl class="kv">
+<dt>Approval</dt><dd><span class="badge ok">Active</span> until 6 Mar 2027 · ayse@contoso.com, approved by mehmet@contoso.com on 6 Dec</dd>
+<dt>Databases</dt><dd><span class="mono">analytics</span>, <span class="mono">dicts</span></dd>
+<dt>Credential</dt><dd><span class="mono">olympos_test</span> · Key Vault</dd>
+</dl>
+<div style="overflow-x: auto; border: 1px solid #3c3836; border-radius: 8px">
+<table class="t">
+<thead><tr><th>Test run</th><th>Backup</th><th class="num">Tables</th><th class="num">Rows</th><th class="num">Duration</th><th>Result</th></tr></thead>
+<tbody>
+<tr><td class="mono"><a href="#run-ok">Sun 7 Dec 04:00</a></td><td>Sun 03:30 <span class="muted">· 30 m old</span></td><td class="num">5</td><td class="num">48,210,775</td><td class="num">14 m 02 s</td><td><span class="badge ok">Passed</span></td></tr>
+<tr><td class="mono">Sun 30 Nov 04:00</td><td>Sun 03:30 <span class="muted">· 30 m old</span></td><td class="num">5</td><td class="num">46,904,113</td><td class="num">13 m 40 s</td><td><span class="badge ok">Passed</span></td></tr>
+<tr><td class="mono">Thu 27 Nov 15:22 <span class="badge mute">Run now</span></td><td>Thu 03:30 <span class="muted">· 11 h old</span></td><td class="num">5</td><td class="num">46,511,870</td><td class="num">13 m 55 s</td><td><span class="badge ok">Passed</span></td></tr>
+<tr><td class="mono">Sun 23 Nov 04:00</td><td class="muted">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td><span class="badge crit">Did not start</span> <span class="muted" style="font-size: 12px">agent offline</span></td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<p class="state" id="run-ok">A test run that passed (ClickHouse native): every step, rows per table, what was left out, and the cleanup</p>
+<section class="card dlg" aria-labelledby="r1-t">
+<div>
+<div class="muted" style="font-size: 12px; text-transform: uppercase; letter-spacing: .05em">Restore test run · events-ch → events-ch-test</div>
+<h2 id="r1-t" style="margin: 6px 0 0; font-size: 19px; font-weight: 600">Sun 7 Dec 04:00 <span class="badge ok" style="vertical-align: middle">Passed</span></h2>
+<div class="muted" style="font-size: 13px; margin-top: 6px">14 m 02 s · backup of Sun 03:30 (30 m old) on <span class="mono">blob-weu-backups</span></div>
+</div>
+<div class="steps" aria-label="Steps">
+<span class="step"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" class="ico-ok" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg>Verify backup</span>
+<span class="step"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" class="ico-ok" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg>Target empty</span>
+<span class="step"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" class="ico-ok" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg>Restore</span>
+<span class="step"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" class="ico-ok" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg>Rows match</span>
+<span class="step"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" class="ico-ok" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg>Cleaned up</span>
+</div>
+<div class="db">
+<div class="db-head"><span class="mono">analytics</span> <span class="badge ok">Restored</span> <span class="muted" style="font-size: 12px">4 of 6 objects · 2.1 GB · 13 m 10 s</span></div>
+<table class="t">
+<thead><tr><th>Table</th><th class="num">Rows in the backup</th><th class="num">Rows restored</th><th>Result</th></tr></thead>
+<tbody>
+<tr><td class="mono">events</td><td class="num">48,001,224</td><td class="num">48,001,224</td><td><span class="badge ok">Match</span></td></tr>
+<tr><td class="mono">daily_totals</td><td class="num">209,311</td><td class="num">209,311</td><td><span class="badge ok">Match</span></td></tr>
+<tr><td class="mono">events_by_day <span class="muted" style="font-size: 12px">materialized view</span></td><td class="num muted">—</td><td class="num muted">—</td><td><span class="badge ok">Created</span></td></tr>
+<tr><td class="mono">top_pages <span class="muted" style="font-size: 12px">view</span></td><td class="num muted">—</td><td class="num muted">—</td><td><span class="badge ok">Created</span></td></tr>
+<tr><td class="mono">events_all</td><td colspan="2" class="muted" style="white-space: normal">The Distributed engine is not on the restore allowlist</td><td><span class="badge mute">Left out</span></td></tr>
+<tr><td class="mono">live_events</td><td colspan="2" class="muted" style="white-space: normal">A live view is not restored</td><td><span class="badge mute">Left out</span></td></tr>
+</tbody>
+</table>
+</div>
+<div class="db">
+<div class="db-head"><span class="mono">dicts</span> <span class="badge ok">Restored</span> <span class="muted" style="font-size: 12px">1 of 2 objects · 4 MB · 3 s</span></div>
+<table class="t">
+<thead><tr><th>Table</th><th class="num">Rows in the backup</th><th class="num">Rows restored</th><th>Result</th></tr></thead>
+<tbody>
+<tr><td class="mono">countries</td><td class="num">240</td><td class="num">240</td><td><span class="badge ok">Match</span></td></tr>
+<tr><td class="mono">geo <span class="muted" style="font-size: 12px">dictionary</span></td><td colspan="2" class="muted" style="white-space: normal">Its ClickHouse source names a host</td><td><span class="badge mute">Left out</span></td></tr>
+</tbody>
+</table>
+</div>
+<div class="note"><div class="note-title">Left out, as a real restore would</div>Objects left out do not fail a test: a restore request leaves out the same ones, and the backup run's details list them. They are re-applied by hand after a real restore.</div>
+<div style="border: 1px solid #3c3836; border-radius: 8px; padding: 16px">
+<b style="font-weight: 600; font-size: 13px">Cleanup</b>
+<div class="chk" style="margin-top: 8px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" class="ico-ok" aria-label="Done" role="img"><path d="M5 12l5 5 9-10"/></svg><span>Same server (<span class="mono">serverUUID 3f9a…c41e</span>). Dropped <span class="mono">analytics</span> and <span class="mono">dicts</span>, each checked against the UUID it was created with (<span class="mono">DROP DATABASE … SYNC</span>). Nothing is left under <span class="mono">/olympos-restore/7c1e…/</span> in Keeper. The target is empty again.</span></div>
+</div>
+</section>
+
+<p class="state" id="run-failed">A test run that failed (PostgreSQL): a table could not be read, and the cleanup failed. The data stays on the test target until a cleanup succeeds; it is retried every hour</p>
+<section class="card dlg" aria-labelledby="r2-t">
+<div>
+<div class="muted" style="font-size: 12px; text-transform: uppercase; letter-spacing: .05em">Restore test run · billing-pg → billing-pg-test</div>
+<h2 id="r2-t" style="margin: 6px 0 0; font-size: 19px; font-weight: 600">Sat 6 Dec 05:00 <span class="badge crit" style="vertical-align: middle">Failed</span> <span class="badge crit" style="vertical-align: middle">Cleanup pending</span></h2>
+<div class="muted" style="font-size: 13px; margin-top: 6px">22 m 41 s · backup of Sat 02:00 (3 h old), copy on <span class="mono">eu-offsite / blob-neu</span></div>
+</div>
+<div class="steps" aria-label="Steps">
+<span class="step"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" class="ico-ok" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg>Verify backup</span>
+<span class="step"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" class="ico-ok" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg>Target empty</span>
+<span class="step"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" class="ico-ok" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg>Restore</span>
+<span class="step"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" class="ico-crit" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>Tables readable</span>
+<span class="step"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" class="ico-crit" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>Cleanup</span>
+</div>
+<div class="note crit" role="alert"><div class="note-title">Table public.invoice_lines could not be read</div>SELECT count(*) failed: XX001 data_corrupted: could not read block 18822 in file &hellip; The dump restored without errors, so this is the test server's storage or the restored data; run the test again before you trust this backup.</div>
+<div class="db">
+<div class="db-head"><span class="mono">billing</span> <span class="badge crit">1 table failed</span> <span class="muted" style="font-size: 12px">38 tables in the dump · 3.1 GB</span></div>
+<table class="t">
+<thead><tr><th>Table</th><th class="num">Rows</th><th>Result</th></tr></thead>
+<tbody>
+<tr><td class="mono">public.invoice_lines</td><td class="num muted">—</td><td><span class="badge crit">Not readable</span></td></tr>
+<tr><td class="mono">public.invoices</td><td class="num">1,204,577</td><td><span class="badge ok">Read</span></td></tr>
+<tr><td class="mono">public.customers</td><td class="num">88,310</td><td><span class="badge ok">Read</span></td></tr>
+<tr><td class="muted" colspan="3">… 35 more tables, all read</td></tr>
+</tbody>
+</table>
+<div class="muted" style="font-size: 12px; padding: 10px 14px; border-top: 1px solid #3c3836">PostgreSQL dumps do not record row counts: rows are reported, not compared with the backup.</div>
+</div>
+<div style="border: 1px solid #cc241d; border-radius: 8px; padding: 16px; background: #2c1a19">
+<b style="font-weight: 600; font-size: 13px">Cleanup pending</b>
+<div class="chk" style="margin-top: 8px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" class="ico-crit" aria-label="Failed" role="img"><path d="M6 6l12 12M18 6 6 18"/></svg><span><span class="mono">DROP DATABASE billing WITH (FORCE)</span> failed: the test target's agent went offline. <span class="mono">billing</span> and the roles <span class="mono">billing_app</span>, <span class="mono">billing_ro</span> (restored without passwords, <span class="mono">NOLOGIN</span>) stay on <span class="mono">aks-neu-dr / restore-tests / billing-pg-test</span>.</span></div>
+<p class="muted" style="margin: 8px 0 0 26px; font-size: 12.5px">Tried 3 times; the next try is at 08:00. The next test does not start until the target is empty again.</p>
+</div>
+</section>
+</div>
+</body>
+</html>
