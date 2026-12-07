@@ -104,10 +104,11 @@ func (s *SlackSink) Send(ctx context.Context, ch Channel, m Message) error {
 	if err != nil {
 		return err
 	}
-	blocks := SlackBlocks(m)
+	blocks, att := SlackMessage(m)
 	_, _, err = c.PostMessageContext(ctx, ch.SlackChannelID,
-		slack.MsgOptionText(secrets.RedactString(m.Title), false),
+		slack.MsgOptionText(slackTones[m.tone()].emoji+" "+secrets.RedactString(m.Title), false),
 		slack.MsgOptionBlocks(blocks...),
+		slack.MsgOptionAttachments(att),
 		slack.MsgOptionMetadata(slackMetadata(m)),
 		slack.MsgOptionDisableLinkUnfurl(),
 		slack.MsgOptionDisableMediaUnfurl(),
@@ -170,17 +171,26 @@ var mrkdwnEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
 
 func esc(s string) string { return mrkdwnEscaper.Replace(secrets.RedactString(s)) }
 
-// SlackBlocks renders a message: one section with the title, an optional
-// context with the fields, and a context with the link. No actions blocks,
-// no buttons, no accessories.
-func SlackBlocks(m Message) []slack.Block {
-	title := esc(m.Title)
-	if m.Test {
-		title = ":white_check_mark: " + title
-	}
+// slackTones are what a message's tone looks like in Slack: an emoji before
+// its title, also in the notification's text, and the color of the bar
+// beside its details (Slack's own red, yellow, green and blue).
+var slackTones = map[Tone]struct{ emoji, color string }{
+	ToneFailure: {":red_circle:", "#E01E5A"},
+	ToneWarning: {":warning:", "#ECB22E"},
+	ToneSuccess: {":white_check_mark:", "#2EB67D"},
+	ToneInfo:    {":information_source:", "#36C5F0"},
+}
+
+// SlackMessage renders a message: a section with the tone's emoji and the
+// title, then an attachment in the tone's color with an optional context of
+// the fields and a context with the link. No actions blocks, no buttons, no
+// accessories.
+func SlackMessage(m Message) ([]slack.Block, slack.Attachment) {
+	tone := slackTones[m.tone()]
 	blocks := []slack.Block{
-		slack.NewSectionBlock(slack.NewTextBlockObject(slack.MarkdownType, "*"+title+"*", false, false), nil, nil),
+		slack.NewSectionBlock(slack.NewTextBlockObject(slack.MarkdownType, tone.emoji+" *"+esc(m.Title)+"*", false, false), nil, nil),
 	}
+	var details []slack.Block
 	if len(m.Fields) > 0 {
 		keys := make([]string, 0, len(m.Fields))
 		for k := range m.Fields {
@@ -194,12 +204,12 @@ func SlackBlocks(m Message) []slack.Block {
 			}
 			els = append(els, slack.NewTextBlockObject(slack.MarkdownType, "*"+esc(k)+":* "+esc(m.Fields[k]), false, false))
 		}
-		blocks = append(blocks, slack.NewContextBlock("", els...))
+		details = append(details, slack.NewContextBlock("", els...))
 	}
 	foot := "`" + esc(m.EventType) + "`"
 	if m.Link != "" && (strings.HasPrefix(m.Link, "https://") || strings.HasPrefix(m.Link, "http://")) {
 		foot = "<" + strings.NewReplacer("|", "%7C", ">", "%3E", "<", "%3C").Replace(m.Link) + "|Open in Olympos> · " + foot
 	}
-	blocks = append(blocks, slack.NewContextBlock("", slack.NewTextBlockObject(slack.MarkdownType, foot, false, false)))
-	return blocks
+	details = append(details, slack.NewContextBlock("", slack.NewTextBlockObject(slack.MarkdownType, foot, false, false)))
+	return blocks, slack.Attachment{Color: tone.color, Blocks: slack.Blocks{BlockSet: details}}
 }

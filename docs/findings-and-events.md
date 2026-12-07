@@ -226,6 +226,16 @@ with the fix and redeploy. New critical CVEs drive the *Critical CVEs* item in N
 Every event carries a title, a link into Olympos and a few fields. Slack messages show the title, the
 fields and an *Open in Olympos* link, never secret values.
 
+A Slack message starts with its event's tone, so that a failure and a success do not look alike: an emoji
+before the title (also in the notification), and the fields and the link beside a bar of the tone's color.
+
+| Tone | Looks like | Events |
+|---|---|---|
+| Failure: something broke and needs someone now | :red_circle: red | `backup.failed`, `cr.failed`, `restore.failed`, `vuln.critical`, `agent.offline`, `synthetic.failing`, `synthetic.critical`, `probe.offline`, `synthetic.credential_broken`, `runtime.incident_opened`, `runtime.incident_escalated`, `report.archive_failed`, `report.verification_failed`, `report.scope_refused`, `report.failed` |
+| Warning: incomplete, degraded or due soon | :warning: yellow | `backup.partial`, `backup.missed`, `backup.unlocked`, `cr.expired`, `restore.break_glass`, `vault.unmanaged_write`, `audit.new_findings`, `sensitive_data.found`, `secret.new_findings`, `agent.flapping`, `grant.stale`, `sas.expiring`, `synthetic.credential_expiring`, `runtime.sensor_degraded`, `auth.login_failed`, `auth.locked`, `user.stale`, `user.recovery_code_used`, `auth.mode_changed` |
+| Success: finished well, or recovered | :white_check_mark: green | `backup.succeeded`, `restore.succeeded`, `agent.online`, `synthetic.recovered`, `probe.online`, `synthetic.credential_restored`, `runtime.sensor_recovered`, `report.sent`, and a channel's test message |
+| Info: a change, or a step of a process | :information_source: blue | every other event: requests and approvals of changes and restores, grant and user changes, sign-ins, allowlist, exception and email settings changes, `runtime.baseline_ready` |
+
 **Grouped** below means one message per cluster and scan or run, with counts and the top 5 items. The
 activity log still gets one row per item.
 
