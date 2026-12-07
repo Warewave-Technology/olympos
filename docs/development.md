@@ -119,7 +119,11 @@ how a report is signed, archived and verified (`internal/reports/archive.go`, `a
 of `internal/store/migrations/00039_report_archive.sql`, and `deploy/bicep/keyvault.bicep`, which grants the
 server its signing keys), and who decides what a report covers (`internal/reports/scope.go`, the scope rule of
 `report-admin`; `definitions.go` and `definitions_api.go`, the endpoints that apply it; `scheduler.go`, which checks
-the owner's scope before each run; `internal/store/migrations/00040_report_admin.sql`, the role).
+the owner's scope before each run; `internal/store/migrations/00040_report_admin.sql`, the role), and how a report
+and a notification reach people outside Olympos (`internal/reports/deliver.go`, `delivery_api.go`, `email.go` and
+`slack.go`; `internal/email/`; the Slack sink, `internal/notify/slack.go`, which holds the bot token and redacts
+what it posts, `handler.go` and `dispatcher.go`; migrations `00041_report_delivery.sql` and
+`00042_report_slack_channels.sql`).
 CI labels such pull requests `security-model`. Such a release:
 
 1. ships at least one release candidate, and its latest RC contains every one of those commits. `release.yml`
