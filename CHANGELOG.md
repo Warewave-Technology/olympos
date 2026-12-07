@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- Slack: a message shows its event's tone at a glance, so that *Backup failed* and *Backup succeeded* no
+  longer look alike. The title starts with an emoji (:red_circle: failure, :warning: warning,
+  :white_check_mark: success, :information_source: info), also in the notification, and the fields and the
+  link sit beside a bar of the tone's color. [Events and
+  notifications](docs/findings-and-events.md#events-and-notifications) lists each event's tone.
+
 ## [0.6.1] - 2026-12-01
 
 Fixes from the first real installation: the authenticator QR code of the local-account setup could not be
