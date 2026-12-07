@@ -227,14 +227,17 @@ Every event carries a title, a link into Olympos and a few fields. Slack message
 fields and an *Open in Olympos* link, never secret values.
 
 A Slack message starts with its event's tone, so that a failure and a success do not look alike: an emoji
-before the title (also in the notification), and the fields and the link beside a bar of the tone's color.
+before the title, also in the notification. Under the title, the fields are a grid of two columns, each label in
+bold above its value (the cluster and the target first); long ones, such as the error, run across the message
+under the grid, in a code block. A message holds at most 50 blocks (Slack's limit): past that, its last line
+before the footer says how many fields are left out, and Olympos shows them all. The last line holds *Open in Olympos*, the event type and when the event happened (UTC).
 
-| Tone | Looks like | Events |
+| Tone | Emoji | Events |
 |---|---|---|
-| Failure: something broke and needs someone now | :red_circle: red | `backup.failed`, `cr.failed`, `restore.failed`, `vuln.critical`, `agent.offline`, `synthetic.failing`, `synthetic.critical`, `probe.offline`, `synthetic.credential_broken`, `runtime.incident_opened`, `runtime.incident_escalated`, `report.archive_failed`, `report.verification_failed`, `report.scope_refused`, `report.failed` |
-| Warning: incomplete, degraded or due soon | :warning: yellow | `backup.partial`, `backup.missed`, `backup.unlocked`, `cr.expired`, `restore.break_glass`, `vault.unmanaged_write`, `audit.new_findings`, `sensitive_data.found`, `secret.new_findings`, `agent.flapping`, `grant.stale`, `sas.expiring`, `synthetic.credential_expiring`, `runtime.sensor_degraded`, `auth.login_failed`, `auth.locked`, `user.stale`, `user.recovery_code_used`, `auth.mode_changed` |
-| Success: finished well, or recovered | :white_check_mark: green | `backup.succeeded`, `restore.succeeded`, `agent.online`, `synthetic.recovered`, `probe.online`, `synthetic.credential_restored`, `runtime.sensor_recovered`, `report.sent`, and a channel's test message |
-| Info: a change, or a step of a process | :information_source: blue | every other event: requests and approvals of changes and restores, grant and user changes, sign-ins, allowlist, exception and email settings changes, `runtime.baseline_ready` |
+| Failure: something broke and needs someone now | :red_circle: | `backup.failed`, `cr.failed`, `restore.failed`, `vuln.critical`, `agent.offline`, `synthetic.failing`, `synthetic.critical`, `probe.offline`, `synthetic.credential_broken`, `runtime.incident_opened`, `runtime.incident_escalated`, `report.archive_failed`, `report.verification_failed`, `report.scope_refused`, `report.failed` |
+| Warning: incomplete, degraded or due soon | :warning: | `backup.partial`, `backup.missed`, `backup.unlocked`, `cr.expired`, `restore.break_glass`, `vault.unmanaged_write`, `audit.new_findings`, `sensitive_data.found`, `secret.new_findings`, `agent.flapping`, `grant.stale`, `sas.expiring`, `synthetic.credential_expiring`, `runtime.sensor_degraded`, `auth.login_failed`, `auth.locked`, `user.stale`, `user.recovery_code_used`, `auth.mode_changed` |
+| Success: finished well, or recovered | :white_check_mark: | `backup.succeeded`, `restore.succeeded`, `agent.online`, `synthetic.recovered`, `probe.online`, `synthetic.credential_restored`, `runtime.sensor_recovered`, `report.sent`, and a channel's test message |
+| Info: a change, or a step of a process | :information_source: | every other event: requests and approvals of changes and restores, grant and user changes, sign-ins, allowlist, exception and email settings changes, `runtime.baseline_ready` |
 
 **Grouped** below means one message per cluster and scan or run, with counts and the top 5 items. The
 activity log still gets one row per item.
