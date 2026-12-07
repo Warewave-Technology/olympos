@@ -6,11 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-## [0.6.2] - unreleased
+## [0.6.2] - 2026-12-07
 
 Two more from the field: a logical ClickHouse backup ran out of memory on a small server, and a failed and a
-succeeded backup looked alike in Slack. Release candidate: v0.6.2-rc.1 (the Slack sink is on the security-model
-list).
+succeeded backup looked alike in Slack. The Slack sink is on the security-model list: tested as v0.6.2-rc.1 in
+the lab, and its independent review found nothing above info and low; those notes are fixed here too.
 
 ### Changed
 - Slack: a message shows its event's tone at a glance, so that *Backup failed* and *Backup succeeded* no
@@ -901,7 +901,8 @@ For anyone testing the release candidates. Nothing here needs action when upgrad
   referenceable.
 - Findings of the independent review fixed or accepted: [docs/security-review-v0.1.md](docs/security-review-v0.1.md).
 
-[Unreleased]: https://github.com/Warewave-Technology/olympos/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/Warewave-Technology/olympos/compare/v0.6.2...HEAD
+[0.6.2]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.6.2
 [0.6.1]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.6.1
 [0.6.0]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.6.0
 [0.5.0]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.5.0
