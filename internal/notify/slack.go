@@ -106,7 +106,7 @@ func (s *SlackSink) Send(ctx context.Context, ch Channel, m Message) error {
 	}
 	blocks, att := SlackMessage(m)
 	_, _, err = c.PostMessageContext(ctx, ch.SlackChannelID,
-		slack.MsgOptionText(slackTones[m.tone()].emoji+" "+secrets.RedactString(m.Title), false),
+		slack.MsgOptionText(slackTones[m.tone()].emoji+" "+esc(m.Title), false),
 		slack.MsgOptionBlocks(blocks...),
 		slack.MsgOptionAttachments(att),
 		slack.MsgOptionMetadata(slackMetadata(m)),
@@ -171,6 +171,10 @@ var mrkdwnEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
 
 func esc(s string) string { return mrkdwnEscaper.Replace(secrets.RedactString(s)) }
 
+// linkEscaper keeps a link inside its <url|label>: Slack's own escaping of
+// & and percent-encoding of the characters that would end the link early.
+var linkEscaper = strings.NewReplacer("&", "&amp;", "|", "%7C", ">", "%3E", "<", "%3C")
+
 // slackTones are what a message's tone looks like in Slack: an emoji before
 // its title, also in the notification's text, and the color of the bar
 // beside its details (Slack's own red, yellow, green and blue).
@@ -208,7 +212,7 @@ func SlackMessage(m Message) ([]slack.Block, slack.Attachment) {
 	}
 	foot := "`" + esc(m.EventType) + "`"
 	if m.Link != "" && (strings.HasPrefix(m.Link, "https://") || strings.HasPrefix(m.Link, "http://")) {
-		foot = "<" + strings.NewReplacer("|", "%7C", ">", "%3E", "<", "%3C").Replace(m.Link) + "|Open in Olympos> · " + foot
+		foot = "<" + linkEscaper.Replace(secrets.RedactString(m.Link)) + "|Open in Olympos> · " + foot
 	}
 	details = append(details, slack.NewContextBlock("", slack.NewTextBlockObject(slack.MarkdownType, foot, false, false)))
 	return blocks, slack.Attachment{Color: tone.color, Blocks: slack.Blocks{BlockSet: details}}
