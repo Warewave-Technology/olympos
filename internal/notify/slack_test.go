@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -124,20 +125,19 @@ func TestSlackSinkBlockKit(t *testing.T) {
 	if c.Text != ":red_circle: Backup of orders-pg &lt;prod&gt; failed" {
 		t.Fatalf("text %q", c.Text)
 	}
-	if !strings.Contains(c.Attachments, `?tab=copies\u0026amp;sig=[REDACTED]|Open in Olympos`) {
-		t.Fatalf("& in the link not escaped: %s", c.Attachments)
+	if !strings.Contains(c.Blocks, `?tab=copies\u0026amp;sig=[REDACTED]|Open in Olympos`) {
+		t.Fatalf("& in the link not escaped: %s", c.Blocks)
 	}
-	if !strings.Contains(c.Attachments, "https://olympos.example/backups/runs/42") {
-		t.Fatalf("link missing: %s", c.Attachments)
+	if c.Attachments != "" {
+		t.Fatalf("attachments: %s", c.Attachments)
 	}
-	var blocks, atts []any
+	if !strings.Contains(c.Blocks, "https://olympos.example/backups/runs/42") {
+		t.Fatalf("link missing: %s", c.Blocks)
+	}
+	var blocks []any
 	if err := json.Unmarshal([]byte(c.Blocks), &blocks); err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Unmarshal([]byte(c.Attachments), &atts); err != nil {
-		t.Fatal(err)
-	}
-	blocks = append(blocks, atts...)
 	var texts []string
 	walk(blocks, func(o map[string]any) {
 		if s, ok := o["text"].(string); ok {
@@ -172,8 +172,8 @@ func TestSlackSinkBlockKit(t *testing.T) {
 }
 
 // A failure and a success must not look alike at a glance: the emoji
-// before the title (also in the notification's text) and the bar's color
-// follow the event's tone; a test message is a success.
+// before the title, also in the notification's text, follows the event's
+// tone; a test message is a success.
 func TestSlackToneAtAGlance(t *testing.T) {
 	fs := &fakeSlack{}
 	srv := httptest.NewServer(fs.handler())
@@ -181,14 +181,14 @@ func TestSlackToneAtAGlance(t *testing.T) {
 	sink := &notify.SlackSink{KV: newKV(t), TokenRef: "kv://local/slack-bot", APIURL: srv.URL + "/api/", Log: quiet}
 	ch := notify.Channel{SlackChannelID: "C0ABCDEF"}
 	cases := []struct {
-		m            notify.Message
-		emoji, color string
+		m     notify.Message
+		emoji string
 	}{
-		{notify.Message{EventType: notify.BackupFailed, Title: "Backup failed: shop/orders-pg"}, ":red_circle:", "#E01E5A"},
-		{notify.Message{EventType: notify.BackupPartial, Title: "Backup incomplete: shop/orders-pg"}, ":warning:", "#ECB22E"},
-		{notify.Message{EventType: notify.BackupSucceeded, Title: "Backup succeeded: shop/orders-pg"}, ":white_check_mark:", "#2EB67D"},
-		{notify.Message{EventType: notify.GrantChanged, Title: "Grant added"}, ":information_source:", "#36C5F0"},
-		{notify.Message{EventType: "test", Title: "Olympos test message", Test: true}, ":white_check_mark:", "#2EB67D"},
+		{notify.Message{EventType: notify.BackupFailed, Title: "Backup failed: shop/orders-pg"}, ":red_circle:"},
+		{notify.Message{EventType: notify.BackupPartial, Title: "Backup incomplete: shop/orders-pg"}, ":warning:"},
+		{notify.Message{EventType: notify.BackupSucceeded, Title: "Backup succeeded: shop/orders-pg"}, ":white_check_mark:"},
+		{notify.Message{EventType: notify.GrantChanged, Title: "Grant added"}, ":information_source:"},
+		{notify.Message{EventType: "test", Title: "Olympos test message", Test: true}, ":white_check_mark:"},
 	}
 	for _, tc := range cases {
 		if err := sink.Send(context.Background(), ch, tc.m); err != nil {
@@ -204,15 +204,63 @@ func TestSlackToneAtAGlance(t *testing.T) {
 		var blocks []struct {
 			Text struct{ Text string } `json:"text"`
 		}
-		if err := json.Unmarshal([]byte(c.Blocks), &blocks); err != nil || len(blocks) != 1 || !strings.HasPrefix(blocks[0].Text.Text, tc.emoji+" *") {
-			t.Errorf("%s: title block %s (%v), want it to start with %s", tc.m.EventType, c.Blocks, err, tc.emoji)
+		if err := json.Unmarshal([]byte(c.Blocks), &blocks); err != nil || len(blocks) == 0 || !strings.HasPrefix(blocks[0].Text.Text, tc.emoji+" *") {
+			t.Errorf("%s: blocks %s (%v), want the title to start with %s", tc.m.EventType, c.Blocks, err, tc.emoji)
 		}
-		var atts []struct {
-			Color string `json:"color"`
-		}
-		if err := json.Unmarshal([]byte(c.Attachments), &atts); err != nil || len(atts) != 1 || atts[0].Color != tc.color {
-			t.Errorf("%s: attachments %s (%v), want color %s", tc.m.EventType, c.Attachments, err, tc.color)
-		}
+	}
+}
+
+// The layout of the examples Olympos follows: the fields as a grid of two
+// columns, label above value, the known ones first; long ones across the
+// message; times readable; the link, the event type and the time last.
+func TestSlackLayout(t *testing.T) {
+	at := time.Date(2026, 12, 7, 12, 0, 2, 0, time.UTC)
+	m := notify.Message{EventType: notify.BackupPartial, Title: "Backup incomplete: shop/orders-pg", CreatedAt: at,
+		Link: "https://olympos.example/backups?job=1", Fields: map[string]string{
+			"trigger": "schedule", "target": "shop/orders-pg", "cluster": "prod-aks", "next_attempt": "2026-12-07T12:05:02Z",
+			"missing": "azure-west", "error": "azure-west: dial tcp 10.0.0.4:443: connect: connection refused",
+		}}
+	raw, err := json.Marshal(notify.SlackBlocks(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var blocks []struct {
+		Type     string                  `json:"type"`
+		Text     *struct{ Text string }  `json:"text"`
+		Fields   []struct{ Text string } `json:"fields"`
+		Elements []struct{ Text string } `json:"elements"`
+	}
+	if err := json.Unmarshal(raw, &blocks); err != nil {
+		t.Fatal(err)
+	}
+	if len(blocks) != 5 {
+		t.Fatalf("blocks: %s", raw)
+	}
+	var grid []string
+	for _, f := range blocks[1].Fields {
+		grid = append(grid, f.Text)
+	}
+	want := []string{"*Cluster:*\nprod-aks", "*Target:*\nshop/orders-pg", "*Trigger:*\nschedule", "*Next attempt:*\n2026-12-07 12:05:02 UTC"}
+	if strings.Join(grid, "|") != strings.Join(want, "|") {
+		t.Errorf("grid %q, want %q", grid, want)
+	}
+	if blocks[2].Text == nil || blocks[2].Text.Text != "*Error:*\nazure-west: dial tcp 10.0.0.4:443: connect: connection refused" ||
+		blocks[3].Text == nil || blocks[3].Text.Text != "*Missing:*\nazure-west" {
+		t.Errorf("wide fields: %s", raw)
+	}
+	if blocks[4].Type != "context" || len(blocks[4].Elements) != 1 ||
+		blocks[4].Elements[0].Text != "<https://olympos.example/backups?job=1|Open in Olympos> · `backup.partial` · 2026-12-07 12:00:02 UTC" {
+		t.Errorf("footer: %s", raw)
+	}
+
+	// More than 10 short fields: a second section (Slack takes 10 a section).
+	many := map[string]string{}
+	for i := range 12 {
+		many[fmt.Sprintf("f%02d", i)] = "v"
+	}
+	raw, _ = json.Marshal(notify.SlackBlocks(notify.Message{EventType: notify.GrantChanged, Title: "x", Fields: many}))
+	if err := json.Unmarshal(raw, &blocks); err != nil || len(blocks) != 4 || len(blocks[1].Fields) != 10 || len(blocks[2].Fields) != 2 {
+		t.Errorf("12 fields: %s", raw)
 	}
 }
 

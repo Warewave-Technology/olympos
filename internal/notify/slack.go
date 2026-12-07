@@ -104,11 +104,9 @@ func (s *SlackSink) Send(ctx context.Context, ch Channel, m Message) error {
 	if err != nil {
 		return err
 	}
-	blocks, att := SlackMessage(m)
 	_, _, err = c.PostMessageContext(ctx, ch.SlackChannelID,
-		slack.MsgOptionText(slackTones[m.tone()].emoji+" "+esc(m.Title), false),
-		slack.MsgOptionBlocks(blocks...),
-		slack.MsgOptionAttachments(att),
+		slack.MsgOptionText(slackEmoji[m.tone()]+" "+esc(m.Title), false),
+		slack.MsgOptionBlocks(SlackBlocks(m)...),
 		slack.MsgOptionMetadata(slackMetadata(m)),
 		slack.MsgOptionDisableLinkUnfurl(),
 		slack.MsgOptionDisableMediaUnfurl(),
@@ -175,45 +173,112 @@ func esc(s string) string { return mrkdwnEscaper.Replace(secrets.RedactString(s)
 // & and percent-encoding of the characters that would end the link early.
 var linkEscaper = strings.NewReplacer("&", "&amp;", "|", "%7C", ">", "%3E", "<", "%3C")
 
-// slackTones are what a message's tone looks like in Slack: an emoji before
-// its title, also in the notification's text, and the color of the bar
-// beside its details (Slack's own red, yellow, green and blue).
-var slackTones = map[Tone]struct{ emoji, color string }{
-	ToneFailure: {":red_circle:", "#E01E5A"},
-	ToneWarning: {":warning:", "#ECB22E"},
-	ToneSuccess: {":white_check_mark:", "#2EB67D"},
-	ToneInfo:    {":information_source:", "#36C5F0"},
+// slackEmoji is a message's tone in Slack: the emoji before its title, also
+// in the notification's text.
+var slackEmoji = map[Tone]string{
+	ToneFailure: ":red_circle:",
+	ToneWarning: ":warning:",
+	ToneSuccess: ":white_check_mark:",
+	ToneInfo:    ":information_source:",
 }
 
-// SlackMessage renders a message: a section with the tone's emoji and the
-// title, then an attachment in the tone's color with an optional context of
-// the fields and a context with the link. No actions blocks, no buttons, no
-// accessories.
-func SlackMessage(m Message) ([]slack.Block, slack.Attachment) {
-	tone := slackTones[m.tone()]
-	blocks := []slack.Block{
-		slack.NewSectionBlock(slack.NewTextBlockObject(slack.MarkdownType, tone.emoji+" *"+esc(m.Title)+"*", false, false), nil, nil),
+// Slack's limits: a section holds at most 10 fields, a field at most 2,000
+// characters and a section's text at most 3,000.
+const (
+	slackFieldsPerSection = 10
+	slackFieldChars       = 1900
+	slackTextChars        = 2900
+)
+
+// slackFirst are the fields shown first, in this order; the others follow
+// by name.
+var slackFirst = []string{"cluster", "target", "service", "vault", "node", "username", "principal", "role", "scope", "trigger"}
+
+// slackWide are fields shown across the message, under the grid of the
+// others: free text that would not fit a column. A value over 60
+// characters is shown so too.
+var slackWide = map[string]bool{"error": true, "reason": true, "cause": true, "missing": true, "justification": true}
+
+// SlackBlocks renders a message: a section with the tone's emoji and the
+// title; the fields as a grid of two columns (label above value), with long
+// ones across the message; and a context with the link, the event type and
+// the time. No actions blocks, no buttons, no accessories.
+func SlackBlocks(m Message) []slack.Block {
+	md := func(s string) *slack.TextBlockObject {
+		return slack.NewTextBlockObject(slack.MarkdownType, s, false, false)
 	}
-	var details []slack.Block
-	if len(m.Fields) > 0 {
-		keys := make([]string, 0, len(m.Fields))
-		for k := range m.Fields {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		var els []slack.MixedElement
-		for i, k := range keys {
-			if i == 10 { // context blocks allow at most 10 elements
-				break
+	blocks := []slack.Block{slack.NewSectionBlock(md(slackEmoji[m.tone()]+" *"+esc(m.Title)+"*"), nil, nil)}
+
+	keys := make([]string, 0, len(m.Fields))
+	for k := range m.Fields {
+		keys = append(keys, k)
+	}
+	rank := func(k string) int {
+		for i, f := range slackFirst {
+			if strings.EqualFold(k, f) {
+				return i
 			}
-			els = append(els, slack.NewTextBlockObject(slack.MarkdownType, "*"+esc(k)+":* "+esc(m.Fields[k]), false, false))
 		}
-		details = append(details, slack.NewContextBlock("", els...))
+		return len(slackFirst)
 	}
-	foot := "`" + esc(m.EventType) + "`"
+	sort.Slice(keys, func(i, j int) bool {
+		if ri, rj := rank(keys[i]), rank(keys[j]); ri != rj {
+			return ri < rj
+		}
+		return strings.ToLower(keys[i]) < strings.ToLower(keys[j])
+	})
+	var grid []*slack.TextBlockObject
+	var wide []slack.Block
+	for _, k := range keys {
+		v := slackValue(m.Fields[k])
+		if slackWide[strings.ToLower(k)] || len(v) > 60 || strings.Contains(v, "\n") {
+			wide = append(wide, slack.NewSectionBlock(md(clipRunes("*"+esc(slackLabel(k))+":*\n"+esc(v), slackTextChars)), nil, nil))
+			continue
+		}
+		grid = append(grid, md(clipRunes("*"+esc(slackLabel(k))+":*\n"+esc(v), slackFieldChars)))
+	}
+	for len(grid) > 0 {
+		n := min(len(grid), slackFieldsPerSection)
+		blocks = append(blocks, slack.NewSectionBlock(nil, grid[:n], nil))
+		grid = grid[n:]
+	}
+	blocks = append(blocks, wide...)
+
+	var foot []string
 	if m.Link != "" && (strings.HasPrefix(m.Link, "https://") || strings.HasPrefix(m.Link, "http://")) {
-		foot = "<" + linkEscaper.Replace(secrets.RedactString(m.Link)) + "|Open in Olympos> · " + foot
+		foot = append(foot, "<"+linkEscaper.Replace(secrets.RedactString(m.Link))+"|Open in Olympos>")
 	}
-	details = append(details, slack.NewContextBlock("", slack.NewTextBlockObject(slack.MarkdownType, foot, false, false)))
-	return blocks, slack.Attachment{Color: tone.color, Blocks: slack.Blocks{BlockSet: details}}
+	foot = append(foot, "`"+esc(m.EventType)+"`")
+	if !m.CreatedAt.IsZero() {
+		foot = append(foot, m.CreatedAt.UTC().Format("2006-01-02 15:04:05 UTC"))
+	}
+	return append(blocks, slack.NewContextBlock("", md(strings.Join(foot, " · "))))
+}
+
+// slackLabel turns a field's key into its label: next_attempt is "Next
+// attempt", Cluster stays "Cluster".
+func slackLabel(k string) string {
+	k = strings.ReplaceAll(k, "_", " ")
+	if k == "" {
+		return k
+	}
+	return strings.ToUpper(k[:1]) + k[1:]
+}
+
+// slackValue shows an RFC 3339 time as "2006-01-02 15:04:05 UTC", like the
+// footer; any other value as it is.
+func slackValue(v string) string {
+	if t, err := time.Parse(time.RFC3339, v); err == nil {
+		return t.UTC().Format("2006-01-02 15:04:05 UTC")
+	}
+	return v
+}
+
+// clipRunes cuts s to at most n runes, ending it with an ellipsis.
+func clipRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n-1]) + "…"
 }
