@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- Backups › ClickHouse (logical): a partition read could fail with `MEMORY_LIMIT_EXCEEDED` on a small server (a
+  4 GiB pod, say): a `SELECT` of a partition read with as many threads as the server has cores, and each held
+  blocks of every column. Olympos now reads table data with one thread (`max_threads` 1), about an eighth of
+  the memory for a partition of wide rows; the read was never what made a backup slow. A run that still runs out
+  of memory says so, and [Troubleshooting](docs/troubleshooting.md#a-clickhouse-backup-runs-out-of-memory)
+  says what to do. Since v0.1.0.
+
 ## [0.6.1] - 2026-12-01
 
 Fixes from the first real installation: the authenticator QR code of the local-account setup could not be
