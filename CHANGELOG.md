@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- ClickHouse: a logical backup no longer fails at the first partition the server cannot read for lack of memory.
+  When ClickHouse answers `MEMORY_LIMIT_EXCEEDED`, the partition is read again on a new connection after 1, 4 and
+  10 minutes, because such peaks of the server's own work (merges, inserts) usually pass. A run that then succeeds
+  lists each wait in its warnings; the run fails only when the fourth read runs out of memory too. A read that failed after writing data
+  leaves an incomplete entry in the archive, which the manifest lists in `discarded_entries` and no restore
+  reads ([Troubleshooting](docs/troubleshooting.md#a-clickhouse-backup-runs-out-of-memory)).
+
 ## [0.6.2] - 2026-12-07
 
 Two more from the field: a logical ClickHouse backup ran out of memory on a small server, and a failed and a

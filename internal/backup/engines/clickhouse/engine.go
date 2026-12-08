@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"time"
 
@@ -214,6 +215,7 @@ func (Engine) Run(ctx context.Context, ec backup.EngineContext, w io.Writer) (*b
 	if err != nil {
 		return nil, err
 	}
+	s.redial = func(ctx context.Context) (*session, error) { return connect(ctx, ec, opts) }
 	defer s.close()
 
 	info, err := s.queryStrings(ctx, "SELECT version(), timezone()")
@@ -339,6 +341,33 @@ func (Engine) Run(ctx context.Context, ec backup.EngineContext, w io.Writer) (*b
 	return &backup.RunResult{ServerVersion: m.ServerVersion, ToolVersion: m.ToolVersion, Details: details, TLS: &tlsUsed}, nil
 }
 
+// memoryRetryDelays are the waits before a partition is read again after the
+// server ran out of memory: up to three more attempts, 15 minutes in all.
+// The server's memory is shared with its own work (merges, inserts), which
+// can fill it for minutes; the backup's own read takes one thread.
+var memoryRetryDelays = []time.Duration{time.Minute, 4 * time.Minute, 10 * time.Minute}
+
+// readFault is set by tests only: it may add settings to an attempt at a
+// partition, or fail the attempt after its first block.
+var readFault func(db, table, partition string, attempt int) (settings []ch.Setting, afterFirstBlock error)
+
+// attemptSuffix names the entry of a partition's attempt: the first attempt
+// keeps the plain name, so an archive without retries is unchanged.
+func attemptSuffix(attempt int) string {
+	if attempt == 1 {
+		return ""
+	}
+	return ".attempt" + strconv.Itoa(attempt)
+}
+
+func totalDelay(ds []time.Duration) time.Duration {
+	var t time.Duration
+	for _, d := range ds {
+		t += d
+	}
+	return t
+}
+
 // backupTable streams the data entries of one table.
 func (s *session) backupTable(ctx context.Context, a *archive, db string, t *tableInfo, warnings *[]string) error {
 	from := qualified(db, t.Name)
@@ -371,25 +400,63 @@ func (s *session) backupTable(ctx context.Context, a *archive, db string, t *tab
 		if t.partitioned {
 			where = " WHERE _partition_id = " + quoteString(p.ID)
 		}
-		name := "data/" + pathSegment(db) + "/" + pathSegment(t.Name) + "/" + pathSegment(p.ID) + "." + ext
-		var cur *entry
-		open := func() (io.Writer, error) {
-			e, err := a.create(name)
-			cur = e
-			return e, err
-		}
-		var rows uint64
-		if t.DataFormat == FormatNative {
-			rows, err = s.streamNative(ctx, "SELECT * FROM "+from+where, open)
-		} else {
-			rows, err = s.streamRowBinary(ctx, from, where, names, types, open)
-		}
-		if ch.IsErr(err, proto.ErrMemoryLimitExceeded) {
-			return fmt.Errorf("partition %s: the ClickHouse server ran out of memory reading it, with one thread: "+
-				"give the server more memory, or schedule the backup when its load is lower: %w", p.ID, err)
-		}
-		if err != nil {
-			return fmt.Errorf("partition %s: %w", p.ID, err)
+		var (
+			cur  *entry
+			name string
+			rows uint64
+		)
+		for attempt := 1; ; attempt++ {
+			// Each attempt writes an entry of its own: an attempt that fails
+			// after its first block leaves an incomplete entry in the archive
+			// (it cannot be taken back from a stream), which the manifest
+			// lists as discarded and no restore reads.
+			name = "data/" + pathSegment(db) + "/" + pathSegment(t.Name) + "/" + pathSegment(p.ID) + attemptSuffix(attempt) + "." + ext
+			cur = nil
+			open := func() (io.Writer, error) {
+				e, err := a.create(name)
+				cur = e
+				return e, err
+			}
+			var rd dataRead
+			if readFault != nil {
+				rd.settings, rd.fault = readFault(db, t.Name, p.ID, attempt)
+			}
+			if t.DataFormat == FormatNative {
+				rows, err = s.streamNative(ctx, "SELECT * FROM "+from+where, rd, open)
+			} else {
+				rows, err = s.streamRowBinary(ctx, from, where, names, types, rd, open)
+			}
+			if err == nil {
+				if attempt > 1 {
+					p.Attempts = attempt
+				}
+				break
+			}
+			if cur != nil {
+				p.Discarded = append(p.Discarded, name)
+			}
+			if !ch.IsErr(err, proto.ErrMemoryLimitExceeded) {
+				return fmt.Errorf("partition %s: %w", p.ID, err)
+			}
+			// The server's memory is shared with everything else it runs: a
+			// merge or a burst of inserts can fill it for minutes. Wait and
+			// read the partition again before failing the backup.
+			if attempt > len(memoryRetryDelays) {
+				return fmt.Errorf("partition %s: the ClickHouse server ran out of memory reading it, with one thread, %d times over %s: "+
+					"give the server more memory, or schedule the backup when its load is lower: %w",
+					p.ID, attempt, totalDelay(memoryRetryDelays), err)
+			}
+			delay := memoryRetryDelays[attempt-1]
+			*warnings = append(*warnings, fmt.Sprintf("%s.%s partition %s: the ClickHouse server ran out of memory on attempt %d, read again after %s",
+				db, t.Name, p.ID, attempt, delay))
+			select {
+			case <-ctx.Done():
+				return fmt.Errorf("partition %s: %w", p.ID, ctx.Err())
+			case <-time.After(delay):
+			}
+			if err := s.reconnect(ctx); err != nil {
+				return fmt.Errorf("partition %s: connect again after the server ran out of memory: %w", p.ID, err)
+			}
 		}
 		p.Rows = rows
 		if cur != nil {
