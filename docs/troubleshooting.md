@@ -135,16 +135,18 @@ away when a repair or a later run has written every copy, or 48 hours after the 
 ## A ClickHouse backup runs out of memory
 
 A logical ClickHouse run fails with `partition …: the ClickHouse server ran out of memory reading it, with one
-thread: …` and ClickHouse's `MEMORY_LIMIT_EXCEEDED (241): … (total) memory limit exceeded`. The ClickHouse
+thread, 4 times over 15m0s: …` (before v0.6.3: `… with one thread: …`) and ClickHouse's
+`MEMORY_LIMIT_EXCEEDED (241): … (total) memory limit exceeded`. The ClickHouse
 server reached its total memory limit (`max_server_memory_usage`, by default 90% of the memory of its pod or
 host) while Olympos read one partition, and stopped the query that used the most (`OvercommitTracker
 decision`). Olympos reads each partition with one thread, so most of that memory was in use by something else:
 the error's `current RSS` is what the server held, with its other queries, merges and caches.
 
 Such a peak often passes in minutes (a large merge, a burst of inserts), so Olympos waits and reads the
-partition again, on a new connection: after 1, 4 and 10 minutes. Each wait is a warning on the run (`… ran out of
-memory on attempt N, read again after …`), and a partition that needed it says so in the manifest
-(`attempts`). The run fails only when the fourth read runs out of memory too
+partition again, on a new connection: after 1, 4 and 10 minutes, so a run can take up to 15 minutes longer per
+such partition. A run that then succeeds lists each wait in its warnings (`… ran out of memory on attempt N, read
+again after …`), and its manifest marks the partition (`attempts`). The run fails only when the fourth read runs
+out of memory too
 (`… with one thread, 4 times over 15m0s: …`). Then the server is short of memory for its own work, not only
 for a moment:
 

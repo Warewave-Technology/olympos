@@ -582,7 +582,8 @@ Useful manifest fields (`.databases[].tables[]`):
 - `partitions[]`: `id`, `entry` (empty when the partition had no rows), `rows` (streamed), `rows_expected`
   (from `system.parts` at backup start, or from `count()`: see `rows_source`), `sha256` of the entry content.
   After the server ran out of memory: `attempts` (how many reads the partition took) and `discarded_entries`
-  (incomplete entries of failed reads, not to be restored). The commands below read only `entry`.
+  (incomplete entries of failed reads, not to be restored). Take entry names from `entry`, never from
+  `unzip -l`: the verification and the script below do.
 - `restore_order`: `db.object` in creation order: tables, then dictionaries, then views and materialized views.
 
 A dry run (`"dry_run": true`) contains schema and manifest only.
@@ -638,12 +639,18 @@ manifest | jq -r '.databases[].tables[] | [.kind, .name, .data_format // "-", .r
    For `Replicated*MergeTree` tables, make sure the ZooKeeper/Keeper path and replica name do not collide
    with live tables (edit the statement), create the table on every replica, and load data on **one** replica.
 
-4. **Load the data** of each table, one entry per partition:
+4. **Load the data** of each table, one entry per partition, as the manifest names them:
 
    ```bash
+   manifest | jq -r '.databases[] | select(.name == "shop") | .tables[] | select(.name == "events")
+     | .partitions[] | select((.entry // "") != "") | .entry'
    unzip -p "$ZIP" data/shop/events/202401.native   | "${CH[@]}" --query "INSERT INTO shop.events FORMAT Native"
    unzip -p "$ZIP" data/shop/agg/all.rowbinary      | "${CH[@]}" --query "INSERT INTO shop.agg FORMAT RowBinaryWithNamesAndTypes"
    ```
+
+   Load only the partitions' `entry` files. A partition that was read again after the ClickHouse server ran
+   out of memory also has an earlier, incomplete file (`discarded_entries`): it is a valid file, and loading it
+   too would duplicate rows.
 
    The files hold the columns `SELECT *` returns; `MATERIALIZED` columns are recomputed on insert, `ALIAS`
    columns are not stored. Columns are matched by name.
@@ -657,6 +664,8 @@ manifest | jq -r '.databases[].tables[] | [.kind, .name, .data_format // "-", .r
    ```bash
    unzip -p "$ZIP" "data/shop/.inner_id.<uuid>/all.native" | "${CH[@]}" --query "INSERT INTO shop.mv_daily FORMAT Native"
    ```
+
+   As in step 4, take the file names from the inner table's `partitions[].entry`.
 
    Views with `TO db.target` need nothing extra: the target is an ordinary table restored in step 4.
 
