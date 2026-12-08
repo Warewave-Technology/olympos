@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.6.3] - 2026-12-08
+
+The ClickHouse backup of v0.6.2 ran out of memory again in the field, on a later partition: the server's total
+memory was full with its own work for a moment. A partition is now read again when that happens.
+
 ### Fixed
 - ClickHouse: a logical backup no longer fails at the first partition the server cannot read for lack of memory.
   When ClickHouse answers `MEMORY_LIMIT_EXCEEDED`, the partition is read again on a new connection after 1, 4 and
@@ -13,6 +18,11 @@ All notable changes to this project are documented here. The format follows
   lists each wait in its warnings; the run fails only when the fourth read runs out of memory too. A read that failed after writing data
   leaves an incomplete entry in the archive, which the manifest lists in `discarded_entries` and no restore
   reads ([Troubleshooting](docs/troubleshooting.md#a-clickhouse-backup-runs-out-of-memory)).
+
+### Upgrade notes
+- Nothing to do: no migration and no configuration change. A logical ClickHouse manifest may carry two new
+  fields per partition, `attempts` and `discarded_entries`; a script that loads data files must take them from
+  each partition's `entry`, as the [restore steps](docs/restore.md#clickhouse) now do.
 
 ## [0.6.2] - 2026-12-07
 
@@ -914,7 +924,8 @@ For anyone testing the release candidates. Nothing here needs action when upgrad
   referenceable.
 - Findings of the independent review fixed or accepted: [docs/security-review-v0.1.md](docs/security-review-v0.1.md).
 
-[Unreleased]: https://github.com/Warewave-Technology/olympos/compare/v0.6.2...HEAD
+[Unreleased]: https://github.com/Warewave-Technology/olympos/compare/v0.6.3...HEAD
+[0.6.3]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.6.3
 [0.6.2]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.6.2
 [0.6.1]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.6.1
 [0.6.0]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.6.0
