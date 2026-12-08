@@ -25,6 +25,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ClickHouse/ch-go"
+	"github.com/ClickHouse/ch-go/proto"
+
 	"github.com/Warewave-Technology/olympos/internal/backup"
 	"github.com/Warewave-Technology/olympos/internal/targettls"
 	"github.com/Warewave-Technology/olympos/internal/testutil"
@@ -307,6 +310,7 @@ func TestIntegration(t *testing.T) {
 	t.Run("DryRun", func(t *testing.T) { testDryRun(t, env) })
 	t.Run("BackupAndRestore", func(t *testing.T) { testBackupRestore(t, env) })
 	t.Run("TLS", func(t *testing.T) { testTLS(t, env) })
+	t.Run("MemoryRetry", func(t *testing.T) { testMemoryRetry(t, env) })
 	// Last: drops the source database.
 	t.Run("RestoreScript", func(t *testing.T) { testRestoreScript(t, env) })
 }
@@ -336,9 +340,22 @@ func testRestoreScript(t *testing.T, env *chEnv) {
 	script = strings.Replace(script, chLine,
 		"CH=(docker exec -i "+chContainer+" clickhouse-client -u "+chUser+" --password "+chPassword+")", 1)
 
+	// The first partition of events fails once after its data was written,
+	// so the archive holds an incomplete entry that the script must skip.
+	first := ""
+	withReadFault(t, func(db, table, partition string, attempt int) ([]ch.Setting, error) {
+		if table == "events" && (first == "" || first == partition) && attempt == 1 {
+			first = partition
+			return nil, injectedOOM
+		}
+		return nil, nil
+	})
 	var buf bytes.Buffer
 	if _, err := (Engine{}).Run(context.Background(), env.ec(false, map[string]any{"databases": []string{"shop"}}), &buf); err != nil {
 		t.Fatal(err)
+	}
+	if first == "" {
+		t.Fatal("no partition of events was read")
 	}
 	dir := t.TempDir()
 	zipPath, scriptPath := filepath.Join(dir, "backup.zip"), filepath.Join(dir, "restore.sh")
@@ -859,4 +876,97 @@ func testCerts(t *testing.T) (caPEM, certPEM, keyPEM string) {
 	kb, _ := x509.MarshalPKCS8PrivateKey(key)
 	enc := func(typ string, b []byte) string { return string(pem.EncodeToMemory(&pem.Block{Type: typ, Bytes: b})) }
 	return enc("CERTIFICATE", caDER), enc("CERTIFICATE", der), enc("PRIVATE KEY", kb)
+}
+
+// injectedOOM is what a server that runs out of memory in the middle of a
+// partition sends.
+var injectedOOM = &ch.Exception{Code: proto.ErrMemoryLimitExceeded, Name: "MEMORY_LIMIT_EXCEEDED",
+	Message: "(total) memory limit exceeded: injected by the test"}
+
+// withReadFault sets readFault for the test, with retry delays short enough
+// for a test.
+func withReadFault(t *testing.T, f func(db, table, partition string, attempt int) ([]ch.Setting, error)) {
+	t.Helper()
+	oldF, oldD := readFault, memoryRetryDelays
+	readFault = f
+	memoryRetryDelays = []time.Duration{10 * time.Millisecond, 10 * time.Millisecond, 10 * time.Millisecond}
+	t.Cleanup(func() { readFault, memoryRetryDelays = oldF, oldD })
+}
+
+// testMemoryRetry: a partition whose read runs out of server memory is read
+// again, on a new connection, into an entry of its own. An attempt that wrote
+// data leaves an incomplete entry that the manifest lists as discarded.
+func testMemoryRetry(t *testing.T, env *chEnv) {
+	t.Run("RetriesAndRecords", func(t *testing.T) {
+		var order []string
+		withReadFault(t, func(db, table, partition string, attempt int) ([]ch.Setting, error) {
+			if table != "events" {
+				return nil, nil
+			}
+			if attempt == 1 {
+				order = append(order, partition)
+			}
+			switch {
+			case len(order) == 1 && attempt == 1:
+				return nil, injectedOOM // after the first block
+			case len(order) == 2 && attempt < 3:
+				// A real MEMORY_LIMIT_EXCEEDED from the server, before any data.
+				return []ch.Setting{{Key: "max_memory_usage", Value: "1"}, {Key: "max_untracked_memory", Value: "1"}}, nil
+			}
+			return nil, nil
+		})
+		z, res := runBackup(t, env.ec(false, map[string]any{"databases": []string{"shop"}}))
+		ev := z.table(t, "shop", "events")
+		if ev.Rows != 3000 || len(ev.Partitions) != 5 || len(order) != 5 {
+			t.Fatalf("events: rows %d, partitions %d, read %v", ev.Rows, len(ev.Partitions), order)
+		}
+		for i, p := range ev.Partitions {
+			base := "data/shop/events/" + p.ID
+			want, attempts, discarded := base+".native", 0, []string(nil)
+			switch i {
+			case 0:
+				want, attempts, discarded = base+".attempt2.native", 2, []string{base + ".native"}
+			case 1:
+				want, attempts = base+".attempt3.native", 3
+			}
+			b, ok := z.files[want]
+			if p.Entry != want || !ok || p.Attempts != attempts || fmt.Sprint(p.Discarded) != fmt.Sprint(discarded) {
+				t.Fatalf("partition %d: %+v (entry in archive: %v)", i, p, ok)
+			}
+			sum := sha256.Sum256(b)
+			if hex.EncodeToString(sum[:]) != p.SHA256 || int64(len(b)) != p.Bytes || p.Rows != p.RowsExpected {
+				t.Fatalf("partition %d: sha, size or rows do not match: %+v", i, p)
+			}
+			for _, d := range discarded {
+				if _, ok := z.files[d]; !ok {
+					t.Fatalf("discarded entry %s is not in the archive: %v", d, z.names)
+				}
+			}
+		}
+		var oom int
+		for _, w := range z.manifest.Warnings {
+			if strings.Contains(w, "ran out of memory") {
+				oom++
+			}
+		}
+		if oom != 3 || res.Details["warnings"] == nil {
+			t.Fatalf("warnings: %v", z.manifest.Warnings)
+		}
+	})
+
+	t.Run("GivesUp", func(t *testing.T) {
+		var attempts int
+		withReadFault(t, func(db, table, partition string, attempt int) ([]ch.Setting, error) {
+			if table == "users" {
+				attempts = attempt
+				return []ch.Setting{{Key: "max_memory_usage", Value: "1"}, {Key: "max_untracked_memory", Value: "1"}}, nil
+			}
+			return nil, nil
+		})
+		_, err := Engine{}.Run(context.Background(), env.ec(false, map[string]any{"databases": []string{"shop"}}), io.Discard)
+		if err == nil || attempts != 4 || !strings.Contains(err.Error(), "4 times") ||
+			!strings.Contains(err.Error(), "give the server more memory") || !ch.IsErr(err, proto.ErrMemoryLimitExceeded) {
+			t.Fatalf("after %d attempts: %v", attempts, err)
+		}
+	})
 }

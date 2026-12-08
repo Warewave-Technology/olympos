@@ -141,9 +141,33 @@ host) while Olympos read one partition, and stopped the query that used the most
 decision`). Olympos reads each partition with one thread, so most of that memory was in use by something else:
 the error's `current RSS` is what the server held, with its other queries, merges and caches.
 
+Such a peak often passes in minutes (a large merge, a burst of inserts), so Olympos waits and reads the
+partition again, on a new connection: after 1, 4 and 10 minutes. Each wait is a warning on the run (`… ran out of
+memory on attempt N, read again after …`), and a partition that needed it says so in the manifest
+(`attempts`). The run fails only when the fourth read runs out of memory too
+(`… with one thread, 4 times over 15m0s: …`). Then the server is short of memory for its own work, not only
+for a moment:
+
 - Give ClickHouse more memory (its pod's memory limit), or schedule the job when the server's load is lower.
 - On ClickHouse 24.8 or later, use the [native method](clickhouse-backups.md): ClickHouse's own `BACKUP`
   copies the files of the parts as they are, without reading the rows.
+
+To see what held the memory, run on the ClickHouse server, around the time of the failure:
+
+```sql
+-- the largest queries and merges in the 10 minutes before the failure
+SELECT event_time, query_kind, formatReadableSize(memory_usage) AS mem, exception_code, left(query, 80)
+FROM system.query_log
+WHERE event_time BETWEEN '<failure time>' - INTERVAL 10 MINUTE AND '<failure time>' AND type != 'QueryStart'
+ORDER BY memory_usage DESC LIMIT 10;
+SELECT event_time, event_type, table, formatReadableSize(peak_memory_usage) AS mem, duration_ms
+FROM system.part_log
+WHERE event_time BETWEEN '<failure time>' - INTERVAL 10 MINUTE AND '<failure time>' + INTERVAL 10 MINUTE
+ORDER BY peak_memory_usage DESC LIMIT 10;
+```
+
+A read that fails after it wrote data leaves an incomplete entry in the backup's archive; the manifest lists it
+in `discarded_entries`, and no restore reads it ([the archive](restore.md#clickhouse)).
 
 A logical run sets `max_threads` to 1 on each query that reads table data. A settings profile of the backup user
 that constrains `max_threads` (`CONST`, or a `MIN` above 1) refuses those queries with a settings constraint

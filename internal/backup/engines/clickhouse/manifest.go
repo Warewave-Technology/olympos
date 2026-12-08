@@ -121,4 +121,11 @@ type Partition struct {
 	Parts        uint64 `json:"parts,omitempty"`
 	Bytes        int64  `json:"bytes"` // uncompressed entry size
 	SHA256       string `json:"sha256,omitempty"`
+	// Attempts is how many reads the partition took when the server ran out
+	// of memory on the first (0 when the first read succeeded). Entry is the
+	// read that succeeded.
+	Attempts int `json:"attempts,omitempty"`
+	// Discarded lists the entries of failed reads that had already written
+	// data: they are in the archive, incomplete, and are never restored.
+	Discarded []string `json:"discarded_entries,omitempty"`
 }

@@ -23,6 +23,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ClickHouse/ch-go"
+
 	"github.com/Warewave-Technology/olympos/internal/backup"
 )
 
@@ -286,18 +288,34 @@ func TestRestoreIntegration(t *testing.T) {
 	chq(t, restoreFixtureSQL)
 	ctx := context.Background()
 
+	// The first read of rs.events (Native) and of rs.agg (RowBinary) runs
+	// out of server memory after its first block: the archive then holds
+	// incomplete entries, and the restore must read only the manifest's.
+	withReadFault(t, func(db, table, partition string, attempt int) ([]ch.Setting, error) {
+		if db == "rs" && (table == "events" || table == "agg") && attempt == 1 {
+			return nil, injectedOOM
+		}
+		return nil, nil
+	})
 	var buf bytes.Buffer
 	if _, err := (Engine{}).Run(ctx, env.ec(false, map[string]any{"databases": []string{"rs", "rs2"}}), &buf); err != nil {
 		t.Fatal(err)
 	}
 	archive := buf.Bytes()
 	m := manifestOf(t, archive)
+	discarded := 0
 	for _, d := range m.Databases {
 		for _, tb := range d.Tables {
 			if d.Name == "rs" && tb.Name == "agg" && tb.DataFormat != FormatRowBinary {
 				t.Fatalf("agg should be RowBinary: %+v", tb)
 			}
+			for _, p := range tb.Partitions {
+				discarded += len(p.Discarded)
+			}
 		}
+	}
+	if discarded < 2 {
+		t.Fatalf("expected the discarded entries of rs.events and rs.agg, got %d", discarded)
 	}
 
 	// Before (on the source) and after (on the restored tables): a

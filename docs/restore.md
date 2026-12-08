@@ -567,6 +567,7 @@ protocol. Entries:
 | `schema/<db>/<object>.sql` | `CREATE TABLE / VIEW / MATERIALIZED VIEW / DICTIONARY` (`SHOW CREATE ...`) |
 | `data/<db>/<table>/<partition_id>.native` | rows of one partition (`all` = whole table), ClickHouse **Native** format |
 | `data/<db>/<table>/<partition_id>.rowbinary` | same, **RowBinaryWithNamesAndTypes**. Used for tables with a column type the Native block codec cannot stream (for example `AggregateFunction`, `Tuple`, `Variant`/`Dynamic`/`JSON`, `LowCardinality(Nullable(...))`). The table's `fallback_reason` in the manifest says which column. |
+| `data/<db>/<table>/<partition_id>.attempt<N>.native` (or `.rowbinary`) | the same partition, read again (attempt 2 to 4) after the ClickHouse server ran out of memory. The manifest's `entry` names the read that succeeded; an earlier attempt that had written data is left in the archive, incomplete, and listed in `discarded_entries`. Never restore a discarded entry. |
 | `manifest.json` | written last: objects, kinds, columns, partitions, row counts, sha256 per data entry, `restore_order` |
 
 Names in entry paths are escaped (anything outside `[A-Za-z0-9_.-]` becomes `%XX`). Always read the real
@@ -580,6 +581,8 @@ Useful manifest fields (`.databases[].tables[]`):
   views, engines without local data such as `Distributed`, `Merge`, `Buffer`, `Kafka`, `S3`, `MySQL`, ...).
 - `partitions[]`: `id`, `entry` (empty when the partition had no rows), `rows` (streamed), `rows_expected`
   (from `system.parts` at backup start, or from `count()`: see `rows_source`), `sha256` of the entry content.
+  After the server ran out of memory: `attempts` (how many reads the partition took) and `discarded_entries`
+  (incomplete entries of failed reads, not to be restored). The commands below read only `entry`.
 - `restore_order`: `db.object` in creation order: tables, then dictionaries, then views and materialized views.
 
 A dry run (`"dry_run": true`) contains schema and manifest only.

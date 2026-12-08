@@ -38,6 +38,26 @@ type session struct {
 	// noSystemParts is set when system.parts is not readable; partitions
 	// and row counts then come from the tables (_partition_id, count()).
 	noSystemParts bool
+	// redial opens a new session like the first one (set by Run), for
+	// reconnect.
+	redial func(context.Context) (*session, error)
+}
+
+// reconnect replaces the session's connection with a new one. A partition
+// is read again on a new connection after the server ran out of memory: the
+// read that failed may have left the old one in the middle of a query, and a
+// wait of minutes may outlast the tunnel's idle limits.
+func (s *session) reconnect(ctx context.Context) error {
+	if s.redial == nil {
+		return errors.New("clickhouse: this session cannot reconnect")
+	}
+	n, err := s.redial(ctx)
+	if err != nil {
+		return err
+	}
+	_ = s.client.Close()
+	s.client, s.tls = n.client, n.tls
+	return nil
 }
 
 // connect dials the target through the tunnel (ec.Dial), wraps it in TLS
@@ -309,10 +329,25 @@ func (s *session) selectHeader(ctx context.Context, from string) ([]string, []st
 // destination, not by this read.
 var dataSettings = []ch.Setting{{Key: "max_threads", Value: "1"}}
 
+// dataRead is how one attempt at a partition is read. settings and fault are
+// set by tests only (readFault): extra query settings, and an error returned
+// after the first block is written, as a server failing midway would.
+type dataRead struct {
+	settings []ch.Setting
+	fault    error
+}
+
+func (r dataRead) querySettings() []ch.Setting {
+	if len(r.settings) == 0 {
+		return dataSettings
+	}
+	return append(append([]ch.Setting{}, dataSettings...), r.settings...)
+}
+
 // streamNative runs a SELECT and writes its blocks as Native format into
 // the writer returned by open (called lazily on the first non-empty block,
 // so empty results produce no entry).
-func (s *session) streamNative(ctx context.Context, body string, open func() (io.Writer, error)) (uint64, error) {
+func (s *session) streamNative(ctx context.Context, body string, rd dataRead, open func() (io.Writer, error)) (uint64, error) {
 	var (
 		res  nativeResult
 		buf  proto.Buffer
@@ -322,7 +357,7 @@ func (s *session) streamNative(ctx context.Context, body string, open func() (io
 	err := s.client.Do(ctx, ch.Query{
 		Body:     body,
 		Result:   &res,
-		Settings: dataSettings,
+		Settings: rd.querySettings(),
 		OnResult: func(context.Context, proto.Block) error {
 			if res.rows == 0 {
 				return nil
@@ -337,7 +372,7 @@ func (s *session) streamNative(ctx context.Context, body string, open func() (io
 				return err
 			}
 			rows += uint64(res.rows)
-			return nil
+			return rd.fault
 		},
 	})
 	return rows, err
@@ -348,7 +383,7 @@ func (s *session) streamNative(ctx context.Context, body string, open func() (io
 // formatRow('RowBinary', *) (formatRow, not formatRowNoNewline: the latter
 // drops the last byte), we write a RowBinaryWithNamesAndTypes header and the
 // concatenated rows. Restorable with INSERT ... FORMAT RowBinaryWithNamesAndTypes.
-func (s *session) streamRowBinary(ctx context.Context, from, where string, names, types []string, open func() (io.Writer, error)) (uint64, error) {
+func (s *session) streamRowBinary(ctx context.Context, from, where string, names, types []string, rd dataRead, open func() (io.Writer, error)) (uint64, error) {
 	var (
 		res  nativeResult
 		w    io.Writer
@@ -357,7 +392,7 @@ func (s *session) streamRowBinary(ctx context.Context, from, where string, names
 	err := s.client.Do(ctx, ch.Query{
 		Body:     "SELECT formatRow('RowBinary', *) FROM " + from + where,
 		Result:   &res,
-		Settings: dataSettings,
+		Settings: rd.querySettings(),
 		OnResult: func(context.Context, proto.Block) error {
 			if res.rows == 0 {
 				return nil
@@ -381,7 +416,7 @@ func (s *session) streamRowBinary(ctx context.Context, from, where string, names
 				}
 			}
 			rows += uint64(res.rows)
-			return nil
+			return rd.fault
 		},
 	})
 	return rows, err
