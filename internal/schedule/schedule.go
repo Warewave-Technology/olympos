@@ -46,6 +46,9 @@ func Parse(expr, tz string) (Spec, error) {
 	return Spec{sched: s, loc: loc, Expr: expr}, nil
 }
 
+// Location is the spec's time zone.
+func (s Spec) Location() *time.Location { return s.loc }
+
 // Next returns the first activation strictly after t.
 func (s Spec) Next(t time.Time) time.Time { return s.sched.Next(t.In(s.loc)).UTC() }
 

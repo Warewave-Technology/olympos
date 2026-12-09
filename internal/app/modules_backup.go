@@ -36,7 +36,7 @@ func init() {
 		d.Inventory.OnTargetUpsert = append(d.Inventory.OnTargetUpsert, backup.OnTargetUpsert)
 
 		api := &backup.API{DB: d.DB, Log: log, Dialer: d.Gateway, Creds: creds,
-			IngestEnabled: d.Cfg.IngestEnabled()}
+			IngestEnabled: d.Cfg.IngestEnabled(), IngestMaxRunDuration: d.Cfg.Ingest.MaxRunDuration}
 		sched := &backup.Scheduler{DB: d.DB, Log: log.With("loop", "scheduler"), DeadMansSwitchURL: d.Cfg.DeadMansSwitch.URL}
 		blobs := blob.NewResolver(d.DB, d.KV, d.Envelope, d.Cred, blob.WithStorage(storage))
 		worker := &backup.Worker{

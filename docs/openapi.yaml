@@ -484,11 +484,12 @@ paths:
         "200": {description: Job, content: {application/json: {schema: {$ref: "#/components/schemas/BackupJob"}}}}
     patch:
       tags: [backups]
-      summary: Partial update. target_id cannot change. A new credential replaces (and deletes) the old one. Enabling or changing the schedule restarts it from now. engine_options replaces the whole object and is checked like on create (a native ClickHouse job needs the ingest endpoint); a PATCH without engine_options does not re-check the stored ones.
+      summary: Partial update. target_id cannot change. A new credential replaces (and deletes) the old one. Enabling or changing the schedule restarts it from now. engine_options replaces the whole object and is checked like on create (a native ClickHouse job needs the ingest endpoint); a PATCH without engine_options does not re-check the stored ones. restore_test turns restore tests on, changes them or turns them off (null, which cancels a queued test in the same transaction); turning them on or changing their cron or time zone restarts their schedule from now.
       requestBody: {content: {application/json: {schema: {$ref: "#/components/schemas/BackupJobInput"}}}}
       responses:
         "200": {description: Updated, content: {application/json: {schema: {$ref: "#/components/schemas/BackupJob"}}}}
-        "422": {description: "Validation, as on create (fields: engine_options, method, incremental, cron, ...)"}
+        "403": {description: Read but not operate on the job's cluster}
+        "422": {description: "Validation, as on create (fields: engine_options, method, incremental, cron, restore_test, restore_test.*, ...)"}
     delete:
       tags: [backups]
       summary: Delete the job (soft delete; runs and blobs are kept, the job's credential is removed, queued runs fail).
@@ -505,6 +506,33 @@ paths:
       responses:
         "202": {description: Queued, content: {application/json: {schema: {$ref: "#/components/schemas/BackupRun"}}}}
         "409": {description: "A run of this job is already queued or running, or the target is gone. A repair waiting for its not_before does not count."}
+  /backup/jobs/{id}/restore-test/run:
+    parameters: [{$ref: "#/components/parameters/id"}]
+    post:
+      tags: [backups]
+      summary: >-
+        Run test now (docs/design/restore-tests.md): queue a restore test of the job, with operate on its cluster, as the
+        scheduler queues one. The test restores the job's latest original run that has a succeeded copy (a repair's copy
+        included; a dry run never counts). With no such backup the run is recorded as failed (no backup to test) and
+        restore_test.failed is sent. Activity: restore_test.run_now.
+      responses:
+        "202":
+          description: Queued, or failed with no backup to test
+          content: {application/json: {schema: {type: object, properties: {run: {$ref: "#/components/schemas/RestoreTestRun"}}}}}
+        "403": {description: Read but not operate on the job's cluster}
+        "404": {description: Missing, deleted, or outside read scope}
+        "409": {description: "Restore tests are off for this job (restore_test is null), or a test of it is already queued, starting or running"}
+  /backup/jobs/{id}/restore-test/fit:
+    parameters: [{$ref: "#/components/parameters/id"}]
+    get:
+      tags: [backups]
+      summary: >-
+        Whether the job's latest backup fits on a restore runner, with read on the job's cluster. It names no runner (the
+        runner list is admin-only). A hint from what the runners last reported: an enrolled runner that is not revoked,
+        with its disk quota and user namespaces working, and free disk (within its admin cap) for the estimate + 10%.
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/RestoreTestFit"}}}}
+        "404": {description: Missing, deleted, or outside read scope}
   /backup/clusters:
     get:
       tags: [backups]
@@ -993,6 +1021,24 @@ paths:
         "409": {description: Not pending}
 
   # ------------------------------------------------------------ restores
+  /restore-test-runs:
+    get:
+      tags: [backups]
+      summary: Restore test runs of jobs on clusters in read scope, newest first. Runner names are shown.
+      parameters:
+        - {name: job_id, in: query, schema: {type: string, format: uuid}}
+        - {name: status, in: query, schema: {type: string, enum: [queued, starting, running, succeeded, failed, missed, cancelled]}}
+        - {name: limit, in: query, schema: {type: integer, default: 50, maximum: 500}}
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {type: object, properties: {items: {type: array, items: {$ref: "#/components/schemas/RestoreTestRun"}}}}}}}
+        "422": {description: "job_id is not a UUID"}
+  /restore-test-runs/{id}:
+    parameters: [{$ref: "#/components/parameters/id"}]
+    get:
+      tags: [backups]
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/RestoreTestRun"}}}}
+        "404": {description: "Missing, or the caller lacks read on the job's cluster"}
   /restores:
     get:
       tags: [approvals]
@@ -2767,6 +2813,89 @@ components:
         notify_channel_id: {type: [string, "null"]}
         notify_on_success: {type: boolean, description: "Also send backup.succeeded for this job (wizard step 3; default false). Routed like other events; the job's channel overrides the routing."}
         target_rpo_seconds: {type: [integer, "null"], minimum: 60, maximum: 34560000, description: "The job's recovery point objective (scheduled reports, RPO met). null or omitted on create: 1.5 × the longest interval between two activations of the schedule. On PATCH, null goes back to the default and omitted keeps it."}
+        restore_test:
+          description: >-
+            Test restores (docs/design/restore-tests.md), PostgreSQL and ClickHouse jobs only: an object turns them on with
+            that option (omitted fields take their defaults; on PATCH the object replaces the option), null turns them off
+            and cancels a queued test (a running one finishes), omitted keeps them. Needs operate on the job's cluster;
+            backup.job.updated lists restore_test in changed when the option changed. Field errors (422):
+            restore_test (another engine), restore_test.cron, restore_test.timezone, restore_test.databases,
+            restore_test.max_duration_seconds, restore_test.image.
+          oneOf: [{$ref: "#/components/schemas/RestoreTestOptionInput"}, {type: "null"}]
+    RestoreTestOptionInput:
+      type: object
+      additionalProperties: false
+      properties:
+        cron: {type: string, default: "0 4 * * 0", description: "Fires at most once a day on the wall clock of the time zone"}
+        timezone: {type: string, description: "IANA zone; default the job's time zone"}
+        databases: {type: array, items: {type: string}, default: [], description: "Empty: every database of the backup"}
+        max_duration_seconds: {type: integer, minimum: 1800, maximum: 86400, default: 21600, description: "A native ClickHouse job is also capped at ingest.maxRunDuration"}
+        image: {type: [string, "null"], pattern: "^[a-z0-9./:_-]+@sha256:[0-9a-f]{64}$", description: "An image an admin approved for the backup's version line, by digest; null: the line's Olympos image. A test with an image that is not approved fails before it starts."}
+        as_superuser: {type: boolean, default: false, description: "PostgreSQL: restore as the test server's superuser, which also restores roles, owners and privileges (and runs what they call), instead of a non-superuser test user"}
+    RestoreTestOption:
+      type: object
+      properties:
+        cron: {type: string}
+        timezone: {type: string}
+        databases: {type: array, items: {type: string}}
+        max_duration_seconds: {type: integer}
+        image: {type: [string, "null"]}
+        as_superuser: {type: boolean}
+    RestoreTestRunSummary:
+      type: object
+      description: A job's latest restore test
+      properties:
+        id: {type: string, format: uuid}
+        status: {type: string, enum: [queued, starting, running, succeeded, failed, missed, cancelled]}
+        partly_tested: {type: boolean, description: "Succeeded, but something could not be tested on this image (a missing extension or locale)"}
+        trigger: {type: string, enum: [schedule, manual]}
+        scheduled_for: {type: [string, "null"], format: date-time}
+        started_at: {type: [string, "null"], format: date-time}
+        finished_at: {type: [string, "null"], format: date-time}
+        error: {type: string}
+        cleanup_state: {type: string, enum: [none, pending, done, abandoned]}
+        backup_run_id: {type: [string, "null"], format: uuid}
+        backup_started_at: {type: [string, "null"], format: date-time, description: "When the run that wrote the tested copy started (a repair's copy: the repair's): the age of the backup the test proved"}
+        created_at: {type: string, format: date-time}
+    RestoreTestRun:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        job_id: {type: string, format: uuid}
+        cluster_id: {type: string, format: uuid}
+        cluster_name: {type: string}
+        target_namespace: {type: string}
+        target_service: {type: string}
+        engine: {type: string}
+        trigger: {type: string, enum: [schedule, manual]}
+        triggered_by: {type: [string, "null"], format: uuid, description: "Who asked (Run test now); null for the scheduler"}
+        triggered_by_name: {type: string}
+        scheduled_for: {type: [string, "null"], format: date-time}
+        status: {type: string, enum: [queued, starting, running, succeeded, failed, missed, cancelled]}
+        partly_tested: {type: boolean}
+        backup_run_id: {type: [string, "null"], format: uuid, description: "The backup under test, chosen when the test was queued"}
+        copy_run_id: {type: [string, "null"], format: uuid, description: "The run that wrote the copy: the backup run, or one of its repairs"}
+        destination_id: {type: [string, "null"], format: uuid}
+        destination_name: {type: string}
+        backup_started_at: {type: [string, "null"], format: date-time}
+        runner_name: {type: string, description: "The runner it ran on; kept when the runner is removed"}
+        image: {type: string, description: "The image it ran, by digest (set when it starts)"}
+        server_version: {type: string}
+        estimate_bytes: {type: integer, description: "The disk estimate: the copy's size × 4 (PostgreSQL), × 3 (ClickHouse logical), × 1.5 (ClickHouse native)"}
+        started_at: {type: [string, "null"], format: date-time}
+        finished_at: {type: [string, "null"], format: date-time}
+        progress: {type: [object, "null"]}
+        result: {type: [object, "null"], description: "Per database and per table; written without the runner's passwords"}
+        error: {type: string}
+        cleanup: {type: [object, "null"]}
+        cleanup_state: {type: string, enum: [none, pending, done, abandoned]}
+        created_at: {type: string, format: date-time}
+    RestoreTestFit:
+      type: object
+      properties:
+        fits: {type: boolean}
+        estimate_bytes: {type: integer, description: "The disk the restore of the latest backup needs, before the 10% margin; 0 without a backup"}
+        reason: {type: string, description: "Why it does not fit; empty when it fits"}
     BackupJob:
       type: object
       properties:
@@ -2794,6 +2923,8 @@ components:
           items: {$ref: "#/components/schemas/DestinationLastSuccess"}
         estimated_monthly_bytes: {type: integer, description: wire bytes of recent runs × frequency}
         estimated_monthly_cost: {type: [number, "null"], description: "estimated_monthly_bytes / GiB x cluster egress_rate_per_gb (when set)"}
+        restore_test: {oneOf: [{$ref: "#/components/schemas/RestoreTestOption"}, {type: "null"}], description: "The job's restore test option; null: off"}
+        last_restore_test: {oneOf: [{$ref: "#/components/schemas/RestoreTestRunSummary"}, {type: "null"}], description: "The job's latest restore test, also after the option was turned off"}
         created_at: {type: string, format: date-time}
     DestinationLastSuccess:
       type: object

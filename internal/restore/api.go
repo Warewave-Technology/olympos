@@ -61,6 +61,7 @@ func (a *API) Routes(r chi.Router) {
 	r.Post("/restores/{id}/approve", a.approve)
 	r.Post("/restores/{id}/reject", a.reject)
 	r.Post("/restores/{id}/cancel", a.cancel)
+	a.testRoutes(r)
 }
 
 func (a *API) now() time.Time {

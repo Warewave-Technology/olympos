@@ -54,7 +54,12 @@ type Job struct {
 	// TargetRPO is the job's recovery point objective; nil is the default
 	// (DefaultTargetRPO).
 	TargetRPO *time.Duration
-	CreatedAt time.Time
+	// System names a job of Olympos itself (olympos-self); "" for a
+	// user's job.
+	System string
+	// RestoreTest is the job's restore test option; nil when it is off.
+	RestoreTest *RestoreTestOption
+	CreatedAt   time.Time
 }
 
 // DefaultTargetRPO is the recovery point objective of a job that sets none:
@@ -103,7 +108,8 @@ func (j *Job) TargetInfo() TargetInfo {
 const jobSelectBase = `SELECT j.id, j.credential_id, j.destination_id, j.destination_group_id, COALESCE(d.name, g.name, ''),
 	j.engine_options, j.cron, j.timezone, j.retention, j.enabled, j.paused_reason, j.notify_channel_id, j.notify_on_success, j.last_scheduled_for, j.created_at,
 	extract(epoch FROM j.target_rpo)::bigint, t.id, t.cluster_id, c.name, c.labels, c.status, c.transfer_mode, c.egress_rate_per_gb::float8, t.namespace, t.service, t.port,
-	t.port_name, t.engine, t.vault_provider, t.tls_server_name, t.detected_version, t.tls_ok, t.status, t.first_seen_at, t.last_seen_at
+	t.port_name, t.engine, t.vault_provider, t.tls_server_name, t.detected_version, t.tls_ok, t.status, t.first_seen_at, t.last_seen_at,
+	j.system, j.restore_test
 	FROM backup_jobs j JOIN targets t ON t.id = j.target_id JOIN clusters c ON c.id = t.cluster_id
 	LEFT JOIN destinations d ON d.id = j.destination_id LEFT JOIN destination_groups g ON g.id = j.destination_group_id`
 
@@ -111,14 +117,14 @@ const jobSelect = jobSelectBase + ` WHERE j.deleted_at IS NULL`
 
 func scanJob(row pgx.Row) (*Job, error) {
 	var j Job
-	var ret []byte
+	var ret, rt []byte
 	var rpo *int64
 	t := &j.Target
 	if err := row.Scan(&j.ID, &j.CredentialID, &j.DestinationID, &j.DestinationGroupID, &j.DestinationName,
 		&j.EngineOptions, &j.Cron, &j.Timezone, &ret, &j.Enabled, &j.PausedReason, &j.NotifyChannelID, &j.NotifyOnSuccess, &j.LastScheduledFor, &j.CreatedAt,
 		&rpo, &t.ID, &t.ClusterID, &t.ClusterName, &j.ClusterLabels, &j.ClusterStatus, &j.TransferMode, &j.EgressRatePerGB,
 		&t.Namespace, &t.Service, &t.Port, &t.PortName, &t.Engine, &t.VaultProvider, &t.TLSServerName, &t.DetectedVersion,
-		&t.TLSOK, &t.Status, &t.FirstSeenAt, &t.LastSeenAt); err != nil {
+		&t.TLSOK, &t.Status, &t.FirstSeenAt, &t.LastSeenAt, &j.System, &rt); err != nil {
 		return nil, err
 	}
 	if rpo != nil {
@@ -127,6 +133,7 @@ func scanJob(row pgx.Row) (*Job, error) {
 	}
 	j.Retention = DefaultRetention
 	_ = json.Unmarshal(ret, &j.Retention)
+	j.RestoreTest = parseRestoreTest(rt)
 	if len(j.EngineOptions) == 0 {
 		j.EngineOptions = json.RawMessage(`{}`)
 	}
@@ -385,7 +392,11 @@ type JobView struct {
 	DestinationsLastSuccess []DestinationLastSuccess `json:"destinations_last_success"`
 	EstimatedMonthlyBytes   int64                    `json:"estimated_monthly_bytes"`
 	EstimatedMonthlyCost    *float64                 `json:"estimated_monthly_cost"`
-	CreatedAt               time.Time                `json:"created_at"`
+	// RestoreTest is the job's restore test option (null: off);
+	// LastRestoreTest its latest test, whether the option is on or not.
+	RestoreTest     *RestoreTestOption     `json:"restore_test"`
+	LastRestoreTest *RestoreTestRunSummary `json:"last_restore_test"`
+	CreatedAt       time.Time              `json:"created_at"`
 }
 
 // estimateRuns is how many recent runs the transfer estimate averages.
@@ -410,7 +421,7 @@ func MonthlyEstimate(avgWireBytes float64, spec schedule.Spec, now time.Time) in
 func (j *Job) View(ctx context.Context, q store.Querier, creds *Credentials, now time.Time) (*JobView, error) {
 	v := &JobView{ID: j.ID, Target: j.Target, Engine: j.Target.Engine, EngineOptions: j.EngineOptions, Cron: j.Cron, Timezone: j.Timezone,
 		Retention: j.Retention, Enabled: j.Enabled, PausedReason: j.PausedReason, NotifyChannelID: j.NotifyChannelID, NotifyOnSuccess: j.NotifyOnSuccess, CreatedAt: j.CreatedAt,
-		EffectiveTargetRPOSeconds: int64(j.EffectiveTargetRPO() / time.Second)}
+		EffectiveTargetRPOSeconds: int64(j.EffectiveTargetRPO() / time.Second), RestoreTest: j.RestoreTest}
 	if j.TargetRPO != nil {
 		sec := int64(*j.TargetRPO / time.Second)
 		v.TargetRPOSeconds = &sec
@@ -449,6 +460,9 @@ func (j *Job) View(ctx context.Context, q store.Querier, creds *Credentials, now
 		}
 	}
 	v.LastRun = last
+	if v.LastRestoreTest, err = lastRestoreTest(ctx, q, j.ID); err != nil {
+		return nil, fmt.Errorf("last restore test: %w", err)
+	}
 	if v.DestinationsLastSuccess, err = destinationsLastSuccess(ctx, q, j.ID); err != nil {
 		return nil, fmt.Errorf("destinations last success: %w", err)
 	}
