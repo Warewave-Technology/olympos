@@ -42,8 +42,10 @@ All notable changes to this project are documented here. The format follows
   the schedule (weekly by default), the time zone, the maximum duration, all or some databases, the image (a
   choice only when an admin approved more than one for the backup's version line, or the job is pinned to one),
   *Restore as a superuser* for PostgreSQL, and whether the latest backup fits on a restore runner. *Backups ›
-  Jobs* has a *Restore test* column with the last test's result, why it failed or was partly tested, or when it
-  ran and how old its backup was, and *Run test now* next to *Run now*. The badge opens the job's test history
+  Jobs* has a *Restore test* column with the last test's result, why it failed, was missed or was partly tested,
+  or when it ran and how old its backup was when it started, *Cleanup pending* while the data of any test of the
+  job may still be on a runner (`last_restore_test.cleanup_pending`), and *Run test now* next to *Run now*
+  (disabled, saying why, for a paused or disabled job). The badge opens the job's test history
   (*Backups › Restore tests*), where each test opens its result: the backup and its age, the runner and the
   image, the five steps, every database and table with its rows, the notes, what was left out and the removal.
   Events of a test link to its result. *Settings › Restore runners* names each pending cleanup, with a link to

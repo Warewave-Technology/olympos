@@ -498,8 +498,9 @@ functions call. The server has no network, but that code runs.
 ### Run test now
 
 **Run test now** queues a test at once. It sits next to *Run now* on *Backups › Jobs*, for a job with tests on,
-and in the header of the job's test history. It is disabled while a test of the job is queued or running. When
-the test cannot be queued, the message says why.
+and in the header of the job's test history. It is disabled, and its tooltip says why, while a test of the job is
+queued or running and while the job is paused or disabled (its test would not run). When the test cannot be
+queued, the message says why.
 
 Through the API, `POST /api/v1/backup/jobs/{id}/restore-test/run` answers `202` with the run (activity
 `restore_test.run_now`), and `409` when:
@@ -558,16 +559,19 @@ test server gets half the runner's memory, at most 8 GiB). The restore's own err
 
 **The *Restore test* column** of *Backups › Jobs* shows each job's latest test:
 
-- its badge, under which a failed or partly tested test says why in one line, and any other test when it ran
-  and the age of the backup it tested (*backup 26 h old*);
-- *Cleanup pending* or *Cleanup abandoned* next to it while the test's data may still be on a runner
-  ([Cleanup](#cleanup));
+- its badge, under which a failed, missed or partly tested test says why in one line, and any other test when it
+  ran and the age of the backup it tested (*backup 26 h old*; a test that never started has none). A long line is
+  cut; hover it for the whole line;
+- *Cleanup pending* next to it while the data of a test of the job, this one or an older one, may still be on a
+  runner (a newer test does not clear it), and *Cleanup abandoned* when the latest test's runner was revoked
+  first ([Cleanup](#cleanup));
 - *Not tested yet* for a job with tests on and no test so far, *Off* for a job with tests off (with a *History*
   link when it had tests before), and *Not available for Vault* or *Not available for Olympos's own backup*.
 
 The badge opens the job's **test history** (*Backups › Restore tests · <job>*, at
 `/backups/restore-tests?job=<id>`): every test of the job, newest first, with when it ran, its trigger (who ran it
-by hand), its result and why, the age of the backup it tested, the runner and the duration. It refreshes while a
+by hand), its result and why, the age of the backup it tested (*—* for a test that never started), the runner and
+the duration. It refreshes while a
 test is queued or running. Click a test to open its **result**; the address then names the test too
 (`&run=<id>`), so a link to a result can be shared. Without `job`, the page lists the latest 100 tests of every job
 you can see.
@@ -586,7 +590,7 @@ you can see.
 **A test's result** shows:
 
 - when it ran and its badge; how long it took; the backup it tested, when that backup was taken and how old it
-  was; the destination it was read from; the runner; and the image, as the engine, the server version and the
+  was when the test started; the destination it was read from; the runner; and the image, as the engine, the server version and the
   start of its digest;
 - five steps, each done, failed, skipped or still to come: *Server started*, *Backup verified*, *Restored*, *Rows
   match* (ClickHouse) or *Tables readable* (PostgreSQL), and *Server removed*. The failed step is the one the
@@ -644,7 +648,9 @@ revoked first, the state is `abandoned`, with `restore_test.cleanup_abandoned`: 
 VM until you [wipe or destroy it](install-runner.md#9-revoke-and-wipe-a-runner).
 
 A pending or abandoned cleanup shows as *Cleanup pending* or *Cleanup abandoned* next to the test's badge, in the
-*Restore test* column, the history and the result, whose *Removal* box says what is left. On *Settings › Restore
+*Restore test* column, the history and the result, whose *Removal* box says what is left. The column shows
+*Cleanup pending* for the job: also when a newer test of the job is queued, running or done
+(`last_restore_test.cleanup_pending`). On *Settings › Restore
 runners* (admins), a runner's *Cleanup pending* lists each test whose data it still holds, by job and time, linked
 to its result; *Revoke* lists them the same way before it confirms.
 
