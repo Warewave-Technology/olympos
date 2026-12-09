@@ -93,3 +93,26 @@ func TestSaveServer(t *testing.T) {
 		t.Fatalf("%q %+v %v", b, c, err)
 	}
 }
+
+func TestSaveServerKeepsMode(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "runner.yaml")
+	if err := os.WriteFile(p, []byte("# c\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(p, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveServer(p, "gw.test:8443"); err != nil {
+		t.Fatal(err)
+	}
+	if fi, _ := os.Stat(p); fi.Mode().Perm() != 0o640 {
+		t.Fatalf("mode = %v, want 0640", fi.Mode().Perm())
+	}
+	q := filepath.Join(t.TempDir(), "new.yaml")
+	if err := SaveServer(q, "gw.test:8443"); err != nil {
+		t.Fatal(err)
+	}
+	if fi, _ := os.Stat(q); fi.Mode().Perm() != 0o640 {
+		t.Fatalf("new file mode = %v, want 0640", fi.Mode().Perm())
+	}
+}

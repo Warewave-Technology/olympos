@@ -37,3 +37,17 @@ func TestReadTokenRefusesTerminal(t *testing.T) {
 		t.Fatalf("readToken = %v", err)
 	}
 }
+
+func TestEnrollRefusesRoot(t *testing.T) {
+	old := geteuid
+	t.Cleanup(func() { geteuid = old })
+	geteuid = func() int { return 0 }
+	err := enrollCmd([]string{"--server", "gw.test:8443", "--ca", "Zm9v"})
+	if err == nil || !strings.Contains(err.Error(), "sudo -u olympos-runner") {
+		t.Fatalf("enroll as root: err = %v, want the sudo -u hint", err)
+	}
+	geteuid = func() int { return 1000 }
+	if err := refuseRoot(geteuid()); err != nil {
+		t.Fatalf("non-root refused: %v", err)
+	}
+}

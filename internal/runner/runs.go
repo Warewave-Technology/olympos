@@ -5,12 +5,14 @@ import (
 	"crypto/hpke"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -168,7 +170,11 @@ func (r *Runs) Hello(ctx context.Context) (*pb.RunnerHello, error) {
 	info, err := r.docker.Info(ictx)
 	cancel()
 	if err != nil {
-		r.log.Warn("cannot reach Docker", "err", err)
+		if errors.Is(err, fs.ErrPermission) || strings.Contains(err.Error(), "permission denied") {
+			r.log.Warn("cannot reach Docker: permission denied on the Docker socket; add the runner to the docker group: usermod -aG docker olympos-runner && systemctl restart olympos-runner", "err", err)
+		} else {
+			r.log.Warn("cannot reach Docker", "err", err)
+		}
 	} else {
 		h.DockerVersion, h.Cpus, h.MemoryBytes, h.DockerUserns = info.ServerVersion, int32(info.NCPU), info.MemTotal, info.UsernsRemap
 		h.QuotaOk = r.ensureQuota(ctx)

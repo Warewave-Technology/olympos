@@ -173,6 +173,9 @@ func enrollCmd(args []string) error {
 	if *server == "" || *ca == "" {
 		return usageErr(fs, "--server and --ca are required")
 	}
+	if err := refuseRoot(geteuid()); err != nil {
+		return err
+	}
 	caPEM, err := base64.StdEncoding.DecodeString(strings.TrimSpace(*ca))
 	if err != nil {
 		return fmt.Errorf("--ca is not base64: %w", err)
@@ -245,4 +248,17 @@ func parseToken(r io.Reader) (string, error) {
 		return "", errors.New("no install token on standard input; " + tokenHelp)
 	}
 	return token, nil
+}
+
+// geteuid is a seam for the root check in tests.
+var geteuid = os.Geteuid
+
+// refuseRoot stops an enrollment as root: the identity and runner.yaml
+// would be root-owned and the service (User=olympos-runner) could not read
+// them.
+func refuseRoot(euid int) error {
+	if euid == 0 {
+		return errors.New("run it as the runner's user: sudo -u olympos-runner olympos-runner enroll ...")
+	}
+	return nil
 }

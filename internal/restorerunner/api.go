@@ -316,7 +316,7 @@ func (a *API) installCommand(token string) string {
 	}
 	ca := base64.StdEncoding.EncodeToString(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: a.CA.Cert.Raw}))
 	return "apt install ./olympos-runner_" + debVersion(v) + "-1_$(dpkg --print-architecture).deb\n" +
-		"olympos-runner enroll --server " + a.GatewayURL + " --ca " + ca + " <<< '" + token + "'"
+		"sudo -u olympos-runner olympos-runner enroll --server " + a.GatewayURL + " --ca " + ca + " <<< '" + token + "'"
 }
 
 // runnerState locks the runner's row and returns its status.

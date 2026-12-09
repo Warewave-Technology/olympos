@@ -15,13 +15,19 @@ chmod 0640 /etc/olympos-runner/runner.yaml
 # The runner drives Docker through its socket. That access is root on this VM.
 if getent group docker >/dev/null; then
   usermod -aG docker olympos-runner || true
+else
+  echo "WARNING: there is no docker group yet. Install Docker, then:"
+  echo "  usermod -aG docker olympos-runner && systemctl restart olympos-runner"
 fi
 cat <<'MSG'
 olympos-runner installed. Before you enroll it, check that Docker runs with
-userns-remap and that its data root is on an XFS filesystem mounted with
-pquota: the runner refuses to start a server otherwise
+userns-remap and that Docker's data root is on an XFS filesystem mounted
+with pquota (the run volumes live there): the runner refuses to start a
+server otherwise
 (https://github.com/Warewave-Technology/olympos/blob/main/docs/install-runner.md).
-Then run the install command shown in Olympos, and:
+Then run the install command shown in Olympos. It enrolls as the runner's
+user (it refuses root): sudo -u olympos-runner olympos-runner enroll ...
+and then:
   sudo systemctl enable --now olympos-runner
 MSG
 if [ -d /run/systemd/system ]; then

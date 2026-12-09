@@ -676,7 +676,7 @@ paths:
       tags: [settings]
       summary: >-
         Add a restore runner (admin with scope all). Returns the one-time install command: the package for the VM's
-        architecture, then `olympos-runner enroll --server <agentGatewayURL> --ca <base64 PEM of the internal CA>
+        architecture, then `sudo -u olympos-runner olympos-runner enroll --server <agentGatewayURL> --ca <base64 PEM of the internal CA>
         <<< '<token>'`. The token (olyr_…, 1 h) is read from standard input, is shown only here, and only its hash is
         stored. Activity: restore_runner.created.
       requestBody:

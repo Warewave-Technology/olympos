@@ -2,9 +2,9 @@
 # Installed by the .deb/.rpm packages; see docs/install-runner.md. Overrides
 # belong in `systemctl edit olympos-runner`.
 #
-# SECURITY: SupplementaryGroups=docker is root on this VM. Whoever can talk
-# to the Docker socket can start a privileged container and read the whole
-# host. Run the runner only on a VM that is dedicated to it, with Docker in
+# SECURITY: membership of the docker group (postinstall adds the runner
+# user when the group exists) is root on this VM. Whoever can talk to the
+# Docker socket can start a privileged container and read the whole host. Run the runner only on a VM that is dedicated to it, with Docker in
 # userns-remap mode (the runner refuses to start a server otherwise).
 [Unit]
 Description=Olympos restore runner
@@ -16,7 +16,6 @@ After=network-online.target docker.service
 Type=simple
 User=olympos-runner
 Group=olympos-runner
-SupplementaryGroups=docker
 ExecStart=/usr/bin/olympos-runner run -config /etc/olympos-runner/runner.yaml
 Restart=on-failure
 RestartSec=5s

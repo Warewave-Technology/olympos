@@ -268,7 +268,7 @@ func TestRunnersAPIAdminOnly(t *testing.T) {
 	cmd := created.Command
 	for _, want := range []string{
 		"apt install ./olympos-runner_0.6.0~rc.1-1_$(dpkg --print-architecture).deb\n",
-		"olympos-runner enroll --server gw.test:8443 --ca ",
+		"sudo -u olympos-runner olympos-runner enroll --server gw.test:8443 --ca ",
 		" <<< 'olyr_",
 	} {
 		if !strings.Contains(cmd, want) {

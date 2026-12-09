@@ -11,8 +11,10 @@ server: ""
 # The internal CA that signed the gateway's certificate.
 # caFile: /etc/olympos-runner/ca.crt
 
-# Volumes and secrets of the runs. Put it on the XFS filesystem (pquota)
-# that holds Docker's data root.
+# Sockets, secrets and templates of the runs: small files, so any
+# filesystem works. The XFS filesystem with pquota is Docker's data root
+# (where the run volumes live), not this directory. The service may write
+# only below /var/lib/olympos-runner.
 # dataDir: /var/lib/olympos-runner/runs
 
 # The runner's key and certificate.

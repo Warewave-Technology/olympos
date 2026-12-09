@@ -168,5 +168,11 @@ func SaveServer(path, server string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	return writeFileAtomic(path, b, 0o644)
+	// Keep the mode of an existing file (0640 from the package); a new one
+	// is group-readable only.
+	mode := os.FileMode(0o640)
+	if fi, err := os.Stat(path); err == nil {
+		mode = fi.Mode().Perm()
+	}
+	return writeFileAtomic(path, b, mode)
 }
