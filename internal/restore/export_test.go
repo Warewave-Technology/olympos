@@ -4,6 +4,8 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+
+	"github.com/Warewave-Technology/olympos/internal/backup"
 )
 
 // UnregisterInspectorForTest removes engine's inspector until t ends.
@@ -24,4 +26,18 @@ func UnregisterInspectorForTest(t *testing.T, engine string) {
 func MarkInFlightForTest(x *Executor, id uuid.UUID) func() {
 	x.track(id)
 	return func() { x.untrack(id) }
+}
+
+// SetRestorerForTest makes w restore with what f returns for an engine
+// instead of the registered restorer (an end-to-end test wraps the real
+// engine to look at the test server before it is removed).
+func (w *TestWorker) SetRestorerForTest(f func(engine string) (backup.Restorer, bool)) {
+	w.restorerFor = f
+}
+
+// SetInspectorForTest makes w check the fresh test server with what f
+// returns for an engine instead of the registered inspector (this
+// package's tests register fakes).
+func (w *TestWorker) SetInspectorForTest(f func(engine string) (TargetInspector, bool)) {
+	w.inspectorFor = f
 }
