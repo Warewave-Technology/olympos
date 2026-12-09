@@ -100,6 +100,10 @@ const (
 	RestoreRunnerOnline    = "restore_runner.online"
 	RestoreRunnerDuplicate = "restore_runner.duplicate_connection"
 
+	// Restore tests (docs/design/restore-tests.md). restore_test.failed
+	// goes wherever backup.failed goes (migration 00044).
+	RestoreTestFailed = "restore_test.failed"
+
 	// ReportDelivery is not in the catalog and never routed: it is the work
 	// of delivering one report run to one channel, done by a Handler.
 	ReportDelivery = "report.delivery"
@@ -118,6 +122,7 @@ var Catalog = []string{
 	UserDisabled, UserEnabled, UserUnlocked, UserStale, UserRecoveryCodesRegenerated, UserRecoveryCodeUsed, AuthModeChanged,
 	ReportArchiveFailed, ReportVerificationFailed, ReportScopeRefused, ReportSent, ReportFailed, SMTPConfigChanged,
 	RestoreRunnerOffline, RestoreRunnerOnline, RestoreRunnerDuplicate,
+	RestoreTestFailed,
 }
 
 // Event is what modules emit. Payload MUST NOT contain secret values;

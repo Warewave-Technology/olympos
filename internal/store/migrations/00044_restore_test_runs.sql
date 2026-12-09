@@ -39,6 +39,8 @@ CREATE UNIQUE INDEX restore_test_runs_sched ON restore_test_runs (job_id, schedu
 CREATE UNIQUE INDEX restore_test_runs_active ON restore_test_runs (job_id) WHERE status IN ('queued','starting','running');
 CREATE INDEX restore_test_runs_cleanup ON restore_test_runs (runner_id) WHERE cleanup_state = 'pending';
 CREATE INDEX restore_test_runs_status ON restore_test_runs (status, created_at);
+-- A job's runs, newest first: its history, its last test, and the cascade.
+CREATE INDEX restore_test_runs_job ON restore_test_runs (job_id, created_at DESC);
 
 -- The failure events go wherever backup.failed goes.
 INSERT INTO notification_routes (event_type, channel_id)
@@ -53,5 +55,6 @@ INSERT INTO notification_routes (event_type, channel_id)
 
 -- +goose Down
 DELETE FROM notification_routes WHERE event_type LIKE 'restore_test.%';
+DROP INDEX restore_test_runs_job;
 DROP TABLE restore_test_runs;
 ALTER TABLE backup_jobs DROP COLUMN restore_test;

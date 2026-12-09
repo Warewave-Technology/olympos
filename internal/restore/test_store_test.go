@@ -1,0 +1,236 @@
+package restore
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/Warewave-Technology/olympos/internal/notify"
+	"github.com/Warewave-Technology/olympos/internal/store"
+	"github.com/Warewave-Technology/olympos/internal/targetid"
+	"github.com/Warewave-Technology/olympos/internal/testutil"
+)
+
+func TestEstimateBytes(t *testing.T) {
+	for _, c := range []struct {
+		engine string
+		native bool
+		want   int64
+	}{
+		{"postgresql", false, 4000},
+		{"clickhouse", false, 3000},
+		{"clickhouse", true, 1500},
+	} {
+		if got := estimateBytes(c.engine, c.native, 1000); got != c.want {
+			t.Errorf("%s native=%v: %d, want %d", c.engine, c.native, got, c.want)
+		}
+	}
+}
+
+// testFixture is a PostgreSQL job on a prod cluster writing to two
+// destinations.
+type testFixture struct {
+	t       *testing.T
+	db      *store.DB
+	job     uuid.UUID
+	a, b    uuid.UUID // destinations
+	channel uuid.UUID
+}
+
+func newTestFixture(t *testing.T) *testFixture {
+	f := &testFixture{t: t, db: testutil.DB(t)}
+	var cluster uuid.UUID
+	f.scan(&cluster, `INSERT INTO clusters (name, labels, status, last_seen_at) VALUES ('prod', '{"env":"prod"}', 'online', now()) RETURNING id`)
+	target := targetid.Compute(cluster.String(), "shop", "orders-pg", 5432)
+	f.exec(`INSERT INTO targets (id, cluster_id, namespace, service, port, engine) VALUES ($1, $2, 'shop', 'orders-pg', 5432, 'postgresql')`, target, cluster)
+	f.scan(&f.a, `INSERT INTO destinations (name, account, container, prefix, auth) VALUES ('a', 'acct', 'a', 'p', 'managed_identity') RETURNING id`)
+	f.scan(&f.b, `INSERT INTO destinations (name, account, container, prefix, auth) VALUES ('b', 'acct', 'b', 'p', 'managed_identity') RETURNING id`)
+	f.scan(&f.channel, `INSERT INTO notification_channels (slack_channel_id, name) VALUES ('C1', 'backups') RETURNING id`)
+	f.scan(&f.job, `INSERT INTO backup_jobs (target_id, destination_id, cron, timezone, notify_channel_id, restore_test)
+		VALUES ($1, $2, '0 2 * * *', 'UTC', $3, '{"cron":"0 4 * * 0","timezone":"UTC","databases":[],"max_duration_seconds":21600}') RETURNING id`,
+		target, f.a, f.channel)
+	return f
+}
+
+func (f *testFixture) exec(sql string, args ...any) {
+	f.t.Helper()
+	if _, err := f.db.Exec(context.Background(), sql, args...); err != nil {
+		f.t.Fatalf("%s: %v", sql, err)
+	}
+}
+
+func (f *testFixture) scan(dst any, sql string, args ...any) {
+	f.t.Helper()
+	if err := f.db.QueryRow(context.Background(), sql, args...).Scan(dst); err != nil {
+		f.t.Fatalf("%s: %v", sql, err)
+	}
+}
+
+type testCopy struct {
+	dest   uuid.UUID
+	status string
+	bytes  int64
+}
+
+// run inserts a finished run of the job that started ago before now.
+func (f *testFixture) run(ago time.Duration, status, trigger string, repairOf *uuid.UUID, copies ...testCopy) uuid.UUID {
+	f.t.Helper()
+	id := uuid.New()
+	var dests []uuid.UUID
+	for _, c := range copies {
+		dests = append(dests, c.dest)
+	}
+	started := time.Now().Add(-ago)
+	f.exec(`INSERT INTO backup_runs (id, job_id, trigger, status, started_at, finished_at, blob_path, sha256, bytes, repair_of, destination_ids)
+		VALUES ($1, $2, $3, $4, $5, $5, '', '', 1, $6, $7)`, id, f.job, trigger, status, started, repairOf, dests)
+	for _, c := range copies {
+		blob := ""
+		if c.status == "succeeded" {
+			blob = "p/" + id.String() + "-" + c.dest.String() + ".zip"
+		}
+		f.exec(`INSERT INTO backup_run_copies (run_id, destination_id, status, blob_path, bytes, sha256, tier) VALUES ($1, $2, $3, $4, $5, 'sum', 'daily')`,
+			id, c.dest, c.status, blob, c.bytes)
+	}
+	return id
+}
+
+// Review Focus 5: the test runs on the latest copy that has a succeeded
+// entry, a repair's copy included, and never on a dry run or a failed run.
+func TestPicksLatestRestorableCopy(t *testing.T) {
+	f := newTestFixture(t)
+	ctx := context.Background()
+	if _, _, err := latestRestorableCopy(ctx, f.db, f.job); !errors.Is(err, ErrNoBackupToTest) {
+		t.Fatalf("no runs: %v", err)
+	}
+	f.run(72*time.Hour, "succeeded", "manual", nil, testCopy{f.a, "succeeded", 100})
+	partial := f.run(48*time.Hour, "partial", "schedule", nil, testCopy{f.a, "failed", 0}, testCopy{f.b, "succeeded", 200})
+	repaired := f.run(24*time.Hour, "partial", "schedule", nil, testCopy{f.a, "failed", 0})
+
+	// The latest run has no succeeded copy yet: the older partial run's one
+	// succeeded copy.
+	src, n, err := latestRestorableCopy(ctx, f.db, f.job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if src.RunID != partial || src.CopyRunID != partial || src.DestinationID != f.b || n != 200 {
+		t.Fatalf("a partial run with one succeeded copy: %+v %d", src, n)
+	}
+
+	// Its repair wrote the copy; a newer dry run and a newer failed run
+	// do not count.
+	repair := f.run(23*time.Hour, "succeeded", "schedule", &repaired, testCopy{f.a, "succeeded", 300})
+	f.run(time.Hour, "succeeded", "test", nil, testCopy{f.a, "succeeded", 5})
+	f.run(30*time.Minute, "failed", "schedule", nil, testCopy{f.a, "failed", 0})
+	src, n, err = latestRestorableCopy(ctx, f.db, f.job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if src.RunID != repaired || src.CopyRunID != repair || src.DestinationID != f.a || n != 300 {
+		t.Fatalf("a repair's copy of the latest partial run: %+v %d (want run %s copy %s)", src, n, repaired, repair)
+	}
+}
+
+// With no restorable copy, a test is recorded as failed ("no backup to
+// test") and sends restore_test.failed, once.
+func TestNoBackupToTest(t *testing.T) {
+	f := newTestFixture(t)
+	ctx := context.Background()
+	f.run(2*time.Hour, "succeeded", "test", nil, testCopy{f.a, "succeeded", 5})
+	f.run(time.Hour, "failed", "schedule", nil, testCopy{f.a, "failed", 0})
+	var id uuid.UUID
+	err := store.Tx(ctx, f.db, func(tx pgx.Tx) error {
+		var err error
+		id, err = QueueTestRun(ctx, tx, f.job, "manual", nil, nil)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var status, msg, trigger string
+	var finished *time.Time
+	var backupRun *uuid.UUID
+	f.scan(&status, `SELECT status FROM restore_test_runs WHERE id = $1`, id)
+	f.scan(&msg, `SELECT error FROM restore_test_runs WHERE id = $1`, id)
+	f.scan(&trigger, `SELECT trigger FROM restore_test_runs WHERE id = $1`, id)
+	f.scan(&finished, `SELECT finished_at FROM restore_test_runs WHERE id = $1`, id)
+	f.scan(&backupRun, `SELECT backup_run_id FROM restore_test_runs WHERE id = $1`, id)
+	if status != "failed" || msg != "no backup to test" || trigger != "manual" || finished == nil || backupRun != nil {
+		t.Fatalf("run: %s %q %s %v %v", status, msg, trigger, finished, backupRun)
+	}
+	rows, err := f.db.Query(ctx, `SELECT channel_id, payload FROM outbox WHERE event_type = $1`, notify.RestoreTestFailed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	n := 0
+	for rows.Next() {
+		n++
+		var ch *uuid.UUID
+		var raw []byte
+		if err := rows.Scan(&ch, &raw); err != nil {
+			t.Fatal(err)
+		}
+		var p struct {
+			Title  string
+			Fields map[string]string
+			RunID  string `json:"restore_test_run_id"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		if ch == nil || *ch != f.channel || p.Fields["reason"] != "no backup to test" || p.Fields["target"] != "shop/orders-pg" ||
+			p.Fields["cluster"] != "prod" || p.RunID != id.String() {
+			t.Errorf("event: %v %s", ch, raw)
+		}
+	}
+	if n != 1 {
+		t.Fatalf("%d restore_test.failed events", n)
+	}
+	var others int
+	f.scan(&others, `SELECT count(*) FROM outbox WHERE event_type LIKE 'restore.%'`)
+	if others != 0 {
+		t.Fatalf("%d restore.* events for a test", others)
+	}
+}
+
+// A queued test records the copy it tests and its disk estimate; a job has
+// one active test.
+func TestQueueTestRun(t *testing.T) {
+	f := newTestFixture(t)
+	ctx := context.Background()
+	run := f.run(time.Hour, "succeeded", "schedule", nil, testCopy{f.a, "succeeded", 1000})
+	by := uuid.New()
+	f.exec(`INSERT INTO principals (id, tenant_id, object_id, upn_snapshot, display_name_snapshot, user_type, account_enabled)
+		VALUES ($1, $2, $3, 'ada@contoso.com', 'ada', 'Member', true)`, by, uuid.NewString(), uuid.NewString())
+	at := time.Date(2026, 12, 6, 4, 0, 0, 0, time.UTC)
+	var id uuid.UUID
+	if err := store.Tx(ctx, f.db, func(tx pgx.Tx) error {
+		var err error
+		id, err = QueueTestRun(ctx, tx, f.job, "schedule", &at, &by)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var status, trigger string
+	var backupRun, copyRun, dest, triggeredBy *uuid.UUID
+	var sched *time.Time
+	var estimate int64
+	if err := f.db.QueryRow(ctx, `SELECT status, trigger, backup_run_id, copy_run_id, destination_id, triggered_by, scheduled_for, estimate_bytes
+		FROM restore_test_runs WHERE id = $1`, id).Scan(&status, &trigger, &backupRun, &copyRun, &dest, &triggeredBy, &sched, &estimate); err != nil {
+		t.Fatal(err)
+	}
+	if status != "queued" || trigger != "schedule" || backupRun == nil || *backupRun != run || copyRun == nil || *copyRun != run ||
+		dest == nil || *dest != f.a || triggeredBy == nil || *triggeredBy != by || sched == nil || !sched.Equal(at) || estimate != 4000 {
+		t.Fatalf("queued: %s %s %v %v %v %v %v %d", status, trigger, backupRun, copyRun, dest, triggeredBy, sched, estimate)
+	}
+	err := store.Tx(ctx, f.db, func(tx pgx.Tx) error {
+		_, err := QueueTestRun(ctx, tx, f.job, "manual", nil, nil)
+		return err
+	})
+	if !errors.Is(err, ErrTestActive) {
+		t.Fatalf("a second active test: %v", err)
+	}
+}

@@ -81,6 +81,8 @@ var descriptions = map[string]string{
 	RestoreRunnerOffline:   "A restore runner has been offline for 5 minutes (configurable: restoreRunners.offlineAlertAfter).",
 	RestoreRunnerOnline:    "A restore runner is back online after a restore_runner.offline alert.",
 	RestoreRunnerDuplicate: "A second connection with a restore runner's identity, from another host, was refused while the runner was connected: its certificate may have been copied (at most one message per runner and 30 minutes).",
+
+	RestoreTestFailed: "A restore test of a backup job failed: the latest backup did not restore into a throwaway server on a restore runner, a check of what was restored failed, or there was no backup to test.",
 }
 
 // IsOptIn reports whether an event type is opt-in.

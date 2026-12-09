@@ -1,0 +1,159 @@
+package restore
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/Warewave-Technology/olympos/internal/backup"
+	"github.com/Warewave-Technology/olympos/internal/notify"
+	"github.com/Warewave-Technology/olympos/internal/store"
+)
+
+// Restore tests (docs/design/restore-tests.md › A test run): queueing a
+// test, the copy it tests, and its disk estimate.
+
+// Triggers of a restore test run.
+const (
+	TestTriggerSchedule = "schedule"
+	TestTriggerManual   = "manual"
+)
+
+// ErrNoBackupToTest: the job has no copy a test can restore.
+var ErrNoBackupToTest = errors.New("no backup to test")
+
+// ErrTestActive: the job already has a queued, starting or running test
+// (restore_test_runs_active).
+var ErrTestActive = errors.New("a restore test of this job is already queued or running")
+
+// latestCandidates bounds how many of a job's latest runs are looked at for
+// a restorable copy: a succeeded or partial run almost always has one.
+const latestCandidates = 50
+
+// latestRestorableCopy picks the copy a test of the job restores (Review
+// Focus 5): the latest original run, succeeded or partial, that has a
+// succeeded copy, a repair's copy included, chosen as the run's restore
+// guide offers it by default (backup.FindRestoreSource). A dry run or a
+// failed run never counts. It also returns the copy's size, the base of the
+// disk estimate. ErrNoBackupToTest when there is none.
+func latestRestorableCopy(ctx context.Context, q store.Querier, jobID uuid.UUID) (*backup.RestoreSource, int64, error) {
+	rows, err := q.Query(ctx, `SELECT id FROM backup_runs WHERE job_id = $1 AND repair_of IS NULL AND trigger <> 'test'
+		AND status IN ('succeeded', 'partial') ORDER BY COALESCE(started_at, created_at) DESC, created_at DESC LIMIT $2`, jobID, latestCandidates)
+	if err != nil {
+		return nil, 0, err
+	}
+	var ids []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, 0, err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	for _, id := range ids {
+		src, err := backup.FindRestoreSource(ctx, q, id, nil)
+		if errors.Is(err, backup.ErrNotRestorable) {
+			continue
+		}
+		if err != nil {
+			return nil, 0, err
+		}
+		// A run from before destination groups has no copy row: its own
+		// size is the copy's.
+		var n int64
+		if err := q.QueryRow(ctx, `SELECT COALESCE((SELECT bytes FROM backup_run_copies WHERE run_id = $1 AND destination_id = $2),
+			(SELECT bytes FROM backup_runs WHERE id = $1), 0)`, src.CopyRunID, src.DestinationID).Scan(&n); err != nil {
+			return nil, 0, err
+		}
+		return src, n, nil
+	}
+	return nil, 0, ErrNoBackupToTest
+}
+
+// estimateBytes is the disk a restore of a copy of copyBytes needs on a
+// runner: the copy's size × 4 for PostgreSQL (a compressed dump restores
+// into tables and indexes), × 3 for a logical ClickHouse backup, × 1.5 for
+// a native one (its parts restore as they are).
+func estimateBytes(engine string, native bool, copyBytes int64) int64 {
+	switch {
+	case engine == "clickhouse" && native:
+		return copyBytes * 3 / 2
+	case engine == "clickhouse":
+		return copyBytes * 3
+	default:
+		return copyBytes * 4
+	}
+}
+
+// copyIsNative reports whether runID is a native ClickHouse run (it
+// recorded objects).
+func copyIsNative(ctx context.Context, q store.Querier, runID uuid.UUID) (bool, error) {
+	var native bool
+	err := q.QueryRow(ctx, `SELECT objects IS NOT NULL FROM backup_runs WHERE id = $1`, runID).Scan(&native)
+	return native, err
+}
+
+// QueueTestRun queues a restore test of the job, in the caller's
+// transaction (the scheduler's or Run test now's). It records the copy the
+// test restores and the disk estimate. With no copy to test, the run is
+// recorded as failed ("no backup to test") and restore_test.failed is sent.
+// A job with an active test is ErrTestActive. by is who asked (nil for the
+// scheduler); scheduledFor is the activation of a scheduled test.
+func QueueTestRun(ctx context.Context, q store.Querier, jobID uuid.UUID, trigger string, scheduledFor *time.Time, by *uuid.UUID) (uuid.UUID, error) {
+	var engine, cluster, ns, svc string
+	var channel *uuid.UUID
+	if err := q.QueryRow(ctx, `SELECT t.engine, c.name, t.namespace, t.service, j.notify_channel_id
+		FROM backup_jobs j JOIN targets t ON t.id = j.target_id JOIN clusters c ON c.id = t.cluster_id WHERE j.id = $1`, jobID).
+		Scan(&engine, &cluster, &ns, &svc, &channel); err != nil {
+		return uuid.Nil, store.NotFound(err)
+	}
+	src, copyBytes, err := latestRestorableCopy(ctx, q, jobID)
+	if errors.Is(err, ErrNoBackupToTest) {
+		var id uuid.UUID
+		if err := q.QueryRow(ctx, `INSERT INTO restore_test_runs (job_id, scheduled_for, trigger, triggered_by, status, error, finished_at)
+			VALUES ($1, $2, $3, $4, 'failed', $5, now()) RETURNING id`, jobID, scheduledFor, trigger, by, ErrNoBackupToTest.Error()).Scan(&id); err != nil {
+			return uuid.Nil, activeErr(err)
+		}
+		subject := ns + "/" + svc
+		ev := notify.Event{Type: notify.RestoreTestFailed, Key: notify.RestoreTestFailed + ":" + id.String(), ChannelID: channel,
+			Title: "Restore test failed: " + subject, Link: "/backups?job=" + jobID.String(),
+			Fields:  map[string]string{"cluster": cluster, "target": subject, "trigger": trigger, "reason": ErrNoBackupToTest.Error()},
+			Payload: map[string]any{"job_id": jobID.String(), "restore_test_run_id": id.String(), "reason": ErrNoBackupToTest.Error()}}
+		if err := notify.Emit(ctx, q, ev); err != nil {
+			return uuid.Nil, err
+		}
+		return id, nil
+	}
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("pick the copy to test: %w", err)
+	}
+	native, err := copyIsNative(ctx, q, src.RunID)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	var id uuid.UUID
+	if err := q.QueryRow(ctx, `INSERT INTO restore_test_runs (job_id, backup_run_id, copy_run_id, destination_id, scheduled_for, trigger,
+		triggered_by, estimate_bytes) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
+		jobID, src.RunID, src.CopyRunID, src.DestinationID, scheduledFor, trigger, by, estimateBytes(engine, native, copyBytes)).Scan(&id); err != nil {
+		return uuid.Nil, activeErr(err)
+	}
+	return id, nil
+}
+
+// activeErr maps a violation of the one-active-test index to ErrTestActive.
+func activeErr(err error) error {
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) && pg.Code == "23505" && pg.ConstraintName == "restore_test_runs_active" {
+		return ErrTestActive
+	}
+	return err
+}
