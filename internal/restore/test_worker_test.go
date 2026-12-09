@@ -610,6 +610,20 @@ func TestPostgresNonSuperuserByDefault(t *testing.T) {
 	if rc.RequestID != run.String() || len(rc.Databases) != 1 || rc.Databases[0] != "shop" {
 		t.Fatalf("restore context: %s %v", rc.RequestID, rc.Databases)
 	}
+	// The result says what the test user could not test (the web shows it as the run's note).
+	if n := countNote(e.resultOf(run).Notes, nonSuperuserNote); n != 1 {
+		t.Fatalf("the non-superuser note appears %d times: %v", n, e.resultOf(run).Notes)
+	}
+}
+
+func countNote(notes []string, want string) int {
+	n := 0
+	for _, s := range notes {
+		if s == want {
+			n++
+		}
+	}
+	return n
 }
 
 func TestAsSuperuserOption(t *testing.T) {
@@ -636,6 +650,9 @@ func TestAsSuperuserOption(t *testing.T) {
 	_ = json.Unmarshal(rc.Options, &opts)
 	if opts.Superuser == nil || !*opts.Superuser || opts.Globals == nil || !*opts.Globals {
 		t.Fatalf("options %s", rc.Options)
+	}
+	if n := countNote(e.resultOf(run).Notes, nonSuperuserNote); n != 0 {
+		t.Fatalf("the non-superuser note is there as a superuser: %v", e.resultOf(run).Notes)
 	}
 }
 
