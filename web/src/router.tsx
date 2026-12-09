@@ -1,4 +1,4 @@
-import { createRootRoute, createRoute, createRouter, Outlet, redirect } from '@tanstack/react-router';
+import { createRootRoute, createRoute, createRouter, Outlet } from '@tanstack/react-router';
 import { AppLayout } from './shell/AppLayout';
 import { NotFoundPage } from './shell/NotFound';
 import { LoginPage } from './pages/Login';
@@ -73,11 +73,7 @@ export const BACKUP_TABS = ['candidates', 'jobs', 'runs'] as const;
 export const backupsRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/backups',
-  validateSearch: opt((s) => ({ tab: pick(s.tab, BACKUP_TABS), cluster: str(s.cluster), self: s.self === true || s.self === 1 || s.self === '1' ? true : undefined, tls: s.tls === true || s.tls === 1 || s.tls === '1' ? true : undefined, job: str(s.job) })),
-  // the link RT2's events carried: a job's restore test history lives on its own page
-  beforeLoad: ({ search }: { search: { job?: string } }) => {
-    if (search.job) throw redirect({ to: '/backups/restore-tests', search: { job: search.job }, replace: true });
-  },
+  validateSearch: opt((s) => ({ tab: pick(s.tab, BACKUP_TABS), cluster: str(s.cluster), self: s.self === true || s.self === 1 || s.self === '1' ? true : undefined, tls: s.tls === true || s.tls === 1 || s.tls === '1' ? true : undefined })),
   component: BackupsPage,
 });
 

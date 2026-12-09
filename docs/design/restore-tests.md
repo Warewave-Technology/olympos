@@ -154,7 +154,7 @@ and the backups report's *Restore tests* section. What changed from this design,
    test shows the old line until a test runs.
 2. **The test history is a page of its own**, *Backups › Restore tests* (`/backups/restore-tests?job=…&run=…`),
    not a filter of *Backups*. `run` opens a test's result in a dialog, so a result has an address. The events of
-   a test link there; the links of events sent before (`/backups?job=…`) redirect to it.
+   a test link there.
 3. **The backups report's Restore-tested (90 d) counts restore tests.** A database is restore-tested when a
    restore of its backups succeeded or a restore test of its job passed or was partly tested in the 90 days
    before the period's end; the *By engine* column and the untested list count the same way. The owner approved

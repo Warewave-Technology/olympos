@@ -656,7 +656,7 @@ The events are `restore_test.succeeded` (opt-in, like `backup.succeeded`), `rest
 events to every channel that gets `backup.failed`. `restore_test.cleaned_up` has no route: it reaches the job's own
 channel when the job has one; route it to the channel that gets `restore_test.cleanup_failed` to see the
 all-clear there. Each event links to the test's result in the job's history
-(`/backups/restore-tests?job=<id>&run=<id>`); a link of an older event, `/backups?job=<id>`, opens the history.
+(`/backups/restore-tests?job=<id>&run=<id>`).
 
 The activity log records *Run test now* (`restore_test.run_now`), every change of a job's option
 (`backup.job.updated`), and every removal that failed or was abandoned (`restore_test.cleanup_failed`,

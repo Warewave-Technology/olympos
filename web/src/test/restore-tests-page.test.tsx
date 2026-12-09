@@ -67,11 +67,12 @@ describe('Backups › Restore tests', () => {
     await within(dialog).findByText('This restore test does not exist or you cannot see it.', {}, T);
   });
 
-  it('redirects the legacy /backups?job link to the history', async () => {
+  it('leaves /backups?job (the link of backup events) on Backups', async () => {
     const events = job('events-ch');
-    await renderApp(`/backups?job=${events.id}`);
-    await screen.findByRole('table', { name: 'Restore tests' }, T);
-    expect(window.location.pathname + window.location.search).toBe(`/backups/restore-tests?job=${events.id}`);
+    await renderApp(`/backups?tab=jobs&cluster=all&job=${events.id}`);
+    await screen.findByRole('table', { name: 'Backup jobs' }, T);
+    expect(window.location.pathname).toBe('/backups');
+    expect(screen.queryByRole('table', { name: 'Restore tests' })).toBeNull();
   });
 
   it('a job without runs: the empty state and one Run test now', async () => {

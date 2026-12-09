@@ -46,10 +46,9 @@ All notable changes to this project are documented here. The format follows
   ran and how old its backup was, and *Run test now* next to *Run now*. The badge opens the job's test history
   (*Backups › Restore tests*), where each test opens its result: the backup and its age, the runner and the
   image, the five steps, every database and table with its rows, the notes, what was left out and the removal.
-  Events of a test link to its result (older links to `/backups?job=…` redirect there). *Settings › Restore
-  runners* names each pending cleanup, with a link to its test. New endpoint
-  `GET /api/v1/backup/jobs/{id}/restore-test/images`; a PostgreSQL test restored as the test user notes in its
-  result that roles, owners and privileges were not tested.
+  Events of a test link to its result. *Settings › Restore runners* names each pending cleanup, with a link to
+  its test. New endpoint `GET /api/v1/backup/jobs/{id}/restore-test/images`; a PostgreSQL test restored as the
+  test user notes in its result that roles, owners and privileges were not tested.
 - The backups report has a *Restore tests* section (template 4): per job with tests on, its last test, the result
   and the age of the backup it proved, the worst first; failed tests and pending cleanups also go to *Needs
   attention*. *Restore-tested (90 d)* now also counts a database whose job's restore test passed or was partly
