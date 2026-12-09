@@ -827,25 +827,39 @@ func TestExecutorUsesSharedSlots(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { x.ex.Run(ctx); close(done) }()
-	defer func() { cancel(); <-done }()
-	time.Sleep(300 * time.Millisecond)
+	// With every slot held, Run waits for a slot before it claims anything:
+	// ending its context makes it return, and the request is still approved.
+	held, stop := context.WithCancel(context.Background())
+	heldDone := make(chan struct{})
+	go func() { x.ex.Run(held); close(heldDone) }()
+	stop()
+	select {
+	case <-heldDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not end while waiting for a slot")
+	}
 	if s := x.stored(id); s.Status != restore.StatusApproved {
 		t.Fatalf("claimed with every slot held: %v", s.Status)
 	}
 	r1()
 	r2()
-	deadline := time.Now().Add(10 * time.Second)
-	for x.stored(id).Status != restore.StatusSucceeded {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { x.ex.Run(ctx); close(done) }()
+	defer func() { cancel(); <-done }()
+	waitFor(t, "the request to be executed", func() bool { return x.stored(id).Status == restore.StatusSucceeded })
+	// The executor gives its slot back after it wrote the result.
+	waitFor(t, "the executor's slot to be free", func() bool { return slots.Free() == 2 })
+}
+
+// waitFor polls cond for up to 5 s.
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
 		if time.Now().After(deadline) {
-			t.Fatalf("not executed after the slots were freed: %v", x.stored(id).Status)
+			t.Fatalf("timed out waiting for %s", what)
 		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	// The executor gave its slot back.
-	if slots.Free() != 2 {
-		t.Fatalf("free = %d", slots.Free())
+		time.Sleep(5 * time.Millisecond)
 	}
 }
