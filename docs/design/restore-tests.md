@@ -70,7 +70,7 @@ the worker, the checks, the cleanup, the events and the metrics. The UI is RT3. 
 decided while building it and tested on the lab's Linux runner:
 
 1. ***Run test now* answers 409 when the test cannot be queued**, and records nothing: when the job has no backup
-   to test, and when the job is disabled or paused. Only a scheduled test without a backup is recorded as failed
+   to test, and when the job is disabled or paused or its cluster was revoked. Only a scheduled test without a backup is recorded as failed
    (*no backup to test*) and sends `restore_test.failed`, so repeated clicks page no channel. When it can be
    queued it answers 202 with the run, like the job's *Run now*.
 2. **The image and the server version are chosen when the test starts, not when it is queued.** They come from
@@ -87,8 +87,9 @@ decided while building it and tested on the lab's Linux runner:
    counts the backup's rows.
 5. **A partly tested test is `succeeded`, with the reason in `error`** and `partly_tested` set. Besides a
    missing extension or locale, it covers an extension the non-superuser test user may not create (the notes
-   suggest `as_superuser`), PostgreSQL 16's wording for a missing extension, and relations the dump's table of
-   contents lists beyond what a restore keeps (not checked). Its event is `restore_test.succeeded` (*passed,
+   suggest `as_superuser`), PostgreSQL 16's wording for a missing extension, relations the dump's table of
+   contents lists beyond what a restore keeps (not checked), and tables whose names are the same there (not
+   read). It needs a table read in every database (item 15). Its event is `restore_test.succeeded` (*passed,
    partly tested*), opt-in like any success; there is no warning event of its own.
 6. **A test server's disk is at least 1 GiB**: the estimate + 10%, or 1 GiB when that is more, and placement books
    the same value. In the lab a 10 KB dump got a 48 KB volume, on which PostgreSQL could not even initialize.
@@ -114,6 +115,26 @@ decided while building it and tested on the lab's Linux runner:
 14. **`restore_test.cleaned_up` has no route after the upgrade.** The migration routes only the three failure
     events; `cleaned_up` reaches the job's own channel when it has one, and otherwise a channel someone routes it
     to.
+15. **A PostgreSQL database of which no table was read fails the test**, even when what stopped its restore is
+    something the test server cannot test: *nothing in <database> could be tested*, with what stopped it and
+    what to do. pg_restore stops at the first error, and `CREATE EXTENSION` comes before every table, so a
+    missing extension used to make a test *partly tested* with nothing checked, and count as a success. A
+    database the restore never reached fails the same way. Partly tested still counts as a last success.
+16. **A table the checks did not read in time fails the test** as *took longer than* the maximum duration,
+    decided from the table results: the check stops by the clock and by the server's statement timeout, which
+    can come before the worker's own deadline. A deadline that passes after the checks all finished no longer
+    fails a test that passed.
+17. **A PostgreSQL test as the test user leaves out publications and subscriptions.** Backups keep them, and a
+    `FOR ALL TABLES` publication (change data capture) needs a superuser, so a fine backup failed. Any other
+    failure that only a superuser could have avoided says to turn on `as_superuser`. Restore requests are
+    unchanged.
+18. **A test server that stops under the test is named as the reason.** When a test fails after its server was
+    ready, the worker looks for the runner's word that the server stopped (its container exited, usually out of
+    memory), waiting up to 30 seconds when the restore's connection to it ended, and fails the test with *the
+    test server stopped: …*. Before, the restore's own error blamed the backup.
+19. **The tests of one runner share its half.** A test server gets half the runner's memory and CPUs divided by
+    `restoreTests.perRunner`, so that two or more servers together stay within half the VM; nothing changes at
+    the default of 1.
 
 User documentation: [Installing a restore runner](../install-runner.md) and
 [Restoring backups › Restore tests](../restore.md#restore-tests).

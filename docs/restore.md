@@ -462,9 +462,12 @@ Every change is in the activity log (`backup.job.updated`, with `restore_test` i
 
 **PostgreSQL tests restore as a test user without superuser** by default: Olympos creates `olympos_test` (with
 `CREATEDB`) on the throwaway server and restores with `--no-owner --no-privileges`, without roles. That tests the
-data and the schema, and the dump's code runs without superuser. With `as_superuser: true` the test restores as
-the server's superuser, which also restores and tests roles, owners and privileges, but runs as superuser any code
-the dump's functions call. The server has no network, but that code runs.
+data and the schema, and the dump's code runs without superuser. It also leaves out publications and subscriptions
+(`--no-publications --no-subscriptions`): a `FOR ALL TABLES` publication, as change data capture tools create,
+needs a superuser and would fail a backup that is fine. A restore that fails on anything else only a superuser may
+do says to turn on `as_superuser`. With `as_superuser: true` the test restores as the server's superuser, which
+also restores and tests roles, owners, privileges and publications, but runs as superuser any code the dump's
+functions call. The server has no network, but that code runs.
 
 ### Run test now
 
@@ -495,7 +498,8 @@ A deleted job is not found (`404`).
    hours) fails with *did not start* and the reason.
 3. **The runner starts a server** of the backup's engine and version line, with no network. The server gets the
    disk estimate + 10%, at least 1 GiB, within the runner's free disk and `cap_disk_bytes`; half the runner's
-   memory, at most 8 GiB and within `cap_memory_bytes`; half its CPUs. It must be ready within 5 minutes.
+   memory, at most 8 GiB and within `cap_memory_bytes`; half its CPUs. With `restoreTests.perRunner` above 1, the
+   tests of a runner share that half. It must be ready within 5 minutes.
 4. **Olympos restores the copy into it** with the code a restore request uses. A logical copy is verified first
    (its SHA-256 and its manifest). A native ClickHouse test creates the tables, stops merges, then restores the
    data, so that tables of merging engines (Replacing, Collapsing, …) are counted before any merge.
@@ -504,14 +508,19 @@ A deleted job is not found (`404`).
    - PostgreSQL: every table of the dump's table of contents is on the server, and every table, partitioned table
      and materialized view is counted with `count(*)`. A table that is missing or cannot be read fails the test.
      Foreign tables and materialized views that were not populated are listed as not read; a table whose
-     row-level security applies to the role that counted it is marked, as its count may leave rows out.
+     row-level security applies to the role that counted it is marked, as its count may leave rows out. A
+     database of which no table could be read fails the test (*nothing in … could be tested*, see
+     [Results](#results)).
    - What a restore leaves out (the views of a logical ClickHouse backup, objects outside the native allowlist) is
      listed and does not fail the test. A test whose restore left out every table fails.
 6. **The runner removes the server and its data**, and confirms it within 10 minutes.
 
-A test that runs longer than `max_duration_seconds` is stopped and fails (*took longer than 6h0m0s*). A test
-whose runner goes away fails with *interrupted: the runner went away*; one whose Olympos server stopped fails with
-*interrupted*, by that server or, after 5 minutes without a heartbeat, by another.
+A test that runs longer than `max_duration_seconds` is stopped and fails (*took longer than 6h0m0s*), and so does
+a test whose checks did not get to every table in that time. A test whose runner goes away fails with
+*interrupted: the runner went away*; one whose Olympos server stopped fails with *interrupted*, by that server or,
+after 5 minutes without a heartbeat, by another. A test whose server stops under it fails with *the test server
+stopped: …* and what the runner said, for example that its container exited: it may have run out of memory (a
+test server gets half the runner's memory, at most 8 GiB). The restore's own error is then in `result.notes`.
 
 ### Results
 
@@ -525,7 +534,7 @@ them), and `GET /api/v1/restore-test-runs/{id}` returns one. Each job also shows
 | `starting` | A runner is booked; its server is starting. |
 | `running` | Restoring and checking. |
 | `succeeded` | The restore and the checks passed. See *partly tested* below. |
-| `failed` | `error` says why: *no backup to test*, *no image for this version*, *did not start: …*, a corrupted copy, a failed restore or check, *took longer than …*, *interrupted: …*. |
+| `failed` | `error` says why: *no backup to test*, *no image for this version*, *did not start: …*, a corrupted copy, a failed restore or check, *nothing in … could be tested*, *took longer than …*, *the test server stopped: …*, *interrupted: …*. |
 | `missed` | A scheduled test that did not run: Olympos was not scheduling at that time, a later one replaced it, or a test of the job was still running. It is not run late and sends nothing. |
 | `cancelled` | A queued test that was cancelled: tests were turned off, or the job was deleted, disabled or paused, or its cluster revoked. It sends nothing. |
 
@@ -536,15 +545,25 @@ server version. `result.items` has one item per database, with `table_results`: 
 `left_out`, `created`) and `reason`. At most 500 tables per database are listed, failures first;
 `table_results_truncated` counts the rest. `result.notes` says what to do about what was not tested.
 
-**Partly tested is a success, not a failure.** A test is `succeeded` with `partly_tested: true` when the restore
-stopped on something this test server cannot test, and `error` then starts with *partly tested:* and says what:
+**Partly tested is a success, not a failure.** A test is `succeeded` with `partly_tested: true` when part of the
+backup could not be tested but at least one table of every database was read. `error` then starts with *partly
+tested:* and says what:
 
-- an extension the image does not have (for example PostGIS on the official image), or a locale it does not have:
-  approve an image that has it;
-- an extension the test user may not create without superuser: turn on `as_superuser` to test it;
-- more relations than a restore keeps from the dump's table of contents: those were not checked.
+- the restore stopped, after some tables, on an extension the image does not have (for example PostGIS on the
+  official image) or a locale it does not have: approve an image that has it;
+- it stopped on an extension the test user may not create without superuser: turn on `as_superuser` to test it;
+- the dump's table of contents lists more relations than a restore keeps: those were not checked;
+- two tables have the same name there (names are not quoted in it): those were not read.
 
-Read it as a pass with a warning. `restore_test.succeeded` says *passed, partly tested*, with the reason.
+**A database of which no table was read fails the test**, with *nothing in <database> could be tested:*, what
+stopped it and what to do. A missing extension or locale usually does this: pg_restore stops at `CREATE EXTENSION`
+(or the database's locale at `CREATE DATABASE`), before any table exists. A database the restore never reached,
+because an earlier one stopped it, fails the same way.
+
+Read partly tested as a pass with a warning: it counts as a last success in the metrics. `restore_test.succeeded`
+is opt-in, like `backup.succeeded`: it is sent only when the job has `notify_on_success` (and a route), and then
+says *passed, partly tested*, with the reason. Without it, neither a success nor a partly tested test sends an
+event.
 
 ### Cleanup
 

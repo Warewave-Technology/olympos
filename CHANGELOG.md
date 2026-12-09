@@ -25,15 +25,17 @@ All notable changes to this project are documented here. The format follows
   server on a restore runner on a schedule (weekly by default, at most once a day), checks what was restored, and
   has the server removed. ClickHouse tables are compared with the backup's row counts; every PostgreSQL table of
   the dump must exist and be readable, and its rows are counted. PostgreSQL tests restore as a test user without
-  superuser unless the job sets `as_superuser`. A missing extension or locale makes a test *partly tested*, a
-  success with a warning, not a failure. Tests come after restore requests and backups: a test takes a restore
-  slot only while both are free, and never the last ingest session. A data removal the runner does not confirm is
-  a pending cleanup, and that runner takes no test until it is done. New endpoints
-  `POST /api/v1/backup/jobs/{id}/restore-test/run` (*Run test now*), `GET /api/v1/backup/jobs/{id}/restore-test/fit`
-  and `GET /api/v1/restore-test-runs`; `restore_test` and `last_restore_test` on backup jobs; per-table results
-  (`table_results`) in a test's result, and in the result of a ClickHouse restore request too. New events `restore_test.succeeded` (opt-in,
-  like `backup.succeeded`), `restore_test.failed`, `restore_test.cleanup_failed`, `restore_test.cleanup_abandoned`
-  and `restore_test.cleaned_up`, the settings `restoreTests.startWindow` and `restoreTests.perRunner`, and the
+  superuser (without publications and subscriptions) unless the job sets `as_superuser`. What the test server
+  cannot test, such as an extension the image lacks, makes a test *partly tested*, a success with a warning, as
+  long as a table of every database was read; a database of which no table was read fails the test. Tests come
+  after restore requests and backups: a test takes a restore slot only while both are free, and never the last
+  ingest session. A data removal the runner does not confirm is a pending cleanup, and that runner takes no test
+  until it is done. New endpoints `POST /api/v1/backup/jobs/{id}/restore-test/run` (*Run test now*),
+  `GET /api/v1/backup/jobs/{id}/restore-test/fit` and `GET /api/v1/restore-test-runs`; `restore_test` and
+  `last_restore_test` on backup jobs; per-table results (`table_results`) in a test's result, and in the result of
+  a ClickHouse restore request too. New events `restore_test.succeeded` (opt-in, like `backup.succeeded`),
+  `restore_test.failed`, `restore_test.cleanup_failed`, `restore_test.cleanup_abandoned` and
+  `restore_test.cleaned_up`, the settings `restoreTests.startWindow` and `restoreTests.perRunner`, and the
   metrics `olympos_restore_test_runs_total`, `olympos_restore_test_last_success_timestamp_seconds`,
   `olympos_restore_runner_up` and `olympos_restore_test_cleanup_pending`.
 
