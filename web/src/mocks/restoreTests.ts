@@ -204,7 +204,7 @@ const tBillingFailed = testRun(byJob('billing-pg'), {
         ],
       },
     ],
-    notes: ['restored as a non-superuser test user: roles, owners and privileges not tested'],
+    notes: ['Restored as a non-superuser test user: roles, owners and privileges not tested.'],
     created: ['billing'],
   },
   cleanup_state: 'pending',
@@ -243,7 +243,7 @@ const tOrdersPartly = testRun(jOrders, {
   progress: { phase: 'remove', bytes: 0 },
   result: {
     items: [{ name: 'orders', status: 'succeeded', bytes: 8.2 * db.GB, duration_seconds: 1_700, tables: 61, rows: 9_410_221, skipped: ['extension postgis: not on the image'], table_results: [tr('public.orders', 'table', 'read', undefined, 4_201_877), tr('public.order_geo', 'table', 'not_read', undefined, undefined, 'its column type belongs to the extension postgis, which the image lacks')] }],
-    notes: ['restored as a non-superuser test user: roles, owners and privileges not tested'],
+    notes: ['Restored as a non-superuser test user: roles, owners and privileges not tested.', 'Partly tested: extension postgis is not on the image.'],
     created: ['orders'],
   },
   ...cleaned(ended(iso(2 * D), 32 * MIN)),

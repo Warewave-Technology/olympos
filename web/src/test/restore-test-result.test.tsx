@@ -90,6 +90,9 @@ describe('RestoreTestResult', () => {
     render(<RestoreTestResult run={partly()} />);
     expect(screen.getByText('Partly tested', { selector: '.badge' })).toBeInTheDocument();
     expect(screen.getByText('Partly tested: extension postgis is not on the image')).toBeInTheDocument();
+    // the server also records the reason as a result note: it is shown once
+    expect(screen.getAllByText(/extension postgis is not on the image/)).toHaveLength(1);
+
     expect(screen.queryByRole('alert')).toBeNull();
   });
 });

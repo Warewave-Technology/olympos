@@ -201,8 +201,11 @@ export function RestoreTestResult({ run }: { run: RestoreTestRun }) {
   const steps = testSteps(run);
   const ch = run.engine === 'clickhouse';
   const items = run.result?.items ?? [];
-  const notes = run.result?.notes ?? [];
+  const norm = (x: string) => x.trim().replace(/\.$/, '').toLowerCase();
+  const rawNotes = run.result?.notes ?? [];
   const partly = run.partly_tested && run.error ? run.error.replace(new RegExp(`^${PARTLY}`, 'i'), '') : '';
+  // The server records the reason both as the run's error and as a note: show it once.
+  const notes = rawNotes.filter((n) => !partly || norm(n) !== norm(`Partly tested: ${partly}`));
   const secs = between(run.started_at, run.finished_at);
   const when = run.scheduled_for ?? run.started_at ?? run.created_at;
   const engine = ENGINE_LABEL[run.engine] ?? run.engine;
