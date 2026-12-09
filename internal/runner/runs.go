@@ -138,6 +138,12 @@ func NewRuns(cfg Config, d dockerAPI, runnerID string, log *slog.Logger) *Runs {
 	return r
 }
 
+// SetRelayBinary sets the binary the relay containers run, before the
+// first StartServer. It is the runner's own executable by default; a
+// process that is not olympos-runner (a test of the whole path) points it
+// at one.
+func (r *Runs) SetRelayBinary(path string) { r.relayBinary = path }
+
 // Close cancels the work in progress and waits for it. The servers stay:
 // the next process takes them over.
 func (r *Runs) Close() {
