@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -22,9 +23,11 @@ import (
 // notTestable says why a restore error does not fail the test but makes
 // it partly tested (notTestableKind): the test server's image lacks what
 // the backup needs, an extension (SQLSTATE 58P01, "could not open
-// extension control file") or a locale (22023 with a locale or collation,
-// "invalid locale name"); or the non-superuser test user may not create an
-// extension (42501, "permission denied to create extension"; ruling P15).
+// extension control file", or PostgreSQL 16's `extension "x" is not
+// available`, whose detail pg_restore's message drops) or a locale (22023
+// with a locale or collation, "invalid locale name"); or the non-superuser
+// test user may not create an extension (42501, "permission denied to
+// create extension"; ruling P15).
 // testable: none of them.
 type notTestable int
 
@@ -37,7 +40,7 @@ const (
 func notTestableKind(s string) notTestable {
 	l := strings.ToLower(s)
 	switch {
-	case strings.Contains(s, "58P01"), strings.Contains(l, "could not open extension control file"):
+	case strings.Contains(s, "58P01"), strings.Contains(l, "could not open extension control file"), extensionNotAvailable.MatchString(l):
 		return notTestableImage
 	case strings.Contains(l, "invalid locale name"):
 		return notTestableImage
@@ -48,6 +51,10 @@ func notTestableKind(s string) notTestable {
 	}
 	return testable
 }
+
+// extensionNotAvailable is PostgreSQL's error for an extension whose
+// control file the server does not have (PostgreSQL 16 and later).
+var extensionNotAvailable = regexp.MustCompile(`extension "[^"]+" is not available`)
 
 // firstLine is the first line of s.
 func firstLine(s string) string {

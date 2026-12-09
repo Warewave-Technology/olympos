@@ -1102,9 +1102,13 @@ func TestNotTestable(t *testing.T) {
 		`ERROR:  could not open extension control file "/usr/share/postgresql/16/extension/postgis.control": No such file or directory`: true,
 		"create the database: ERROR: invalid locale name: \"tr_TR.UTF-8\" (SQLSTATE 22023)":                                             true,
 		"ERROR: collation \"tr-TR-x-icu\" for encoding \"UTF8\" does not exist (SQLSTATE 22023) locale":                                 true,
-		"ERROR: something (SQLSTATE 58P01)":                                true,
-		"ERROR: invalid value for parameter \"work_mem\" (SQLSTATE 22023)": false,
-		"pg_restore: error: could not execute query: ERROR:  syntax error": false,
+		"ERROR: something (SQLSTATE 58P01)": true,
+		// PostgreSQL 16 in the lab: the control file is named only in the
+		// DETAIL line, which pg_restore's message drops.
+		`pg_restore: error: could not execute query: ERROR:  extension "postgis" is not available`: true,
+		`ERROR:  function "postgis_version" is not available`:                                      false,
+		"ERROR: invalid value for parameter \"work_mem\" (SQLSTATE 22023)":                         false,
+		"pg_restore: error: could not execute query: ERROR:  syntax error":                         false,
 	} {
 		if got := notTestableKind(s) != testable; got != want {
 			t.Errorf("%q: %v, want %v", s, got, want)
