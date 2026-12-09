@@ -55,13 +55,30 @@ func main() {
 		os.Exit(2)
 	}
 	if err != nil {
-		var u usageError
-		if errors.As(err, &u) {
-			os.Exit(2)
+		code := exitCode(err)
+		if code != 2 {
+			fmt.Fprintln(os.Stderr, "olympos-runner:", err)
 		}
-		fmt.Fprintln(os.Stderr, "olympos-runner:", err)
-		os.Exit(1)
+		os.Exit(code)
 	}
+}
+
+// exConfig is EX_CONFIG of sysexits.h: an identity that is expired or
+// damaged, which only enrolling again fixes. The unit does not restart the
+// runner for it (RestartPreventExitStatus=78).
+const exConfig = 78
+
+// exitCode is the process's exit code for err: 2 for a flag error (already
+// printed), exConfig for an expired or damaged identity, else 1.
+func exitCode(err error) int {
+	var u usageError
+	switch {
+	case errors.As(err, &u):
+		return 2
+	case errors.Is(err, runner.ErrCertExpired), errors.Is(err, runner.ErrIdentityDamaged):
+		return exConfig
+	}
+	return 1
 }
 
 func usage(w io.Writer) {

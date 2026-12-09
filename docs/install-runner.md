@@ -241,7 +241,9 @@ last connection: 2026-12-09T10:15:02Z
 ```
 
 It prints `enrolled: no` before an enrollment, and `re-enroll: certificate expired` (exit code 1) when the runner
-was offline longer than its certificate lives (30 days) and could not renew it. Logs: `journalctl -u olympos-runner`
+was offline longer than its certificate lives (30 days) and could not renew it. The service then exits with code
+78 (`EX_CONFIG`), for an expired or a damaged identity, and systemd stops restarting it
+(`RestartPreventExitStatus=78`); enroll the runner again. Logs: `journalctl -u olympos-runner`
 (JSON lines: `connected to olympos`, `restore server ready`, `restore server failed` with a `code`).
 
 | Symptom | Cause and fix |

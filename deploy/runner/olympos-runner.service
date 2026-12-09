@@ -19,6 +19,9 @@ Group=olympos-runner
 ExecStart=/usr/bin/olympos-runner run -config /etc/olympos-runner/runner.yaml
 Restart=on-failure
 RestartSec=5s
+# 78 (EX_CONFIG): the identity expired or is damaged; only enrolling again
+# helps, so systemd stops restarting the runner.
+RestartPreventExitStatus=78
 TimeoutStopSec=60s
 Environment=HOME=/var/lib/olympos-runner
 WorkingDirectory=/var/lib/olympos-runner

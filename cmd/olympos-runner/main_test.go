@@ -1,9 +1,13 @@
 package main
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/Warewave-Technology/olympos/internal/runner"
 )
 
 func TestParseToken(t *testing.T) {
@@ -49,5 +53,32 @@ func TestEnrollRefusesRoot(t *testing.T) {
 	geteuid = func() int { return 1000 }
 	if err := refuseRoot(geteuid()); err != nil {
 		t.Fatalf("non-root refused: %v", err)
+	}
+}
+
+// An expired or damaged identity exits with EX_CONFIG (78), which the unit
+// does not restart (RestartPreventExitStatus=78); a flag error with 2,
+// anything else with 1.
+func TestExitCode(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want int
+	}{
+		{fmt.Errorf("%w (expired 2026-01-01T00:00:00Z)", runner.ErrCertExpired), 78},
+		{fmt.Errorf("%w (identity.pem: bad)", runner.ErrIdentityDamaged), 78},
+		{usageError{errors.New("flag")}, 2},
+		{errors.New("dial: refused"), 1},
+		{fmt.Errorf("%w: run the install command", runner.ErrNotEnrolled), 1},
+	} {
+		if got := exitCode(tc.err); got != tc.want {
+			t.Errorf("exitCode(%v) = %d, want %d", tc.err, got, tc.want)
+		}
+	}
+	unit, err := os.ReadFile("../../deploy/runner/olympos-runner.service")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(unit), "\nRestartPreventExitStatus=78\n") {
+		t.Error("the unit restarts a runner whose identity is expired or damaged")
 	}
 }
