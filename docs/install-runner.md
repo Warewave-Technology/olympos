@@ -3,7 +3,8 @@
 A **restore runner** is a Linux VM with Docker, next to the Olympos server. It starts a throwaway PostgreSQL or
 ClickHouse server when Olympos asks, lets Olympos load data into it, and removes the server and its data when
 the run ends. Restore runners run [restore tests](restore.md#restore-tests): a scheduled proof that a backup
-job's latest backup restores. A job's tests are set up through the API in this release; the UI follows.
+job's latest backup restores. A job's tests are turned on in its *Test restores* section (backup wizard,
+*Destination & schedule*).
 
 The design and the decisions are in [Restore tests](design/restore-tests.md); the risks of running one are in the
 [security model](security-model.md#restore-runners-production-data-on-a-vm-with-docker). Read them before you
@@ -336,7 +337,8 @@ removes them (it removes **nothing** before that list arrives).
 and stops accepting its token. Servers on the runner stop being served, so tests that run there fail
 (*interrupted: the runner went away*). Tests whose data the runner had not confirmed removed become **cleanup
 abandoned**, each with `restore_test.cleanup_abandoned`: Olympos can no longer remove that data, and *Revoke*
-lists them. Use it when the VM is lost, copied, compromised or retired.
+lists them first, by job and time, each linked to the test's result. Use it when the VM is lost, copied,
+compromised or retired.
 
 Revoking does not reach into the VM. To make sure no data stays on it:
 

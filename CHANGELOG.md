@@ -20,7 +20,7 @@ All notable changes to this project are documented here. The format follows
   `/api/v1/restore-runners`. The release carries the runner package (`olympos-runner` `.deb`, `.rpm` and
   tarball) next to the server's. See [Installing a restore runner](docs/install-runner.md) and the new
   [security model](docs/security-model.md#restore-runners-production-data-on-a-vm-with-docker) section.
-- [Restore tests](docs/restore.md#restore-tests) (#182), through the API; the UI follows. A PostgreSQL or
+- [Restore tests](docs/restore.md#restore-tests) (#182). A PostgreSQL or
   ClickHouse (logical or native) backup job with `restore_test` set restores its latest backup into a throwaway
   server on a restore runner on a schedule (weekly by default, at most once a day), checks what was restored, and
   has the server removed. ClickHouse tables are compared with the backup's row counts; every PostgreSQL table of
@@ -38,6 +38,24 @@ All notable changes to this project are documented here. The format follows
   `restore_test.cleaned_up`, the settings `restoreTests.startWindow` and `restoreTests.perRunner`, and the
   metrics `olympos_restore_test_runs_total`, `olympos_restore_test_last_success_timestamp_seconds`,
   `olympos_restore_runner_up` and `olympos_restore_test_cleanup_pending`.
+- Restore tests in the UI (#182). The backup wizard's *Destination & schedule* step has a *Test restores* section:
+  the schedule (weekly by default), the time zone, the maximum duration, all or some databases, the image (a
+  choice only when an admin approved more than one for the backup's version line, or the job is pinned to one),
+  *Restore as a superuser* for PostgreSQL, and whether the latest backup fits on a restore runner. *Backups ›
+  Jobs* has a *Restore test* column with the last test's result, why it failed or was partly tested, or when it
+  ran and how old its backup was, and *Run test now* next to *Run now*. The badge opens the job's test history
+  (*Backups › Restore tests*), where each test opens its result: the backup and its age, the runner and the
+  image, the five steps, every database and table with its rows, the notes, what was left out and the removal.
+  Events of a test link to its result (older links to `/backups?job=…` redirect there). *Settings › Restore
+  runners* names each pending cleanup, with a link to its test. New endpoint
+  `GET /api/v1/backup/jobs/{id}/restore-test/images`; a PostgreSQL test restored as the test user notes in its
+  result that roles, owners and privileges were not tested.
+- The backups report has a *Restore tests* section (template 4): per job with tests on, its last test, the result
+  and the age of the backup it proved, the worst first; failed tests and pending cleanups also go to *Needs
+  attention*. *Restore-tested (90 d)* now also counts a database whose job's restore test passed or was partly
+  tested, in the KPI, the *By engine* column and the untested list. Archived reports keep their numbers; the
+  first report after the upgrade compares with one that counted restores only, so its Restore-tested trend can
+  look better for that period ([Scheduled reports](docs/reports.md#restore-tests-on-the-backups-page)).
 
 ### Upgrade notes
 - Migration 00043 adds the restore runner tables; nothing else to do. With no runner added, nothing changes. The
