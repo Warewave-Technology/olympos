@@ -121,7 +121,7 @@ func (r *Runs) quotaSelfTest(ctx context.Context) (bool, error) {
 			r.log.Warn("cannot remove the quota self-test", "name", name, "err", err)
 		}
 	}()
-	if err := r.docker.VolumeCreate(ctx, name, quotaProbeSize); err != nil {
+	if err := r.docker.VolumeCreate(ctx, name, quotaProbeSize, nil); err != nil {
 		return false, err
 	}
 	id, err := r.docker.Create(ctx, name, docker.ContainerSpec{

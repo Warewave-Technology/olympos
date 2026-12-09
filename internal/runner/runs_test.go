@@ -46,9 +46,12 @@ type fakeDocker struct {
 	containers map[string]docker.Listed // by name
 	state      map[string]docker.State  // by name
 	volumes    map[string]int64
+	volLabels  map[string]map[string]string
 	pull       func(ctx context.Context, image string) error
 	removeErr  error
-	probeExit  int
+	// volumeRemoveFails fails that many VolumeRemove calls of the runs.
+	volumeRemoveFails int
+	probeExit         int
 }
 
 func newFakeDocker() *fakeDocker {
@@ -56,7 +59,7 @@ func newFakeDocker() *fakeDocker {
 		info: docker.Info{ServerVersion: "29.1.3", UsernsRemap: true, MemTotal: 16 << 30, NCPU: 8,
 			BackingFS: "xfs", RootDir: "/var/lib/docker/100000.100000"},
 		containers: map[string]docker.Listed{}, state: map[string]docker.State{}, volumes: map[string]int64{},
-		probeExit: 42,
+		volLabels: map[string]map[string]string{}, probeExit: 42,
 	}
 }
 
@@ -93,11 +96,12 @@ func (f *fakeDocker) Pull(ctx context.Context, image string) error {
 	return nil
 }
 
-func (f *fakeDocker) VolumeCreate(_ context.Context, name string, size int64) error {
+func (f *fakeDocker) VolumeCreate(_ context.Context, name string, size int64, labels map[string]string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.record(name, fmt.Sprintf("volume-create %s %d", name, size))
 	f.volumes[name] = size
+	f.volLabels[name] = labels
 	return nil
 }
 
@@ -105,8 +109,34 @@ func (f *fakeDocker) VolumeRemove(_ context.Context, name string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.record(name, "volume-remove "+name)
+	if f.volumeRemoveFails > 0 && !isProbe(name) {
+		f.volumeRemoveFails--
+		return errors.New("volume is in use")
+	}
 	delete(f.volumes, name)
+	delete(f.volLabels, name)
 	return nil
+}
+
+func (f *fakeDocker) ListVolumesByLabel(_ context.Context, key string) ([]docker.Volume, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []docker.Volume
+	for name := range f.volumes {
+		if l := f.volLabels[name]; l != nil {
+			if _, ok := l[key]; ok {
+				out = append(out, docker.Volume{Name: name, Labels: l})
+			}
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeDocker) hasVolume(name string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	_, ok := f.volumes[name]
+	return ok
 }
 
 func (f *fakeDocker) Create(_ context.Context, name string, s docker.ContainerSpec) (string, error) {
@@ -191,6 +221,7 @@ func (f *fakeDocker) addLeftover(t *testing.T, r *Runs, runID string) {
 		f.state[n] = docker.State{Running: true}
 	}
 	f.volumes[docker.VolumeName(runID)] = 1 << 30
+	f.volLabels[docker.VolumeName(runID)] = map[string]string{"olympos.run": runID, "olympos.runner": r.runnerID}
 	f.mu.Unlock()
 	if err := os.MkdirAll(filepath.Join(r.cfg.DataDir, runID, "sock"), 0o750); err != nil {
 		t.Fatal(err)
@@ -401,6 +432,14 @@ func TestStartServerHappyPath(t *testing.T) {
 	tr.fd.mu.Unlock()
 	if relay.Mounts[0].Source != "/usr/bin/olympos-runner" || relay.NetworkMode != "container:id-olympos-db-"+id {
 		t.Errorf("relay spec %+v", relay)
+	}
+	// The volume carries the run's labels: a sweep finds it without its
+	// container or its dir.
+	tr.fd.mu.Lock()
+	vl := tr.fd.volLabels[docker.VolumeName(id)]
+	tr.fd.mu.Unlock()
+	if len(vl) != 2 || vl["olympos.run"] != id || vl["olympos.runner"] != tr.runnerID {
+		t.Errorf("volume labels %v", vl)
 	}
 	if !slices.Contains(tr.hello(t).RunIds, id) {
 		t.Error("the hello does not report the run")
@@ -629,6 +668,65 @@ func TestStopServerRemoveFails(t *testing.T) {
 	tr.fd.mu.Unlock()
 	tr.handle(stopMsg(id))
 	wantRemoved(t, tr.next(t), id, "remove_failed")
+}
+
+// A volume that could not be removed keeps the run dir, the sweep's
+// marker: the stop reports remove_failed, and the next sweep removes the
+// volume and then the dir. A Stop for it does the same.
+func TestVolumeRemoveFailsKeepsDir(t *testing.T) {
+	for _, later := range []string{"sweep", "stop"} {
+		t.Run(later, func(t *testing.T) {
+			tr := newTestRuns(t, newFakeDocker(), nil)
+			tr.hello(t)
+			id := uuid.NewString()
+			dir := filepath.Join(tr.cfg.DataDir, id)
+			tr.handle(tr.start(t, id, 1, "postgresql", "pw"))
+			wantReady(t, tr.next(t), id)
+			tr.fd.mu.Lock()
+			tr.fd.volumeRemoveFails = 1
+			tr.fd.mu.Unlock()
+			tr.handle(stopMsg(id))
+			wantRemoved(t, tr.next(t), id, "remove_failed")
+			if !exists(dir) || !tr.fd.hasVolume(docker.VolumeName(id)) {
+				t.Fatalf("after the failed removal: dir %v, volume %v", exists(dir), tr.fd.hasVolume(docker.VolumeName(id)))
+			}
+			if later == "sweep" {
+				tr.handle(listMsg(2))
+			} else {
+				tr.handle(stopMsg(id))
+			}
+			wantRemoved(t, tr.next(t), id, "")
+			if exists(dir) || tr.fd.hasVolume(docker.VolumeName(id)) {
+				t.Fatalf("after the %s: dir %v, volume %v", later, exists(dir), tr.fd.hasVolume(docker.VolumeName(id)))
+			}
+			if ops := tr.fd.opsSnapshot(); countPrefix(ops, "volume-remove olympos-test-"+id) != 2 {
+				t.Fatalf("calls %q", ops)
+			}
+		})
+	}
+}
+
+// A labelled volume with no container and no dir (the run's dir went, its
+// volume did not) is swept after a list that does not have its run.
+func TestSweepRemovesOrphanVolume(t *testing.T) {
+	fd := newFakeDocker()
+	tr := newTestRuns(t, fd, nil)
+	id := uuid.NewString()
+	vol := docker.VolumeName(id)
+	fd.mu.Lock()
+	fd.volumes[vol] = 1 << 30
+	fd.volLabels[vol] = map[string]string{"olympos.run": id, "olympos.runner": tr.runnerID}
+	// A labelled volume whose name is not the run's is not ours to remove.
+	fd.volumes["other"] = 1 << 30
+	fd.volLabels["other"] = map[string]string{"olympos.run": uuid.NewString()}
+	fd.mu.Unlock()
+	tr.hello(t)
+	tr.handle(listMsg(1))
+	wantRemoved(t, tr.next(t), id, "")
+	tr.quiet(t, 100*time.Millisecond)
+	if fd.hasVolume(vol) || !fd.hasVolume("other") {
+		t.Fatalf("volumes after the sweep: run's %v, other %v", fd.hasVolume(vol), fd.hasVolume("other"))
+	}
 }
 
 func TestStopServerDuringStart(t *testing.T) {

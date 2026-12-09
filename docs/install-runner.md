@@ -305,7 +305,7 @@ Revoking does not reach into the VM. To make sure no data stays on it:
 1. Stop the service: `sudo systemctl disable --now olympos-runner`.
 2. Remove the restore servers and their volumes, if any are left:
    `docker ps -aq --filter label=olympos.run | xargs -r docker rm -f` and
-   `docker volume ls -q --filter name=olympos-test- | xargs -r docker volume rm`.
+   `docker volume ls -q --filter label=olympos.run | xargs -r docker volume rm`.
 3. Better: delete the VM and its disk. That is the only way to be sure of what was on the disk.
 
 Then **Delete** removes the revoked runner from the list. Its name can be used again. To replace a runner whose

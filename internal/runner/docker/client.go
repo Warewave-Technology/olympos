@@ -191,17 +191,37 @@ func (c *Client) Pull(ctx context.Context, image string) error {
 	}
 }
 
-// VolumeCreate creates a local-driver volume capped at sizeBytes. The size
-// option needs the Docker data root on XFS with project quotas, and takes
-// effect only for a name that never existed before.
-func (c *Client) VolumeCreate(ctx context.Context, name string, sizeBytes int64) error {
+// VolumeCreate creates a local-driver volume capped at sizeBytes, with
+// labels. The size option needs the Docker data root on XFS with project
+// quotas, and takes effect only for a name that never existed before.
+func (c *Client) VolumeCreate(ctx context.Context, name string, sizeBytes int64, labels map[string]string) error {
 	if name == "" || sizeBytes <= 0 {
 		return errors.New("volume name and size are required")
 	}
-	return c.call(ctx, "POST", "/volumes/create", nil, map[string]any{
+	body := map[string]any{
 		"Name": name, "Driver": "local",
 		"DriverOpts": map[string]string{"size": strconv.FormatInt(sizeBytes, 10)},
-	}, nil)
+	}
+	if len(labels) > 0 {
+		body["Labels"] = labels
+	}
+	return c.call(ctx, "POST", "/volumes/create", nil, body, nil)
+}
+
+// Volume is one entry of ListVolumesByLabel.
+type Volume struct {
+	Name   string
+	Labels map[string]string
+}
+
+// ListVolumesByLabel lists the volumes that carry the label key.
+func (c *Client) ListVolumesByLabel(ctx context.Context, key string) ([]Volume, error) {
+	f, _ := json.Marshal(map[string][]string{"label": {key}})
+	var raw struct{ Volumes []Volume }
+	if err := c.call(ctx, "GET", "/volumes", url.Values{"filters": {string(f)}}, nil, &raw); err != nil {
+		return nil, err
+	}
+	return raw.Volumes, nil
 }
 
 // VolumeRemove removes a volume; a missing volume is not an error.

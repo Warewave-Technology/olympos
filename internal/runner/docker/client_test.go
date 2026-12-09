@@ -86,7 +86,7 @@ func TestClientAgainstFakeDaemon(t *testing.T) {
 	if err := c.Pull(ctx, testImage); err == nil || !strings.Contains(err.Error(), "denied") {
 		t.Fatalf("pull error %v", err)
 	}
-	if err := c.VolumeCreate(ctx, "olympos-test-run-1", 5<<30); err != nil {
+	if err := c.VolumeCreate(ctx, "olympos-test-run-1", 5<<30, map[string]string{"olympos.run": "run-1"}); err != nil {
 		t.Fatal(err)
 	}
 	s, _ := DatabaseSpec(req("postgres"), paths())
@@ -142,7 +142,8 @@ func TestClientAgainstFakeDaemon(t *testing.T) {
 	}
 	var vol map[string]any
 	json.Unmarshal([]byte(find("POST", "/volumes/create").Body), &vol)
-	if vol["Name"] != "olympos-test-run-1" || vol["Driver"] != "local" || vol["DriverOpts"].(map[string]any)["size"] != "5368709120" {
+	if vol["Name"] != "olympos-test-run-1" || vol["Driver"] != "local" || vol["DriverOpts"].(map[string]any)["size"] != "5368709120" ||
+		vol["Labels"].(map[string]any)["olympos.run"] != "run-1" {
 		t.Errorf("volume body %v", vol)
 	}
 	cr := find("POST", "/containers/create")
@@ -245,5 +246,19 @@ func TestClientExtras(t *testing.T) {
 	}
 	if IsNotFound(nil) {
 		t.Error("IsNotFound(nil)")
+	}
+}
+
+func TestListVolumesByLabel(t *testing.T) {
+	c, recs := fake(t, func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"Volumes":[{"Name":"olympos-test-run-1","Labels":{"olympos.run":"run-1"}},{"Name":"x","Labels":null}],"Warnings":null}`)
+	})
+	vs, err := c.ListVolumesByLabel(context.Background(), "olympos.run")
+	if err != nil || len(vs) != 2 || vs[0].Name != "olympos-test-run-1" || vs[0].Labels["olympos.run"] != "run-1" || vs[1].Name != "x" {
+		t.Fatalf("volumes %+v %v", vs, err)
+	}
+	r := (*recs)[0]
+	if r.Method != "GET" || r.Path != "/v1.44/volumes" || r.Query != "filters=%7B%22label%22%3A%5B%22olympos.run%22%5D%7D" {
+		t.Fatalf("request %+v", r)
 	}
 }

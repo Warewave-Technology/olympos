@@ -386,8 +386,10 @@ storage credential, a cluster credential or a Key Vault credential.
   runner binary (read-only) and the run's socket directory: it passes the bytes of Olympos's tunnel to the database over a Unix socket whose directory only
   the runner and the remapped container root can enter. Images are pulled **by digest**.
 - **Cleanup is verified, not assumed.** A run is removed (relay, database, volume, directory) when it ends,
-  fails or is stopped. After a restart of the runner or the server, a **reconcile list** from the server says
-  which runs still exist; the runner removes the others, and removes nothing before the list arrives. A run
+  fails or is stopped. Its containers and its volume carry the run's labels, and its directory stays until the
+  containers and the volume are gone, so a removal that failed is found and tried again. After a restart of the
+  runner or the server, and every 15 minutes, a **reconcile list** from the server says which runs still exist;
+  the runner removes the others, and removes nothing before the list arrives. A run
   that could not be removed is reported to Olympos (`remove_failed`), and Olympos will list it as a pending
   cleanup on the runner's row once restore tests use runners.
 

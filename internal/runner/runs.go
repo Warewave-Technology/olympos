@@ -32,14 +32,16 @@ const (
 	// diskReserve is the free space a run leaves on top of its disk bound.
 	diskReserve = 1 << 30
 	labelRun    = "olympos.run"
+	labelRunner = "olympos.runner"
 )
 
 // dockerAPI is what Runs needs of the Docker Engine (docker.Client).
 type dockerAPI interface {
 	Info(ctx context.Context) (docker.Info, error)
 	Pull(ctx context.Context, image string) error
-	VolumeCreate(ctx context.Context, name string, sizeBytes int64) error
+	VolumeCreate(ctx context.Context, name string, sizeBytes int64, labels map[string]string) error
 	VolumeRemove(ctx context.Context, name string) error
+	ListVolumesByLabel(ctx context.Context, key string) ([]docker.Volume, error)
 	Create(ctx context.Context, name string, s docker.ContainerSpec) (string, error)
 	Start(ctx context.Context, id string) error
 	Inspect(ctx context.Context, id string) (docker.State, error)
@@ -359,7 +361,8 @@ func (r *Runs) startRun(ctx context.Context, rn *run, priv hpke.PrivateKey, st *
 		return fail("image_pull", "pull", err)
 	}
 	rn.made = madeVolume
-	if err := r.docker.VolumeCreate(ctx, docker.VolumeName(id), lim.DiskBytes); err != nil {
+	if err := r.docker.VolumeCreate(ctx, docker.VolumeName(id), lim.DiskBytes,
+		map[string]string{labelRun: id, labelRunner: r.runnerID}); err != nil {
 		return fail("internal", "volume", err)
 	}
 	req := docker.StartRequest{RunID: id, RunnerID: r.runnerID, Engine: st.Engine, Image: st.Image,
@@ -480,7 +483,8 @@ func (r *Runs) finish(rn *run, code string, send func(*pb.RunnerMessage) error) 
 }
 
 // removeRun removes the relay, the database, the volume and the run dir,
-// as far as made says they were made.
+// as far as made says they were made. The dir goes only when everything
+// else did: it is the sweep's marker of a run that is not fully removed.
 func (r *Runs) removeRun(runID string, ingest net.Listener, made stage) error {
 	ctx, cancel := context.WithTimeout(context.Background(), removeTimeout)
 	defer cancel()
@@ -497,10 +501,13 @@ func (r *Runs) removeRun(runID string, ingest net.Listener, made stage) error {
 	if made >= madeVolume {
 		errs = append(errs, r.docker.VolumeRemove(ctx, docker.VolumeName(runID)))
 	}
-	if made >= madeDir {
-		errs = append(errs, os.RemoveAll(filepath.Join(r.cfg.DataDir, runID)))
+	if err := errors.Join(errs...); err != nil {
+		return err
 	}
-	return errors.Join(errs...)
+	if made >= madeDir {
+		return os.RemoveAll(filepath.Join(r.cfg.DataDir, runID))
+	}
+	return nil
 }
 
 // stopLocked asks a run's goroutine to remove it; send gets the
@@ -551,8 +558,8 @@ func (r *Runs) reconcile(l *pb.ReconcileList, send func(*pb.RunnerMessage) error
 	r.wg.Go(func() { r.sweep(gen, keep, send) })
 }
 
-// sweep removes the labelled containers and run dirs of runs that are
-// neither in memory nor in the list, and adopts listed ones.
+// sweep removes the labelled containers and volumes and the run dirs of
+// runs that are neither in memory nor in the list, and adopts listed ones.
 func (r *Runs) sweep(gen uint64, keep map[string]bool, send func(*pb.RunnerMessage) error) {
 	r.sweepMu.Lock()
 	defer r.sweepMu.Unlock()
@@ -571,6 +578,23 @@ func (r *Runs) sweep(gen uint64, keep map[string]bool, send func(*pb.RunnerMessa
 			continue
 		}
 		found[id] = found[id] || c.Name == dbName(id)
+	}
+	lctx, cancel = r.dockerCtx(r.ctx)
+	vols, err := r.docker.ListVolumesByLabel(lctx, labelRun)
+	cancel()
+	if err != nil {
+		r.log.Warn("cannot list the runs' volumes", "err", err)
+		return
+	}
+	for _, v := range vols {
+		// Only a run's own volume name: removeRun removes that one.
+		if id := v.Labels[labelRun]; validRunID(id) && v.Name == docker.VolumeName(id) {
+			if _, ok := found[id]; !ok {
+				found[id] = false
+			}
+		} else {
+			r.log.Warn("a labelled volume that is not a run's volume left alone", "volume", v.Name)
+		}
 	}
 	entries, _ := os.ReadDir(r.cfg.DataDir)
 	for _, e := range entries {
