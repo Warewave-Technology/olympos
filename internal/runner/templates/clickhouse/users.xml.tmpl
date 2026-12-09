@@ -10,11 +10,8 @@
             <quota>default</quota>
             <access_management>1</access_management>
         </olympos_admin>
-        <default>
-            <networks replace="replace">
-                <ip>::1</ip>
-                <ip>127.0.0.1</ip>
-            </networks>
-        </default>
+        <!-- The image's default user has no password; the relay connects
+             from 127.0.0.1, so it would let anyone in. -->
+        <default remove="remove"/>
     </users>
 </clickhouse>

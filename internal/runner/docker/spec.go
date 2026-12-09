@@ -108,10 +108,18 @@ func DatabaseSpec(r StartRequest, p RunPaths) (ContainerSpec, error) {
 	secrets := Mount{Type: "bind", Source: p.SecretsDir, Target: SecretsMount, ReadOnly: true}
 	switch r.Engine {
 	case "postgres", "postgresql":
-		s.Env = []string{"POSTGRES_USER=" + adminUser, "POSTGRES_PASSWORD_FILE=" + SecretsMount + "/password"}
+		// The relay connects from 127.0.0.1, which the image's initdb
+		// trusts by default: every line of pg_hba.conf asks for the
+		// password instead.
+		s.Env = []string{"POSTGRES_USER=" + adminUser, "POSTGRES_PASSWORD_FILE=" + SecretsMount + "/password",
+			"POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 --auth-local=scram-sha-256",
+			"POSTGRES_HOST_AUTH_METHOD=scram-sha-256"}
 		vol.Target = postgresData
 		s.Mounts = []Mount{vol, secrets}
 	case "clickhouse":
+		// ClickHouse starts about 700 threads with its own pool sizes,
+		// which a restore test keeps (ruling T9d).
+		s.PidsLimit = 4096
 		vol.Target = clickhouseData
 		s.Mounts = []Mount{vol, secrets,
 			{Type: "bind", Source: p.Dir + "/config.d", Target: clickhouseConfig, ReadOnly: true},

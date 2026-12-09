@@ -35,7 +35,13 @@ func TestDatabaseSpecIsolation(t *testing.T) {
 			if !reflect.DeepEqual(s.SecurityOpt, []string{"no-new-privileges"}) {
 				t.Errorf("secopt %v", s.SecurityOpt)
 			}
-			if s.PidsLimit != 512 || s.Memory != 1<<30 || s.NanoCPUs != 2e9 {
+			// ClickHouse starts about 700 threads with its default pools
+			// (ruling T9d); PostgreSQL stays at 512.
+			wantPids := int64(512)
+			if engine == "clickhouse" {
+				wantPids = 4096
+			}
+			if s.PidsLimit != wantPids || s.Memory != 1<<30 || s.NanoCPUs != 2e9 {
 				t.Errorf("limits %d %d %d", s.PidsLimit, s.Memory, s.NanoCPUs)
 			}
 			if s.Tmpfs["/tmp"] != "rw,noexec,nosuid,size=256m" {
@@ -63,7 +69,10 @@ func TestDatabaseSpecIsolation(t *testing.T) {
 			}
 			if engine == "postgres" {
 				env := strings.Join(s.Env, "\n")
-				for _, w := range []string{"POSTGRES_PASSWORD_FILE=/run/olympos-secrets/password", "POSTGRES_USER=olympos_admin"} {
+				// No trust lines in pg_hba.conf: the relay connects from
+				// 127.0.0.1, which the image's initdb would trust.
+				for _, w := range []string{"POSTGRES_PASSWORD_FILE=/run/olympos-secrets/password", "POSTGRES_USER=olympos_admin",
+					"POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 --auth-local=scram-sha-256", "POSTGRES_HOST_AUTH_METHOD=scram-sha-256"} {
 					if !strings.Contains(env, w) {
 						t.Errorf("env lacks %s", w)
 					}

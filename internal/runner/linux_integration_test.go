@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -21,6 +22,7 @@ import (
 	"github.com/ClickHouse/ch-go/proto"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	pb "github.com/Warewave-Technology/olympos/internal/gen/olympos/v1"
 	"github.com/Warewave-Technology/olympos/internal/pki"
@@ -174,14 +176,58 @@ func TestRunnerOnLinux(t *testing.T) {
 					t.Fatalf("SELECT 1: %d %v", one, err)
 				}
 				conn.Close(ctx)
+				// The password gates every login through db.sock: the relay
+				// connects from 127.0.0.1, which must not be trusted.
+				for _, bad := range []struct{ user, pw string }{{"olympos_admin", "wrong-" + pw}, {"olympos_admin", ""}, {"postgres", ""}} {
+					c := pcfg.Copy()
+					c.User, c.Password = bad.user, bad.pw
+					conn, err := pgx.ConnectConfig(ctx, c)
+					var pgErr *pgconn.PgError
+					switch {
+					case err == nil:
+						conn.Close(ctx)
+						t.Errorf("%s with password %q logged in", bad.user, bad.pw)
+					case !errors.As(err, &pgErr) || pgErr.Code != "28P01":
+						t.Errorf("%s with password %q refused otherwise: %v", bad.user, bad.pw, err)
+					default:
+						t.Logf("%s with password %q: %v", bad.user, bad.pw, err)
+					}
+				}
+				hba, err := dockerExec(db, "bash", "-c", "grep -Ev '^[[:space:]]*(#|$)' /var/lib/postgresql/data/pg_hba.conf")
+				if err != nil || strings.Contains(hba, "trust") || !strings.Contains(hba, "scram-sha-256") {
+					t.Errorf("pg_hba.conf (%v):\n%s", err, hba)
+				} else {
+					t.Logf("pg_hba.conf:\n%s", hba)
+				}
 			} else {
-				c, err := ch.Dial(ctx, ch.Options{Address: "runner:9000", User: "olympos_admin", Password: pw,
-					Dialer: dialFunc(func(context.Context, string, string) (net.Conn, error) {
-						c, err := runs.DialRun(id)
-						return tcpAddrConn{c}, err
-					})})
+				dial := func(user, password string) (*ch.Client, error) {
+					return ch.Dial(ctx, ch.Options{Address: "runner:9000", User: user, Password: password,
+						Dialer: dialFunc(func(context.Context, string, string) (net.Conn, error) {
+							c, err := runs.DialRun(id)
+							return tcpAddrConn{c}, err
+						})})
+				}
+				c, err := dial("olympos_admin", pw)
 				if err != nil {
 					t.Fatalf("connect through DialRun: %v", err)
+				}
+				// The password gates every login: a wrong one, and the
+				// image's default user without one, are refused.
+				for _, bad := range []struct{ user, pw string }{{"olympos_admin", "wrong-" + pw}, {"olympos_admin", ""}, {"default", ""}} {
+					bc, err := dial(bad.user, bad.pw)
+					switch {
+					case err == nil:
+						bc.Close()
+						t.Errorf("%s with password %q logged in", bad.user, bad.pw)
+					case !ch.IsErr(err, proto.ErrAuthenticationFailed):
+						t.Errorf("%s with password %q refused otherwise: %v", bad.user, bad.pw, err)
+					default:
+						t.Logf("%s with password %q: %v", bad.user, bad.pw, err)
+					}
+				}
+				var users proto.ColUInt64
+				if err := c.Do(ctx, ch.Query{Body: "SELECT count() AS n FROM system.users WHERE name = 'default'", Result: proto.Results{{Name: "n", Data: &users}}}); err != nil || users.Rows() != 1 || users.Row(0) != 0 {
+					t.Errorf("the default user exists (%v)", err)
 				}
 				var one proto.ColUInt8
 				if err := c.Do(ctx, ch.Query{Body: "SELECT 1 AS one", Result: proto.Results{{Name: "one", Data: &one}}}); err != nil || one.Rows() != 1 || one.Row(0) != 1 {

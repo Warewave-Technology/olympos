@@ -17,13 +17,15 @@ func TestRenderClickHouseConfig(t *testing.T) {
 		"<replica>r1</replica>", "<shard>s1</shard>",
 		"<tcp_port>9181</tcp_port>",
 		"<host>127.0.0.1</host>\n            <port>9181</port>",
-		// The container's pids limit is 512: the default schedule pool
-		// alone starts 512 threads.
-		"<background_schedule_pool_size>64</background_schedule_pool_size>",
-		"<max_thread_pool_size>400</max_thread_pool_size>",
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("missing %q in\n%s", want, s)
+		}
+	}
+	// A restore test runs ClickHouse's own pool sizes (ruling T9d).
+	for _, bad := range []string{"background_schedule_pool_size", "max_thread_pool_size"} {
+		if strings.Contains(s, bad) {
+			t.Errorf("%s is set in\n%s", bad, s)
 		}
 	}
 	if _, err := RenderClickHouseConfig(0); err == nil {
@@ -41,13 +43,14 @@ func TestRenderClickHouseUsers(t *testing.T) {
 	for _, want := range []string{
 		"<olympos_admin>", "<password_sha256_hex>" + h + "</password_sha256_hex>",
 		"<access_management>1</access_management>",
-		`<networks replace="replace">`,
+		// The image's default user has no password: it goes.
+		`<default remove="remove"/>`,
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("missing %q in\n%s", want, s)
 		}
 	}
-	if strings.Count(s, "<ip>::1</ip>") != 2 || strings.Count(s, "<ip>127.0.0.1</ip>") != 2 {
+	if strings.Count(s, "<ip>::1</ip>") != 1 || strings.Count(s, "<ip>127.0.0.1</ip>") != 1 {
 		t.Errorf("networks wrong:\n%s", s)
 	}
 	for _, bad := range []string{"", "xyz", "</x>" + h[4:], strings.ToUpper(h)} {
