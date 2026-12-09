@@ -108,6 +108,60 @@ func TestTOCScan(t *testing.T) {
 	}
 }
 
+// TestTOCScanKeepsTableNames: the names of the TABLE, MATERIALIZED VIEW and
+// FOREIGN TABLE entries are kept as schema.name, in the listing's order, for
+// the check after a restore; the owner is not part of a name, a name may
+// hold spaces, and the count of tables keeps its meaning (TABLE only).
+func TestTOCScanKeepsTableNames(t *testing.T) {
+	toc := `;
+; Archive created at 2026-12-01 04:00:00 UTC
+;
+3400; 1262 16384 DATABASE - shop olympos
+210; 1259 16390 TABLE public a olympos
+211; 1259 16393 TABLE public b olympos
+212; 1259 16396 MATERIALIZED VIEW public m olympos
+213; 1259 16399 VIEW public v olympos
+214; 1259 16401 SEQUENCE public a_id_seq olympos
+3390; 0 16390 TABLE DATA public a olympos
+3391; 0 0 MATERIALIZED VIEW DATA public m olympos
+`
+	s := &tocScan{DB: "shop"}
+	chunky(t, s, []byte(toc))
+	if want := []string{"public.a", "public.b", "public.m"}; !reflect.DeepEqual(s.Names, want) || s.Tables != 2 {
+		t.Fatalf("names %q, tables %d", s.Names, s.Tables)
+	}
+
+	// The probe: a name with a space, a partitioned table and its
+	// partition, a materialized view in another schema.
+	s = &tocScan{DB: "toc_probe"}
+	chunky(t, s, readTestdata(t, "probe-pg17.toc"))
+	if want := []string{"public.Odd Name", "s.mv", "s.p", "s.p1", "s.t"}; !reflect.DeepEqual(s.Names, want) || s.Tables != 4 {
+		t.Fatalf("probe: names %q, tables %d", s.Names, s.Tables)
+	}
+
+	// A foreign table is kept (listed, not read, by the check); an owner
+	// left out by pg_dump --no-owner does not change the name.
+	s = &tocScan{DB: "shop"}
+	chunky(t, s, []byte("3400; 1262 16384 DATABASE - shop olympos\n215; 1259 16405 FOREIGN TABLE public f olympos\n216; 1259 16408 TABLE public n \n"))
+	if want := []string{"public.f", "public.n"}; !reflect.DeepEqual(s.Names, want) || s.Tables != 1 {
+		t.Fatalf("foreign: names %q, tables %d", s.Names, s.Tables)
+	}
+
+	// Bounded: at most maxTOCCands names are kept, the rest are counted;
+	// a name longer than any PostgreSQL name is not kept either.
+	var b strings.Builder
+	b.WriteString("1; 1262 5 DATABASE - shop o\n")
+	for i := 0; i < maxTOCCands+3; i++ {
+		fmt.Fprintf(&b, "%d; 1259 %d TABLE public t%d o\n", 10+i, 10+i, i)
+	}
+	fmt.Fprintf(&b, "99999; 1259 1 TABLE public %s o\n", strings.Repeat("x", 300))
+	s = &tocScan{DB: "shop"}
+	chunky(t, s, []byte(b.String()))
+	if len(s.Names) != maxTOCCands || s.NamesDropped != 4 || s.Tables != maxTOCCands+4 {
+		t.Fatalf("bounded: %d names, %d dropped, %d tables", len(s.Names), s.NamesDropped, s.Tables)
+	}
+}
+
 func TestDatabaseDefinitionFromEntries(t *testing.T) {
 	d, err := databaseDefinition(string(readTestdata(t, "probe-pg17-dbentries.sql")), "toc_probe")
 	if err != nil {

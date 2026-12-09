@@ -560,3 +560,182 @@ func TestRunNoTLSScramAllowed(t *testing.T) {
 		t.Fatalf("connection test: %+v %v", ct, err)
 	}
 }
+
+// TestCheckRestored: the check after a restore test, on a database as a
+// restore left it. Every table of the archive's table of contents is looked
+// up on the server and counted: tables, partitioned tables and materialized
+// views are read with their rows, a foreign table is listed but not read, a
+// table that is not there is unreadable, and a table whose row-level
+// security applies to the role is marked (its count may leave rows out).
+func TestCheckRestored(t *testing.T) {
+	need(t)
+	ctx := context.Background()
+	admin, err := pgx.Connect(ctx, fmt.Sprintf("postgres://postgres:%s@%s/postgres?sslmode=disable", superPW, pgAddr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close(ctx)
+	_, _ = admin.Exec(ctx, `DROP DATABASE IF EXISTS checked`)
+	if _, err := admin.Exec(ctx, `CREATE DATABASE checked`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = admin.Exec(context.Background(), `DROP DATABASE IF EXISTS checked WITH (FORCE)`) })
+	db, err := pgx.Connect(ctx, fmt.Sprintf("postgres://postgres:%s@%s/checked?sslmode=disable", superPW, pgAddr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close(ctx)
+	for _, q := range []string{
+		`CREATE TABLE public.t (id int)`,
+		`INSERT INTO public.t SELECT generate_series(1, 3)`,
+		`CREATE TABLE public.p (d int) PARTITION BY RANGE (d)`,
+		`CREATE TABLE public.p1 PARTITION OF public.p FOR VALUES FROM (0) TO (100)`,
+		`INSERT INTO public.p VALUES (1), (2)`,
+		`CREATE MATERIALIZED VIEW public.m AS SELECT id FROM public.t`,
+		`CREATE EXTENSION postgres_fdw`,
+		`CREATE SERVER elsewhere FOREIGN DATA WRAPPER postgres_fdw OPTIONS (host 'elsewhere.invalid')`,
+		`CREATE FOREIGN TABLE public.f (x int) SERVER elsewhere`,
+		`CREATE TABLE public.r (x int)`,
+		`INSERT INTO public.r VALUES (1), (2), (3), (4)`,
+		`ALTER TABLE public.r ENABLE ROW LEVEL SECURITY`,
+		`CREATE TABLE public."Odd Name" (x int)`,
+		`INSERT INTO public."Odd Name" VALUES (1)`,
+		`CREATE TABLE public.gone (x int)`,
+		`DROP TABLE public.gone`,
+	} {
+		if _, err := db.Exec(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	toc := map[string][]string{"checked": {"public.t", "public.p", "public.p1", "public.m", "public.f", "public.r", "public.Odd Name", "public.gone"}}
+	e := &postgres.Engine{}
+	var _ backup.RestoreChecker = e
+
+	type want struct {
+		kind, status string
+		rows         int64 // -1: not counted
+		reason       string
+	}
+	check := func(t *testing.T, user, pw string, wants map[string]want) backup.RestoreItem {
+		t.Helper()
+		ectx, _ := engineContext(t, user, pw, false, nil, false)
+		items, err := e.CheckRestored(ctx, ectx, []string{"checked"}, toc, time.Now().Add(time.Minute))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(items) != 1 || items[0].Name != "checked" || len(items[0].TableResults) != len(wants) {
+			t.Fatalf("items: %+v", items)
+		}
+		for _, r := range items[0].TableResults {
+			w, ok := wants[r.Name]
+			if !ok {
+				t.Errorf("unexpected %+v", r)
+				continue
+			}
+			got := int64(-1)
+			if r.RowsRestored != nil {
+				got = *r.RowsRestored
+			}
+			if r.Kind != w.kind || r.Status != w.status || got != w.rows || !strings.Contains(r.Reason, w.reason) || (w.reason == "" && r.Reason != "") {
+				t.Errorf("%s: %s %s rows %d reason %q; want %+v", r.Name, r.Kind, r.Status, got, r.Reason, w)
+			}
+			if r.RowsBackup != nil {
+				t.Errorf("%s: PostgreSQL has no row count in the backup: %d", r.Name, *r.RowsBackup)
+			}
+		}
+		return items[0]
+	}
+	rls := "row-level security"
+	// backup reads all data (pg_read_all_data) and owns nothing: the RLS
+	// of public.r applies to it.
+	it := check(t, "backup", backupPW, map[string]want{
+		"public.t":        {backup.TableKindTable, backup.TableRead, 3, ""},
+		"public.p":        {backup.TableKindPartitioned, backup.TableRead, 2, ""},
+		"public.p1":       {backup.TableKindTable, backup.TableRead, 2, ""},
+		"public.m":        {backup.TableKindMaterializedView, backup.TableRead, 3, ""},
+		"public.f":        {backup.TableKindForeign, backup.TableNotRead, -1, "foreign table: not read on the test server"},
+		"public.r":        {backup.TableKindTable, backup.TableRead, 0, rls},
+		"public.Odd Name": {backup.TableKindTable, backup.TableRead, 1, ""},
+		"public.gone":     {backup.TableKindTable, backup.TableUnreadable, -1, "not on the test server"},
+	})
+	if it.Status != "failed" || it.Tables != 8 || it.Rows != 9 || it.Error == "" { // public.p's rows are public.p1's
+		t.Fatalf("item: %+v", it)
+	}
+	// A superuser is not subject to row-level security.
+	it = check(t, "postgres", superPW, map[string]want{
+		"public.t":        {backup.TableKindTable, backup.TableRead, 3, ""},
+		"public.p":        {backup.TableKindPartitioned, backup.TableRead, 2, ""},
+		"public.p1":       {backup.TableKindTable, backup.TableRead, 2, ""},
+		"public.m":        {backup.TableKindMaterializedView, backup.TableRead, 3, ""},
+		"public.f":        {backup.TableKindForeign, backup.TableNotRead, -1, "foreign table: not read on the test server"},
+		"public.r":        {backup.TableKindTable, backup.TableRead, 4, ""},
+		"public.Odd Name": {backup.TableKindTable, backup.TableRead, 1, ""},
+		"public.gone":     {backup.TableKindTable, backup.TableUnreadable, -1, "not on the test server"},
+	})
+
+	// The owner is subject to forced row-level security.
+	if _, err := db.Exec(ctx, `ALTER TABLE public.r FORCE ROW LEVEL SECURITY`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `ALTER TABLE public.r OWNER TO backup`); err != nil {
+		t.Fatal(err)
+	}
+	ectx, _ := engineContext(t, "backup", backupPW, false, nil, false)
+	items, err := e.CheckRestored(ctx, ectx, []string{"checked"}, map[string][]string{"checked": {"public.r"}}, time.Now().Add(time.Minute))
+	if err != nil || len(items) != 1 || len(items[0].TableResults) != 1 || !strings.Contains(items[0].TableResults[0].Reason, rls) {
+		t.Fatalf("forced RLS: %+v %v", items, err)
+	}
+
+	// Past the deadline nothing is counted: every table is not read.
+	items, err = e.CheckRestored(ctx, ectx, []string{"checked"}, toc, time.Now().Add(-time.Second))
+	if err != nil || len(items) != 1 {
+		t.Fatalf("deadline: %+v %v", items, err)
+	}
+	for _, r := range items[0].TableResults {
+		if r.Status != backup.TableNotRead || r.RowsRestored != nil || r.Reason == "" {
+			t.Errorf("after the deadline: %+v", r)
+		}
+	}
+	b, _ := json.Marshal(items)
+	if strings.Contains(string(b), backupPW) {
+		t.Fatalf("the result carries the password: %s", b)
+	}
+}
+
+// TestTLSNoteRunnerTarget: a restore runner's throwaway server (a target
+// without a namespace) gets no tls.missing finding, so the connection test
+// does not say one is opened; a cluster target still does.
+func TestTLSNoteRunnerTarget(t *testing.T) {
+	need(t)
+	e := &postgres.Engine{DumpDir: dumpDir(t)}
+	tlsDetail := func(namespace string) string {
+		t.Helper()
+		ectx, _ := engineContext(t, "backup", backupPW, true, map[string]any{"databases": []string{"shop"}}, false)
+		ectx.Target.Namespace = namespace
+		dial := ectx.Dial
+		ectx.Dial = func(ctx context.Context) (net.Conn, error) {
+			c, err := dial(ctx)
+			if err != nil {
+				return nil, err
+			}
+			return &noTLSConn{Conn: c}, nil
+		}
+		ct, err := e.TestConnection(context.Background(), ectx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range ct.Privileges {
+			if p.Name == "tls" {
+				return p.Detail
+			}
+		}
+		t.Fatalf("no tls line: %+v", ct.Privileges)
+		return ""
+	}
+	if d := tlsDetail("db"); !strings.Contains(d, "tls.missing") {
+		t.Fatalf("cluster target: %q", d)
+	}
+	if d := tlsDetail(""); strings.Contains(d, "tls.missing") || !strings.Contains(d, "does not offer TLS") {
+		t.Fatalf("runner target: %q", d)
+	}
+}

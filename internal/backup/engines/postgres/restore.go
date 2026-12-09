@@ -334,6 +334,10 @@ func (e *Engine) Restore(ctx context.Context, rc backup.RestoreContext) (_ *back
 		}
 		return res, nil
 	}
+	res.TOC = map[string][]string{}
+	for _, p := range plans {
+		res.TOC[p.db] = p.names
+	}
 
 	// The roles the target had before the restore: they are never changed
 	// (globals, per-role settings in a database).
@@ -490,6 +494,7 @@ type dbPlan struct {
 	hdr    archiveHeader
 	tool   *Tool
 	tables int
+	names  []string // the relations of the table of contents (tocScan.Names)
 	def    dbDefinition
 }
 
@@ -540,6 +545,7 @@ func (s *session) prepareDatabase(ctx context.Context, st *targetState, f *zip.F
 		return plan, fmt.Sprintf("read the archive's table of contents: %v", err)
 	}
 	plan.tables = toc.Tables
+	plan.names = toc.Names
 	if len(toc.DBEntries) == 0 {
 		return plan, "the archive has no entry for the database itself (not a pg_dump -Fc archive of one database)"
 	}

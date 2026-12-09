@@ -473,6 +473,7 @@ func (x *Executor) restored(res, out *backup.RestoreResult, err error, tr *backu
 		}
 		res.Notes = append(res.Notes, out.Notes...)
 		res.Created = union(out.Created, nil)
+		res.TOC = out.TOC
 	}
 	// Engines report what the target said: never with the credential in it.
 	for i := range res.Items {
@@ -480,6 +481,7 @@ func (x *Executor) restored(res, out *backup.RestoreResult, err error, tr *backu
 		for k, sk := range res.Items[i].Skipped {
 			res.Items[i].Skipped[k] = tr.Scrub(sk)
 		}
+		res.Items[i].ScrubTableResults(tr)
 	}
 	for i, n := range res.Notes {
 		res.Notes[i] = tr.Scrub(n)

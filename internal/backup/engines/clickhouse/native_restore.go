@@ -613,12 +613,29 @@ func (Engine) RestoreNative(ctx context.Context, rc backup.RestoreContext, nr Na
 				return res, fmt.Errorf("clickhouse: the row count of %s.%s is %q", clip(db), clip(d.Name), clip(n))
 			}
 			want := nr.Rows[restoreKey(db, d.Name)]
+			tr := backup.TableResult{Name: printable(d.Name), Kind: backup.TableKindTable, RowsBackup: rowsPtr(want), RowsRestored: rowsPtr(got),
+				Status: backup.TableMatch}
 			if got != want {
 				mismatched = append(mismatched, fmt.Sprintf("%s.%s has %d rows, the backup %d", printable(db), printable(d.Name), got, want))
 				item.Status = "failed"
+				tr.Status, tr.Reason = backup.TableMismatch, fmt.Sprintf("%d rows on the target, the backup %d", got, want)
 			}
+			item.TableResults = append(item.TableResults, tr)
 			item.Tables++
 			item.Rows += int64(got)
+		}
+		// The other objects restored (views, dictionaries, ...), and those
+		// left out, in the decisions' order.
+		for _, d := range nr.Decisions {
+			switch {
+			case d.Database != db || d.Allowed && d.Kind == KindTable:
+			case d.Allowed:
+				item.TableResults = append(item.TableResults, backup.TableResult{Name: printable(d.Name), Kind: tableKind(d.Kind),
+					Status: backup.TableCreated})
+			default:
+				item.TableResults = append(item.TableResults, backup.TableResult{Name: printable(d.Name), Kind: tableKind(d.Kind),
+					Status: backup.TableLeftOut, Reason: printable(d.Reason)})
+			}
 		}
 		for _, d := range plan.except[db] {
 			item.Skipped = append(item.Skipped, printable(d.Name)+": "+d.Reason)
@@ -626,6 +643,7 @@ func (Engine) RestoreNative(ctx context.Context, rc backup.RestoreContext, nr Na
 		if item.Status == "failed" {
 			item.Error = "row counts differ from the backup's"
 		}
+		item.CapTableResults()
 		res.Items = append(res.Items, item)
 		rc.Progress(backup.Progress{Phase: "restore", Database: db, Done: doneNames(res.Items), Created: slices.Clone(res.Created)})
 	}

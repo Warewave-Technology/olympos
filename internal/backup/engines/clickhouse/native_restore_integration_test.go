@@ -290,6 +290,22 @@ func testRestoreNative(t *testing.T, db *store.DB, image, wantServer string) {
 		if len(r.res.Items) != 1 || r.res.Items[0].Status != "succeeded" || !slices.Equal(r.res.Created, []string{"spike"}) {
 			t.Fatalf("result: %+v", r.res)
 		}
+		// Every counted table matches the backup, and what was left out is
+		// listed with its reason.
+		results := map[string]backup.TableResult{}
+		for _, tr := range r.res.Items[0].TableResults {
+			results[tr.Name] = tr
+		}
+		for _, d := range c.Objects {
+			if tr := results[d.Name]; d.Allowed && d.Kind == KindTable && (tr.Status != backup.TableMatch || *tr.RowsBackup != *tr.RowsRestored) {
+				t.Errorf("%s: %+v, want match", d.Name, tr)
+			}
+		}
+		for name, why := range left {
+			if tr := results[name]; tr.Status != backup.TableLeftOut || tr.Reason != why {
+				t.Errorf("%s: %+v, want left_out: %s", name, tr, why)
+			}
+		}
 		skipped := strings.Join(r.res.Items[0].Skipped, "\n")
 		// Findings 2 and 3 of the security review v0.4: a table joined after
 		// SAMPLE … OFFSET and the table of in() are read, and they are not in
@@ -837,4 +853,106 @@ func (s *slowSource) Open(ctx context.Context, key string) (io.ReadCloser, inges
 		return nil, ingest.ObjectRecord{}, ctx.Err()
 	}
 	return s.Source.Open(ctx, key)
+}
+
+// TestNativeRestoreTableResults: a native restore reports every table it
+// counted with the backup's rows and the rows on the target (match), what
+// the allowlist left out with its reason (left_out), and the other objects
+// it restored (created). One ClickHouse is the source and, once the
+// database is dropped, the target.
+func TestNativeRestoreTableResults(t *testing.T) {
+	requireDocker(t)
+	db := testutil.DB(t)
+	img := captureImages[0]
+	chc := startNativeClickHouse(t, img.image, img.server)
+	chc.query(t, `
+CREATE DATABASE trt;
+CREATE TABLE trt.events (id UInt64, v String) ENGINE = MergeTree ORDER BY id;
+INSERT INTO trt.events SELECT number, toString(number) FROM numbers(1000);
+CREATE TABLE trt.mem (id UInt64) ENGINE = Memory;
+INSERT INTO trt.mem SELECT number FROM numbers(7);
+CREATE TABLE trt.ext (x UInt8) ENGINE = URL('http://example.invalid/x', 'CSV');
+CREATE VIEW trt.v AS SELECT id FROM trt.events;
+`)
+	in := newIngest(t, db)
+	st := newDirStore(t, 0)
+	full := in.open(t, st, nil)
+	if _, err := runNative(t, chc, full, nil, "trt"); err != nil {
+		t.Fatalf("backup: %v", err)
+	}
+	full.s.Revoke("run ended")
+	m, err := BuildNativeManifest(NativeBuild{RunID: full.id, ServerVersion: img.server, Settings: statementSettings(full.id, false, ""),
+		Objects: full.s.Objects(), Body: func(key string) ([]byte, bool) {
+			if b, ok := full.s.Captured(key); ok {
+				return b, true
+			}
+			b, err := os.ReadFile(st.path(key))
+			return b, err == nil
+		}})
+	if err != nil {
+		t.Fatalf("manifest: %v", err)
+	}
+	kv := newFakeVault()
+	ctx := context.Background()
+	var whole *backup.NativeRestoreSource
+	c, err := Engine{}.CheckNativeRestore(ctx, backup.NativeRestoreInput{KV: kv, KeyName: testManifestKey, RunID: full.id, SHA256: m.SHA256(),
+		Signed: [][]byte{signedJSON(t, kv, testManifestKey, m)}, IngestURL: in.url, Databases: []string{"trt"},
+		Bind: func(ms []backup.NativeChainManifest) (backup.NativeObjectReader, error) {
+			var err error
+			whole, err = backup.NewNativeRestoreSource(dirReader{st.root}, ms, []string{full.id}, everyObject(ms), slog.Default())
+			return readWhole(whole), err
+		}})
+	if err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	served, err := Engine{}.NativeServed(ctx, readWhole(whole), c.Manifests, []string{"trt"}, c.Objects)
+	if err != nil {
+		t.Fatalf("served: %v", err)
+	}
+	rs, err := backup.NewNativeRestoreSource(dirReader{st.root}, c.Manifests, []string{full.id}, served, slog.Default())
+	if err != nil {
+		t.Fatalf("source: %v", err)
+	}
+	id := uuid.New()
+	s, cred, err := in.reg.Open(ctx, ingest.OpenOptions{RunID: id, Kind: ingest.KindRestore, Scope: ingest.Scope{Read: []string{full.id + "/"}},
+		TTL: time.Hour, Source: rs})
+	if err != nil {
+		t.Fatalf("open the restore session: %v", err)
+	}
+	t.Cleanup(func() { s.Revoke("test ended") })
+	nr := NativeRestore{URL: in.url + "/olympos/" + full.id + "/", RunID: full.id, AccessKey: cred.AccessKey, Secret: cred.Secret,
+		DDL: c.DDL, Rows: c.Rows, Definitions: c.Definitions, Stop: s.Stopped()}
+	for _, d := range c.Objects {
+		nr.Decisions = append(nr.Decisions, Decision(d))
+	}
+	chc.query(t, "DROP DATABASE trt SYNC")
+	rctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	res, err := Engine{}.RestoreNative(rctx, backup.RestoreContext{EngineContext: chc.ec(), RequestID: id.String(), Databases: []string{"trt"}}, nr)
+	if err != nil {
+		t.Fatalf("restore: %v\nsystem.backups: %s", err, chc.backupError(t, id.String()))
+	}
+	if len(res.Items) != 1 || res.Items[0].Status != "succeeded" {
+		t.Fatalf("result: %+v", res)
+	}
+	byName := map[string]backup.TableResult{}
+	for _, r := range res.Items[0].TableResults {
+		byName[r.Name] = r
+	}
+	if len(byName) != 4 {
+		t.Fatalf("table results: %+v", res.Items[0].TableResults)
+	}
+	for name, want := range map[string]int64{"events": 1000, "mem": 7} {
+		r := byName[name]
+		if r.Kind != backup.TableKindTable || r.Status != backup.TableMatch || r.RowsBackup == nil || r.RowsRestored == nil ||
+			*r.RowsBackup != want || *r.RowsRestored != want {
+			t.Errorf("%s: %+v, want match with %d rows", name, r, want)
+		}
+	}
+	if r := byName["ext"]; r.Status != backup.TableLeftOut || r.Reason == "" || r.RowsRestored != nil {
+		t.Errorf("ext: %+v, want left_out with a reason", r)
+	}
+	if r := byName["v"]; r.Kind != backup.TableKindView || r.Status != backup.TableCreated {
+		t.Errorf("v: %+v, want a created view", r)
+	}
 }

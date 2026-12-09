@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -880,5 +881,106 @@ INSERT INTO rp.a SELECT number % 4, uniqState(number) FROM numbers(100) GROUP BY
 	}
 	if got := qs("SELECT count() FROM rp.t") + "," + qd("SELECT count() FROM rp.e"); got != "1005,11" {
 		t.Fatalf("source rp.t, target rp.e after their own writes: %s, want 1005,11", got)
+	}
+}
+
+// TestLogicalRestoreTableResults: a logical restore reports every table it
+// restored with the backup's rows and the rows it sent (match), and every
+// object it left out with the reason (left_out); a table whose rows differ
+// from the backup's is a mismatch.
+func TestLogicalRestoreTableResults(t *testing.T) {
+	env := startClickHouse(t)
+	bin := restoreClientBin(t)
+	SetClientBin(bin)
+	t.Cleanup(func() { SetClientBin("") })
+	chq(t, `
+CREATE DATABASE trt;
+CREATE TABLE trt.events (id UInt64, v String) ENGINE = MergeTree ORDER BY id PARTITION BY id % 3;
+CREATE MATERIALIZED VIEW trt.mv ENGINE = SummingMergeTree ORDER BY k AS SELECT id % 10 AS k, count() AS c FROM trt.events GROUP BY k;
+INSERT INTO trt.events SELECT number, toString(number) FROM numbers(1000);
+CREATE TABLE trt.small (x UInt8) ENGINE = TinyLog;
+INSERT INTO trt.small VALUES (1), (2);
+CREATE TABLE trt.empty (x UInt8) ENGINE = MergeTree ORDER BY x;
+CREATE VIEW trt.v AS SELECT id FROM trt.events;
+`)
+	ctx := context.Background()
+	var buf bytes.Buffer
+	if _, err := (Engine{}).Run(ctx, env.ec(false, map[string]any{"databases": []string{"trt"}}), &buf); err != nil {
+		t.Fatal(err)
+	}
+	archive := buf.Bytes()
+	restoreOnce := func(t *testing.T, archive []byte) backup.RestoreItem {
+		t.Helper()
+		chq(t, "DROP DATABASE IF EXISTS trt SYNC")
+		res, err := Engine{}.Restore(ctx, backup.RestoreContext{EngineContext: env.ec(false, nil), RequestID: "7c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+			Archive: memObject{bytes.NewReader(archive)}, Databases: []string{"trt"}})
+		if err != nil || len(res.Items) != 1 {
+			t.Fatalf("restore: %v %+v", err, res)
+		}
+		return res.Items[0]
+	}
+
+	it := restoreOnce(t, archive)
+	if it.Status != "succeeded" {
+		t.Fatalf("item: %+v", it)
+	}
+	byName := map[string]backup.TableResult{}
+	for _, r := range it.TableResults {
+		byName[r.Name] = r
+	}
+	if len(byName) != 6 {
+		t.Fatalf("table results: %+v", it.TableResults)
+	}
+	mvRows, _ := strconv.ParseInt(chq(t, "SELECT count() FROM trt.mv__restored_data"), 10, 64)
+	for name, want := range map[string]int64{"events": 1000, "small": 2, "empty": 0, "mv__restored_data": mvRows} {
+		r := byName[name]
+		if r.Kind != backup.TableKindTable || r.Status != backup.TableMatch || r.RowsBackup == nil || r.RowsRestored == nil ||
+			*r.RowsBackup != *r.RowsRestored || *r.RowsRestored != want || r.Reason != "" {
+			t.Errorf("%s: %+v, want match with %d rows", name, r, want)
+		}
+	}
+	if mvRows == 0 {
+		t.Errorf("the materialized view's data was not restored")
+	}
+	for name, kind := range map[string]string{"v": backup.TableKindView, "mv": backup.TableKindMaterializedView} {
+		r := byName[name]
+		if r.Kind != kind || r.Status != backup.TableLeftOut || r.Reason == "" || r.RowsRestored != nil {
+			t.Errorf("%s: %+v, want left_out", name, r)
+		}
+	}
+	var sum int64
+	for _, r := range it.TableResults {
+		if r.RowsRestored != nil {
+			sum += *r.RowsRestored
+		}
+	}
+	if sum != it.Rows {
+		t.Errorf("the rows of the results add up to %d, the item has %d", sum, it.Rows)
+	}
+
+	// The backup claims one row more in trt.small than its entry holds.
+	crafted := withManifest(t, archive, func(m *Manifest) {
+		for i := range m.Databases[0].Tables {
+			tb := &m.Databases[0].Tables[i]
+			if tb.Name == "small" {
+				tb.Rows++
+				tb.Partitions[0].Rows++
+			}
+		}
+	})
+	it = restoreOnce(t, crafted)
+	var small *backup.TableResult
+	for i := range it.TableResults {
+		if it.TableResults[i].Name == "small" {
+			small = &it.TableResults[i]
+		}
+	}
+	if it.Status != "failed" || small == nil || small.Status != backup.TableMismatch || *small.RowsBackup != 3 || *small.RowsRestored != 2 ||
+		!strings.Contains(small.Reason, "2 rows written, the backup holds 3") {
+		t.Fatalf("mismatch: %+v %+v", it, small)
+	}
+	// Failures come first.
+	if it.TableResults[0].Name != "small" {
+		t.Fatalf("order: %+v", it.TableResults)
 	}
 }

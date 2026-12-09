@@ -113,12 +113,18 @@ func readArchiveHeader(r io.Reader) (archiveHeader, error) {
 // tocScan reads the TOC listing pg_restore --create -l writes (an
 // io.Writer, line by line, without keeping it). pg_restore writes one line
 // per entry with names sanitized (no newlines), so nothing from the
-// database's contents can start a line: it counts the TABLE entries and
-// keeps the dump IDs of the entries about the database itself (DATABASE,
-// DATABASE PROPERTIES, and its COMMENT, ACL and SECURITY LABEL).
+// database's contents can start a line: it counts the TABLE entries, keeps
+// the names of the TABLE, MATERIALIZED VIEW and FOREIGN TABLE entries (for
+// the check after a restore test), and keeps the dump IDs of the entries
+// about the database itself (DATABASE, DATABASE PROPERTIES, and its
+// COMMENT, ACL and SECURITY LABEL).
 type tocScan struct {
 	DB     string // the database the entries must name
 	Tables int
+	// Names are "schema.name" of the relations, in the listing's order: at
+	// most maxTOCCands; NamesDropped counts the others.
+	Names        []string
+	NamesDropped int
 	// DBEntries are the dump IDs of the database's own entries (after
 	// Close).
 	DBEntries []string
@@ -144,6 +150,46 @@ const (
 
 // tocLine is "<dump id>; <catalog oid> <oid> <desc> <schema> <tag> <owner>".
 var tocLine = regexp.MustCompile(`^(\d+); (\d+) (\d+) (.*)$`)
+
+// relationDescs are the pg_class entries whose names a scan keeps.
+var relationDescs = []string{"TABLE ", "MATERIALIZED VIEW ", "FOREIGN TABLE "}
+
+// maxRelationName bounds a kept name: two PostgreSQL names (63 bytes each)
+// and the dot.
+const maxRelationName = 2*63 + 1
+
+// relationName is "<schema>.<tag>" of "<schema> <tag> <owner>": the owner
+// is the last word, the schema the first (a name with spaces in it is taken
+// whole when it is the table's; CheckRestored compares names the same way).
+func relationName(rest string) (string, bool) {
+	i := strings.LastIndexByte(rest, ' ')
+	if i < 0 {
+		return "", false
+	}
+	return tocName(rest[:i])
+}
+
+// tocName is "<schema> <tag>" with its first space made a dot.
+func tocName(schemaTag string) (string, bool) {
+	j := strings.IndexByte(schemaTag, ' ')
+	if j <= 0 || j == len(schemaTag)-1 {
+		return "", false
+	}
+	return schemaTag[:j] + "." + schemaTag[j+1:], true
+}
+
+// keepName keeps the relation of the entry rest (after its desc).
+func (s *tocScan) keepName(rest string) {
+	name, ok := relationName(rest)
+	if !ok {
+		return
+	}
+	if len(s.Names) == maxTOCCands || len(name) > maxRelationName {
+		s.NamesDropped++
+		return
+	}
+	s.Names = append(s.Names, name)
+}
 
 func (s *tocScan) Write(p []byte) (int, error) {
 	if s.err != nil {
@@ -214,8 +260,16 @@ func (s *tocScan) line(l string) {
 	}
 	id, catalog, rest := m[1], m[2], m[4]
 	switch {
-	case catalog == "1259" && strings.HasPrefix(rest, "TABLE "): // pg_class: not TABLE DATA / ATTACH (catalog 0)
-		s.Tables++
+	case catalog == "1259": // pg_class: not TABLE DATA / ATTACH (catalog 0)
+		for _, desc := range relationDescs {
+			if r, ok := strings.CutPrefix(rest, desc); ok {
+				if desc == "TABLE " {
+					s.Tables++
+				}
+				s.keepName(r)
+				break
+			}
+		}
 	case catalog == "1262" && strings.HasPrefix(rest, "DATABASE - "+s.DB+" "): // pg_database: only the database
 		if s.dbID != "" {
 			s.err = errors.New("the archive has two entries for the database")

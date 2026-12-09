@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"io"
 	"net"
+	"slices"
 	"sync"
+	"time"
 
 	"github.com/Warewave-Technology/olympos/internal/blob"
 )
@@ -227,12 +229,103 @@ type RestoreItem struct {
 	// Duration in seconds.
 	Duration float64 `json:"duration_seconds"`
 	Tables   int     `json:"tables"`
-	// Rows written (ClickHouse).
+	// Rows written (ClickHouse); counted by the check after a PostgreSQL
+	// restore test (RestoreChecker), partitioned tables once.
 	Rows int64 `json:"rows"`
 	// Skipped lists what was not restored, with the reason (roles that
 	// exist, external tables with their DDL, ...).
 	Skipped []string `json:"skipped,omitempty"`
 	Error   string   `json:"error,omitempty"`
+	// TableResults are the item's tables one by one (restore tests read
+	// them), at most MaxTableResults, failures first (CapTableResults);
+	// TableResultsTruncated counts those left out of the list.
+	TableResults          []TableResult `json:"table_results,omitempty"`
+	TableResultsTruncated int           `json:"table_results_truncated,omitempty"`
+}
+
+// TableResult is what a restore, or the check after it, found for one
+// table (or view, dictionary, ...) of a database.
+type TableResult struct {
+	// Name is schema.table (PostgreSQL) or the table (ClickHouse).
+	Name string `json:"name"`
+	// Kind: TableKind*.
+	Kind string `json:"kind"`
+	// RowsBackup are the rows the backup holds (ClickHouse only).
+	RowsBackup *int64 `json:"rows_backup,omitempty"`
+	// RowsRestored: ClickHouse logical, the rows sent; ClickHouse native
+	// and PostgreSQL, the rows counted on the target after the restore.
+	RowsRestored *int64 `json:"rows_restored,omitempty"`
+	// Status: Table* (match, mismatch, read, not_read, unreadable,
+	// left_out, created).
+	Status string `json:"status"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// TableResult kinds.
+const (
+	TableKindTable            = "table"
+	TableKindPartitioned      = "partitioned"
+	TableKindMaterializedView = "materialized_view"
+	TableKindView             = "view"
+	TableKindDictionary       = "dictionary"
+	TableKindForeign          = "foreign"
+)
+
+// TableResult statuses.
+const (
+	// TableMatch: the rows restored are the backup's (ClickHouse).
+	TableMatch = "match"
+	// TableMismatch: they are not, or the table's data failed to load.
+	TableMismatch = "mismatch"
+	// TableRead: counted after the restore (PostgreSQL).
+	TableRead = "read"
+	// TableNotRead: on the target, not counted (a foreign table, the time
+	// ran out).
+	TableNotRead = "not_read"
+	// TableUnreadable: missing from the target, or its count failed.
+	TableUnreadable = "unreadable"
+	// TableLeftOut: in the backup, not restored (the reason says why).
+	TableLeftOut = "left_out"
+	// TableCreated: restored without rows to compare (a view, a
+	// dictionary, ...).
+	TableCreated = "created"
+)
+
+// MaxTableResults bounds an item's TableResults.
+const MaxTableResults = 500
+
+// tableResultRank orders the results kept: failures, then what was not
+// checked, then the rest.
+func tableResultRank(status string) int {
+	switch status {
+	case TableMismatch, TableUnreadable:
+		return 0
+	case TableNotRead, TableLeftOut:
+		return 1
+	}
+	return 2
+}
+
+// CapTableResults orders the item's table results failures first (else in
+// their order) and keeps MaxTableResults of them; TableResultsTruncated
+// counts the rest.
+func (it *RestoreItem) CapTableResults() {
+	slices.SortStableFunc(it.TableResults, func(a, b TableResult) int {
+		return tableResultRank(a.Status) - tableResultRank(b.Status)
+	})
+	if n := len(it.TableResults); n > MaxTableResults {
+		it.TableResultsTruncated += n - MaxTableResults
+		it.TableResults = slices.Clip(it.TableResults[:MaxTableResults])
+	}
+}
+
+// ScrubTableResults scrubs the names and reasons of the item's table
+// results.
+func (it *RestoreItem) ScrubTableResults(s *SecretScrubber) {
+	for i := range it.TableResults {
+		it.TableResults[i].Name = s.Scrub(it.TableResults[i].Name)
+		it.TableResults[i].Reason = s.Scrub(it.TableResults[i].Reason)
+	}
 }
 
 // RestoreResult is what a restore did. A restorer returns it also with an
@@ -242,6 +335,19 @@ type RestoreResult struct {
 	Items   []RestoreItem `json:"items"`
 	Notes   []string      `json:"notes"`
 	Created []string      `json:"created"`
+	// TOC holds, by database, the tables the PostgreSQL archives list
+	// (schema.name: TABLE, MATERIALIZED VIEW and FOREIGN TABLE entries),
+	// for RestoreChecker.CheckRestored. Not stored.
+	TOC map[string][]string `json:"-"`
+}
+
+// RestoreChecker is implemented by restorers that can check a restored
+// database after the restore (a restore test): every table of toc (by
+// database, RestoreResult.TOC) exists and is read, until deadline. One item
+// per database, with its TableResults; an error when the check could not
+// run at all.
+type RestoreChecker interface {
+	CheckRestored(ctx context.Context, ec EngineContext, databases []string, toc map[string][]string, deadline time.Time) ([]RestoreItem, error)
 }
 
 // Restorer is the restore direction of an engine (docs/design/ui-restore.md

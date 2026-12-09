@@ -653,11 +653,16 @@ func (e *Engine) TestConnection(ctx context.Context, ec backup.EngineContext) (*
 	ct.TLS = s.tlsOK
 	ct.Reached = true // the TLS probe got an answer
 	tlsLine := backup.Privilege{Name: "tls", OK: s.tlsOK}
+	// A restore runner's server (no namespace) gets no tls.missing finding.
+	finding := " (a tls.missing finding is opened)"
+	if ec.Target.Namespace == "" {
+		finding = ""
+	}
 	switch {
 	case !s.tlsOK && s.guard:
-		tlsLine.Detail = "the target does not offer TLS: the password is only sent with SCRAM-SHA-256 (a tls.missing finding is opened)"
+		tlsLine.Detail = "the target does not offer TLS: the password is only sent with SCRAM-SHA-256" + finding
 	case !s.tlsOK:
-		tlsLine.Detail = "the target does not offer TLS (a tls.missing finding is opened)"
+		tlsLine.Detail = "the target does not offer TLS" + finding
 	case s.useTLS:
 		tlsLine.Detail = "verified end-to-end for " + s.serverName()
 	default:

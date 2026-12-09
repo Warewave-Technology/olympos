@@ -621,6 +621,20 @@ ALTER ROLE postgres PASSWORD ''pwned'';'`, inj),
 		if s := queryOne[string](t, c, `SELECT shobj_description(oid, 'pg_database') FROM pg_database WHERE datname = current_database()`); s != "restore test" {
 			t.Fatalf("comment %q", s)
 		}
+		// The restore returns the archive's tables, and the check after a
+		// restore test reads them as the same login.
+		if got := strings.Join(res.TOC[src], ","); got != "shop.orders,shop.lines" {
+			t.Fatalf("TOC %q", got)
+		}
+		items, err := e.CheckRestored(ctx, targetContext(tg, plain, plainPW), []string{src}, res.TOC, time.Now().Add(time.Minute))
+		if err != nil || len(items) != 1 || items[0].Status != "succeeded" || items[0].Rows != 1000 || len(items[0].TableResults) != 2 {
+			t.Fatalf("check: %v %+v", err, items)
+		}
+		for _, r := range items[0].TableResults {
+			if r.Status != backup.TableRead || *r.RowsRestored != 500 || r.Reason != "" {
+				t.Fatalf("check: %+v", r)
+			}
+		}
 	})
 
 	t.Run("a password never shows in errors", func(t *testing.T) {
