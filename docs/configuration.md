@@ -360,6 +360,16 @@ default; a negative value is refused. The runner process has its own file, `/etc
 |---|---|---|---|---|
 | `restoreRunners.offlineAlertAfter` | duration | `5m` | no | `restore_runner.offline` fires after a runner has been offline this long; one `restore_runner.online` follows when it is back. A runner counts as offline after 60 seconds without traffic. |
 
+### `restoreTests`
+
+[Restore tests](design/restore-tests.md): the limits of the scheduled and manual tests of a backup job. Unset or zero uses the
+default; a negative value is refused.
+
+| Key | Type | Default | Required | Description |
+|---|---|---|---|---|
+| `restoreTests.startWindow` | duration | `2h` | no | A queued test that has not started within this time fails with `did not start` and the reason (no runner online, no free slot). |
+| `restoreTests.perRunner` | int | `1` | no | Tests one restore runner runs at once. |
+
 ### `reports`
 
 [Scheduled reports](design/scheduled-reports.md) (v0.6).
@@ -414,6 +424,7 @@ Validation collects every problem and fails with `invalid config: <problem>; <pr
 | `ingest.url must be https unless devMode is on` | Use an `https` URL. Plain HTTP is for a lab on a dev build (`devMode`). |
 | `ingest.tlsCertFile needs an https ingest.url` / `listen.ingest must not be empty while ingest.url is set` | Use an `https` URL with certificate files; set `listen.ingest` to an address or leave it out for `:9444`. |
 | `ingest.maxRuns must be positive` / `ingest.maxRunDuration must be positive` | Use a positive value, or leave the key out for the default. |
+| `restoreTests.startWindow must be positive` / `restoreTests.perRunner must be positive` | Use a positive value, or leave the key out for the default. |
 | `ingest.maxRunBytes must be 0 (automatic) or positive` | Use a byte count, or `0` (or leave the key out) for the automatic limit. |
 | `ingest.url cannot be set while experimental.multiReplica is true: ingest sessions live in one server process` | Run one server instance for native ClickHouse backups, or leave `ingest.url` unset. |
 | `backup.s3PartSizeMiB must be between 5 and 5120` | Fix the value. |

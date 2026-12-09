@@ -136,13 +136,15 @@ const (
 	// LockRunnerAlerts: restore runners going offline, and their
 	// restore_runner.offline messages.
 	LockRunnerAlerts int64 = 0x4f4c59c0
+	// LockRestoreTests: the scheduler that queues scheduled restore tests.
+	LockRestoreTests int64 = 0x4f4c59d0
 )
 
 // AllLocks lists every key (for the uniqueness test, which also checks that
 // every Lock constant above is in it).
 var AllLocks = []int64{LockBackupScheduler, LockAuditScheduler, LockMaintenance, LockSASExpiry, LockBackupClaim, LockVaults, LockScanner, LockSelfBackup, LockRestores,
 	LockSyntheticScheduler, LockSyntheticAlerts, LockSyntheticMaintenance, LockRuntimeMaintenance, LockLocalUsers, LockReportsRollup,
-	LockReportsScheduler, LockRunnerAlerts}
+	LockReportsScheduler, LockRunnerAlerts, LockRestoreTests}
 
 // RunLeader runs tick every interval while holding the advisory lock. Only
 // one replica holds it at a time; others retry each interval.

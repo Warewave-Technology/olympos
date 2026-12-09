@@ -199,6 +199,15 @@ type Server struct {
 		OfflineAlertAfter time.Duration `yaml:"offlineAlertAfter"`
 	} `yaml:"restoreRunners"`
 
+	// RestoreTests: the limits of restore tests (docs/design/restore-tests.md).
+	RestoreTests struct {
+		// StartWindow: a queued test that has not started by then fails as
+		// "did not start" (default 2h).
+		StartWindow time.Duration `yaml:"startWindow"`
+		// PerRunner: tests one runner runs at once (default 1).
+		PerRunner int `yaml:"perRunner"`
+	} `yaml:"restoreTests"`
+
 	// Reports: scheduled reports (docs/design/scheduled-reports.md).
 	Reports struct {
 		// TypstBin renders the report PDFs (default "typst" on PATH; the
@@ -550,6 +559,12 @@ func (c *Server) defaults() {
 		c.Security.SystemNamespaces = []string{"kube-system", "kube-public", "kube-node-lease", "olympos-system", "olympos-bench"}
 	}
 	c.Synthetic.defaults()
+	if c.RestoreTests.StartWindow == 0 {
+		c.RestoreTests.StartWindow = 2 * time.Hour
+	}
+	if c.RestoreTests.PerRunner == 0 {
+		c.RestoreTests.PerRunner = 1
+	}
 	if c.RestoreRunners.OfflineAlertAfter == 0 {
 		c.RestoreRunners.OfflineAlertAfter = 5 * time.Minute
 	}
@@ -590,6 +605,12 @@ func (c *Server) Validate() error {
 	}
 	if c.Reports.MaxDefinitions < 1 || c.Reports.MaxDefinitionsPerOwner < 1 || c.Reports.MaxDefinitionsPerOwner > c.Reports.MaxDefinitions {
 		errs = append(errs, "reports.maxDefinitions and reports.maxDefinitionsPerOwner must be positive, the second at most the first")
+	}
+	if c.RestoreTests.StartWindow < 0 {
+		errs = append(errs, "restoreTests.startWindow must be positive")
+	}
+	if c.RestoreTests.PerRunner < 0 {
+		errs = append(errs, "restoreTests.perRunner must be positive")
 	}
 	if c.RestoreRunners.OfflineAlertAfter < 0 {
 		errs = append(errs, "restoreRunners.offlineAlertAfter must not be negative")

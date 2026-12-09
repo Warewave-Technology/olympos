@@ -323,3 +323,30 @@ func TestTrustedProxyHops(t *testing.T) {
 		}
 	}
 }
+
+func TestRestoreTestsConfig(t *testing.T) {
+	c := &Server{}
+	c.defaults()
+	if c.RestoreTests.StartWindow != 2*time.Hour || c.RestoreTests.PerRunner != 1 {
+		t.Fatalf("restoreTests defaults: %+v", c.RestoreTests)
+	}
+	c = &Server{}
+	if err := yaml.Unmarshal([]byte("restoreTests:\n  startWindow: 30m\n  perRunner: 3\n"), c); err != nil {
+		t.Fatal(err)
+	}
+	c.defaults()
+	if c.RestoreTests.StartWindow != 30*time.Minute || c.RestoreTests.PerRunner != 3 {
+		t.Fatalf("parsed %+v", c.RestoreTests)
+	}
+	for key, set := range map[string]func(*Server){
+		"restoreTests.startWindow": func(c *Server) { c.RestoreTests.StartWindow = -time.Minute },
+		"restoreTests.perRunner":   func(c *Server) { c.RestoreTests.PerRunner = -1 },
+	} {
+		c := &Server{}
+		c.defaults()
+		set(c)
+		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), key+" must be positive") {
+			t.Errorf("%s negative: %v", key, err)
+		}
+	}
+}
