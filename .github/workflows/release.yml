@@ -171,9 +171,10 @@ jobs:
       - uses: actions/setup-node@v7
         with: {node-version: 22, cache: pnpm, cache-dependency-path: web/pnpm-lock.yaml}
       - name: Binary, tarball, .deb, .rpm (release build)
+        # OLYMPOS_PACKAGE_RUNNER=1 adds olympos-runner (binary, tarball, .deb, .rpm).
         run: |
           go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.41.3
-          ./scripts/package.sh "${VERSION#v}" ${{ matrix.arch }}
+          OLYMPOS_PACKAGE_RUNNER=1 ./scripts/package.sh "${VERSION#v}" ${{ matrix.arch }}
       - name: SBOMs, signatures, checksums
         run: |
           set -euo pipefail
@@ -203,20 +204,24 @@ jobs:
             out=$(verify "$f") && [ "$out" = "$f: OK" ] || { echo "documented check does not pass for $f: $out"; exit 1; }
           done
           # ... and fails when it checked nothing: a renamed download, a missing line.
-          f=$(ls *.deb); mv "$f" renamed.deb
-          if verify "$f" >/dev/null 2>&1; then echo "documented check passed for a missing file"; exit 1; fi
-          mv renamed.deb "$f"
+          for f in olympos-server_*.deb olympos-runner_*.deb; do
+            mv "$f" renamed.deb
+            if verify "$f" >/dev/null 2>&1; then echo "documented check passed for a missing file"; exit 1; fi
+            mv renamed.deb "$f"
+          done
           if verify not-in-sums.deb >/dev/null 2>&1; then echo "documented check passed with no matching line"; exit 1; fi
           rm -f check.sha256
           sha256sum -c --strict $sums
           if ls | grep -q '~'; then echo "asset names must not contain ~ (GitHub renames them)"; exit 1; fi
           sudo apt-get update -qq && sudo apt-get install -y -qq rpm >/dev/null
-          deb=$(dpkg-deb -f *.deb Version); rpmv=$(rpm -qp --qf '%{VERSION}-%{RELEASE}' *.rpm 2>/dev/null)
-          [ "$deb" = "$want" ] || { echo "deb version $deb, want $want"; exit 1; }
-          [ "$rpmv" = "$want" ] || { echo "rpm version $rpmv, want $want"; exit 1; }
-          if [ -n "$pre" ]; then
-            dpkg --compare-versions "$deb" lt "$base-1" || { echo "$deb does not sort before $base-1"; exit 1; }
-          fi
+          for pkg in olympos-server olympos-runner; do
+            deb=$(dpkg-deb -f ${pkg}_*.deb Version); rpmv=$(rpm -qp --qf '%{VERSION}-%{RELEASE}' ${pkg}-[0-9]*.rpm 2>/dev/null)
+            [ "$deb" = "$want" ] || { echo "$pkg deb version $deb, want $want"; exit 1; }
+            [ "$rpmv" = "$want" ] || { echo "$pkg rpm version $rpmv, want $want"; exit 1; }
+            if [ -n "$pre" ]; then
+              dpkg --compare-versions "$deb" lt "$base-1" || { echo "$deb does not sort before $base-1"; exit 1; }
+            fi
+          done
           echo "packages: version $want, $(wc -l < SHA256SUMS-${{ matrix.arch }}) checksums"
       - uses: actions/attest-build-provenance@v4
         if: env.SIGN == 'true'
