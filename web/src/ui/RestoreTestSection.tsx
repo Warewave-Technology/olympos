@@ -98,9 +98,19 @@ export function RestoreTestSection({
   });
   const line = imagesQ.data?.line;
   const images = [...(imagesQ.data?.images ?? [])].sort((a, b) => Number(b.default) - Number(a.default));
-  const imageOptions: SelectOption[] = images.map((i) => ({ value: i.default ? '' : i.image, label: i.default ? `${i.label} · default` : i.label, hint: shortDigest(i.image.split('@')[1]) }));
-  // a saved image that is no longer approved for the line stays visible until changed
-  if (f.testImage && !imageOptions.some((o) => o.value === f.testImage)) imageOptions.push({ value: f.testImage, label: shortDigest(f.testImage.split('@')[1]), hint: 'not approved for this line' });
+  const digest = (image: string) => shortDigest(image.split('@')[1]);
+  const def = images.find((i) => i.default);
+  // '' is always there: the way back from a pinned image to the line's default
+  const imageOptions: SelectOption[] = [
+    { value: '', label: def ? `${def.label} · default` : "The line's default image", hint: def ? digest(def.image) : undefined },
+    ...images.filter((i) => !i.default || i.image === f.testImage).map((i) => ({ value: i.image, label: i.label, hint: digest(i.image) })),
+  ];
+  // a pinned image the line no longer approves (revoked, or the line changed) stays visible, marked, until changed
+  if (f.testImage && !images.some((i) => i.image === f.testImage)) {
+    imageOptions.push({ value: f.testImage, label: imagesQ.isSuccess ? `${digest(f.testImage)} · not approved for this line` : digest(f.testImage), hint: f.testImage.split('@')[0] });
+  }
+  // a choice only when the line has more than one image, or the job is pinned to one
+  const chooseImage = images.length > 1 || f.testImage !== '';
   const hourOptions = (TEST_HOURS.includes(f.testMaxHours) ? TEST_HOURS : [...TEST_HOURS, f.testMaxHours].sort((a, b) => Number(a) - Number(b))).map((h) => ({ value: h, label: hoursLabel(h) }));
   const custom = f.testCustom || !testPresetFor(f.testCron);
   const cronErr = fe('restore_test.cron');
@@ -220,22 +230,20 @@ export function RestoreTestSection({
             </div>
           </fieldset>
 
-          {images.length > 1 ? (
-            <Field label="Image" htmlFor="w-rt-img" error={fe('restore_test.image')} hint={`Approved by an admin for ${name} ${line}.`}>
+          {jobId && imagesQ.isPending ? null : chooseImage ? (
+            <Field label="Image" htmlFor="w-rt-img" error={fe('restore_test.image')} hint={line ? `Approved by an admin for ${name} ${line}.` : undefined}>
               <Select {...aria('w-rt-img', fe('restore_test.image'), true)} value={f.testImage} onChange={(v) => patch({ testImage: v })} options={imageOptions} />
             </Field>
           ) : (
-            (!jobId || !imagesQ.isPending) && (
-              <div>
-                <div className="lbl">Image</div>
-                <div className="muted small">The default image for the backup&apos;s version line.</div>
-                {fe('restore_test.image') && (
-                  <div className="field-error" role="alert">
-                    {fe('restore_test.image')}
-                  </div>
-                )}
-              </div>
-            )
+            <div>
+              <div className="lbl">Image</div>
+              <div className="muted small">The default image for the backup&apos;s version line.</div>
+              {fe('restore_test.image') && (
+                <div className="field-error" role="alert">
+                  {fe('restore_test.image')}
+                </div>
+              )}
+            </div>
           )}
           {engine === 'postgresql' && (
             <label className="opt">
@@ -259,7 +267,7 @@ export function RestoreTestSection({
               Whether the latest backup fits on a restore runner could not be checked: {sentence(errorMessage(fitQ.error))}
             </p>
           ) : fitQ.data.fits ? (
-            <div className="note">The latest backup ({bytes(fitQ.data.estimate_bytes)}) fits on a restore runner.</div>
+            <div className="note">The latest backup fits on a restore runner: a test needs about {bytes(fitQ.data.estimate_bytes)} of disk.</div>
           ) : (
             <div className="note warn">{sentence(fitQ.data.reason)}</div>
           )}

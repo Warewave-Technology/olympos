@@ -101,7 +101,8 @@ describe('Backup wizard · Test restores', () => {
     expect(within(s).getByLabelText('Maximum duration')).toHaveTextContent('6 hours');
     // ClickHouse: no superuser switch
     expect(within(s).queryByRole('checkbox', { name: /Restore as a superuser/ })).toBeNull();
-    expect(await within(s).findByText(/^The latest backup \(.+\) fits on a restore runner\.$/, {}, T)).toBeInTheDocument();
+    // the estimate is the disk a test needs, not the backup's size (R11)
+    expect(await within(s).findByText(/^The latest backup fits on a restore runner: a test needs about \d[\d.]* [KMGT]?B of disk\.$/, {}, T)).toBeInTheDocument();
 
     await user.click(on);
     expect(within(s).queryByLabelText('Maximum duration')).toBeNull();
@@ -196,6 +197,36 @@ describe('Backup wizard · Test restores', () => {
     expect(await within(s).findByText("The default image for the backup's version line.", {}, T)).toBeInTheDocument();
     expect(s).toHaveTextContent("A fresh ClickHouse of the backup's version line (25.8) runs");
     expect(within(s).queryByLabelText('Image')).toBeNull();
+  }, 15_000);
+
+  it('keeps an image the line no longer approves visible and lets it go back to the default', async () => {
+    const user = userEvent.setup();
+    const j = db.jobs.find((x) => x.target.service === 'events-ch')!;
+    const saved = j.restore_test;
+    const gone = 'clickhouse/clickhouse-server@sha256:' + 'dead'.repeat(16);
+    j.restore_test = { ...saved!, image: gone };
+    const { sent, restore } = spy();
+    try {
+      await editJob(user, 'events-ch');
+      const s = section();
+      // the line (25.8) has one approved image, but the job is pinned to another
+      const img = await within(s).findByLabelText('Image', {}, T);
+      expect(img).toHaveTextContent('not approved for this line');
+      expect(within(s).queryByText("The default image for the backup's version line.")).toBeNull();
+      await user.click(img);
+      const options = screen.getAllByRole('option');
+      expect(options.map((o) => o.textContent)).toEqual([expect.stringContaining('official · default'), expect.stringContaining('not approved for this line')]);
+      await user.click(options[0]);
+      await user.click(screen.getByRole('button', { name: 'Next: review' }));
+      await reviewRow();
+      await user.click(screen.getByRole('button', { name: 'Save changes' }));
+      await waitFor(() => expect(sent.some((c) => c.method === 'PATCH')).toBe(true), T);
+      expect(sent.find((c) => c.method === 'PATCH')!.body.restore_test).toMatchObject({ image: null });
+      await screen.findByText('Backup job saved.', {}, T);
+    } finally {
+      restore();
+      j.restore_test = saved;
+    }
   }, 15_000);
 
   it('has no section for an OpenBao job', async () => {
