@@ -94,9 +94,12 @@ func TestDatabaseSpecRejects(t *testing.T) {
 }
 
 func TestRelaySpec(t *testing.T) {
-	s := RelaySpec(req("postgres"), paths(), "dbid")
-	if s.NetworkMode != "container:dbid" || !reflect.DeepEqual(s.Entrypoint, []string{"/olympos-relay"}) {
-		t.Errorf("%q %v", s.NetworkMode, s.Entrypoint)
+	s, err := RelaySpec(req("postgres"), paths(), "dbid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.NetworkMode != "container:dbid" || !reflect.DeepEqual(s.Entrypoint, []string{"/olympos-relay"}) || s.User != "0:0" {
+		t.Errorf("%q %v %q", s.NetworkMode, s.Entrypoint, s.User)
 	}
 	if !reflect.DeepEqual(s.CapDrop, []string{"ALL"}) || !reflect.DeepEqual(s.SecurityOpt, []string{"no-new-privileges"}) || len(s.CapAdd) != 0 {
 		t.Errorf("caps %v %v %v", s.CapDrop, s.CapAdd, s.SecurityOpt)
@@ -110,5 +113,31 @@ func TestRelaySpec(t *testing.T) {
 	}
 	if s.Image != testImage || s.Labels["olympos.run"] != "run-1" {
 		t.Errorf("image/labels %v", s.Labels)
+	}
+	for _, tc := range []struct {
+		engine string
+		ingest int
+		want   []string
+	}{
+		{"postgresql", 0, []string{"--socket-dir", "/run/olympos", "--db-port", "5432"}},
+		{"clickhouse", 0, []string{"--socket-dir", "/run/olympos", "--db-port", "9000"}},
+		{"postgres", 9444, []string{"--socket-dir", "/run/olympos", "--db-port", "5432", "--ingest-port", "9444"}},
+		{"clickhouse", 9444, []string{"--socket-dir", "/run/olympos", "--db-port", "9000", "--ingest-port", "9444"}},
+	} {
+		r := req(tc.engine)
+		r.IngestPort = tc.ingest
+		s, err := RelaySpec(r, paths(), "dbid")
+		if err != nil || !reflect.DeepEqual(s.Cmd, tc.want) {
+			t.Errorf("%s/%d: %v %v", tc.engine, tc.ingest, s.Cmd, err)
+		}
+		if len(s.Env) != 0 {
+			t.Errorf("env %v", s.Env)
+		}
+	}
+	if _, err := RelaySpec(req("postgres"), paths(), ""); err == nil {
+		t.Error("empty dbID accepted")
+	}
+	if _, err := RelaySpec(req("mysql"), paths(), "dbid"); err == nil {
+		t.Error("unknown engine accepted")
 	}
 }

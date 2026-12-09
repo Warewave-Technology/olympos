@@ -222,6 +222,12 @@ func (c *Client) Create(ctx context.Context, name string, s ContainerSpec) (stri
 	if len(s.Entrypoint) > 0 {
 		body["Entrypoint"] = s.Entrypoint
 	}
+	if len(s.Cmd) > 0 {
+		body["Cmd"] = s.Cmd
+	}
+	if s.User != "" {
+		body["User"] = s.User
+	}
 	var out struct{ Id string }
 	if err := c.call(ctx, "POST", "/containers/create", url.Values{"name": {name}}, body, &out); err != nil {
 		return "", err

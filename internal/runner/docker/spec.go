@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 )
 
 // Fixed paths inside the containers.
@@ -34,6 +35,8 @@ type Mount struct {
 type ContainerSpec struct {
 	Image       string
 	Entrypoint  []string
+	Cmd         []string
+	User        string
 	Env         []string
 	Labels      map[string]string
 	NetworkMode string
@@ -98,7 +101,7 @@ func DatabaseSpec(r StartRequest, p RunPaths) (ContainerSpec, error) {
 	vol := Mount{Type: "volume", Source: VolumeName(r.RunID)}
 	secrets := Mount{Type: "bind", Source: p.SecretsDir, Target: SecretsMount, ReadOnly: true}
 	switch r.Engine {
-	case "postgres":
+	case "postgres", "postgresql":
 		s.Env = []string{"POSTGRES_USER=" + adminUser, "POSTGRES_PASSWORD_FILE=" + SecretsMount + "/password"}
 		vol.Target = postgresData
 		s.Mounts = []Mount{vol, secrets}
@@ -115,17 +118,33 @@ func DatabaseSpec(r StartRequest, p RunPaths) (ContainerSpec, error) {
 }
 
 // RelaySpec builds the relay container. It joins the database's network
-// namespace, so it reaches the server on 127.0.0.1, and publishes it as a
-// Unix socket in SocketDir. It is configured by environment:
-// OLYMPOS_RELAY_SOCKET and OLYMPOS_RELAY_TARGET.
-func RelaySpec(r StartRequest, p RunPaths, dbID string) ContainerSpec {
+// namespace, so it reaches the server on 127.0.0.1, and exposes the database
+// port as db.sock in SocketDir. With IngestPort > 0 (native tests) it also
+// listens on 127.0.0.1:<IngestPort> and hands those connections to
+// ingest.sock. It runs as container root, which under userns-remap is the
+// remapped base uid that the run directory's ACL grants.
+func RelaySpec(r StartRequest, p RunPaths, dbID string) (ContainerSpec, error) {
+	if dbID == "" {
+		return ContainerSpec{}, errors.New("database container id is required")
+	}
+	var dbPort string
+	switch r.Engine {
+	case "postgres", "postgresql":
+		dbPort = "5432"
+	case "clickhouse":
+		dbPort = "9000"
+	default:
+		return ContainerSpec{}, fmt.Errorf("unknown engine %q", r.Engine)
+	}
+	cmd := []string{"--socket-dir", SocketMount, "--db-port", dbPort}
+	if r.IngestPort > 0 {
+		cmd = append(cmd, "--ingest-port", strconv.Itoa(r.IngestPort))
+	}
 	return ContainerSpec{
-		Image:      r.Image,
-		Entrypoint: []string{RelayPath},
-		Env: []string{
-			"OLYMPOS_RELAY_SOCKET=" + SocketMount + "/db.sock",
-			fmt.Sprintf("OLYMPOS_RELAY_TARGET=127.0.0.1:%d", r.IngestPort),
-		},
+		Image:       r.Image,
+		Entrypoint:  []string{RelayPath},
+		Cmd:         cmd,
+		User:        "0:0",
 		Labels:      labels(r),
 		NetworkMode: "container:" + dbID,
 		CapDrop:     []string{"ALL"},
@@ -137,5 +156,5 @@ func RelaySpec(r StartRequest, p RunPaths, dbID string) ContainerSpec {
 			{Type: "bind", Source: p.RelayBinary, Target: RelayPath, ReadOnly: true},
 			{Type: "bind", Source: p.SocketDir, Target: SocketMount},
 		},
-	}
+	}, nil
 }

@@ -111,6 +111,13 @@ func TestClientAgainstFakeDaemon(t *testing.T) {
 	if err != nil || len(l) != 1 || l[0].ID != "abc123" || l[0].Name != "olympos-db-run-1" || l[0].Labels["olympos.run"] != "run-1" {
 		t.Fatalf("list %+v %v", l, err)
 	}
+	rs, err := RelaySpec(req("clickhouse"), paths(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Create(ctx, "olympos-relay-run-1", rs); err != nil {
+		t.Fatal(err)
+	}
 	if err := c.Start(ctx, "x"); err != nil {
 		t.Logf("start on 204 default ok")
 	}
@@ -167,6 +174,21 @@ func TestClientAgainstFakeDaemon(t *testing.T) {
 	if body.Image != testImage || hc.NetworkMode != "none" || hc.PidsLimit != 512 || hc.Memory != 1<<30 || hc.NanoCpus != 2e9 ||
 		hc.Tmpfs["/tmp"] != "rw,noexec,nosuid,size=256m" || len(hc.Mounts) != 2 || !hc.Mounts[1].ReadOnly || body.Labels["olympos.run"] != "run-1" {
 		t.Errorf("create body %s", cr.Body)
+	}
+	var relayCreate struct {
+		Cmd  []string
+		User string
+	}
+	n := 0
+	for _, r := range got {
+		if r.Method == "POST" && strings.HasSuffix(r.Path, "/containers/create") {
+			if n++; n == 2 {
+				json.Unmarshal([]byte(r.Body), &relayCreate)
+			}
+		}
+	}
+	if strings.Join(relayCreate.Cmd, " ") != "--socket-dir /run/olympos --db-port 9000 --ingest-port 5432" || relayCreate.User != "0:0" {
+		t.Errorf("relay create body: %+v", relayCreate)
 	}
 	find("POST", "/containers/abc123/start")
 	rm := find("DELETE", "/containers/abc123")
