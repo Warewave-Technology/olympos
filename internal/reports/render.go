@@ -119,6 +119,14 @@ type attentionRow struct {
 
 type engineRow struct{ Engine, Targets, Success, RestoreTested string }
 
+// restoreTestRow is a row of the Restore tests table (template 4): the
+// result's pill (Class as statusClass), a Cleanup pending pill, and the
+// reason under them.
+type restoreTestRow struct {
+	Job, Where, Tested, Result, Class, Reason, Age string
+	Cleanup                                        bool
+}
+
 type backupsView struct {
 	PageHead
 	KPIs      []kpi
@@ -126,6 +134,10 @@ type backupsView struct {
 	More      string
 	Trends    []chart
 	Engines   []engineRow
+	// RestoreTests and TestsMore are template 4's; empty for an older
+	// snapshot, which has no restore tests.
+	RestoreTests []restoreTestRow
+	TestsMore    string
 }
 
 type imageRow struct{ Image, Critical, Fix string }
@@ -386,6 +398,10 @@ func trendChart(title string, points []TrendPoint, st Status, value func(TrendPo
 
 var engineNames = map[string]string{"postgresql": "PostgreSQL", "clickhouse": "ClickHouse", "vault": "Vault", "openbao": "OpenBao"}
 
+// MaxRestoreTestRows is how many rows the backups page's Restore tests
+// table shows; the rest are counted below it.
+const MaxRestoreTestRows = 4
+
 // MaxAttentionRows is how many rows the backups page's Needs attention table
 // shows; the rest are counted below it.
 const MaxAttentionRows = 6
@@ -431,13 +447,30 @@ func backupsPage(s *Snapshot) *backupsView {
 		}
 		rows = append(rows, attentionRow{Database: x.Name, Cluster: strings.Join(x.Clusters, ", "), Issue: capital(issue), RPO: "—", Gap: "—"})
 	}
+	// A failed restore test, or a test server still to be removed (template 4).
+	var tests int64
+	for _, x := range b.RestoreTests {
+		var issue string
+		switch {
+		case x.Status == "failed" && x.CleanupPending:
+			issue = "Restore test failed; cleanup pending"
+		case x.Status == "failed":
+			issue = "Restore test failed"
+		case x.CleanupPending:
+			issue = "Restore test cleanup pending"
+		default:
+			continue
+		}
+		tests++
+		rows = append(rows, attentionRow{Database: x.Job, Cluster: x.Cluster, Issue: issue, RPO: "—", Gap: "—"})
+	}
 	untested := prodFirst(o.Untested, nil)
 	for _, x := range untested {
 		rows = append(rows, attentionRow{Database: x.Name, Cluster: strings.Join(x.Clusters, ", "), Issue: "Not restore-tested in 90 days", RPO: "—", Gap: "—"})
 	}
 	shown := min(len(rows), MaxAttentionRows)
 	if n := total(o.NoJob, o.Totals.NoJob) + total(o.RPOMissed, o.Totals.RPOMissed) + total(o.FailingJobs, o.Totals.FailingJobs) +
-		total(o.Untested, o.Totals.Untested); n > int64(shown) {
+		tests + total(o.Untested, o.Totals.Untested); n > int64(shown) {
 		where := "the full lists are in the report's data"
 		if n > int64(len(rows)) {
 			where = fmt.Sprintf("the report's data lists the first %d of each kind", MaxObjects)
@@ -468,7 +501,73 @@ func backupsPage(s *Snapshot) *backupsView {
 		v.Engines = append(v.Engines, engineRow{Engine: label, Targets: num(e.Targets), Success: pctText(e.Runs, 1),
 			RestoreTested: ratioText(e.RestoreTested)})
 	}
+	for i, x := range b.RestoreTests {
+		if i == MaxRestoreTestRows {
+			break
+		}
+		r := restoreTestRow{Job: x.Job, Where: x.Cluster, Tested: "never", Reason: x.Reason, Age: "—", Cleanup: x.CleanupPending}
+		if e := x.Engine; e != "" {
+			if label := engineNames[e]; label != "" {
+				e = label
+			}
+			r.Where += " · " + e
+		}
+		r.Result, r.Class = restoreTestResult(x.Status)
+		if x.TestedAt != nil {
+			r.Tested = x.TestedAt.Format("Jan 02 15:04")
+		}
+		if x.BackupAge > 0 {
+			r.Age = ageText(x.BackupAge)
+		}
+		v.RestoreTests = append(v.RestoreTests, r)
+	}
+	if n := max(b.RestoreTestsTotal, int64(len(b.RestoreTests))); n > int64(len(v.RestoreTests)) {
+		where := "the full list is in the report's data"
+		if n > int64(len(b.RestoreTests)) {
+			where = fmt.Sprintf("the report's data lists the first %d", MaxObjects)
+		}
+		v.TestsMore = fmt.Sprintf("+ %s more (%s).", num(n-int64(len(v.RestoreTests))), where)
+	}
 	return v
+}
+
+// restoreTestResult is a restore test's pill: its label and class, in the
+// web UI's tones (passed ok, partly tested warn, failed and missed crit,
+// cancelled and never tested muted).
+func restoreTestResult(status string) (string, string) {
+	switch status {
+	case "passed":
+		return "Passed", "g"
+	case "partly":
+		return "Partly tested", "a"
+	case "failed":
+		return "Failed", "r"
+	case "missed":
+		return "Missed", "r"
+	case "cancelled":
+		return "Cancelled", "n"
+	case "none":
+		return "Not tested yet", "n"
+	}
+	return capital(status), "n"
+}
+
+// ageText is a backup's age as the web UI says it: "40 min", "26 h",
+// "3 days".
+func ageText(d time.Duration) string {
+	s := int64(math.Round(d.Seconds()))
+	if s < 60 {
+		return num(s) + "\u00a0s"
+	}
+	m := int64(math.Round(float64(s) / 60))
+	if m < 60 {
+		return num(m) + "\u00a0min"
+	}
+	h := int64(math.Round(float64(m) / 60))
+	if h < 48 {
+		return num(h) + "\u00a0h"
+	}
+	return num(int64(math.Round(float64(h)/24))) + "\u00a0days" // 48 h and more: at least 2 days
 }
 
 func securityPage(s *Snapshot) *securityView {

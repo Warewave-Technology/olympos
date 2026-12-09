@@ -1,0 +1,807 @@
+{
+  "schema": 3,
+  "template_version": "3",
+  "report": {
+    "definition_id": "d",
+    "run_id": "r",
+    "name": "Monthly",
+    "type": "executive",
+    "cadence": "monthly",
+    "timezone": "Europe/Istanbul",
+    "process_owner": "Platform team",
+    "thresholds": {
+      "backup_success_watch": 99,
+      "backup_success_act": 97,
+      "untested_watch": 0,
+      "untested_act_percent": 20,
+      "availability_watch": 99.95,
+      "cve_mttr_watch_days": 5,
+      "cve_mttr_act_days": 7,
+      "cve_fixable_watch": 1,
+      "configmap_credentials_watch": 1,
+      "no_default_deny_watch": 1,
+      "stale_access_watch": 1,
+      "runtime_unacked_act": 1,
+      "runtime_sensors_watch": 1,
+      "runtime_unattended_critical_act": 1,
+      "runtime_unattended_high_watch": 1,
+      "runtime_tta_watch_hours": 4,
+      "runtime_tta_act_hours": 24,
+      "eol_soon_watch": 1,
+      "past_eol_act": 1,
+      "outside_changes_watch": 1,
+      "unapproved_act": 1
+    },
+    "generated_at": "2026-12-01T08:00:00+03:00",
+    "late": false
+  },
+  "period": {
+    "start": "2026-11-01",
+    "last": "2026-11-30",
+    "label": "November 2026",
+    "short": "Nov",
+    "previous_short": "Oct",
+    "next_label": "December 2026",
+    "utc_start": "2026-11-01",
+    "utc_end": "2026-12-01",
+    "send_at": "2026-12-01T08:00:00+03:00",
+    "next_send_at": "2027-01-01T08:00:00+03:00"
+  },
+  "scope": {
+    "selector": "all",
+    "clusters": [
+      {
+        "name": "prod-1",
+        "team": "payments",
+        "prod": true
+      }
+    ]
+  },
+  "current": {
+    "backups": {
+      "runs": {
+        "num": 4119,
+        "den": 4212,
+        "coverage": "full"
+      },
+      "outcomes": {
+        "succeeded": 4119,
+        "partial": 61,
+        "failed": 27,
+        "missed": 5
+      },
+      "coverage": {
+        "num": 35,
+        "den": 38,
+        "coverage": "full"
+      },
+      "rpo_met": {
+        "num": 33,
+        "den": 35,
+        "coverage": "full"
+      },
+      "restore_tested": {
+        "num": 27,
+        "den": 38,
+        "coverage": "full"
+      },
+      "restores": {
+        "succeeded": 9,
+        "failed": 0,
+        "break_glass": 0,
+        "coverage": "full"
+      },
+      "engines": [
+        {
+          "engine": "clickhouse",
+          "targets": 8,
+          "runs": {
+            "num": 93,
+            "den": 100,
+            "coverage": "full"
+          },
+          "restore_tested": {
+            "num": 4,
+            "den": 8,
+            "coverage": "full"
+          }
+        },
+        {
+          "engine": "postgresql",
+          "targets": 24,
+          "runs": {
+            "num": 991,
+            "den": 1000,
+            "coverage": "full"
+          },
+          "restore_tested": {
+            "num": 19,
+            "den": 24,
+            "coverage": "full"
+          }
+        }
+      ]
+    },
+    "availability": {
+      "availability": {
+        "num": 99960,
+        "den": 100000,
+        "coverage": "full"
+      },
+      "slo_met": {
+        "num": 3,
+        "den": 3,
+        "coverage": "full"
+      }
+    },
+    "security": {
+      "cve_mttr_days": {
+        "value": 6.2,
+        "n": 2,
+        "coverage": "full"
+      },
+      "critical_open": {
+        "n": 7,
+        "coverage": "full"
+      },
+      "fixable_criticals": {
+        "n": 5,
+        "coverage": "full"
+      },
+      "oldest_open_days": 0,
+      "policy_violations": {
+        "n": 23,
+        "coverage": "full"
+      },
+      "cis": {
+        "value": 80,
+        "n": 1,
+        "coverage": "full"
+      },
+      "cis_clusters": [
+        {
+          "cluster": "prod-aks-weu-01",
+          "score": 84
+        },
+        {
+          "cluster": "edge-1",
+          "score": 71
+        }
+      ],
+      "configmap_credentials": {
+        "n": 2,
+        "coverage": "full"
+      },
+      "no_default_deny": {
+        "n": 9,
+        "coverage": "full"
+      },
+      "no_default_deny_prod": 3
+    },
+    "runtime": {
+      "enabled": true,
+      "opened": {
+        "critical": 1,
+        "high": 2,
+        "medium": 4,
+        "low": 0
+      },
+      "coverage": "full",
+      "median_tta_seconds": 4320,
+      "acknowledged": 3,
+      "unacknowledged": {
+        "n": 0,
+        "coverage": "full"
+      },
+      "unattended_critical": 0,
+      "unattended_high": 0,
+      "sensors": 3,
+      "sensors_not_running": 0
+    },
+    "platform": {
+      "clusters": 14,
+      "past_eol": 2,
+      "eol_soon": 3,
+      "coverage": "full"
+    },
+    "change": {
+      "approved": 42,
+      "unapproved": 0,
+      "outside": 1,
+      "coverage": "full",
+      "restores": 3,
+      "break_glass": 0,
+      "restore_coverage": "full"
+    },
+    "access": {
+      "principals_active": {
+        "n": 5,
+        "coverage": "full"
+      },
+      "grants_added": {
+        "n": 0,
+        "coverage": "full"
+      },
+      "grants_removed": {
+        "n": 0,
+        "coverage": "full"
+      },
+      "stale_grants": {
+        "n": 0,
+        "coverage": "full"
+      },
+      "guest_approvers": {
+        "n": 0,
+        "coverage": "full"
+      }
+    }
+  },
+  "previous": {
+    "backups": {
+      "runs": {
+        "num": 991,
+        "den": 1000,
+        "coverage": "full"
+      },
+      "outcomes": {
+        "succeeded": 995,
+        "partial": 0,
+        "failed": 5,
+        "missed": 0
+      },
+      "coverage": {
+        "num": 10,
+        "den": 10,
+        "coverage": "full"
+      },
+      "rpo_met": {
+        "num": 10,
+        "den": 10,
+        "coverage": "full"
+      },
+      "restore_tested": {
+        "num": 24,
+        "den": 38,
+        "coverage": "full"
+      },
+      "restores": {
+        "succeeded": 4,
+        "failed": 0,
+        "break_glass": 0,
+        "coverage": "full"
+      },
+      "engines": []
+    },
+    "availability": {
+      "availability": {
+        "num": 99990,
+        "den": 100000,
+        "coverage": "full"
+      },
+      "slo_met": {
+        "num": 3,
+        "den": 3,
+        "coverage": "full"
+      }
+    },
+    "security": {
+      "cve_mttr_days": {
+        "value": 9.8,
+        "n": 2,
+        "coverage": "full"
+      },
+      "critical_open": {
+        "n": 12,
+        "coverage": "full"
+      },
+      "fixable_criticals": {
+        "n": 0,
+        "coverage": "full"
+      },
+      "oldest_open_days": 0,
+      "policy_violations": {
+        "n": 31,
+        "coverage": "full"
+      },
+      "cis": {
+        "value": 80,
+        "n": 1,
+        "coverage": "full"
+      },
+      "cis_clusters": [
+        {
+          "cluster": "prod-aks-weu-01",
+          "score": 82
+        }
+      ],
+      "configmap_credentials": {
+        "n": 0,
+        "coverage": "full"
+      },
+      "no_default_deny": {
+        "n": 0,
+        "coverage": "full"
+      },
+      "no_default_deny_prod": 0
+    },
+    "runtime": {
+      "enabled": true,
+      "opened": {
+        "critical": 0,
+        "high": 0,
+        "medium": 0,
+        "low": 0
+      },
+      "coverage": "full",
+      "median_tta_seconds": 0,
+      "acknowledged": 0,
+      "unacknowledged": {
+        "n": 0,
+        "coverage": "full"
+      },
+      "unattended_critical": 0,
+      "unattended_high": 0,
+      "sensors": 3,
+      "sensors_not_running": 0
+    },
+    "platform": {
+      "clusters": 1,
+      "past_eol": 0,
+      "eol_soon": 0,
+      "coverage": "full"
+    },
+    "change": {
+      "approved": 10,
+      "unapproved": 0,
+      "outside": 0,
+      "coverage": "full",
+      "restores": 0,
+      "break_glass": 0,
+      "restore_coverage": "full"
+    },
+    "access": {
+      "principals_active": {
+        "n": 5,
+        "coverage": "full"
+      },
+      "grants_added": {
+        "n": 0,
+        "coverage": "full"
+      },
+      "grants_removed": {
+        "n": 0,
+        "coverage": "full"
+      },
+      "stale_grants": {
+        "n": 0,
+        "coverage": "full"
+      },
+      "guest_approvers": {
+        "n": 0,
+        "coverage": "full"
+      }
+    }
+  },
+  "trend": [
+    {
+      "label": "Jun",
+      "backup_success": {
+        "num": 0,
+        "den": 0,
+        "coverage": "none"
+      },
+      "critical_open": {
+        "n": 18,
+        "coverage": "full"
+      },
+      "restores": {
+        "n": 2,
+        "coverage": "full"
+      }
+    },
+    {
+      "label": "Jul",
+      "backup_success": {
+        "num": 989,
+        "den": 1000,
+        "coverage": "full"
+      },
+      "critical_open": {
+        "n": 16,
+        "coverage": "full"
+      },
+      "restores": {
+        "n": 3,
+        "coverage": "full"
+      }
+    },
+    {
+      "label": "Aug",
+      "backup_success": {
+        "num": 988,
+        "den": 1000,
+        "coverage": "full"
+      },
+      "critical_open": {
+        "n": 14,
+        "coverage": "full"
+      },
+      "restores": {
+        "n": 4,
+        "coverage": "full"
+      }
+    },
+    {
+      "label": "Sep",
+      "backup_success": {
+        "num": 987,
+        "den": 1000,
+        "coverage": "full"
+      },
+      "critical_open": {
+        "n": 12,
+        "coverage": "full"
+      },
+      "restores": {
+        "n": 5,
+        "coverage": "full"
+      }
+    },
+    {
+      "label": "Oct",
+      "backup_success": {
+        "num": 986,
+        "den": 1000,
+        "coverage": "full"
+      },
+      "critical_open": {
+        "n": 10,
+        "coverage": "full"
+      },
+      "restores": {
+        "n": 6,
+        "coverage": "full"
+      }
+    },
+    {
+      "label": "Nov",
+      "backup_success": {
+        "num": 985,
+        "den": 1000,
+        "coverage": "full"
+      },
+      "critical_open": {
+        "n": 8,
+        "coverage": "full"
+      },
+      "restores": {
+        "n": 7,
+        "coverage": "full"
+      }
+    }
+  ],
+  "objects": {
+    "no_job": [
+      {
+        "name": "billing-replica-pg",
+        "clusters": [
+          "data-cluster"
+        ],
+        "teams": [
+          "data"
+        ],
+        "prod": true
+      },
+      {
+        "name": "mes-pg",
+        "clusters": [
+          "factory-cluster"
+        ],
+        "teams": [
+          "factory"
+        ]
+      },
+      {
+        "name": "events-ch-2",
+        "clusters": [
+          "data-cluster"
+        ],
+        "teams": [
+          "data"
+        ]
+      }
+    ],
+    "rpo_missed": [
+      {
+        "name": "metrics-ch",
+        "clusters": [
+          "data-cluster"
+        ],
+        "teams": [
+          "data"
+        ],
+        "value": 219600,
+        "limit": 86400
+      }
+    ],
+    "failing_jobs": [],
+    "untested": [
+      {
+        "name": "billing-pg",
+        "clusters": [
+          "data-cluster"
+        ],
+        "teams": [
+          "data"
+        ],
+        "prod": true
+      },
+      {
+        "name": "orders-pg",
+        "clusters": [
+          "data-cluster"
+        ],
+        "teams": [
+          "data"
+        ],
+        "prod": true
+      },
+      {
+        "name": "metrics-ch",
+        "clusters": [
+          "data-cluster"
+        ],
+        "teams": [
+          "data"
+        ]
+      },
+      {
+        "name": "events-ch",
+        "clusters": [
+          "data-cluster"
+        ],
+        "teams": [
+          "data"
+        ]
+      }
+    ],
+    "fixable_cves": [
+      {
+        "name": "payments-api:2.14.1",
+        "clusters": [
+          "payments-cluster"
+        ],
+        "teams": [
+          "payments"
+        ],
+        "prod": true,
+        "detail": "openssl 3.0.15",
+        "count": 3
+      }
+    ],
+    "risky_images": [
+      {
+        "name": "payments-api:2.14.1",
+        "clusters": [
+          "payments-cluster"
+        ],
+        "teams": [
+          "payments"
+        ],
+        "prod": true,
+        "detail": "openssl 3.0.15",
+        "count": 3
+      }
+    ],
+    "configmap_credentials": [
+      {
+        "name": "orders",
+        "clusters": [
+          "payments-cluster"
+        ],
+        "teams": [
+          "payments"
+        ],
+        "prod": true
+      },
+      {
+        "name": "mes",
+        "clusters": [
+          "factory-cluster"
+        ],
+        "teams": [
+          "factory"
+        ]
+      }
+    ],
+    "no_default_deny_prod": [],
+    "past_eol": [
+      {
+        "name": "onprem-factory-01",
+        "clusters": [
+          "platform-cluster"
+        ],
+        "teams": [
+          "platform"
+        ],
+        "detail": "1.29"
+      },
+      {
+        "name": "onprem-ist-lab",
+        "clusters": [
+          "platform-cluster"
+        ],
+        "teams": [
+          "platform"
+        ],
+        "detail": "1.29"
+      }
+    ],
+    "eol_soon": [
+      {
+        "name": "prod-aks-weu-01",
+        "clusters": [
+          "platform-cluster"
+        ],
+        "teams": [
+          "platform"
+        ],
+        "prod": true,
+        "detail": "1.31",
+        "limit": 1803772800
+      }
+    ],
+    "slo_missed": [],
+    "unapproved": [],
+    "outside": [
+      {
+        "name": "openbao",
+        "clusters": [
+          "platform-cluster"
+        ],
+        "teams": [
+          "platform"
+        ]
+      }
+    ],
+    "unacknowledged": [],
+    "sensors_down": [],
+    "unattended": [],
+    "totals": {
+      "no_job": 0,
+      "rpo_missed": 0,
+      "failing_jobs": 0,
+      "untested": 0,
+      "fixable_cves": 0,
+      "risky_images": 0,
+      "configmap_credentials": 0,
+      "no_default_deny_prod": 0,
+      "past_eol": 0,
+      "eol_soon": 0,
+      "slo_missed": 0,
+      "unapproved": 0,
+      "outside": 0,
+      "unacknowledged": 0,
+      "sensors_down": 0,
+      "unattended": 0
+    }
+  },
+  "summary": {
+    "areas": [
+      {
+        "area": "Backups",
+        "status": "watch",
+        "text": "97.8 % of 4,212 runs succeeded. 3 databases without a backup job. 1 database missed its RPO.",
+        "headline": "only 97.8 % of backup runs succeeded",
+        "change": "▼ from 99.1 %",
+        "trend": "bad"
+      },
+      {
+        "area": "Recoverability",
+        "status": "act",
+        "text": "9 restores tested this period, but 11 of 38 backups (29 %) were not restore-tested in 90 days.",
+        "headline": "11 backups were not restore-tested in 90 days",
+        "change": "▼ from 14",
+        "trend": "good"
+      },
+      {
+        "area": "Availability",
+        "status": "on_track",
+        "text": "Customer-facing checks 99.96 %. Every scenario met its SLO.",
+        "change": "▼ from 99.99 %",
+        "trend": "bad"
+      },
+      {
+        "area": "Security",
+        "status": "watch",
+        "text": "7 critical CVEs open (5 have a fix). Critical fixes take 6.2 days on average, target 7. 2 credentials in ConfigMaps. 3 production namespaces without default-deny.",
+        "headline": "critical fixes take 6.2 days on average",
+        "change": "▼ from 9.8 d",
+        "trend": "good"
+      },
+      {
+        "area": "Runtime",
+        "status": "on_track",
+        "text": "7 incidents opened (1 critical, 2 high). Median time to acknowledge 1 h 12 m.",
+        "change": "▲ from 0"
+      },
+      {
+        "area": "Platform",
+        "status": "act",
+        "text": "2 clusters on Kubernetes 1.29 (end of life). 3 more reach end of life by Feb 28.",
+        "headline": "2 clusters run a Kubernetes version past end of life",
+        "change": "▲ from 0",
+        "trend": "bad"
+      },
+      {
+        "area": "Change control",
+        "status": "watch",
+        "text": "42 secret changes, every one approved by a second person. 1 change made outside Olympos.",
+        "headline": "1 change was made outside Olympos",
+        "change": "▲ from 10"
+      }
+    ],
+    "lead": [
+      {
+        "text": "Availability and Runtime are on track."
+      },
+      {
+        "text": " Two things need leadership attention:",
+        "strong": true
+      },
+      {
+        "text": " 11 backups were not restore-tested in 90 days and 2 clusters run a Kubernetes version past end of life."
+      },
+      {
+        "text": " Also to watch: only 97.8 % of backup runs succeeded, critical fixes take 6.2 days on average and 1 change was made outside Olympos."
+      }
+    ],
+    "actions": [
+      {
+        "rule": "R1",
+        "area": "Recoverability",
+        "status": "act",
+        "text": "Restore-test 4 backups not tested in 90 days, starting with billing-pg, orders-pg, events-ch and 1 more",
+        "owner": "data",
+        "due": "2026-12-14",
+        "count": 4
+      },
+      {
+        "rule": "P1",
+        "area": "Platform",
+        "status": "act",
+        "text": "Upgrade 2 clusters off Kubernetes 1.29 (end of life)",
+        "owner": "platform",
+        "due": "2026-12-14",
+        "count": 2
+      },
+      {
+        "rule": "P2",
+        "area": "Platform",
+        "status": "act",
+        "text": "Plan upgrades of 1 cluster reaching end of life by Feb 28",
+        "owner": "platform",
+        "due": "2026-12-14",
+        "count": 1
+      },
+      {
+        "rule": "C3",
+        "area": "Change control",
+        "status": "watch",
+        "text": "Review 1 change made outside Olympos: openbao",
+        "owner": "platform",
+        "due": "2027-01-01",
+        "count": 1
+      },
+      {
+        "rule": "B1",
+        "area": "Backups",
+        "status": "watch",
+        "text": "Add backup jobs for 3 databases without one: billing-replica-pg, events-ch-2 and mes-pg",
+        "owner": "data +1 team",
+        "due": "2027-01-01",
+        "count": 3
+      }
+    ]
+  }
+}

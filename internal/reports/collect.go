@@ -297,6 +297,10 @@ func (c *collector) previous(p LocalPeriod, selector string) (*Facts, error) {
 	switch {
 	case err == nil:
 		if prev, derr := DecodeSnapshot(raw); derr == nil && prev.Scope.Selector == selector && prev.Report.Type == c.def.Type {
+			if b := prev.Current.Backups; b != nil {
+				// The period before's restore tests compare with nothing.
+				b.RestoreTests, b.RestoreTestsTotal = nil, 0
+			}
 			return &prev.Current, nil
 		}
 	case !errors.Is(err, pgx.ErrNoRows):
@@ -344,7 +348,11 @@ func (c *collector) facts(p Period, current bool) (Facts, Objects, error) {
 	m := Compute(c.data, p, c.scope)
 	backups, security := sections(c.def.Type)
 	if backups {
-		f.Backups = c.backupFacts(p, m)
+		bf, err := c.backupFacts(p, m, current)
+		if err != nil {
+			return f, o, fmt.Errorf("backup facts: %w", err)
+		}
+		f.Backups = bf
 		if current {
 			if err := c.backupObjects(p, m, &o); err != nil {
 				return f, o, fmt.Errorf("backup objects: %w", err)
@@ -435,19 +443,36 @@ func (c *collector) targetsAt(p Period) (map[string]bool, map[string]targetRef, 
 	return covered, refs, engines
 }
 
-// restoredTargets are the targets with a successful restore of their
-// backups in the 90 days before p's end.
-func (c *collector) restoredTargets(p Period) map[string]bool {
+// restoredTargets are the targets restore-tested in the 90 days before p's
+// end: with a successful restore of their backups (metrics_daily), or a
+// passed or partly tested restore test of one of their jobs
+// (restore_test_runs, which keeps every test).
+func (c *collector) restoredTargets(p Period) (map[string]bool, error) {
 	out := map[string]bool{}
 	c.data.each(MetricRestores, c.scope, p.End.Add(-RestoreWindow), p.End, func(x Row) {
 		if x.Dims["outcome"] == "succeeded" && x.Value > 0 {
 			out[x.Dims["target_id"]] = true
 		}
 	})
-	return out
+	rows, err := c.q.Query(c.ctx, `SELECT DISTINCT j.target_id
+		FROM restore_test_runs x JOIN backup_jobs j ON j.id = x.job_id JOIN targets t ON t.id = j.target_id
+		WHERE x.status = 'succeeded' AND x.finished_at >= $2 AND x.finished_at < $3 AND t.cluster_id = ANY($1)`,
+		c.inScope, p.End.Add(-RestoreWindow), p.End)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
 }
 
-func (c *collector) backupFacts(p Period, m Metrics) *BackupFacts {
+func (c *collector) backupFacts(p Period, m Metrics, current bool) (*BackupFacts, error) {
 	b := m.BackupRunSuccess
 	f := &BackupFacts{
 		Runs:     ratioFact(b.Ratio),
@@ -456,7 +481,21 @@ func (c *collector) backupFacts(p Period, m Metrics) *BackupFacts {
 		Restores: c.restores(p), Engines: []EngineFacts{},
 	}
 	covered, _, engines := c.targetsAt(p)
-	restored := c.restoredTargets(p)
+	restored, err := c.restoredTargets(p)
+	if err != nil {
+		return nil, fmt.Errorf("restore-tested: %w", err)
+	}
+	// Restore-tested (90 d) counts restore tests too: RestoreTested
+	// (metrics.go) has the covered targets and the coverage, the restores
+	// only.
+	if f.RestoreTested.Coverage != CoverageNone {
+		f.RestoreTested.Num = 0
+		for id, ok := range covered {
+			if ok && restored[id] {
+				f.RestoreTested.Num++
+			}
+		}
+	}
 	byEngine := map[string]*EngineFacts{}
 	get := func(e string) *EngineFacts {
 		if byEngine[e] == nil {
@@ -491,7 +530,111 @@ func (c *collector) backupFacts(p Period, m Metrics) *BackupFacts {
 		f.Engines = append(f.Engines, *ef)
 	}
 	sort.Slice(f.Engines, func(i, j int) bool { return f.Engines[i].Engine < f.Engines[j].Engine })
-	return f
+	if current {
+		if f.RestoreTests, err = c.restoreTests(p); err != nil {
+			return nil, fmt.Errorf("restore tests: %w", err)
+		}
+		f.RestoreTestsTotal = int64(len(f.RestoreTests))
+		if len(f.RestoreTests) > MaxObjects {
+			f.RestoreTests = f.RestoreTests[:MaxObjects]
+		}
+	}
+	return f, nil
+}
+
+// restoreTestRank orders the Restore tests section: what needs a look
+// first.
+var restoreTestRank = map[string]int{"failed": 0, "missed": 1, "partly": 2, "none": 3, "cancelled": 4, "passed": 5}
+
+// maxReasonRunes is the length of a restore test's reason in a report, as
+// the web UI shortens it.
+const maxReasonRunes = 72
+
+// restoreTests are the jobs' restore tests at p's end: the jobs of the
+// scope with the option on (enabled and not deleted, as the scheduler
+// tests them) and those with it off that had a test end in p, each with
+// its latest test finished before p's end. Pending cleanups are as they
+// are when the report is made.
+func (c *collector) restoreTests(p Period) ([]RestoreTestFact, error) {
+	rows, err := c.q.Query(c.ctx, `SELECT t.service, t.namespace, t.cluster_id, t.engine,
+		  x.status, x.partly_tested, x.error, COALESCE(x.started_at, x.scheduled_for, x.created_at),
+		  extract(epoch FROM COALESCE(x.started_at, x.created_at) - COALESCE(bc.started_at, bb.started_at))::float8,
+		  EXISTS (SELECT 1 FROM restore_test_runs y WHERE y.job_id = j.id AND y.cleanup_state = 'pending')
+		FROM backup_jobs j JOIN targets t ON t.id = j.target_id
+		LEFT JOIN LATERAL (
+		  SELECT r.* FROM restore_test_runs r
+		  WHERE r.job_id = j.id AND r.status IN ('succeeded', 'failed', 'missed', 'cancelled') AND r.finished_at < $3
+		  ORDER BY r.created_at DESC, r.id DESC LIMIT 1) x ON true
+		LEFT JOIN backup_runs bb ON bb.id = x.backup_run_id
+		LEFT JOIN backup_runs bc ON bc.id = x.copy_run_id
+		WHERE t.cluster_id = ANY($1) AND j.deleted_at IS NULL
+		  AND ((j.enabled AND jsonb_typeof(j.restore_test) = 'object')
+		    OR EXISTS (SELECT 1 FROM restore_test_runs y WHERE y.job_id = j.id AND y.finished_at >= $2 AND y.finished_at < $3))`,
+		c.inScope, p.Start, p.End)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	loc := c.def.Schedule.Location
+	if loc == nil {
+		loc = time.UTC
+	}
+	out := []RestoreTestFact{}
+	for rows.Next() {
+		var service, namespace, engine string
+		var cluster uuid.UUID
+		var status, errText *string
+		var partly *bool
+		var at *time.Time
+		var age *float64
+		var f RestoreTestFact
+		if err := rows.Scan(&service, &namespace, &cluster, &engine, &status, &partly, &errText, &at, &age, &f.CleanupPending); err != nil {
+			return nil, err
+		}
+		f.Job, f.Cluster, f.Engine, f.Status = service+" · "+namespace, c.cluster(cluster).name, engine, "none"
+		if status != nil {
+			f.Status = *status
+			switch {
+			case f.Status == "succeeded" && *partly:
+				f.Status = "partly"
+				f.Reason = shortReason(strings.TrimPrefix(*errText, "partly tested: "))
+			case f.Status == "succeeded":
+				f.Status = "passed"
+			case f.Status == "failed" || f.Status == "missed":
+				f.Reason = shortReason(*errText)
+			}
+			t := at.In(loc).Truncate(time.Second)
+			f.TestedAt = &t
+			if age != nil && *age > 0 {
+				f.BackupAge = time.Duration(*age) * time.Second
+			}
+		}
+		out = append(out, f)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if ra, rb := restoreTestRank[a.Status], restoreTestRank[b.Status]; ra != rb {
+			return ra < rb
+		}
+		if a.Job != b.Job {
+			return a.Job < b.Job
+		}
+		return a.Cluster < b.Cluster
+	})
+	return out, nil
+}
+
+// shortReason is the first line of an error, at most maxReasonRunes long.
+func shortReason(s string) string {
+	s, _, _ = strings.Cut(s, "\n")
+	s = strings.TrimSpace(s)
+	if r := []rune(s); len(r) > maxReasonRunes {
+		s = strings.TrimRight(string(r[:maxReasonRunes-1]), " ") + "…"
+	}
+	return s
 }
 
 // targetNames reads the names (service) of targets.
@@ -517,7 +660,10 @@ func (c *collector) targetNames(ids []string) (map[string]string, error) {
 
 func (c *collector) backupObjects(p Period, m Metrics, o *Objects) error {
 	covered, refs, _ := c.targetsAt(p)
-	restored := c.restoredTargets(p)
+	restored, err := c.restoredTargets(p)
+	if err != nil {
+		return err
+	}
 	type failing struct {
 		cluster uuid.UUID
 		target  string
