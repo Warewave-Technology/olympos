@@ -11,6 +11,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -306,10 +307,17 @@ func TestRunnerSecondStreamRefused(t *testing.T) {
 	e := start(t)
 	gateway.SetRunnerIntervals(e.gw, 50*time.Millisecond, time.Hour)
 	var mu sync.Mutex
-	var dupPeers []string
-	e.gw.RunnerHooks.Duplicate = func(_ context.Context, _ uuid.UUID, peer string) {
+	var dups [][2]string
+	var firstPeer string
+	e.gw.RunnerHooks.Connected = func(_ context.Context, _ uuid.UUID, _ *pb.RunnerHello, peer string) error {
 		mu.Lock()
-		dupPeers = append(dupPeers, peer)
+		firstPeer = peer
+		mu.Unlock()
+		return nil
+	}
+	e.gw.RunnerHooks.Duplicate = func(_ context.Context, _ uuid.UUID, refusedPeer, existingPeer string) {
+		mu.Lock()
+		dups = append(dups, [2]string{refusedPeer, existingPeer})
 		mu.Unlock()
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -323,10 +331,12 @@ func TestRunnerSecondStreamRefused(t *testing.T) {
 
 	wantCode(t, "second Connect", refusedRunner(t, e.dialRunner(t, cert)), codes.AlreadyExists)
 	mu.Lock()
-	got := slices.Clone(dupPeers)
+	got := slices.Clone(dups)
+	first := firstPeer
 	mu.Unlock()
-	if len(got) != 1 || !strings.HasPrefix(got[0], "127.0.0.1:") {
-		t.Fatalf("Duplicate hook peers %v", got)
+	if len(got) != 1 || !strings.HasPrefix(got[0][0], "127.0.0.1:") || got[0][0] == first ||
+		!strings.HasPrefix(first, "127.0.0.1:") || got[0][1] != first {
+		t.Fatalf("Duplicate hook (refused, existing) %v, want the second stream's peer and %q", got, first)
 	}
 	// The first stream is kept.
 	deadline := time.After(5 * time.Second)
@@ -344,6 +354,59 @@ func TestRunnerSecondStreamRefused(t *testing.T) {
 		case <-deadline:
 			t.Fatal("first stream got no ping")
 		}
+	}
+}
+
+// The runner is connected on another replica: the Connected hook says so,
+// and the stream is refused as a duplicate.
+func TestRunnerConnectedHookRefusesDuplicate(t *testing.T) {
+	e := start(t)
+	var mu sync.Mutex
+	var dups [][2]string
+	var connectPeer string
+	e.gw.RunnerHooks.Connected = func(_ context.Context, id uuid.UUID, _ *pb.RunnerHello, peer string) error {
+		mu.Lock()
+		connectPeer = peer
+		mu.Unlock()
+		return fmt.Errorf("runner %s holds a stream on replica b: %w", id, gateway.ErrRunnerAlreadyConnected)
+	}
+	id, cert := e.enrolledRunner(t)
+	e.gw.RunnerHooks.Duplicate = func(_ context.Context, rid uuid.UUID, refusedPeer, existingPeer string) {
+		if e.gw.RunnerConnected(rid) {
+			t.Error("Duplicate hook called while the refused stream is still registered")
+		}
+		mu.Lock()
+		dups = append(dups, [2]string{refusedPeer, existingPeer})
+		mu.Unlock()
+	}
+	err := refusedRunner(t, e.dialRunner(t, cert))
+	wantCode(t, "Connect while connected on another replica", err, codes.AlreadyExists)
+	if !strings.Contains(err.Error(), "this runner is already connected") {
+		t.Fatalf("message: %v", err)
+	}
+	mu.Lock()
+	got := slices.Clone(dups)
+	peer := connectPeer
+	mu.Unlock()
+	if len(got) != 1 || got[0][0] != peer || !strings.HasPrefix(peer, "127.0.0.1:") || got[0][1] != "" {
+		t.Fatalf("Duplicate hook (refused, existing) %v, want (%q, \"\")", got, peer)
+	}
+	if e.gw.RunnerConnected(id) {
+		t.Fatal("refused runner is connected")
+	}
+
+	// Unregistered: once the hook lets it, the runner connects here.
+	e.gw.RunnerHooks.Connected = nil
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if _, err := connectRunner(t, ctx, e.dialRunner(t, cert)); err != nil {
+		t.Fatal(err)
+	}
+	waitRunner(t, e.gw, id)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(dups) != 1 {
+		t.Fatalf("Duplicate hook calls %d, want 1", len(dups))
 	}
 }
 

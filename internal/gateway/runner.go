@@ -30,13 +30,24 @@ const ReconcileInterval = 15 * time.Minute
 // replica.
 var ErrRunnerOffline = errors.New("runner_offline")
 
+// ErrRunnerAlreadyConnected is what the Connected hook returns (or wraps)
+// when the runner already has a stream on another replica: the new stream
+// is then refused with AlreadyExists and the Duplicate hook is called, as
+// for a second stream on this replica. The one-stream rule holds across
+// replicas only through it.
+var ErrRunnerAlreadyConnected = errors.New("runner already connected")
+
 // RunnerHooks connect RunnerGateway to the restore runner module. Any hook
-// may be nil.
+// may be nil. Every hook must honour ctx and return promptly: while a hook
+// blocks, the stream stays registered, and the runner cannot connect again
+// (its next Connect is refused as a duplicate).
 type RunnerHooks struct {
 	// Connected is called for each new runner stream, after its hello and
 	// the second identity check, with the stream's peer address, and
 	// before StartRunnerServer or DialRunner may use the stream. An error
-	// refuses the stream.
+	// refuses the stream: ErrRunnerAlreadyConnected (the runner is
+	// connected on another replica) with AlreadyExists and a call of
+	// Duplicate, any other with Unavailable.
 	Connected func(ctx context.Context, runnerID uuid.UUID, h *pb.RunnerHello, peer string) error
 	// Seen is called (throttled) whenever traffic arrives from a runner,
 	// with the serial of the certificate its stream connected with.
@@ -49,9 +60,11 @@ type RunnerHooks struct {
 	Failed   func(ctx context.Context, runnerID uuid.UUID, m *pb.ServerFailed)
 	Removed  func(ctx context.Context, runnerID uuid.UUID, m *pb.ServerRemoved)
 	// Duplicate is called for every Connect refused because the runner
-	// already has a stream, with the refused stream's peer address. The
-	// hook throttles the event it sends.
-	Duplicate func(ctx context.Context, runnerID uuid.UUID, peer string)
+	// already has a stream, with the refused stream's peer address and
+	// the existing stream's. existingPeer is "" when the existing stream
+	// is on another replica (Connected returned ErrRunnerAlreadyConnected):
+	// the database knows it. The hook throttles the event it sends.
+	Duplicate func(ctx context.Context, runnerID uuid.UUID, refusedPeer, existingPeer string)
 	// RunningRuns lists the runs the runner should keep: the run ids of
 	// each ReconcileList. Nil means none.
 	RunningRuns func(ctx context.Context, runnerID uuid.UUID) ([]string, error)
@@ -73,6 +86,7 @@ type runnerSession struct {
 	runnerID uuid.UUID
 	// serial is the certificate the stream connected with.
 	serial    string
+	peer      string
 	publicKey []byte
 	ctx       context.Context
 	cancel    context.CancelFunc
@@ -386,7 +400,7 @@ func (g *Gateway) runnerConnect(stream pb.RunnerGateway_ConnectServer) error {
 	peer := peerAddr(stream.Context())
 	ctx, cancel := context.WithCancel(stream.Context())
 	defer cancel()
-	s := &runnerSession{runnerID: runnerID, serial: pki.SerialHex(cert.SerialNumber), publicKey: bytes.Clone(hello.HpkePublicKey),
+	s := &runnerSession{runnerID: runnerID, serial: pki.SerialHex(cert.SerialNumber), peer: peer, publicKey: bytes.Clone(hello.HpkePublicKey),
 		ctx: ctx, cancel: cancel, stream: stream, seqLock: make(chan struct{}, 1), pending: map[string]*pendingTunnel{}}
 
 	// The stream attaches as a probe stream does: register it, not ready
@@ -396,13 +410,9 @@ func (g *Gateway) runnerConnect(stream pb.RunnerGateway_ConnectServer) error {
 	// second stream is refused and the first one kept: a copied
 	// certificate cannot take over a runner that is online.
 	g.mu.Lock()
-	if g.runners[runnerID] != nil {
+	if old := g.runners[runnerID]; old != nil {
 		g.mu.Unlock()
-		g.Log.Warn("runner refused: already connected", "runner_id", runnerID, "peer", peer)
-		if g.RunnerHooks.Duplicate != nil {
-			g.RunnerHooks.Duplicate(stream.Context(), runnerID, peer)
-		}
-		return status.Error(codes.AlreadyExists, "this runner is already connected")
+		return g.refuseDuplicate(stream.Context(), runnerID, peer, old.peer)
 	}
 	g.runners[runnerID] = s
 	g.mu.Unlock()
@@ -440,6 +450,16 @@ func (g *Gateway) runnerConnect(stream pb.RunnerGateway_ConnectServer) error {
 	}
 	if g.RunnerHooks.Connected != nil {
 		if err := g.RunnerHooks.Connected(ctx, runnerID, hello, peer); err != nil {
+			if errors.Is(err, ErrRunnerAlreadyConnected) {
+				// Connected on another replica: unregister first, so
+				// the Duplicate hook does not see this stream.
+				g.mu.Lock()
+				if g.runners[runnerID] == s {
+					delete(g.runners, runnerID)
+				}
+				g.mu.Unlock()
+				return g.refuseDuplicate(stream.Context(), runnerID, peer, "")
+			}
 			g.Log.Error("runner connect hook", "runner_id", runnerID, "err", err)
 			return status.Error(codes.Unavailable, "server error")
 		}
@@ -467,6 +487,17 @@ func (g *Gateway) runnerConnect(stream pb.RunnerGateway_ConnectServer) error {
 
 	go g.runnerTickers(s)
 	return g.runnerReceive(s)
+}
+
+// refuseDuplicate refuses a second stream of a runner, whose first stream
+// (at existingPeer, "" when on another replica) is kept. The caller does
+// not hold g.mu.
+func (g *Gateway) refuseDuplicate(ctx context.Context, runnerID uuid.UUID, refusedPeer, existingPeer string) error {
+	g.Log.Warn("runner refused: already connected", "runner_id", runnerID, "peer", refusedPeer, "existing_peer", existingPeer)
+	if g.RunnerHooks.Duplicate != nil {
+		g.RunnerHooks.Duplicate(ctx, runnerID, refusedPeer, existingPeer)
+	}
+	return status.Error(codes.AlreadyExists, "this runner is already connected")
 }
 
 // reconcileLocked sends the runner the list of runs to keep. The caller
