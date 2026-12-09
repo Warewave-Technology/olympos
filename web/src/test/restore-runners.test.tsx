@@ -30,8 +30,11 @@ describe('Settings › Restore runners', () => {
     const online = rowOf(table, 'runner-weu-1');
     expect(online).toHaveTextContent('Online');
     expect(online).toHaveTextContent('0.7.0');
-    expect(online).toHaveTextContent('32 GiB');
-    expect(online).toHaveTextContent('412 GiB');
+    // Version with Docker, and one Resources cell, so the row fits a 1440 px window.
+    expect(online).toHaveTextContent('Docker 28.3');
+    expect(online).toHaveTextContent('8 CPUs · 32 GiB');
+    expect(online).toHaveTextContent('412 GiB free disk');
+    expect(within(table).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['Runner', 'Status', 'Version', 'Resources', 'Running', 'Actions']);
     expect(rowOf(table, 'runner-weu-2')).toHaveTextContent('Cleanup pending');
     const pending = rowOf(table, 'runner-weu-3');
     expect(pending).toHaveTextContent('Pending');

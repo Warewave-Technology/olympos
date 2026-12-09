@@ -141,15 +141,36 @@ function RunnersCard() {
             cell: (r) => (
               <>
                 <span className="mono">{r.name}</span>
-                {r.arch && <div className="muted small">{`${r.arch}${r.docker_version ? ` · Docker ${r.docker_version}` : ''}`}</div>}
+                {r.arch && <div className="muted small">{r.arch}</div>}
               </>
             ),
           },
-          { id: 'status', header: 'Status', sortValue: (r) => r.status, cell: (r) => <StatusCell r={r} now={now} /> },
-          { id: 'version', header: 'Version', className: 'mono', sortValue: (r) => r.version || null, cell: (r) => r.version || '—' },
-          { id: 'cpu', header: 'CPU', sortValue: (r) => r.cpus, cell: (r) => (r.cpus == null ? '—' : r.cpus) },
-          { id: 'mem', header: 'Memory', sortValue: (r) => r.memory_bytes, cell: (r) => gib(r.memory_bytes) },
-          { id: 'disk', header: 'Free disk', sortValue: (r) => r.free_disk_bytes, cell: (r) => (r.status === 'online' ? gib(r.free_disk_bytes) : '—') },
+          { id: 'status', header: 'Status', className: 'wrap', sortValue: (r) => r.status, cell: (r) => <StatusCell r={r} now={now} /> },
+          {
+            id: 'version',
+            header: 'Version',
+            sortValue: (r) => r.version || null,
+            cell: (r) => (
+              <>
+                <span className="mono">{r.version || '—'}</span>
+                {r.docker_version && <div className="muted small">{`Docker ${r.docker_version}`}</div>}
+              </>
+            ),
+          },
+          {
+            id: 'resources',
+            header: 'Resources',
+            sortValue: (r) => r.cpus,
+            cell: (r) =>
+              r.cpus == null && r.memory_bytes == null ? (
+                '—'
+              ) : (
+                <>
+                  {`${r.cpus ?? '—'} CPUs · ${gib(r.memory_bytes)}`}
+                  {r.status === 'online' && <div className="muted small">{`${gib(r.free_disk_bytes)} free disk`}</div>}
+                </>
+              ),
+          },
           {
             id: 'running',
             header: 'Running',
@@ -166,10 +187,11 @@ function RunnersCard() {
           },
           {
             id: 'actions',
-            header: <span className="sr-only">Actions</span>,
-            className: 'end',
+            header: 'Actions',
+            srOnlyHeader: true,
+            align: 'actions',
             cell: (r) => (
-              <span className="inline-sm">
+              <>
                 {r.status === 'pending' && (
                   <button type="button" className="btn sm" onClick={() => setInstalling(r)} aria-label={`New install command for ${r.name}`}>
                     New install command
@@ -184,7 +206,7 @@ function RunnersCard() {
                     Delete
                   </button>
                 )}
-              </span>
+              </>
             ),
           },
         ]}
@@ -393,13 +415,14 @@ function ImagesCard() {
         columns={[
           { id: 'engine', header: 'Engine', sortValue: (i) => i.engine, cell: (i) => ENGINES.find((e) => e.value === i.engine)?.label ?? i.engine },
           { id: 'line', header: 'Line', className: 'mono', sortValue: (i) => i.line, cell: (i) => i.line },
-          { id: 'image', header: 'Image', className: 'mono wrap', cell: (i) => i.image },
+          { id: 'image', header: 'Image', className: 'mono wrap break', cell: (i) => i.image },
           { id: 'label', header: 'Label', className: 'wrap', cell: (i) => i.label || <span className="muted">—</span> },
           { id: 'source', header: 'Source', cell: (i) => (i.source === 'olympos' ? 'Olympos' : 'Admin') },
           {
             id: 'actions',
-            header: <span className="sr-only">Actions</span>,
-            className: 'end',
+            header: 'Actions',
+            srOnlyHeader: true,
+            align: 'actions',
             cell: (i) =>
               i.id ? (
                 <button type="button" className="btn sm danger" onClick={() => remove.mutate(i)} aria-label={`Remove ${i.image}`}>
