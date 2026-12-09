@@ -336,8 +336,9 @@ function RestoreTestCell({ job: j }: { job: BackupJob }) {
     );
   }
   if (!last) return <span className="muted">Not tested yet</span>;
-  // a failed or partly tested run says why; any other run says when it ran and how old its backup was
-  const why = last.status === 'failed' || last.partly_tested ? shortText(last.error.replace(/^partly tested: /, '')) : '';
+  // a failed, missed or partly tested run says why (as the history does); any other run says when it ran and how old
+  // its backup was. One line, cut like a long run badge, the whole line in its title.
+  const why = last.status === 'failed' || last.status === 'missed' || last.partly_tested ? shortText(last.error.replace(/^partly tested: /i, ''), Infinity) : '';
   const age = backupAge(last);
   const sub = why || [dateTime(last.started_at ?? last.created_at), age && `backup ${age}`].filter(Boolean).join(' · ');
   return (
@@ -345,9 +346,19 @@ function RestoreTestCell({ job: j }: { job: BackupJob }) {
       <Link to="/backups/restore-tests" search={{ job: j.id }}>
         <RestoreTestBadge run={last} />
       </Link>
-      <div className="muted small">{sub}</div>
+      <div className="muted small line-trunc" title={sub}>
+        {sub}
+      </div>
     </>
   );
+}
+
+/** Why Run test now is off for a job: a paused or disabled job's test would not run; one test at a time. */
+function runTestBlocked(j: BackupJob): string | undefined {
+  if (j.paused_reason) return 'This job is paused';
+  if (!j.enabled) return 'This job is disabled';
+  if (testActive(j)) return 'A restore test of this job is already queued or running';
+  return undefined;
 }
 
 function JobsTab({ jobsQ, canOperate, inCluster }: { jobsQ: Q<ItemList<BackupJob>>; canOperate: boolean; inCluster: (clusterId: string) => boolean }) {
@@ -464,8 +475,8 @@ function JobsTab({ jobsQ, canOperate, inCluster }: { jobsQ: Q<ItemList<BackupJob
               type="button"
               className="btn sm"
               onClick={() => runTest.mutate(j.id)}
-              disabled={runTest.isPending || testActive(j)}
-              title={testActive(j) ? 'A restore test of this job is already queued or running' : undefined}
+              disabled={runTest.isPending || !!runTestBlocked(j)}
+              title={runTestBlocked(j)}
               aria-label={`Run a restore test of ${j.target.service} now`}
             >
               Run test now

@@ -2070,6 +2070,8 @@ export interface RestoreTestRunSummary {
   /** Why it failed or is only partly tested; empty otherwise. */
   error: string;
   cleanup_state: CleanupState;
+  /** The job's: a test of the job, this one or an older one, whose data may still be on a runner. */
+  cleanup_pending: boolean;
   backup_run_id: string | null;
   /** When the run that wrote the tested copy started. */
   backup_started_at: string | null;

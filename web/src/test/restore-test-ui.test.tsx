@@ -78,11 +78,11 @@ describe('testSteps', () => {
 
 describe('backupAge and restoreTestsPath', () => {
   it('is the backup\'s age when the test started', () => {
-    expect(backupAge({ started_at: '2026-11-29T04:00:00Z', created_at: '2026-11-29T03:59:00Z', backup_started_at: '2026-11-29T03:30:00Z' })).toBe('30 min old');
+    expect(backupAge({ started_at: '2026-11-29T04:00:00Z', backup_started_at: '2026-11-29T03:30:00Z' })).toBe('30 min old');
   });
-  it('falls back to when the run was created, and to nothing without a backup', () => {
-    expect(backupAge({ started_at: null, created_at: '2026-11-29T05:00:00Z', backup_started_at: '2026-11-29T02:00:00Z' })).toBe('3 h old');
-    expect(backupAge({ started_at: null, created_at: '2026-11-29T05:00:00Z', backup_started_at: null })).toBe('');
+  it('is nothing for a run that never started, or has no backup', () => {
+    expect(backupAge({ started_at: null, backup_started_at: '2026-11-29T02:00:00Z' })).toBe('');
+    expect(backupAge({ started_at: '2026-11-29T05:00:00Z', backup_started_at: null })).toBe('');
   });
   it('links to the history of a job, and one run', () => {
     expect(restoreTestsPath('j1')).toBe('/backups/restore-tests?job=j1');

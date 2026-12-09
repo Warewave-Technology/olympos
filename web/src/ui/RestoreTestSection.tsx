@@ -126,7 +126,15 @@ export function RestoreTestSection({
         {native ? '; a native test reaches only the Olympos ingest endpoint' : ''}.
       </p>
       <label className="opt">
-        <input type="checkbox" checked={f.testOn} onChange={(e) => patch({ testOn: e.target.checked })} aria-describedby={fe('restore_test') ? 'w-rt-err' : undefined} />
+        <input
+          type="checkbox"
+          checked={f.testOn}
+          onChange={(e) => {
+            patch({ testOn: e.target.checked });
+            if (!e.target.checked) onDraftError(null); // the names field goes, and its unfinished text with it
+          }}
+          aria-describedby={fe('restore_test') ? 'w-rt-err' : undefined}
+        />
         <span>Test restores of this job</span>
       </label>
       {fe('restore_test') && (

@@ -390,7 +390,9 @@ function Wizard({ target, job, crumbs }: { target: Target; job?: BackupJob; crum
                 cron: f.testCron.trim(),
                 timezone: f.testTimezone,
                 databases: f.testOnly ? f.testDatabases : [],
-                max_duration_seconds: Math.round(Number(f.testMaxHours) * 3600),
+                // an untouched duration keeps the saved seconds: hours() rounds one set through the API
+                max_duration_seconds:
+                  savedJob?.restore_test && f.testMaxHours === hours(savedJob.restore_test.max_duration_seconds) ? savedJob.restore_test.max_duration_seconds : Math.round(Number(f.testMaxHours) * 3600),
                 image: f.testImage || null,
                 as_superuser: target.engine === 'postgresql' && f.testSuperuser,
               }

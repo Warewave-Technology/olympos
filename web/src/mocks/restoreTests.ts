@@ -298,6 +298,7 @@ function summary(r: RestoreTestRun): RestoreTestRunSummary {
     finished_at: r.finished_at,
     error: r.error,
     cleanup_state: r.cleanup_state,
+    cleanup_pending: testRuns.some((x) => x.job_id === r.job_id && x.cleanup_state === 'pending'),
     backup_run_id: r.backup_run_id,
     backup_started_at: r.backup_started_at,
     created_at: r.created_at,

@@ -3,6 +3,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import * as db from '../mocks/db';
 import { testRuns } from '../mocks/restoreTests';
 import { renderApp } from './renderApp';
 
@@ -51,6 +52,68 @@ describe('Backups › Jobs: Restore test column', () => {
     expect(cellOf(table, 'openbao')).toHaveTextContent('Not available for Vault');
     expect(within(cellOf(table, 'openbao')).queryByRole('link')).toBeNull();
     expect(within(rowOf(table, 'openbao')).queryByRole('button', { name: /restore test/ })).toBeNull();
+  });
+
+  it('caps a long sub-line to one line, the whole line in its title', async () => {
+    const table = await jobsTable();
+    const billing = cellOf(table, 'billing-pg');
+    const sub = billing.querySelector('.line-trunc')!;
+    expect(sub).not.toBeNull();
+    const first = testRuns.find((r) => r.target_service === 'billing-pg' && r.status === 'failed')!.error.split('\n')[0];
+    expect(sub).toHaveAttribute('title', first);
+    expect(sub).toHaveTextContent(first);
+  });
+
+  it('a missed test says why, as the history does', async () => {
+    const j = db.jobs.find((x) => x.target.service === 'events-ch')!;
+    const saved = j.last_restore_test;
+    j.last_restore_test = { ...saved!, status: 'missed', started_at: null, error: 'no runner was free before the slot ended' };
+    try {
+      const table = await jobsTable();
+      const events = cellOf(table, 'events-ch');
+      expect(within(events).getByText('Missed')).toHaveClass('crit');
+      expect(events).toHaveTextContent('no runner was free before the slot ended');
+    } finally {
+      j.last_restore_test = saved;
+    }
+  });
+
+  it('keeps Cleanup pending when a newer test of the job is queued', async () => {
+    const user = userEvent.setup();
+    const j = db.jobs.find((x) => x.target.service === 'billing-pg')!;
+    const saved = j.last_restore_test;
+    const table = await jobsTable();
+    expect(within(cellOf(table, 'billing-pg')).getByText('Cleanup pending')).toBeInTheDocument();
+    await user.click(within(rowOf(table, 'billing-pg')).getByRole('button', { name: 'Run a restore test of billing-pg now' }));
+    try {
+      await within(cellOf(table, 'billing-pg')).findByText('Queued', {}, T);
+      expect(within(cellOf(table, 'billing-pg')).getByText('Cleanup pending')).toHaveClass('crit');
+    } finally {
+      const queued = testRuns.findIndex((r) => r.target_service === 'billing-pg' && r.status === 'queued');
+      if (queued >= 0) testRuns.splice(queued, 1);
+      j.last_restore_test = saved;
+    }
+  });
+
+  it('disables Run test now on a paused or disabled job, and says why', async () => {
+    const j = db.jobs.find((x) => x.target.service === 'events-ch')!;
+    try {
+      j.enabled = false;
+      let table = await jobsTable();
+      let btn = within(rowOf(table, 'events-ch')).getByRole('button', { name: 'Run a restore test of events-ch now' });
+      expect(btn).toBeDisabled();
+      expect(btn).toHaveAttribute('title', 'This job is disabled');
+      cleanup();
+      j.enabled = true;
+      j.paused_reason = 'target_gone';
+      table = await jobsTable();
+      btn = within(rowOf(table, 'events-ch')).getByRole('button', { name: 'Run a restore test of events-ch now' });
+      expect(btn).toBeDisabled();
+      expect(btn).toHaveAttribute('title', 'This job is paused');
+    } finally {
+      j.enabled = true;
+      j.paused_reason = '';
+    }
   });
 
   it('Off with a past test keeps a History link and no Run test now', async () => {

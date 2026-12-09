@@ -24,13 +24,16 @@ export function restoreTestBadge(run: Pick<RestoreTestRunSummary, 'status' | 'pa
   }
 }
 
-/** The badge, with Cleanup pending / Cleanup abandoned next to it when the test server may still run on its runner. */
-export function RestoreTestBadge({ run }: { run: Pick<RestoreTestRunSummary, 'status' | 'partly_tested'> & { cleanup_state?: CleanupState } }) {
+/**
+ * The badge, with Cleanup pending / Cleanup abandoned next to it when the test server may still run on its runner. A
+ * job's summary also carries cleanup_pending, the job's: an older test's data still on a runner under a newer test.
+ */
+export function RestoreTestBadge({ run }: { run: Pick<RestoreTestRunSummary, 'status' | 'partly_tested'> & { cleanup_state?: CleanupState; cleanup_pending?: boolean } }) {
   const b = restoreTestBadge(run);
   return (
     <>
       <Badge tone={b.tone}>{b.label}</Badge>
-      {run.cleanup_state === 'pending' && <> <Badge tone="crit">Cleanup pending</Badge></>}
+      {(run.cleanup_state === 'pending' || run.cleanup_pending) && <> <Badge tone="crit">Cleanup pending</Badge></>}
       {run.cleanup_state === 'abandoned' && <> <Badge tone="crit">Cleanup abandoned</Badge></>}
     </>
   );
@@ -99,10 +102,13 @@ export function testSteps(run: RestoreTestRun): TestStep[] {
   }
 }
 
-/** How old the backup was when its test started: "30 min old"; empty when the run has no backup. */
-export function backupAge(run: Pick<RestoreTestRunSummary, 'started_at' | 'created_at' | 'backup_started_at'>): string {
-  if (!run.backup_started_at) return '';
-  return `${age(run.backup_started_at, Date.parse(run.started_at ?? run.created_at))} old`;
+/**
+ * How old the backup was when its test started: "30 min old"; empty when the run has no backup, or never started (a
+ * missed, cancelled or queued run restored nothing, so when it was queued says nothing about the backup).
+ */
+export function backupAge(run: Pick<RestoreTestRunSummary, 'started_at' | 'backup_started_at'>): string {
+  if (!run.backup_started_at || !run.started_at) return '';
+  return `${age(run.backup_started_at, Date.parse(run.started_at))} old`;
 }
 
 /** The history of a job's restore tests, a run selected when given. */

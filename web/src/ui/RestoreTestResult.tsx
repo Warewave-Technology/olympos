@@ -5,7 +5,7 @@ import { between, bytes, capitalize, dateTime, duration, ENGINE_LABEL, plural, s
 import { Badge, ClampedError, type Tone } from './kit';
 import { backupAge, RestoreTestBadge, testSteps, type TestStep } from './restoreTest';
 
-/** Read rows shown before the rest collapses into "… N more tables, all read". */
+/** Read (or matching) rows shown before the rest collapses into "… N more tables, all read" ("all match" for ClickHouse). */
 const SHOWN_READ = 10;
 const PARTLY = 'partly tested: ';
 
@@ -46,7 +46,7 @@ function TableRow({ t, ch }: { t: TableResult; ch: boolean }) {
   const b = TABLE_BADGE[t.status] ?? { label: t.status, tone: 'mute' as Tone };
   const kind = kindLabel(t.kind);
   const name = (
-    <td className="mono">
+    <td className="mono wrap break">
       {t.name}
       {kind && <> <span className="muted" style={{ fontSize: 12 }}>{kind}</span></>}
       {!ch && t.reason && t.status !== 'left_out' && <div className="muted wrap" style={{ fontSize: 12, fontFamily: 'inherit', whiteSpace: 'normal' }}>{t.reason}</div>}
@@ -139,7 +139,7 @@ function ItemSection({ item, ch, runError }: { item: RestoreItem; ch: boolean; r
                 <tr>
                   <td colSpan={ch ? 4 : 3}>
                     <button type="button" className="link-btn small" onClick={() => setAll(true)}>
-                      … {hidden} more {hidden === 1 ? 'table' : 'tables'}, all read
+                      … {hidden} more {hidden === 1 ? 'table' : 'tables'}, {ch ? 'all match' : 'all read'}
                     </button>
                   </td>
                 </tr>
@@ -157,7 +157,7 @@ function ItemSection({ item, ch, runError }: { item: RestoreItem; ch: boolean; r
   );
 }
 
-function Removal({ run }: { run: RestoreTestRun }) {
+function Removal({ run, steps }: { run: RestoreTestRun; steps: TestStep[] }) {
   const runner = <span className="mono">{run.runner_name || 'the runner'}</span>;
   let icon: TestStep['state'] = 'done';
   let body: React.ReactNode;
@@ -175,7 +175,8 @@ function Removal({ run }: { run: RestoreTestRun }) {
       body = <>The test server and its data were removed from {runner} at {dateTime(run.cleanup?.removed_at ?? run.finished_at)}.</>;
       break;
     default:
-      if (!run.started_at) {
+      // as the steps: a run that never started, or failed starting its server and recorded none
+      if (!run.started_at || steps[4].state === 'skipped') {
         icon = 'skipped';
         body = <>No server was started.</>;
       } else if (run.status === 'starting' || run.status === 'running') {
@@ -209,6 +210,7 @@ export function RestoreTestResult({ run }: { run: RestoreTestRun }) {
   const secs = between(run.started_at, run.finished_at);
   const when = run.scheduled_for ?? run.started_at ?? run.created_at;
   const engine = ENGINE_LABEL[run.engine] ?? run.engine;
+  const backupOld = backupAge(run);
   return (
     <section className="stack-sm" style={{ gap: 14 }} aria-label="Restore test result">
       <div>
@@ -219,7 +221,7 @@ export function RestoreTestResult({ run }: { run: RestoreTestRun }) {
         <div className="muted" style={{ fontSize: 13, marginTop: 6 }}>
           {[
             secs !== null ? duration(secs) : null,
-            run.backup_started_at ? `backup of ${dateTime(run.backup_started_at)} (${backupAge(run)})` : null,
+            run.backup_started_at ? `backup of ${dateTime(run.backup_started_at)}${backupOld ? ` (${backupOld})` : ''}` : null,
             run.destination_name ? `on ${run.destination_name}` : null,
           ]
             .filter(Boolean)
@@ -240,7 +242,8 @@ export function RestoreTestResult({ run }: { run: RestoreTestRun }) {
           )}
         </div>
       </div>
-      <ul aria-label="Steps" style={{ display: 'flex', flexWrap: 'wrap', gap: 8, listStyle: 'none', margin: 0, padding: 0 }}>
+      {/* role: Safari drops the list semantics of a list without markers */}
+      <ul role="list" aria-label="Steps" style={{ display: 'flex', flexWrap: 'wrap', gap: 8, listStyle: 'none', margin: 0, padding: 0 }}>
         {steps.map((s) => (
           <li key={s.key} className="chk" style={{ border: '1px solid var(--border)', borderRadius: 8, padding: '7px 12px', gap: 8 }}>
             <StepIcon state={s.state} />
@@ -273,7 +276,7 @@ export function RestoreTestResult({ run }: { run: RestoreTestRun }) {
           Objects left out do not fail a test: a restore request leaves out the same ones. They are re-applied by hand after a real restore.
         </div>
       )}
-      <Removal run={run} />
+      <Removal run={run} steps={steps} />
     </section>
   );
 }

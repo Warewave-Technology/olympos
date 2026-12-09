@@ -1043,6 +1043,13 @@ mark {
   text-overflow: ellipsis;
   vertical-align: middle;
 }
+/* A table cell's sub-line (the Restore test column): one line as wide as a .badge.trunc, full text in its title. */
+.line-trunc {
+  max-width: 18rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .badge.ok {
   background: var(--ok-bg);
   color: var(--ok-fg);

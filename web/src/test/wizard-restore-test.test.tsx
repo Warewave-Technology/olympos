@@ -138,6 +138,43 @@ describe('Backup wizard · Test restores', () => {
     expect(await reviewRow()).toHaveTextContent(`Weekly, Sunday 04:00 (${browserTz}) · orders · at most 6 h`);
   }, 15_000);
 
+  it('turning tests off drops an unfinished database name, so Next does not wait on it after turning them on', async () => {
+    const user = userEvent.setup();
+    await newPgJob(user);
+    const on = within(section()).getByRole('checkbox', { name: 'Test restores of this job' });
+    await user.click(on);
+    await user.click(within(section()).getByRole('radio', { name: 'Only these' }));
+    const dbs = within(section()).getByLabelText('Databases to test');
+    await user.type(dbs, 'orders{Enter}');
+    await user.type(dbs, 'bad"name{Enter}');
+    expect(within(section()).getByText(/contains a quote or backslash/)).toBeInTheDocument();
+    await user.click(on);
+    await user.click(on);
+    expect(within(section()).getByRole('radio', { name: 'Only these' })).toBeChecked();
+    await user.click(screen.getByRole('button', { name: 'Next: review' }));
+    expect(await reviewRow()).toHaveTextContent(`Weekly, Sunday 04:00 (${browserTz}) · orders · at most 6 h`);
+  }, 15_000);
+
+  it('an untouched edit keeps a saved maximum duration that is not a whole number of hours', async () => {
+    const user = userEvent.setup();
+    const j = db.jobs.find((x) => x.target.service === 'orders-pg')!;
+    const saved = j.restore_test!;
+    j.restore_test = { ...saved, max_duration_seconds: 4_000 };
+    const { sent, restore } = spy();
+    try {
+      await editJob(user, 'orders-pg');
+      await user.click(screen.getByRole('button', { name: 'Next: review' }));
+      await reviewRow();
+      await user.click(screen.getByRole('button', { name: 'Save changes' }));
+      await waitFor(() => expect(sent.some((c) => c.method === 'PATCH')).toBe(true), T);
+      expect(sent.find((c) => c.method === 'PATCH')!.body.restore_test).toMatchObject({ max_duration_seconds: 4_000 });
+      await screen.findByText('Backup job saved.', {}, T);
+    } finally {
+      restore();
+      j.restore_test = saved;
+    }
+  }, 15_000);
+
   it('a custom cron the server refuses comes back to its field on the destination step', async () => {
     const user = userEvent.setup();
     await newPgJob(user);

@@ -86,6 +86,29 @@ describe('RestoreTestResult', () => {
     expect(screen.getByRole('button', { name: '… 487 more tables, all read' })).toBeInTheDocument();
   });
 
+  it('wraps long table names, and the steps keep their list semantics', () => {
+    render(<RestoreTestResult run={passed()} />);
+    const table = screen.getAllByRole('table')[0];
+    expect(within(table).getByText('events', { exact: true }).closest('td')).toHaveClass('wrap', 'break');
+    expect(screen.getByRole('list', { name: 'Steps' })).toHaveAttribute('role', 'list');
+  });
+
+  it('folds ClickHouse tables that all match as "all match"', () => {
+    const r = passed();
+    const item = r.result!.items![0];
+    const tables = Array.from({ length: 12 }, (_, i) => ({ name: `t_${i}`, kind: 'table', status: 'match' as const, rows_backup: i, rows_restored: i }));
+    render(<RestoreTestResult run={{ ...r, result: { ...r.result!, items: [{ ...item, table_results: tables }] } }} />);
+    expect(screen.getByRole('button', { name: '… 2 more tables, all match' })).toBeInTheDocument();
+  });
+
+  it('says no server was started when the run failed starting it', () => {
+    const r = failed();
+    render(<RestoreTestResult run={{ ...r, status: 'failed', progress: { phase: 'start', bytes: 0 }, result: null, cleanup_state: 'none', cleanup: null, error: 'the runner could not start the server' }} />);
+    expect(stepStates()).toEqual(['Server started:Failed', 'Backup verified:Skipped', 'Restored:Skipped', 'Tables readable:Skipped', 'Server removed:Skipped']);
+    expect(screen.getByText('No server was started.')).toBeInTheDocument();
+    expect(screen.queryByText(/were removed from/)).toBeNull();
+  });
+
   it('shows why a run was only partly tested', () => {
     render(<RestoreTestResult run={partly()} />);
     expect(screen.getByText('Partly tested', { selector: '.badge' })).toBeInTheDocument();

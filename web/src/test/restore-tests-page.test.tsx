@@ -43,13 +43,58 @@ describe('Backups › Restore tests', () => {
     expect(window.location.search).not.toContain('run=');
   });
 
-  it('opens the run of a deep link, and a partly tested reason has no prefix', async () => {
+  it('opens the run of a deep link in the wide result dialog', async () => {
     const billing = job('billing-pg');
     const failed = testRuns.find((r) => r.job_id === billing.id && r.status === 'failed')!;
     await renderApp(`/backups/restore-tests?job=${billing.id}&run=${failed.id}`);
     const dialog = await screen.findByRole('dialog', {}, T);
     await within(dialog).findByText('Restore test · billing-pg', {}, T);
     expect(dialog).toHaveTextContent('Failed');
+    // the run dialog's size, as a backup run's: a ClickHouse table's Result column fits without scrolling
+    expect(dialog).toHaveClass('xl');
+  });
+
+  it('a test that never started has no backup age', async () => {
+    const metrics = job('metrics-ch');
+    const unstarted = testRuns.find((r) => r.job_id === metrics.id && !r.started_at)!;
+    await renderApp(`/backups/restore-tests?job=${metrics.id}&run=${unstarted.id}`);
+    const table = await screen.findByRole('table', { name: 'Restore tests' }, T);
+    await within(table).findAllByText('Failed', {}, T);
+    const col = within(table).getAllByRole('columnheader').findIndex((h) => h.textContent === 'Backup');
+    const row = within(table).getAllByRole('row').find((r) => within(r).queryByText(/did not start/))!;
+    expect(within(row).getAllByRole('cell')[col]).toHaveTextContent(/^—$/);
+    const dialog = await screen.findByRole('dialog', {}, T);
+    await within(dialog).findByText('Restore test · metrics-ch', {}, T);
+    expect(dialog).toHaveTextContent(/backup of /);
+    expect(dialog).not.toHaveTextContent(/backup of [^·]*\(/);
+    expect(dialog).not.toHaveTextContent(/ old\b/);
+  });
+
+  it('says so when the job does not exist, not that no test has run', async () => {
+    await renderApp('/backups/restore-tests?job=00000000-0000-4000-8000-000000000000');
+    await screen.findByText('This job does not exist or you cannot see it.', {}, T);
+    expect(screen.queryByText(/No restore test of this job has run yet/)).toBeNull();
+  });
+
+  it('disables Run test now on a paused or disabled job, and says why', async () => {
+    const events = job('events-ch');
+    try {
+      events.enabled = false;
+      await renderApp(`/backups/restore-tests?job=${events.id}`);
+      let btn = await screen.findByRole('button', { name: 'Run test now' }, T);
+      await waitFor(() => expect(btn).toHaveAttribute('title', 'This job is disabled'), T);
+      expect(btn).toBeDisabled();
+      cleanup();
+      events.enabled = true;
+      events.paused_reason = 'target_gone';
+      await renderApp(`/backups/restore-tests?job=${events.id}`);
+      btn = await screen.findByRole('button', { name: 'Run test now' }, T);
+      await waitFor(() => expect(btn).toHaveAttribute('title', 'This job is paused'), T);
+      expect(btn).toBeDisabled();
+    } finally {
+      events.enabled = true;
+      events.paused_reason = '';
+    }
   });
 
   it('shows a partly tested reason without the server prefix', async () => {

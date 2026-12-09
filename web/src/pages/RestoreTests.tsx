@@ -29,7 +29,12 @@ export function RestoreTestsPage() {
   const canOperate = useCan('operate');
   const qc = useQueryClient();
   const toast = useToast();
-  const jobQ = useQuery({ queryKey: ['backup-jobs', jobId], queryFn: () => api.get<BackupJob>(`/backup/jobs/${jobId}`), enabled: !!jobId });
+  const jobQ = useQuery({
+    queryKey: ['backup-jobs', jobId],
+    queryFn: () => api.get<BackupJob>(`/backup/jobs/${jobId}`),
+    enabled: !!jobId,
+    retry: (n, e) => !(e instanceof ApiError && e.status === 404) && n < 2,
+  });
   const runsQ = useQuery({
     queryKey: ['restore-test-runs', jobId ?? 'all', status ?? 'any'],
     queryFn: () => api.get<ItemList<RestoreTestRun>>(`/restore-test-runs?limit=100${jobId ? `&job_id=${encodeURIComponent(jobId)}` : ''}${status ? `&status=${status}` : ''}`),
@@ -46,7 +51,10 @@ export function RestoreTestsPage() {
   });
 
   const job = jobQ.data;
+  const jobGone = jobQ.error instanceof ApiError && jobQ.error.status === 404;
   const active = !!runsQ.data?.items.some((r) => ACTIVE.includes(r.status));
+  // a paused or disabled job's test would not run (the server answers 409); one test at a time
+  const blocked = job?.paused_reason ? 'This job is paused' : job && !job.enabled ? 'This job is disabled' : active ? 'A restore test of this job is already queued or running' : undefined;
   const open = (id: string | undefined) => void navigate({ to: '/backups/restore-tests', search: { job: jobId, status, run: id } });
 
   const columns: Column<RestoreTestRun>[] = [
@@ -104,7 +112,7 @@ export function RestoreTestsPage() {
         sub={job ? <span className="mono">{`${job.target.cluster_name} / ${job.target.namespace}`}</span> : undefined}
         actions={
           canOperate && job?.restore_test ? (
-            <button type="button" className="btn" onClick={() => runTest.mutate(job.id)} disabled={runTest.isPending || active} title={active ? 'A restore test of this job is already queued or running' : undefined}>
+            <button type="button" className="btn" onClick={() => runTest.mutate(job.id)} disabled={runTest.isPending || !!blocked} title={blocked}>
               Run test now
             </button>
           ) : undefined
@@ -126,9 +134,13 @@ export function RestoreTestsPage() {
           rowLabel={(r) => `Open the restore test of ${dateTime(when(r))}`}
           rowCurrent={(r) => r.id === runId}
           empty={
-            <EmptyState title="No restore tests yet">
-              {jobId ? "No restore test of this job has run yet. Tests run on the job's schedule, or when someone with operate runs one." : 'No restore test has run yet. Turn on Test restores in a backup job, and its tests show here.'}
-            </EmptyState>
+            jobGone ? (
+              <EmptyState title="No such backup job">This job does not exist or you cannot see it.</EmptyState>
+            ) : (
+              <EmptyState title="No restore tests yet">
+                {jobId ? "No restore test of this job has run yet. Tests run on the job's schedule, or when someone with operate runs one." : 'No restore test has run yet. Turn on Test restores in a backup job, and its tests show here.'}
+              </EmptyState>
+            )
           }
         />
       </section>
@@ -146,7 +158,7 @@ function RunDialog({ id, onClose }: { id: string; onClose: () => void }) {
   });
   const gone = q.error instanceof ApiError && q.error.status === 404;
   return (
-    <Modal open onClose={onClose} size="wide" title="Restore test result">
+    <Modal open onClose={onClose} size="xl" title="Restore test result">
       {q.isPending ? (
         <Loading label="Loading the restore test…" />
       ) : gone ? (
