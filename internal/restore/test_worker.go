@@ -369,16 +369,19 @@ func (w *TestWorker) approvedRequestWaiting(ctx context.Context) (bool, error) {
 // one transaction committed before anything is sent to the runner: the
 // run becomes starting, with its runner_id, runner_name and started_at. A
 // native test is left queued while fewer than two ingest sessions are
-// free. It returns uuid.Nil when no queued test can start now; why each
-// one waits is kept for ExpireNotStarted.
+// free. A queued test whose job was deleted, disabled or paused, or whose
+// cluster was revoked, is cancelled. It returns uuid.Nil when no queued
+// test can start now; why each one waits is kept for ExpireNotStarted.
 func (w *TestWorker) ClaimTest(ctx context.Context) (uuid.UUID, error) {
 	now := w.now()
 	var claimed uuid.UUID
 	var reasons map[uuid.UUID]string
+	cancelled := 0
 	err := store.Tx(ctx, w.DB, func(tx pgx.Tx) error {
-		claimed, reasons = uuid.Nil, map[uuid.UUID]string{}
-		rows, err := tx.Query(ctx, `SELECT x.id, x.estimate_bytes, COALESCE(b.objects IS NOT NULL, false)
-			FROM restore_test_runs x LEFT JOIN backup_runs b ON b.id = x.backup_run_id
+		claimed, reasons, cancelled = uuid.Nil, map[uuid.UUID]string{}, 0
+		rows, err := tx.Query(ctx, `SELECT x.id, x.estimate_bytes, COALESCE(b.objects IS NOT NULL, false), `+testGoneReason+`
+			FROM restore_test_runs x JOIN backup_jobs j ON j.id = x.job_id JOIN targets t ON t.id = j.target_id JOIN clusters c ON c.id = t.cluster_id
+			LEFT JOIN backup_runs b ON b.id = x.backup_run_id
 			WHERE x.status = 'queued' ORDER BY x.created_at, x.id LIMIT $1 FOR UPDATE OF x SKIP LOCKED`, testClaimCandidates)
 		if err != nil {
 			return err
@@ -387,16 +390,28 @@ func (w *TestWorker) ClaimTest(ctx context.Context) (uuid.UUID, error) {
 			id       uuid.UUID
 			estimate int64
 			native   bool
+			gone     string
 		}
 		cands, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (cand, error) {
 			var c cand
-			err := row.Scan(&c.id, &c.estimate, &c.native)
+			err := row.Scan(&c.id, &c.estimate, &c.native, &c.gone)
 			return c, err
 		})
 		if err != nil {
 			return err
 		}
 		for _, c := range cands {
+			// The job was deleted, disabled or paused, or its cluster revoked,
+			// since the test was queued: it is cancelled, never started.
+			if c.gone != "" {
+				tag, err := tx.Exec(ctx, `UPDATE restore_test_runs SET status = 'cancelled', error = $2, finished_at = now()
+					WHERE id = $1 AND status = 'queued'`, c.id, c.gone)
+				if err != nil {
+					return err
+				}
+				cancelled += int(tag.RowsAffected())
+				continue
+			}
 			if msg := w.backingOff(c.id, now); msg != "" {
 				reasons[c.id] = msg
 				continue
@@ -428,11 +443,25 @@ func (w *TestWorker) ClaimTest(ctx context.Context) (uuid.UUID, error) {
 	if err != nil {
 		return uuid.Nil, err
 	}
+	for range cancelled {
+		CountTestRun("cancelled")
+	}
+	if cancelled > 0 {
+		w.Log.Info("queued restore tests cancelled: their job was deleted, disabled or paused, or its cluster revoked", "count", cancelled)
+	}
 	w.mu.Lock()
 	w.waiting = reasons
 	w.mu.Unlock()
 	return claimed, nil
 }
+
+// testGoneReason is why a queued test may no longer start ("" when it
+// may), over backup_jobs j and clusters c: the scheduler's own filter.
+const testGoneReason = `CASE WHEN j.deleted_at IS NOT NULL THEN 'the job was deleted'
+	WHEN c.status = 'revoked' THEN 'the job''s cluster was revoked'
+	WHEN NOT j.enabled THEN 'the job is disabled'
+	WHEN j.paused_reason <> '' THEN 'the job is paused (' || j.paused_reason || ')'
+	ELSE '' END`
 
 // nativeHeadroom is why a native test cannot start now ("" when it can):
 // it opens an ingest session only while two are free. With the endpoint

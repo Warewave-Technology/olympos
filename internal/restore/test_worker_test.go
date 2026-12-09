@@ -1491,3 +1491,36 @@ func TestReadTestSidecarDatabases(t *testing.T) {
 		}
 	}
 }
+
+// Final fix wave (found again in the lab): a queued test whose job was
+// deleted, disabled or paused, or whose cluster was revoked, since it was
+// queued is cancelled at the claim, never started; another job's test is
+// claimed.
+func TestClaimCancelsTestsOfGoneJobs(t *testing.T) {
+	for _, c := range []struct{ change, want string }{
+		{`UPDATE backup_jobs SET deleted_at = now() WHERE id = $1`, "the job was deleted"},
+		{`UPDATE backup_jobs SET enabled = false WHERE id = $1`, "the job is disabled"},
+		{`UPDATE backup_jobs SET paused_reason = 'target_gone' WHERE id = $1`, "the job is paused (target_gone)"},
+		{`UPDATE clusters SET status = 'revoked' WHERE id = (SELECT t.cluster_id FROM backup_jobs j JOIN targets t ON t.id = j.target_id WHERE j.id = $1)`,
+			"the job's cluster was revoked"},
+	} {
+		t.Run(c.want, func(t *testing.T) {
+			e := newWorkerEnv(t)
+			ctx := context.Background()
+			e.backupOf([]byte("pg-dump-bytes"), "", "shop")
+			run := e.queue()
+			e.exec(c.change, e.job)
+			id, err := e.w.ClaimTest(ctx)
+			if err != nil || id != uuid.Nil {
+				t.Fatalf("claim: %v %v, want none", id, err)
+			}
+			st, _, msg, _ := e.status(run)
+			if st != "cancelled" || msg != c.want {
+				t.Fatalf("%s %q, want cancelled %q", st, msg, c.want)
+			}
+			if n := len(e.runners.startCalls()); n != 0 {
+				t.Fatalf("%d StartServers", n)
+			}
+		})
+	}
+}

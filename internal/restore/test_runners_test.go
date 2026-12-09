@@ -66,7 +66,7 @@ func (f *testFixture) otherJob(service string) uuid.UUID {
 	target := targetid.Compute(cluster.String(), "shop", service, 5432)
 	f.exec(`INSERT INTO targets (id, cluster_id, namespace, service, port, engine) VALUES ($1, $2, 'shop', $3, 5432, 'postgresql')`, target, cluster, service)
 	var job uuid.UUID
-	f.scan(&job, `INSERT INTO backup_jobs (target_id, destination_id, cron, timezone, notify_channel_id) VALUES ($1, $2, '0 2 * * *', 'UTC', $3) RETURNING id`,
+	f.scan(&job, `INSERT INTO backup_jobs (target_id, destination_id, cron, timezone, notify_channel_id, enabled) VALUES ($1, $2, '0 2 * * *', 'UTC', $3, true) RETURNING id`,
 		target, f.a, f.channel)
 	return job
 }

@@ -53,8 +53,8 @@ func newTestFixture(t *testing.T) *testFixture {
 	f.scan(&f.a, `INSERT INTO destinations (name, account, container, prefix, auth) VALUES ('a', 'acct', 'a', 'p', 'managed_identity') RETURNING id`)
 	f.scan(&f.b, `INSERT INTO destinations (name, account, container, prefix, auth) VALUES ('b', 'acct', 'b', 'p', 'managed_identity') RETURNING id`)
 	f.scan(&f.channel, `INSERT INTO notification_channels (slack_channel_id, name) VALUES ('C1', 'backups') RETURNING id`)
-	f.scan(&f.job, `INSERT INTO backup_jobs (target_id, destination_id, cron, timezone, notify_channel_id, restore_test)
-		VALUES ($1, $2, '0 2 * * *', 'UTC', $3, '{"cron":"0 4 * * 0","timezone":"UTC","databases":[],"max_duration_seconds":21600}') RETURNING id`,
+	f.scan(&f.job, `INSERT INTO backup_jobs (target_id, destination_id, cron, timezone, notify_channel_id, enabled, restore_test)
+		VALUES ($1, $2, '0 2 * * *', 'UTC', $3, true, '{"cron":"0 4 * * 0","timezone":"UTC","databases":[],"max_duration_seconds":21600}') RETURNING id`,
 		target, f.a, f.channel)
 	return f
 }
