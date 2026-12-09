@@ -2874,7 +2874,8 @@ components:
         started_at: {type: [string, "null"], format: date-time}
         finished_at: {type: [string, "null"], format: date-time}
         error: {type: string}
-        cleanup_state: {type: string, enum: [none, pending, done, abandoned]}
+        cleanup_state: {type: string, enum: [none, pending, done, abandoned], description: "This test's cleanup"}
+        cleanup_pending: {type: boolean, description: "The job's: some test of the job, this one or an older one, has data that may still be on a runner (its cleanup is pending). A newer test does not clear it"}
         backup_run_id: {type: [string, "null"], format: uuid}
         backup_started_at: {type: [string, "null"], format: date-time, description: "When the run that wrote the tested copy started (a repair's copy: the repair's): the age of the backup the test proved"}
         created_at: {type: string, format: date-time}

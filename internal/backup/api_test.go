@@ -1215,6 +1215,45 @@ func TestPatchRestoreTestNeedsOperate(t *testing.T) {
 	}
 }
 
+// Cleanup pending is the job's, not its newest test's: an older run whose
+// data may still be on a runner keeps the flag under a newer queued test
+// (R15), in the jobs list as in the job.
+func TestLastRestoreTestCleanupPending(t *testing.T) {
+	a := newAPI(t)
+	e, ctx := a.e, context.Background()
+	op := e.Login(e.Principal("ada", "Member", "operator@env=prod"))
+	id := restoreTestJob(t, a, op)
+	path := "/api/v1/backup/jobs/" + id
+	var job backup.JobView
+	var older uuid.UUID
+	if err := e.DB.QueryRow(ctx, `INSERT INTO restore_test_runs (job_id, trigger, status, started_at, finished_at, cleanup_state, created_at)
+		VALUES ($1, 'manual', 'failed', now() - interval '2 hours', now() - interval '1 hour', 'done', now() - interval '2 hours') RETURNING id`, id).
+		Scan(&older); err != nil {
+		t.Fatal(err)
+	}
+	var queued uuid.UUID
+	if err := e.DB.QueryRow(ctx, `INSERT INTO restore_test_runs (job_id, trigger, status) VALUES ($1, 'manual', 'queued') RETURNING id`, id).
+		Scan(&queued); err != nil {
+		t.Fatal(err)
+	}
+	if code := op.Do("GET", path, nil, &job); code != http.StatusOK || job.LastRestoreTest == nil || job.LastRestoreTest.ID != queued ||
+		job.LastRestoreTest.CleanupPending {
+		t.Fatalf("nothing pending: %+v", job.LastRestoreTest)
+	}
+	if _, err := e.DB.Exec(ctx, `UPDATE restore_test_runs SET cleanup_state = 'pending' WHERE id = $1`, older); err != nil {
+		t.Fatal(err)
+	}
+	if code := op.Do("GET", path, nil, &job); code != http.StatusOK || job.LastRestoreTest == nil || job.LastRestoreTest.ID != queued ||
+		job.LastRestoreTest.CleanupState != "none" || !job.LastRestoreTest.CleanupPending {
+		t.Fatalf("older run pending: %+v", job.LastRestoreTest)
+	}
+	var list struct{ Items []backup.JobView }
+	if code := op.Do("GET", "/api/v1/backup/jobs", nil, &list); code != http.StatusOK || len(list.Items) != 1 ||
+		list.Items[0].LastRestoreTest == nil || !list.Items[0].LastRestoreTest.CleanupPending {
+		t.Fatalf("list: %d %+v", code, list.Items)
+	}
+}
+
 // Review Focus 3: turning the option off cancels a queued test in the same
 // transaction; a running one finishes (its cleanup with it).
 func TestOptionOffCancelsQueued(t *testing.T) {
