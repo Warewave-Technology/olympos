@@ -393,8 +393,8 @@ storage credential, a cluster credential or a Key Vault credential.
   containers and the volume are gone, so a removal that failed is found and tried again. After a restart of the
   runner or the server, and every 15 minutes, a **reconcile list** from the server says which runs still exist;
   the runner removes the others, and removes nothing before the list arrives. A run
-  that could not be removed is reported to Olympos (`remove_failed`), and Olympos will list it as a pending
-  cleanup on the runner's row once restore tests use runners.
+  that could not be removed is reported to Olympos (`remove_failed`), and Olympos lists it as a pending
+  cleanup on the runner's row (`restore_test.cleanup_failed`); the runner takes no new test until it is removed.
 
 ### What a stolen or compromised runner can do
 
@@ -449,8 +449,13 @@ identity alone (a stolen `identity.pem`):
 - **The disk quota depends on Docker's behaviour.** The runner's self-test checks it on each start of the
   process, not on each run, and a Docker daemon that was changed afterwards is not noticed until the next start;
   a volume is never created under a name that was used before, which would silently have no quota.
-- **Restore tests are not built yet.** Nothing starts a server on a runner by itself in this release, so a
-  runner holds no production data until restore tests use it.
+- **A restore test runs what the backup contains**: its DDL and functions, and for PostgreSQL the code those
+  functions call. A database that an attacker controls in a customer cluster can plant code that runs on the
+  next test. It runs in a container with no network, no capabilities beyond the entrypoint's, a remapped user
+  and a disk quota. PostgreSQL tests restore as a test user without superuser by default (`CREATEDB`,
+  `--no-owner --no-privileges`, no roles); a job that turns on `as_superuser` runs that code as the test
+  server's superuser ([Restore tests](restore.md#restore-tests)). Olympos keeps the test user's password, like the
+  admin's, in its memory for the test only; neither reaches a log, an event or a test's result.
 
 ## Runtime detection: a privileged sensor per node (v0.5)
 

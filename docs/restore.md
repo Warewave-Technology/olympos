@@ -11,6 +11,9 @@ A backup is restored into a **new server**, never over the one it came from. The
   reach, into the original server, or to restore what the UI does not (single tables, and the views and
   dictionaries of a logical ClickHouse backup). Native ClickHouse backups are restored from the UI only.
 
+To know that a backup restores before you need it, turn on [restore tests](#restore-tests): Olympos then
+restores the job's latest backup into a throwaway server on a schedule, checks it and removes the server.
+
 ## Restore from the UI
 
 A UI restore is a **restore request**: someone opens it from a backup run, another person approves it, and
@@ -410,6 +413,175 @@ database selection, and it replaces all of the target's data.
   tokens are write-only.
 - Olympos' own database (`olympos-self`) is not restored from the UI: see
   [Restoring Olympos](restore-olympos.md).
+
+## Restore tests
+
+A **restore test** restores a backup job's latest backup into a throwaway server on a
+[restore runner](install-runner.md), checks what was restored, and has the server and its data removed. It runs
+on the job's schedule or on demand, so a backup that no longer restores is found on a quiet day, not during an
+outage. Tests are for PostgreSQL and ClickHouse jobs (logical and native), not for `olympos-self`. A test is no
+restore request: it needs no checker, writes to no target of yours, and sends no `restore.*` event.
+
+**In this release tests are set up and read through the API only** ([REST API](openapi.yaml)). The UI (the
+job's *Test restores* section, a column on *Backups › Jobs*, the test history and results) follows.
+
+### Before you start
+
+- **A restore runner.** An admin adds one ([Installing a restore runner](install-runner.md)). It must be online,
+  with its disk quota and user namespaces working (`quota_ok` and `docker_userns` in
+  `GET /api/v1/restore-runners`). Without one, every test fails as *did not start*.
+- **An image for the backup's version line.** The test runs a server of the version line that took the backup
+  (the manifest's `server_version`): PostgreSQL 16 and 17, ClickHouse 24.8 and 25.8 have Olympos images; an admin
+  can approve others ([Images](install-runner.md#7-images)). A line with no image fails the test with
+  *no image for this version*.
+- **Native ClickHouse jobs** also need the ingest endpoint (`ingest.url`) and `ingest.host` and `ingest.port` in
+  the runner's `runner.yaml`: the test server reads the backup from the endpoint through the runner.
+- **Roles.** Turning tests on, changing them and *Run test now* need `operate` on the job's cluster, like any
+  edit of the job. Seeing the tests needs `read` there.
+
+### Turn tests on
+
+Send `restore_test` with the job (`PATCH /api/v1/backup/jobs/{id}`, or `POST /api/v1/backup/jobs` when you create
+it). Omitted fields take their defaults:
+
+```json
+{"restore_test": {"cron": "0 4 * * 0", "timezone": "Europe/Amsterdam", "databases": [], "max_duration_seconds": 21600}}
+```
+
+| Field | Default | Rule |
+|---|---|---|
+| `cron`, `timezone` | `0 4 * * 0` (Sunday 04:00), the job's time zone | At most once a day on the zone's wall clock. |
+| `databases` | `[]`: every database of the backup | At most 1000 names. A name the tested backup does not hold fails the test. |
+| `max_duration_seconds` | `21600` (6 hours) | 1800 to 86400. A native ClickHouse job is also capped at `ingest.maxRunDuration`. |
+| `image` | `null`: the line's Olympos image (else the oldest image an admin approved for it) | An approved image by digest (`repo@sha256:…`). A test whose image is no longer approved fails with *image not approved*. |
+| `as_superuser` | `false` | PostgreSQL only; see below. |
+
+`"restore_test": null` turns tests off and cancels a queued test; a running one finishes, with its cleanup.
+Turning tests on, or changing their cron or time zone, starts their schedule from now: there is no catch-up.
+Every change is in the activity log (`backup.job.updated`, with `restore_test` in `changed`).
+
+**PostgreSQL tests restore as a test user without superuser** by default: Olympos creates `olympos_test` (with
+`CREATEDB`) on the throwaway server and restores with `--no-owner --no-privileges`, without roles. That tests the
+data and the schema, and the dump's code runs without superuser. With `as_superuser: true` the test restores as
+the server's superuser, which also restores and tests roles, owners and privileges, but runs as superuser any code
+the dump's functions call. The server has no network, but that code runs.
+
+### Run test now
+
+`POST /api/v1/backup/jobs/{id}/restore-test/run` queues a test at once and answers `202` with the run
+(activity `restore_test.run_now`). It answers `409` when:
+
+- tests are off for the job;
+- a test of the job is already queued, starting or running;
+- the job has no backup to test (nothing is recorded and no event is sent, so repeated clicks page nobody);
+- the job is disabled or paused.
+
+A deleted job is not found (`404`).
+
+`GET /api/v1/backup/jobs/{id}/restore-test/fit` says whether the latest backup fits on a runner (`fits`,
+`estimate_bytes`, `reason`), without naming runners. It is a hint from what the runners last reported.
+
+### What a test does
+
+1. **It is queued** by the scheduler at the cron's time, or by *Run test now*. It picks the job's latest run,
+   succeeded or partial, that has a succeeded copy (a repair's copy included), as the run's restore guide picks
+   it. A dry run never counts. It estimates the disk the restore needs: the copy's size × 4 for PostgreSQL, × 3
+   for a logical ClickHouse backup, × 1.5 for a native one (for an incremental, the size of its whole chain).
+2. **It waits for room.** Restore requests come first: a test takes one of the server's two restore slots, and
+   only while both are free. A native test also needs two free ingest sessions and the native check slot. It
+   needs a runner connected to the same Olympos server, with no pending cleanup, fewer than
+   `restoreTests.perRunner` tests (default 1), and room for the test's disk. A test still queued after `restoreTests.startWindow` (default 2
+   hours) fails with *did not start* and the reason.
+3. **The runner starts a server** of the backup's engine and version line, with no network. The server gets the
+   disk estimate + 10%, at least 1 GiB, within the runner's free disk and `cap_disk_bytes`; half the runner's
+   memory, at most 8 GiB and within `cap_memory_bytes`; half its CPUs. It must be ready within 5 minutes.
+4. **Olympos restores the copy into it** with the code a restore request uses. A logical copy is verified first
+   (its SHA-256 and its manifest). A native ClickHouse test creates the tables, stops merges, then restores the
+   data, so that tables of merging engines (Replacing, Collapsing, …) are counted before any merge.
+5. **Olympos checks what was restored:**
+   - ClickHouse: every table's rows against the backup's manifest. A table whose rows differ fails the test.
+   - PostgreSQL: every table of the dump's table of contents is on the server, and every table, partitioned table
+     and materialized view is counted with `count(*)`. A table that is missing or cannot be read fails the test.
+     Foreign tables and materialized views that were not populated are listed as not read; a table whose
+     row-level security applies to the role that counted it is marked, as its count may leave rows out.
+   - What a restore leaves out (the views of a logical ClickHouse backup, objects outside the native allowlist) is
+     listed and does not fail the test. A test whose restore left out every table fails.
+6. **The runner removes the server and its data**, and confirms it within 10 minutes.
+
+A test that runs longer than `max_duration_seconds` is stopped and fails (*took longer than 6h0m0s*). A test
+whose runner goes away fails with *interrupted: the runner went away*; one whose Olympos server stopped fails with
+*interrupted*, by that server or, after 5 minutes without a heartbeat, by another.
+
+### Results
+
+`GET /api/v1/restore-test-runs?job_id=<id>` lists a job's tests, newest first (`status` and `limit` filter
+them), and `GET /api/v1/restore-test-runs/{id}` returns one. Each job also shows its latest test in
+`last_restore_test` (`GET /api/v1/backup/jobs`).
+
+| `status` | Meaning |
+|---|---|
+| `queued` | Waiting for a runner, a restore slot or an ingest session. |
+| `starting` | A runner is booked; its server is starting. |
+| `running` | Restoring and checking. |
+| `succeeded` | The restore and the checks passed. See *partly tested* below. |
+| `failed` | `error` says why: *no backup to test*, *no image for this version*, *did not start: …*, a corrupted copy, a failed restore or check, *took longer than …*, *interrupted: …*. |
+| `missed` | A scheduled test that did not run: Olympos was not scheduling at that time, a later one replaced it, or a test of the job was still running. It is not run late and sends nothing. |
+| `cancelled` | A queued test that was cancelled: tests were turned off, or the job was deleted, disabled or paused, or its cluster revoked. It sends nothing. |
+
+A run also names the backup it tested and when that backup was taken (`backup_run_id`, `copy_run_id`,
+`destination_name`, `backup_started_at`: the age of the backup the test proved), the runner, the image and the
+server version. `result.items` has one item per database, with `table_results`: per table its `kind`,
+`rows_backup` (ClickHouse), `rows_restored`, `status` (`match`, `mismatch`, `read`, `not_read`, `unreadable`,
+`left_out`, `created`) and `reason`. At most 500 tables per database are listed, failures first;
+`table_results_truncated` counts the rest. `result.notes` says what to do about what was not tested.
+
+**Partly tested is a success, not a failure.** A test is `succeeded` with `partly_tested: true` when the restore
+stopped on something this test server cannot test, and `error` then starts with *partly tested:* and says what:
+
+- an extension the image does not have (for example PostGIS on the official image), or a locale it does not have:
+  approve an image that has it;
+- an extension the test user may not create without superuser: turn on `as_superuser` to test it;
+- more relations than a restore keeps from the dump's table of contents: those were not checked.
+
+Read it as a pass with a warning. `restore_test.succeeded` says *passed, partly tested*, with the reason.
+
+### Cleanup
+
+A test's `cleanup_state` is `none` until its server is started, then `done` once the runner confirms the
+removal. When the removal is not confirmed (the runner went away, or could not remove everything) it is
+`pending`: the data stays on the runner, `restore_test.cleanup_failed` is sent once, and **the runner takes no new
+test** until it is removed. Olympos asks again every 3 minutes while the runner is connected, and the runner
+removes it when it reconnects. Then the state is `done` and `restore_test.cleaned_up` is sent. When the runner is
+revoked first, the state is `abandoned`, with `restore_test.cleanup_abandoned`: the restored data stays on the
+VM until you [wipe or destroy it](install-runner.md#9-revoke-and-wipe-a-runner).
+
+### Events
+
+The events are `restore_test.succeeded` (opt-in, like `backup.succeeded`), `restore_test.failed`,
+`restore_test.cleanup_failed`, `restore_test.cleanup_abandoned` and `restore_test.cleaned_up`
+([Findings and events](findings-and-events.md#events-and-notifications)). The upgrade routes the three failure
+events to every channel that gets `backup.failed`. `restore_test.cleaned_up` has no route: it reaches the job's own
+channel when the job has one; route it to the channel that gets `restore_test.cleanup_failed` to see the
+all-clear there.
+
+The activity log records *Run test now* (`restore_test.run_now`), every change of a job's option
+(`backup.job.updated`), and every removal that failed or was abandoned (`restore_test.cleanup_failed`,
+`restore_test.cleanup_abandoned`).
+
+### Metrics
+
+`/metrics` (port 9090) has:
+
+| Metric | Type | Meaning |
+|---|---|---|
+| `olympos_restore_test_runs_total{result}` | counter | Finished tests by `result`: `succeeded`, `partly` (succeeded, partly tested), `failed`, `missed`, `cancelled`. Each server counts the tests it ended: sum it over the servers. |
+| `olympos_restore_test_last_success_timestamp_seconds{job}` | gauge | When the last successful test of a job finished (Unix time; partly tested counts), by job ID. |
+| `olympos_restore_runner_up{runner}` | gauge | 1 when a runner is online, 0 when it is not, by runner name. Revoked runners are not listed. |
+| `olympos_restore_test_cleanup_pending` | gauge | Tests whose data a runner has not confirmed removed. |
+
+The three gauges are read from the database every 15 seconds, so every server instance reports the same values:
+aggregate them with `max` or `avg`, never `sum`. For example, to hear of a job whose last good test is older than
+8 days: `time() - max by (job) (olympos_restore_test_last_success_timestamp_seconds) > 8 * 86400`.
 
 ## Restore by hand
 

@@ -111,7 +111,7 @@ Durations take Go's form (`90m`, `8h`) or whole days (`90d`).
 | `listen.http` | string | `:8080` | no | UI and REST API listener. |
 | `listen.gateway` | string | `:8443` | no | Agent gateway listener (gRPC, mTLS). Do not terminate TLS in front of it. |
 | `listen.ingest` | string | `:9444` | no | Address of the ingest listener: the S3 endpoint native ClickHouse backups write to and read from (HTTPS; each run signs with its own short-lived credential). Used only when `ingest.url` is set; without it there is no listener. |
-| `listen.metrics` | string | `:9090` | no | `/metrics`, `/healthz`, `/readyz`. The ingest endpoint adds `olympos_ingest_requests_total`, `olympos_ingest_bytes_total`, `olympos_ingest_refused_total`, `olympos_ingest_stops_total` (sessions stopped before their run ended, by reason) and `olympos_ingest_runs`. |
+| `listen.metrics` | string | `:9090` | no | `/metrics`, `/healthz`, `/readyz`. The ingest endpoint adds `olympos_ingest_requests_total`, `olympos_ingest_bytes_total`, `olympos_ingest_refused_total`, `olympos_ingest_stops_total` (sessions stopped before their run ended, by reason) and `olympos_ingest_runs`. Restore tests add `olympos_restore_test_*` and `olympos_restore_runner_up` ([Restore tests › Metrics](restore.md#metrics)). |
 | `listen.tlsCertFile` | path | — | no | Serve the UI over HTTPS directly (no ingress or proxy). Set together with `tlsKeyFile`. Reloaded on `SIGHUP`. |
 | `listen.tlsKeyFile` | path | — | no | Key for `tlsCertFile`. |
 | `listen.trustedProxyHops` | int | `1`, or `0` with `tlsCertFile` | no | Proxies in front of the UI that append to `X-Forwarded-For`, 0 to 10. The client's address is the entry the outermost one added, counted from the right; `0` uses the TCP peer. Set `0` when nothing is in front, `2` for two layers ([Client addresses behind a proxy](install.md#client-addresses-behind-a-proxy)). |
@@ -362,13 +362,14 @@ default; a negative value is refused. The runner process has its own file, `/etc
 
 ### `restoreTests`
 
-[Restore tests](design/restore-tests.md): the limits of the scheduled and manual tests of a backup job. Unset or zero uses the
-default; a negative value is refused.
+[Restore tests](restore.md#restore-tests): the limits of the scheduled and manual tests of a backup job. Unset or zero uses the
+default; a negative value is refused. A job's own test settings (schedule, databases, maximum duration, image) are
+part of the job (`restore_test`).
 
 | Key | Type | Default | Required | Description |
 |---|---|---|---|---|
-| `restoreTests.startWindow` | duration | `2h` | no | A queued test that has not started within this time fails with `did not start` and the reason (no runner online, no free slot). |
-| `restoreTests.perRunner` | int | `1` | no | Tests one restore runner runs at once. |
+| `restoreTests.startWindow` | duration | `2h` | no | A queued test that has not started within this time fails with `did not start: <reason>` and sends `restore_test.failed`. The reason is what kept it waiting: no runner that can run tests is connected (or those connected to other Olympos servers did not take it), every runner is busy or has a cleanup pending, no runner has the disk, the restore slots were taken by restore requests, or (native ClickHouse) no ingest session to spare. |
+| `restoreTests.perRunner` | int | `1` | no | Tests one restore runner runs at once. Each test server gets half the runner's memory (at most 8 GiB, within its `cap_memory_bytes`) and half its CPUs, so two or more servers together can take all of the VM's memory: raise it only on a runner sized for it. |
 
 ### `reports`
 

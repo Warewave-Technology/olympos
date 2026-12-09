@@ -2,10 +2,8 @@
 
 A **restore runner** is a Linux VM with Docker, next to the Olympos server. It starts a throwaway PostgreSQL or
 ClickHouse server when Olympos asks, lets Olympos load data into it, and removes the server and its data when
-the run ends. Restore runners are the foundation of
-[restore tests](design/restore-tests.md) (a scheduled proof that a job's latest backup restores). The tests
-themselves, with their schedule and results, come next: until then a runner connects and reports, and can start
-and stop servers, but no backup job uses it yet.
+the run ends. Restore runners run [restore tests](restore.md#restore-tests): a scheduled proof that a backup
+job's latest backup restores. A job's tests are set up through the API in this release; the UI follows.
 
 The design and the decisions are in [Restore tests](design/restore-tests.md); the risks of running one are in the
 [security model](security-model.md#restore-runners-production-data-on-a-vm-with-docker). Read them before you
@@ -24,6 +22,10 @@ add a runner: **a runner holds production data, and Docker access on it is root.
 - While a run lasts, the runner's disk holds the **restored production data** in a Docker volume with a size
   limit. The volume and the container are removed when the run ends (and when a runner restarts and Olympos's
   list says the run is gone).
+- Each test server gets **half the VM's memory** (at most 8 GiB, and within the runner's `cap_memory_bytes`),
+  **half its CPUs**, and a disk of the test's estimate + 10%, at least 1 GiB (within the free disk and
+  `cap_disk_bytes`). The estimate is the backup copy's size × 4 for PostgreSQL, × 3 for a logical ClickHouse
+  backup and × 1.5 for a native one. By default one test runs on a runner at a time (`restoreTests.perRunner` on the server).
 - The runner receives, per run, the database's **admin password**, sealed to a key that exists only in the
   runner's memory for that stream. For a native ClickHouse restore it also receives the CA of the ingest endpoint
   and the container gets a short-lived ingest credential. It never receives a storage credential.
@@ -34,11 +36,11 @@ Because of this, give the runner **a VM of its own that runs nothing else**, wit
 
 | | |
 |---|---|
-| **VM** | Linux, amd64 or arm64, with systemd. Ubuntu 24.04 or Debian 12 (`.deb`), Rocky or Alma 9 (`.rpm`). The runner may use at most 75% of the VM's memory and CPUs for all the servers together (`limits.share`), so size the VM for your largest restore plus that margin. |
+| **VM** | Linux, amd64 or arm64, with systemd. Ubuntu 24.04 or Debian 12 (`.deb`), Rocky or Alma 9 (`.rpm`). The runner refuses a server that asks for more than 75% of the VM's memory or CPUs (`limits.share`); Olympos asks for half of each per test. Size the VM so that half its memory holds your largest database comfortably. |
 | **Docker Engine** | Installed from your distribution or Docker's repository, with **user namespace remapping**: `"userns-remap": "default"` in `/etc/docker/daemon.json` ([how](#user-namespace-remapping)). Without it the runner refuses to start a server (`docker_not_isolated`): a container's root would be the VM's root. |
 | **XFS data root** | **Docker's data root (`/var/lib/docker`) on an XFS filesystem mounted with `pquota`.** The disk bound of a run is XFS project quotas that Docker applies: to the run's volume (the run's disk limit) and to the database container's writable layer (`limits.rootfsBytes`, 2 GiB by default). The containers' logs are bounded too (Docker's `local` driver, 3 files of 10 MB). Any other filesystem gives no bound, and the runner refuses to start a server (`docker_no_quota`). [Set it up once](#the-docker-data-root-on-xfs-with-pquota) before you start the runner. |
 | **`overlay2` storage driver** | Docker must use the `overlay2` graph driver on that XFS data root. The containerd image store (the `containerd-snapshotter` feature, on by default in some new installs) does not support `StorageOpt size`, so every database start fails there; turn it off with `"features": {"containerd-snapshotter": false}` in `/etc/docker/daemon.json` before Docker has data. Check it with `docker info --format '{{.Driver}}'`: it must print `overlay2` ([see below](#check-the-data-root)). |
-| **Data disk** | A disk of its own for the data root, **encrypted at rest** (Azure disk encryption, LUKS or what your platform offers), with room for your largest backup after restore, plus the images, `limits.rootfsBytes` and 1 GiB. A start fails with `no_space` when the free space is less than the run's disk limit plus 1 GiB. |
+| **Data disk** | A disk of its own for the data root, **encrypted at rest** (Azure disk encryption, LUKS or what your platform offers), with room for your largest test's disk (its estimate + 10%, at least 1 GiB; see [§1](#1-what-a-runner-is-and-what-it-holds)), plus the images, `limits.rootfsBytes` and 1 GiB. A start fails with `no_space` when the free space is less than the run's disk limit plus 1 GiB. |
 | **`acl` package** | The runner runs `setfacl` on its run directories. The package depends on it. |
 | **`jq`** | For the setup below only: it merges the `userns-remap` setting into `/etc/docker/daemon.json` (`apt install jq`, `dnf install jq`). |
 | **Network** | Outbound only, see the table below. No inbound port. |
@@ -171,18 +173,20 @@ later; [the API description](openapi.yaml) lists the fields):
 | Field | Meaning |
 |---|---|
 | `source_cidr` | The runner's certificate is accepted only from this network (for example the VM's subnet). Enrolling from elsewhere is refused. Changing it drops the runner's stream within about one ping (15 seconds), and the runner reconnects through the new check. |
-| `cap_disk_bytes`, `cap_memory_bytes` | Upper bounds for one run on this runner, below what the VM has. |
+| `cap_disk_bytes` | The most disk Olympos books on this runner for its tests, below what the VM has free. A test whose disk does not fit waits for another runner, or fails as *did not start* after `restoreTests.startWindow`. |
+| `cap_memory_bytes` | The most memory one test server gets on this runner, below half the VM's. |
 
 A token that expired, or that you did not copy, is replaced with **New install command** on the pending runner
 (`POST /api/v1/restore-runners/{id}/token`): the old token stops working.
 
 ## 4. Install the package and enroll
 
-**The runner package is not in the releases yet; build it with `OLYMPOS_PACKAGE_RUNNER=1 ./scripts/package.sh <version> <arch>`**
-(for example `OLYMPOS_PACKAGE_RUNNER=1 ./scripts/package.sh 0.7.0 amd64`) from a checkout of the version your
-server runs. It writes `olympos-runner_<version>-1_<arch>.deb`, an `.rpm` and a tarball to `dist/`, next to the
-server's packages. Copy the package to the VM. Once releases carry it, download it from the release and verify it
-like the server's ([Verifying releases](install.md#verifying-releases)).
+**Releases carry the runner package from the next release on**: `olympos-runner_<version>-1_<arch>.deb`, an
+`.rpm` and a tarball, next to the server's packages. Download it from the release of the version your server runs,
+verify it like the server's ([Verifying releases](install.md#verifying-releases)) and copy it to the VM. For a
+release without it, build it from a checkout of that version with
+`OLYMPOS_PACKAGE_RUNNER=1 ./scripts/package.sh <version> <arch>` (for example
+`OLYMPOS_PACKAGE_RUNNER=1 ./scripts/package.sh 0.7.0 amd64`), which writes the same files to `dist/`.
 
 Install it, then run the command Olympos showed:
 
@@ -243,7 +247,7 @@ change: `sudo systemctl restart olympos-runner`.
 | `dataDir` | path | `/var/lib/olympos-runner/runs` | Sockets, secrets and templates of the runs: small files, any filesystem. **Not** the volume of the data: that is in Docker's data root. The service may write only below `/var/lib/olympos-runner`. |
 | `identityDir` | path | `/var/lib/olympos-runner/identity` | Holds `identity.pem`. |
 | `dockerSocket` | path | `/var/run/docker.sock` | The Docker Engine API socket. |
-| `limits.share` | number, above 0 and at most 1 | `0.75` | The part of the VM's memory and CPUs that all the servers together may use. A start asking for more is refused. |
+| `limits.share` | number, above 0 and at most 1 | `0.75` | The part of the VM's memory and CPUs one server may ask for. A start asking for more is refused (`invalid_request`). Olympos asks for half of each per test. |
 | `limits.rootfsBytes` | integer, above 0 | `2147483648` (2 GiB) | What a database container may write outside its volume (its writable layer: temporary files, anything the image writes to `/`). An XFS project quota on Docker's data root; a write past it fails with *No space left on device*. |
 | `ingest.host` | string | — | Where a restored **native** ClickHouse reaches Olympos's ingest endpoint: a host name (not an IP address). Set it together with `ingest.port`. |
 | `ingest.port` | integer, 1 to 65535 | — | The ingest endpoint's port (`9444` by default on the server). Not one of ClickHouse's own ports. |
@@ -328,8 +332,10 @@ removes them (it removes **nothing** before that list arrives).
 ## 9. Revoke and wipe a runner
 
 *Settings › Restore runners › Revoke* is irreversible. Olympos denies the runner's certificates, drops its stream
-and stops accepting its token. Servers on the runner stop being served, so tests that run there fail. Use it when
-the VM is lost, copied, compromised or retired.
+and stops accepting its token. Servers on the runner stop being served, so tests that run there fail
+(*interrupted: the runner went away*). Tests whose data the runner had not confirmed removed become **cleanup
+abandoned**, each with `restore_test.cleanup_abandoned`: Olympos can no longer remove that data, and *Revoke*
+lists them. Use it when the VM is lost, copied, compromised or retired.
 
 Revoking does not reach into the VM. To make sure no data stays on it:
 

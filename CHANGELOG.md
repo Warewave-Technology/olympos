@@ -17,15 +17,33 @@ All notable changes to this project are documented here. The format follows
   runner's stream and enforced inside the container, and only an admin may add, revoke or delete a runner or
   approve an image. New events `restore_runner.offline`, `restore_runner.online` and
   `restore_runner.duplicate_connection`, the setting `restoreRunners.offlineAlertAfter` and the endpoints under
-  `/api/v1/restore-runners`. Scheduling restore tests and their results come next. The runner package is not in
-  the releases yet; build it with `OLYMPOS_PACKAGE_RUNNER=1 ./scripts/package.sh`. See
-  [Installing a restore runner](docs/install-runner.md) and the new
+  `/api/v1/restore-runners`. The release carries the runner package (`olympos-runner` `.deb`, `.rpm` and
+  tarball) next to the server's. See [Installing a restore runner](docs/install-runner.md) and the new
   [security model](docs/security-model.md#restore-runners-production-data-on-a-vm-with-docker) section.
+- [Restore tests](docs/restore.md#restore-tests) (#182), through the API; the UI follows. A PostgreSQL or
+  ClickHouse (logical or native) backup job with `restore_test` set restores its latest backup into a throwaway
+  server on a restore runner on a schedule (weekly by default, at most once a day), checks what was restored, and
+  has the server removed. ClickHouse tables are compared with the backup's row counts; every PostgreSQL table of
+  the dump must exist and be readable, and its rows are counted. PostgreSQL tests restore as a test user without
+  superuser unless the job sets `as_superuser`. A missing extension or locale makes a test *partly tested*, a
+  success with a warning, not a failure. Tests come after restore requests and backups: a test takes a restore
+  slot only while both are free, and never the last ingest session. A data removal the runner does not confirm is
+  a pending cleanup, and that runner takes no test until it is done. New endpoints
+  `POST /api/v1/backup/jobs/{id}/restore-test/run` (*Run test now*), `GET /api/v1/backup/jobs/{id}/restore-test/fit`
+  and `GET /api/v1/restore-test-runs`; `restore_test` and `last_restore_test` on backup jobs; per-table results
+  (`table_results`) in a test's result, and in the result of a ClickHouse restore request too. New events `restore_test.succeeded` (opt-in,
+  like `backup.succeeded`), `restore_test.failed`, `restore_test.cleanup_failed`, `restore_test.cleanup_abandoned`
+  and `restore_test.cleaned_up`, the settings `restoreTests.startWindow` and `restoreTests.perRunner`, and the
+  metrics `olympos_restore_test_runs_total`, `olympos_restore_test_last_success_timestamp_seconds`,
+  `olympos_restore_runner_up` and `olympos_restore_test_cleanup_pending`.
 
 ### Upgrade notes
 - Migration 00043 adds the restore runner tables; nothing else to do. With no runner added, nothing changes. The
   upgrade routes `restore_runner.offline` and `restore_runner.duplicate_connection` to every channel that
   already gets `backup.failed`.
+- Migration 00044 adds restore test runs and the jobs' `restore_test` option (off for every job). The upgrade
+  routes `restore_test.failed`, `restore_test.cleanup_failed` and `restore_test.cleanup_abandoned` to every channel
+  that already gets `backup.failed`; `restore_test.cleaned_up` has no route.
 
 ## [0.6.3] - 2026-12-08
 

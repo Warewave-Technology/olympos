@@ -519,7 +519,7 @@ paths:
         "202": {description: Queued, content: {application/json: {schema: {$ref: "#/components/schemas/RestoreTestRun"}}}}
         "403": {description: Read but not operate on the job's cluster}
         "404": {description: Missing, deleted, or outside read scope}
-        "409": {description: "Restore tests are off for this job (restore_test is null); a test of it is already queued, starting or running; or the job has no backup to test (error: \"no backup to test\"), in which case nothing is recorded and no event is sent. Only a scheduled test without a backup is recorded as failed and sends restore_test.failed."}
+        "409": {description: "Restore tests are off for this job (restore_test is null); the job is disabled or paused; a test of it is already queued, starting or running; or the job has no backup to test (error: \"no backup to test\"), in which case nothing is recorded and no event is sent. Only a scheduled test without a backup is recorded as failed and sends restore_test.failed."}
   /backup/jobs/{id}/restore-test/fit:
     parameters: [{$ref: "#/components/parameters/id"}]
     get:
@@ -527,7 +527,8 @@ paths:
       summary: >-
         Whether the job's latest backup fits on a restore runner, with read on the job's cluster. It names no runner (the
         runner list is admin-only). A hint from what the runners last reported: an enrolled runner that is not revoked,
-        with its disk quota and user namespaces working, and free disk (within its admin cap) for the estimate + 10%.
+        with its disk quota and user namespaces working, and free disk (within its admin cap) for the estimate + 10%,
+        at least 1 GiB (the disk a test server gets).
       responses:
         "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/RestoreTestFit"}}}}
         "404": {description: Missing, deleted, or outside read scope}
@@ -2847,7 +2848,7 @@ components:
       properties:
         id: {type: string, format: uuid}
         status: {type: string, enum: [queued, starting, running, succeeded, failed, missed, cancelled]}
-        partly_tested: {type: boolean, description: "Succeeded, but something could not be tested on this image (a missing extension or locale)"}
+        partly_tested: {type: boolean, description: "Succeeded, but partly tested: an extension or locale the image lacks, an extension the non-superuser test user may not create, or relations not checked. A success with a warning, not a failure; error says why"}
         trigger: {type: string, enum: [schedule, manual]}
         scheduled_for: {type: [string, "null"], format: date-time}
         started_at: {type: [string, "null"], format: date-time}
@@ -2872,7 +2873,7 @@ components:
         triggered_by_name: {type: string}
         scheduled_for: {type: [string, "null"], format: date-time}
         status: {type: string, enum: [queued, starting, running, succeeded, failed, missed, cancelled]}
-        partly_tested: {type: boolean}
+        partly_tested: {type: boolean, description: "Only with status succeeded: the test passed, but something could not be tested (an extension or locale the image lacks, an extension the non-superuser test user may not create, relations the dump's table of contents lists beyond what a restore keeps). A success with a warning, not a failure; error starts with \"partly tested:\" and says why"}
         backup_run_id: {type: [string, "null"], format: uuid, description: "The backup under test, chosen when the test was queued"}
         copy_run_id: {type: [string, "null"], format: uuid, description: "The run that wrote the copy: the backup run, or one of its repairs"}
         destination_id: {type: [string, "null"], format: uuid}
@@ -2885,8 +2886,8 @@ components:
         started_at: {type: [string, "null"], format: date-time}
         finished_at: {type: [string, "null"], format: date-time}
         progress: {type: [object, "null"]}
-        result: {type: [object, "null"], description: "Per database and per table; written without the runner's passwords"}
-        error: {type: string}
+        result: {type: [object, "null"], description: "items (one per database: name, status, tables, rows, skipped, error, table_results with name, kind, rows_backup, rows_restored, status match|mismatch|read|not_read|unreadable|left_out|created and reason, at most 500 per database with failures first, table_results_truncated), notes and created; written without the runner's passwords"}
+        error: {type: string, description: "Why the test failed, was missed or was cancelled; for a partly tested success, why it is partly tested; empty otherwise"}
         cleanup: {type: [object, "null"]}
         cleanup_state: {type: string, enum: [none, pending, done, abandoned]}
         created_at: {type: string, format: date-time}

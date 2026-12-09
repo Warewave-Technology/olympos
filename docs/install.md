@@ -1272,7 +1272,8 @@ accepted a message, not that it reached the mailbox: Olympos reads no bounces.
 ## 7. Operating
 
 - `/metrics` on `:9090` (agents online, tunnels, backup durations/results, backup copies per
-  destination, scheduler lag, outbox backlog, change requests). `/healthz`, `/readyz`.
+  destination, scheduler lag, outbox backlog, change requests, [restore tests and runners](restore.md#metrics)).
+  `/healthz`, `/readyz`.
 - Logs are JSON (slog) with a redaction layer.
 - Upgrade: read the release's upgrade notes and back up Olympos first; see [Upgrading](upgrade.md).
   Migrations run at start-up; downgrades are refused.
