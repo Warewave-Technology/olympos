@@ -597,6 +597,11 @@ func TestPostgresNonSuperuserByDefault(t *testing.T) {
 	if rc.Superuser || c.user != testUser || c.secret != canaryTest {
 		t.Fatalf("restore: superuser %v, credential %+v", rc.Superuser, c)
 	}
+	// Ruling P24: the engine knows it restores into a test server (it
+	// leaves out what only a superuser may create there).
+	if !rc.TestServer {
+		t.Fatal("the restore does not say it is a restore test's")
+	}
 	var opts Options
 	_ = json.Unmarshal(rc.Options, &opts)
 	if opts.Superuser == nil || *opts.Superuser || opts.Globals == nil || *opts.Globals {
@@ -1681,5 +1686,39 @@ func TestAmbiguousTablePartlyTested(t *testing.T) {
 	st, _, msg, partly := e.status(run)
 	if st != "succeeded" || !partly || !strings.Contains(msg, "ambiguous") {
 		t.Fatalf("%s partly=%v %q", st, partly, msg)
+	}
+}
+
+// Ruling P24: a restore that fails on what only a superuser may do, as the
+// default test user, says to test as the superuser; as the superuser, it
+// does not.
+func TestSuperuserHintOnPermissionError(t *testing.T) {
+	for _, c := range []struct {
+		name, itemError string
+		asSuperuser     bool
+		hint            bool
+	}{
+		{"an event trigger", `pg_restore: error: could not execute query: ERROR:  permission denied to create event trigger "audit"`, false, true},
+		{"a must-be-superuser error", `pg_restore: error: could not execute query: ERROR:  must be superuser to create FOR ALL TABLES publication`, false, true},
+		{"an insufficient privilege by its code", `pg_restore: error: could not execute query: ERROR:  nope (SQLSTATE 42501)`, false, true},
+		{"as the superuser", `pg_restore: error: could not execute query: ERROR:  permission denied for table orders`, true, false},
+		{"another error", `pg_restore: error: could not execute query: ERROR:  syntax error`, false, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newWorkerEnv(t)
+			e.backupOf([]byte("pg-dump-bytes"), "", "shop")
+			if c.asSuperuser {
+				o := defaultOption()
+				o["as_superuser"] = true
+				e.setOption(o)
+			}
+			e.engine.itemError = c.itemError
+			run := e.queue()
+			e.claimAndRun(run)
+			st, _, msg, partly := e.status(run)
+			if st != "failed" || partly || strings.Contains(msg, "as_superuser") != c.hint {
+				t.Fatalf("%s partly=%v %q, want the hint %v", st, partly, msg, c.hint)
+			}
+		})
 	}
 }

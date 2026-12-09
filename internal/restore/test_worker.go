@@ -990,7 +990,7 @@ func (w *TestWorker) perform(ctx context.Context, r *testRun, pw *progressWriter
 	// query id that a cancel kills.
 	pw.phase("restore")
 	rc := backup.RestoreContext{EngineContext: ec, RequestID: runID, Databases: databases, Options: raw, Superuser: superuser,
-		Progress: pw.report}
+		TestServer: true, Progress: pw.report}
 	var out *backup.RestoreResult
 	var failed string
 	if nat != nil {

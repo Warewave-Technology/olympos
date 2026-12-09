@@ -215,6 +215,11 @@ type RestoreContext struct {
 	// Superuser: the PostgreSQL credential is a superuser (owners,
 	// privileges and globals are kept).
 	Superuser bool
+	// TestServer: the target is a restore test's throwaway server on a
+	// restore runner, not a restore request's target. Without Superuser,
+	// PostgreSQL leaves out publications and subscriptions there (only a
+	// superuser may create some of them).
+	TestServer bool
 	// Progress reports progress; never nil. Cheap to call often.
 	Progress func(Progress)
 }

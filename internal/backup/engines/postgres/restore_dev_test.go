@@ -261,11 +261,12 @@ func TestRestoreDev(t *testing.T) {
 	sfx := randSuffix()
 	src, owner, reader, plain := "rs_shop_"+sfx, "rs_owner_"+sfx, "rs_reader_"+sfx, "rs_cdb_"+sfx
 	inj := "rs_inject_" + sfx
+	pub := "rs_pub_" + sfx       // a FOR ALL TABLES publication: only a superuser restores it
 	quoted := "Rs-Quoted_" + sfx // pg_dump quotes it in COMMENT and ACL tags
 	qid := pgx.Identifier{quoted}.Sanitize()
 	const plainPW = "rs-plain-PW-1"
 	t.Cleanup(func() {
-		for _, db := range []string{src, src + "_orig", inj, quoted} {
+		for _, db := range []string{src, src + "_orig", inj, quoted, pub} {
 			_, _ = admin.Exec(context.Background(), fmt.Sprintf(`DROP DATABASE IF EXISTS %s WITH (FORCE)`, pgx.Identifier{db}.Sanitize()))
 		}
 		for _, r := range []string{owner, reader, reader + "_gone"} {
@@ -332,9 +333,14 @@ ALTER ROLE postgres PASSWORD ''pwned'';'`, inj),
 	)
 	ic.Close(ctx)
 
+	execAll(t, admin, fmt.Sprintf(`CREATE DATABASE %s`, pub))
+	pc := connectDB(t, du, pub, devUser, devPW)
+	execAll(t, pc, `CREATE TABLE t (id int)`, `INSERT INTO t SELECT generate_series(1, 3)`, `CREATE PUBLICATION rs_all FOR ALL TABLES`)
+	pc.Close(ctx)
+
 	// Back it up with the engine, as a run would.
 	var buf bytes.Buffer
-	if _, err := e.Run(ctx, devContext(du, devUser, devPW, map[string]any{"databases": []string{src, inj, quoted}}), &buf); err != nil {
+	if _, err := e.Run(ctx, devContext(du, devUser, devPW, map[string]any{"databases": []string{src, inj, quoted, pub}}), &buf); err != nil {
 		t.Fatalf("backup: %v", err)
 	}
 	archive := buf.Bytes()
@@ -634,6 +640,40 @@ ALTER ROLE postgres PASSWORD ''pwned'';'`, inj),
 			if r.Status != backup.TableRead || *r.RowsRestored != 500 || r.Reason != "" {
 				t.Fatalf("check: %+v", r)
 			}
+		}
+	})
+
+	// Ruling P24: a restore test as a non-superuser leaves publications and
+	// subscriptions out (a FOR ALL TABLES publication needs a superuser); a
+	// restore request with the same login is unchanged and fails on it.
+	t.Run("a restore test as not a superuser leaves publications out", func(t *testing.T) {
+		restoreAs := func(testServer bool) *backup.RestoreResult {
+			t.Helper()
+			raw, _ := json.Marshal(map[string]any{"globals": false, "superuser": false})
+			res, err := e.Restore(ctx, backup.RestoreContext{EngineContext: targetContext(tg, plain, plainPW), Archive: memObject{bytes.NewReader(archive)},
+				Databases: []string{pub}, Options: raw, TestServer: testServer, Progress: func(backup.Progress) {}})
+			if err != nil {
+				t.Fatalf("restore (test server %v): %v (%+v)", testServer, err, res)
+			}
+			return res
+		}
+		it := item(t, restoreAs(false), pub)
+		if l := strings.ToLower(it.Error); it.Status != "failed" || !strings.Contains(l, "superuser") && !strings.Contains(l, "permission denied") {
+			t.Fatalf("a restore request with the publication: %+v", it)
+		}
+		t.Logf("a restore request as not a superuser: %s", it.Error)
+		execAll(t, target, fmt.Sprintf(`DROP DATABASE %s WITH (FORCE)`, pub))
+		res := restoreAs(true)
+		if it := item(t, res, pub); it.Status != "succeeded" || !strings.Contains(strings.Join(res.Notes, "\n"), "--no-publications --no-subscriptions") {
+			t.Fatalf("a restore test: %+v", res)
+		}
+		c := connectDB(t, tu, pub, plain, plainPW)
+		defer c.Close(ctx)
+		if n := queryOne[int64](t, c, `SELECT count(*) FROM pg_publication`); n != 0 {
+			t.Fatalf("%d publications restored", n)
+		}
+		if n := queryOne[int64](t, c, `SELECT count(*) FROM t`); n != 3 {
+			t.Fatalf("t: %d rows", n)
 		}
 	})
 

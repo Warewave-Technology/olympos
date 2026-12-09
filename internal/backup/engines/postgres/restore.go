@@ -354,8 +354,13 @@ func (e *Engine) Restore(ctx context.Context, rc backup.RestoreContext) (_ *back
 	// Globals: roles, superuser only.
 	switch {
 	case !rc.Superuser:
-		res.Notes = append(res.Notes, "The credential is not a superuser: roles (globals.sql) were not restored, and the databases were "+
-			"restored with --no-owner --no-privileges, so their objects belong to "+cred.Username+" and carry no grants.")
+		note := "The credential is not a superuser: roles (globals.sql) were not restored, and the databases were " +
+			"restored with --no-owner --no-privileges, so their objects belong to " + cred.Username + " and carry no grants."
+		if rc.TestServer {
+			note += " Publications and subscriptions were not restored either (--no-publications --no-subscriptions): only a " +
+				"superuser may create some of them."
+		}
+		res.Notes = append(res.Notes, note)
 	case ro.Globals != nil && !*ro.Globals:
 		res.Notes = append(res.Notes, "Roles (globals.sql) were not restored: turned off for this request.")
 	case entries["globals.sql"] == nil:
@@ -623,6 +628,12 @@ func (s *session) restoreDatabase(ctx context.Context, conn *pgx.Conn, rc backup
 	args := []string{"--exit-on-error", "--no-tablespaces", "--no-password"}
 	if !rc.Superuser {
 		args = append(args, "--no-owner", "--no-privileges")
+		if rc.TestServer {
+			// A FOR ALL TABLES publication or a subscription needs a
+			// superuser: a restore test as the test user leaves them out
+			// rather than failing a fine backup.
+			args = append(args, "--no-publications", "--no-subscriptions")
+		}
 	}
 	kv := s.conninfoFor(db, sslArgs, "olympos-restore")
 	if err := s.feedTool(ctx, plan.tool.PgRestore, args, kv, env, plan.f, io.Discard, true); err != nil {

@@ -97,7 +97,7 @@ func (w *TestWorker) checkRestored(ctx context.Context, r *testRun, restorer bac
 			kinds[k] = true
 			partial = append(partial, firstLine(restoreErr))
 		} else {
-			failures = append(failures, restoreErr)
+			failures = append(failures, superuserHint(restoreErr, r))
 			hard = true
 		}
 	}
@@ -111,7 +111,7 @@ func (w *TestWorker) checkRestored(ctx context.Context, r *testRun, restorer bac
 			partial = append(partial, it.Name+": "+firstLine(it.Error))
 		} else {
 			failed[it.Name] = true
-			failures = append(failures, "the restore failed for "+it.Name+": "+firstLine(it.Error))
+			failures = append(failures, superuserHint("the restore failed for "+it.Name+": "+firstLine(it.Error), r))
 		}
 	}
 
@@ -212,6 +212,21 @@ func (w *TestWorker) checkRestored(ctx context.Context, r *testRun, restorer bac
 		res.Notes = append(res.Notes, "Partly tested: "+strings.Join(partial, "; ")+".")
 	}
 	return "", partly
+}
+
+// superuserHint adds to a failure of a PostgreSQL test as the test user
+// that only a superuser may do what failed (SQLSTATE 42501, "permission
+// denied", "must be superuser") the way to test it: as the superuser
+// (ruling P24).
+func superuserHint(msg string, r *testRun) string {
+	if r.engine != "postgresql" || r.opt.AsSuperuser {
+		return msg
+	}
+	l := strings.ToLower(msg)
+	if strings.Contains(msg, "42501") || strings.Contains(l, "permission denied") || strings.Contains(l, "must be superuser") {
+		return msg + " (the test user is not a superuser: " + notTestableHint(notTestableSuperuser) + ")"
+	}
+	return msg
 }
 
 // notTestableHint is what to do to test what a test server could not.
