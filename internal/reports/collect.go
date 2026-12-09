@@ -286,17 +286,19 @@ func ratioFact(r Ratio) RatioFact { return RatioFact{Num: r.Num, Den: r.Den, Cov
 func countFact(n Count) CountFact { return CountFact{N: n.N, Coverage: n.Coverage} }
 
 // previous is the facts of the period before: the previous run's snapshot,
-// when it has one of this schema with the same scope selector and type,
-// else metrics_daily. A definition narrowed since must not carry the wider
-// scope's clusters into its next report; one whose type changed holds
-// other sections.
+// when it has one of schema 4 or later with the same scope selector and
+// type, else metrics_daily. A definition narrowed since must not carry the
+// wider scope's clusters into its next report; one whose type changed holds
+// other sections. An older snapshot's Restore-tested counted restores only
+// (schema 4 counts restore tests too): the first v4 report compares with
+// the period before recomputed, not with a lower figure.
 func (c *collector) previous(p LocalPeriod, selector string) (*Facts, error) {
 	var raw []byte
 	err := c.q.QueryRow(c.ctx, `SELECT snapshot FROM report_runs WHERE definition_id = $1 AND period_start = $2 AND snapshot IS NOT NULL`,
 		c.def.ID, p.Start.Format(time.DateOnly)).Scan(&raw)
 	switch {
 	case err == nil:
-		if prev, derr := DecodeSnapshot(raw); derr == nil && prev.Scope.Selector == selector && prev.Report.Type == c.def.Type {
+		if prev, derr := DecodeSnapshot(raw); derr == nil && prev.Schema >= 4 && prev.Scope.Selector == selector && prev.Report.Type == c.def.Type {
 			if b := prev.Current.Backups; b != nil {
 				// The period before's restore tests compare with nothing.
 				b.RestoreTests, b.RestoreTestsTotal = nil, 0
@@ -558,7 +560,7 @@ const maxReasonRunes = 72
 func (c *collector) restoreTests(p Period) ([]RestoreTestFact, error) {
 	rows, err := c.q.Query(c.ctx, `SELECT t.service, t.namespace, t.cluster_id, t.engine,
 		  x.status, x.partly_tested, x.error, COALESCE(x.started_at, x.scheduled_for, x.created_at),
-		  extract(epoch FROM COALESCE(x.started_at, x.created_at) - COALESCE(bc.started_at, bb.started_at))::float8,
+		  extract(epoch FROM x.started_at - COALESCE(bc.started_at, bb.started_at))::float8,
 		  EXISTS (SELECT 1 FROM restore_test_runs y WHERE y.job_id = j.id AND y.cleanup_state = 'pending')
 		FROM backup_jobs j JOIN targets t ON t.id = j.target_id
 		LEFT JOIN LATERAL (

@@ -865,7 +865,7 @@ func TestCollectRestoreTests(t *testing.T) {
 	for _, tg := range []struct {
 		id     string
 		option bool
-	}{{"pg-pass", true}, {"pg-partly", true}, {"pg-fail", true}, {"pg-never", true}, {"pg-off", false}, {"pg-quiet", false}} {
+	}{{"pg-pass", true}, {"pg-partly", true}, {"pg-fail", true}, {"pg-never", true}, {"pg-missed", true}, {"pg-off", false}, {"pg-quiet", false}} {
 		r.exec(`INSERT INTO targets (id, cluster_id, namespace, service, port, engine, status) VALUES ($1, $2, 'data', $1, 5432, 'postgresql', 'configured')`,
 			tg.id, cl)
 		var opt *string
@@ -898,6 +898,10 @@ func TestCollectRestoreTests(t *testing.T) {
 	test("pg-partly", "running", false, "", "none", nov(30, "23:00"), nil)
 	// pg-fail failed, its test server not removed yet; the reason's first line only.
 	test("pg-fail", "failed", false, "the restore left out every table\nsecond line", "pending", nov(20, "04:00"), at(nov(20, "05:00")))
+	// pg-missed never started: no backup age (the run's created_at is not
+	// when a test restored it).
+	r.exec(`INSERT INTO restore_test_runs (job_id, backup_run_id, scheduled_for, trigger, status, error, created_at, finished_at)
+		VALUES ($1, $2, $3, 'schedule', 'missed', 'no runner was free', $3, $4)`, jobs["pg-missed"], backups["pg-missed"], nov(27, "04:00"), nov(27, "10:00"))
 	// pg-off has the option off: a test in October makes its database
 	// restore-tested, but the job is not listed (no test in the period).
 	test("pg-off", "succeeded", false, "", "done", ts("2026-10-15T04:00:00Z"), at(ts("2026-10-15T05:00:00Z")))
@@ -913,7 +917,8 @@ func TestCollectRestoreTests(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := sched.LastFull(ts("2026-12-01T08:00:00Z"))
-	def := &reports.Definition{ID: uuid.New(), Name: "r", Type: reports.Backups, ScopeSelector: "all", Schedule: sched}
+	defID := uuid.MustParse(definition(r, "backups", "monthly", 1, "UTC", "all", ts("2026-10-01T00:00:00Z")))
+	def := &reports.Definition{ID: defID, Name: "r", Type: reports.Backups, ScopeSelector: "all", Schedule: sched}
 	snap, err := reports.Collect(ctx, db, def, reports.Run{ID: uuid.New(), Period: p, SendAt: sched.SendAt(p)}, ts("2026-12-01T08:00:00Z"))
 	if err != nil {
 		t.Fatal(err)
@@ -930,6 +935,7 @@ func TestCollectRestoreTests(t *testing.T) {
 	}
 	want := []string{
 		`pg-fail · data|prod-1|postgresql|failed|2026-11-20T04:00:00Z|"the restore left out every table"|26h0m0s|true`,
+		`pg-missed · data|prod-1|postgresql|missed|2026-11-27T04:00:00Z|"no runner was free"|0s|false`,
 		`pg-partly · data|prod-1|postgresql|partly|2026-11-20T04:00:00Z|"extension postgis is not on the image"|26h0m0s|false`,
 		`pg-never · data|prod-1|postgresql|none|-|""|0s|false`,
 		`pg-pass · data|prod-1|postgresql|passed|2026-11-20T04:00:00Z|""|26h0m0s|false`,
@@ -939,17 +945,17 @@ func TestCollectRestoreTests(t *testing.T) {
 	}
 	// pg-pass, pg-partly and pg-off are restore-tested; pg-fail, pg-never
 	// and pg-quiet are not, and are the untested ones.
-	if rt := b.RestoreTested; rt.Num != 3 || rt.Den != 6 || rt.Coverage == reports.CoverageNone {
-		t.Errorf("restore-tested %+v, want 3 of 6", rt)
+	if rt := b.RestoreTested; rt.Num != 3 || rt.Den != 7 || rt.Coverage == reports.CoverageNone {
+		t.Errorf("restore-tested %+v, want 3 of 7", rt)
 	}
-	if len(b.Engines) != 1 || b.Engines[0].RestoreTested.Num != 3 || b.Engines[0].RestoreTested.Den != 6 {
+	if len(b.Engines) != 1 || b.Engines[0].RestoreTested.Num != 3 || b.Engines[0].RestoreTested.Den != 7 {
 		t.Errorf("engines %+v", b.Engines)
 	}
 	var untested []string
 	for _, o := range snap.Objects.Untested {
 		untested = append(untested, o.Name)
 	}
-	if strings.Join(untested, ",") != "pg-fail,pg-never,pg-quiet" {
+	if strings.Join(untested, ",") != "pg-fail,pg-missed,pg-never,pg-quiet" {
 		t.Errorf("untested %v", untested)
 	}
 	// The snapshot renders with the section, the failed test in Needs attention.
@@ -961,5 +967,29 @@ func TestCollectRestoreTests(t *testing.T) {
 		if !strings.Contains(string(html), want) {
 			t.Errorf("HTML lacks %q", want)
 		}
+	}
+
+	// The first v4 report after a v3 one (R16): a stored v3 snapshot counted
+	// restores only in Restore-tested, so the trend compares with October's
+	// facts recomputed (as the current ones are, restore tests counted), not
+	// with the stored ones.
+	fresh := snap.Previous.Backups.RestoreTested
+	v3 := &reports.Snapshot{Schema: 3, TemplateVersion: "3", Report: snap.Report, Scope: snap.Scope, Current: *snap.Previous}
+	v3b := *snap.Previous.Backups
+	v3b.RestoreTested = reports.RatioFact{Num: fresh.Num + 1, Den: fresh.Den + 2, Coverage: reports.CoverageFull}
+	v3b.RestoreTests, v3b.RestoreTestsTotal = nil, 0
+	v3.Current.Backups = &v3b
+	stored, err := v3.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.exec(`INSERT INTO report_runs (definition_id, period_start, period_end, send_at, status, snapshot, template_version, generated_at)
+		VALUES ($1, '2026-10-01', '2026-10-31', '2026-11-01T08:00:00Z', 'generated', $2, '3', now())`, defID, stored)
+	again, err := reports.Collect(ctx, db, def, reports.Run{ID: uuid.New(), Period: p, SendAt: sched.SendAt(p)}, ts("2026-12-01T08:00:00Z"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := again.Previous.Backups.RestoreTested; got != fresh {
+		t.Errorf("previous restore-tested %+v after a stored v3 snapshot, want the recomputed %+v", got, fresh)
 	}
 }

@@ -224,7 +224,7 @@ on, or had a test that finished in the period:
   *Missed*, *Cancelled*, or *Not tested yet*, with *Cleanup pending* when a test's data is still on a runner. A
   partly tested, failed or missed test says why in one line, the first line of its error, which can name a
   database or a table;
-- the age of the backup that test proved.
+- the age of the backup that test proved, when the test started (a test that never started has none).
 
 The worst come first: failed, missed, partly tested, not tested yet, cancelled, passed. The page shows four, and
 counts the rest under the table; `report.json` lists up to 25, with the total. A failed test and a pending cleanup
@@ -233,8 +233,8 @@ also add a row to *Needs attention*.
 **Restore-tested (90 d)** counts a database as restore-tested when, in the 90 days before the period's end, a
 restore of its backups succeeded or a restore test of its job passed or was partly tested. The *By engine* column
 and the untested databases count the same way. Before template 4 only restores counted. A report made by an
-earlier version keeps its numbers. The first report after the upgrade usually compares with the previous report,
-which counted restores only, so its Restore-tested trend can look better than it is for that one period.
+earlier version keeps its numbers. The first report after the upgrade does not compare with such a report: it
+works out the previous period again, restore tests counted, so its trend compares like with like.
 
 ## Fields the reports read
 

@@ -53,8 +53,8 @@ All notable changes to this project are documented here. The format follows
   and the age of the backup it proved, the worst first; failed tests and pending cleanups also go to *Needs
   attention*. *Restore-tested (90 d)* now also counts a database whose job's restore test passed or was partly
   tested, in the KPI, the *By engine* column and the untested list. Archived reports keep their numbers; the
-  first report after the upgrade compares with one that counted restores only, so its Restore-tested trend can
-  look better for that period ([Scheduled reports](docs/reports.md#restore-tests-on-the-backups-page)).
+  first report after the upgrade works out the previous period again for its trend, restore tests counted
+  ([Scheduled reports](docs/reports.md#restore-tests-on-the-backups-page)).
 
 ### Upgrade notes
 - Migration 00043 adds the restore runner tables; nothing else to do. With no runner added, nothing changes. The

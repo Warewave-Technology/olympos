@@ -159,8 +159,8 @@ and the backups report's *Restore tests* section. What changed from this design,
    restore of its backups succeeded or a restore test of its job passed or was partly tested in the 90 days
    before the period's end; the *By engine* column and the untested list count the same way. The owner approved
    it with the plan. Reports are template 4; older reports render as they were. The first report after the
-   upgrade usually compares with a previous report that counted restores only, so its trend can look better for
-   that one period.
+   upgrade works out the previous period again (a stored snapshot older than schema 4 is not used for the
+   trend), so the trend compares like with like.
 4. **The report's Restore tests table shows four jobs**, the worst first (failed, missed, partly tested, not
    tested yet, cancelled, passed), and counts the rest under it: with long names and reasons, more did not fit
    the PDF's one page. `report.json` keeps 25, with the total, like every list of a snapshot. The last test is
