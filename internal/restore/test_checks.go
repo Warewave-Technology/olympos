@@ -90,6 +90,7 @@ func (w *TestWorker) checkRestored(ctx context.Context, r *testRun, restorer bac
 	var failures, partial, untested []string
 	kinds := map[notTestable]bool{}
 	stopped := map[string]notTestable{} // databases whose restore stopped on what this test cannot test
+	stopMsg := map[string]string{}      // and what stopped it (the check adds to the item's error)
 	failed := map[string]bool{}
 	hard := false
 	if restoreErr != "" {
@@ -107,7 +108,7 @@ func (w *TestWorker) checkRestored(ctx context.Context, r *testRun, restorer bac
 		}
 		if k := notTestableKind(it.Error); k != testable {
 			kinds[k] = true
-			stopped[it.Name] = k
+			stopped[it.Name], stopMsg[it.Name] = k, firstLine(it.Error)
 			partial = append(partial, it.Name+": "+firstLine(it.Error))
 		} else {
 			failed[it.Name] = true
@@ -165,7 +166,7 @@ func (w *TestWorker) checkRestored(ctx context.Context, r *testRun, restorer bac
 			}
 			switch k, stop := stopped[it.Name]; {
 			case stop:
-				untested = append(untested, fmt.Sprintf("nothing in %s could be tested: %s; %s", it.Name, firstLine(it.Error), notTestableHint(k)))
+				untested = append(untested, fmt.Sprintf("nothing in %s could be tested: %s; %s", it.Name, stopMsg[it.Name], notTestableHint(k)))
 			case !failed[it.Name] && it.Status != "failed":
 				untested = append(untested, fmt.Sprintf("nothing in %s could be tested: none of its %d tables was read", it.Name, c.ToRead))
 			}

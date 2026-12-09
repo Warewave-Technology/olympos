@@ -1655,6 +1655,11 @@ func TestNothingTestedFails(t *testing.T) {
 			if st != "failed" || partly || !strings.Contains(msg, "nothing in shop could be tested") || !strings.Contains(msg, c.hint) {
 				t.Fatalf("%s partly=%v %q", st, partly, msg)
 			}
+			// What stopped the restore, not the check's count of what it then
+			// missed (found in the lab).
+			if strings.Contains(msg, "check:") {
+				t.Fatalf("the reason quotes the check: %q", msg)
+			}
 			if n := e.outboxCount(notify.RestoreTestFailed, notify.RestoreTestFailed+":"+run.String()); n != 1 {
 				t.Fatalf("%d restore_test.failed", n)
 			}
