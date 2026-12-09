@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1450,5 +1451,39 @@ func TestNotTestableAsSuperuser(t *testing.T) {
 	_ = json.Unmarshal(raw, &res)
 	if !strings.Contains(strings.Join(res.Notes, " "), "as_superuser") {
 		t.Fatalf("notes %v", res.Notes)
+	}
+}
+
+// The sidecar's details.databases is PostgreSQL's list of names; a
+// ClickHouse logical backup writes how many databases it holds there
+// (found in the lab: the test failed with "the manifest is not valid
+// JSON"). Only a list is read; a list of something else is refused.
+func TestReadTestSidecarDatabases(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range []struct {
+		details string
+		want    []string
+		err     string
+	}{
+		{`{"databases":["postgres","shop"]}`, []string{"postgres", "shop"}, ""},
+		{`{"databases":2,"tables":5}`, []string{}, ""},
+		{`{}`, []string{}, ""},
+		{`{"databases":[1,2]}`, nil, "the manifest's databases are not a list of names"},
+	} {
+		b := &memBlobs{}
+		id := uuid.New()
+		src := &backup.RestoreSource{BlobPath: "p/" + id.String() + ".tar", CopyRunID: id}
+		b.put(backup.ManifestPath(src.BlobPath, id), []byte(`{"server_version":"25.8.33.6","details":`+c.details+`}`))
+		s, err := readTestSidecar(ctx, b, src)
+		switch {
+		case c.err != "":
+			if err == nil || err.Error() != c.err {
+				t.Errorf("%s: %v, want %q", c.details, err, c.err)
+			}
+		case err != nil:
+			t.Errorf("%s: %v", c.details, err)
+		case s.ServerVersion != "25.8.33.6" || !slices.Equal(s.Databases, c.want):
+			t.Errorf("%s: %+v, want databases %v", c.details, s, c.want)
+		}
 	}
 }

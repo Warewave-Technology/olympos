@@ -1040,10 +1040,13 @@ func (w *TestWorker) limits(ctx context.Context, r *testRun) (*pb.ServerLimits, 
 }
 
 // testSidecar is what a test reads of the copy's sidecar manifest.
+// details.databases is PostgreSQL's list of names; other engines write
+// something else under that key (ClickHouse: how many), which is not
+// read.
 type testSidecar struct {
 	ServerVersion string `json:"server_version"`
 	Details       struct {
-		Databases []string `json:"databases"`
+		Databases json.RawMessage `json:"databases"`
 	} `json:"details"`
 	Databases []string `json:"-"`
 }
@@ -1072,7 +1075,13 @@ func readTestSidecar(ctx context.Context, rd blob.Reader, src *backup.RestoreSou
 	if s.ServerVersion == "" {
 		return nil, errors.New("the manifest records no server version")
 	}
-	s.Databases = nonNil(s.Details.Databases)
+	var dbs []string
+	if raw := bytes.TrimSpace(s.Details.Databases); len(raw) > 0 && raw[0] == '[' {
+		if err := json.Unmarshal(raw, &dbs); err != nil {
+			return nil, errors.New("the manifest's databases are not a list of names")
+		}
+	}
+	s.Databases = nonNil(dbs)
 	return &s, nil
 }
 
