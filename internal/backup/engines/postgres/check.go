@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -22,6 +23,7 @@ const (
 	reasonNotPopulated = "materialized view not populated: not read"
 	reasonTimeUp       = "not read: the test ran out of time"
 	reasonRLS          = "row-level security applies to the role that counted it: the count may leave rows out"
+	reasonAmbiguous    = "ambiguous name in the table of contents: not read"
 )
 
 // checkRelationsSQL lists the user relations the check reads: tables,
@@ -49,16 +51,23 @@ var relationKinds = map[string]string{
 }
 
 // CheckRestored implements backup.RestoreChecker: the check after a
-// restore test. For each database, every relation of its table of contents
-// (toc, RestoreResult.TOC) is looked up in pg_class: one that is missing
-// is unreadable; tables, partitioned tables and materialized views are
-// counted with SELECT count(*) until deadline (after it they are not read);
-// foreign tables are listed, not read; a table whose row-level security
-// applies to the connected role (enabled and the role is not its owner, or
-// forced; not for a superuser or a role with BYPASSRLS) is marked, as its
-// count may leave rows out; a count that fails is unreadable. The session
-// is read-only and its statements end at deadline. Nothing is written.
-func (e *Engine) CheckRestored(ctx context.Context, ec backup.EngineContext, databases []string, toc map[string][]string,
+// restore test. For each database, every entry of its table of contents
+// (toc, RestoreResult.TOC) is matched with the relations in pg_class: a
+// relation matches an entry of its kind when the entry's "<schema> <name>
+// <owner>" starts with its schema, a space, its name and a space (names are
+// not quoted there, and any of them may hold spaces). An entry that no
+// relation matches is unreadable; one that more than one relation matches,
+// or whose relation matches another entry too, is ambiguous and not read.
+// Tables, partitioned tables and materialized views are counted with
+// SELECT count(*) until deadline (after it they are not read); foreign
+// tables are listed, not read; a table whose row-level security applies to
+// the connected role (enabled and the role is not its owner, or forced; not
+// for a superuser or a role with BYPASSRLS) is marked, as its count may
+// leave rows out; a count that fails is unreadable. The entries the table
+// of contents did not keep are counted in Tables and TableResultsTruncated
+// and named in Skipped. The session is read-only and its statements end at
+// deadline. Nothing is written.
+func (e *Engine) CheckRestored(ctx context.Context, ec backup.EngineContext, databases []string, toc map[string]backup.RestoreTOC,
 	deadline time.Time) (_ []backup.RestoreItem, err error) {
 	cred, err := ec.Credential(ctx)
 	if err != nil {
@@ -88,13 +97,38 @@ func (e *Engine) CheckRestored(ctx context.Context, ec backup.EngineContext, dat
 	return items, nil
 }
 
+// tocEntry is a kept entry of the table of contents and the relations that
+// match it.
+type tocEntry struct {
+	desc, rest string
+	rels       []int // indexes of checkRelations' relations
+}
+
+// descRelkinds are the pg_class.relkind values an entry's desc matches;
+// descKinds its backup.TableResult kind when no relation matched it.
+var (
+	descRelkinds = map[string]string{"TABLE": "rp", "MATERIALIZED VIEW": "m", "FOREIGN TABLE": "f"}
+	descKinds    = map[string]string{"TABLE": backup.TableKindTable, "MATERIALIZED VIEW": backup.TableKindMaterializedView,
+		"FOREIGN TABLE": backup.TableKindForeign}
+)
+
 // checkRestoredDatabase is CheckRestored for one database.
-func (s *session) checkRestoredDatabase(ctx context.Context, db string, names []string, deadline time.Time) backup.RestoreItem {
+func (s *session) checkRestoredDatabase(ctx context.Context, db string, toc backup.RestoreTOC, deadline time.Time) backup.RestoreItem {
 	start := time.Now()
-	item := backup.RestoreItem{Name: db, Status: "succeeded", Tables: len(names)}
+	var entries []*tocEntry
+	for _, raw := range toc.Entries {
+		if desc, rest, ok := splitTOCEntry(raw); ok {
+			entries = append(entries, &tocEntry{desc: desc, rest: rest})
+		}
+	}
+	notKept := toc.TooMany + toc.TooLong
+	item := backup.RestoreItem{Name: db, Status: "succeeded", Tables: len(entries) + notKept}
+	unmatched := func(e *tocEntry, status, reason string) backup.TableResult {
+		return backup.TableResult{Name: tocEntryName(e.rest), Kind: descKinds[e.desc], Status: status, Reason: reason}
+	}
 	all := func(status, reason string) {
-		for _, n := range names {
-			item.TableResults = append(item.TableResults, backup.TableResult{Name: n, Kind: backup.TableKindTable, Status: status, Reason: reason})
+		for _, e := range entries {
+			item.TableResults = append(item.TableResults, unmatched(e, status, reason))
 		}
 	}
 	finish := func() backup.RestoreItem {
@@ -105,10 +139,19 @@ func (s *session) checkRestoredDatabase(ctx context.Context, db string, names []
 			}
 		}
 		if unreadable > 0 && item.Error == "" {
-			item.Status, item.Error = "failed", fmt.Sprintf("%d of %d tables unreadable", unreadable, len(names))
+			item.Status, item.Error = "failed", fmt.Sprintf("%d of %d tables unreadable", unreadable, item.Tables)
+		}
+		if toc.TooMany > 0 {
+			item.Skipped = append(item.Skipped, fmt.Sprintf("%d relations not checked: more than %d in the dump's table of contents",
+				toc.TooMany, maxTOCCands))
+		}
+		if toc.TooLong > 0 {
+			item.Skipped = append(item.Skipped, fmt.Sprintf("%d relations not checked: an entry longer than %d bytes in the dump's table of contents",
+				toc.TooLong, maxTOCEntry))
 		}
 		item.Duration = time.Since(start).Seconds()
 		item.CapTableResults()
+		item.TableResultsTruncated += notKept
 		return item
 	}
 	if !deadline.IsZero() {
@@ -141,7 +184,7 @@ func (s *session) checkRestoredDatabase(ctx context.Context, db string, names []
 			return finish()
 		}
 	}
-	rels, bypass, err := checkRelations(ctx, c, names)
+	rels, bypass, err := checkRelations(ctx, c, entries)
 	if err != nil {
 		if timeUp() {
 			all(backup.TableNotRead, reasonTimeUp)
@@ -151,14 +194,23 @@ func (s *session) checkRestoredDatabase(ctx context.Context, db string, names []
 		item.Status, item.Error = "failed", err.Error()
 		return finish()
 	}
+	matches := make([]int, len(rels)) // entries matched by each relation
+	for _, e := range entries {
+		for _, i := range e.rels {
+			matches[i]++
+		}
+	}
 
-	for _, n := range names {
-		rel, ok := rels[n]
-		if !ok {
-			item.TableResults = append(item.TableResults, backup.TableResult{Name: n, Kind: backup.TableKindTable,
-				Status: backup.TableUnreadable, Reason: reasonMissing})
+	for _, e := range entries {
+		switch {
+		case len(e.rels) == 0:
+			item.TableResults = append(item.TableResults, unmatched(e, backup.TableUnreadable, reasonMissing))
+			continue
+		case len(e.rels) > 1 || matches[e.rels[0]] > 1:
+			item.TableResults = append(item.TableResults, unmatched(e, backup.TableNotRead, reasonAmbiguous))
 			continue
 		}
+		rel := rels[e.rels[0]]
 		r := backup.TableResult{Name: rel.schema + "." + rel.name, Kind: relationKinds[rel.kind]}
 		switch {
 		case rel.kind == "f":
@@ -190,38 +242,59 @@ func (s *session) checkRestoredDatabase(ctx context.Context, db string, names []
 	return finish()
 }
 
-// checkRelations reads the relations of names (as tocScan names them) and
-// whether row-level security is bypassed by the connected role (a superuser
-// or BYPASSRLS).
-func checkRelations(ctx context.Context, c *pgx.Conn, names []string) (map[string]checkRelation, bool, error) {
+// checkRelations reads the user relations, sets the relations that match
+// each entry (their indexes in the result), and tells whether row-level
+// security is bypassed by the connected role (a superuser or BYPASSRLS).
+// An entry is matched by trying each prefix of its rest that ends before a
+// space as "<schema> <name>", schema first.
+func checkRelations(ctx context.Context, c *pgx.Conn, entries []*tocEntry) ([]checkRelation, bool, error) {
 	var super, bypassRLS bool
 	if err := c.QueryRow(ctx, `SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user`).Scan(&super, &bypassRLS); err != nil {
 		return nil, false, fmt.Errorf("read the role: %w", err)
-	}
-	want := make(map[string]bool, len(names))
-	for _, n := range names {
-		want[n] = true
 	}
 	rows, err := c.Query(ctx, checkRelationsSQL)
 	if err != nil {
 		return nil, false, fmt.Errorf("list the tables: %w", err)
 	}
 	defer rows.Close()
-	out := map[string]checkRelation{}
+	var rels []checkRelation
+	bySchema := map[string]map[string][]int{} // schema -> name -> relations
 	for rows.Next() {
 		var r checkRelation
 		if err := rows.Scan(&r.schema, &r.name, &r.kind, &r.rls, &r.forced, &r.owner, &r.populated); err != nil {
 			return nil, false, fmt.Errorf("list the tables: %w", err)
 		}
-		// The key is the name as the table of contents gives it.
-		if key, ok := tocName(r.schema + " " + r.name); ok && want[key] {
-			out[key] = r
+		if bySchema[r.schema] == nil {
+			bySchema[r.schema] = map[string][]int{}
 		}
+		bySchema[r.schema][r.name] = append(bySchema[r.schema][r.name], len(rels))
+		rels = append(rels, r)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, false, fmt.Errorf("list the tables: %w", err)
 	}
-	return out, super || bypassRLS, nil
+	for _, e := range entries {
+		var spaces []int
+		for i := 0; i < len(e.rest); i++ {
+			if e.rest[i] == ' ' {
+				spaces = append(spaces, i)
+			}
+		}
+		for a, sa := range spaces {
+			names, ok := bySchema[e.rest[:sa]]
+			if !ok {
+				continue
+			}
+			for _, sb := range spaces[a+1:] {
+				for _, i := range names[e.rest[sa+1:sb]] {
+					if strings.Contains(descRelkinds[e.desc], rels[i].kind) {
+						e.rels = append(e.rels, i)
+					}
+				}
+			}
+		}
+	}
+	return rels, super || bypassRLS, nil
 }
 
 // isStatementTimeout: the server ended the statement at statement_timeout

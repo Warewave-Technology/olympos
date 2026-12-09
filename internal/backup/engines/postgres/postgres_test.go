@@ -567,19 +567,34 @@ func TestRunNoTLSScramAllowed(t *testing.T) {
 // views are read with their rows, a foreign table is listed but not read, a
 // table that is not there is unreadable, and a table whose row-level
 // security applies to the role is marked (its count may leave rows out).
+// Entries are matched whole: an owner with spaces is not part of the name,
+// and an entry two relations could be is ambiguous, not read. The entries
+// the table of contents did not keep are counted, never reported read.
 func TestCheckRestored(t *testing.T) {
 	need(t)
 	ctx := context.Background()
-	admin, err := pgx.Connect(ctx, fmt.Sprintf("postgres://postgres:%s@%s/postgres?sslmode=disable", superPW, pgAddr))
+	adminDSN := fmt.Sprintf("postgres://postgres:%s@%s/postgres?sslmode=disable", superPW, pgAddr)
+	drop := func() {
+		c, err := pgx.Connect(context.Background(), adminDSN)
+		if err != nil {
+			return
+		}
+		defer c.Close(context.Background())
+		_, _ = c.Exec(context.Background(), `DROP DATABASE IF EXISTS checked WITH (FORCE)`)
+		_, _ = c.Exec(context.Background(), `DROP ROLE IF EXISTS "DBA Team"`)
+	}
+	drop()
+	t.Cleanup(drop)
+	admin, err := pgx.Connect(ctx, adminDSN)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer admin.Close(ctx)
-	_, _ = admin.Exec(ctx, `DROP DATABASE IF EXISTS checked`)
-	if _, err := admin.Exec(ctx, `CREATE DATABASE checked`); err != nil {
-		t.Fatal(err)
+	for _, q := range []string{`CREATE ROLE "DBA Team" NOLOGIN`, `CREATE DATABASE checked`} {
+		if _, err := admin.Exec(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
 	}
-	t.Cleanup(func() { _, _ = admin.Exec(context.Background(), `DROP DATABASE IF EXISTS checked WITH (FORCE)`) })
 	db, err := pgx.Connect(ctx, fmt.Sprintf("postgres://postgres:%s@%s/checked?sslmode=disable", superPW, pgAddr))
 	if err != nil {
 		t.Fatal(err)
@@ -602,12 +617,23 @@ func TestCheckRestored(t *testing.T) {
 		`INSERT INTO public."Odd Name" VALUES (1)`,
 		`CREATE TABLE public.gone (x int)`,
 		`DROP TABLE public.gone`,
+		`CREATE TABLE public.spaced (x int)`,
+		`INSERT INTO public.spaced VALUES (1), (2)`,
+		`ALTER TABLE public.spaced OWNER TO "DBA Team"`,
+		`CREATE SCHEMA "a b"`,
+		`CREATE TABLE "a b".c (x int)`,
+		`CREATE SCHEMA a`,
+		`CREATE TABLE a."b c" (x int)`,
 	} {
 		if _, err := db.Exec(ctx, q); err != nil {
 			t.Fatalf("%s: %v", q, err)
 		}
 	}
-	toc := map[string][]string{"checked": {"public.t", "public.p", "public.p1", "public.m", "public.f", "public.r", "public.Odd Name", "public.gone"}}
+	// As pg_restore --list prints them: names and owners unquoted.
+	toc := map[string]backup.RestoreTOC{"checked": {Entries: []string{"TABLE public t postgres", "TABLE public p postgres",
+		"TABLE public p1 postgres", "MATERIALIZED VIEW public m postgres", "FOREIGN TABLE public f postgres", "TABLE public r postgres",
+		"TABLE public Odd Name postgres", "TABLE public gone postgres", "TABLE public spaced DBA Team",
+		"MATERIALIZED VIEW public mgone postgres", "TABLE a b c postgres", "TABLE a b c postgres"}}}
 	e := &postgres.Engine{}
 	var _ backup.RestoreChecker = e
 
@@ -623,7 +649,8 @@ func TestCheckRestored(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(items) != 1 || items[0].Name != "checked" || len(items[0].TableResults) != len(wants) {
+		// "a.b c" is two entries.
+		if len(items) != 1 || items[0].Name != "checked" || len(items[0].TableResults) != len(wants)+1 {
 			t.Fatalf("items: %+v", items)
 		}
 		for _, r := range items[0].TableResults {
@@ -657,8 +684,12 @@ func TestCheckRestored(t *testing.T) {
 		"public.r":        {backup.TableKindTable, backup.TableRead, 0, rls},
 		"public.Odd Name": {backup.TableKindTable, backup.TableRead, 1, ""},
 		"public.gone":     {backup.TableKindTable, backup.TableUnreadable, -1, "not on the test server"},
+		"public.spaced":   {backup.TableKindTable, backup.TableRead, 2, ""},
+		"public.mgone":    {backup.TableKindMaterializedView, backup.TableUnreadable, -1, "not on the test server"},
+		"a.b c":           {backup.TableKindTable, backup.TableNotRead, -1, "ambiguous name in the table of contents"},
 	})
-	if it.Status != "failed" || it.Tables != 8 || it.Rows != 9 || it.Error == "" { // public.p's rows are public.p1's
+	// public.p's rows are public.p1's.
+	if it.Status != "failed" || it.Tables != 12 || it.Rows != 11 || it.Error != "2 of 12 tables unreadable" || it.TableResultsTruncated != 0 {
 		t.Fatalf("item: %+v", it)
 	}
 	// A superuser is not subject to row-level security.
@@ -671,6 +702,9 @@ func TestCheckRestored(t *testing.T) {
 		"public.r":        {backup.TableKindTable, backup.TableRead, 4, ""},
 		"public.Odd Name": {backup.TableKindTable, backup.TableRead, 1, ""},
 		"public.gone":     {backup.TableKindTable, backup.TableUnreadable, -1, "not on the test server"},
+		"public.spaced":   {backup.TableKindTable, backup.TableRead, 2, ""},
+		"public.mgone":    {backup.TableKindMaterializedView, backup.TableUnreadable, -1, "not on the test server"},
+		"a.b c":           {backup.TableKindTable, backup.TableNotRead, -1, "ambiguous name in the table of contents"},
 	})
 
 	// The owner is subject to forced row-level security.
@@ -681,7 +715,8 @@ func TestCheckRestored(t *testing.T) {
 		t.Fatal(err)
 	}
 	ectx, _ := engineContext(t, "backup", backupPW, false, nil, false)
-	items, err := e.CheckRestored(ctx, ectx, []string{"checked"}, map[string][]string{"checked": {"public.r"}}, time.Now().Add(time.Minute))
+	items, err := e.CheckRestored(ctx, ectx, []string{"checked"}, map[string]backup.RestoreTOC{"checked": {Entries: []string{"TABLE public r backup"}}},
+		time.Now().Add(time.Minute))
 	if err != nil || len(items) != 1 || len(items[0].TableResults) != 1 || !strings.Contains(items[0].TableResults[0].Reason, rls) {
 		t.Fatalf("forced RLS: %+v %v", items, err)
 	}
@@ -696,6 +731,21 @@ func TestCheckRestored(t *testing.T) {
 			t.Errorf("after the deadline: %+v", r)
 		}
 	}
+	// A table of contents that kept fewer entries than the dump has: the
+	// others are counted as tables and as results left out, and named.
+	items, err = e.CheckRestored(ctx, ectx, []string{"checked"}, map[string]backup.RestoreTOC{"checked": {
+		Entries: []string{"TABLE public t postgres"}, TooMany: 5, TooLong: 1}}, time.Now().Add(time.Minute))
+	if err != nil || len(items) != 1 {
+		t.Fatalf("capped: %+v %v", items, err)
+	}
+	it = items[0]
+	skipped := strings.Join(it.Skipped, "\n")
+	if it.Tables != 7 || len(it.TableResults) != 1 || it.TableResults[0].Status != backup.TableRead || it.TableResultsTruncated != 6 ||
+		!strings.Contains(skipped, "5 relations not checked: more than 4096 in the dump's table of contents") ||
+		!strings.Contains(skipped, "1 relations not checked: an entry longer than 256 bytes in the dump's table of contents") {
+		t.Fatalf("capped: %+v", it)
+	}
+
 	b, _ := json.Marshal(items)
 	if strings.Contains(string(b), backupPW) {
 		t.Fatalf("the result carries the password: %s", b)

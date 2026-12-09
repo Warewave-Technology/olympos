@@ -335,19 +335,32 @@ type RestoreResult struct {
 	Items   []RestoreItem `json:"items"`
 	Notes   []string      `json:"notes"`
 	Created []string      `json:"created"`
-	// TOC holds, by database, the tables the PostgreSQL archives list
-	// (schema.name: TABLE, MATERIALIZED VIEW and FOREIGN TABLE entries),
+	// TOC holds, by database, the relations the PostgreSQL archives list,
 	// for RestoreChecker.CheckRestored. Not stored.
-	TOC map[string][]string `json:"-"`
+	TOC map[string]RestoreTOC `json:"-"`
+}
+
+// RestoreTOC is what the table of contents of one database's PostgreSQL
+// archive lists of its relations.
+type RestoreTOC struct {
+	// Entries are its TABLE, MATERIALIZED VIEW and FOREIGN TABLE entries
+	// as pg_restore --list prints them after the dump ID and OIDs:
+	// "<desc> <schema> <name> <owner>", names unquoted (any of them may
+	// hold spaces).
+	Entries []string
+	// TooMany counts the entries past the most a restore keeps; TooLong
+	// those too long to be a relation's. They are not in Entries.
+	TooMany, TooLong int
 }
 
 // RestoreChecker is implemented by restorers that can check a restored
-// database after the restore (a restore test): every table of toc (by
+// database after the restore (a restore test): every relation of toc (by
 // database, RestoreResult.TOC) exists and is read, until deadline. One item
-// per database, with its TableResults; an error when the check could not
-// run at all.
+// per database, with its TableResults; the entries the TOC did not keep are
+// counted in Tables and TableResultsTruncated, and named in Skipped. An
+// error when the check could not run at all.
 type RestoreChecker interface {
-	CheckRestored(ctx context.Context, ec EngineContext, databases []string, toc map[string][]string, deadline time.Time) ([]RestoreItem, error)
+	CheckRestored(ctx context.Context, ec EngineContext, databases []string, toc map[string]RestoreTOC, deadline time.Time) ([]RestoreItem, error)
 }
 
 // Restorer is the restore direction of an engine (docs/design/ui-restore.md

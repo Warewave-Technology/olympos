@@ -623,7 +623,7 @@ ALTER ROLE postgres PASSWORD ''pwned'';'`, inj),
 		}
 		// The restore returns the archive's tables, and the check after a
 		// restore test reads them as the same login.
-		if got := strings.Join(res.TOC[src], ","); got != "shop.orders,shop.lines" {
+		if got := strings.Join(res.TOC[src].Entries, ","); got != "TABLE shop orders "+owner+",TABLE shop lines "+owner {
 			t.Fatalf("TOC %q", got)
 		}
 		items, err := e.CheckRestored(ctx, targetContext(tg, plain, plainPW), []string{src}, res.TOC, time.Now().Add(time.Minute))
