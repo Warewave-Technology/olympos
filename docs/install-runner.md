@@ -39,6 +39,7 @@ Because of this, give the runner **a VM of its own that runs nothing else**, wit
 | **XFS data root** | **Docker's data root (`/var/lib/docker`) on an XFS filesystem mounted with `pquota`.** The disk bound of a run is XFS project quotas that Docker applies: to the run's volume (the run's disk limit) and to the database container's writable layer (`limits.rootfsBytes`, 2 GiB by default). The containers' logs are bounded too (Docker's `local` driver, 3 files of 10 MB). Any other filesystem gives no bound, and the runner refuses to start a server (`docker_no_quota`). [Set it up once](#the-docker-data-root-on-xfs-with-pquota) before you start the runner. |
 | **Data disk** | A disk of its own for the data root, **encrypted at rest** (Azure disk encryption, LUKS or what your platform offers), with room for your largest backup after restore, plus the images, `limits.rootfsBytes` and 1 GiB. A start fails with `no_space` when the free space is less than the run's disk limit plus 1 GiB. |
 | **`acl` package** | The runner runs `setfacl` on its run directories. The package depends on it. |
+| **`jq`** | For the setup below only: it merges the `userns-remap` setting into `/etc/docker/daemon.json` (`apt install jq`, `dnf install jq`). |
 | **Network** | Outbound only, see the table below. No inbound port. |
 | **Nothing else** | Do not run other workloads, shared users or other services on the VM. Whoever can use the Docker socket is root on it. |
 
@@ -83,6 +84,9 @@ sudo rsync -aHAX /var/lib/docker.old/ /var/lib/docker/   # only if you moved dat
 sudo systemctl start docker
 ```
 
+Once Docker works on the new data root (`docker info` answers, and your images are listed if you copied any),
+remove the old copy: `sudo rm -rf /var/lib/docker.old`. Until then it holds whatever Docker had, on the old disk.
+
 ### User namespace remapping
 
 Merge the setting into `/etc/docker/daemon.json` (create the file with just this object when it does not exist),
@@ -90,12 +94,14 @@ restart Docker and check it:
 
 ```bash
 sudo mkdir -p /etc/docker
-[ -f /etc/docker/daemon.json ] || echo '{}' | sudo tee /etc/docker/daemon.json
-sudo jq '. + {"userns-remap": "default"}' /etc/docker/daemon.json | sudo tee /etc/docker/daemon.json.new
-sudo mv /etc/docker/daemon.json.new /etc/docker/daemon.json
+[ -f /etc/docker/daemon.json ] || echo '{}' | sudo tee /etc/docker/daemon.json >/dev/null
+sudo sh -c 'jq ". + {\"userns-remap\": \"default\"}" /etc/docker/daemon.json > /etc/docker/daemon.json.new && mv /etc/docker/daemon.json.new /etc/docker/daemon.json'
 sudo systemctl restart docker
-docker info --format '{{.SecurityOptions}}'       # contains name=userns
+sudo docker info --format '{{.SecurityOptions}}'  # contains name=userns
 ```
+
+The `jq` line writes the merged file next to the old one and replaces the old one only when `jq` succeeded: a
+`daemon.json` that is not valid JSON stays as it was (fix it, then run the line again).
 
 Docker then keeps its data under `/var/lib/docker/<uid>.<gid>` (for example `100000.100000`) on the XFS data
 root. Do this before the runner has data: images and volumes made without the remapping are not visible with it.
@@ -111,9 +117,9 @@ Optionally prove the quota by hand (it needs an image on the VM; use the Postgre
 
 ```bash
 v=quota-check-$(date +%s)                         # a name that was never used
-docker volume create --opt size=64m $v
-docker run --rm -v $v:/data --entrypoint sh <image@sha256:…> -c 'dd if=/dev/zero of=/data/f bs=1M count=128'
-docker volume rm $v
+sudo docker volume create --opt size=64m $v
+sudo docker run --rm -v $v:/data --entrypoint sh <image@sha256:…> -c 'dd if=/dev/zero of=/data/f bs=1M count=128'
+sudo docker volume rm $v
 ```
 
 For a lab, an XFS image file mounted with `-o loop,pquota` at `/var/lib/docker` behaves the same (that is how the
