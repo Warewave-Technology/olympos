@@ -127,8 +127,16 @@ func (a *API) scopedJob(w http.ResponseWriter, r *http.Request, p authz.Permissi
 
 var errTestsOff = errors.New("restore tests are off for this job")
 
+// testRefused is why Run test now refuses a job whose test would not run:
+// it is disabled or paused, or its cluster was revoked (testGoneReason).
+type testRefused string
+
+func (e testRefused) Error() string { return string(e) }
+
 // runTestNow is Run test now: operate on the job's cluster, like the job's
-// Run now. It queues the test as the scheduler does (QueueTestRun).
+// Run now. It queues the test as the scheduler does (QueueTestRun); a job
+// that is disabled or paused, or whose cluster was revoked, is refused
+// (409), as the claim would cancel its test.
 func (a *API) runTestNow(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	j, ok := a.scopedJob(w, r, authz.PermOperate)
@@ -138,14 +146,20 @@ func (a *API) runTestNow(w http.ResponseWriter, r *http.Request) {
 	clusterID := j.Target.ClusterID
 	var runID uuid.UUID
 	err := store.Tx(ctx, a.DB, func(tx pgx.Tx) error {
-		// Serialize with the job's PATCH and with other requests.
+		// Serialize with the job's PATCH and with other requests. A test the
+		// claim would cancel (ClaimTest) is refused now (ruling P20).
 		var on bool
-		if err := tx.QueryRow(ctx, `SELECT restore_test IS NOT NULL FROM backup_jobs WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, j.ID).
-			Scan(&on); err != nil {
+		var gone string
+		if err := tx.QueryRow(ctx, `SELECT j.restore_test IS NOT NULL, `+testGoneReason+`
+			FROM backup_jobs j JOIN targets t ON t.id = j.target_id JOIN clusters c ON c.id = t.cluster_id
+			WHERE j.id = $1 AND j.deleted_at IS NULL FOR UPDATE OF j`, j.ID).Scan(&on, &gone); err != nil {
 			return store.NotFound(err)
 		}
 		if !on {
 			return errTestsOff
+		}
+		if gone != "" {
+			return testRefused(gone)
 		}
 		var active bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM restore_test_runs WHERE job_id = $1 AND status IN ('queued', 'starting', 'running'))`,
@@ -166,6 +180,9 @@ func (a *API) runTestNow(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		httpx.NotFound(w)
+		return
+	case errors.As(err, new(testRefused)):
+		httpx.Error(w, http.StatusConflict, "a restore test of this job would not run: "+err.Error())
 		return
 	case errors.Is(err, errTestsOff):
 		httpx.Error(w, http.StatusConflict, "restore tests are off for this job: turn on Test restores in the job first")

@@ -519,7 +519,7 @@ paths:
         "202": {description: Queued, content: {application/json: {schema: {$ref: "#/components/schemas/RestoreTestRun"}}}}
         "403": {description: Read but not operate on the job's cluster}
         "404": {description: Missing, deleted, or outside read scope}
-        "409": {description: "Restore tests are off for this job (restore_test is null); the job is disabled or paused; a test of it is already queued, starting or running; or the job has no backup to test (error: \"no backup to test\"), in which case nothing is recorded and no event is sent. Only a scheduled test without a backup is recorded as failed and sends restore_test.failed."}
+        "409": {description: "Restore tests are off for this job (restore_test is null); the job is disabled or paused, or its cluster was revoked (error: \"a restore test of this job would not run: <why>\"); a test of it is already queued, starting or running; or the job has no backup to test (error: \"no backup to test\"), in which case nothing is recorded and no event is sent. Only a scheduled test without a backup is recorded as failed and sends restore_test.failed."}
   /backup/jobs/{id}/restore-test/fit:
     parameters: [{$ref: "#/components/parameters/id"}]
     get:

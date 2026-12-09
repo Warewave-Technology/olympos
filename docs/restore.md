@@ -474,7 +474,8 @@ the dump's functions call. The server has no network, but that code runs.
 - tests are off for the job;
 - a test of the job is already queued, starting or running;
 - the job has no backup to test (nothing is recorded and no event is sent, so repeated clicks page nobody);
-- the job is disabled or paused.
+- the job is disabled or paused, or its cluster was revoked (*a restore test of this job would not run: …*, with
+  why).
 
 A deleted job is not found (`404`).
 

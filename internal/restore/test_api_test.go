@@ -33,7 +33,7 @@ func TestRunTestNow(t *testing.T) {
 	if code := e.do(op, "POST", path, nil, &eb); code != http.StatusConflict || !strings.Contains(eb.Error, "off") {
 		t.Fatalf("option off: %d %+v", code, eb)
 	}
-	e.exec(`UPDATE backup_jobs SET restore_test = $2 WHERE id = $1`, job, testOption)
+	e.exec(`UPDATE backup_jobs SET restore_test = $2, enabled = true WHERE id = $1`, job, testOption)
 	if code := e.do(viewer, "POST", path, nil, nil); code != http.StatusForbidden {
 		t.Fatalf("viewer: %d", code)
 	}
@@ -72,7 +72,7 @@ func TestRunTestNow(t *testing.T) {
 	failedRun := e.run(e.target(e.prod, "orders-pg-2", "postgresql", ""), "failed", "manual", "zip", nil)
 	var empty uuid.UUID
 	e.scan(&empty, `SELECT job_id FROM backup_runs WHERE id = $1`, failedRun)
-	e.exec(`UPDATE backup_jobs SET restore_test = $2 WHERE id = $1`, empty, testOption)
+	e.exec(`UPDATE backup_jobs SET restore_test = $2, enabled = true WHERE id = $1`, empty, testOption)
 	for i := 0; i < 2; i++ {
 		eb = errBody{}
 		if code := e.do(op, "POST", "/api/v1/backup/jobs/"+empty.String()+"/restore-test/run", nil, &eb); code != http.StatusConflict ||
@@ -86,6 +86,48 @@ func TestRunTestNow(t *testing.T) {
 	e.scan(&acts2, `SELECT count(*) FROM activity_log WHERE action = 'restore_test.run_now' AND details->>'job_id' = $1`, empty.String())
 	if runs != 0 || events != 0 || acts2 != 0 {
 		t.Fatalf("no backup: %d runs, %d events, %d activity entries", runs, events, acts2)
+	}
+}
+
+// Ruling P20: Run test now on a job that would not be tested answers 409
+// with why (a disabled or paused job, a revoked cluster), as the claim
+// would cancel the test; a deleted job is not found. Nothing is queued.
+func TestRunTestNowRefusedForJobNotTested(t *testing.T) {
+	e := newEnv(t)
+	job := e.pgJob()
+	op := e.login("ada", "operator@env=prod")
+	path := "/api/v1/backup/jobs/" + job.String() + "/restore-test/run"
+	e.exec(`UPDATE backup_jobs SET restore_test = $2, enabled = false WHERE id = $1`, job, testOption)
+	var clusterStatus string
+	e.scan(&clusterStatus, `SELECT c.status FROM backup_jobs j JOIN targets t ON t.id = j.target_id JOIN clusters c ON c.id = t.cluster_id
+		WHERE j.id = $1`, job)
+	for _, c := range []struct {
+		name, set, want string
+	}{
+		{"disabled", `UPDATE backup_jobs SET enabled = false WHERE id = $1`, "the job is disabled"},
+		{"paused", `UPDATE backup_jobs SET enabled = true, paused_reason = 'destination unreachable' WHERE id = $1`, "the job is paused (destination unreachable)"},
+		{"revoked cluster", `UPDATE clusters SET status = 'revoked' WHERE id = (SELECT t.cluster_id FROM backup_jobs j JOIN targets t ON t.id = j.target_id
+			WHERE j.id = $1)`, "the job's cluster was revoked"},
+	} {
+		if c.name == "revoked cluster" {
+			e.exec(`UPDATE backup_jobs SET paused_reason = '' WHERE id = $1`, job)
+		}
+		e.exec(c.set, job)
+		var eb errBody
+		if code := e.do(op, "POST", path, nil, &eb); code != http.StatusConflict || !strings.Contains(eb.Error, c.want) {
+			t.Fatalf("%s: %d %+v", c.name, code, eb)
+		}
+	}
+	e.exec(`UPDATE clusters SET status = $2 WHERE id = (SELECT t.cluster_id FROM backup_jobs j JOIN targets t ON t.id = j.target_id
+		WHERE j.id = $1)`, job, clusterStatus)
+	e.exec(`UPDATE backup_jobs SET deleted_at = now() WHERE id = $1`, job)
+	if code := e.do(op, "POST", path, nil, nil); code != http.StatusNotFound {
+		t.Fatalf("deleted: %d", code)
+	}
+	var runs int
+	e.scan(&runs, `SELECT count(*) FROM restore_test_runs WHERE job_id = $1`, job)
+	if runs != 0 {
+		t.Fatalf("%d runs queued", runs)
 	}
 }
 
