@@ -119,7 +119,8 @@ func TestRunnerEndToEnd(t *testing.T) {
 	runnerID := uuid.MustParse(created.Runner.ID)
 
 	// The install command's enroll line, as the admin runs it on the VM,
-	// with the token on standard input (a pipe), never in argv.
+	// with the token on standard input (a pipe), never in argv. It runs as
+	// the runner's user (sudo -u olympos-runner); this test is that user.
 	dir := shortDir(t)
 	cfgPath := filepath.Join(dir, "runner.yaml")
 	if err := os.WriteFile(cfgPath, []byte("caFile: "+filepath.Join(dir, "ca.crt")+"\nidentityDir: "+filepath.Join(dir, "identity")+
@@ -129,9 +130,10 @@ func TestRunnerEndToEnd(t *testing.T) {
 	enrollLine := created.Command[strings.LastIndex(created.Command, "\n")+1:]
 	argv, _, ok := strings.Cut(enrollLine, " <<< ")
 	fields := strings.Fields(argv)
-	if !ok || len(fields) < 2 || fields[0] != "olympos-runner" || fields[1] != "enroll" {
+	if !ok || len(fields) < 5 || strings.Join(fields[:3], " ") != "sudo -u olympos-runner" || fields[3] != "olympos-runner" || fields[4] != "enroll" {
 		t.Fatalf("install command %q", created.Command)
 	}
+	fields = fields[3:]
 	enroll := exec.Command(bin, append(fields[1:], "--config", cfgPath)...)
 	enroll.Stdin = strings.NewReader(token(t, created.Command) + "\n")
 	if out, err := enroll.CombinedOutput(); err != nil || !strings.Contains(string(out), "enrolled as runner "+runnerID.String()) {
