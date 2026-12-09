@@ -156,7 +156,9 @@ type RunnerHello struct {
 	RunIds []string `protobuf:"bytes,8,rep,name=run_ids,json=runIds,proto3" json:"run_ids,omitempty"`
 	// docker_userns is true when the Docker daemon remaps users.
 	DockerUserns bool `protobuf:"varint,9,opt,name=docker_userns,json=dockerUserns,proto3" json:"docker_userns,omitempty"`
-	// quota_ok is true when Docker enforces a disk quota per container.
+	// quota_ok is true when the quota self-test passed: Docker enforces a
+	// volume quota. False while the test is pending (it runs in the
+	// background; RunnerCapacity reports it later), failed or could not finish.
 	QuotaOk       bool `protobuf:"varint,10,opt,name=quota_ok,json=quotaOk,proto3" json:"quota_ok,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -266,6 +268,9 @@ type RunnerCapacity struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	FreeDiskBytes int64                  `protobuf:"varint,1,opt,name=free_disk_bytes,json=freeDiskBytes,proto3" json:"free_disk_bytes,omitempty"`
 	MemoryBytes   int64                  `protobuf:"varint,2,opt,name=memory_bytes,json=memoryBytes,proto3" json:"memory_bytes,omitempty"`
+	// The quota self-test's result so far: false while it is pending, or
+	// when it failed or could not finish (as in RunnerHello).
+	QuotaOk       bool `protobuf:"varint,3,opt,name=quota_ok,json=quotaOk,proto3" json:"quota_ok,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -312,6 +317,13 @@ func (x *RunnerCapacity) GetMemoryBytes() int64 {
 		return x.MemoryBytes
 	}
 	return 0
+}
+
+func (x *RunnerCapacity) GetQuotaOk() bool {
+	if x != nil {
+		return x.QuotaOk
+	}
+	return false
 }
 
 type ServerReady struct {
@@ -1106,10 +1118,11 @@ const file_olympos_v1_runner_proto_rawDesc = "" +
 	"\arun_ids\x18\b \x03(\tR\x06runIds\x12#\n" +
 	"\rdocker_userns\x18\t \x01(\bR\fdockerUserns\x12\x19\n" +
 	"\bquota_ok\x18\n" +
-	" \x01(\bR\aquotaOk\"[\n" +
+	" \x01(\bR\aquotaOk\"v\n" +
 	"\x0eRunnerCapacity\x12&\n" +
 	"\x0ffree_disk_bytes\x18\x01 \x01(\x03R\rfreeDiskBytes\x12!\n" +
-	"\fmemory_bytes\x18\x02 \x01(\x03R\vmemoryBytes\"$\n" +
+	"\fmemory_bytes\x18\x02 \x01(\x03R\vmemoryBytes\x12\x19\n" +
+	"\bquota_ok\x18\x03 \x01(\bR\aquotaOk\"$\n" +
 	"\vServerReady\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\"9\n" +
 	"\fServerFailed\x12\x15\n" +

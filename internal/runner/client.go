@@ -302,16 +302,28 @@ func (c *Client) stream(ctx context.Context, pool *x509.CertPool, changed <-chan
 	}
 }
 
+// capacityNotifier is a RunHandler that says when a capacity report is
+// due before the next tick (Runs: when the quota self-test has ended).
+type capacityNotifier interface {
+	CapacityChanged() <-chan struct{}
+}
+
 // reportCapacity sends the runner's free capacity every c.capacity while the
-// stream is up. A failed reading is logged and skipped.
+// stream is up, and at once when the handler says one is due. A failed
+// reading is logged and skipped.
 func (c *Client) reportCapacity(ctx context.Context, s *runnerStream) {
 	t := time.NewTicker(c.capacity)
 	defer t.Stop()
+	var due <-chan struct{}
+	if n, ok := c.runs.(capacityNotifier); ok {
+		due = n.CapacityChanged()
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+		case <-due:
 		}
 		cp, err := c.runs.Capacity(ctx)
 		if err != nil || cp == nil {

@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -189,6 +190,22 @@ func (c *Client) Pull(ctx context.Context, image string) error {
 			return fmt.Errorf("docker pull %s: %s", image, msg)
 		}
 	}
+}
+
+// imageName is what ImageExists puts in a path: an image reference, which
+// keeps its slashes.
+var imageName = regexp.MustCompile(`^[a-z0-9./:_@-]+$`)
+
+// ImageExists reports whether the daemon has the image.
+func (c *Client) ImageExists(ctx context.Context, image string) (bool, error) {
+	if !imageName.MatchString(image) || strings.Contains(image, "..") {
+		return false, fmt.Errorf("image %q is not a plain reference", image)
+	}
+	err := c.call(ctx, "GET", "/images/"+image+"/json", nil, nil, nil)
+	if notFound(err) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // VolumeCreate creates a local-driver volume capped at sizeBytes, with

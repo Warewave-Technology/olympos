@@ -51,7 +51,7 @@ operating-system updates, which you may reach through your own mirror):
 |---|---|---|---|
 | Olympos gateway (the host of `agentGatewayURL`) | 8443/tcp | The runner's stream, certificate renewal and tunnels. gRPC over mTLS: do not put a TLS-terminating proxy in front of it. | Always |
 | Olympos ingest endpoint (the host of `ingest.url`) | 9444/tcp | A restored ClickHouse reads a **native** backup from it, through the runner. | Only for native ClickHouse restores (needs `ingest.url` set on the server) |
-| The registry of each image you use | 443/tcp | The Docker daemon pulls images by digest. For Docker Hub (Olympos's default images) allow `registry-1.docker.io`, `auth.docker.io` and the blob CDN `production.cloudflare.docker.com`; for another registry, whatever it needs (its API host and its blob storage). | Always, unless the images are already on the VM. The runner's quota self-test pulls the pinned PostgreSQL 16 image at its first connection, so that image must be on the VM or pullable, even if you never test PostgreSQL |
+| The registry of each image you use | 443/tcp | The Docker daemon pulls images by digest. For Docker Hub (Olympos's default images) allow `registry-1.docker.io`, `auth.docker.io` and the blob CDN `production.cloudflare.docker.com`; for another registry, whatever it needs (its API host and its blob storage). | Always, unless the images are already on the VM. The runner's quota self-test uses the pinned PostgreSQL 16 image when the runner starts, and pulls it only when it is not on the VM, so that image must be on the VM or pullable, even if you never test PostgreSQL |
 
 For an Azure network security group that is outbound rules for these destinations, and a deny rule for the rest
 of the internet. The restored servers themselves have no network at all: these rules are for
@@ -119,10 +119,13 @@ docker volume rm $v
 For a lab, an XFS image file mounted with `-o loop,pquota` at `/var/lib/docker` behaves the same (that is how the
 runner was tested), but it is no encrypted data disk and not for production data.
 
-The runner proves the quota by itself: at its first connection it makes a 64 MiB volume, writes 128 MiB into it
-from a container, and expects the write to fail. It reports the result in its hello (`quota_ok`), and the server
-shows it in `GET /api/v1/restore-runners` (`quota_ok`, `docker_userns`). A runner log line says *Docker does not
-enforce volume size limits* when it fails.
+The runner proves the quota by itself: when it starts, in the background, it makes a 64 MiB volume, writes
+128 MiB into it from a container, and expects the write to fail. Its connection does not wait for that: it reports
+`quota_ok` as false until the test passed, and sends the result in a capacity report as soon as the test ends (and
+every minute after). The server shows it in `GET /api/v1/restore-runners` (`quota_ok`, `docker_userns`) and in
+*Settings › Restore runners*. A runner log line says *Docker does not enforce volume size limits* when it fails. A
+test that could not finish (no image and no registry, no Docker) is tried again every 15 minutes; until one
+passes, the runner refuses to start a server (`docker_no_quota`).
 
 **A volume name is never reused.** Docker applies a project quota when a volume is first mounted and keeps
 track of it by name, so a name that was used before silently gets no quota. The runner names each run's volume
@@ -246,7 +249,7 @@ was offline longer than its certificate lives (30 days) and could not renew it. 
 | Stays **Pending** | The command did not run, the token expired (use **New install command**), or the VM cannot reach `server` on 8443. |
 | `cannot reach Docker: permission denied` in the log | The runner's user is not in the `docker` group: `sudo usermod -aG docker olympos-runner && sudo systemctl restart olympos-runner`. |
 | `docker_not_isolated` when a server starts | Docker runs without `userns-remap`. Set it in `/etc/docker/daemon.json`, restart Docker. Existing images and volumes move to a new data root directory, so do this before the runner has data. |
-| `docker_no_quota` | The data root is not XFS with `pquota` ([set it up](#the-docker-data-root-on-xfs-with-pquota)); `findmnt` shows what is mounted. The same symptom appears when the quota self-test could not pull its PostgreSQL 16 image (the log says *the disk quota self-test did not finish*): allow the registry or pull the image on the VM. |
+| `docker_no_quota` | The data root is not XFS with `pquota` ([set it up](#the-docker-data-root-on-xfs-with-pquota)); `findmnt` shows what is mounted. The same symptom appears when the quota self-test could not pull its PostgreSQL 16 image (the log says *the disk quota self-test did not finish*): allow the registry or pull the image on the VM. The runner tries again every 15 minutes; `sudo systemctl restart olympos-runner` tries at once. |
 | `no_space` | Less free space than the run's disk limit plus 1 GiB. |
 | `image_pull` | The VM cannot pull the image within 10 minutes: check the network rules for the registry. |
 | **Offline** | No traffic for 60 seconds. `restore_runner.offline` is sent when it lasts `restoreRunners.offlineAlertAfter`. |

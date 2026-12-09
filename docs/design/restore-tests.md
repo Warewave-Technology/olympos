@@ -25,8 +25,10 @@ decided while building it and tested in a lab VM:
    driver refuses `o=loop` (`loop: invalid argument`), so the runner cannot mount a file per run. Docker's data
    root must be on XFS mounted with `pquota`, and a run's volume is made with `--opt size=<bytes>`. Every
    volume name is unique and never reused (`olympos-test-<run id>`): Docker silently applies no quota to a name
-   it has seen. The runner self-tests the quota (a 64 MiB volume, 128 MiB written, expecting a failure), reports
-   it as `quota_ok` in its hello and refuses a start without it (`docker_no_quota`). The same quotas bound the
+   it has seen. The runner self-tests the quota (a 64 MiB volume, 128 MiB written, expecting a failure) in the
+   background from its start, so that a reconnect never waits for it: the hello says `quota_ok` false until the
+   test passed, and a capacity report carries the result when it ends and every minute. A test that could not
+   finish is tried again every 15 minutes. The runner refuses a start without it (`docker_no_quota`). The same quotas bound the
    database container's writable layer (`StorageOpt size`, `limits.rootfsBytes`, 2 GiB by default), and both
    containers log through Docker's `local` driver (3 files of 10 MB); ClickHouse logs to the console only.
    `e2fsprogs` is no prerequisite; the package depends on `acl` for the run directories' ACLs.

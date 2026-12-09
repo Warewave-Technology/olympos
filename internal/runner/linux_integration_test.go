@@ -101,14 +101,33 @@ func TestRunnerOnLinux(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	hctx, hcancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	// The hello does not wait for the quota self-test (it starts it); a
+	// capacity report carries its result once it is done.
+	hctx, hcancel := context.WithTimeout(context.Background(), time.Minute)
+	started := time.Now()
 	h, err := runs.Hello(hctx)
 	hcancel()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !h.DockerUserns || !h.QuotaOk {
-		t.Fatalf("hello: docker_userns %v, quota_ok %v (the data root needs XFS with pquota)", h.DockerUserns, h.QuotaOk)
+	if !h.DockerUserns || time.Since(started) > 30*time.Second {
+		t.Fatalf("hello: docker_userns %v, after %v", h.DockerUserns, time.Since(started))
+	}
+	t.Logf("hello after %v: quota_ok %v (the self-test runs in the background)", time.Since(started).Round(time.Millisecond), h.QuotaOk)
+	if done := runs.StartQuotaTest(); done != nil {
+		select {
+		case <-done:
+		case <-time.After(12 * time.Minute):
+			t.Fatal("the quota self-test did not end")
+		}
+	}
+	select {
+	case <-runs.CapacityChanged():
+	case <-time.After(5 * time.Second):
+		t.Fatal("no capacity report due after the self-test")
+	}
+	if c, err := runs.Capacity(context.Background()); err != nil || !c.QuotaOk {
+		t.Fatalf("capacity after the self-test: %v %v (the data root needs XFS with pquota)", c, err)
 	}
 	vmIP := vmAddress(t)
 

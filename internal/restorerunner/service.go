@@ -232,10 +232,12 @@ func (s *Service) seen(ctx context.Context, runnerID uuid.UUID, certSerial strin
 	}
 }
 
-// capacity records what the runner reports it has free.
+// capacity records what the runner reports it has free, and the quota
+// self-test's result so far (the test runs after the hello).
 func (s *Service) capacity(ctx context.Context, runnerID uuid.UUID, c *pb.RunnerCapacity) {
-	if _, err := s.DB.Exec(ctx, `UPDATE restore_runners SET free_disk_bytes = $2, memory_bytes = $3 WHERE id = $1 AND status <> 'revoked'`,
-		runnerID, c.GetFreeDiskBytes(), c.GetMemoryBytes()); err != nil && ctx.Err() == nil {
+	if _, err := s.DB.Exec(ctx, `UPDATE restore_runners SET free_disk_bytes = $2, memory_bytes = $3, quota_ok = $4
+		WHERE id = $1 AND status <> 'revoked'`,
+		runnerID, c.GetFreeDiskBytes(), c.GetMemoryBytes(), c.GetQuotaOk()); err != nil && ctx.Err() == nil {
 		s.Log.Warn("update restore runner capacity", "runner_id", runnerID, "err", err)
 	}
 }

@@ -162,8 +162,14 @@ func TestSeenAndCapacity(t *testing.T) {
 	}
 
 	a.Capacity(ctx, id, &pb.RunnerCapacity{FreeDiskBytes: 5 << 30, MemoryBytes: 6 << 30})
-	if got := e.str(`SELECT free_disk_bytes || '|' || memory_bytes FROM restore_runners WHERE id = $1`, id); got != "5368709120|6442450944" {
+	if got := e.str(`SELECT free_disk_bytes || '|' || memory_bytes || '|' || quota_ok FROM restore_runners WHERE id = $1`, id); got != "5368709120|6442450944|false" {
 		t.Fatalf("capacity %s", got)
+	}
+	// The quota self-test runs after the hello: its result comes with a
+	// capacity report.
+	a.Capacity(ctx, id, &pb.RunnerCapacity{FreeDiskBytes: 5 << 30, MemoryBytes: 6 << 30, QuotaOk: true})
+	if got := e.str(`SELECT quota_ok::text FROM restore_runners WHERE id = $1`, id); got != "true" {
+		t.Fatalf("quota_ok %s", got)
 	}
 }
 

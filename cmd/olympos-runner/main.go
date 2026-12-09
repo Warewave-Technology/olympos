@@ -122,6 +122,9 @@ func runCmd(args []string) error {
 	// The restore servers stay when the process stops: the next one takes
 	// them over or removes them when the server's list says so.
 	defer runs.Close()
+	// In the background: the hello never waits for it, and a capacity
+	// report carries its result.
+	runs.StartQuotaTest()
 	c := runner.NewClient(cfg, ident, runs, log)
 	rctx, cancel := context.WithCancel(ctx)
 	defer cancel()

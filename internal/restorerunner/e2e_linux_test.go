@@ -153,6 +153,7 @@ func TestRunnerEndToEnd(t *testing.T) {
 	rlog := slog.New(slog.NewTextHandler(logw, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	runs := runner.NewRuns(cfg, docker.New(cfg.DockerSocket), ident.RunnerID(), rlog)
 	runs.SetRelayBinary(bin)
+	runs.StartQuotaTest()
 	client := runner.NewClient(cfg, ident, runs, rlog)
 	rctx, rcancel := context.WithCancel(context.Background())
 	runDone := make(chan error, 1)
@@ -165,9 +166,9 @@ func TestRunnerEndToEnd(t *testing.T) {
 		runs.Close()
 	}()
 
-	// Online, with what its hello reported. The first hello waits for the
-	// quota self-test.
-	r := waitRunnerView(t, admin, runnerID, 10*time.Minute, func(r restorerunner.Runner) bool { return r.Status == "online" })
+	// Online, with what its hello reported, and quota_ok from the capacity
+	// report that follows the quota self-test (the hello does not wait).
+	r := waitRunnerView(t, admin, runnerID, 10*time.Minute, func(r restorerunner.Runner) bool { return r.Status == "online" && r.QuotaOK })
 	if !r.DockerUserns || !r.QuotaOK || r.CPUs == nil || *r.CPUs != int32(info.NCPU) || r.MemoryBytes == nil || *r.MemoryBytes != info.MemTotal ||
 		r.FreeDiskBytes == nil || *r.FreeDiskBytes <= 0 || r.Version != runner.Version || r.DockerVersion != info.ServerVersion {
 		t.Fatalf("online runner %+v", r)

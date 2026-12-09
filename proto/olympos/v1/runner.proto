@@ -57,13 +57,18 @@ message RunnerHello {
   repeated string run_ids = 8;
   // docker_userns is true when the Docker daemon remaps users.
   bool docker_userns = 9;
-  // quota_ok is true when Docker enforces a disk quota per container.
+  // quota_ok is true when the quota self-test passed: Docker enforces a
+  // volume quota. False while the test is pending (it runs in the
+  // background; RunnerCapacity reports it later), failed or could not finish.
   bool quota_ok = 10;
 }
 
 message RunnerCapacity {
   int64 free_disk_bytes = 1;
   int64 memory_bytes = 2;
+  // The quota self-test's result so far: false while it is pending, or
+  // when it failed or could not finish (as in RunnerHello).
+  bool quota_ok = 3;
 }
 
 message ServerReady {

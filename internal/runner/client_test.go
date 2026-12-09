@@ -283,6 +283,63 @@ func TestClientSendsCapacity(t *testing.T) {
 	}
 }
 
+// A handler that says a capacity report is due gets one sent at once, not
+// at the next tick.
+func TestClientSendsCapacityWhenDue(t *testing.T) {
+	got := make(chan *pb.RunnerCapacity, 8)
+	f := &fakeServer{}
+	f.connect = func(_ int, st pb.RunnerGateway_ConnectServer) error {
+		for {
+			m, err := st.Recv()
+			if err != nil {
+				return err
+			}
+			if c := m.GetCapacity(); c != nil {
+				got <- c
+			}
+		}
+	}
+	addr, ca := startFake(t, f)
+	cfg, ident := fakeSetup(t, addr, ca)
+	h := &dueHandler{fakeHandler: newFakeHandler(), due: make(chan struct{}, 1)}
+	c := NewClient(cfg, ident, h, discardLog())
+	c.capacity = time.Hour
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- c.Run(ctx) }()
+	waitFor(t, "the stream", 5*time.Second, func() bool { return f.count() == 1 })
+	select {
+	case cp := <-got:
+		t.Fatalf("capacity before it was due: %v", cp)
+	case <-time.After(100 * time.Millisecond):
+	}
+	h.due <- struct{}{}
+	select {
+	case cp := <-got:
+		if !cp.QuotaOk {
+			t.Fatalf("capacity = %v", cp)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no capacity report")
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// dueHandler says when a capacity report is due.
+type dueHandler struct {
+	*fakeHandler
+	due chan struct{}
+}
+
+func (h *dueHandler) CapacityChanged() <-chan struct{} { return h.due }
+
+func (h *dueHandler) Capacity(context.Context) (*pb.RunnerCapacity, error) {
+	return &pb.RunnerCapacity{FreeDiskBytes: 1, QuotaOk: true}, nil
+}
+
 // capHandler fails its first Capacity call.
 type capHandler struct {
 	*fakeHandler

@@ -47,6 +47,7 @@ type fakeDocker struct {
 	state      map[string]docker.State  // by name
 	volumes    map[string]int64
 	volLabels  map[string]map[string]string
+	images     map[string]bool // images on the daemon
 	pull       func(ctx context.Context, image string) error
 	removeErr  error
 	// volumeRemoveFails fails that many VolumeRemove calls of the runs.
@@ -59,7 +60,7 @@ func newFakeDocker() *fakeDocker {
 		info: docker.Info{ServerVersion: "29.1.3", UsernsRemap: true, MemTotal: 16 << 30, NCPU: 8,
 			BackingFS: "xfs", RootDir: "/var/lib/docker/100000.100000"},
 		containers: map[string]docker.Listed{}, state: map[string]docker.State{}, volumes: map[string]int64{},
-		volLabels: map[string]map[string]string{}, probeExit: 42,
+		volLabels: map[string]map[string]string{}, images: map[string]bool{}, probeExit: 42,
 	}
 }
 
@@ -94,6 +95,12 @@ func (f *fakeDocker) Pull(ctx context.Context, image string) error {
 	defer f.mu.Unlock()
 	f.ops = append(f.ops, "pull "+image)
 	return nil
+}
+
+func (f *fakeDocker) ImageExists(_ context.Context, image string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.images[image], nil
 }
 
 func (f *fakeDocker) VolumeCreate(_ context.Context, name string, size int64, labels map[string]string) error {
@@ -297,6 +304,22 @@ func (tr *testRuns) hello(t *testing.T) *pb.RunnerHello {
 		t.Fatal(err)
 	}
 	return h
+}
+
+// waitQuota waits for the quota self-test that runs, if any.
+func (tr *testRuns) waitQuota(t *testing.T) {
+	t.Helper()
+	tr.quotaMu.Lock()
+	done := tr.quotaRun
+	tr.quotaMu.Unlock()
+	if done == nil {
+		return
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the quota self-test did not end")
+	}
 }
 
 func (tr *testRuns) handle(m *pb.ServerRunnerMessage) {
@@ -534,23 +557,94 @@ func TestStartServerNeedsQuota(t *testing.T) {
 	}
 }
 
-func TestStartServerRetriesUnfinishedQuotaTest(t *testing.T) {
+// A self-test that could not finish is tried again at most once per
+// quotaRetryEvery: not at the next hello, capacity report or start.
+func TestQuotaTestRetryBackoff(t *testing.T) {
 	tr := newTestRuns(t, newFakeDocker(), nil)
+	var mu sync.Mutex
 	tries := 0
 	tr.quotaTest = func(context.Context) (bool, error) {
+		mu.Lock()
+		defer mu.Unlock()
 		if tries++; tries == 1 {
 			return false, errors.New("pull failed")
 		}
 		return true, nil
+	}
+	count := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return tries
+	}
+	if tr.quotaRetry != 15*time.Minute {
+		t.Fatalf("retry every %v", tr.quotaRetry)
+	}
+	tr.hello(t)
+	tr.waitQuota(t)
+	if c, err := tr.Capacity(context.Background()); err != nil || c.QuotaOk {
+		t.Fatalf("capacity after a failed self-test: %v %v", c, err)
 	}
 	if tr.hello(t).QuotaOk {
 		t.Fatal("quota_ok after a failed self-test")
 	}
 	id := uuid.NewString()
 	tr.handle(tr.start(t, id, 1, "postgresql", "pw"))
-	wantReady(t, tr.next(t), id)
-	if tries != 2 {
-		t.Errorf("self-test ran %d times", tries)
+	wantFailed(t, tr.next(t), id, "docker_no_quota")
+	if n := count(); n != 1 {
+		t.Fatalf("self-test ran %d times before the backoff", n)
+	}
+	// Once the backoff has passed, the next hello tries again.
+	tr.quotaMu.Lock()
+	tr.quotaFailedAt = time.Now().Add(-16 * time.Minute)
+	tr.quotaMu.Unlock()
+	tr.hello(t)
+	tr.waitQuota(t)
+	if n := count(); n != 2 {
+		t.Fatalf("self-test ran %d times after the backoff", n)
+	}
+	if !tr.hello(t).QuotaOk {
+		t.Fatal("quota_ok false after the self-test passed")
+	}
+}
+
+// The hello does not wait for the self-test: it reports quota_ok false
+// while the test runs. Once it passes, a capacity report is due at once
+// and carries quota_ok.
+func TestHelloDoesNotWaitForQuotaTest(t *testing.T) {
+	tr := newTestRuns(t, newFakeDocker(), nil)
+	release := make(chan struct{})
+	tr.quotaTest = func(ctx context.Context) (bool, error) {
+		select {
+		case <-release:
+			return true, nil
+		case <-ctx.Done():
+			return false, ctx.Err()
+		}
+	}
+	start := time.Now()
+	h := tr.hello(t)
+	if time.Since(start) > time.Second || h.QuotaOk || !h.DockerUserns {
+		t.Fatalf("hello took %v: %v", time.Since(start), h)
+	}
+	if c, _ := tr.Capacity(context.Background()); c.QuotaOk {
+		t.Fatal("capacity says quota_ok while the test runs")
+	}
+	select {
+	case <-tr.CapacityChanged():
+		t.Fatal("a capacity report is due before the test ended")
+	default:
+	}
+	close(release)
+	select {
+	case <-tr.CapacityChanged():
+	case <-time.After(5 * time.Second):
+		t.Fatal("no capacity report due after the test")
+	}
+	if c, err := tr.Capacity(context.Background()); err != nil || !c.QuotaOk {
+		t.Fatalf("capacity after the test: %v %v", c, err)
+	}
+	if !tr.hello(t).QuotaOk {
+		t.Fatal("hello after the test")
 	}
 }
 
@@ -970,28 +1064,38 @@ func TestStartServerNativeIngest(t *testing.T) {
 func TestHelloAndCapacity(t *testing.T) {
 	tr := newTestRuns(t, newFakeDocker(), nil)
 	tr.freeDisk = func(string) (int64, error) { return 7 << 30, nil }
+	tr.StartQuotaTest()
+	tr.waitQuota(t)
 	h := tr.hello(t)
 	if h.DockerVersion != "29.1.3" || h.Cpus != 8 || h.MemoryBytes != 16<<30 || !h.DockerUserns || !h.QuotaOk ||
 		h.FreeDiskBytes != 7<<30 || h.Arch == "" || len(h.RunIds) != 0 {
 		t.Fatalf("hello %v", h)
 	}
 	c, err := tr.Capacity(context.Background())
-	if err != nil || c.FreeDiskBytes != 7<<30 || c.MemoryBytes != 16<<30 {
+	if err != nil || c.FreeDiskBytes != 7<<30 || c.MemoryBytes != 16<<30 || !c.QuotaOk {
 		t.Fatalf("capacity %v %v", c, err)
 	}
 }
 
 func TestQuotaSelfTest(t *testing.T) {
 	for _, tc := range []struct {
-		exit int
-		ok   bool
-	}{{42, true}, {43, false}} {
+		exit  int
+		ok    bool
+		local bool
+	}{{42, true, false}, {43, false, true}} {
 		fd := newFakeDocker()
 		fd.probeExit = tc.exit
+		fd.images[pgImage] = tc.local
 		tr := newTestRuns(t, fd, nil)
 		tr.quotaTest = nil // the real self-test
+		tr.hello(t)
+		tr.waitQuota(t)
 		if got := tr.hello(t).QuotaOk; got != tc.ok {
 			t.Errorf("exit %d: quota_ok %v", tc.exit, got)
+		}
+		// The image is pulled only when it is not on the daemon.
+		if pulled := slices.Contains(fd.opsSnapshot(), "pull "+pgImage); pulled == tc.local {
+			t.Errorf("image local %v: pulled %v", tc.local, pulled)
 		}
 		fd.mu.Lock()
 		probe := slices.Clone(fd.probeOps)

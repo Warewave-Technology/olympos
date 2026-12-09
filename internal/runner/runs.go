@@ -39,6 +39,7 @@ const (
 type dockerAPI interface {
 	Info(ctx context.Context) (docker.Info, error)
 	Pull(ctx context.Context, image string) error
+	ImageExists(ctx context.Context, image string) (bool, error)
 	VolumeCreate(ctx context.Context, name string, sizeBytes int64, labels map[string]string) error
 	VolumeRemove(ctx context.Context, name string) error
 	ListVolumesByLabel(ctx context.Context, key string) ([]docker.Volume, error)
@@ -108,10 +109,17 @@ type Runs struct {
 	listSeq uint64
 	gotList bool // a ReconcileList came on the current stream
 
-	quotaMu    sync.Mutex
-	quotaKnown bool
-	quotaOK    bool
-	sweepMu    sync.Mutex
+	// The quota self-test (runs_host.go): its result once known, the
+	// attempt in progress (closed when it ends), and when the last attempt
+	// that could not finish ended.
+	quotaMu       sync.Mutex
+	quotaKnown    bool
+	quotaOK       bool
+	quotaRun      chan struct{}
+	quotaFailedAt time.Time
+	// capacityDue says that a capacity report should go out now.
+	capacityDue chan struct{}
+	sweepMu     sync.Mutex
 
 	// Test seams.
 	pullTimeout, readyTimeout time.Duration
@@ -120,6 +128,7 @@ type Runs struct {
 	grant                     func(ctx context.Context, path string, uids []int, perm string) error
 	probe                     func(ctx context.Context, engine, sock string) error
 	quotaTest                 func(ctx context.Context) (bool, error) // nil: quotaSelfTest
+	quotaRetry                time.Duration
 	relayBinary               string
 }
 
@@ -132,9 +141,9 @@ func NewRuns(cfg Config, d dockerAPI, runnerID string, log *slog.Logger) *Runs {
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &Runs{
 		cfg: cfg, docker: d, runnerID: runnerID, log: log, ctx: ctx, cancel: cancel,
-		runs:        map[string]*run{},
+		runs: map[string]*run{}, capacityDue: make(chan struct{}, 1),
 		pullTimeout: pullTimeout, readyTimeout: readyTimeout, pollEvery: pollEvery, readyEvery: readyEvery,
-		freeDisk: statfsFree, grant: setfacl, probe: probeEngine,
+		freeDisk: statfsFree, grant: setfacl, probe: probeEngine, quotaRetry: quotaRetryEvery,
 	}
 	if exe, err := os.Executable(); err == nil {
 		r.relayBinary = exe
@@ -160,8 +169,9 @@ func (r *Runs) dockerCtx(ctx context.Context) (context.Context, context.CancelFu
 }
 
 // Hello starts a new stream: the reconcile state resets, as the server's
-// seq counter does. It reports Docker, the quota self-test (run once per
-// process) and the runs this runner has.
+// seq counter does. It reports Docker, the quota self-test's result so far
+// (false while it runs: Hello never waits for it, and starts it if it is
+// due) and the runs this runner has.
 func (r *Runs) Hello(ctx context.Context) (*pb.RunnerHello, error) {
 	r.mu.Lock()
 	r.gen++
@@ -179,14 +189,16 @@ func (r *Runs) Hello(ctx context.Context) (*pb.RunnerHello, error) {
 		}
 	} else {
 		h.DockerVersion, h.Cpus, h.MemoryBytes, h.DockerUserns = info.ServerVersion, int32(info.NCPU), info.MemTotal, info.UsernsRemap
-		h.QuotaOk = r.ensureQuota(ctx)
+		r.StartQuotaTest()
+		h.QuotaOk = r.quotaNow()
 	}
 	h.FreeDiskBytes = r.free(info)
 	h.RunIds = r.runIDs(ctx)
 	return h, nil
 }
 
-// Capacity reports the free disk of the runs and the VM's memory.
+// Capacity reports the free disk of the runs, the VM's memory and the
+// quota self-test's result so far; it starts the self-test if it is due.
 func (r *Runs) Capacity(ctx context.Context) (*pb.RunnerCapacity, error) {
 	ictx, cancel := r.dockerCtx(ctx)
 	defer cancel()
@@ -194,8 +206,13 @@ func (r *Runs) Capacity(ctx context.Context) (*pb.RunnerCapacity, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &pb.RunnerCapacity{FreeDiskBytes: r.free(info), MemoryBytes: info.MemTotal}, nil
+	r.StartQuotaTest()
+	return &pb.RunnerCapacity{FreeDiskBytes: r.free(info), MemoryBytes: info.MemTotal, QuotaOk: r.quotaNow()}, nil
 }
+
+// CapacityChanged receives when a capacity report should go out at once:
+// the quota self-test has ended.
+func (r *Runs) CapacityChanged() <-chan struct{} { return r.capacityDue }
 
 // runIDs are the runs with containers plus those in memory.
 func (r *Runs) runIDs(ctx context.Context) []string {
@@ -330,7 +347,7 @@ func (r *Runs) startRun(ctx context.Context, rn *run, priv hpke.PrivateKey, st *
 	if !info.UsernsRemap {
 		return fail("docker_not_isolated", "docker does not remap users", nil)
 	}
-	// Known since the hello, or tried again now if it could not finish.
+	// Known, or waited for if it runs (or is due).
 	if !r.ensureQuota(ctx) {
 		return fail("docker_no_quota", "docker enforces no volume quota", nil)
 	}

@@ -269,3 +269,32 @@ func TestListVolumesByLabel(t *testing.T) {
 		t.Fatalf("request %+v", r)
 	}
 }
+
+func TestImageExists(t *testing.T) {
+	c, recs := fake(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/images/postgres@sha256:") {
+			io.WriteString(w, `{"Id":"sha256:abc"}`)
+			return
+		}
+		w.WriteHeader(404)
+		io.WriteString(w, `{"message":"No such image"}`)
+	})
+	ctx := context.Background()
+	if ok, err := c.ImageExists(ctx, testImage); err != nil || !ok {
+		t.Fatalf("local image: %v %v", ok, err)
+	}
+	if ok, err := c.ImageExists(ctx, "registry.example.com/pg16@sha256:"+strings.Repeat("ab", 32)); err != nil || ok {
+		t.Fatalf("missing image: %v %v", ok, err)
+	}
+	if r := (*recs)[1]; r.Method != "GET" || r.Path != "/v1.44/images/registry.example.com/pg16@sha256:"+strings.Repeat("ab", 32)+"/json" {
+		t.Fatalf("request %+v", r)
+	}
+	for _, bad := range []string{"../containers/x", "a b", "x?y"} {
+		if _, err := c.ImageExists(ctx, bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	if len(*recs) != 2 {
+		t.Errorf("requests %v", *recs)
+	}
+}

@@ -37,6 +37,9 @@ const (
 	quotaProbeImage = "postgres@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a"
 	quotaProbeSize  = 64 << 20
 	quotaTimeout    = 2 * time.Minute
+	// quotaRetryEvery spaces the attempts of a self-test that could not
+	// finish (no image and no registry, no Docker).
+	quotaRetryEvery = 15 * time.Minute
 	labelProbe      = "olympos.quota-probe"
 	// Exit codes of quotaScript.
 	quotaHeld   = 42
@@ -80,38 +83,100 @@ func hasCertificate(b []byte) bool {
 	}
 }
 
-// ensureQuota runs the quota self-test once per process. A test that could
-// not finish (no image, no Docker) is tried again at the next hello.
-func (r *Runs) ensureQuota(ctx context.Context) bool {
+// StartQuotaTest starts the quota self-test in the background, once per
+// process: olympos-runner calls it at start, and Hello, Capacity and a
+// start call it again. It does nothing while an attempt runs, once the
+// result is known, and for quotaRetryEvery after an attempt that could not
+// finish (no image and no registry, no Docker). It returns the running
+// attempt's done channel, or nil.
+func (r *Runs) StartQuotaTest() <-chan struct{} {
 	r.quotaMu.Lock()
 	defer r.quotaMu.Unlock()
-	if r.quotaKnown {
-		return r.quotaOK
+	return r.startQuotaLocked()
+}
+
+// startQuotaLocked is StartQuotaTest; r.quotaMu is held.
+func (r *Runs) startQuotaLocked() chan struct{} {
+	switch {
+	case r.quotaKnown || r.ctx.Err() != nil:
+		return nil
+	case r.quotaRun != nil:
+		return r.quotaRun
+	case !r.quotaFailedAt.IsZero() && time.Since(r.quotaFailedAt) < r.quotaRetry:
+		return nil
 	}
 	test := r.quotaTest
 	if test == nil {
 		test = r.quotaSelfTest
 	}
-	ok, err := test(ctx)
-	if err != nil {
-		r.log.Warn("the disk quota self-test did not finish; restore servers wait for it", "err", err)
-		return false
+	done := make(chan struct{})
+	r.quotaRun = done
+	r.wg.Go(func() {
+		ok, err := test(r.ctx)
+		r.quotaMu.Lock()
+		if err != nil {
+			r.quotaFailedAt = time.Now()
+			if r.ctx.Err() == nil {
+				r.log.Warn("the disk quota self-test did not finish; restore servers are refused until it does; it is tried again in 15 minutes",
+					"err", err)
+			}
+		} else {
+			r.quotaKnown, r.quotaOK = true, ok
+			if !ok {
+				r.log.Error("Docker does not enforce volume size limits: put the data root on XFS mounted with pquota (docs/install-runner.md)")
+			}
+		}
+		r.quotaRun = nil
+		r.quotaMu.Unlock()
+		close(done)
+		if err == nil {
+			// The server learns the result now, not at the next tick.
+			select {
+			case r.capacityDue <- struct{}{}:
+			default:
+			}
+		}
+	})
+	return done
+}
+
+// quotaNow is the self-test's result so far: false until it passed.
+func (r *Runs) quotaNow() bool {
+	r.quotaMu.Lock()
+	defer r.quotaMu.Unlock()
+	return r.quotaKnown && r.quotaOK
+}
+
+// ensureQuota is the self-test's result for a start: it waits for an
+// attempt that runs, or starts one that is due, within ctx.
+func (r *Runs) ensureQuota(ctx context.Context) bool {
+	if done := r.StartQuotaTest(); done != nil {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return false
+		}
 	}
-	r.quotaKnown, r.quotaOK = true, ok
-	if !ok {
-		r.log.Error("Docker does not enforce volume size limits: put the data root on XFS mounted with pquota (docs/install-runner.md)")
-	}
-	return ok
+	return r.quotaNow()
 }
 
 // quotaSelfTest writes past the size of a fresh volume. The volume's name
-// is new: Docker applies the quota only to a name it never had.
+// is new: Docker applies the quota only to a name it never had. The image
+// is pulled only when it is not on the VM (an air-gapped VM has it there).
 func (r *Runs) quotaSelfTest(ctx context.Context) (bool, error) {
-	pctx, cancel := context.WithTimeout(ctx, r.pullTimeout)
-	err := r.docker.Pull(pctx, quotaProbeImage)
+	ictx, cancel := r.dockerCtx(ctx)
+	local, err := r.docker.ImageExists(ictx, quotaProbeImage)
 	cancel()
 	if err != nil {
 		return false, err
+	}
+	if !local {
+		pctx, cancel := context.WithTimeout(ctx, r.pullTimeout)
+		err := r.docker.Pull(pctx, quotaProbeImage)
+		cancel()
+		if err != nil {
+			return false, err
+		}
 	}
 	name := "olympos-quota-" + uuid.NewString()
 	defer func() {
