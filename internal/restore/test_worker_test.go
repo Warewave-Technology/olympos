@@ -1371,6 +1371,11 @@ func TestRequeueWithoutRemovalFails(t *testing.T) {
 	if st != "failed" || cleanup != "pending" || msg == "" {
 		t.Fatalf("%s %s %q", st, cleanup, msg)
 	}
+	// Final review: the removal is asked for and awaited once, not again
+	// when the test is recorded failed.
+	if stops := e.runners.stopCalls(); len(stops) != 1 {
+		t.Fatalf("%d stops", len(stops))
+	}
 }
 
 // Ruling P16: a native test restores the structure, stops the merges on
@@ -1800,4 +1805,33 @@ func TestServerStoppedMidRestore(t *testing.T) {
 			t.Fatalf("%s %q", st, msg)
 		}
 	})
+}
+
+// Minor 10: the back-off of a test the claim cancels is dropped, and so is
+// one left behind by a test that ended elsewhere, once it is long past; a
+// test that keeps going back to the queue keeps doubling its wait.
+func TestBackoffPruned(t *testing.T) {
+	e := newWorkerEnv(t)
+	ctx := context.Background()
+	e.backupOf([]byte("pg-dump-bytes"), "", "shop")
+	run := e.queue()
+	e.w.noteRequeue(run, "busy")
+	gone := uuid.New()
+	e.w.noteRequeue(gone, "busy")
+	e.w.mu.Lock()
+	e.w.backoff[gone].until = time.Now().Add(-time.Hour)
+	e.w.mu.Unlock()
+	e.exec(`UPDATE backup_jobs SET enabled = false WHERE id = $1`, e.job)
+	if id, err := e.w.ClaimTest(ctx); err != nil || id != uuid.Nil {
+		t.Fatalf("claim: %v %v", id, err)
+	}
+	e.w.mu.Lock()
+	n := len(e.w.backoff)
+	e.w.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("%d back-offs left", n)
+	}
+	if st, _, _, _ := e.status(run); st != "cancelled" {
+		t.Fatalf("status %s", st)
+	}
 }

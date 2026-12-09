@@ -105,7 +105,8 @@ type TestWorker struct {
 	Now          func() time.Time
 
 	// Tests replace these.
-	readyTimeout, removeTimeout, settleTimeout time.Duration
+	readyTimeout, removeTimeout time.Duration
+	settleTimeout               time.Duration
 	restorerFor                 func(engine string) (backup.Restorer, bool)
 	inspectorFor                func(engine string) (TargetInspector, bool)
 	newPassword                 func() ([]byte, error)
@@ -376,9 +377,10 @@ func (w *TestWorker) ClaimTest(ctx context.Context) (uuid.UUID, error) {
 	now := w.now()
 	var claimed uuid.UUID
 	var reasons map[uuid.UUID]string
+	var gone []uuid.UUID
 	cancelled := 0
 	err := store.Tx(ctx, w.DB, func(tx pgx.Tx) error {
-		claimed, reasons, cancelled = uuid.Nil, map[uuid.UUID]string{}, 0
+		claimed, reasons, cancelled, gone = uuid.Nil, map[uuid.UUID]string{}, 0, nil
 		rows, err := tx.Query(ctx, `SELECT x.id, x.estimate_bytes, COALESCE(b.objects IS NOT NULL, false), `+testGoneReason+`
 			FROM restore_test_runs x JOIN backup_jobs j ON j.id = x.job_id JOIN targets t ON t.id = j.target_id JOIN clusters c ON c.id = t.cluster_id
 			LEFT JOIN backup_runs b ON b.id = x.backup_run_id
@@ -410,6 +412,7 @@ func (w *TestWorker) ClaimTest(ctx context.Context) (uuid.UUID, error) {
 					return err
 				}
 				cancelled += int(tag.RowsAffected())
+				gone = append(gone, c.id)
 				continue
 			}
 			if msg := w.backingOff(c.id, now); msg != "" {
@@ -451,6 +454,17 @@ func (w *TestWorker) ClaimTest(ctx context.Context) (uuid.UUID, error) {
 	}
 	w.mu.Lock()
 	w.waiting = reasons
+	// The back-off of a cancelled test goes, and so does one long past (its
+	// test ended elsewhere: expired, turned off, reaped). A test that is
+	// claimed keeps its own, so that each requeue waits twice as long.
+	for _, id := range gone {
+		delete(w.backoff, id)
+	}
+	for id, b := range w.backoff {
+		if now.Sub(b.until) > 2*maxRequeueBackoff {
+			delete(w.backoff, id)
+		}
+	}
 	w.mu.Unlock()
 	return claimed, nil
 }
@@ -604,13 +618,15 @@ func (w *TestWorker) execute(ctx context.Context, id uuid.UUID) (requeued bool) 
 		o.partly = ""
 	}
 
+	// tried: the removal was asked for and awaited already.
+	tried := false
 	if o.requeue && !lost && o.msg == "" {
 		// The server goes first (awaited, bounded), so that a later claim of
 		// the run does not meet its removal. When its removal is not
 		// confirmed, the test fails instead, with its cleanup pending.
 		if o.started && !o.removed {
 			pw.phase("remove")
-			o.removed = w.removeServer(ctx, r)
+			o.removed, tried = w.removeServer(ctx, r), true
 		}
 		if !o.started || o.removed {
 			stopHB()
@@ -632,7 +648,7 @@ func (w *TestWorker) execute(ctx context.Context, id uuid.UUID) (requeued bool) 
 	// The server goes whatever happened; the heartbeat runs on while the
 	// removal is awaited, so no reaper takes the run meanwhile.
 	removed := o.removed
-	if o.started && !removed {
+	if o.started && !removed && !tried {
 		pw.phase("remove")
 		removed = w.removeServer(ctx, r)
 	}

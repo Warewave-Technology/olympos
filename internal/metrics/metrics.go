@@ -58,4 +58,9 @@ func init() {
 	Registry.MustRegister(prometheus.NewGoCollector(), prometheus.NewProcessCollector(prometheus.ProcessCollectorOpts{}),
 		AgentsOnline, Tunnels, BackupRuns, BackupDuration, BackupCopies, SchedulerLag, OutboxBacklog, ChangeRequests, AuditRuns, ImageScans,
 		RestoreTestRuns, RestoreTestLastSuccess, RestoreRunnerUp, RestoreTestCleanupPending)
+	// Every result has its series from the start, so that increase() sees
+	// the first of each after a restart.
+	for _, r := range []string{"succeeded", "partly", "failed", "missed", "cancelled"} {
+		RestoreTestRuns.WithLabelValues(r)
+	}
 }

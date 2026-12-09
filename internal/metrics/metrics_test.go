@@ -52,3 +52,30 @@ func TestRestoreTestMetricsRegistered(t *testing.T) {
 	metrics.RestoreTestLastSuccess.DeleteLabelValues("job-a")
 	metrics.RestoreRunnerUp.DeleteLabelValues("runner-a")
 }
+
+// Every result of olympos_restore_test_runs_total is there from the start,
+// at 0: increase() sees the first failed test after a restart.
+func TestRestoreTestRunsPreinitialised(t *testing.T) {
+	mfs, err := metrics.Registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, mf := range mfs {
+		if mf.GetName() != "olympos_restore_test_runs_total" {
+			continue
+		}
+		for _, m := range mf.GetMetric() {
+			for _, l := range m.GetLabel() {
+				if l.GetName() == "result" {
+					seen[l.GetValue()] = true
+				}
+			}
+		}
+	}
+	for _, r := range []string{"succeeded", "partly", "failed", "missed", "cancelled"} {
+		if !seen[r] {
+			t.Errorf("result %q has no series", r)
+		}
+	}
+}
