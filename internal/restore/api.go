@@ -494,6 +494,12 @@ func inspectTarget(ctx context.Context, engine string, ec backup.EngineContext, 
 	if !ok {
 		return nil, nil, nil, errNoInspector
 	}
+	return inspectWith(ctx, insp, engine, ec, databases, timeout)
+}
+
+// inspectWith is inspectTarget with the inspector insp.
+func inspectWith(ctx context.Context, insp TargetInspector, engine string, ec backup.EngineContext, databases []string, timeout time.Duration) (
+	*TargetReport, map[string]string, []string, error) {
 	if timeout <= 0 {
 		timeout = 60 * time.Second
 	}
@@ -560,7 +566,13 @@ func (a *API) refUse(ctx context.Context, sub *authz.Subject, clusterID uuid.UUI
 // ClickHouse from manifest.json in the archive. Errors are already scrubbed
 // by the blob reader.
 func (a *API) backupDatabases(ctx context.Context, engine string, src *backup.RestoreSource) ([]string, map[string]any, error) {
-	rd, err := a.Blobs.ReaderFor(ctx, src.DestinationID)
+	return backupDatabases(ctx, a.Blobs, engine, src)
+}
+
+// backupDatabases is API.backupDatabases on blobs (the test worker reads
+// them too).
+func backupDatabases(ctx context.Context, blobs blob.ReaderResolver, engine string, src *backup.RestoreSource) ([]string, map[string]any, error) {
+	rd, err := blobs.ReaderFor(ctx, src.DestinationID)
 	if err != nil {
 		return nil, nil, err
 	}

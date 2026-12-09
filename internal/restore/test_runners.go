@@ -29,7 +29,7 @@ import (
 // eventCleanupFailed is restore_test.cleanup_failed, which the test worker
 // sends (once per run, with the key <event>:<run id>) when a removal is not
 // confirmed. The Removed hook sends restore_test.cleaned_up only after it.
-const eventCleanupFailed = "restore_test.cleanup_failed"
+const eventCleanupFailed = notify.RestoreTestCleanupFailed
 
 // Runners is how the test worker reaches the restore runners whose streams
 // are on this replica. internal/app implements it over the gateway.
@@ -426,6 +426,11 @@ func (r *runnerRow) room() int64 {
 // Call it in the transaction that books the run (writes runner_id and
 // starting): it locks the runners it considers, so that two placements on
 // this replica, or a placement and a stream moving away, see each other.
+// Commit that transaction before Runners.Start (TestWorker.ClaimTest), and
+// never hold it across Start or any wait: otherwise the runner's reconcile
+// removes the live server (RunningRuns cannot see the uncommitted row), its
+// ServerReady is dropped by the hooks' ownership check, and the runner
+// rows stay locked.
 func pickRunner(ctx context.Context, q store.Querier, r Runners, need int64, perRunner int) (*runnerRow, error) {
 	if perRunner < 1 {
 		perRunner = 1

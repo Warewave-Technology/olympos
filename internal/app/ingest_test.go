@@ -363,3 +363,62 @@ type nopSink struct{}
 func (nopSink) Put(context.Context, string, io.Reader) (ingest.ObjectRecord, error) {
 	return ingest.ObjectRecord{}, nil
 }
+
+// A restore test server trusts the ingest endpoint as the agent install
+// says ClickHouse must (docs/install.md › ClickHouse trusts the endpoint):
+// the internal CA for its certificate; with certificate files, the issuers
+// the file holds after the leaf, or the leaf itself when it is self-signed;
+// nothing for a plain-HTTP endpoint or one that is off.
+func TestRestoreTestIngestCA(t *testing.T) {
+	d := ingestDeps(t)
+	ca, err := d.restoreTestIngestCA()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := pem.Decode(ca); b == nil || !bytesEqual(b.Bytes, d.CA.Cert.Raw) {
+		t.Fatalf("internal CA: %q", ca)
+	}
+
+	dir := t.TempDir()
+	selfSigned(t, dir, "olympos-ingest.test")
+	d.Cfg.Ingest.TLSCertFile, d.Cfg.Ingest.TLSKeyFile = filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key")
+	leaf, _ := os.ReadFile(d.Cfg.Ingest.TLSCertFile)
+	if ca, err := d.restoreTestIngestCA(); err != nil || string(ca) != string(leaf) {
+		t.Fatalf("self-signed file: %q %v", ca, err)
+	}
+
+	// A leaf issued by an intermediate, which the file holds after it.
+	issuerKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	issuerTmpl := &x509.Certificate{SerialNumber: big.NewInt(7), Subject: pkix.Name{CommonName: "Example Issuing CA"},
+		NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true,
+		KeyUsage: x509.KeyUsageCertSign}
+	issuerDER, _ := x509.CreateCertificate(rand.Reader, issuerTmpl, issuerTmpl, &issuerKey.PublicKey, issuerKey)
+	issuer, _ := x509.ParseCertificate(issuerDER)
+	leafKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	leafDER, _ := x509.CreateCertificate(rand.Reader, &x509.Certificate{SerialNumber: big.NewInt(8), Subject: pkix.Name{CommonName: "olympos-ingest.test"},
+		DNSNames: []string{"olympos-ingest.test"}, NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour)},
+		issuer, &leafKey.PublicKey, issuerKey)
+	chain := append(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER}), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: issuerDER})...)
+	if err := os.WriteFile(d.Cfg.Ingest.TLSCertFile, chain, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ca, err := d.restoreTestIngestCA(); err != nil || string(ca) != string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: issuerDER})) {
+		t.Fatalf("chain file: %q %v", ca, err)
+	}
+	// The leaf alone, from a CA the image trusts already: nothing to add.
+	if err := os.WriteFile(d.Cfg.Ingest.TLSCertFile, chain[:len(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER}))], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ca, err := d.restoreTestIngestCA(); err != nil || ca != nil {
+		t.Fatalf("leaf only: %q %v", ca, err)
+	}
+
+	for _, url := range []string{"http://olympos-ingest.test:9444", ""} {
+		d.Cfg.Ingest.URL = url
+		if ca, err := d.restoreTestIngestCA(); err != nil || ca != nil {
+			t.Fatalf("%q: %q %v", url, ca, err)
+		}
+	}
+}
+
+func bytesEqual(a, b []byte) bool { return string(a) == string(b) }
