@@ -27,6 +27,9 @@ server: ""
 #   # The part of the VM's memory and CPUs the restored servers may use
 #   # together (above 0, at most 1).
 #   share: 0.75
+#   # What a database container may write outside its volume (its writable
+#   # layer), in bytes: an XFS project quota on Docker's data root.
+#   rootfsBytes: 2147483648
 
 # Where a restored ClickHouse reaches the Olympos ingest endpoint; both
 # keys are needed together.

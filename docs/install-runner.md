@@ -36,8 +36,8 @@ Because of this, give the runner **a VM of its own that runs nothing else**, wit
 |---|---|
 | **VM** | Linux, amd64 or arm64, with systemd. Ubuntu 24.04 or Debian 12 (`.deb`), Rocky or Alma 9 (`.rpm`). The runner may use at most 75% of the VM's memory and CPUs for all the servers together (`limits.share`), so size the VM for your largest restore plus that margin. |
 | **Docker Engine** | Installed from your distribution or Docker's repository, with **user namespace remapping**: `"userns-remap": "default"` in `/etc/docker/daemon.json` ([how](#user-namespace-remapping)). Without it the runner refuses to start a server (`docker_not_isolated`): a container's root would be the VM's root. |
-| **XFS data root** | **Docker's data root (`/var/lib/docker`) on an XFS filesystem mounted with `pquota`.** The disk bound of a run is an XFS project quota that Docker applies to the run's volume. Any other filesystem gives no bound, and the runner refuses to start a server (`docker_no_quota`). [Set it up once](#the-docker-data-root-on-xfs-with-pquota) before you start the runner. |
-| **Data disk** | A disk of its own for the data root, **encrypted at rest** (Azure disk encryption, LUKS or what your platform offers), with room for your largest backup after restore, plus the images and 1 GiB. A start fails with `no_space` when the free space is less than the run's disk limit plus 1 GiB. |
+| **XFS data root** | **Docker's data root (`/var/lib/docker`) on an XFS filesystem mounted with `pquota`.** The disk bound of a run is XFS project quotas that Docker applies: to the run's volume (the run's disk limit) and to the database container's writable layer (`limits.rootfsBytes`, 2 GiB by default). The containers' logs are bounded too (Docker's `local` driver, 3 files of 10 MB). Any other filesystem gives no bound, and the runner refuses to start a server (`docker_no_quota`). [Set it up once](#the-docker-data-root-on-xfs-with-pquota) before you start the runner. |
+| **Data disk** | A disk of its own for the data root, **encrypted at rest** (Azure disk encryption, LUKS or what your platform offers), with room for your largest backup after restore, plus the images, `limits.rootfsBytes` and 1 GiB. A start fails with `no_space` when the free space is less than the run's disk limit plus 1 GiB. |
 | **`acl` package** | The runner runs `setfacl` on its run directories. The package depends on it. |
 | **Network** | Outbound only, see the table below. No inbound port. |
 | **Nothing else** | Do not run other workloads, shared users or other services on the VM. Whoever can use the Docker socket is root on it. |
@@ -216,6 +216,7 @@ change: `sudo systemctl restart olympos-runner`.
 | `identityDir` | path | `/var/lib/olympos-runner/identity` | Holds `identity.pem`. |
 | `dockerSocket` | path | `/var/run/docker.sock` | The Docker Engine API socket. |
 | `limits.share` | number, above 0 and at most 1 | `0.75` | The part of the VM's memory and CPUs that all the servers together may use. A start asking for more is refused. |
+| `limits.rootfsBytes` | integer, above 0 | `2147483648` (2 GiB) | What a database container may write outside its volume (its writable layer: temporary files, anything the image writes to `/`). An XFS project quota on Docker's data root; a write past it fails with *No space left on device*. |
 | `ingest.host` | string | — | Where a restored **native** ClickHouse reaches Olympos's ingest endpoint: a host name (not an IP address). Set it together with `ingest.port`. |
 | `ingest.port` | integer, 1 to 65535 | — | The ingest endpoint's port (`9444` by default on the server). Not one of ClickHouse's own ports. |
 

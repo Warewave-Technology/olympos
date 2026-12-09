@@ -11,7 +11,9 @@ All notable changes to this project are documented here. The format follows
   runners* adds a VM with Docker that starts a throwaway PostgreSQL or ClickHouse server on request and removes
   it afterwards. The runner (`olympos-runner`) only dials out to the gateway, with an identity of its own, and
   refuses to start a server unless Docker remaps users (`userns-remap`) and its data root is on XFS with
-  `pquota`, which bounds each run's disk. A restored server has no network, the admin password is sealed to the
+  `pquota`, which bounds each run's disk: the run's volume by its disk limit, the database container's writable
+  layer by the new `runner.yaml` key `limits.rootfsBytes` (2 GiB by default), and both containers' logs by
+  Docker's `local` driver (3 files of 10 MB). A restored server has no network, the admin password is sealed to the
   runner's stream and enforced inside the container, and only an admin may add, revoke or delete a runner or
   approve an image. New events `restore_runner.offline`, `restore_runner.online` and
   `restore_runner.duplicate_connection`, the setting `restoreRunners.offlineAlertAfter` and the endpoints under

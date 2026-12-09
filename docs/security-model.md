@@ -380,8 +380,11 @@ storage credential, a cluster credential or a Key Vault credential.
   75% of the VM's by default, `limits.share`), no Docker socket, and no host path except its volume and its
   secrets directory (read-only). **User namespace remapping** is required: the runner refuses to start a server
   unless Docker reports `name=userns` (`docker_not_isolated`), so the container's root is an unprivileged user
-  on the VM. **The disk is bounded** by an XFS project quota on the run's volume, which the runner proves with
-  a self-test before it takes a run (`docker_no_quota`). The only way into the database is the **relay**, a
+  on the VM. **The disk is bounded** by XFS project quotas on Docker's data root: the run's volume has the
+  run's disk limit, the database container's writable layer (what it writes outside the volume) has
+  `limits.rootfsBytes` of `runner.yaml` (2 GiB by default), and both containers log through Docker's `local`
+  driver, at most 3 files of 10 MB each (ClickHouse logs to the console only). The runner proves the volume
+  quota with a self-test before it takes a run (`docker_no_quota`). The only way into the database is the **relay**, a
   second container in the same network namespace with no capabilities, a read-only root and no mount but the
   runner binary (read-only) and the run's socket directory: it passes the bytes of Olympos's tunnel to the database over a Unix socket whose directory only
   the runner and the remapped container root can enter. Images are pulled **by digest**.
