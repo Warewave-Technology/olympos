@@ -241,6 +241,22 @@ type RestoreItem struct {
 	// TableResultsTruncated counts those left out of the list.
 	TableResults          []TableResult `json:"table_results,omitempty"`
 	TableResultsTruncated int           `json:"table_results_truncated,omitempty"`
+	// Checked is what the check after a restore test counted of all the
+	// item's relations (RestoreChecker; TableResults may be capped); nil
+	// when no check ran. Not stored.
+	Checked *CheckCounts `json:"-"`
+}
+
+// CheckCounts is what RestoreChecker counted of one database's relations.
+type CheckCounts struct {
+	// ToRead are the relations that hold rows to read: the entries of the
+	// table of contents, the ones it did not keep included, but foreign
+	// tables and materialized views that were not populated.
+	ToRead int
+	// Read were counted. TimeUp were not read because the test's time ran
+	// out; Ambiguous because their name is ambiguous in the table of
+	// contents.
+	Read, TimeUp, Ambiguous int
 }
 
 // TableResult is what a restore, or the check after it, found for one

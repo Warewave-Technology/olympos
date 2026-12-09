@@ -77,14 +77,19 @@ func firstLine(s string) string {
 //     deadline, also on a database whose restore stopped early: what is
 //     missing there is reported, not failed. A table that cannot be read
 //     fails the test; relations the table of contents did not keep
-//     (RestoreTOC.TooMany, TooLong) make it partly tested.
+//     (RestoreTOC.TooMany, TooLong) or whose name is ambiguous there make
+//     it partly tested. A database with tables of which none was read,
+//     one the restore never reached included, was not tested: that fails
+//     the test, with what stopped it (ruling P22). A table not read
+//     because the time ran out fails it as "took longer than" the maximum
+//     duration (ruling P23).
 //   - ClickHouse: the restore compared the rows; a mismatch fails the test.
 //   - A restore that left out every table fails the test.
 func (w *TestWorker) checkRestored(ctx context.Context, r *testRun, restorer backup.Restorer, ec backup.EngineContext, res *backup.RestoreResult,
 	restoreErr string, tr *backup.SecretScrubber) (msg, partly string) {
-	var failures, partial []string
+	var failures, partial, untested []string
 	kinds := map[notTestable]bool{}
-	stopped := map[string]bool{} // databases whose restore stopped on what this test cannot test
+	stopped := map[string]notTestable{} // databases whose restore stopped on what this test cannot test
 	failed := map[string]bool{}
 	hard := false
 	if restoreErr != "" {
@@ -102,7 +107,7 @@ func (w *TestWorker) checkRestored(ctx context.Context, r *testRun, restorer bac
 		}
 		if k := notTestableKind(it.Error); k != testable {
 			kinds[k] = true
-			stopped[it.Name] = true
+			stopped[it.Name] = k
 			partial = append(partial, it.Name+": "+firstLine(it.Error))
 		} else {
 			failed[it.Name] = true
@@ -110,13 +115,21 @@ func (w *TestWorker) checkRestored(ctx context.Context, r *testRun, restorer bac
 		}
 	}
 
+	timeUp := false
 	if r.engine == "postgresql" && !hard {
 		checker, ok := restorer.(backup.RestoreChecker)
-		var dbs []string
+		var dbs, skipped []string
 		for _, it := range res.Items {
-			if it.Status == "succeeded" || stopped[it.Name] {
+			_, stop := stopped[it.Name]
+			switch {
+			case it.Status == "succeeded" || stop:
 				dbs = append(dbs, it.Name)
+			case it.Status == "skipped" && tocHoldsRows(res.TOC[it.Name]):
+				skipped = append(skipped, it.Name)
 			}
+		}
+		if len(skipped) > 0 {
+			untested = append(untested, fmt.Sprintf("nothing in %s could be tested: the restore stopped before it", strings.Join(skipped, ", ")))
 		}
 		switch {
 		case !ok:
@@ -135,6 +148,31 @@ func (w *TestWorker) checkRestored(ctx context.Context, r *testRun, restorer bac
 				}
 			}
 		}
+		for _, it := range res.Items {
+			c := it.Checked
+			if c == nil {
+				continue
+			}
+			if c.TimeUp > 0 {
+				timeUp = true
+			}
+			if c.Ambiguous > 0 && c.Read > 0 {
+				partial = append(partial, fmt.Sprintf("%s: %d tables not read (their names are ambiguous in the dump's table of contents)",
+					it.Name, c.Ambiguous))
+			}
+			if c.ToRead == 0 || c.Read > 0 || c.TimeUp > 0 {
+				continue
+			}
+			switch k, stop := stopped[it.Name]; {
+			case stop:
+				untested = append(untested, fmt.Sprintf("nothing in %s could be tested: %s; %s", it.Name, firstLine(it.Error), notTestableHint(k)))
+			case !failed[it.Name] && it.Status != "failed":
+				untested = append(untested, fmt.Sprintf("nothing in %s could be tested: none of its %d tables was read", it.Name, c.ToRead))
+			}
+		}
+	}
+	if timeUp {
+		return "took longer than " + r.maxDuration().String(), ""
 	}
 
 	total, leftOut := 0, 0
@@ -149,8 +187,9 @@ func (w *TestWorker) checkRestored(ctx context.Context, r *testRun, restorer bac
 				bad++
 			}
 		}
+		_, stop := stopped[it.Name]
 		switch {
-		case bad > 0 && stopped[it.Name]:
+		case bad > 0 && stop:
 			partial = append(partial, fmt.Sprintf("%s: %d tables are not on the test server (its restore stopped early)", it.Name, bad))
 		case bad > 0 && !failed[it.Name]:
 			failures = append(failures, fmt.Sprintf("the check failed for %s: %d tables could not be read or do not match the backup", it.Name, bad))
@@ -159,26 +198,46 @@ func (w *TestWorker) checkRestored(ctx context.Context, r *testRun, restorer bac
 	if total > 0 && total == leftOut {
 		failures = append(failures, "the restore left out every table")
 	}
-	if len(failures) > 0 {
+	if kinds[notTestableImage] {
+		res.Notes = append(res.Notes, "What this image lacks (an extension or a locale) was not tested; "+notTestableHint(notTestableImage)+".")
+	}
+	if kinds[notTestableSuperuser] {
+		res.Notes = append(res.Notes, "The test user is not a superuser and may not create that extension; "+notTestableHint(notTestableSuperuser)+".")
+	}
+	if failures = append(untested, failures...); len(failures) > 0 {
 		return strings.Join(failures, "; "), ""
 	}
 	if len(partial) > 0 {
 		partly = "partly tested: " + strings.Join(partial, "; ")
-		note := "Partly tested: " + strings.Join(partial, "; ") + "."
-		if kinds[notTestableImage] {
-			note += " What this image lacks (an extension or a locale) was not tested; approve an image that has it (Settings › Restore runners)."
-		}
-		if kinds[notTestableSuperuser] {
-			note += " The test user is not a superuser and may not create that extension; turn on as_superuser (Test as superuser) in the " +
-				"job's restore test option to test it."
-		}
-		res.Notes = append(res.Notes, note)
+		res.Notes = append(res.Notes, "Partly tested: "+strings.Join(partial, "; ")+".")
 	}
 	return "", partly
 }
 
+// notTestableHint is what to do to test what a test server could not.
+func notTestableHint(k notTestable) string {
+	if k == notTestableSuperuser {
+		return "turn on as_superuser (Test as superuser) in the job's restore test option to test it"
+	}
+	return "approve an image that has it (Settings › Restore runners)"
+}
+
+// tocHoldsRows reports whether a database's table of contents lists a
+// relation that holds rows (anything but a foreign table).
+func tocHoldsRows(toc backup.RestoreTOC) bool {
+	if toc.TooMany+toc.TooLong > 0 {
+		return true
+	}
+	for _, e := range toc.Entries {
+		if !strings.HasPrefix(e, "FOREIGN TABLE ") {
+			return true
+		}
+	}
+	return false
+}
+
 // mergeChecks puts the check's items into the restore's, by database: the
-// check's tables, rows and table results replace the restore's counts, its
+// check's tables, rows, table results and counts replace the restore's, its
 // notes are added, and a database the check failed is failed.
 func mergeChecks(res *backup.RestoreResult, items []backup.RestoreItem, tr *backup.SecretScrubber) {
 	at := map[string]int{}
@@ -197,7 +256,7 @@ func mergeChecks(res *backup.RestoreResult, items []backup.RestoreItem, tr *back
 			continue
 		}
 		it := &res.Items[i]
-		it.Tables, it.Rows, it.TableResults, it.TableResultsTruncated = c.Tables, c.Rows, c.TableResults, c.TableResultsTruncated
+		it.Tables, it.Rows, it.TableResults, it.TableResultsTruncated, it.Checked = c.Tables, c.Rows, c.TableResults, c.TableResultsTruncated, c.Checked
 		it.Skipped = append(it.Skipped, c.Skipped...)
 		if c.Status == "failed" {
 			if it.Status == "failed" && it.Error != "" {

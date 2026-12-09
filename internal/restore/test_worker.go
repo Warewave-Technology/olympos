@@ -671,8 +671,11 @@ func (w *TestWorker) execute(ctx context.Context, id uuid.UUID) (requeued bool) 
 }
 
 // classifyOutcome is the failure Execute records for perform's msg ("":
-// passed). The maximum duration fails the test whatever perform found (the
-// checks it cut short pass nothing). After the server started, a runner
+// passed). The maximum duration fails a test that perform reported failed
+// (what it cut short passes nothing); a test whose checks all finished
+// passed, even when the deadline fired since (a table the checks did not
+// read for lack of time already failed it in checkRestored). After the
+// server started, a runner
 // that went away (the heartbeat's check, or a tunnel that could not be
 // opened to, or ended under the restore of, a runner no longer connected:
 // lostConnection) is "interrupted: the runner went away"; a lease expiry
@@ -681,9 +684,11 @@ func (w *TestWorker) execute(ctx context.Context, id uuid.UUID) (requeued bool) 
 func classifyOutcome(msg string, started bool, cause error, connected, shuttingDown bool, maxDuration time.Duration) string {
 	var lease *leaseExpired
 	switch {
+	case msg == "":
+		return ""
 	case errors.Is(cause, errTookTooLong):
 		return "took longer than " + maxDuration.String()
-	case msg == "" || !started:
+	case !started:
 		return msg
 	case errors.Is(cause, errRunnerLost):
 		return testRunnerLostMessage

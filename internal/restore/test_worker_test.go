@@ -227,6 +227,14 @@ type fakeTestEngine struct {
 	tocTooMany       int
 	leftOut          bool
 	nativeBeforeData bool
+	// check is what the check finds besides public.orders, read: ""
+	// nothing more; "missing" orders is not there (nothing read);
+	// "timeup" public.customers not read, the time ran out; "ambiguous"
+	// public.customers not read, its name ambiguous.
+	check string
+	// stopFirst makes only the first database fail with itemError; the
+	// others are skipped, as pg_restore's first failure ends a restore.
+	stopFirst bool
 }
 
 func (e *fakeTestEngine) InspectRestoreTarget(ctx context.Context, ec backup.EngineContext, databases []string) (*TargetReport, error) {
@@ -269,7 +277,16 @@ func (e *fakeTestEngine) Restore(ctx context.Context, rc backup.RestoreContext) 
 			return res, ctx.Err()
 		}
 	}
-	for _, db := range rc.Databases {
+	e.mu.Lock()
+	stopFirst := e.stopFirst
+	e.mu.Unlock()
+	for i, db := range rc.Databases {
+		res.TOC[db] = backup.RestoreTOC{Entries: []string{"TABLE public orders olympos_test"}, TooMany: e.tocTooMany}
+		if stopFirst && i > 0 {
+			res.Items = append(res.Items, backup.RestoreItem{Name: db, Status: "skipped", Error: "not restored: the restore stopped after " +
+				rc.Databases[0] + " failed"})
+			continue
+		}
 		res.Created = append(res.Created, db)
 		rc.Progress(backup.Progress{Phase: "restore", Database: db, Created: append([]string{}, res.Created...)})
 		it := backup.RestoreItem{Name: db, Status: "succeeded", Tables: 1}
@@ -281,7 +298,6 @@ func (e *fakeTestEngine) Restore(ctx context.Context, rc backup.RestoreContext) 
 			res.Notes = append(res.Notes, "note "+leak)
 		}
 		res.Items = append(res.Items, it)
-		res.TOC[db] = backup.RestoreTOC{Entries: []string{"TABLE public orders olympos_test"}, TooMany: e.tocTooMany}
 	}
 	if restoreErr != "" {
 		return res, errors.New(restoreErr + leak)
@@ -294,17 +310,37 @@ func (e *fakeTestEngine) CheckRestored(ctx context.Context, ec backup.EngineCont
 	e.mu.Lock()
 	e.checks = append(e.checks, append([]string{}, databases...))
 	e.deadlines = append(e.deadlines, deadline)
-	leak, leftOut := e.leak, e.leftOut
+	leak, leftOut, check := e.leak, e.leftOut, e.check
 	e.mu.Unlock()
 	var items []backup.RestoreItem
 	for _, db := range databases {
 		rows := int64(3)
-		items = append(items, backup.RestoreItem{Name: db, Status: "succeeded", Tables: 1, Rows: rows,
+		it := backup.RestoreItem{Name: db, Status: "succeeded", Tables: 1, Rows: rows,
 			TableResults: []backup.TableResult{{Name: "public.orders", Kind: backup.TableKindTable, RowsRestored: &rows,
-				Status: backup.TableRead, Reason: strings.TrimSpace("counted " + leak)}}})
+				Status: backup.TableRead, Reason: strings.TrimSpace("counted " + leak)}},
+			Checked: &backup.CheckCounts{ToRead: 1, Read: 1}}
 		if leftOut {
-			items[len(items)-1].TableResults[0].Status = backup.TableLeftOut
+			it.TableResults[0].Status = backup.TableLeftOut
 		}
+		switch check {
+		case "missing":
+			it.Status, it.Error, it.Rows = "failed", "1 of 1 tables unreadable", 0
+			it.TableResults[0] = backup.TableResult{Name: "public.orders", Kind: backup.TableKindTable, Status: backup.TableUnreadable,
+				Reason: "not on the test server"}
+			it.Checked.Read = 0
+		case "timeup", "ambiguous":
+			reason := "not read: the test ran out of time"
+			if check == "ambiguous" {
+				reason = "ambiguous name in the table of contents: not read"
+				it.Checked.Ambiguous = 1
+			} else {
+				it.Checked.TimeUp = 1
+			}
+			it.Tables, it.Checked.ToRead = 2, 2
+			it.TableResults = append(it.TableResults, backup.TableResult{Name: "public.customers", Kind: backup.TableKindTable,
+				Status: backup.TableNotRead, Reason: reason})
+		}
+		items = append(items, it)
 	}
 	return items, nil
 }
@@ -1398,7 +1434,10 @@ func TestOutcomeClassification(t *testing.T) {
 			true, nil, false, false, testRunnerLostMessage},
 		{"a lost connection with the runner still there stays", "the restore failed for big: server closed the connection unexpectedly", true, nil, true, false,
 			"the restore failed for big: server closed the connection unexpectedly"},
-		{"the maximum duration, also when the checks ran out of time", "", true, errTookTooLong, true, false, "took longer than 1h0m0s"},
+		// Final review: the checks all finished, then the deadline fired
+		// before the outcome was classified. A table the checks did not read
+		// for lack of time fails in checkRestored (ruling P23).
+		{"checks that finished just before the deadline pass", "", true, errTookTooLong, true, false, ""},
 		{"the maximum duration", "the restore was stopped", true, errTookTooLong, true, false, "took longer than 1h0m0s"},
 		{"this server stops", "the restore was stopped", true, context.Canceled, true, true, testInterruptedMessage},
 	} {
@@ -1555,5 +1594,92 @@ func TestClaimCancelsTestsOfGoneJobs(t *testing.T) {
 				t.Fatalf("%d StartServers", n)
 			}
 		})
+	}
+}
+
+// ---------------------------------------------------------------- fix wave
+
+// resultOf is the stored result of a run.
+func (e *workerEnv) resultOf(run uuid.UUID) backup.RestoreResult {
+	e.t.Helper()
+	var raw []byte
+	e.scan(&raw, `SELECT result FROM restore_test_runs WHERE id = $1`, run)
+	var res backup.RestoreResult
+	if err := json.Unmarshal(raw, &res); err != nil {
+		e.t.Fatalf("result %s: %v", raw, err)
+	}
+	return res
+}
+
+// Ruling P22: a PostgreSQL database with tables of which none was read
+// was not tested: the test fails, with what stopped it and what to do,
+// whatever this test server cannot test. A partly tested run still read a
+// table of every database (TestPartlyTested).
+func TestNothingTestedFails(t *testing.T) {
+	for _, c := range []struct {
+		name, itemError, hint string
+	}{
+		{"an extension the image lacks", `pg_restore: error: could not execute query: ERROR:  extension "postgis" is not available`,
+			"approve an image that has it"},
+		{"an extension the test user may not create",
+			`pg_restore: error: could not execute query: ERROR:  permission denied to create extension "pg_stat_statements"`, "as_superuser"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newWorkerEnv(t)
+			e.backupOf([]byte("pg-dump-bytes"), "", "shop")
+			e.engine.itemError, e.engine.check = c.itemError, "missing"
+			run := e.queue()
+			e.claimAndRun(run)
+			st, _, msg, partly := e.status(run)
+			if st != "failed" || partly || !strings.Contains(msg, "nothing in shop could be tested") || !strings.Contains(msg, c.hint) {
+				t.Fatalf("%s partly=%v %q", st, partly, msg)
+			}
+			if n := e.outboxCount(notify.RestoreTestFailed, notify.RestoreTestFailed+":"+run.String()); n != 1 {
+				t.Fatalf("%d restore_test.failed", n)
+			}
+		})
+	}
+	// A database the restore never reached (pg_restore's first failure ends
+	// the restore) was not tested either.
+	t.Run("a database after the one that stopped", func(t *testing.T) {
+		e := newWorkerEnv(t)
+		e.backupOf([]byte("pg-dump-bytes"), "", "shop", "crm")
+		e.engine.itemError, e.engine.stopFirst = `pg_restore: error: could not execute query: ERROR:  extension "postgis" is not available`, true
+		run := e.queue()
+		e.claimAndRun(run)
+		st, _, msg, partly := e.status(run)
+		if st != "failed" || partly || !strings.Contains(msg, "nothing in crm could be tested") || strings.Contains(msg, "nothing in shop") {
+			t.Fatalf("%s partly=%v %q", st, partly, msg)
+		}
+	})
+}
+
+// Ruling P23: a table the check did not read because the time ran out
+// fails the test as the maximum duration does, from the table results
+// alone (the PostgreSQL check stops by the wall clock and the server's
+// statement_timeout, which can come before the test's own deadline).
+func TestTimeUpTableFails(t *testing.T) {
+	e := newWorkerEnv(t)
+	e.backupOf([]byte("pg-dump-bytes"), "", "shop")
+	e.engine.check = "timeup"
+	run := e.queue()
+	e.claimAndRun(run)
+	st, _, msg, partly := e.status(run)
+	if st != "failed" || partly || msg != "took longer than 6h0m0s" {
+		t.Fatalf("%s partly=%v %q", st, partly, msg)
+	}
+}
+
+// Minor 6: a table not read because its name is ambiguous in the table of
+// contents makes the test partly tested, not a plain pass.
+func TestAmbiguousTablePartlyTested(t *testing.T) {
+	e := newWorkerEnv(t)
+	e.backupOf([]byte("pg-dump-bytes"), "", "shop")
+	e.engine.check = "ambiguous"
+	run := e.queue()
+	e.claimAndRun(run)
+	st, _, msg, partly := e.status(run)
+	if st != "succeeded" || !partly || !strings.Contains(msg, "ambiguous") {
+		t.Fatalf("%s partly=%v %q", st, partly, msg)
 	}
 }

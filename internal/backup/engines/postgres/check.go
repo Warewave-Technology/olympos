@@ -59,14 +59,17 @@ var relationKinds = map[string]string{
 // relation matches is unreadable; one that more than one relation matches,
 // or whose relation matches another entry too, is ambiguous and not read.
 // Tables, partitioned tables and materialized views are counted with
-// SELECT count(*) until deadline (after it they are not read); foreign
-// tables are listed, not read; a table whose row-level security applies to
-// the connected role (enabled and the role is not its owner, or forced; not
-// for a superuser or a role with BYPASSRLS) is marked, as its count may
-// leave rows out; a count that fails is unreadable. The entries the table
+// SELECT count(*) until deadline: after it, or when the server ended the
+// count at it, they are not read (all of them when the connection or the
+// listing ran into it). Foreign tables are listed, not read; a table whose
+// row-level security applies to the connected role (enabled and the role
+// is not its owner, or forced; not for a superuser or a role with
+// BYPASSRLS) is marked, as its count may leave rows out; a count that
+// fails is unreadable. The entries the table
 // of contents did not keep are counted in Tables and TableResultsTruncated
-// and named in Skipped. The session is read-only and its statements end at
-// deadline. Nothing is written.
+// and named in Skipped. Each item's Checked counts what was read, and
+// what was not and why, over all of its relations. The session is
+// read-only and its statements end at deadline. Nothing is written.
 func (e *Engine) CheckRestored(ctx context.Context, ec backup.EngineContext, databases []string, toc map[string]backup.RestoreTOC,
 	deadline time.Time) (_ []backup.RestoreItem, err error) {
 	cred, err := ec.Credential(ctx)
@@ -133,11 +136,23 @@ func (s *session) checkRestoredDatabase(ctx context.Context, db string, toc back
 	}
 	finish := func() backup.RestoreItem {
 		unreadable := 0
+		counts := &backup.CheckCounts{ToRead: notKept}
 		for _, r := range item.TableResults {
-			if r.Status == backup.TableUnreadable {
+			switch {
+			case r.Status == backup.TableUnreadable:
 				unreadable++
+			case r.Status == backup.TableRead:
+				counts.Read++
+			case r.Reason == reasonTimeUp:
+				counts.TimeUp++
+			case r.Reason == reasonAmbiguous:
+				counts.Ambiguous++
+			}
+			if r.Kind != backup.TableKindForeign && r.Reason != reasonNotPopulated {
+				counts.ToRead++
 			}
 		}
+		item.Checked = counts
 		if unreadable > 0 && item.Error == "" {
 			item.Status, item.Error = "failed", fmt.Sprintf("%d of %d tables unreadable", unreadable, item.Tables)
 		}
@@ -166,6 +181,10 @@ func (s *session) checkRestoredDatabase(ctx context.Context, db string, toc back
 	timeUp := func() bool { return ctx.Err() != nil }
 
 	c, err := s.connect(ctx, db)
+	if err != nil && timeUp() {
+		all(backup.TableNotRead, reasonTimeUp)
+		return finish()
+	}
 	if err != nil {
 		all(backup.TableUnreadable, "the check could not connect to the database")
 		item.Status, item.Error = "failed", "connect: "+err.Error()
@@ -186,7 +205,7 @@ func (s *session) checkRestoredDatabase(ctx context.Context, db string, toc back
 	}
 	rels, bypass, err := checkRelations(ctx, c, entries)
 	if err != nil {
-		if timeUp() {
+		if timeUp() || isStatementTimeout(err) {
 			all(backup.TableNotRead, reasonTimeUp)
 			return finish()
 		}

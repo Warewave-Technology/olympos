@@ -692,6 +692,11 @@ func TestCheckRestored(t *testing.T) {
 	if it.Status != "failed" || it.Tables != 12 || it.Rows != 11 || it.Error != "2 of 12 tables unreadable" || it.TableResultsTruncated != 0 {
 		t.Fatalf("item: %+v", it)
 	}
+	// The counts the test's verdict uses: every entry but the foreign
+	// table holds rows to read.
+	if c := it.Checked; c == nil || *c != (backup.CheckCounts{ToRead: 11, Read: 7, Ambiguous: 2}) {
+		t.Fatalf("counts: %+v", c)
+	}
 	// A superuser is not subject to row-level security.
 	it = check(t, "postgres", superPW, map[string]want{
 		"public.t":        {backup.TableKindTable, backup.TableRead, 3, ""},
@@ -731,6 +736,9 @@ func TestCheckRestored(t *testing.T) {
 			t.Errorf("after the deadline: %+v", r)
 		}
 	}
+	if c := items[0].Checked; c == nil || *c != (backup.CheckCounts{ToRead: 11, TimeUp: 12}) {
+		t.Fatalf("after the deadline: counts %+v", c)
+	}
 	// A table of contents that kept fewer entries than the dump has: the
 	// others are counted as tables and as results left out, and named.
 	items, err = e.CheckRestored(ctx, ectx, []string{"checked"}, map[string]backup.RestoreTOC{"checked": {
@@ -744,6 +752,9 @@ func TestCheckRestored(t *testing.T) {
 		!strings.Contains(skipped, "5 relations not checked: more than 4096 in the dump's table of contents") ||
 		!strings.Contains(skipped, "1 relations not checked: an entry longer than 256 bytes in the dump's table of contents") {
 		t.Fatalf("capped: %+v", it)
+	}
+	if c := it.Checked; c == nil || *c != (backup.CheckCounts{ToRead: 7, Read: 1}) {
+		t.Fatalf("capped: counts %+v", c)
 	}
 
 	b, _ := json.Marshal(items)
