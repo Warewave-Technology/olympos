@@ -144,9 +144,23 @@ track of it by name, so a name that was used before silently gets no quota. The 
 You need the **admin** role with scope *all*.
 
 1. Open *Settings › Restore runners* and choose **Add runner**.
+
+   ![Settings › Restore runners with no runner yet](images/runners-01-empty.png)
+
 2. Give it a name: lowercase letters, digits and dashes, for example `runner-weu-1`.
 3. Olympos shows the **install command** once. It holds a one-time install token (it works once and expires in an
    hour), so copy it now. The runner is listed as **Pending** until it connects.
+
+   ![The install command of a new runner (the token is masked here)](images/runners-02-install-command.png)
+
+   ![The runner is Pending until it connects](images/runners-03-pending.png)
+
+Once the runner is enrolled and started ([§4](#4-install-the-package-and-enroll)), it shows as **Online** with its
+architecture, Docker version, CPUs, memory and free disk. A warning badge next to *Online* names a missing isolation
+prerequisite (user namespace remapping, or a disk quota that does not work); without one, as here, the runner is
+ready for tests.
+
+![An online runner](images/runners-04-online.png)
 
 The command's first line installs the `.deb` (`sudo apt install ./olympos-runner_…deb`). On an RPM system (Rocky,
 Alma) install the `.rpm` instead, with `sudo dnf install ./olympos-runner-….rpm`, and run the second line as shown.
