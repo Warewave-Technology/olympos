@@ -379,6 +379,12 @@ func TestPickRunnerBooksEstimates(t *testing.T) {
 	if got, err := pickRunner(ctx, f.db, runners, diskNeed(300*gib), 2); err != nil || got.ID != r {
 		t.Fatalf("after the first: %+v %v", got, err)
 	}
+	// A small test books the server's own disk, as its quota is.
+	small := f.testRun(f.otherJob("pg-3"), "queued", nil, 1000)
+	f.exec(`UPDATE restore_test_runs SET status = 'starting', runner_id = $2 WHERE id = $1`, small, r)
+	if got, err := pickRunner(ctx, f.db, runners, gib, 2); err != nil || got.Booked != diskNeed(1000) || got.Booked != gib {
+		t.Fatalf("a small test's booking: %+v %v", got, err)
+	}
 	_ = second
 }
 

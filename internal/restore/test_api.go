@@ -268,9 +268,16 @@ func (a *API) getTestRun(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, run)
 }
 
+// minTestDisk is the smallest disk quota of a test server: the empty
+// server's own files (PostgreSQL's initdb and WAL, ClickHouse's system
+// tables and Keeper logs), which the estimate of a small backup does not
+// cover. Found in the lab: a test of a 10 KB dump got a 48 KB volume, and
+// the server could not even initialize its data directory.
+const minTestDisk = 1 << 30
+
 // diskNeed is the disk quota of a test with this estimate: the estimate +
-// 10%.
-func diskNeed(estimate int64) int64 { return estimate + estimate/10 }
+// 10%, and at least minTestDisk.
+func diskNeed(estimate int64) int64 { return max(estimate+estimate/10, minTestDisk) }
 
 // Fit says whether a job's latest backup fits on a restore runner, without
 // naming runners (the runner list is admin-only).

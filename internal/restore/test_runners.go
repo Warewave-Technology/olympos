@@ -399,7 +399,7 @@ type runnerRow struct {
 	CapDiskBytes   *int64
 	CapMemoryBytes *int64
 	// Running counts its starting and running tests; Booked is their disk
-	// (each one's estimate + 10%, the quota it got).
+	// (each one's diskNeed, the quota it got).
 	Running int
 	Booked  int64
 }
@@ -475,10 +475,10 @@ func pickRunner(ctx context.Context, q store.Querier, r Runners, need int64, per
 		ids = append(ids, c.ID)
 	}
 	rows, err = q.Query(ctx, `SELECT runner_id, count(*) FILTER (WHERE status IN ('starting', 'running')),
-			COALESCE(sum(estimate_bytes + estimate_bytes / 10) FILTER (WHERE status IN ('starting', 'running')), 0)::bigint,
+			COALESCE(sum(GREATEST(estimate_bytes + estimate_bytes / 10, $2)) FILTER (WHERE status IN ('starting', 'running')), 0)::bigint,
 			bool_or(cleanup_state = 'pending')
 		FROM restore_test_runs WHERE runner_id = ANY($1) AND (status IN ('starting', 'running') OR cleanup_state = 'pending')
-		GROUP BY runner_id`, ids)
+		GROUP BY runner_id`, ids, int64(minTestDisk))
 	if err != nil {
 		return nil, err
 	}

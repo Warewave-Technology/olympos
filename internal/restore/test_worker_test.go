@@ -1079,6 +1079,11 @@ func TestServerLimitsObeyCaps(t *testing.T) {
 	if err != nil || l.GetMemoryBytes() != 4*gib || l.GetNanoCpus() != 2e9 || l.GetDiskBytes() != 11*gib {
 		t.Fatalf("%+v %v", l, err)
 	}
+	// A small backup still gets the server's own disk (found in the lab: a
+	// 10 KB dump's 48 KB quota left PostgreSQL unable to run initdb).
+	if l, err := e.w.limits(ctx, &testRun{runnerID: e.runner, estimate: 43584}); err != nil || l.GetDiskBytes() != gib {
+		t.Fatalf("a small backup: %+v %v", l, err)
+	}
 	// 64 GiB: at most 8 GiB; the admin's memory cap wins; the disk is
 	// capped at the free disk within the admin's disk cap.
 	e.exec(`UPDATE restore_runners SET memory_bytes = $2 WHERE id = $1`, e.runner, 64*gib)
