@@ -46,6 +46,17 @@ decided while building it and tested in a lab VM:
    runner's row and refreshes it with its traffic, and a claim that nobody refreshed for 35 seconds can be taken
    over.
 
+**Before RT2 starts** (the restore tests themselves), these must hold; RT1 left them open on purpose:
+
+- **Install the gateway's `RunningRuns` hook.** Until then every `ReconcileList` is empty, and a runner removes
+  every run it has at each list (at each connection and every 15 minutes), including the ones a test just
+  started.
+- **The server books runner capacity from its own estimates.** What a runner reports (free disk, memory) is
+  only a hint, and a compromised runner can lie about it; placement and the caps (`cap_disk_bytes`,
+  `cap_memory_bytes`) use the server's record of the runs it started.
+- **The `Ready`, `Failed` and `Removed` hooks check run ownership.** The run id comes from the runner: a hook
+  acts only on a run that the server started on that runner.
+
 User documentation: [Installing a restore runner](../install-runner.md).
 
 ## Intent
