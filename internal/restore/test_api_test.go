@@ -3,6 +3,7 @@
 package restore_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -214,5 +215,60 @@ func TestRestoreTestRunsVisibility(t *testing.T) {
 	var eb errBody
 	if code := e.do(reader, "GET", "/api/v1/restore-test-runs?job_id=nope", nil, &eb); code != http.StatusUnprocessableEntity || eb.Fields["job_id"] == "" {
 		t.Fatalf("bad job_id: %d %+v", code, eb)
+	}
+}
+
+// The images a job's test may run: those approved for the version line of
+// its latest backup, the default first, with no admin identity; none
+// without a backup; read on the job's cluster.
+func TestTestImagesForJob(t *testing.T) {
+	e := newEnv(t)
+	job := e.pgJob()
+	reader := e.login("vic", "viewer@env=prod")
+	outsider := e.login("eve", "viewer@env=stage")
+	path := "/api/v1/backup/jobs/" + job.String() + "/restore-test/images"
+	const admin = "registry.example/postgis@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+	e.exec(`INSERT INTO restore_runner_images (engine, line, image, label) VALUES ('postgresql', '16', $1, 'PostGIS')`, admin)
+	e.exec(`UPDATE targets SET detected_version = '16.4' WHERE id = (SELECT target_id FROM backup_jobs WHERE id = $1)`, job)
+
+	var raw map[string]any
+	if code := e.do(reader, "GET", path, nil, &raw); code != http.StatusOK {
+		t.Fatalf("images: %d %s", code, e.bodies[len(e.bodies)-1])
+	}
+	body := e.bodies[len(e.bodies)-1]
+	var got restore.TestImages
+	if err := json.Unmarshal([]byte(body), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Line != "16" || len(got.Images) != 2 || !got.Images[0].Default || got.Images[1].Default || got.Images[1].Image != admin ||
+		got.Images[1].Label != "PostGIS" || got.Images[0].Image == "" {
+		t.Fatalf("images: %s", body)
+	}
+	for _, k := range []string{"added_by", "added_at", "\"id\""} {
+		if strings.Contains(body, k) {
+			t.Fatalf("the response carries %s: %s", k, body)
+		}
+	}
+	// The line of a test of that backup, read from its manifest, wins over
+	// the target's detected version.
+	e.exec(`INSERT INTO restore_runner_images (engine, line, image, label) VALUES ('postgresql', '15', $1, 'PostGIS 15')`, admin)
+	e.exec(`INSERT INTO restore_test_runs (job_id, backup_run_id, trigger, status, server_version) VALUES ($1, $2, 'manual', 'succeeded', '15.4')`,
+		job, e.pgRun)
+	if code := e.do(reader, "GET", path, nil, &got); code != http.StatusOK || got.Line != "15" || len(got.Images) != 1 || got.Images[0].Image != admin ||
+		!got.Images[0].Default {
+		t.Fatalf("line 15: %d %+v", code, got)
+	}
+	if code := e.do(outsider, "GET", path, nil, nil); code != http.StatusNotFound {
+		t.Fatalf("outsider: %d", code)
+	}
+	// No backup yet: no line, no images.
+	var fresh uuid.UUID
+	e.scan(&fresh, `INSERT INTO backup_jobs (target_id, destination_id, cron) SELECT target_id, destination_id, cron FROM backup_jobs WHERE id = $1 RETURNING id`, job)
+	path = "/api/v1/backup/jobs/" + fresh.String() + "/restore-test/images"
+	if code := e.do(reader, "GET", path, nil, &got); code != http.StatusOK || got.Line != "" || got.Images == nil || len(got.Images) != 0 {
+		t.Fatalf("no backup: %d %s", code, e.bodies[len(e.bodies)-1])
+	}
+	if b := e.bodies[len(e.bodies)-1]; !strings.Contains(b, `"images":[]`) {
+		t.Fatalf("images is not an empty list: %s", b)
 	}
 }

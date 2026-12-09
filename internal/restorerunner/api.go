@@ -85,6 +85,19 @@ func admin(w http.ResponseWriter, r *http.Request) bool {
 // yet (restore_test_runs.cleanup_state pending).
 type PendingCleanup struct {
 	RunID string `json:"run_id"`
+	// JobID and TargetService name the test whose data is left; the run
+	// is told apart by ScheduledFor (a scheduled run's slot) or, for a
+	// manual run (ScheduledFor null), CreatedAt.
+	JobID         string     `json:"job_id"`
+	TargetService string     `json:"target_service"`
+	ScheduledFor  *time.Time `json:"scheduled_for"`
+	CreatedAt     time.Time  `json:"created_at"`
+}
+
+// TestHistoryLink is the page of a test run's history (the link of the
+// restore_test.* events).
+func TestHistoryLink(job, run uuid.UUID) string {
+	return "/backups/restore-tests?job=" + job.String() + "&run=" + run.String()
 }
 
 // Runner is the API shape of a restore runner.
@@ -119,8 +132,10 @@ const runnerSelect = `SELECT id, name, status, source_cidr::text, cap_disk_bytes
 	docker_userns, quota_ok, cpus, memory_bytes, free_disk_bytes, last_seen_at, last_peer, cert_expires_at,
 	CASE WHEN status = 'pending' AND token_hash IS NOT NULL THEN token_expires_at END, created_at,
 	(SELECT count(*) FROM restore_test_runs x WHERE x.runner_id = restore_runners.id AND x.status IN ('starting', 'running'))::int,
-	COALESCE((SELECT array_agg(x.id::text ORDER BY x.created_at, x.id) FROM restore_test_runs x
-		WHERE x.runner_id = restore_runners.id AND x.cleanup_state = 'pending'), '{}')
+	COALESCE((SELECT jsonb_agg(jsonb_build_object('run_id', x.id, 'job_id', x.job_id, 'target_service', t.service,
+			'scheduled_for', x.scheduled_for, 'created_at', x.created_at) ORDER BY x.created_at, x.id)
+		FROM restore_test_runs x JOIN backup_jobs j ON j.id = x.job_id JOIN targets t ON t.id = j.target_id
+		WHERE x.runner_id = restore_runners.id AND x.cleanup_state = 'pending'), '[]')
 	FROM restore_runners`
 
 func scanRunners(rows pgx.Rows) ([]Runner, error) {
@@ -128,15 +143,13 @@ func scanRunners(rows pgx.Rows) ([]Runner, error) {
 	out := []Runner{}
 	for rows.Next() {
 		x := Runner{PendingCleanups: []PendingCleanup{}}
-		var pending []string
+		var pending []PendingCleanup
 		if err := rows.Scan(&x.ID, &x.Name, &x.Status, &x.SourceCIDR, &x.CapDiskBytes, &x.CapMemoryBytes, &x.Version, &x.DockerVersion, &x.Arch,
 			&x.DockerUserns, &x.QuotaOK, &x.CPUs, &x.MemoryBytes, &x.FreeDiskBytes, &x.LastSeenAt, &x.LastPeer, &x.CertExpiresAt,
 			&x.TokenExpiresAt, &x.CreatedAt, &x.Running, &pending); err != nil {
 			return nil, err
 		}
-		for _, id := range pending {
-			x.PendingCleanups = append(x.PendingCleanups, PendingCleanup{RunID: id})
-		}
+		x.PendingCleanups = append(x.PendingCleanups, pending...)
 		out = append(out, x)
 	}
 	return out, rows.Err()
@@ -544,7 +557,7 @@ func abandonCleanups(ctx context.Context, tx pgx.Tx, runnerID uuid.UUID) ([]stri
 		subject := x.ns + "/" + x.svc
 		if err := notify.Emit(ctx, tx, notify.Event{Type: notify.RestoreTestCleanupAbandoned,
 			Key: notify.RestoreTestCleanupAbandoned + ":" + x.id.String(), ChannelID: x.channel,
-			Title: "Restore test data left on a revoked runner: " + subject, Link: "/backups?job=" + x.job.String(),
+			Title: "Restore test data left on a revoked runner: " + subject, Link: TestHistoryLink(x.job, x.id),
 			Fields: map[string]string{"cluster": x.cluster, "target": subject, "runner": x.runner,
 				"what to do": "wipe or destroy the runner's VM: the restored data stays on it"},
 			Payload: map[string]any{"job_id": x.job.String(), "restore_test_run_id": x.id.String()}}); err != nil {

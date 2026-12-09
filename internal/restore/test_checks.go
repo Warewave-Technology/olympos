@@ -14,6 +14,7 @@ import (
 	"github.com/Warewave-Technology/olympos/internal/activity"
 	"github.com/Warewave-Technology/olympos/internal/backup"
 	"github.com/Warewave-Technology/olympos/internal/notify"
+	"github.com/Warewave-Technology/olympos/internal/restorerunner"
 )
 
 // The checks of a restore test and its outcome (docs/design/restore-tests.md
@@ -386,7 +387,7 @@ func emitTestResult(ctx context.Context, tx pgx.Tx, id uuid.UUID, st, msg, partl
 	if err != nil {
 		return err
 	}
-	ev := notify.Event{ChannelID: i.channel, Link: "/backups?job=" + i.job.String(), Fields: i.fields(now), Payload: i.payload(id)}
+	ev := notify.Event{ChannelID: i.channel, Link: restorerunner.TestHistoryLink(i.job, id), Fields: i.fields(now), Payload: i.payload(id)}
 	subject := i.ns + "/" + i.svc
 	switch {
 	case st == "failed":
@@ -438,7 +439,7 @@ func markCleanupTx(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
 		}
 		fields["what to do"] = "wipe or destroy the runner's VM: the restored data stays on it"
 		return notify.Emit(ctx, tx, notify.Event{Type: notify.RestoreTestCleanupAbandoned, Key: notify.RestoreTestCleanupAbandoned + ":" + id.String(),
-			ChannelID: i.channel, Title: "Restore test data left on a revoked runner: " + subject, Link: "/backups?job=" + i.job.String(),
+			ChannelID: i.channel, Title: "Restore test data left on a revoked runner: " + subject, Link: restorerunner.TestHistoryLink(i.job, id),
 			Fields: fields, Payload: i.payload(id)})
 	}
 	if state == "none" {
@@ -461,6 +462,6 @@ func markCleanupTx(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
 	}
 	fields["what to do"] = "the runner removes the test server when it is connected again; it takes no test until then"
 	return notify.Emit(ctx, tx, notify.Event{Type: notify.RestoreTestCleanupFailed, Key: eventCleanupFailed + ":" + id.String(),
-		ChannelID: i.channel, Title: "Restore test data not removed: " + subject, Link: "/backups?job=" + i.job.String(),
+		ChannelID: i.channel, Title: "Restore test data not removed: " + subject, Link: restorerunner.TestHistoryLink(i.job, id),
 		Fields: fields, Payload: i.payload(id)})
 }

@@ -301,7 +301,7 @@ func (t *testHooks) removed(ctx context.Context, runnerID uuid.UUID, m *pb.Serve
 		}
 		subject := ns + "/" + svc
 		return notify.Emit(ctx, tx, notify.Event{Type: notify.RestoreTestCleanedUp, Key: notify.RestoreTestCleanedUp + ":" + id.String(),
-			ChannelID: channel, Title: "Restore test data removed: " + subject, Link: "/backups?job=" + job.String(),
+			ChannelID: channel, Title: "Restore test data removed: " + subject, Link: restorerunner.TestHistoryLink(job, id),
 			Fields:  map[string]string{"cluster": cluster, "target": subject, "runner": runner},
 			Payload: map[string]any{"job_id": job.String(), "restore_test_run_id": id.String()}})
 	})

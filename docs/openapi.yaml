@@ -532,6 +532,19 @@ paths:
       responses:
         "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/RestoreTestFit"}}}}
         "404": {description: Missing, deleted, or outside read scope}
+  /backup/jobs/{id}/restore-test/images:
+    parameters: [{$ref: "#/components/parameters/id"}]
+    get:
+      tags: [backups]
+      summary: >-
+        The images a test of the job may run, with read on the job's cluster: those an admin approved (and Olympos
+        ships) for the version line of the job's latest restorable backup, in the order a test with no chosen image
+        prefers them. The first is the default, the image a null `restore_test.image` resolves to. The line comes from
+        the database (the latest test of that backup, else the target's detected version), not from storage. It names no
+        admin and no image id. Without a backup, or without a known version, `line` is empty and `images` is empty.
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/RestoreTestImages"}}}}
+        "404": {description: Missing, deleted, or outside read scope}
   /backup/clusters:
     get:
       tags: [backups]
@@ -2412,7 +2425,14 @@ components:
         pending_cleanups:
           type: array
           description: Tests whose data the runner has not confirmed removed
-          items: {type: object, properties: {run_id: {type: string}}}
+          items:
+            type: object
+            properties:
+              run_id: {type: string}
+              job_id: {type: string}
+              target_service: {type: string, description: The service of the tested target}
+              scheduled_for: {type: [string, "null"], format: date-time, description: The slot of a scheduled test; null for a manual one}
+              created_at: {type: string, format: date-time, description: When the test was queued (what names a manual one)}
     RestoreRunnerList:
       type: object
       properties:
@@ -2897,6 +2917,18 @@ components:
         fits: {type: boolean}
         estimate_bytes: {type: integer, description: "The disk the restore of the latest backup needs, before the 10% margin; 0 without a backup"}
         reason: {type: string, description: "Why it does not fit; empty when it fits"}
+    RestoreTestImages:
+      type: object
+      properties:
+        line: {type: string, description: "The version line of the job's latest restorable backup (\"16\", \"25.8\"); empty without a backup or a known version"}
+        images:
+          type: array
+          items:
+            type: object
+            properties:
+              image: {type: string, description: The image reference, pinned by digest}
+              label: {type: string}
+              default: {type: boolean, description: "True for exactly one: the image a null restore_test.image resolves to"}
     BackupJob:
       type: object
       properties:

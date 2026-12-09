@@ -1840,3 +1840,37 @@ func TestBackoffPruned(t *testing.T) {
 		t.Fatalf("status %s", st)
 	}
 }
+
+// The events of a run link to its place in the restore test history.
+func TestTestEventLinks(t *testing.T) {
+	e := newWorkerEnv(t)
+	e.backupOf([]byte("pg-dump-bytes"), "", "shop")
+	link := func(eventType string, run uuid.UUID) string {
+		var l string
+		e.scan(&l, `SELECT payload->>'link' FROM outbox WHERE event_type = $1 AND idempotency_key = $2`, eventType, eventType+":"+run.String())
+		return l
+	}
+	want := func(run uuid.UUID) string {
+		return "/backups/restore-tests?job=" + e.job.String() + "&run=" + run.String()
+	}
+	// failed, and cleanup_failed (the removal is not confirmed).
+	e.runners.onStart = "failed:image_pull"
+	e.runners.onStop = "silent"
+	run := e.queue()
+	e.claimAndRun(run)
+	if got := link(notify.RestoreTestFailed, run); got != want(run) {
+		t.Fatalf("failed: link %q, want %q", got, want(run))
+	}
+	if got := link(eventCleanupFailed, run); got != want(run) {
+		t.Fatalf("cleanup_failed: link %q, want %q", got, want(run))
+	}
+	e.runners.onStart = ""
+	e.hooks.Removed(context.Background(), e.runner, &pb.ServerRemoved{RunId: run.String()})
+	// cleanup_abandoned (the runner is revoked while the test runs).
+	e.engine.during = func() { e.exec(`UPDATE restore_runners SET status = 'revoked' WHERE id = $1`, e.runner) }
+	run = e.queue()
+	e.claimAndRun(run)
+	if got := link(notify.RestoreTestCleanupAbandoned, run); got != want(run) {
+		t.Fatalf("cleanup_abandoned: link %q, want %q", got, want(run))
+	}
+}

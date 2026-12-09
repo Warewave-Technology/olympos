@@ -651,6 +651,15 @@ func TestRunnersAPIRunningAndPendingCleanups(t *testing.T) {
 	if got.Running != 2 || len(got.PendingCleanups) != 1 || got.PendingCleanups[0]["run_id"] != pending {
 		t.Fatalf("runner a: running %d, pending %v", got.Running, got.PendingCleanups)
 	}
+	// It names the test: its job, the service, and when it was scheduled
+	// (null for a manual run, which has its created_at).
+	if p := got.PendingCleanups[0]; p["job_id"] != j3 || p["target_service"] != "pg-3" || p["scheduled_for"] != nil || p["created_at"] == nil {
+		t.Fatalf("pending cleanup of a manual run: %v", p)
+	}
+	x.exec(`UPDATE restore_test_runs SET scheduled_for = '2026-12-06T05:00:00Z' WHERE id = $1`, pending)
+	if p := x.runner(a).PendingCleanups[0]; p["scheduled_for"] != "2026-12-06T05:00:00Z" {
+		t.Fatalf("pending cleanup of a scheduled run: %v", p)
+	}
 	got = x.runner(b)
 	if got.Running != 0 || got.PendingCleanups == nil || len(got.PendingCleanups) != 0 {
 		t.Fatalf("runner b: running %d, pending %v", got.Running, got.PendingCleanups)
