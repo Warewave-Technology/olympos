@@ -174,7 +174,7 @@ function RunnersCard() {
 }
 
 /** Add runner (a name, then the one-time command) and, with `existing`, a new command for a pending runner. */
-function RunnerDialog({ existing, onClose }: { existing?: RestoreRunner; onClose: () => void }) {
+function RunnerDialog({ existing, onClose: close }: { existing?: RestoreRunner; onClose: () => void }) {
   const qc = useQueryClient();
   const now = useNow(1000);
   const [name, setName] = useState(existing?.name ?? '');
@@ -185,8 +185,15 @@ function RunnerDialog({ existing, onClose }: { existing?: RestoreRunner; onClose
     setInstall(r);
     void qc.invalidateQueries({ queryKey: runnersKey });
   };
-  const create = useMutation({ mutationFn: (n: string) => api.post<RunnerInstall>('/restore-runners', { name: n }), onSuccess: done });
-  const reissue = useMutation({ mutationFn: (id: string) => api.post<RunnerInstall>(`/restore-runners/${id}/token`), onSuccess: done });
+  const create = useMutation({ mutationFn: (n: string) => api.post<RunnerInstall>('/restore-runners', { name: n }), onSuccess: done, gcTime: 0 });
+  const reissue = useMutation({ mutationFn: (id: string) => api.post<RunnerInstall>(`/restore-runners/${id}/token`), onSuccess: done, gcTime: 0 });
+  // The command holds a one-time token: the mutation results go with the dialog (gcTime 0 drops them on unmount).
+  const onClose = () => {
+    create.reset();
+    reissue.reset();
+    setInstall(null);
+    close();
+  };
   const err = create.error ?? reissue.error;
   const nameErr = localErr ?? fieldError(err, 'name');
   const submit = (e: React.FormEvent) => {

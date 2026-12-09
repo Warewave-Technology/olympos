@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { images, runners } from '../mocks/restoreRunners';
-import { renderApp } from './renderApp';
+import { lastQueryClient, renderApp } from './renderApp';
 
 const T = { timeout: 5000 };
 const seedRunners = runners.slice();
@@ -70,6 +70,20 @@ describe('Settings › Restore runners', () => {
     expect(screen.queryByText(/olyr_/)).toBeNull();
     await user.click(screen.getByRole('button', { name: 'Add runner' }));
     expect(screen.queryByLabelText('Install command')).toBeNull();
+  });
+
+  it('keeps no install command or token in the mutation cache once the dialog is closed', async () => {
+    const user = userEvent.setup();
+    await renderApp('/settings/restore-runners');
+    await user.click(await screen.findByRole('button', { name: 'Add runner' }, T));
+    const dialog = await screen.findByRole('dialog');
+    await user.type(within(dialog).getByLabelText('Name'), 'runner-weu-8');
+    await user.click(within(dialog).getByRole('button', { name: 'Get install command' }));
+    await within(dialog).findByLabelText('Install command', {}, T);
+    await user.click(within(dialog).getByRole('button', { name: 'Done' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    const held = lastQueryClient!.getMutationCache().getAll().map((m) => JSON.stringify(m.state.data ?? null));
+    expect(held.some((d) => d.includes('olyr_') || d.includes('olympos-runner enroll'))).toBe(false);
   });
 
   it('revoke requires typing the name and lists the pending cleanup', async () => {
