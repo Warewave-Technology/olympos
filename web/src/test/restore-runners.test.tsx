@@ -71,7 +71,7 @@ describe('Settings › Restore runners', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Done' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     // the row exists, pending; the command is gone
-    const table = screen.getByRole('table', { name: 'Restore runners' });
+    const table = await screen.findByRole('table', { name: 'Restore runners' }, T);
     await within(table).findByText('runner-weu-9', {}, T);
     expect(screen.queryByText(/olyr_/)).toBeNull();
     await user.click(screen.getByRole('button', { name: 'Add runner' }));
