@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -266,6 +267,12 @@ func TestSlackLayout(t *testing.T) {
 }
 
 func TestEveryEventHasATone(t *testing.T) {
+	for _, e := range []string{notify.RestoreTestSucceeded, notify.RestoreTestFailed, notify.RestoreTestCleanupFailed,
+		notify.RestoreTestCleanupAbandoned, notify.RestoreTestCleanedUp} {
+		if !slices.Contains(notify.Catalog, e) || !notify.HasTone(e) {
+			t.Errorf("restore test event %s: not in the catalog or without a tone", e)
+		}
+	}
 	for _, e := range notify.Catalog {
 		if !notify.HasTone(e) {
 			t.Errorf("event %s has no tone in tones (tone.go)", e)
@@ -368,5 +375,33 @@ func TestSlackLayoutHardening(t *testing.T) {
 		Fields: map[string]string{"justification": strings.Repeat("ok 😀 ", 800), "short": strings.Repeat("é", 50)}})
 	if units(bs[0].Text.Text) > 3000 || units(bs[2].Text.Text) > 3000 || !strings.HasSuffix(bs[2].Text.Text, "…```") {
 		t.Errorf("clipping: title %d, justification %d units: %.200s", units(bs[0].Text.Text), units(bs[2].Text.Text), raw)
+	}
+}
+
+// restore_test.failed carries its reason across the message, in a code block
+// like an error, not in a column of the grid, even when it is short.
+func TestFailedEventHasWideReason(t *testing.T) {
+	raw, _ := json.Marshal(notify.SlackBlocks(notify.Message{EventType: notify.RestoreTestFailed, Title: "x",
+		Fields: map[string]string{"cluster": "prod", "reason": "no image"}}))
+	var blocks []struct {
+		Fields []struct{ Text string } `json:"fields"`
+		Text   *struct{ Text string }  `json:"text"`
+	}
+	if err := json.Unmarshal(raw, &blocks); err != nil {
+		t.Fatal(err)
+	}
+	wide := false
+	for _, b := range blocks {
+		for _, f := range b.Fields {
+			if strings.Contains(f.Text, "Reason") {
+				t.Errorf("reason is in the grid: %s", raw)
+			}
+		}
+		if b.Text != nil && strings.Contains(b.Text.Text, "*Reason:*") && strings.Contains(b.Text.Text, "```no image```") {
+			wide = true
+		}
+	}
+	if !wide {
+		t.Errorf("reason is not a wide field: %s", raw)
 	}
 }

@@ -631,6 +631,7 @@ func (w *TestWorker) execute(ctx context.Context, id uuid.UUID) (requeued bool) 
 			"status", st, "outcome", o.msg)
 		return false
 	}
+	CountTestRun(testResult(st, o.partly != ""))
 	lvl := slog.LevelInfo
 	if st == "failed" {
 		lvl = slog.LevelWarn
@@ -1369,6 +1370,11 @@ func (w *TestWorker) ExpireNotStarted(ctx context.Context) error {
 		}
 		return nil
 	})
+	if err == nil {
+		for i := 0; i < n; i++ {
+			CountTestRun("failed")
+		}
+	}
 	if n > 0 {
 		w.Log.Warn("queued restore tests did not start in time", "count", n, "start_window", window.String())
 	}
@@ -1431,6 +1437,11 @@ func (w *TestWorker) ReapStale(ctx context.Context) error {
 		}
 		return nil
 	})
+	if err == nil {
+		for i := 0; i < n; i++ {
+			CountTestRun("failed")
+		}
+	}
 	if n > 0 {
 		w.Log.Warn("stale restore tests failed", "count", n)
 	}

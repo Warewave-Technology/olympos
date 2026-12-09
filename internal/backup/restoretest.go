@@ -304,11 +304,13 @@ func lastRestoreTest(ctx context.Context, q store.Querier, jobID uuid.UUID) (*Re
 }
 
 // CancelQueuedTestsTx cancels a job's queued restore test, with reason as
-// its error; a starting or running one finishes with its cleanup.
-func CancelQueuedTestsTx(ctx context.Context, tx store.Querier, jobID uuid.UUID, reason string) error {
-	_, err := tx.Exec(ctx, `UPDATE restore_test_runs SET status = 'cancelled', error = $2, finished_at = now()
+// its error; a starting or running one finishes with its cleanup. It returns
+// how many it cancelled, for the caller to count (metrics.RestoreTestRuns)
+// once its transaction has committed.
+func CancelQueuedTestsTx(ctx context.Context, tx store.Querier, jobID uuid.UUID, reason string) (int, error) {
+	tag, err := tx.Exec(ctx, `UPDATE restore_test_runs SET status = 'cancelled', error = $2, finished_at = now()
 		WHERE job_id = $1 AND status = 'queued'`, jobID, reason)
-	return err
+	return int(tag.RowsAffected()), err
 }
 
 // HumanBytes formats a size in binary units ("1.5 GiB"), as events show it.

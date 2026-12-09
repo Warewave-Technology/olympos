@@ -12,9 +12,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/Warewave-Technology/olympos/internal/apitest"
 	"github.com/Warewave-Technology/olympos/internal/backup"
+	"github.com/Warewave-Technology/olympos/internal/metrics"
 	"github.com/Warewave-Technology/olympos/internal/secrets"
 	"github.com/Warewave-Technology/olympos/internal/server"
 	"github.com/Warewave-Technology/olympos/internal/store"
@@ -1364,5 +1366,38 @@ func TestRestoreTestScheduleResets(t *testing.T) {
 	var null bool
 	if err := e.DB.QueryRow(ctx, `SELECT restore_test IS NULL FROM backup_jobs WHERE id = $1`, id).Scan(&null); err != nil || !null {
 		t.Fatalf("an unpaused job without the option: null %v %v", null, err)
+	}
+}
+
+// Deleting a job cancels its queued restore test in the same transaction;
+// a running one finishes with its cleanup (TestJobDeletedWhileRunning in
+// internal/restore).
+func TestJobDeletedCancelsQueuedTest(t *testing.T) {
+	a := newAPI(t)
+	e, ctx := a.e, context.Background()
+	op := e.Login(e.Principal("ada", "Member", "operator@env=prod"))
+	id := restoreTestJob(t, a, op)
+	path := "/api/v1/backup/jobs/" + id
+	if code := op.Do("PATCH", path, map[string]any{"restore_test": map[string]any{}}, nil); code != http.StatusOK {
+		t.Fatalf("on: %d", code)
+	}
+	var queued uuid.UUID
+	if err := e.DB.QueryRow(ctx, `INSERT INTO restore_test_runs (job_id, trigger, status) VALUES ($1, 'manual', 'queued') RETURNING id`, id).Scan(&queued); err != nil {
+		t.Fatal(err)
+	}
+	before := testutil.ToFloat64(metrics.RestoreTestRuns.WithLabelValues("cancelled"))
+	if code := op.Do("DELETE", path, nil, nil); code != http.StatusNoContent && code != http.StatusOK {
+		t.Fatalf("delete: %d", code)
+	}
+	var st, msg string
+	var fin *time.Time
+	if err := e.DB.QueryRow(ctx, `SELECT status, error, finished_at FROM restore_test_runs WHERE id = $1`, queued).Scan(&st, &msg, &fin); err != nil {
+		t.Fatal(err)
+	}
+	if st != "cancelled" || msg != "the job was deleted" || fin == nil {
+		t.Fatalf("queued after delete: %s %q %v", st, msg, fin)
+	}
+	if got := testutil.ToFloat64(metrics.RestoreTestRuns.WithLabelValues("cancelled")) - before; got != 1 {
+		t.Fatalf("cancelled counter moved by %v", got)
 	}
 }

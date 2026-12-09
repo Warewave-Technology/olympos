@@ -29,3 +29,26 @@ func TestBackupCopiesRegistered(t *testing.T) {
 	}
 	t.Fatal("olympos_backup_copies_total is not registered")
 }
+
+func TestRestoreTestMetricsRegistered(t *testing.T) {
+	metrics.RestoreTestRuns.WithLabelValues("succeeded").Add(0)
+	metrics.RestoreTestLastSuccess.WithLabelValues("job-a").Set(1)
+	metrics.RestoreRunnerUp.WithLabelValues("runner-a").Set(1)
+	metrics.RestoreTestCleanupPending.Set(0)
+	mfs, err := metrics.Registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, mf := range mfs {
+		seen[mf.GetName()] = true
+	}
+	for _, n := range []string{"olympos_restore_test_runs_total", "olympos_restore_test_last_success_timestamp_seconds",
+		"olympos_restore_runner_up", "olympos_restore_test_cleanup_pending"} {
+		if !seen[n] {
+			t.Errorf("%s is not registered", n)
+		}
+	}
+	metrics.RestoreTestLastSuccess.DeleteLabelValues("job-a")
+	metrics.RestoreRunnerUp.DeleteLabelValues("runner-a")
+}

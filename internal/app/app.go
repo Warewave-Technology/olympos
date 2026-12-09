@@ -733,6 +733,9 @@ func (d *Deps) metricsLoop(ctx context.Context) {
 			}
 			rows.Close()
 		}
+		if err := restore.RefreshTestMetrics(ctx, d.DB); err != nil && ctx.Err() == nil {
+			d.Log.Warn("restore test metrics", "err", err)
+		}
 		select {
 		case <-ctx.Done():
 			return

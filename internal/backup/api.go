@@ -21,6 +21,7 @@ import (
 	"github.com/Warewave-Technology/olympos/internal/findings"
 	"github.com/Warewave-Technology/olympos/internal/gateway"
 	"github.com/Warewave-Technology/olympos/internal/httpx"
+	"github.com/Warewave-Technology/olympos/internal/metrics"
 	"github.com/Warewave-Technology/olympos/internal/schedule"
 	"github.com/Warewave-Technology/olympos/internal/secrets"
 	"github.com/Warewave-Technology/olympos/internal/store"
@@ -644,6 +645,7 @@ func (a *API) patchJob(w http.ResponseWriter, r *http.Request) {
 	}
 	retB, _ := json.Marshal(ret)
 	clusterID := j.Target.ClusterID
+	cancelled := 0
 	err := store.Tx(ctx, a.DB, func(tx pgx.Tx) error {
 		credID := j.CredentialID
 		if in.Credential != nil {
@@ -666,9 +668,11 @@ func (a *API) patchJob(w http.ResponseWriter, r *http.Request) {
 		// Turning restore tests off cancels a queued test; one that started
 		// finishes, with its cleanup (Review Focus 3).
 		if rtChanged && rt == nil {
-			if err := CancelQueuedTestsTx(ctx, tx, j.ID, "restore tests were turned off"); err != nil {
+			n, err := CancelQueuedTestsTx(ctx, tx, j.ID, "restore tests were turned off")
+			if err != nil {
 				return err
 			}
+			cancelled = n
 		}
 		if in.Credential != nil && j.CredentialID != nil {
 			if err := a.Creds.Delete(ctx, tx, *j.CredentialID); err != nil {
@@ -688,6 +692,7 @@ func (a *API) patchJob(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, a.Log, err)
 		return
 	}
+	metrics.RestoreTestRuns.WithLabelValues("cancelled").Add(float64(cancelled))
 	a.writeJob(w, r, http.StatusOK, j.ID)
 }
 
@@ -698,6 +703,7 @@ func (a *API) deleteJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	clusterID := j.Target.ClusterID
+	cancelled := 0
 	err := store.Tx(ctx, a.DB, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `UPDATE backup_jobs SET deleted_at = now(), enabled = false, credential_id = NULL WHERE id = $1`, j.ID); err != nil {
 			return err
@@ -711,6 +717,12 @@ func (a *API) deleteJob(w http.ResponseWriter, r *http.Request) {
 			WHERE job_id = $1 AND status = 'queued'`, j.ID); err != nil {
 			return err
 		}
+		// A queued restore test of the job goes with it; one that started
+		// finishes, with its cleanup.
+		var err error
+		if cancelled, err = CancelQueuedTestsTx(ctx, tx, j.ID, "the job was deleted"); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, `UPDATE targets SET status = 'candidate' WHERE id = $1 AND status = 'configured'
 			AND NOT EXISTS (SELECT 1 FROM backup_jobs x WHERE x.target_id = targets.id AND x.deleted_at IS NULL)`, j.Target.ID); err != nil {
 			return err
@@ -722,6 +734,7 @@ func (a *API) deleteJob(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, a.Log, err)
 		return
 	}
+	metrics.RestoreTestRuns.WithLabelValues("cancelled").Add(float64(cancelled))
 	w.WriteHeader(http.StatusNoContent)
 }
 

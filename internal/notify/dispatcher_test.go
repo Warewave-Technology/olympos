@@ -460,3 +460,21 @@ func TestDispatchAtLeastOnce(t *testing.T) {
 		t.Fatal("not delivered on retry")
 	}
 }
+
+// restore_test.succeeded is opt-in, like backup.succeeded: with no route it
+// is not sent, and it is the only restore test event that is.
+func TestRestoreTestSucceededIsOptIn(t *testing.T) {
+	if !notify.IsOptIn(notify.RestoreTestSucceeded) || !notify.IsOptIn(notify.BackupSucceeded) {
+		t.Fatal("restore_test.succeeded and backup.succeeded are opt-in")
+	}
+	for _, ev := range []string{notify.RestoreTestFailed, notify.RestoreTestCleanupFailed, notify.RestoreTestCleanupAbandoned, notify.RestoreTestCleanedUp} {
+		if notify.IsOptIn(ev) {
+			t.Errorf("%s is opt-in", ev)
+		}
+	}
+	for _, e := range notify.CatalogEntries() {
+		if e.EventType == notify.RestoreTestSucceeded && !e.OptIn {
+			t.Error("the catalog entry is not marked opt-in")
+		}
+	}
+}

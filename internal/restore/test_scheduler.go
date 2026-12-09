@@ -94,7 +94,9 @@ func (s *TestScheduler) scheduleJob(ctx context.Context, id uuid.UUID, now time.
 	if grace <= 0 {
 		grace = 15 * time.Minute
 	}
-	return store.Tx(ctx, s.DB, func(tx pgx.Tx) error {
+	var results []string
+	err := store.Tx(ctx, s.DB, func(tx pgx.Tx) error {
+		results = results[:0]
 		// The job is read again under its lock: it may have been paused,
 		// deleted or edited since the list.
 		var cron, tz string
@@ -134,47 +136,76 @@ func (s *TestScheduler) scheduleJob(ctx context.Context, id uuid.UUID, now time.
 				if superseded && !late {
 					reason = "missed: superseded by a later activation"
 				}
-				if err := insertMissed(ctx, tx, id, at, now, reason); err != nil {
+				if ok, err := insertMissed(ctx, tx, id, at, now, reason); err != nil {
 					return err
+				} else if ok {
+					results = append(results, "missed")
 				}
 			default:
-				if err := s.queue(ctx, tx, id, at, now); err != nil {
+				r, err := s.queue(ctx, tx, id, at, now)
+				if err != nil {
 					return err
+				}
+				if r != "" {
+					results = append(results, r)
 				}
 			}
 		}
 		return setLast(acts[len(acts)-1])
 	})
+	if err == nil {
+		for _, r := range results {
+			CountTestRun(r)
+		}
+	}
+	return err
 }
 
 // queue queues the test of an activation in a savepoint, so that a refusal
 // (an active test, a slot that is already taken) leaves the loop's
-// transaction usable.
-func (s *TestScheduler) queue(ctx context.Context, tx pgx.Tx, id uuid.UUID, at, now time.Time) error {
+// transaction usable. It returns the result to count when the activation
+// ended at once: "failed" (no backup to test) or "missed" (a test is still
+// active).
+func (s *TestScheduler) queue(ctx context.Context, tx pgx.Tx, id uuid.UUID, at, now time.Time) (string, error) {
 	sp, err := tx.Begin(ctx)
 	if err != nil {
-		return err
+		return "", err
 	}
-	_, err = QueueTestRun(ctx, sp, id, TestTriggerSchedule, &at, nil)
+	run, err := QueueTestRun(ctx, sp, id, TestTriggerSchedule, &at, nil)
 	if err == nil {
-		return sp.Commit(ctx)
+		var status string
+		if err := sp.QueryRow(ctx, `SELECT status FROM restore_test_runs WHERE id = $1`, run).Scan(&status); err != nil {
+			_ = sp.Rollback(ctx)
+			return "", err
+		}
+		if err := sp.Commit(ctx); err != nil {
+			return "", err
+		}
+		if status == "failed" {
+			return "failed", nil
+		}
+		return "", nil
 	}
 	_ = sp.Rollback(ctx)
 	if errors.Is(err, ErrTestActive) {
-		return insertMissed(ctx, tx, id, at, now, errTestStillRunning)
+		ok, err := insertMissed(ctx, tx, id, at, now, errTestStillRunning)
+		if ok {
+			return "missed", err
+		}
+		return "", err
 	}
 	var pg *pgconn.PgError
 	if errors.As(err, &pg) && pg.Code == "23505" && pg.ConstraintName == "restore_test_runs_sched" {
 		// This activation is already recorded: nothing to do.
-		return nil
+		return "", nil
 	}
-	return err
+	return "", err
 }
 
 // insertMissed records an activation that did not run. A row of the slot
-// that exists already stays as it is.
-func insertMissed(ctx context.Context, tx pgx.Tx, id uuid.UUID, at, now time.Time, reason string) error {
-	_, err := tx.Exec(ctx, `INSERT INTO restore_test_runs (job_id, scheduled_for, trigger, status, finished_at, error)
+// that exists already stays as it is; ok says a row was written.
+func insertMissed(ctx context.Context, tx pgx.Tx, id uuid.UUID, at, now time.Time, reason string) (ok bool, err error) {
+	tag, err := tx.Exec(ctx, `INSERT INTO restore_test_runs (job_id, scheduled_for, trigger, status, finished_at, error)
 		VALUES ($1, $2, 'schedule', 'missed', $3, $4) ON CONFLICT (job_id, scheduled_for) WHERE scheduled_for IS NOT NULL DO NOTHING`, id, at, now, reason)
-	return err
+	return tag.RowsAffected() > 0, err
 }
