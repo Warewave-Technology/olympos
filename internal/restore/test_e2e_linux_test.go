@@ -63,13 +63,15 @@ import (
 //
 // The cases: PostgreSQL as the default test user (databases [] with the
 // dump's postgres database, which tests its ownership), the same with a
-// foreign table (partly tested: the test user may not create postgres_fdw)
-// and as the superuser (roles, owners, the foreign table not read);
+// foreign table (failed: the test user may not create postgres_fdw, so
+// nothing in that database is tested), as the superuser (roles, owners,
+// the foreign table not read), and with names the table of contents makes
+// ambiguous (partly tested, its other table read);
 // ClickHouse 25.8 logical from the scheduler; ClickHouse native on 25.8 and
 // 24.8 in two phases (a ReplacingMergeTree with unmerged duplicates keeps
 // them, merges are really stopped, a ReplicatedMergeTree, what is left
 // out), and a KILL in each phase; a damaged copy fails at verify; a missing
-// extension is partly tested; a queued test's "did not start" reason on a
+// extension fails, as nothing could be tested; a queued test's "did not start" reason on a
 // replica the runner is not connected to; a queued test of a disabled job;
 // a runner killed mid-restore fails the test as interrupted, and once it
 // restarts its cleanup is done with restore_test.cleaned_up. At the end
@@ -89,7 +91,7 @@ func TestRestoreTestsEndToEnd(t *testing.T) {
 	// ---------------------------------------------------------- sources
 	pg := l.startPostgres()
 	pg.psql("postgres", `CREATE ROLE app_owner; CREATE ROLE app_reader LOGIN PASSWORD 'reader-pw';
-CREATE DATABASE shop OWNER app_owner; CREATE DATABASE remote; CREATE DATABASE gis; CREATE DATABASE big;
+CREATE DATABASE shop OWNER app_owner; CREATE DATABASE remote; CREATE DATABASE gis; CREATE DATABASE big; CREATE DATABASE twins;
 CREATE TABLE public.settings (k text PRIMARY KEY, v text);
 INSERT INTO public.settings VALUES ('a', '1'), ('b', '2'), ('c', '3');`)
 	pg.psql("shop", `SET ROLE app_owner;
@@ -108,6 +110,9 @@ CREATE TABLE local_notes (id int); INSERT INTO local_notes SELECT generate_serie
 	pg.fakeExtension("postgis", "3.4.0")
 	pg.psql("gis", `CREATE EXTENSION postgis; CREATE TABLE places (id int, name text); INSERT INTO places SELECT g, 'p' || g FROM generate_series(1, 5) g;`)
 	pg.psql("big", `CREATE TABLE events AS SELECT g AS id, md5(g::text) AS h FROM generate_series(1, 3000000) g;`)
+	// pg_restore --list prints both tables as "TABLE a b c postgres".
+	pg.psql("twins", `CREATE SCHEMA "a b"; CREATE TABLE "a b".c (x int); CREATE SCHEMA a; CREATE TABLE a."b c" (x int);
+CREATE TABLE public.kept (id int); INSERT INTO public.kept SELECT generate_series(1, 4);`)
 
 	ch25 := l.startClickHouse("25.8")
 	ch25.query(chLogicalSchema)
@@ -120,31 +125,33 @@ CREATE TABLE local_notes (id int); INSERT INTO local_notes SELECT generate_serie
 	jobFDW := l.job("pg-remote", "postgresql", 5432, pg.addr, "postgres", pg.password, `{"databases":["shop","remote"]}`)
 	jobGIS := l.job("pg-gis", "postgresql", 5432, pg.addr, "postgres", pg.password, `{"databases":["gis"]}`)
 	jobBig := l.job("pg-big", "postgresql", 5432, pg.addr, "postgres", pg.password, `{"databases":["big"]}`)
+	jobTwins := l.job("pg-twins", "postgresql", 5432, pg.addr, "postgres", pg.password, `{"databases":["twins"]}`)
 	jobLogical := l.job("ch-logical", "clickhouse", 9000, ch25.addr, chUser, ch25.password, `{"method":"logical","databases":["logi"]}`)
 	jobNative := map[string]uuid.UUID{
 		"25.8": l.job("ch-native-25", "clickhouse", 9000, ch25.addr, chUser, ch25.password, `{"method":"native","databases":["nat"]}`),
 		"24.8": l.job("ch-native-24", "clickhouse", 9000, ch24.addr, chUser, ch24.password, `{"method":"native","databases":["nat"]}`),
 	}
 
-	backupPG := l.backup(jobPG)
+	l.backup(jobPG)
 	l.backup(jobFDW)
 	l.backup(jobGIS)
 	l.backup(jobBig)
+	l.backup(jobTwins)
 	l.backup(jobLogical)
 	for _, v := range []string{"25.8", "24.8"} {
 		l.backup(jobNative[v])
 	}
-	_ = backupPG
 
 	t.Run("postgres_default_user", func(t *testing.T) {
 		l.enable(t, jobPG, map[string]any{"databases": []string{}})
-		var owner, roles string
+		var seen guarded[[2]string]
 		l.obs.set(&obsHooks{afterRestore: func(ctx context.Context, rc backup.RestoreContext, res *backup.RestoreResult, err error) {
-			owner = l.serverSQL(t, rc, "shop", "SELECT tableowner FROM pg_tables WHERE tablename = 'orders'")
-			roles = l.serverSQL(t, rc, "postgres", "SELECT count(*) FROM pg_roles WHERE rolname IN ('app_owner', 'app_reader')")
+			seen.set([2]string{l.serverSQL(t, rc, "shop", "SELECT tableowner FROM pg_tables WHERE tablename = 'orders'"),
+				l.serverSQL(t, rc, "postgres", "SELECT count(*) FROM pg_roles WHERE rolname IN ('app_owner', 'app_reader')")})
 		}})
 		run := l.waitDone(t, l.runNow(t, jobPG), 15*time.Minute)
 		res := l.wantStatus(t, run, "succeeded", false)
+		owner, roles := seen.get()[0], seen.get()[1]
 		// databases [] is every database of the backup, the dump's postgres
 		// database included: the test user owns the server's own.
 		wantTable(t, res, "postgres", "public.settings", backup.TableRead, 3)
@@ -158,28 +165,35 @@ CREATE TABLE local_notes (id int); INSERT INTO local_notes SELECT generate_serie
 	})
 
 	t.Run("postgres_foreign_table_default_user", func(t *testing.T) {
-		// Ruling P15: the test user may not create postgres_fdw, so the test
-		// is partly tested and says to test as the superuser.
+		// Rulings P15 and P22: the test user may not create postgres_fdw, so
+		// the restore of remote stops before any of its tables exists.
+		// Nothing in it was tested: the test fails, and says to test as the
+		// superuser.
 		l.enable(t, jobFDW, map[string]any{"databases": []string{}})
 		l.obs.set(nil)
 		run := l.waitDone(t, l.runNow(t, jobFDW), 15*time.Minute)
-		res := l.wantStatus(t, run, "succeeded", true)
-		if !strings.Contains(run.Error, "superuser") && !strings.Contains(strings.Join(res.Notes, " "), "as_superuser") {
-			t.Errorf("partly tested without the superuser hint: %q, notes %v", run.Error, res.Notes)
+		res := l.wantStatus(t, run, "failed", false)
+		if !strings.Contains(run.Error, "nothing in remote could be tested") || !strings.Contains(run.Error, "postgres_fdw") ||
+			!strings.Contains(run.Error, "as_superuser") {
+			t.Errorf("error %q, want nothing in remote tested, postgres_fdw and the superuser hint", run.Error)
 		}
-		t.Logf("partly tested: %s", run.Error)
+		if n := tablesRead(res, "remote"); n != 0 {
+			t.Errorf("remote: %d tables read", n)
+		}
+		t.Logf("not tested: %s; tables read: shop %d, remote %d", run.Error, tablesRead(res, "shop"), tablesRead(res, "remote"))
 		l.wantRemoved(t, run)
 	})
 
 	t.Run("postgres_as_superuser", func(t *testing.T) {
 		l.enable(t, jobFDW, map[string]any{"databases": []string{}, "as_superuser": true})
-		var owner, roles string
+		var seen guarded[[2]string]
 		l.obs.set(&obsHooks{afterRestore: func(ctx context.Context, rc backup.RestoreContext, res *backup.RestoreResult, err error) {
-			owner = l.serverSQL(t, rc, "shop", "SELECT tableowner FROM pg_tables WHERE tablename = 'orders'")
-			roles = l.serverSQL(t, rc, "postgres", "SELECT string_agg(rolname, ',' ORDER BY rolname) FROM pg_roles WHERE rolname IN ('app_owner', 'app_reader')")
+			seen.set([2]string{l.serverSQL(t, rc, "shop", "SELECT tableowner FROM pg_tables WHERE tablename = 'orders'"),
+				l.serverSQL(t, rc, "postgres", "SELECT string_agg(rolname, ',' ORDER BY rolname) FROM pg_roles WHERE rolname IN ('app_owner', 'app_reader')")})
 		}})
 		run := l.waitDone(t, l.runNow(t, jobFDW), 15*time.Minute)
 		res := l.wantStatus(t, run, "succeeded", false)
+		owner, roles := seen.get()[0], seen.get()[1]
 		wantTable(t, res, "shop", "public.orders", backup.TableRead, 1000)
 		wantTable(t, res, "remote", "public.local_notes", backup.TableRead, 7)
 		ft := findTable(res, "remote", "public.remote_orders")
@@ -190,6 +204,25 @@ CREATE TABLE local_notes (id int); INSERT INTO local_notes SELECT generate_serie
 			t.Errorf("as the superuser: roles %q, orders owned by %q", roles, owner)
 		}
 		t.Logf("roles %s, owner %s, foreign table %+v", roles, owner, ft)
+		l.wantRemoved(t, run)
+	})
+
+	t.Run("postgres_partly_tested", func(t *testing.T) {
+		// Minor 6 and ruling P22: two tables whose names the table of
+		// contents makes the same are not read, so the test is partly
+		// tested; the database's other table was read, so it passes.
+		l.enable(t, jobTwins, map[string]any{"databases": []string{}})
+		l.obs.set(nil)
+		run := l.waitDone(t, l.runNow(t, jobTwins), 15*time.Minute)
+		res := l.wantStatus(t, run, "succeeded", true)
+		if !strings.Contains(run.Error, "ambiguous") {
+			t.Errorf("partly tested for %q, want the ambiguous names", run.Error)
+		}
+		wantTable(t, res, "twins", "public.kept", backup.TableRead, 4)
+		if n := tablesRead(res, "twins"); n != 1 {
+			t.Errorf("twins: %d tables read, want 1", n)
+		}
+		t.Logf("partly tested: %s; twins read %d", run.Error, tablesRead(res, "twins"))
 		l.wantRemoved(t, run)
 	})
 
@@ -232,8 +265,10 @@ CREATE TABLE local_notes (id int); INSERT INTO local_notes SELECT generate_serie
 		job := jobNative[v]
 		t.Run("clickhouse_native_"+v, func(t *testing.T) {
 			l.enable(t, job, map[string]any{"databases": []string{}})
-			var seen nativeSeen
+			var got guarded[nativeSeen]
 			l.obs.set(&obsHooks{native: func(ctx context.Context, rc backup.RestoreContext, run backup.NativeRestoreRun, inner nativeFunc) (*backup.RestoreResult, error) {
+				var seen nativeSeen
+				defer func() { got.set(seen) }()
 				before := run.BeforeData
 				run.BeforeData = func(ctx context.Context) error {
 					seen.structureTables = l.serverSQL(t, rc, "", "SELECT count() FROM system.tables WHERE database = 'nat' AND name = 'r'")
@@ -248,9 +283,11 @@ CREATE TABLE local_notes (id int); INSERT INTO local_notes SELECT generate_serie
 			}})
 			run := l.waitDone(t, l.runNow(t, job), 15*time.Minute)
 			res := l.wantStatus(t, run, "succeeded", false)
+			seen := got.get()
 			for name, rows := range map[string]int64{"r": 2000, "rep": 500, "m": 10000, "many": 2000} {
 				tr := findTable(res, "nat", name)
-				if tr == nil || tr.Status != backup.TableMatch || *tr.RowsBackup != rows || *tr.RowsRestored != rows {
+				if tr == nil || tr.Status != backup.TableMatch || tr.RowsBackup == nil || tr.RowsRestored == nil || *tr.RowsBackup != rows ||
+					*tr.RowsRestored != rows {
 					t.Errorf("nat.%s: %s, want match of %d rows", name, describe(tr), rows)
 				}
 			}
@@ -291,12 +328,15 @@ CREATE TABLE local_notes (id int); INSERT INTO local_notes SELECT generate_serie
 		})
 		for _, phase := range []string{"structure", "data"} {
 			t.Run("clickhouse_native_"+v+"_kill_in_"+phase, func(t *testing.T) {
-				var k killSeen
+				var got guarded[killSeen]
 				l.obs.set(&obsHooks{native: func(ctx context.Context, rc backup.RestoreContext, run backup.NativeRestoreRun, inner nativeFunc) (*backup.RestoreResult, error) {
+					var k killSeen
+					defer func() { got.set(k) }()
 					return k.kill(t, l, ctx, rc, run, inner, phase)
 				}})
 				run := l.waitDone(t, l.runNow(t, job), 15*time.Minute)
 				l.wantStatus(t, run, "failed", false)
+				k := got.get()
 				if !strings.Contains(run.Error, "KILL QUERY made it") {
 					t.Errorf("error %q, want the RESTORE KILLed", run.Error)
 				}
@@ -341,14 +381,21 @@ CREATE TABLE local_notes (id int); INSERT INTO local_notes SELECT generate_serie
 	})
 
 	t.Run("missing_extension", func(t *testing.T) {
+		// Ruling P22: the restore of gis stops at CREATE EXTENSION, before
+		// any of its tables: nothing in it was tested, so the test fails and
+		// says to approve an image that has the extension.
 		l.obs.set(nil)
 		l.enable(t, jobGIS, map[string]any{"databases": []string{}})
 		run := l.waitDone(t, l.runNow(t, jobGIS), 15*time.Minute)
-		res := l.wantStatus(t, run, "succeeded", true)
-		if !strings.Contains(run.Error, "postgis") {
-			t.Errorf("partly tested for %q, want the missing postgis", run.Error)
+		res := l.wantStatus(t, run, "failed", false)
+		if !strings.Contains(run.Error, "nothing in gis could be tested") || !strings.Contains(run.Error, "postgis") ||
+			!strings.Contains(run.Error, "approve an image") {
+			t.Errorf("error %q, want nothing in gis tested, the missing postgis and the image hint", run.Error)
 		}
-		t.Logf("partly tested: %s; notes %v; tables %+v", run.Error, res.Notes, res.Items)
+		if n := tablesRead(res, "gis"); n != 0 {
+			t.Errorf("gis: %d tables read", n)
+		}
+		t.Logf("not tested: %s; notes %v; tables %+v", run.Error, res.Notes, res.Items)
 		l.wantRemoved(t, run)
 	})
 
@@ -384,12 +431,13 @@ CREATE TABLE local_notes (id int); INSERT INTO local_notes SELECT generate_serie
 		// whose cluster was revoked) is cancelled, never started.
 		l.obs.set(nil)
 		l.exec(`UPDATE restore_runners SET cap_disk_bytes = 1 WHERE id = $1`, l.runnerID)
+		defer l.exec(`UPDATE restore_runners SET cap_disk_bytes = NULL WHERE id = $1`, l.runnerID)
 		id := l.runNow(t, jobLogical)
 		time.Sleep(time.Second)
 		l.exec(`UPDATE backup_jobs SET enabled = false WHERE id = $1`, jobLogical)
+		defer l.exec(`UPDATE backup_jobs SET enabled = true WHERE id = $1`, jobLogical)
 		l.exec(`UPDATE restore_runners SET cap_disk_bytes = NULL WHERE id = $1`, l.runnerID)
 		run := l.waitDone(t, id, 15*time.Minute)
-		l.exec(`UPDATE backup_jobs SET enabled = true WHERE id = $1`, jobLogical)
 		if run.Status != "cancelled" || run.StartedAt != nil {
 			t.Errorf("a queued test of a disabled job: %s (started %v) %q, want cancelled before it starts", run.Status, run.StartedAt, run.Error)
 		}
@@ -1133,6 +1181,7 @@ func (l *lab) startPostgres() *source {
 	}
 	mustDocker(t, 2*time.Minute, "cp", s.name+":/usr/lib/postgresql/16/bin", filepath.Join(tools, "16", "bin"))
 	postgres.SetDumpDir(tools)
+	t.Cleanup(func() { postgres.SetDumpDir("") })
 	return s
 }
 
@@ -1200,6 +1249,7 @@ func (l *lab) startClickHouse(line string) *source {
 		l.chBin = filepath.Join(l.dir, "clickhouse")
 		mustDocker(t, 2*time.Minute, "cp", s.name+":/usr/bin/clickhouse", l.chBin)
 		clickhouse.SetClientBin(l.chBin)
+		t.Cleanup(func() { clickhouse.SetClientBin("") })
 	}
 	return s
 }
@@ -1620,6 +1670,41 @@ func findTable(res *backup.RestoreResult, db, name string) *backup.TableResult {
 		}
 	}
 	return nil
+}
+
+// tablesRead counts the tables of db that the check read.
+func tablesRead(res *backup.RestoreResult, db string) int {
+	n := 0
+	for _, it := range res.Items {
+		if it.Name != db {
+			continue
+		}
+		for _, tr := range it.TableResults {
+			if tr.Status == backup.TableRead {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// guarded is a value a hook sets on the worker's goroutine and the test
+// reads on its own.
+type guarded[T any] struct {
+	mu sync.Mutex
+	v  T
+}
+
+func (g *guarded[T]) set(v T) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.v = v
+}
+
+func (g *guarded[T]) get() T {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.v
 }
 
 func wantTable(t *testing.T, res *backup.RestoreResult, db, name, status string, rows int64) {
