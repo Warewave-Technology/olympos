@@ -674,8 +674,9 @@ func (w *TestWorker) execute(ctx context.Context, id uuid.UUID) (requeued bool) 
 // passed). The maximum duration fails the test whatever perform found (the
 // checks it cut short pass nothing). After the server started, a runner
 // that went away (the heartbeat's check, or a tunnel that could not be
-// opened to a runner no longer connected) is "interrupted: the runner went
-// away"; a lease expiry and this server's shutdown have their own texts.
+// opened to, or ended under the restore of, a runner no longer connected:
+// lostConnection) is "interrupted: the runner went away"; a lease expiry
+// and this server's shutdown have their own texts.
 // Any other reason, and every reason before the server started, stays.
 func classifyOutcome(msg string, started bool, cause error, connected, shuttingDown bool, maxDuration time.Duration) string {
 	var lease *leaseExpired
@@ -686,7 +687,7 @@ func classifyOutcome(msg string, started bool, cause error, connected, shuttingD
 		return msg
 	case errors.Is(cause, errRunnerLost):
 		return testRunnerLostMessage
-	case !connected && strings.Contains(msg, gateway.ErrRunnerOffline.Error()):
+	case !connected && lostConnection(msg):
 		return testRunnerLostMessage
 	case errors.As(cause, &lease):
 		return leaseMessage(lease.since)
@@ -694,6 +695,28 @@ func classifyOutcome(msg string, started bool, cause error, connected, shuttingD
 		return testInterruptedMessage
 	}
 	return msg
+}
+
+// connectionLost are what a restore or a check says when its tunnel ended
+// under it (found in the lab: a runner killed mid-restore failed pg_restore
+// with "server closed the connection unexpectedly" before the heartbeat
+// saw the runner go). With the runner gone, they mean the runner went away.
+var connectionLost = []string{"server closed the connection unexpectedly", "connection reset by peer", "broken pipe",
+	"unexpected eof", "use of closed network connection"}
+
+// lostConnection reports whether msg says that a tunnel to the runner
+// could not be opened (runner_offline) or ended under the restore.
+func lostConnection(msg string) bool {
+	if strings.Contains(msg, gateway.ErrRunnerOffline.Error()) {
+		return true
+	}
+	l := strings.ToLower(msg)
+	for _, s := range connectionLost {
+		if strings.Contains(l, s) {
+			return true
+		}
+	}
+	return false
 }
 
 // progressConf is a test's progressWriter configuration: the progress of

@@ -1391,6 +1391,13 @@ func TestOutcomeClassification(t *testing.T) {
 		{"a reason before the server started stays", "no image for this version: x", false, nil, false, false, "no image for this version: x"},
 		{"the runner went away (heartbeat)", "the restore was stopped", true, errRunnerLost, false, false, testRunnerLostMessage},
 		{"the runner went away (a failed dial)", "the restore failed: connect: runner_offline", true, nil, false, false, testRunnerLostMessage},
+		// Found in the lab: the runner killed mid-restore; pg_restore failed
+		// before the heartbeat's check.
+		{"the runner went away (the tunnel ended under the restore)",
+			"the restore failed for big: pg_restore failed: exit status 1: pg_restore: error: error returned by PQputCopyData: server closed the connection unexpectedly",
+			true, nil, false, false, testRunnerLostMessage},
+		{"a lost connection with the runner still there stays", "the restore failed for big: server closed the connection unexpectedly", true, nil, true, false,
+			"the restore failed for big: server closed the connection unexpectedly"},
 		{"the maximum duration, also when the checks ran out of time", "", true, errTookTooLong, true, false, "took longer than 1h0m0s"},
 		{"the maximum duration", "the restore was stopped", true, errTookTooLong, true, false, "took longer than 1h0m0s"},
 		{"this server stops", "the restore was stopped", true, context.Canceled, true, true, testInterruptedMessage},
