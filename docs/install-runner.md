@@ -37,6 +37,7 @@ Because of this, give the runner **a VM of its own that runs nothing else**, wit
 | **VM** | Linux, amd64 or arm64, with systemd. Ubuntu 24.04 or Debian 12 (`.deb`), Rocky or Alma 9 (`.rpm`). The runner may use at most 75% of the VM's memory and CPUs for all the servers together (`limits.share`), so size the VM for your largest restore plus that margin. |
 | **Docker Engine** | Installed from your distribution or Docker's repository, with **user namespace remapping**: `"userns-remap": "default"` in `/etc/docker/daemon.json` ([how](#user-namespace-remapping)). Without it the runner refuses to start a server (`docker_not_isolated`): a container's root would be the VM's root. |
 | **XFS data root** | **Docker's data root (`/var/lib/docker`) on an XFS filesystem mounted with `pquota`.** The disk bound of a run is XFS project quotas that Docker applies: to the run's volume (the run's disk limit) and to the database container's writable layer (`limits.rootfsBytes`, 2 GiB by default). The containers' logs are bounded too (Docker's `local` driver, 3 files of 10 MB). Any other filesystem gives no bound, and the runner refuses to start a server (`docker_no_quota`). [Set it up once](#the-docker-data-root-on-xfs-with-pquota) before you start the runner. |
+| **`overlay2` storage driver** | Docker must use the `overlay2` graph driver on that XFS data root. The containerd image store (the `containerd-snapshotter` feature, on by default in some new installs) does not support `StorageOpt size`, so every database start fails there; turn it off with `"features": {"containerd-snapshotter": false}` in `/etc/docker/daemon.json` before Docker has data. Check it with `docker info --format '{{.Driver}}'`: it must print `overlay2` ([see below](#check-the-data-root)). |
 | **Data disk** | A disk of its own for the data root, **encrypted at rest** (Azure disk encryption, LUKS or what your platform offers), with room for your largest backup after restore, plus the images, `limits.rootfsBytes` and 1 GiB. A start fails with `no_space` when the free space is less than the run's disk limit plus 1 GiB. |
 | **`acl` package** | The runner runs `setfacl` on its run directories. The package depends on it. |
 | **`jq`** | For the setup below only: it merges the `userns-remap` setting into `/etc/docker/daemon.json` (`apt install jq`, `dnf install jq`). |
@@ -110,6 +111,7 @@ root. Do this before the runner has data: images and volumes made without the re
 
 ```bash
 findmnt -no FSTYPE,OPTIONS /var/lib/docker        # xfs  rw,...,prjquota
+sudo docker info --format '{{.Driver}}'          # overlay2
 ```
 
 Optionally prove the quota by hand (it needs an image on the VM; use the PostgreSQL 16 image of

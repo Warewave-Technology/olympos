@@ -171,7 +171,7 @@ function RunnersCard() {
             cell: (r) => (
               <span className="inline-sm">
                 {r.status === 'pending' && (
-                  <button type="button" className="btn sm" onClick={() => setInstalling(r)} aria-label={`Install command for ${r.name}`}>
+                  <button type="button" className="btn sm" onClick={() => setInstalling(r)} aria-label={`New install command for ${r.name}`}>
                     New install command
                   </button>
                 )}

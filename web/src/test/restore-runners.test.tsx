@@ -35,7 +35,7 @@ describe('Settings › Restore runners', () => {
     expect(rowOf(table, 'runner-weu-2')).toHaveTextContent('Cleanup pending');
     const pending = rowOf(table, 'runner-weu-3');
     expect(pending).toHaveTextContent('Pending');
-    expect(within(pending).getByRole('button', { name: 'Install command for runner-weu-3' })).toBeInTheDocument();
+    expect(within(pending).getByRole('button', { name: 'New install command for runner-weu-3' })).toBeInTheDocument();
     // each row's buttons name their runner
     expect(within(online).getByRole('button', { name: 'Revoke runner-weu-1' })).toBeInTheDocument();
     expect(within(pending).getByRole('button', { name: 'Revoke runner-weu-3' })).toBeInTheDocument();
