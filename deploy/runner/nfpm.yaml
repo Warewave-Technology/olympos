@@ -1,0 +1,55 @@
+# .deb and .rpm of olympos-runner. Built by scripts/package.sh when
+# OLYMPOS_PACKAGE_RUNNER=1:
+#   VERSION=0.1.0 ARCH=amd64 nfpm pkg -f deploy/runner/nfpm.yaml -p deb -t dist/
+name: olympos-runner
+arch: ${ARCH}
+platform: linux
+version: ${VERSION}
+# Set by scripts/package.sh from "<x.y.z>-<pre>"; written as x.y.z~pre so
+# dpkg and rpm sort a release candidate before its final release.
+prerelease: ${PRERELEASE}
+version_schema: none
+release: "1"
+section: admin
+priority: optional
+maintainer: Warewave Technology <opensource@warewave.com.tr>
+description: |
+  Olympos restore runner: starts throwaway database servers in Docker on
+  a dedicated VM, to test restores for the Olympos server.
+vendor: Warewave Technology
+homepage: https://github.com/Warewave-Technology/olympos
+license: Apache-2.0
+
+contents:
+  - src: dist/linux_${ARCH}/olympos-runner
+    dst: /usr/bin/olympos-runner
+    file_info: {mode: 0755}
+  - src: deploy/runner/olympos-runner.service
+    dst: /usr/lib/systemd/system/olympos-runner.service
+  - src: deploy/runner/sysusers.conf
+    dst: /usr/lib/sysusers.d/olympos-runner.conf
+  - src: deploy/runner/tmpfiles.conf
+    dst: /usr/lib/tmpfiles.d/olympos-runner.conf
+  - src: deploy/runner/runner.yaml
+    dst: /etc/olympos-runner/runner.yaml
+    type: config|noreplace
+    file_info: {mode: 0640}
+  - dst: /etc/olympos-runner
+    type: dir
+    file_info: {mode: 0750}
+  - src: LICENSE
+    dst: /usr/share/doc/olympos-runner/LICENSE
+
+scripts:
+  postinstall: deploy/runner/scripts/postinstall.sh
+  preremove: deploy/runner/scripts/preremove.sh
+
+# The runner drives Docker (recommended, not forced: it may come from
+# docker-ce, docker.io or a mirror) and runs setfacl on its run directories.
+overrides:
+  deb:
+    depends: [systemd, ca-certificates, acl]
+    recommends: ["docker-ce | docker.io"]
+  rpm:
+    depends: [systemd, ca-certificates, acl]
+    recommends: [docker-ce]

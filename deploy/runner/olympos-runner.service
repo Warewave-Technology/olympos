@@ -1,0 +1,57 @@
+# olympos-runner: the Olympos restore runner as a hardened systemd service.
+# Installed by the .deb/.rpm packages; see docs/install-runner.md. Overrides
+# belong in `systemctl edit olympos-runner`.
+#
+# SECURITY: SupplementaryGroups=docker is root on this VM. Whoever can talk
+# to the Docker socket can start a privileged container and read the whole
+# host. Run the runner only on a VM that is dedicated to it, with Docker in
+# userns-remap mode (the runner refuses to start a server otherwise).
+[Unit]
+Description=Olympos restore runner
+Documentation=https://github.com/Warewave-Technology/olympos/blob/main/docs/install-runner.md
+Wants=network-online.target
+After=network-online.target docker.service
+
+[Service]
+Type=simple
+User=olympos-runner
+Group=olympos-runner
+SupplementaryGroups=docker
+ExecStart=/usr/bin/olympos-runner run -config /etc/olympos-runner/runner.yaml
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=60s
+Environment=HOME=/var/lib/olympos-runner
+WorkingDirectory=/var/lib/olympos-runner
+StateDirectory=olympos-runner
+StateDirectoryMode=0750
+UMask=0027
+
+# Hardening. The runner needs neither capabilities nor namespaces; it talks
+# to Docker and to the Olympos gateway, and writes only below its state
+# directory.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/olympos-runner
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+KeyringMode=private
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

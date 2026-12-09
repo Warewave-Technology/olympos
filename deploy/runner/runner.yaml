@@ -1,0 +1,37 @@
+# olympos-runner configuration (docs/install-runner.md). `olympos-runner
+# enroll` fills in `server` and writes the CA. Every other key shows its
+# default; uncomment a line to change it. Unknown keys are an error.
+
+# host:port of the Olympos gateway (the agentGatewayURL of the server).
+server: ""
+
+# TLS server name of the gateway; the host of `server` by default.
+# serverName: ""
+
+# The internal CA that signed the gateway's certificate.
+# caFile: /etc/olympos-runner/ca.crt
+
+# Volumes and secrets of the runs. Put it on the XFS filesystem (pquota)
+# that holds Docker's data root.
+# dataDir: /var/lib/olympos-runner/runs
+
+# The runner's key and certificate.
+# identityDir: /var/lib/olympos-runner/identity
+
+# The Docker Engine API socket.
+# dockerSocket: /var/run/docker.sock
+
+# A registry that serves the approved images, when the VM cannot reach the
+# public ones.
+# registryMirror: ""
+
+# limits:
+#   # The part of the VM's memory and CPUs the restored servers may use
+#   # together (above 0, at most 1).
+#   share: 0.75
+
+# Where a restored ClickHouse reaches the Olympos ingest endpoint; both
+# keys are needed together.
+# ingest:
+#   host: ""
+#   port: 0

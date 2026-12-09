@@ -72,6 +72,12 @@ paths=(
   internal/store/migrations/00042_report_slack_channels.sql
   internal/notify/dispatcher.go
   internal/restorerunner
+  internal/runner
+  internal/runnerwire
+  cmd/olympos-runner
+  internal/gateway/runner.go
+  internal/gateway/runner_tunnel.go
+  deploy/runner
   deploy/bicep/keyvault.bicep
 )
 
