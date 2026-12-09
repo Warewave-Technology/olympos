@@ -1,5 +1,5 @@
 GO ?= go
-PROTO := proto/olympos/v1/gateway.proto proto/olympos/v1/probe.proto
+PROTO := proto/olympos/v1/gateway.proto proto/olympos/v1/probe.proto proto/olympos/v1/runner.proto
 
 .PHONY: proto build test test-release lint web images e2e
 

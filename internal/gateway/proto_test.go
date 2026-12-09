@@ -217,3 +217,69 @@ func TestRuntimeProtoCarriesNoRawCommandLines(t *testing.T) {
 		}
 	}
 }
+
+// TestRunnerProtoFields: the restore runner's wire carries no credential but
+// the enrollment token, the runner's HPKE key and the sealed password, and
+// the start request has exactly these fields.
+func TestRunnerProtoFields(t *testing.T) {
+	banned := []string{"password", "secret", "token", "sas", "credential", "key", "dsn", "auth"}
+	allowed := map[string]bool{
+		"olympos.v1.RunnerEnrollRequest.bootstrap_token": true,
+		"olympos.v1.RunnerHello.hpke_public_key":         true,
+		"olympos.v1.StartServer.credentials":             true,
+		"olympos.v1.StartServer.ingest_ca_pem":           true,
+	}
+	bytesAllowed := map[string]bool{
+		"olympos.v1.RunnerHello.hpke_public_key":   true,
+		"olympos.v1.StartServer.ingest_ca_pem":     true,
+		"olympos.v1.RunnerEnrollRequest.csr_der":   true,
+		"olympos.v1.RunnerEnrollResponse.cert_der": true,
+		"olympos.v1.RunnerEnrollResponse.ca_der":   true,
+	}
+	fd := pb.File_olympos_v1_runner_proto
+	var walk func(m protoreflect.MessageDescriptor)
+	walk = func(m protoreflect.MessageDescriptor) {
+		fs := m.Fields()
+		for i := 0; i < fs.Len(); i++ {
+			f := fs.Get(i)
+			full := string(f.FullName())
+			name := strings.ToLower(string(f.Name()))
+			for _, b := range banned {
+				if strings.Contains(name, b) && !allowed[full] {
+					t.Errorf("field %s looks like a credential (%q)", full, b)
+				}
+			}
+			if f.Kind() == protoreflect.BytesKind && !bytesAllowed[full] {
+				t.Errorf("field %s is bytes", full)
+			}
+		}
+		for i := 0; i < m.Messages().Len(); i++ {
+			walk(m.Messages().Get(i))
+		}
+	}
+	for i := 0; i < fd.Messages().Len(); i++ {
+		walk(fd.Messages().Get(i))
+	}
+	want := map[string][]string{
+		"StartServer":  {"run_id", "seq", "engine", "image", "limits", "credentials", "ingest_ca_pem"},
+		"ServerFailed": {"run_id", "code"},
+	}
+	for name, fields := range want {
+		m := fd.Messages().ByName(protoreflect.Name(name))
+		if m == nil {
+			t.Fatalf("%s missing", name)
+		}
+		fs := m.Fields()
+		if fs.Len() != len(fields) {
+			t.Fatalf("%s has %d fields, want %v", name, fs.Len(), fields)
+		}
+		for i, f := range fields {
+			if got := string(fs.Get(i).Name()); got != f {
+				t.Fatalf("%s field %d is %s, want %s", name, i, got, f)
+			}
+		}
+	}
+	if c := fd.Messages().ByName("StartServer").Fields().ByName("credentials"); c.Message().FullName() != "olympos.v1.SealedCredentials" {
+		t.Fatalf("StartServer.credentials is %s, want SealedCredentials", c.Message().FullName())
+	}
+}

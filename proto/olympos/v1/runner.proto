@@ -1,0 +1,138 @@
+syntax = "proto3";
+
+package olympos.v1;
+
+import "olympos/v1/gateway.proto";
+import "olympos/v1/probe.proto";
+
+option go_package = "github.com/Warewave-Technology/olympos/internal/gen/olympos/v1;olymposv1";
+
+// RunnerGateway is served next to AgentGateway and ProbeGateway on the same
+// port and TLS listener. Only a runner identity (certificate CN =
+// runner/<runner-uuid>) may call Connect, RenewCert and Tunnel; Enroll takes
+// a bootstrap token instead of a certificate. A runner is a VM with Docker
+// that runs restore-test servers (docs/design/restore-tests.md).
+//
+// SECURITY: a restore server's password travels only inside
+// SealedCredentials, sealed per run to the HPKE key the runner sent in its
+// RunnerHello. Every other field is checked by TestRunnerProtoFields
+// (internal/gateway/proto_test.go).
+service RunnerGateway {
+  // Enroll exchanges a one-time bootstrap token and a CSR for the runner's
+  // client certificate (TLS without a client certificate).
+  rpc Enroll(RunnerEnrollRequest) returns (RunnerEnrollResponse);
+  // RenewCert issues a fresh certificate for the same runner (mTLS).
+  rpc RenewCert(RenewCertRequest) returns (RenewCertResponse);
+  // Connect is the runner's long-lived stream (mTLS). The first message is
+  // RunnerHello.
+  rpc Connect(stream RunnerMessage) returns (stream ServerRunnerMessage);
+  // Tunnel carries the bytes of one opened tunnel (mTLS), after the runner
+  // got RunnerOpenTunnel on Connect.
+  rpc Tunnel(stream TunnelFrame) returns (stream TunnelFrame);
+}
+
+message RunnerEnrollRequest {
+  string bootstrap_token = 1;
+  bytes csr_der = 2;
+  string runner_version = 3;
+}
+
+message RunnerEnrollResponse {
+  string runner_id = 1;
+  bytes cert_der = 2;
+  bytes ca_der = 3;
+}
+
+message RunnerHello {
+  string version = 1;
+  string docker_version = 2;
+  string arch = 3;
+  int32 cpus = 4;
+  int64 memory_bytes = 5;
+  int64 free_disk_bytes = 6;
+  // hpke_public_key is the raw X25519 public key of this stream; the
+  // runner keeps the private key in memory only.
+  bytes hpke_public_key = 7;
+  // run_ids are the restore servers the runner still has.
+  repeated string run_ids = 8;
+  // docker_userns is true when the Docker daemon remaps users.
+  bool docker_userns = 9;
+  // quota_ok is true when Docker enforces a disk quota per container.
+  bool quota_ok = 10;
+}
+
+message RunnerCapacity {
+  int64 free_disk_bytes = 1;
+  int64 memory_bytes = 2;
+}
+
+message ServerReady {
+  string run_id = 1;
+}
+
+message ServerFailed {
+  string run_id = 1;
+  string code = 2;
+}
+
+// ServerRemoved answers StopServer or a reconcile. An empty error_code means
+// the server is removed.
+message ServerRemoved {
+  string run_id = 1;
+  string error_code = 2;
+}
+
+message RunnerMessage {
+  oneof msg {
+    RunnerHello hello = 1;
+    RunnerCapacity capacity = 2;
+    ServerReady ready = 3;
+    ServerFailed failed = 4;
+    ServerRemoved removed = 5;
+    TunnelAccepted tunnel_accepted = 6;
+    TunnelRejected tunnel_rejected = 7;
+    Pong pong = 8;
+  }
+}
+
+message ReconcileList {
+  uint64 seq = 1;
+  repeated string run_ids = 2;
+}
+
+message ServerLimits {
+  int64 memory_bytes = 1;
+  int64 nano_cpus = 2;
+  int64 disk_bytes = 3;
+}
+
+message StartServer {
+  string run_id = 1;
+  uint64 seq = 2;
+  string engine = 3;
+  string image = 4;
+  ServerLimits limits = 5;
+  SealedCredentials credentials = 6;
+  // ingest_ca_pem is the CA the server trusts for the ingest connection.
+  bytes ingest_ca_pem = 7;
+}
+
+message StopServer {
+  string run_id = 1;
+}
+
+message RunnerOpenTunnel {
+  string tunnel_id = 1;
+  string run_id = 2;
+  bool compressed = 3;
+}
+
+message ServerRunnerMessage {
+  oneof msg {
+    ReconcileList reconcile = 1;
+    StartServer start = 2;
+    StopServer stop = 3;
+    RunnerOpenTunnel open_tunnel = 4;
+    Ping ping = 5;
+  }
+}

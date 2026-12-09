@@ -63,3 +63,29 @@ func TestSignProbeCSR(t *testing.T) {
 		t.Fatal("P-384 CSR accepted")
 	}
 }
+
+func TestRunnerCN(t *testing.T) {
+	id := uuid.NewString()
+	got, role, err := ParseIdentityCN(RunnerCN(id))
+	if err != nil || got.String() != id || role != RoleRunner || role.String() != "runner" {
+		t.Fatalf("%v %v %v", got, role, err)
+	}
+	for _, cn := range []string{"runner/not-a-uuid", "runner/" + strings.ToUpper(id), "runner/" + id + "/probe", "runner/", "Runner/" + id} {
+		if _, _, err := ParseIdentityCN(cn); err == nil {
+			t.Errorf("%q accepted", cn)
+		}
+	}
+	ca := NewForTest()
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	csr, _ := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: uuid.NewString()}}, key)
+	cert, err := ca.SignRunnerCSR(csr, id, AgentCertValidity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cert.Subject.CommonName != "runner/"+id || len(cert.Subject.Organization) != 1 || cert.Subject.Organization[0] != "olympos-runner" {
+		t.Fatalf("subject %v", cert.Subject)
+	}
+	if _, err := cert.Verify(x509.VerifyOptions{Roots: ca.Pool(), KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
+		t.Fatal(err)
+	}
+}

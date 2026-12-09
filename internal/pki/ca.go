@@ -45,6 +45,8 @@ const (
 	RoleAgent IdentityRole = iota
 	// RoleProbe is olympos-probe: CN = <cluster-uuid>/probe.
 	RoleProbe
+	// RoleRunner is the restore runner: CN = runner/<runner-uuid>.
+	RoleRunner
 )
 
 func (r IdentityRole) String() string {
@@ -53,11 +55,18 @@ func (r IdentityRole) String() string {
 		return "agent"
 	case RoleProbe:
 		return "probe"
+	case RoleRunner:
+		return "runner"
 	}
 	return fmt.Sprintf("IdentityRole(%d)", int(r))
 }
 
 const probeCNSuffix = "/probe"
+
+const runnerCNPrefix = "runner/"
+
+// RunnerCN is the certificate CN of the restore runner runnerID.
+func RunnerCN(runnerID string) string { return runnerCNPrefix + runnerID }
 
 // ProbeCN is the certificate CN of the probe of clusterID.
 func ProbeCN(clusterID string) string { return clusterID + probeCNSuffix }
@@ -68,14 +77,23 @@ func ProbeCN(clusterID string) string { return clusterID + probeCNSuffix }
 func ParseIdentityCN(cn string) (uuid.UUID, IdentityRole, error) {
 	role := RoleAgent
 	idPart := cn
-	if s, ok := strings.CutSuffix(cn, probeCNSuffix); ok {
+	if s, ok := strings.CutPrefix(cn, runnerCNPrefix); ok {
+		role, idPart = RoleRunner, s
+	} else if s, ok := strings.CutSuffix(cn, probeCNSuffix); ok {
 		role, idPart = RoleProbe, s
 	}
 	id, err := uuid.Parse(idPart)
 	if err != nil || id.String() != idPart {
-		return uuid.Nil, 0, fmt.Errorf("pki: %q is not an agent or probe identity", cn)
+		return uuid.Nil, 0, fmt.Errorf("pki: %q is not an agent, probe or runner identity", cn)
 	}
 	return id, role, nil
+}
+
+// SignRunnerCSR signs the restore runner's client certificate: CN =
+// RunnerCN(runnerID), O = olympos-runner. As for the agent, the CSR subject
+// is ignored.
+func (c *CA) SignRunnerCSR(csrDER []byte, runnerID string, validity time.Duration) (*x509.Certificate, error) {
+	return c.signClientCSR(csrDER, pkix.Name{CommonName: RunnerCN(runnerID), Organization: []string{"olympos-runner"}}, validity)
 }
 
 // CA holds the parsed CA certificate and its signer in memory.
