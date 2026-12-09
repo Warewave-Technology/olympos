@@ -18,14 +18,18 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/Warewave-Technology/olympos/internal/backup"
 	"github.com/Warewave-Technology/olympos/internal/blob"
 	"github.com/Warewave-Technology/olympos/internal/gateway"
 	pb "github.com/Warewave-Technology/olympos/internal/gen/olympos/v1"
+	"github.com/Warewave-Technology/olympos/internal/ingest"
 	"github.com/Warewave-Technology/olympos/internal/notify"
 	"github.com/Warewave-Technology/olympos/internal/restorerunner"
 	"github.com/Warewave-Technology/olympos/internal/runnerwire"
+	"github.com/Warewave-Technology/olympos/internal/secrets"
+	"github.com/Warewave-Technology/olympos/internal/store"
 	"github.com/Warewave-Technology/olympos/internal/synthetic/spec"
 )
 
@@ -217,6 +221,11 @@ type fakeTestEngine struct {
 	block, started chan struct{}
 	// during runs inside Restore.
 	during func()
+	// tocTooMany is the TOC entries past what the restore keeps; leftOut
+	// makes every table of the check left out.
+	tocTooMany       int
+	leftOut          bool
+	nativeBeforeData bool
 }
 
 func (e *fakeTestEngine) InspectRestoreTarget(ctx context.Context, ec backup.EngineContext, databases []string) (*TargetReport, error) {
@@ -271,7 +280,7 @@ func (e *fakeTestEngine) Restore(ctx context.Context, rc backup.RestoreContext) 
 			res.Notes = append(res.Notes, "note "+leak)
 		}
 		res.Items = append(res.Items, it)
-		res.TOC[db] = backup.RestoreTOC{Entries: []string{"TABLE public orders olympos_test"}}
+		res.TOC[db] = backup.RestoreTOC{Entries: []string{"TABLE public orders olympos_test"}, TooMany: e.tocTooMany}
 	}
 	if restoreErr != "" {
 		return res, errors.New(restoreErr + leak)
@@ -284,7 +293,7 @@ func (e *fakeTestEngine) CheckRestored(ctx context.Context, ec backup.EngineCont
 	e.mu.Lock()
 	e.checks = append(e.checks, append([]string{}, databases...))
 	e.deadlines = append(e.deadlines, deadline)
-	leak := e.leak
+	leak, leftOut := e.leak, e.leftOut
 	e.mu.Unlock()
 	var items []backup.RestoreItem
 	for _, db := range databases {
@@ -292,6 +301,9 @@ func (e *fakeTestEngine) CheckRestored(ctx context.Context, ec backup.EngineCont
 		items = append(items, backup.RestoreItem{Name: db, Status: "succeeded", Tables: 1, Rows: rows,
 			TableResults: []backup.TableResult{{Name: "public.orders", Kind: backup.TableKindTable, RowsRestored: &rows,
 				Status: backup.TableRead, Reason: strings.TrimSpace("counted " + leak)}}})
+		if leftOut {
+			items[len(items)-1].TableResults[0].Status = backup.TableLeftOut
+		}
 	}
 	return items, nil
 }
@@ -1088,8 +1100,350 @@ func TestNotTestable(t *testing.T) {
 		"ERROR: invalid value for parameter \"work_mem\" (SQLSTATE 22023)": false,
 		"pg_restore: error: could not execute query: ERROR:  syntax error": false,
 	} {
-		if got := notTestable(s); got != want {
+		if got := notTestableKind(s) != testable; got != want {
 			t.Errorf("%q: %v, want %v", s, got, want)
 		}
+	}
+}
+
+// ---------------------------------------------------------------- fix round 1
+
+// RestoreNativeBackup makes the fake engine a NativeRestorer: it calls the
+// test's step between the structure and the data (BeforeData) and restores
+// every selected database.
+func (e *fakeTestEngine) RestoreNativeBackup(ctx context.Context, rc backup.RestoreContext, run backup.NativeRestoreRun) (*backup.RestoreResult, error) {
+	e.mu.Lock()
+	e.restores = append(e.restores, rc)
+	e.nativeBeforeData = run.BeforeData != nil
+	e.mu.Unlock()
+	if run.BeforeData != nil {
+		if err := run.BeforeData(ctx); err != nil {
+			return nil, err
+		}
+	}
+	res := &backup.RestoreResult{Items: []backup.RestoreItem{}, Notes: []string{}, Created: []string{}}
+	for _, db := range rc.Databases {
+		res.Created = append(res.Created, db)
+		rows := int64(2)
+		res.Items = append(res.Items, backup.RestoreItem{Name: db, Status: "succeeded", Tables: 1, Rows: rows,
+			TableResults: []backup.TableResult{{Name: "events", Kind: backup.TableKindTable, RowsBackup: &rows, RowsRestored: &rows, Status: backup.TableMatch}}})
+	}
+	return res, nil
+}
+
+// nativeEnv makes the job's latest backup a native one, checked by a stub
+// (the real check needs a signed chain), with an ingest registry; free
+// gives the free sessions each time they are counted.
+func (e *workerEnv) nativeEnv(free func() int) {
+	e.t.Helper()
+	objects := 3
+	e.backupWith([]byte("native"), "", 6, &objects, "shop")
+	e.exec(`UPDATE targets SET engine = 'clickhouse'`)
+	fp, err := secrets.NewFingerprinter([]byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.w.Native = &backup.NativeRestoreConfig{Registry: ingest.NewRegistry(e.db, fp, 4, nil), URL: "https://ingest.test:9444"}
+	e.w.ingestFree = free
+	e.w.checkNativeFor = func(_ context.Context, _ *testRun, rd blob.Reader, _ *backup.RestoreSource) (*testNative, bool, string, error) {
+		rid := uuid.NewString()
+		src, err := backup.NewNativeRestoreSource(rd, []backup.NativeChainManifest{{RunID: rid}}, []string{"p/" + rid}, nil, nil)
+		if err != nil {
+			return nil, true, "", err
+		}
+		return &testNative{databases: []string{"shop"}, prefixes: []string{rid + "/"}, source: src}, true, "", nil
+	}
+	sidecar, _ := json.Marshal(map[string]any{"server_version": "24.8.14.39"})
+	e.blobs.mu.Lock()
+	for p := range e.blobs.blobs {
+		if strings.HasSuffix(p, ".manifest.json") {
+			e.blobs.blobs[p] = sidecar
+		}
+	}
+	e.blobs.mu.Unlock()
+}
+
+// Item 1: a pending cleanup is retried on a runner connected here: a Stop
+// goes out, at most once per CleanupRetry, and the runner's answer clears
+// it, so the runner takes tests again.
+func TestCleanupRetried(t *testing.T) {
+	e := newWorkerEnv(t)
+	ctx := context.Background()
+	run := e.testRun(e.job, "failed", &e.runner, gib)
+	e.exec(`UPDATE restore_test_runs SET cleanup_state = 'pending', finished_at = now() WHERE id = $1`, run)
+	if _, err := pickRunner(ctx, e.db, e.runners, gib, 1); !errors.Is(err, ErrNoRunner) {
+		t.Fatalf("a runner with a pending cleanup was picked: %v", err)
+	}
+	if err := e.w.RetryCleanups(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if stops := e.runners.stopCalls(); len(stops) != 1 || stops[0] != run.String() {
+		t.Fatalf("stops %v", stops)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, cleanup, _, _ := e.status(run); cleanup == "done" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the cleanup did not become done")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if r, err := pickRunner(ctx, e.db, e.runners, gib, 1); err != nil || r.ID != e.runner {
+		t.Fatalf("not picked again: %v %v", r, err)
+	}
+	// Throttled: another pending cleanup on the same run is not sent again
+	// at once; nor is one on a runner that is not connected here.
+	e.exec(`UPDATE restore_test_runs SET cleanup_state = 'pending' WHERE id = $1`, run)
+	other := e.testRunner("runner-b", 100*gib)
+	run2 := e.testRun(e.otherJob("billing-pg"), "failed", &other, gib)
+	e.exec(`UPDATE restore_test_runs SET cleanup_state = 'pending', finished_at = now() WHERE id = $1`, run2)
+	if err := e.w.RetryCleanups(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if stops := e.runners.stopCalls(); len(stops) != 1 {
+		t.Fatalf("stops %v", stops)
+	}
+}
+
+// Items 2 and 5: Execute's own requeue (the ingest endpoint has no
+// session to spare when the restore starts): the server is removed first,
+// the run is back in the queue without its runner, it is not claimed again
+// at once, and the reason is the one a later expiry reports.
+func TestRequeueBacksOff(t *testing.T) {
+	e := newWorkerEnv(t)
+	ctx := context.Background()
+	var counted atomic.Int32
+	e.nativeEnv(func() int {
+		if counted.Add(1) <= 2 { // the claim and the check before the server starts
+			return 2
+		}
+		return 1
+	})
+	run := e.queue()
+	e.claimAndRun(run)
+	if got := e.str(`SELECT status || '|' || (runner_id IS NULL)::text || '|' || (started_at IS NULL)::text || '|' || cleanup_state FROM restore_test_runs WHERE id = $1`,
+		run); got != "queued|true|true|none" {
+		t.Fatalf("requeued: %s", got)
+	}
+	if stops := e.runners.stopCalls(); len(stops) != 1 || stops[0] != run.String() {
+		t.Fatalf("the server was not removed first: %v", stops)
+	}
+	counted.Store(-100) // sessions free again
+	if id, err := e.w.ClaimTest(ctx); err != nil || id != uuid.Nil {
+		t.Fatalf("claimed again at once: %v %v", id, err)
+	}
+	e.exec(`UPDATE restore_test_runs SET created_at = now() - interval '3 hours' WHERE id = $1`, run)
+	if err := e.w.ExpireNotStarted(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, msg, _ := e.status(run); !strings.HasPrefix(msg, "did not start: the ingest endpoint has no session to spare") {
+		t.Fatalf("expiry reason %q", msg)
+	}
+}
+
+// After the back-off, the run is claimed again; the slot of a requeued run
+// is released by Run.
+func TestRequeuedRunClaimedLater(t *testing.T) {
+	e := newWorkerEnv(t)
+	ctx := context.Background()
+	var counted atomic.Int32
+	e.nativeEnv(func() int {
+		if counted.Add(1) <= 2 {
+			return 2
+		}
+		return 1
+	})
+	run := e.queue()
+	e.claimAndRun(run)
+	counted.Store(-100)
+	now := time.Now()
+	e.w.Now = func() time.Time { return now.Add(10 * time.Minute) }
+	if id, err := e.w.ClaimTest(ctx); err != nil || id != run {
+		t.Fatalf("not claimed after the back-off: %v %v", id, err)
+	}
+}
+
+// Item 9: a requeue whose server's removal is not confirmed fails the run,
+// with the cleanup pending, instead of putting it back in the queue.
+func TestRequeueWithoutRemovalFails(t *testing.T) {
+	e := newWorkerEnv(t)
+	var counted atomic.Int32
+	e.nativeEnv(func() int {
+		if counted.Add(1) <= 2 {
+			return 2
+		}
+		return 1
+	})
+	e.runners.onStop = "silent"
+	run := e.queue()
+	e.claimAndRun(run)
+	st, cleanup, msg, _ := e.status(run)
+	if st != "failed" || cleanup != "pending" || msg == "" {
+		t.Fatalf("%s %s %q", st, cleanup, msg)
+	}
+}
+
+// Ruling P16: a native test restores the structure, stops the merges on
+// the admin connection, then the data.
+func TestNativeTwoPhaseStopsMerges(t *testing.T) {
+	e := newWorkerEnv(t)
+	e.nativeEnv(func() int { return 4 })
+	run := e.queue()
+	e.claimAndRun(run)
+	if st, _, msg, _ := e.status(run); st != "succeeded" {
+		t.Fatalf("%s %q\n%s", st, msg, e.logs)
+	}
+	if !e.engine.nativeBeforeData {
+		t.Fatal("no step between the structure and the data")
+	}
+	var stops int
+	for i, p := range e.engine.prepared {
+		if p.StopMerges {
+			stops++
+			if c := e.engine.prepCred[i]; c.user != testAdminUser {
+				t.Fatalf("merges stopped as %s", c.user)
+			}
+		}
+	}
+	if stops != 1 {
+		t.Fatalf("merges stopped %d times", stops)
+	}
+}
+
+// Items 5 and 8: a table of contents with relations past what a restore
+// keeps makes the test partly tested (from the counts, not the wording).
+func TestTruncatedTOCPartlyTested(t *testing.T) {
+	e := newWorkerEnv(t)
+	e.backupOf([]byte("pg-dump-bytes"), "", "shop")
+	e.engine.tocTooMany = 7
+	run := e.queue()
+	e.claimAndRun(run)
+	st, _, msg, partly := e.status(run)
+	if st != "succeeded" || !partly || !strings.Contains(msg, "7 relations") {
+		t.Fatalf("%s partly=%v %q", st, partly, msg)
+	}
+}
+
+// Item 5: a restore that left out every table fails.
+func TestEveryTableLeftOutFails(t *testing.T) {
+	e := newWorkerEnv(t)
+	e.backupOf([]byte("pg-dump-bytes"), "", "shop")
+	e.engine.leftOut = true
+	run := e.queue()
+	e.claimAndRun(run)
+	if st, _, msg, _ := e.status(run); st != "failed" || !strings.Contains(msg, "left out every table") {
+		t.Fatalf("%s %q", st, msg)
+	}
+}
+
+// Items 6 and 7: what Execute makes of the outcome.
+func TestOutcomeClassification(t *testing.T) {
+	const max = time.Hour
+	for _, c := range []struct {
+		name, msg    string
+		started      bool
+		cause        error
+		connected    bool
+		shuttingDown bool
+		want         string
+	}{
+		{"passed", "", true, nil, true, false, ""},
+		{"a real reason stays while the runner is gone", "the restore failed for shop: syntax error", true, nil, false, false,
+			"the restore failed for shop: syntax error"},
+		{"a reason before the server started stays", "no image for this version: x", false, nil, false, false, "no image for this version: x"},
+		{"the runner went away (heartbeat)", "the restore was stopped", true, errRunnerLost, false, false, testRunnerLostMessage},
+		{"the runner went away (a failed dial)", "the restore failed: connect: runner_offline", true, nil, false, false, testRunnerLostMessage},
+		{"the maximum duration, also when the checks ran out of time", "", true, errTookTooLong, true, false, "took longer than 1h0m0s"},
+		{"the maximum duration", "the restore was stopped", true, errTookTooLong, true, false, "took longer than 1h0m0s"},
+		{"this server stops", "the restore was stopped", true, context.Canceled, true, true, testInterruptedMessage},
+	} {
+		if got := classifyOutcome(c.msg, c.started, c.cause, c.connected, c.shuttingDown, max); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// Item 10: the cleanup's activity row is written once.
+func TestCleanupActivityOnce(t *testing.T) {
+	e := newWorkerEnv(t)
+	ctx := context.Background()
+	e.backupOf([]byte("pg-dump-bytes"), "", "shop")
+	e.runners.onStop = "error:docker_rm"
+	run := e.queue()
+	e.claimAndRun(run)
+	if _, cleanup, _, _ := e.status(run); cleanup != "pending" {
+		t.Fatalf("cleanup %s", cleanup)
+	}
+	for range 2 {
+		if err := store.Tx(ctx, e.db, func(tx pgx.Tx) error { return markCleanupTx(ctx, tx, run) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var n int
+	e.scan(&n, `SELECT count(*) FROM activity_log WHERE object_id = $1 AND action = $2`, run.String(), notify.RestoreTestCleanupFailed)
+	if n != 1 {
+		t.Fatalf("%d activity rows", n)
+	}
+}
+
+// Item 11: an option that cannot be read fails the test with that reason.
+func TestUnreadableOptionFails(t *testing.T) {
+	e := newWorkerEnv(t)
+	e.backupOf([]byte("pg-dump-bytes"), "", "shop")
+	run := e.queue()
+	e.exec(`UPDATE backup_jobs SET restore_test = '{"max_duration_seconds": "six hours"}' WHERE id = $1`, e.job)
+	e.claimAndRun(run)
+	st, _, msg, _ := e.status(run)
+	if st != "failed" || !strings.Contains(msg, "restore test option") {
+		t.Fatalf("%s %q", st, msg)
+	}
+	if e.engine.restoreCount() != 0 || len(e.runners.startCalls()) != 0 {
+		t.Fatal("ran on defaults")
+	}
+}
+
+// Item 12: the events use the worker's clock.
+func TestEventsUseWorkerClock(t *testing.T) {
+	e := newWorkerEnv(t)
+	e.backupOf([]byte("pg-dump-bytes"), "", "shop") // started an hour ago
+	e.runners.onStart = "failed:image_pull"
+	now := time.Now().Add(48 * time.Hour)
+	e.w.Now = func() time.Time { return now }
+	run := e.queue()
+	e.claimAndRun(run)
+	var age string
+	e.scan(&age, `SELECT payload->'fields'->>'backup age' FROM outbox WHERE idempotency_key = $1`, notify.RestoreTestFailed+":"+run.String())
+	if age != "2 d 1 h" && age != "2 d 0 h" {
+		t.Fatalf("backup age %q", age)
+	}
+}
+
+// Ruling P15: a non-superuser refused an extension is partly tested, with
+// as_superuser as the way to test it.
+func TestNotTestableAsSuperuser(t *testing.T) {
+	msg := `pg_restore: error: could not execute query: ERROR:  permission denied to create extension "postgis"`
+	if kind := notTestableKind(msg); kind != notTestableSuperuser {
+		t.Fatalf("kind %v", kind)
+	}
+	if kind := notTestableKind("pg_restore: error: could not execute query: ERROR:  permission denied for table orders"); kind != testable {
+		t.Fatalf("a permission on a table is not about the image: %v", kind)
+	}
+	e := newWorkerEnv(t)
+	e.backupOf([]byte("pg-dump-bytes"), "", "shop")
+	e.engine.itemError = msg
+	run := e.queue()
+	e.claimAndRun(run)
+	st, _, reason, partly := e.status(run)
+	if st != "succeeded" || !partly || !strings.Contains(reason, "postgis") {
+		t.Fatalf("%s %v %q", st, partly, reason)
+	}
+	var res backup.RestoreResult
+	var raw []byte
+	e.scan(&raw, `SELECT result FROM restore_test_runs WHERE id = $1`, run)
+	_ = json.Unmarshal(raw, &res)
+	if !strings.Contains(strings.Join(res.Notes, " "), "as_superuser") {
+		t.Fatalf("notes %v", res.Notes)
 	}
 }

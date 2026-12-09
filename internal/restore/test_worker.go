@@ -19,6 +19,7 @@ import (
 
 	"github.com/Warewave-Technology/olympos/internal/backup"
 	"github.com/Warewave-Technology/olympos/internal/blob"
+	"github.com/Warewave-Technology/olympos/internal/gateway"
 	pb "github.com/Warewave-Technology/olympos/internal/gen/olympos/v1"
 	"github.com/Warewave-Technology/olympos/internal/ingest"
 	"github.com/Warewave-Technology/olympos/internal/runnerwire"
@@ -98,7 +99,10 @@ type TestWorker struct {
 	// 2 s); InspectTimeout bounds the check of the fresh server (default
 	// 60 s).
 	ProgressEvery, InspectTimeout time.Duration
-	Now                           func() time.Time
+	// CleanupRetry is how often a pending cleanup on a runner connected
+	// here is asked for again (RetryCleanups; default 3 min).
+	CleanupRetry time.Duration
+	Now          func() time.Time
 
 	// Tests replace these.
 	readyTimeout, removeTimeout time.Duration
@@ -107,6 +111,7 @@ type TestWorker struct {
 	newPassword                 func() ([]byte, error)
 	ingestFree                  func() int
 	requestsWaiting             func(ctx context.Context) (bool, error)
+	checkNativeFor              func(ctx context.Context, r *testRun, rd blob.Reader, src *backup.RestoreSource) (*testNative, bool, string, error)
 
 	mu sync.Mutex
 	// running are the tests this replica executes: ReapStale never fails
@@ -114,6 +119,59 @@ type TestWorker struct {
 	// not started (ExpireNotStarted's reason).
 	running map[uuid.UUID]struct{}
 	waiting map[uuid.UUID]string
+	// backoff holds the tests this replica put back in the queue: not
+	// claimed again before until (Poll, doubling up to maxRequeueBackoff).
+	// retried is when a pending cleanup was last asked for, by run.
+	backoff map[uuid.UUID]*requeued
+	retried map[uuid.UUID]time.Time
+}
+
+// requeued is a test put back in the queue, and why.
+type requeued struct {
+	until  time.Time
+	n      int
+	reason string
+}
+
+// maxRequeueBackoff bounds the wait before a requeued test is claimed again.
+const maxRequeueBackoff = 5 * time.Minute
+
+// noteRequeue records that id went back to the queue for reason: it waits
+// Poll, then twice as long each time, up to maxRequeueBackoff.
+func (w *TestWorker) noteRequeue(id uuid.UUID, reason string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.backoff == nil {
+		w.backoff = map[uuid.UUID]*requeued{}
+	}
+	b := w.backoff[id]
+	if b == nil {
+		b = &requeued{}
+		w.backoff[id] = b
+	}
+	wait := dflt(w.Poll, 5*time.Second) << min(b.n, 16)
+	b.n++
+	b.until, b.reason = w.now().Add(min(wait, maxRequeueBackoff)), reason
+	if w.waiting == nil {
+		w.waiting = map[uuid.UUID]string{}
+	}
+	w.waiting[id] = reason
+}
+
+// backingOff is why id may not be claimed yet ("" when it may).
+func (w *TestWorker) backingOff(id uuid.UUID, now time.Time) string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if b := w.backoff[id]; b != nil && now.Before(b.until) {
+		return b.reason
+	}
+	return ""
+}
+
+func (w *TestWorker) forgetRequeue(id uuid.UUID) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	delete(w.backoff, id)
 }
 
 func (w *TestWorker) now() time.Time {
@@ -230,15 +288,19 @@ func (w *TestWorker) Run(ctx context.Context) {
 		w.track(id)
 		wg.Add(1)
 		go func() {
+			requeued := false
 			defer func() {
 				release()
 				wg.Done()
+				if requeued {
+					return // its back-off, not a free slot, decides when it runs
+				}
 				select {
 				case wake <- struct{}{}:
 				default:
 				}
 			}()
-			w.Execute(ctx, id)
+			requeued = w.execute(ctx, id)
 		}()
 	}
 }
@@ -335,6 +397,10 @@ func (w *TestWorker) ClaimTest(ctx context.Context) (uuid.UUID, error) {
 			return err
 		}
 		for _, c := range cands {
+			if msg := w.backingOff(c.id, now); msg != "" {
+				reasons[c.id] = msg
+				continue
+			}
 			if msg := w.nativeHeadroom(c.native); msg != "" {
 				reasons[c.id] = msg
 				continue
@@ -398,6 +464,7 @@ type testRun struct {
 	startedAt                          time.Time
 	engine, targetID, ns, svc, cluster string
 	opt                                backup.RestoreTestOption
+	optErr                             string
 	native                             bool
 }
 
@@ -438,7 +505,9 @@ func (w *TestWorker) loadRun(ctx context.Context, id uuid.UUID) (*testRun, error
 	// The option as the job holds it now; off (null) since the test was
 	// queued: the test finishes with the defaults.
 	if len(opt) > 0 {
-		_ = json.Unmarshal(opt, &r.opt)
+		if err := json.Unmarshal(opt, &r.opt); err != nil {
+			r.optErr = "the job's restore test option cannot be read (" + err.Error() + "); save it again in the job"
+		}
 	}
 	return r, nil
 }
@@ -452,8 +521,10 @@ type testOutcome struct {
 	// started: a StartServer was sent, so the server is removed; removed:
 	// the runner confirmed that already.
 	started, removed bool
-	// requeue: a resource the test needs was taken; it goes back to queued.
-	requeue bool
+	// requeue: a resource the test needs was taken (requeueReason); it
+	// goes back to queued.
+	requeue       bool
+	requeueReason string
 }
 
 // Execute runs one claimed (starting) test to its end; a test that is not
@@ -465,18 +536,21 @@ type testOutcome struct {
 // query id, the run id). Whatever the outcome, a server that was started
 // is stopped and its removal awaited; then the outcome, scrubbed of the
 // run's passwords, is recorded with its event.
-func (w *TestWorker) Execute(ctx context.Context, id uuid.UUID) {
+func (w *TestWorker) Execute(ctx context.Context, id uuid.UUID) { w.execute(ctx, id) }
+
+// execute is Execute; it reports whether the test went back to the queue.
+func (w *TestWorker) execute(ctx context.Context, id uuid.UUID) (requeued bool) {
 	w.track(id)
 	defer w.untrack(id)
 	defer w.Events.Forget(id.String())
 	r, err := w.loadRun(ctx, id)
 	if err != nil {
 		w.Log.Error("load restore test", "restore_test_run_id", id, "err", err.Error())
-		return
+		return false
 	}
 	if r.status != "starting" || r.runnerID == uuid.Nil {
 		w.Log.Info("restore test not starting; not executed", "restore_test_run_id", id, "status", r.status)
-		return
+		return false
 	}
 	work, stopWork := context.WithCancelCause(ctx)
 	defer stopWork(nil)
@@ -491,40 +565,36 @@ func (w *TestWorker) Execute(ctx context.Context, id uuid.UUID) {
 	hb.Go(func() { w.watchRunner(hbCtx, r.runnerID, stopWork) })
 
 	o := w.perform(timed, r, pw)
-	cause := context.Cause(timed)
 	lost := errors.Is(context.Cause(work), errLostOwnership)
-	var lease *leaseExpired
-	switch {
-	case o.msg == "":
-	case errors.Is(cause, errRunnerLost) || !w.Runners.Connected(r.runnerID):
-		o.msg = testRunnerLostMessage
-	case errors.As(cause, &lease):
-		o.msg = leaseMessage(lease.since)
-	case errors.Is(cause, errTookTooLong):
-		o.msg = "took longer than " + r.maxDuration().String()
-	case ctx.Err() != nil:
-		o.msg = testInterruptedMessage
-	}
+	o.msg = classifyOutcome(o.msg, o.started, context.Cause(timed), w.Runners.Connected(r.runnerID), ctx.Err() != nil, r.maxDuration())
 	if o.msg != "" {
 		o.partly = ""
 	}
 
-	if o.requeue && !lost {
+	if o.requeue && !lost && o.msg == "" {
 		// The server goes first (awaited, bounded), so that a later claim of
-		// the run does not meet its removal.
+		// the run does not meet its removal. When its removal is not
+		// confirmed, the test fails instead, with its cleanup pending.
 		if o.started && !o.removed {
 			pw.phase("remove")
-			w.removeServer(ctx, r)
+			o.removed = w.removeServer(ctx, r)
 		}
-		stopHB()
-		hb.Wait()
-		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		defer cancel()
-		if err := w.requeue(rctx, id); err != nil {
-			w.Log.Error("requeue restore test", "restore_test_run_id", id, "err", err.Error())
+		if !o.started || o.removed {
+			stopHB()
+			hb.Wait()
+			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			defer cancel()
+			if err := w.requeue(rctx, id); err != nil {
+				w.Log.Error("requeue restore test", "restore_test_run_id", id, "err", err.Error())
+				return false
+			}
+			w.noteRequeue(id, o.requeueReason)
+			w.Log.Info("restore test back in the queue", "restore_test_run_id", id, "reason", o.requeueReason)
+			return true
 		}
-		return
+		o.msg = "interrupted: " + o.requeueReason + ", and the test server's removal was not confirmed"
 	}
+	w.forgetRequeue(id)
 
 	// The server goes whatever happened; the heartbeat runs on while the
 	// removal is awaited, so no reaper takes the run meanwhile.
@@ -540,7 +610,7 @@ func (w *TestWorker) Execute(ctx context.Context, id uuid.UUID) {
 	defer cancel()
 	if lost || pw.flush(fctx) == writeLost {
 		w.Log.Warn("restore test ended elsewhere while it ran; its outcome is not recorded", "restore_test_run_id", id, "outcome", o.msg)
-		return
+		return false
 	}
 	st := "succeeded"
 	if o.msg != "" {
@@ -549,17 +619,17 @@ func (w *TestWorker) Execute(ctx context.Context, id uuid.UUID) {
 	var finished bool
 	err = store.Tx(fctx, w.DB, func(tx pgx.Tx) error {
 		var err error
-		finished, err = finishTestTx(fctx, tx, id, st, o.res, o.msg, o.partly, o.started && !removed)
+		finished, err = finishTestTx(fctx, tx, id, st, o.res, o.msg, o.partly, o.started && !removed, w.now())
 		return err
 	})
 	if err != nil {
 		w.Log.Error("finish restore test", "restore_test_run_id", id, "err", err.Error(), "status", st, "outcome", o.msg)
-		return
+		return false
 	}
 	if !finished {
 		w.Log.Warn("restore test ended elsewhere while it ran (reaped); its outcome is not recorded", "restore_test_run_id", id,
 			"status", st, "outcome", o.msg)
-		return
+		return false
 	}
 	lvl := slog.LevelInfo
 	if st == "failed" {
@@ -567,6 +637,33 @@ func (w *TestWorker) Execute(ctx context.Context, id uuid.UUID) {
 	}
 	w.Log.Log(fctx, lvl, "restore test finished", "restore_test_run_id", id, "job_id", r.jobID, "status", st,
 		"partly_tested", o.partly != "", "cleanup_confirmed", removed || !o.started, "error", o.msg)
+	return false
+}
+
+// classifyOutcome is the failure Execute records for perform's msg ("":
+// passed). The maximum duration fails the test whatever perform found (the
+// checks it cut short pass nothing). After the server started, a runner
+// that went away (the heartbeat's check, or a tunnel that could not be
+// opened to a runner no longer connected) is "interrupted: the runner went
+// away"; a lease expiry and this server's shutdown have their own texts.
+// Any other reason, and every reason before the server started, stays.
+func classifyOutcome(msg string, started bool, cause error, connected, shuttingDown bool, maxDuration time.Duration) string {
+	var lease *leaseExpired
+	switch {
+	case errors.Is(cause, errTookTooLong):
+		return "took longer than " + maxDuration.String()
+	case msg == "" || !started:
+		return msg
+	case errors.Is(cause, errRunnerLost):
+		return testRunnerLostMessage
+	case !connected && strings.Contains(msg, gateway.ErrRunnerOffline.Error()):
+		return testRunnerLostMessage
+	case errors.As(cause, &lease):
+		return leaseMessage(lease.since)
+	case shuttingDown:
+		return testInterruptedMessage
+	}
+	return msg
 }
 
 // progressConf is a test's progressWriter configuration: the progress of
@@ -646,9 +743,11 @@ func (w *TestWorker) perform(ctx context.Context, r *testRun, pw *progressWriter
 		return o
 	}
 	requeue := func(why string) testOutcome {
-		w.Log.Info("restore test back in the queue", "restore_test_run_id", r.id, "reason", why)
-		o.requeue = true
+		o.requeue, o.requeueReason = true, why
 		return o
+	}
+	if r.optErr != "" {
+		return fail(r.optErr)
 	}
 
 	// 1. The engine.
@@ -701,10 +800,14 @@ func (w *TestWorker) perform(ctx context.Context, r *testRun, pw *progressWriter
 		if msg := w.nativeHeadroom(true); msg != "" {
 			return requeue(msg)
 		}
-		n, ran, msg, err := w.checkNative(ctx, r, rd, src)
+		check := w.checkNative
+		if w.checkNativeFor != nil {
+			check = w.checkNativeFor
+		}
+		n, ran, msg, err := check(ctx, r, rd, src)
 		switch {
 		case !ran:
-			return requeue("the native check slot is taken")
+			return requeue("the native restore check slot is busy (a restore request's check holds it)")
 		case err != nil:
 			return internal("check the native backup", err)
 		case msg != "":
@@ -1104,8 +1207,13 @@ func (w *TestWorker) restoreNative(ctx context.Context, r *testRun, rc backup.Re
 	run := n.run
 	run.URL, run.RunID = backup.NativeRunURL(cfg.URL, src.CopyRunID.String()), src.CopyRunID.String()
 	run.AccessKey, run.Secret, run.Stop, run.Sent = cred.AccessKey, cred.Secret, sess.Stopped(), sess.Sent
-	if err := prep.PrepareTestServer(ctx, admin, backup.TestServerPrep{StopMerges: true}); err != nil {
-		return nil, nil, "stop merges on the test server: " + err.Error(), false
+	// Two phases (ruling P16): the structure, then merges stopped on the
+	// admin connection, then the data, so the rows are counted unmerged.
+	run.BeforeData = func(ctx context.Context) error {
+		if err := prep.PrepareTestServer(ctx, admin, backup.TestServerPrep{StopMerges: true}); err != nil {
+			return errors.New("stop merges on the test server: " + tr.Scrub(err.Error()))
+		}
+		return nil
 	}
 	w.Log.Info("restore test: native restore starting", "restore_test_run_id", r.id, "copy_run_id", src.CopyRunID, "runs", len(n.prefixes),
 		"access_key", cred.AccessKey)
@@ -1123,7 +1231,8 @@ func (w *TestWorker) restoreNative(ctx context.Context, r *testRun, rc backup.Re
 // ---------------------------------------------------------------- maintenance
 
 // RunMaintenance fails the tests that did not start within StartWindow
-// and the ones left starting or running by a stopped server, every minute
+// and the ones left starting or running by a stopped server, and asks the
+// runners connected here again for their pending cleanups, every minute
 // until ctx is done.
 func (w *TestWorker) RunMaintenance(ctx context.Context) {
 	tick := time.NewTicker(time.Minute)
@@ -1135,12 +1244,78 @@ func (w *TestWorker) RunMaintenance(ctx context.Context) {
 		if err := w.ReapStale(ctx); err != nil && ctx.Err() == nil {
 			w.Log.Error("reap stale restore tests", "err", err.Error())
 		}
+		if err := w.RetryCleanups(ctx); err != nil && ctx.Err() == nil {
+			w.Log.Error("retry restore test cleanups", "err", err.Error())
+		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
 		}
 	}
+}
+
+// RetryCleanups asks again for the removal of every finished test whose
+// cleanup is pending on a runner connected to this replica: a StopServer,
+// which the runner answers with ServerRemoved even for a run it does not
+// know (the Removed hook then records the cleanup done). That clears a
+// cleanup no server reached, too: a test reaped before its StartServer
+// went out, or a StartServer that was lost. Each run is asked at most once
+// per CleanupRetry (default 3 min).
+func (w *TestWorker) RetryCleanups(ctx context.Context) error {
+	rows, err := w.DB.Query(ctx, `SELECT id, runner_id FROM restore_test_runs WHERE cleanup_state = 'pending' AND runner_id IS NOT NULL
+		AND status NOT IN ('queued', 'starting', 'running') ORDER BY finished_at NULLS FIRST LIMIT 200`)
+	if err != nil {
+		return err
+	}
+	type pending struct{ id, runner uuid.UUID }
+	ps, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (pending, error) {
+		var p pending
+		err := row.Scan(&p.id, &p.runner)
+		return p, err
+	})
+	if err != nil {
+		return err
+	}
+	every := dflt(w.CleanupRetry, 3*time.Minute)
+	now := w.now()
+	seen := map[uuid.UUID]bool{}
+	for _, p := range ps {
+		seen[p.id] = true
+		if !w.Runners.Connected(p.runner) {
+			continue
+		}
+		w.mu.Lock()
+		if w.retried == nil {
+			w.retried = map[uuid.UUID]time.Time{}
+		}
+		last, ok := w.retried[p.id]
+		due := !ok || now.Sub(last) >= every
+		if due {
+			w.retried[p.id] = now
+		}
+		w.mu.Unlock()
+		if !due {
+			continue
+		}
+		sctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		err := w.Runners.Stop(sctx, p.runner, p.id.String())
+		cancel()
+		if err != nil {
+			w.Log.Warn("retry a restore test cleanup", "restore_test_run_id", p.id, "runner_id", p.runner, "err", err.Error())
+			continue
+		}
+		w.Log.Info("asked the runner again to remove a restore test server", "restore_test_run_id", p.id, "runner_id", p.runner)
+	}
+	// Forget the runs no longer pending.
+	w.mu.Lock()
+	for id := range w.retried {
+		if !seen[id] {
+			delete(w.retried, id)
+		}
+	}
+	w.mu.Unlock()
+	return nil
 }
 
 // ExpireNotStarted fails the tests queued for longer than StartWindow:
@@ -1187,7 +1362,7 @@ func (w *TestWorker) ExpireNotStarted(ctx context.Context) error {
 			if tag.RowsAffected() == 0 {
 				continue
 			}
-			if err := emitTestResult(ctx, tx, e.id, "failed", msg, ""); err != nil {
+			if err := emitTestResult(ctx, tx, e.id, "failed", msg, "", w.now()); err != nil {
 				return err
 			}
 			n++
@@ -1205,6 +1380,7 @@ func (w *TestWorker) notStartedReason(ctx context.Context, tx pgx.Tx, id uuid.UU
 	w.mu.Lock()
 	reason := w.waiting[id]
 	delete(w.waiting, id)
+	delete(w.backoff, id)
 	w.mu.Unlock()
 	if reason != "" {
 		return reason, nil
@@ -1245,7 +1421,7 @@ func (w *TestWorker) ReapStale(ctx context.Context) error {
 		}
 		for _, id := range ids {
 			res := &backup.RestoreResult{Items: []backup.RestoreItem{}, Notes: []string{}, Created: []string{}}
-			ok, err := finishTestTx(ctx, tx, id, "failed", res, testReapedMessage, "", true)
+			ok, err := finishTestTx(ctx, tx, id, "failed", res, testReapedMessage, "", true, w.now())
 			if err != nil {
 				return err
 			}

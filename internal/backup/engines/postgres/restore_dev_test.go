@@ -693,3 +693,33 @@ func TestFindRestoreTool(t *testing.T) {
 		t.Fatalf("restore tool: %+v %v", tool, err)
 	}
 }
+
+// PrepareTestServer on a fresh server (a restore test's): the test user is
+// a non-superuser login with CREATEDB that owns the server's postgres
+// database and its public schema, so that the dump's postgres database is
+// restored into it without 42501 (fix round 1 of RT2 task 7).
+func TestPrepareTestServerDev(t *testing.T) {
+	tg := startTarget17(t)
+	ctx := context.Background()
+	e := &postgres.Engine{}
+	const pw = "olympos-test-pw-0123456789abcdef"
+	if err := e.PrepareTestServer(ctx, devContext(tg.u, "postgres", superPW, map[string]any{}),
+		backup.TestServerPrep{User: "olympos_test", Password: []byte(pw)}); err != nil {
+		t.Fatal(err)
+	}
+	admin := connectDB(t, tg.u, "postgres", "postgres", superPW)
+	defer admin.Close(ctx)
+	if got := queryOne[string](t, admin, `SELECT rolsuper::text || rolcreatedb::text || rolcanlogin::text FROM pg_roles WHERE rolname = 'olympos_test'`); got != "falsetruetrue" {
+		t.Fatalf("role attributes %s", got)
+	}
+	if got := queryOne[string](t, admin, `SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = 'postgres'`); got != "olympos_test" {
+		t.Fatalf("postgres is owned by %s", got)
+	}
+	if got := queryOne[string](t, admin, `SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname = 'public'`); got != "olympos_test" {
+		t.Fatalf("public is owned by %s", got)
+	}
+	// The test user creates in postgres' public schema.
+	tc := connectDB(t, tg.u, "postgres", "olympos_test", pw)
+	defer tc.Close(ctx)
+	execAll(t, tc, `CREATE TABLE public.t (id int)`)
+}

@@ -17,8 +17,10 @@ var _ backup.TestServerPreparer = (*Engine)(nil)
 // test's fresh server, with its admin credential, it creates the login the
 // test restores as (docs/design/restore-tests.md, question 1): LOGIN
 // CREATEDB and nothing more, so pg_restore runs with --no-owner
-// --no-privileges as a non-superuser would. The password is sent once, in
-// that statement; errors never quote it.
+// --no-privileges as a non-superuser would. The login owns the server's
+// postgres database and its public schema, which the dump's postgres
+// database is restored into. The password is sent once, in the CREATE
+// ROLE; errors never quote it.
 func (e *Engine) PrepareTestServer(ctx context.Context, ec backup.EngineContext, p backup.TestServerPrep) (err error) {
 	if p.User == "" {
 		return nil
@@ -43,14 +45,23 @@ func (e *Engine) PrepareTestServer(ctx context.Context, ec backup.EngineContext,
 		return err
 	}
 	s.cred = cred
-	conn, err := s.connectAny(ctx)
+	conn, err := s.connect(ctx, "postgres")
 	if err != nil {
 		return fmt.Errorf("connect: %w", err)
 	}
 	defer conn.Close(context.Background())
-	stmt := "CREATE ROLE " + pgx.Identifier{p.User}.Sanitize() + " LOGIN CREATEDB PASSWORD " + quoteLiteral(string(p.Password))
-	if err := execOne(ctx, conn, stmt); err != nil {
-		return fmt.Errorf("create the test user %s: %w", p.User, err)
+	user := pgx.Identifier{p.User}.Sanitize()
+	// The dump's postgres database is restored into the server's own, so
+	// the test user owns it and its public schema (PostgreSQL 15 and later
+	// give nobody else CREATE there).
+	for _, st := range []struct{ what, sql string }{
+		{"create the test user " + p.User, "CREATE ROLE " + user + " LOGIN CREATEDB PASSWORD " + quoteLiteral(string(p.Password))},
+		{"give the test user the postgres database", "ALTER DATABASE postgres OWNER TO " + user},
+		{"give the test user the public schema of postgres", "ALTER SCHEMA public OWNER TO " + user},
+	} {
+		if err := execOne(ctx, conn, st.sql); err != nil {
+			return fmt.Errorf("%s: %w", st.what, err)
+		}
 	}
 	return nil
 }

@@ -372,7 +372,7 @@ func TestNativeRestoreStatement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stmt := restoreStatement(p, nr, req)
+	stmt := restoreStatement(p, nr, req, "")
 	want := "RESTORE DATABASE `shop` EXCEPT TABLES `shop`.`ext`, `shop`.`odd\\`name`, DATABASE `stats` FROM S3('" + nr.URL +
 		"', 'OLYKEY', 's3cr3t-canary') SETTINGS async = 1, allow_different_table_def = 1, allow_s3_native_copy = 0, use_same_s3_credentials_for_base_backup = 1, id = '" + req + "'"
 	if stmt != want {
@@ -715,5 +715,38 @@ func TestRestoreOrphanSaysRestore(t *testing.T) {
 	if !strings.HasPrefix(err.Error(), "clickhouse: the native restore may still be running on the target (read system.backups: EOF)") ||
 		strings.Contains(err.Error(), "native backup") || !strings.Contains(err.Error(), "olympos-restore-2b1c7c1e-5d0a-4a43-9c2f-0d3b7a2f6e11") {
 		t.Fatalf("restore orphan: %v", err)
+	}
+}
+
+// A restore test's native restore runs in two phases (ruling P16): the
+// structure (its own id in system.backups), then the data into the tables
+// it made; a restore request runs one RESTORE, as before.
+func TestNativeRestorePhases(t *testing.T) {
+	const req = "4b1d6c2e-7f3a-4e5b-8c9d-0a1b2c3d4e5f"
+	if got := restorePhases(req, false); len(got) != 1 || got[0].id != req || got[0].settings != "" {
+		t.Fatalf("one phase: %+v", got)
+	}
+	got := restorePhases(req, true)
+	if len(got) != 2 || got[0].id != req+"-structure" || got[0].settings != "structure_only = 1" ||
+		got[1].id != req || got[1].settings != "allow_non_empty_tables = 1" {
+		t.Fatalf("two phases: %+v", got)
+	}
+	nr := NativeRestore{URL: nrURL + "/olympos/" + nrFull + "/", RunID: nrFull, AccessKey: "OLYKEY", Secret: "s3cr3t-canary",
+		Decisions: []Decision{{Database: "shop", Name: "orders", Kind: KindTable, Allowed: true},
+			{Database: "shop", Name: "ext", Kind: KindTable, Reason: "left out"}},
+		Rows:        map[string]uint64{restoreKey("shop", "orders"): 3},
+		Definitions: map[string][]byte{restoreKey("shop", "orders"): []byte("CREATE TABLE shop.orders (`id` UInt64) ENGINE = Log")}}
+	p, err := planNativeRestore(req, []string{"shop"}, nr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ph := range got {
+		stmt := restoreStatement(p, nr, ph.id, ph.settings)
+		if !strings.Contains(stmt, "EXCEPT TABLES `shop`.`ext`") || !strings.HasSuffix(stmt, "id = '"+ph.id+"', "+ph.settings) {
+			t.Fatalf("phase %s: %s", ph.id, stmt)
+		}
+	}
+	if op := restoreOp(got[0].id, nr.Secret); op.queryID != backup.NativeRestoreQueryID(req+"-structure") {
+		t.Fatalf("structure query id %s", op.queryID)
 	}
 }

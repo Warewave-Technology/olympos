@@ -956,3 +956,117 @@ CREATE VIEW trt.v AS SELECT id FROM trt.events;
 		t.Errorf("v: %+v, want a created view", r)
 	}
 }
+
+// A restore test's two-phase native restore (ruling P16): the structure,
+// then the step between (the test stops merges on the admin connection),
+// then the data into the tables the first phase made. A ReplacingMergeTree
+// with unmerged duplicates keeps the backup's row count.
+func TestNativeRestoreTwoPhase(t *testing.T) {
+	requireDocker(t)
+	db := testutil.DB(t)
+	img := captureImages[0]
+	chc := startNativeClickHouse(t, img.image, img.server)
+	chc.query(t, `
+CREATE DATABASE tp;
+CREATE TABLE tp.r (id UInt64, v String) ENGINE = ReplacingMergeTree ORDER BY id;
+SYSTEM STOP MERGES tp.r;
+INSERT INTO tp.r SELECT number, 'a' FROM numbers(1000);
+INSERT INTO tp.r SELECT number, 'b' FROM numbers(1000);
+CREATE TABLE tp.ext (x UInt8) ENGINE = URL('http://example.invalid/x', 'CSV');
+CREATE VIEW tp.v AS SELECT id FROM tp.r;
+`)
+	in := newIngest(t, db)
+	st := newDirStore(t, 0)
+	full := in.open(t, st, nil)
+	if _, err := runNative(t, chc, full, nil, "tp"); err != nil {
+		t.Fatalf("backup: %v", err)
+	}
+	full.s.Revoke("run ended")
+	m, err := BuildNativeManifest(NativeBuild{RunID: full.id, ServerVersion: img.server, Settings: statementSettings(full.id, false, ""),
+		Objects: full.s.Objects(), Body: func(key string) ([]byte, bool) {
+			if b, ok := full.s.Captured(key); ok {
+				return b, true
+			}
+			b, err := os.ReadFile(st.path(key))
+			return b, err == nil
+		}})
+	if err != nil {
+		t.Fatalf("manifest: %v", err)
+	}
+	kv := newFakeVault()
+	ctx := context.Background()
+	var whole *backup.NativeRestoreSource
+	c, err := Engine{}.CheckNativeRestore(ctx, backup.NativeRestoreInput{KV: kv, KeyName: testManifestKey, RunID: full.id, SHA256: m.SHA256(),
+		Signed: [][]byte{signedJSON(t, kv, testManifestKey, m)}, IngestURL: in.url, Databases: []string{"tp"},
+		Bind: func(ms []backup.NativeChainManifest) (backup.NativeObjectReader, error) {
+			var err error
+			whole, err = backup.NewNativeRestoreSource(dirReader{st.root}, ms, []string{full.id}, everyObject(ms), slog.Default())
+			return readWhole(whole), err
+		}})
+	if err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	if c.Rows[restoreKey("tp", "r")] != 2000 {
+		t.Fatalf("the backup holds %d rows of tp.r, want the 2000 unmerged", c.Rows[restoreKey("tp", "r")])
+	}
+	served, err := Engine{}.NativeServed(ctx, readWhole(whole), c.Manifests, []string{"tp"}, c.Objects)
+	if err != nil {
+		t.Fatalf("served: %v", err)
+	}
+	rs, err := backup.NewNativeRestoreSource(dirReader{st.root}, c.Manifests, []string{full.id}, served, slog.Default())
+	if err != nil {
+		t.Fatalf("source: %v", err)
+	}
+	id := uuid.New()
+	s, cred, err := in.reg.Open(ctx, ingest.OpenOptions{RunID: id, Kind: ingest.KindRestore, Scope: ingest.Scope{Read: []string{full.id + "/"}},
+		TTL: time.Hour, Source: rs})
+	if err != nil {
+		t.Fatalf("open the restore session: %v", err)
+	}
+	t.Cleanup(func() { s.Revoke("test ended") })
+	between := 0
+	nr := NativeRestore{URL: in.url + "/olympos/" + full.id + "/", RunID: full.id, AccessKey: cred.AccessKey, Secret: cred.Secret,
+		DDL: c.DDL, Rows: c.Rows, Definitions: c.Definitions, Stop: s.Stopped(),
+		BeforeData: func(ctx context.Context) error {
+			between++
+			// The structure is there, without its data.
+			if got := strings.TrimSpace(chc.query(t, "SELECT count() FROM tp.r")); got != "0" {
+				t.Errorf("tp.r holds %s rows after the structure phase", got)
+			}
+			return Engine{}.PrepareTestServer(ctx, chc.ec(), backup.TestServerPrep{StopMerges: true})
+		}}
+	for _, d := range c.Objects {
+		nr.Decisions = append(nr.Decisions, Decision(d))
+	}
+	chc.query(t, "DROP DATABASE tp SYNC")
+	rctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	res, err := Engine{}.RestoreNative(rctx, backup.RestoreContext{EngineContext: chc.ec(), RequestID: id.String(), Databases: []string{"tp"}}, nr)
+	if err != nil {
+		t.Fatalf("restore: %v\nsystem.backups: %s / %s", err, chc.backupError(t, id.String()+"-structure"), chc.backupError(t, id.String()))
+	}
+	if between != 1 {
+		t.Fatalf("the step between the phases ran %d times", between)
+	}
+	if len(res.Items) != 1 || res.Items[0].Status != "succeeded" {
+		t.Fatalf("result: %+v", res)
+	}
+	byName := map[string]backup.TableResult{}
+	for _, r := range res.Items[0].TableResults {
+		byName[r.Name] = r
+	}
+	if r := byName["r"]; r.Status != backup.TableMatch || r.RowsRestored == nil || *r.RowsRestored != 2000 {
+		t.Fatalf("r: %+v", r)
+	}
+	if r := byName["ext"]; r.Status != backup.TableLeftOut {
+		t.Fatalf("ext: %+v, want left out in both phases", r)
+	}
+	if got := strings.TrimSpace(chc.query(t, "SELECT count() FROM system.tables WHERE database = 'tp' AND name = 'ext'")); got != "0" {
+		t.Fatalf("the table left out was created")
+	}
+	for _, phase := range []string{id.String() + "-structure", id.String()} {
+		if got := strings.TrimSpace(chc.status(t, phase)); got != statusRestored {
+			t.Fatalf("%s: %s", phase, got)
+		}
+	}
+}

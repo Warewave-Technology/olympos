@@ -19,26 +19,35 @@ import (
 // › A test run, Check and Result): what the restore and the checks found
 // decides whether the test passed, failed, or passed partly tested.
 
-// notTestable reports whether a restore error says that the test server's
-// image lacks something the backup needs: an extension (SQLSTATE 58P01,
-// "could not open extension control file") or a locale (22023, "invalid
-// locale name"). That makes the test partly tested, not failed.
-func notTestable(s string) bool {
+// notTestable says why a restore error does not fail the test but makes
+// it partly tested (notTestableKind): the test server's image lacks what
+// the backup needs, an extension (SQLSTATE 58P01, "could not open
+// extension control file") or a locale (22023 with a locale or collation,
+// "invalid locale name"); or the non-superuser test user may not create an
+// extension (42501, "permission denied to create extension"; ruling P15).
+// testable: none of them.
+type notTestable int
+
+const (
+	testable notTestable = iota
+	notTestableImage
+	notTestableSuperuser
+)
+
+func notTestableKind(s string) notTestable {
 	l := strings.ToLower(s)
 	switch {
 	case strings.Contains(s, "58P01"), strings.Contains(l, "could not open extension control file"):
-		return true
+		return notTestableImage
 	case strings.Contains(l, "invalid locale name"):
-		return true
+		return notTestableImage
 	case strings.Contains(s, "22023") && (strings.Contains(l, "locale") || strings.Contains(l, "collation")):
-		return true
+		return notTestableImage
+	case strings.Contains(l, "permission denied to create extension"), strings.Contains(l, "must be superuser to create this extension"):
+		return notTestableSuperuser
 	}
-	return false
+	return testable
 }
-
-// relationsNotChecked is how the PostgreSQL check names the entries of a
-// table of contents it did not keep (Skipped).
-const relationsNotChecked = "relations not checked"
 
 // firstLine is the first line of s.
 func firstLine(s string) string {
@@ -53,24 +62,27 @@ func firstLine(s string) string {
 // and returns the test's verdict: msg why it failed ("" when it passed),
 // partly why it is only partly tested.
 //
-//   - A database whose restore stopped on something the image lacks is
-//     partly tested; any other failed database fails the test.
+//   - A database whose restore stopped on something this test cannot test
+//     (notTestableKind) is partly tested; any other failed database fails
+//     the test.
 //   - PostgreSQL: every relation of each restored database's table of
 //     contents is checked (RestoreChecker.CheckRestored), until the test's
 //     deadline, also on a database whose restore stopped early: what is
 //     missing there is reported, not failed. A table that cannot be read
-//     fails the test; relations the table of contents did not keep, or
-//     tables the deadline left unread, make it partly tested.
+//     fails the test; relations the table of contents did not keep
+//     (RestoreTOC.TooMany, TooLong) make it partly tested.
 //   - ClickHouse: the restore compared the rows; a mismatch fails the test.
 //   - A restore that left out every table fails the test.
 func (w *TestWorker) checkRestored(ctx context.Context, r *testRun, restorer backup.Restorer, ec backup.EngineContext, res *backup.RestoreResult,
 	restoreErr string, tr *backup.SecretScrubber) (msg, partly string) {
 	var failures, partial []string
-	stopped := map[string]bool{} // databases whose restore stopped on what the image lacks
+	kinds := map[notTestable]bool{}
+	stopped := map[string]bool{} // databases whose restore stopped on what this test cannot test
 	failed := map[string]bool{}
 	hard := false
 	if restoreErr != "" {
-		if notTestable(restoreErr) {
+		if k := notTestableKind(restoreErr); k != testable {
+			kinds[k] = true
 			partial = append(partial, firstLine(restoreErr))
 		} else {
 			failures = append(failures, restoreErr)
@@ -81,7 +93,8 @@ func (w *TestWorker) checkRestored(ctx context.Context, r *testRun, restorer bac
 		if it.Status != "failed" {
 			continue
 		}
-		if notTestable(it.Error) {
+		if k := notTestableKind(it.Error); k != testable {
+			kinds[k] = true
 			stopped[it.Name] = true
 			partial = append(partial, it.Name+": "+firstLine(it.Error))
 		} else {
@@ -108,12 +121,18 @@ func (w *TestWorker) checkRestored(ctx context.Context, r *testRun, restorer bac
 			} else {
 				mergeChecks(res, items, tr)
 			}
+			for _, db := range dbs {
+				if toc := res.TOC[db]; toc.TooMany+toc.TooLong > 0 {
+					partial = append(partial, fmt.Sprintf("%s: %d relations not checked (the dump's table of contents lists more, or longer "+
+						"entries, than a restore keeps)", db, toc.TooMany+toc.TooLong))
+				}
+			}
 		}
 	}
 
 	total, leftOut := 0, 0
 	for _, it := range res.Items {
-		bad, timeUp := 0, 0
+		bad := 0
 		for _, t := range it.TableResults {
 			total++
 			switch t.Status {
@@ -121,10 +140,6 @@ func (w *TestWorker) checkRestored(ctx context.Context, r *testRun, restorer bac
 				leftOut++
 			case backup.TableUnreadable, backup.TableMismatch:
 				bad++
-			case backup.TableNotRead:
-				if strings.Contains(t.Reason, "ran out of time") {
-					timeUp++
-				}
 			}
 		}
 		switch {
@@ -132,15 +147,6 @@ func (w *TestWorker) checkRestored(ctx context.Context, r *testRun, restorer bac
 			partial = append(partial, fmt.Sprintf("%s: %d tables are not on the test server (its restore stopped early)", it.Name, bad))
 		case bad > 0 && !failed[it.Name]:
 			failures = append(failures, fmt.Sprintf("the check failed for %s: %d tables could not be read or do not match the backup", it.Name, bad))
-		}
-		if timeUp > 0 {
-			partial = append(partial, fmt.Sprintf("%s: %d tables not read before the test's deadline", it.Name, timeUp))
-		}
-		for _, sk := range it.Skipped {
-			if strings.Contains(sk, relationsNotChecked) {
-				partial = append(partial, it.Name+": "+sk)
-				break
-			}
 		}
 	}
 	if total > 0 && total == leftOut {
@@ -151,8 +157,15 @@ func (w *TestWorker) checkRestored(ctx context.Context, r *testRun, restorer bac
 	}
 	if len(partial) > 0 {
 		partly = "partly tested: " + strings.Join(partial, "; ")
-		res.Notes = append(res.Notes, "Partly tested: "+strings.Join(partial, "; ")+
-			". What this image lacks (an extension or a locale) was not tested; approve an image that has it (Settings › Restore runners).")
+		note := "Partly tested: " + strings.Join(partial, "; ") + "."
+		if kinds[notTestableImage] {
+			note += " What this image lacks (an extension or a locale) was not tested; approve an image that has it (Settings › Restore runners)."
+		}
+		if kinds[notTestableSuperuser] {
+			note += " The test user is not a superuser and may not create that extension; turn on as_superuser (Test as superuser) in the " +
+				"job's restore test option to test it."
+		}
+		res.Notes = append(res.Notes, note)
 	}
 	return "", partly
 }
@@ -199,7 +212,8 @@ func mergeChecks(res *backup.RestoreResult, items []backup.RestoreItem, tr *back
 // cleanup_abandoned) once. Then restore_test.failed, or
 // restore_test.succeeded when the job notifies on success. It returns
 // false when the test was no longer active.
-func finishTestTx(ctx context.Context, tx pgx.Tx, id uuid.UUID, st string, res *backup.RestoreResult, msg, partly string, unconfirmed bool) (bool, error) {
+func finishTestTx(ctx context.Context, tx pgx.Tx, id uuid.UUID, st string, res *backup.RestoreResult, msg, partly string, unconfirmed bool,
+	now time.Time) (bool, error) {
 	b, err := json.Marshal(res)
 	if err != nil {
 		return false, err
@@ -221,7 +235,7 @@ func finishTestTx(ctx context.Context, tx pgx.Tx, id uuid.UUID, st string, res *
 			return false, err
 		}
 	}
-	return true, emitTestResult(ctx, tx, id, st, msg, partly)
+	return true, emitTestResult(ctx, tx, id, st, msg, partly, now)
 }
 
 // testInfo is what a test's events say about it.
@@ -283,13 +297,14 @@ func humanAge(d time.Duration) string {
 
 // emitTestResult sends restore_test.failed (with reason, wide), or
 // restore_test.succeeded when the job notifies on success (opt-in, as
-// backup.succeeded), to the job's channel when it has one.
-func emitTestResult(ctx context.Context, tx pgx.Tx, id uuid.UUID, st, msg, partly string) error {
+// backup.succeeded), to the job's channel when it has one. now is the
+// worker's clock (the backup's age).
+func emitTestResult(ctx context.Context, tx pgx.Tx, id uuid.UUID, st, msg, partly string, now time.Time) error {
 	i, err := loadTestInfo(ctx, tx, id)
 	if err != nil {
 		return err
 	}
-	ev := notify.Event{ChannelID: i.channel, Link: "/backups?job=" + i.job.String(), Fields: i.fields(time.Now()), Payload: i.payload(id)}
+	ev := notify.Event{ChannelID: i.channel, Link: "/backups?job=" + i.job.String(), Fields: i.fields(now), Payload: i.payload(id)}
 	subject := i.ns + "/" + i.svc
 	switch {
 	case st == "failed":
@@ -349,9 +364,18 @@ func markCleanupTx(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
 			return err
 		}
 	}
-	if err := activity.Record(ctx, tx, activity.Entry{Action: notify.RestoreTestCleanupFailed, ObjectType: "restore_test_run",
-		ObjectID: id.String(), ClusterID: &i.cluster, Details: map[string]any{"job_id": i.job.String(), "runner": i.runner}}); err != nil {
+	// One audit row per run, whoever records the failed removal first (a
+	// ServerRemoved with an error code, the worker, the reaper).
+	var audited bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM activity_log WHERE object_type = 'restore_test_run' AND object_id = $1 AND action = $2)`,
+		id.String(), notify.RestoreTestCleanupFailed).Scan(&audited); err != nil {
 		return err
+	}
+	if !audited {
+		if err := activity.Record(ctx, tx, activity.Entry{Action: notify.RestoreTestCleanupFailed, ObjectType: "restore_test_run",
+			ObjectID: id.String(), ClusterID: &i.cluster, Details: map[string]any{"job_id": i.job.String(), "runner": i.runner}}); err != nil {
+			return err
+		}
 	}
 	fields["what to do"] = "the runner removes the test server when it is connected again; it takes no test until then"
 	return notify.Emit(ctx, tx, notify.Event{Type: notify.RestoreTestCleanupFailed, Key: eventCleanupFailed + ":" + id.String(),

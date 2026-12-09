@@ -519,6 +519,11 @@ type NativeRestoreRun struct {
 	// target: the ingest session's FirstRequest window starts then
 	// (ingest.Session.Sent).
 	Sent func()
+	// BeforeData, when set, makes the restore run in two phases: the
+	// structure first, then BeforeData, then the data into the tables the
+	// first phase made. Only restore tests set it (they stop merges there);
+	// a restore request runs one RESTORE.
+	BeforeData func(ctx context.Context) error
 }
 
 // String and LogValue keep the secret out of every print and log of a run.
