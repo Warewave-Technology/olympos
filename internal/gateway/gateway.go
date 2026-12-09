@@ -1,8 +1,10 @@
 // Package gateway is the server side of the agent protocol (SPEC §4.4, §7):
 // enrollment, the mTLS control stream, and the tunnel broker that exposes
 // tunnels to workers as net.Conn. The same listener serves ProbeGateway to
-// olympos-probe (probe.go). Each client certificate has one role: an agent
-// identity may only use AgentGateway, a probe identity only ProbeGateway.
+// olympos-probe (probe.go) and RunnerGateway to olympos-runner (runner.go,
+// runner_tunnel.go). Each client certificate has one role: an agent
+// identity may only use AgentGateway, a probe identity only ProbeGateway, a
+// runner identity only RunnerGateway.
 package gateway
 
 import (
@@ -29,6 +31,7 @@ import (
 	pb "github.com/Warewave-Technology/olympos/internal/gen/olympos/v1"
 	"github.com/Warewave-Technology/olympos/internal/pki"
 	"github.com/Warewave-Technology/olympos/internal/store"
+	"github.com/Warewave-Technology/olympos/internal/tunnel"
 )
 
 const (
@@ -80,6 +83,11 @@ type Gateway struct {
 	Limits struct{ MaxTunnels int }
 	// ProbeHooks connect ProbeGateway to the synthetic module.
 	ProbeHooks ProbeHooks
+	// RunnerHooks connect RunnerGateway to the restore runner module.
+	RunnerHooks RunnerHooks
+	// RunnerTunnelLimits bound each runner tunnel; the zero value means
+	// tunnel's defaults.
+	RunnerTunnelLimits tunnel.Limits
 
 	mu       sync.Mutex
 	sessions map[uuid.UUID]*session
@@ -87,6 +95,11 @@ type Gateway struct {
 	// several replicas, each with its own stream and HPKE key.
 	probes      map[uuid.UUID]map[uint64]*probeSession
 	probeSeqNum uint64
+	// runners holds the one Connect stream of each runner on this replica.
+	runners map[uuid.UUID]*runnerSession
+	// runnerPing and runnerReconcile pace each runner stream (tests
+	// shorten them).
+	runnerPing, runnerReconcile time.Duration
 
 	helloTimeout time.Duration
 	// testHooks let tests act between the steps of a stream's attach.
@@ -99,7 +112,8 @@ type Gateway struct {
 // New returns a gateway; call Serve to start it.
 func New(db *store.DB, ca *pki.CA, log *slog.Logger) *Gateway {
 	g := &Gateway{DB: db, CA: ca, Log: log, sessions: map[uuid.UUID]*session{},
-		probes: map[uuid.UUID]map[uint64]*probeSession{}, helloTimeout: HelloTimeout}
+		probes: map[uuid.UUID]map[uint64]*probeSession{}, runners: map[uuid.UUID]*runnerSession{},
+		helloTimeout: HelloTimeout, runnerPing: PingInterval, runnerReconcile: ReconcileInterval}
 	g.Limits.MaxTunnels = 16
 	return g
 }
@@ -115,8 +129,8 @@ func (g *Gateway) TLSConfig(serverCert tls.Certificate) *tls.Config {
 	}
 }
 
-// GRPCServer returns a configured grpc.Server with AgentGateway and
-// ProbeGateway registered.
+// GRPCServer returns a configured grpc.Server with AgentGateway,
+// ProbeGateway and RunnerGateway registered.
 func (g *Gateway) GRPCServer(tlsCfg *tls.Config) *grpc.Server {
 	s := grpc.NewServer(
 		grpc.Creds(credentials.NewTLS(tlsCfg)),
@@ -127,6 +141,7 @@ func (g *Gateway) GRPCServer(tlsCfg *tls.Config) *grpc.Server {
 	)
 	pb.RegisterAgentGatewayServer(s, g)
 	pb.RegisterProbeGatewayServer(s, &probeServer{g: g})
+	pb.RegisterRunnerGatewayServer(s, &runnerServer{g: g})
 	return s
 }
 
@@ -161,19 +176,28 @@ func (g *Gateway) authenticateProbeRenewal(ctx context.Context) (uuid.UUID, *x50
 	return g.checkIdentity(ctx, pki.RoleProbe, true)
 }
 
-func (g *Gateway) checkIdentity(ctx context.Context, want pki.IdentityRole, allowPrevProbe bool) (uuid.UUID, *x509.Certificate, error) {
+// clientIdentity returns the identity of the verified client certificate.
+func clientIdentity(ctx context.Context) (uuid.UUID, pki.IdentityRole, *x509.Certificate, error) {
 	p, ok := peer.FromContext(ctx)
 	if !ok {
-		return uuid.Nil, nil, status.Error(codes.Unauthenticated, "no peer")
+		return uuid.Nil, 0, nil, status.Error(codes.Unauthenticated, "no peer")
 	}
 	ti, ok := p.AuthInfo.(credentials.TLSInfo)
 	if !ok || len(ti.State.VerifiedChains) == 0 || len(ti.State.PeerCertificates) == 0 {
-		return uuid.Nil, nil, status.Error(codes.Unauthenticated, "client certificate required")
+		return uuid.Nil, 0, nil, status.Error(codes.Unauthenticated, "client certificate required")
 	}
 	cert := ti.State.PeerCertificates[0]
 	id, role, err := pki.ParseIdentityCN(cert.Subject.CommonName)
 	if err != nil {
-		return uuid.Nil, nil, status.Error(codes.Unauthenticated, "invalid client certificate subject")
+		return uuid.Nil, 0, nil, status.Error(codes.Unauthenticated, "invalid client certificate subject")
+	}
+	return id, role, cert, nil
+}
+
+func (g *Gateway) checkIdentity(ctx context.Context, want pki.IdentityRole, allowPrevProbe bool) (uuid.UUID, *x509.Certificate, error) {
+	id, role, cert, err := clientIdentity(ctx)
+	if err != nil {
+		return uuid.Nil, nil, err
 	}
 	if role != want {
 		g.Log.Warn("identity refused on this service", "cluster_id", id, "role", role, "want", want, "peer", peerAddr(ctx))

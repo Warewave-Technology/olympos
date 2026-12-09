@@ -16,3 +16,10 @@ func SetAttachHooks(g *Gateway, awaitingHello, attached func(pki.IdentityRole)) 
 	g.testHooks.awaitingHello = awaitingHello
 	g.testHooks.attached = attached
 }
+
+// SetRunnerIntervals sets how often a runner stream is pinged and sent a
+// ReconcileList (tests only). Set them before any runner connects.
+func SetRunnerIntervals(g *Gateway, ping, reconcile time.Duration) {
+	g.runnerPing = ping
+	g.runnerReconcile = reconcile
+}
