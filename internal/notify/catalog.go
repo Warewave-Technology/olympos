@@ -82,7 +82,9 @@ var descriptions = map[string]string{
 	RestoreRunnerOnline:    "A restore runner is back online after a restore_runner.offline alert.",
 	RestoreRunnerDuplicate: "A second connection with a restore runner's identity, from another host, was refused while the runner was connected: its certificate may have been copied (at most one message per runner and 30 minutes).",
 
-	RestoreTestFailed: "A restore test of a backup job failed: the latest backup did not restore into a throwaway server on a restore runner, a check of what was restored failed, or there was no backup to test.",
+	RestoreTestFailed:           "A restore test of a backup job failed: the latest backup did not restore into a throwaway server on a restore runner, a check of what was restored failed, or there was no backup to test.",
+	RestoreTestCleanupAbandoned: "A restore runner was revoked while the data of a restore test was still on it: the server can no longer remove it. The restored data stays on the runner's VM until someone wipes or destroys the VM.",
+	RestoreTestCleanedUp:        "A restore runner removed a restore test's server and data after a restore_test.cleanup_failed alert.",
 }
 
 // IsOptIn reports whether an event type is opt-in.

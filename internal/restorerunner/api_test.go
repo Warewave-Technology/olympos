@@ -14,6 +14,7 @@ import (
 	"io"
 	"net"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +27,7 @@ import (
 
 	"github.com/Warewave-Technology/olympos/internal/apitest"
 	pb "github.com/Warewave-Technology/olympos/internal/gen/olympos/v1"
+	"github.com/Warewave-Technology/olympos/internal/notify"
 	"github.com/Warewave-Technology/olympos/internal/restorerunner"
 	"github.com/Warewave-Technology/olympos/internal/server"
 )
@@ -54,6 +56,7 @@ type runnerView struct {
 	SourceCIDR      *string          `json:"source_cidr"`
 	CapDiskBytes    *int64           `json:"cap_disk_bytes"`
 	CapMemoryBytes  *int64           `json:"cap_memory_bytes"`
+	Running         int              `json:"running"`
 	PendingCleanups []map[string]any `json:"pending_cleanups"`
 }
 
@@ -587,5 +590,110 @@ func TestImageApprovalValidates(t *testing.T) {
 	}
 	if got := x.str(`SELECT string_agg(action, ',' ORDER BY at, action) FROM activity_log WHERE action LIKE 'restore_runner_image.%'`); got != "restore_runner_image.approved,restore_runner_image.removed" {
 		t.Fatalf("activity %s", got)
+	}
+}
+
+// testJob inserts a backup job of a PostgreSQL target, with its own
+// notification channel, and returns the job and the channel.
+func (x *apiEnv) testJob(service string) (job, channel string) {
+	x.t.Helper()
+	cluster := x.str(`INSERT INTO clusters (name, labels, status) VALUES ($1, '{"env":"prod"}', 'online') RETURNING id::text`, "c-"+service)
+	x.exec(`INSERT INTO targets (id, cluster_id, namespace, service, port, engine) VALUES ($1, $2, 'shop', $1, 5432, 'postgresql')`, service, cluster)
+	dest := x.str(`INSERT INTO destinations (name, account, container, auth) VALUES ($1, 'a', 'c', 'managed_identity') RETURNING id::text`, "d-"+service)
+	channel = x.str(`INSERT INTO notification_channels (slack_channel_id, name) VALUES ($1, $1) RETURNING id::text`, "C-"+service)
+	job = x.str(`INSERT INTO backup_jobs (target_id, destination_id, cron, notify_channel_id) VALUES ($1, $2, '0 2 * * *', $3) RETURNING id::text`,
+		service, dest, channel)
+	return job, channel
+}
+
+// testRun inserts a restore test run of job on runner.
+func (x *apiEnv) testRun(job, runner, status, cleanup string) string {
+	x.t.Helper()
+	return x.str(`INSERT INTO restore_test_runs (job_id, trigger, status, runner_id, runner_name, cleanup_state)
+		VALUES ($1, 'manual', $2, $3, (SELECT name FROM restore_runners WHERE id = $3), $4) RETURNING id::text`, job, status, runner, cleanup)
+}
+
+func (x *apiEnv) runner(id string) runnerView {
+	x.t.Helper()
+	var list struct {
+		Items []runnerView `json:"items"`
+	}
+	if code := x.admin.Do("GET", "/api/v1/restore-runners", nil, &list); code != 200 {
+		x.t.Fatalf("list %d", code)
+	}
+	for _, r := range list.Items {
+		if r.ID == id {
+			return r
+		}
+	}
+	x.t.Fatalf("runner %s not listed", id)
+	return runnerView{}
+}
+
+// The list shows the tests a runner runs (starting or running) and the
+// runs whose data it has not confirmed removed.
+func TestRunnersAPIRunningAndPendingCleanups(t *testing.T) {
+	x := newAPIEnv(t)
+	a, b := x.add("runner-a").Runner.ID, x.add("runner-b").Runner.ID
+	x.exec(`UPDATE restore_runners SET status = 'online' WHERE id IN ($1, $2)`, a, b)
+	j1, _ := x.testJob("pg-1")
+	j2, _ := x.testJob("pg-2")
+	j3, _ := x.testJob("pg-3")
+	j4, _ := x.testJob("pg-4")
+	x.testRun(j1, a, "running", "none")
+	x.testRun(j2, a, "starting", "none")
+	pending := x.testRun(j3, a, "failed", "pending")
+	x.testRun(j3, a, "succeeded", "done")
+	x.testRun(j3, a, "failed", "abandoned")
+	x.testRun(j4, b, "succeeded", "done")
+
+	got := x.runner(a)
+	if got.Running != 2 || len(got.PendingCleanups) != 1 || got.PendingCleanups[0]["run_id"] != pending {
+		t.Fatalf("runner a: running %d, pending %v", got.Running, got.PendingCleanups)
+	}
+	got = x.runner(b)
+	if got.Running != 0 || got.PendingCleanups == nil || len(got.PendingCleanups) != 0 {
+		t.Fatalf("runner b: running %d, pending %v", got.Running, got.PendingCleanups)
+	}
+}
+
+// Revoking a runner with pending cleanups abandons them: the data stays on
+// the VM, and restore_test.cleanup_abandoned goes to each job's channel
+// once. Other runners' cleanups and finished ones are untouched.
+func TestRevokeAbandonsCleanups(t *testing.T) {
+	x := newAPIEnv(t)
+	a, b := x.add("runner-a").Runner.ID, x.add("runner-b").Runner.ID
+	x.exec(`UPDATE restore_runners SET status = 'online', cert_serial = 's-'||name WHERE id IN ($1, $2)`, a, b)
+	j1, ch1 := x.testJob("pg-1")
+	j2, ch2 := x.testJob("pg-2")
+	p1 := x.testRun(j1, a, "failed", "pending")
+	p2 := x.testRun(j2, a, "succeeded", "pending")
+	done := x.testRun(j2, a, "succeeded", "done")
+	other := x.testRun(j1, b, "failed", "pending")
+
+	if code := x.admin.Do("POST", "/api/v1/restore-runners/"+a+"/revoke", nil, nil); code != 204 {
+		t.Fatalf("revoke %d", code)
+	}
+	for id, want := range map[string]string{p1: "abandoned", p2: "abandoned", done: "done", other: "pending"} {
+		if got := x.str(`SELECT cleanup_state FROM restore_test_runs WHERE id = $1`, id); got != want {
+			t.Errorf("run %s: %s, want %s", id, got, want)
+		}
+	}
+	got := x.str(`SELECT string_agg(idempotency_key || '>' || channel_id::text, ',' ORDER BY idempotency_key) FROM outbox WHERE event_type = $1`,
+		notify.RestoreTestCleanupAbandoned)
+	want := []string{notify.RestoreTestCleanupAbandoned + ":" + p1 + ">" + ch1, notify.RestoreTestCleanupAbandoned + ":" + p2 + ">" + ch2}
+	slices.Sort(want)
+	if got != strings.Join(want, ",") {
+		t.Fatalf("events %s, want %s", got, strings.Join(want, ","))
+	}
+	if got := x.str(`SELECT min(payload->>'title') || '|' || min(payload->'fields'->>'runner') FROM outbox WHERE event_type = $1`,
+		notify.RestoreTestCleanupAbandoned); got != "Restore test data left on a revoked runner: shop/pg-1|runner-a" {
+		t.Fatalf("event %s", got)
+	}
+	if got := x.str(`SELECT jsonb_array_length(details->'abandoned_cleanups')::text FROM activity_log WHERE action = 'restore_runner.revoked' AND object_id = $1`, a); got != "2" {
+		t.Fatalf("activity abandoned_cleanups %s", got)
+	}
+	if got := x.runner(a); len(got.PendingCleanups) != 0 {
+		t.Fatalf("pending after revoke %v", got.PendingCleanups)
 	}
 }

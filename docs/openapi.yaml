@@ -693,8 +693,8 @@ paths:
       tags: [settings]
       summary: >-
         Settings › Restore runners (admin with scope all): every runner with its status (pending, online, offline,
-        revoked) and what its last hello and capacity report said. running and pending_cleanups are filled by
-        restore tests (0 and [] until then).
+        revoked), what its last hello and capacity report said, the restore tests it runs, and the runs whose data
+        it has not confirmed removed.
       responses:
         "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/RestoreRunnerList"}}}}
         "403": {description: Not a global admin}
@@ -766,7 +766,9 @@ paths:
       tags: [settings]
       summary: >-
         Revoke a runner (admin with scope all): its certificates are denied, its stream is dropped, its token stops
-        working. Irreversible. Activity: restore_runner.revoked.
+        working. Irreversible. Its pending cleanups become abandoned (the data stays on the VM until someone wipes or
+        destroys it), each with restore_test.cleanup_abandoned. Activity: restore_runner.revoked, with
+        abandoned_cleanups.
       responses:
         "204": {description: Revoked}
         "409": {description: Revoked already}

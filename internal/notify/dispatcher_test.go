@@ -170,6 +170,20 @@ func TestRestoreRunnerEvents(t *testing.T) {
 	}
 }
 
+// Restore test cleanup events: in the catalog, not opt-in; an abandoned
+// cleanup is a failure, a cleanup done after a failed one a recovery.
+func TestRestoreTestCleanupEvents(t *testing.T) {
+	for ev, tone := range map[string]notify.Tone{notify.RestoreTestFailed: notify.ToneFailure,
+		notify.RestoreTestCleanupAbandoned: notify.ToneFailure, notify.RestoreTestCleanedUp: notify.ToneSuccess} {
+		if !notify.Known(ev) || notify.IsOptIn(ev) || notify.ToneOf(ev) != tone || !slices.Contains(notify.Catalog, ev) {
+			t.Errorf("%s: known %v, opt-in %v, tone %s", ev, notify.Known(ev), notify.IsOptIn(ev), notify.ToneOf(ev))
+		}
+	}
+	if notify.RestoreTestCleanupAbandoned != "restore_test.cleanup_abandoned" || notify.RestoreTestCleanedUp != "restore_test.cleaned_up" {
+		t.Error("event names")
+	}
+}
+
 func TestDispatchRouting(t *testing.T) {
 	db := testutil.DB(t)
 	ctx := context.Background()

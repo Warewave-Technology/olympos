@@ -1,0 +1,526 @@
+package restore
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/Warewave-Technology/olympos/internal/backup"
+	"github.com/Warewave-Technology/olympos/internal/gateway"
+	pb "github.com/Warewave-Technology/olympos/internal/gen/olympos/v1"
+	"github.com/Warewave-Technology/olympos/internal/notify"
+	"github.com/Warewave-Technology/olympos/internal/restorerunner"
+	"github.com/Warewave-Technology/olympos/internal/runnerwire"
+	"github.com/Warewave-Technology/olympos/internal/store"
+)
+
+// Restore tests on restore runners (docs/design/restore-tests.md › A test
+// run): how the test worker reaches a runner, the gateway's runner hooks
+// that report on the runs, the image a test runs, and the runner a test
+// is placed on.
+
+// eventCleanupFailed is restore_test.cleanup_failed, which the test worker
+// sends (once per run, with the key <event>:<run id>) when a removal is not
+// confirmed. The Removed hook sends restore_test.cleaned_up only after it.
+const eventCleanupFailed = "restore_test.cleanup_failed"
+
+// Runners is how the test worker reaches the restore runners whose streams
+// are on this replica. internal/app implements it over the gateway.
+type Runners interface {
+	// Connected reports whether the runner has a ready stream on this
+	// replica.
+	Connected(runnerID uuid.UUID) bool
+	// Start sends a StartServer on the runner's stream; build makes it,
+	// sealing the run's password to pub, the stream's HPKE key.
+	Start(ctx context.Context, runnerID uuid.UUID, build func(pub []byte) (*pb.StartServer, error)) error
+	// Stop asks the runner to remove the server of runID.
+	Stop(ctx context.Context, runnerID uuid.UUID, runID string) error
+	// EngineContext reaches the test server of runID through the runner's
+	// tunnels, with the run's credential.
+	EngineContext(runnerID uuid.UUID, runID string, cred func(context.Context) (backup.Credential, error)) backup.EngineContext
+}
+
+// ---------------------------------------------------------------- events
+
+// The kinds of RunnerEvent.
+const (
+	RunnerReady   = "ready"   // ServerReady
+	RunnerFailed  = "failed"  // ServerFailed
+	RunnerRemoved = "removed" // ServerRemoved
+)
+
+// RunnerEvent is what a runner reported about a run it holds.
+type RunnerEvent struct {
+	Kind string
+	// Code is ServerFailed's code or ServerRemoved's error_code (empty:
+	// removed), clipped to runnerwire.MaxLogString.
+	Code string
+}
+
+const (
+	// maxRunEvents bounds the events kept per run: older ones are dropped.
+	maxRunEvents = 8
+	// runEventsKeep is how long the events of a run nobody waits for are
+	// kept after the last one arrived.
+	runEventsKeep = 30 * time.Minute
+)
+
+// RunEvents hands what runners report to the test worker of this replica
+// that waits for it (a runner's stream, and so its messages, is on the
+// replica that started its server). An event that arrives before its
+// worker waits is kept: a fast ServerReady can beat the Wait that follows
+// Start. The zero value is ready to use.
+type RunEvents struct {
+	mu   sync.Mutex
+	runs map[string]*runEvents
+}
+
+type runEvents struct {
+	events []RunnerEvent
+	// changed is closed, and replaced, at each delivery.
+	changed chan struct{}
+	waiters int
+	at      time.Time
+}
+
+// box returns runID's events, made if needed; the caller holds e.mu.
+func (e *RunEvents) box(runID string) *runEvents {
+	if e.runs == nil {
+		e.runs = map[string]*runEvents{}
+	}
+	b := e.runs[runID]
+	if b == nil {
+		b = &runEvents{changed: make(chan struct{}), at: time.Now()}
+		e.runs[runID] = b
+	}
+	return b
+}
+
+// deliver adds an event of runID and wakes its waiters. Runs nobody waits
+// for and that had no event for runEventsKeep are dropped.
+func (e *RunEvents) deliver(runID string, ev RunnerEvent) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	now := time.Now()
+	for id, b := range e.runs {
+		if b.waiters == 0 && now.Sub(b.at) > runEventsKeep {
+			delete(e.runs, id)
+		}
+	}
+	b := e.box(runID)
+	b.events = append(b.events, ev)
+	if len(b.events) > maxRunEvents {
+		b.events = slices.Delete(b.events, 0, len(b.events)-maxRunEvents)
+	}
+	b.at = now
+	close(b.changed)
+	b.changed = make(chan struct{})
+}
+
+// Wait returns the oldest event of runID of one of the kinds in want (any
+// kind when want is empty), waiting for one until ctx ends. The event is
+// taken: a second Wait does not see it.
+func (e *RunEvents) Wait(ctx context.Context, runID string, want ...string) (RunnerEvent, error) {
+	for {
+		e.mu.Lock()
+		b := e.box(runID)
+		for i, ev := range b.events {
+			if len(want) == 0 || slices.Contains(want, ev.Kind) {
+				b.events = slices.Delete(b.events, i, i+1)
+				e.mu.Unlock()
+				return ev, nil
+			}
+		}
+		changed := b.changed
+		b.waiters++
+		e.mu.Unlock()
+		select {
+		case <-changed:
+		case <-ctx.Done():
+		}
+		e.mu.Lock()
+		b.waiters--
+		e.mu.Unlock()
+		if err := ctx.Err(); err != nil {
+			return RunnerEvent{}, err
+		}
+	}
+}
+
+// Forget drops what is kept for runID; the worker calls it when the run
+// ends.
+func (e *RunEvents) Forget(runID string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if b := e.runs[runID]; b != nil {
+		close(b.changed)
+		delete(e.runs, runID)
+	}
+}
+
+// ---------------------------------------------------------------- hooks
+
+// testHooks are the gateway's runner hooks for the runs of restore tests.
+type testHooks struct {
+	db  *store.DB
+	ev  *RunEvents
+	log *slog.Logger
+}
+
+// InstallTestHooks connects the restore tests to the gateway's runner
+// hooks: Ready, Failed, Removed and RunningRuns. The restore runner module
+// installs the others (restorerunner.Service.InstallHooks); call this
+// after it.
+//
+// The run id of Ready, Failed and Removed comes from the runner: a hook
+// acts only on a run whose id is a canonical UUID and whose runner_id is
+// the runner that reports it. Anything else is logged, clipped, and
+// ignored. Ready and Failed reach the worker that waits for them (it owns
+// the run's status); Removed also records the cleanup.
+func InstallTestHooks(h *gateway.RunnerHooks, db *store.DB, ev *RunEvents, log *slog.Logger) {
+	t := &testHooks{db: db, ev: ev, log: log}
+	h.Ready = t.ready
+	h.Failed = t.failed
+	h.Removed = t.removed
+	h.RunningRuns = t.runningRuns
+}
+
+// canonicalRunID parses a run id from a runner: only the canonical form
+// (lowercase, hyphenated, as the server sent it) passes.
+func canonicalRunID(s string) (uuid.UUID, bool) {
+	id, err := uuid.Parse(s)
+	if err != nil || id.String() != s {
+		return uuid.Nil, false
+	}
+	return id, true
+}
+
+// active reports whether the runner holds the run, starting or running:
+// the server placed it there (restore_test_runs.runner_id). Otherwise it
+// logs why it is ignored, with attrs (already clipped).
+func (t *testHooks) active(ctx context.Context, what string, runnerID uuid.UUID, raw string, attrs ...any) (uuid.UUID, bool) {
+	id, ok := canonicalRunID(raw)
+	if !ok {
+		t.log.Warn("restore runner reported a run id that is not one, ignored",
+			append([]any{"message", what, "runner_id", runnerID, "run_id", runnerwire.Clip(raw)}, attrs...)...)
+		return uuid.Nil, false
+	}
+	var st string
+	err := t.db.QueryRow(ctx, `SELECT status FROM restore_test_runs WHERE id = $1 AND runner_id = $2`, id, runnerID).Scan(&st)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		t.log.Warn("restore runner reported a run it does not hold, ignored", append([]any{"message", what, "runner_id", runnerID, "run_id", id}, attrs...)...)
+	case err != nil:
+		if ctx.Err() == nil {
+			t.log.Warn("check a restore runner's run", append([]any{"message", what, "runner_id", runnerID, "run_id", id, "err", err}, attrs...)...)
+		}
+	case st != "starting" && st != "running":
+		t.log.Info("restore runner reported a run that is no longer active, ignored",
+			append([]any{"message", what, "runner_id", runnerID, "run_id", id, "status", st}, attrs...)...)
+	default:
+		return id, true
+	}
+	return uuid.Nil, false
+}
+
+func (t *testHooks) ready(ctx context.Context, runnerID uuid.UUID, m *pb.ServerReady) {
+	id, ok := t.active(ctx, "ready", runnerID, m.GetRunId())
+	if !ok {
+		return
+	}
+	t.log.Info("restore test server ready", "runner_id", runnerID, "run_id", id)
+	t.ev.deliver(id.String(), RunnerEvent{Kind: RunnerReady})
+}
+
+func (t *testHooks) failed(ctx context.Context, runnerID uuid.UUID, m *pb.ServerFailed) {
+	code := runnerwire.Clip(m.GetCode())
+	id, ok := t.active(ctx, "failed", runnerID, m.GetRunId(), "code", code)
+	if !ok {
+		return
+	}
+	t.log.Warn("restore test server failed", "runner_id", runnerID, "run_id", id, "code", code)
+	t.ev.deliver(id.String(), RunnerEvent{Kind: RunnerFailed, Code: code})
+}
+
+// removed records the runner's answer to a StopServer or a reconcile: the
+// cleanup is done, or pending when the runner could not remove everything
+// (error_code). A done cleanup stays done, and an abandoned one (its
+// runner was revoked) abandoned. A removal confirmed after a
+// restore_test.cleanup_failed sends restore_test.cleaned_up, once.
+func (t *testHooks) removed(ctx context.Context, runnerID uuid.UUID, m *pb.ServerRemoved) {
+	code := runnerwire.Clip(m.GetErrorCode())
+	raw := m.GetRunId()
+	id, ok := canonicalRunID(raw)
+	if !ok {
+		t.log.Warn("restore runner reported a run id that is not one, ignored", "message", "removed", "runner_id", runnerID,
+			"run_id", runnerwire.Clip(raw), "error_code", code)
+		return
+	}
+	var owned bool
+	err := store.Tx(ctx, t.db, func(tx pgx.Tx) error {
+		var prev, ns, svc, cluster, runner string
+		var job uuid.UUID
+		var channel *uuid.UUID
+		err := tx.QueryRow(ctx, `SELECT x.cleanup_state, x.job_id, j.notify_channel_id, t.namespace, t.service, c.name,
+				COALESCE(NULLIF(x.runner_name, ''), r.name, '')
+			FROM restore_test_runs x JOIN backup_jobs j ON j.id = x.job_id JOIN targets t ON t.id = j.target_id
+			JOIN clusters c ON c.id = t.cluster_id LEFT JOIN restore_runners r ON r.id = x.runner_id
+			WHERE x.id = $1 AND x.runner_id = $2 FOR UPDATE OF x`, id, runnerID).Scan(&prev, &job, &channel, &ns, &svc, &cluster, &runner)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		owned = true
+		if prev != "none" && prev != "pending" {
+			return nil
+		}
+		if code != "" {
+			_, err := tx.Exec(ctx, `UPDATE restore_test_runs SET cleanup_state = 'pending',
+				cleanup = COALESCE(cleanup, '{}') || jsonb_build_object('error_code', $2::text, 'reported_at', now())
+				WHERE id = $1`, id, code)
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE restore_test_runs SET cleanup_state = 'done',
+				cleanup = (COALESCE(cleanup, '{}') - 'error_code') || jsonb_build_object('removed_at', now())
+				WHERE id = $1`, id); err != nil {
+			return err
+		}
+		var alerted bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM outbox WHERE idempotency_key = $1)`,
+			eventCleanupFailed+":"+id.String()).Scan(&alerted); err != nil || !alerted {
+			return err
+		}
+		subject := ns + "/" + svc
+		return notify.Emit(ctx, tx, notify.Event{Type: notify.RestoreTestCleanedUp, Key: notify.RestoreTestCleanedUp + ":" + id.String(),
+			ChannelID: channel, Title: "Restore test data removed: " + subject, Link: "/backups?job=" + job.String(),
+			Fields:  map[string]string{"cluster": cluster, "target": subject, "runner": runner},
+			Payload: map[string]any{"job_id": job.String(), "restore_test_run_id": id.String()}})
+	})
+	if err != nil {
+		if ctx.Err() == nil {
+			t.log.Warn("record a restore test removal", "runner_id", runnerID, "run_id", id, "err", err)
+		}
+		return
+	}
+	if !owned {
+		t.log.Warn("restore runner reported a run it does not hold, ignored", "message", "removed", "runner_id", runnerID, "run_id", id,
+			"error_code", code)
+		return
+	}
+	if code != "" {
+		t.log.Warn("restore runner could not remove a test server", "runner_id", runnerID, "run_id", id, "error_code", code)
+	} else {
+		t.log.Info("restore test server removed", "runner_id", runnerID, "run_id", id)
+	}
+	t.ev.deliver(id.String(), RunnerEvent{Kind: RunnerRemoved, Code: code})
+}
+
+// runningRuns is each ReconcileList: the runner's runs that are starting
+// or running. Every other run's server and data the runner removes (and
+// reports with ServerRemoved), a finished run's pending cleanup included.
+func (t *testHooks) runningRuns(ctx context.Context, runnerID uuid.UUID) ([]string, error) {
+	rows, err := t.db.Query(ctx, `SELECT id::text FROM restore_test_runs WHERE runner_id = $1 AND status IN ('starting', 'running') ORDER BY id`,
+		runnerID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+// ---------------------------------------------------------------- image
+
+// ErrNoImage: the backup's version line has no approved image.
+var ErrNoImage = errors.New("no image for this version")
+
+// ErrImageNotApproved: the job's chosen image is not approved for the
+// backup's version line (any more).
+var ErrImageNotApproved = errors.New("image not approved")
+
+// ChooseImage returns the image a test of a backup of engine, taken from a
+// server of serverVersion (the manifest's), runs: chosen when it is
+// approved for that version line, else ErrImageNotApproved; with no choice
+// (nil or empty), the line's default, Olympos's own image or else the
+// oldest admin approval; ErrNoImage when the line has none.
+func ChooseImage(ctx context.Context, q store.Querier, engine, serverVersion string, chosen *string) (string, error) {
+	line, err := restorerunner.LineOf(engine, serverVersion)
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", ErrNoImage, err)
+	}
+	images, err := restorerunner.ImagesFor(ctx, q, engine, line)
+	if err != nil {
+		return "", err
+	}
+	if chosen == nil || *chosen == "" {
+		if len(images) == 0 {
+			return "", fmt.Errorf("%w: %s %s has no approved image (Settings › Restore runners)", ErrNoImage, engineLabel(engine), line)
+		}
+		return images[0].Image, nil
+	}
+	for _, im := range images {
+		if im.Image == *chosen {
+			return im.Image, nil
+		}
+	}
+	return "", fmt.Errorf("%w: %s is not approved for %s %s", ErrImageNotApproved, *chosen, engineLabel(engine), line)
+}
+
+func engineLabel(engine string) string {
+	if engine == restorerunner.EngineClickHouse {
+		return "ClickHouse"
+	}
+	return "PostgreSQL"
+}
+
+// ---------------------------------------------------------------- placement
+
+// ErrNoRunner: no runner on this replica can take the test now; the error
+// says why. The run stays queued.
+var ErrNoRunner = errors.New("no runner has room")
+
+// runnerRow is a runner a test can be placed on, with what the server has
+// booked on it.
+type runnerRow struct {
+	ID   uuid.UUID
+	Name string
+	// What the runner last reported (hello and capacity): hints only.
+	CPUs          int32
+	MemoryBytes   int64
+	FreeDiskBytes int64
+	// The admin's caps; nil: none.
+	CapDiskBytes   *int64
+	CapMemoryBytes *int64
+	// Running counts its starting and running tests; Booked is their disk
+	// (each one's estimate + 10%, the quota it got).
+	Running int
+	Booked  int64
+}
+
+// room is the disk the server has not booked on the runner: its free disk,
+// within the admin cap, less the bookings.
+func (r *runnerRow) room() int64 {
+	avail := r.FreeDiskBytes
+	if r.CapDiskBytes != nil && *r.CapDiskBytes < avail {
+		avail = *r.CapDiskBytes
+	}
+	return avail - r.Booked
+}
+
+// pickRunner chooses the runner a test that needs need bytes of disk runs
+// on, among those whose stream is on this replica (r.Connected): not
+// revoked, with its disk quota and user namespaces working, no pending
+// cleanup, fewer than perRunner tests starting or running, and room for
+// need: its last reported free disk, and the admin cap when set, less the
+// disk of its starting and running tests (the server's own bookings, not
+// what the runner says it has left). Ties go to the most room. With none,
+// ErrNoRunner says why.
+//
+// Call it in the transaction that books the run (writes runner_id and
+// starting): it locks the runners it considers, so that two placements on
+// this replica, or a placement and a stream moving away, see each other.
+func pickRunner(ctx context.Context, q store.Querier, r Runners, need int64, perRunner int) (*runnerRow, error) {
+	if perRunner < 1 {
+		perRunner = 1
+	}
+	rows, err := q.Query(ctx, `SELECT id FROM restore_runners WHERE status <> 'revoked' AND quota_ok AND docker_userns ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	all, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return nil, err
+	}
+	var here []uuid.UUID
+	for _, id := range all {
+		if r.Connected(id) {
+			here = append(here, id)
+		}
+	}
+	if len(here) == 0 {
+		return nil, fmt.Errorf("%w (no runner that can run tests is connected to this server)", ErrNoRunner)
+	}
+	// Lock first; read the bookings in a later statement, which sees those
+	// committed while it waited.
+	rows, err = q.Query(ctx, `SELECT id, name, COALESCE(cpus, 0), COALESCE(memory_bytes, 0), COALESCE(free_disk_bytes, 0), cap_disk_bytes,
+			cap_memory_bytes
+		FROM restore_runners WHERE id = ANY($1) AND status <> 'revoked' AND quota_ok AND docker_userns ORDER BY id FOR UPDATE`, here)
+	if err != nil {
+		return nil, err
+	}
+	cands, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (*runnerRow, error) {
+		var x runnerRow
+		err := row.Scan(&x.ID, &x.Name, &x.CPUs, &x.MemoryBytes, &x.FreeDiskBytes, &x.CapDiskBytes, &x.CapMemoryBytes)
+		return &x, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	byID := map[uuid.UUID]*runnerRow{}
+	ids := make([]uuid.UUID, 0, len(cands))
+	for _, c := range cands {
+		byID[c.ID] = c
+		ids = append(ids, c.ID)
+	}
+	rows, err = q.Query(ctx, `SELECT runner_id, count(*) FILTER (WHERE status IN ('starting', 'running')),
+			COALESCE(sum(estimate_bytes + estimate_bytes / 10) FILTER (WHERE status IN ('starting', 'running')), 0)::bigint,
+			bool_or(cleanup_state = 'pending')
+		FROM restore_test_runs WHERE runner_id = ANY($1) AND (status IN ('starting', 'running') OR cleanup_state = 'pending')
+		GROUP BY runner_id`, ids)
+	if err != nil {
+		return nil, err
+	}
+	pending := map[uuid.UUID]bool{}
+	for rows.Next() {
+		var id uuid.UUID
+		var running int
+		var booked int64
+		var cleanup bool
+		if err := rows.Scan(&id, &running, &booked, &cleanup); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		if c := byID[id]; c != nil {
+			c.Running, c.Booked = running, booked
+			pending[id] = cleanup
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	var best *runnerRow
+	var largest int64
+	idle := 0
+	for _, c := range cands {
+		if pending[c.ID] || c.Running >= perRunner {
+			continue
+		}
+		idle++
+		room := c.room()
+		largest = max(largest, room)
+		if room < need {
+			continue
+		}
+		if best == nil || room > best.room() || room == best.room() && c.Name < best.Name {
+			best = c
+		}
+	}
+	switch {
+	case best != nil:
+		return best, nil
+	case len(cands) == 0:
+		return nil, fmt.Errorf("%w (no runner that can run tests is connected to this server)", ErrNoRunner)
+	case idle == 0:
+		return nil, fmt.Errorf("%w (every runner is busy with a test or has a cleanup pending)", ErrNoRunner)
+	default:
+		return nil, fmt.Errorf("%w (needs %s, largest free %s)", ErrNoRunner, backup.HumanBytes(need), backup.HumanBytes(largest))
+	}
+}

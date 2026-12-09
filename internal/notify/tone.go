@@ -92,7 +92,9 @@ var tones = map[string]Tone{
 	RestoreRunnerOnline:    ToneSuccess,
 	RestoreRunnerDuplicate: ToneFailure,
 
-	RestoreTestFailed: ToneFailure,
+	RestoreTestFailed:           ToneFailure,
+	RestoreTestCleanupAbandoned: ToneFailure,
+	RestoreTestCleanedUp:        ToneSuccess,
 }
 
 // ToneOf returns an event type's tone; an event outside the Catalog is info.

@@ -306,8 +306,9 @@ func reconnect(ctx context.Context, e *apitest.Env, addr string, ident *runner.I
 // hooks received.
 type runnerEvent struct{ kind, runID, code string }
 
-// runnerEvents wraps the service's Ready, Failed and Removed hooks (they
-// only log until RT2) so the test sees what the runner reported.
+// runnerEvents wraps the Ready, Failed and Removed hooks (the restore
+// tests', not installed here: this run is no test run) so the test sees
+// what the runner reported.
 type runnerEvents struct{ ch chan runnerEvent }
 
 func (ev *runnerEvents) observe(h *gateway.RunnerHooks) {
@@ -319,15 +320,21 @@ func (ev *runnerEvents) observe(h *gateway.RunnerHooks) {
 		}
 	}
 	h.Ready = func(ctx context.Context, id uuid.UUID, m *pb.ServerReady) {
-		ready(ctx, id, m)
+		if ready != nil {
+			ready(ctx, id, m)
+		}
 		put(runnerEvent{"ready", m.GetRunId(), ""})
 	}
 	h.Failed = func(ctx context.Context, id uuid.UUID, m *pb.ServerFailed) {
-		failed(ctx, id, m)
+		if failed != nil {
+			failed(ctx, id, m)
+		}
 		put(runnerEvent{"failed", m.GetRunId(), m.GetCode()})
 	}
 	h.Removed = func(ctx context.Context, id uuid.UUID, m *pb.ServerRemoved) {
-		removed(ctx, id, m)
+		if removed != nil {
+			removed(ctx, id, m)
+		}
 		put(runnerEvent{"removed", m.GetRunId(), m.GetErrorCode()})
 	}
 }
