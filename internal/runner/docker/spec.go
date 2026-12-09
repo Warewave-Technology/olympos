@@ -1,0 +1,141 @@
+// Package docker is a minimal Docker Engine API client over the Unix socket
+// and the pure builders for the restore runner's container specs.
+package docker
+
+import (
+	"errors"
+	"fmt"
+	"regexp"
+)
+
+// Fixed paths inside the containers.
+const (
+	SecretsMount     = "/run/olympos-secrets"
+	SocketMount      = "/run/olympos"
+	RelayPath        = "/olympos-relay"
+	postgresData     = "/var/lib/postgresql/data"
+	clickhouseData   = "/var/lib/clickhouse"
+	clickhouseConfig = "/etc/clickhouse-server/config.d"
+	clickhouseUsers  = "/etc/clickhouse-server/users.d"
+	adminUser        = "olympos_admin"
+)
+
+var digestRef = regexp.MustCompile(`@sha256:[0-9a-f]{64}$`)
+
+// Mount is one container mount. Type is "volume" or "bind".
+type Mount struct {
+	Type     string
+	Source   string
+	Target   string
+	ReadOnly bool
+}
+
+// ContainerSpec is everything Create needs; it never holds a password.
+type ContainerSpec struct {
+	Image       string
+	Entrypoint  []string
+	Env         []string
+	Labels      map[string]string
+	NetworkMode string
+	CapDrop     []string
+	CapAdd      []string
+	SecurityOpt []string
+	PidsLimit   int64
+	Tmpfs       map[string]string
+	Memory      int64
+	NanoCPUs    int64
+	Mounts      []Mount
+	ReadOnlyFS  bool
+}
+
+// RunPaths are the host paths of one run. Dir holds config.d and users.d
+// (ClickHouse); SecretsDir holds the password file; SocketDir receives the
+// relay's socket; RelayBinary is the olympos-relay executable.
+type RunPaths struct {
+	Dir, SecretsDir, SocketDir, RelayBinary string
+}
+
+// StartRequest describes one throwaway server.
+type StartRequest struct {
+	RunID, RunnerID, Engine, Image   string
+	MemoryBytes, NanoCPUs, DiskBytes int64
+	IngestPort                       int
+}
+
+// VolumeName is the run's volume. It is unique per run and never reused:
+// Docker silently drops the size quota of a re-created volume name.
+func VolumeName(runID string) string { return "olympos-test-" + runID }
+
+func labels(r StartRequest) map[string]string {
+	return map[string]string{"olympos.run": r.RunID, "olympos.runner": r.RunnerID}
+}
+
+// DatabaseSpec builds the isolated database container: no network, no
+// capabilities beyond what the images' entrypoints need, bounded memory, CPU
+// and pids, the run's volume and the read-only secrets as the only mounts.
+func DatabaseSpec(r StartRequest, p RunPaths) (ContainerSpec, error) {
+	if r.RunID == "" || r.RunnerID == "" {
+		return ContainerSpec{}, errors.New("run id and runner id are required")
+	}
+	if !digestRef.MatchString(r.Image) {
+		return ContainerSpec{}, fmt.Errorf("image %q is not pinned by digest", r.Image)
+	}
+	if r.MemoryBytes <= 0 || r.NanoCPUs <= 0 {
+		return ContainerSpec{}, errors.New("memory and cpu must be positive")
+	}
+	s := ContainerSpec{
+		Image:       r.Image,
+		Labels:      labels(r),
+		NetworkMode: "none",
+		CapDrop:     []string{"ALL"},
+		CapAdd:      []string{"CHOWN", "SETUID", "SETGID", "DAC_OVERRIDE", "FOWNER"},
+		SecurityOpt: []string{"no-new-privileges"},
+		PidsLimit:   512,
+		Tmpfs:       map[string]string{"/tmp": "rw,noexec,nosuid,size=256m"},
+		Memory:      r.MemoryBytes,
+		NanoCPUs:    r.NanoCPUs,
+	}
+	vol := Mount{Type: "volume", Source: VolumeName(r.RunID)}
+	secrets := Mount{Type: "bind", Source: p.SecretsDir, Target: SecretsMount, ReadOnly: true}
+	switch r.Engine {
+	case "postgres":
+		s.Env = []string{"POSTGRES_USER=" + adminUser, "POSTGRES_PASSWORD_FILE=" + SecretsMount + "/password"}
+		vol.Target = postgresData
+		s.Mounts = []Mount{vol, secrets}
+	case "clickhouse":
+		vol.Target = clickhouseData
+		s.Mounts = []Mount{vol, secrets,
+			{Type: "bind", Source: p.Dir + "/config.d", Target: clickhouseConfig, ReadOnly: true},
+			{Type: "bind", Source: p.Dir + "/users.d", Target: clickhouseUsers, ReadOnly: true},
+		}
+	default:
+		return ContainerSpec{}, fmt.Errorf("unknown engine %q", r.Engine)
+	}
+	return s, nil
+}
+
+// RelaySpec builds the relay container. It joins the database's network
+// namespace, so it reaches the server on 127.0.0.1, and publishes it as a
+// Unix socket in SocketDir. It is configured by environment:
+// OLYMPOS_RELAY_SOCKET and OLYMPOS_RELAY_TARGET.
+func RelaySpec(r StartRequest, p RunPaths, dbID string) ContainerSpec {
+	return ContainerSpec{
+		Image:      r.Image,
+		Entrypoint: []string{RelayPath},
+		Env: []string{
+			"OLYMPOS_RELAY_SOCKET=" + SocketMount + "/db.sock",
+			fmt.Sprintf("OLYMPOS_RELAY_TARGET=127.0.0.1:%d", r.IngestPort),
+		},
+		Labels:      labels(r),
+		NetworkMode: "container:" + dbID,
+		CapDrop:     []string{"ALL"},
+		SecurityOpt: []string{"no-new-privileges"},
+		PidsLimit:   64,
+		Memory:      128 << 20,
+		ReadOnlyFS:  true,
+		Mounts: []Mount{
+			{Type: "bind", Source: p.RelayBinary, Target: RelayPath, ReadOnly: true},
+			{Type: "bind", Source: p.SocketDir, Target: SocketMount},
+		},
+	}
+}

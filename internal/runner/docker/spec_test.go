@@ -1,0 +1,114 @@
+package docker
+
+import (
+	"reflect"
+	"strings"
+	"testing"
+)
+
+const testImage = "postgres@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a"
+
+func req(engine string) StartRequest {
+	return StartRequest{RunID: "run-1", RunnerID: "runner-1", Engine: engine, Image: testImage,
+		MemoryBytes: 1 << 30, NanoCPUs: 2e9, DiskBytes: 5 << 30, IngestPort: 5432}
+}
+
+func paths() RunPaths {
+	return RunPaths{Dir: "/var/lib/olympos-runner/runs/run-1", SecretsDir: "/var/lib/olympos-runner/runs/run-1/secrets",
+		SocketDir: "/var/lib/olympos-runner/runs/run-1/sock", RelayBinary: "/usr/bin/olympos-relay"}
+}
+
+func TestDatabaseSpecIsolation(t *testing.T) {
+	for _, engine := range []string{"postgres", "clickhouse"} {
+		t.Run(engine, func(t *testing.T) {
+			s, err := DatabaseSpec(req(engine), paths())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s.NetworkMode != "none" {
+				t.Errorf("network %q", s.NetworkMode)
+			}
+			if !reflect.DeepEqual(s.CapDrop, []string{"ALL"}) ||
+				!reflect.DeepEqual(s.CapAdd, []string{"CHOWN", "SETUID", "SETGID", "DAC_OVERRIDE", "FOWNER"}) {
+				t.Errorf("caps %v %v", s.CapDrop, s.CapAdd)
+			}
+			if !reflect.DeepEqual(s.SecurityOpt, []string{"no-new-privileges"}) {
+				t.Errorf("secopt %v", s.SecurityOpt)
+			}
+			if s.PidsLimit != 512 || s.Memory != 1<<30 || s.NanoCPUs != 2e9 {
+				t.Errorf("limits %d %d %d", s.PidsLimit, s.Memory, s.NanoCPUs)
+			}
+			if s.Tmpfs["/tmp"] != "rw,noexec,nosuid,size=256m" {
+				t.Errorf("tmpfs %v", s.Tmpfs)
+			}
+			if s.Labels["olympos.run"] != "run-1" || s.Labels["olympos.runner"] != "runner-1" || len(s.Labels) != 2 {
+				t.Errorf("labels %v", s.Labels)
+			}
+			want := []Mount{{Type: "volume", Source: "olympos-test-run-1"}, {Type: "bind", Source: paths().SecretsDir, Target: "/run/olympos-secrets", ReadOnly: true}}
+			if engine == "postgres" {
+				want[0].Target = "/var/lib/postgresql/data"
+			} else {
+				want[0].Target = "/var/lib/clickhouse"
+				want = append(want,
+					Mount{Type: "bind", Source: paths().Dir + "/config.d", Target: "/etc/clickhouse-server/config.d", ReadOnly: true},
+					Mount{Type: "bind", Source: paths().Dir + "/users.d", Target: "/etc/clickhouse-server/users.d", ReadOnly: true})
+			}
+			if !reflect.DeepEqual(s.Mounts, want) {
+				t.Errorf("mounts\n got %+v\nwant %+v", s.Mounts, want)
+			}
+			for _, m := range s.Mounts {
+				if strings.Contains(m.Source, "docker.sock") {
+					t.Error("docker socket mounted")
+				}
+			}
+			if engine == "postgres" {
+				env := strings.Join(s.Env, "\n")
+				for _, w := range []string{"POSTGRES_PASSWORD_FILE=/run/olympos-secrets/password", "POSTGRES_USER=olympos_admin"} {
+					if !strings.Contains(env, w) {
+						t.Errorf("env lacks %s", w)
+					}
+				}
+				if strings.Contains(env, "POSTGRES_PASSWORD=") {
+					t.Error("plain password env")
+				}
+			}
+		})
+	}
+}
+
+func TestDatabaseSpecRejects(t *testing.T) {
+	r := req("postgres")
+	r.RunID = ""
+	if _, err := DatabaseSpec(r, paths()); err == nil {
+		t.Error("empty run id accepted")
+	}
+	r = req("mysql")
+	if _, err := DatabaseSpec(r, paths()); err == nil {
+		t.Error("unknown engine accepted")
+	}
+	r = req("postgres")
+	r.Image = "postgres:16"
+	if _, err := DatabaseSpec(r, paths()); err == nil {
+		t.Error("tag image accepted")
+	}
+}
+
+func TestRelaySpec(t *testing.T) {
+	s := RelaySpec(req("postgres"), paths(), "dbid")
+	if s.NetworkMode != "container:dbid" || !reflect.DeepEqual(s.Entrypoint, []string{"/olympos-relay"}) {
+		t.Errorf("%q %v", s.NetworkMode, s.Entrypoint)
+	}
+	if !reflect.DeepEqual(s.CapDrop, []string{"ALL"}) || !reflect.DeepEqual(s.SecurityOpt, []string{"no-new-privileges"}) || len(s.CapAdd) != 0 {
+		t.Errorf("caps %v %v %v", s.CapDrop, s.CapAdd, s.SecurityOpt)
+	}
+	want := []Mount{
+		{Type: "bind", Source: "/usr/bin/olympos-relay", Target: "/olympos-relay", ReadOnly: true},
+		{Type: "bind", Source: paths().SocketDir, Target: "/run/olympos"},
+	}
+	if !reflect.DeepEqual(s.Mounts, want) {
+		t.Errorf("mounts %+v", s.Mounts)
+	}
+	if s.Image != testImage || s.Labels["olympos.run"] != "run-1" {
+		t.Errorf("image/labels %v", s.Labels)
+	}
+}

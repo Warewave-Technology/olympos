@@ -1,0 +1,54 @@
+package templates
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestRenderClickHouseConfig(t *testing.T) {
+	b, err := RenderClickHouseConfig(1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(b)
+	for _, want := range []string{
+		"<listen_host>127.0.0.1</listen_host>",
+		"<max_server_memory_usage>900</max_server_memory_usage>",
+		"<replica>r1</replica>", "<shard>s1</shard>",
+		"<tcp_port>9181</tcp_port>",
+		"<host>127.0.0.1</host>\n            <port>9181</port>",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("missing %q in\n%s", want, s)
+		}
+	}
+	if _, err := RenderClickHouseConfig(0); err == nil {
+		t.Error("zero memory accepted")
+	}
+}
+
+func TestRenderClickHouseUsers(t *testing.T) {
+	h := strings.Repeat("ab", 32)
+	b, err := RenderClickHouseUsers(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(b)
+	for _, want := range []string{
+		"<olympos_admin>", "<password_sha256_hex>" + h + "</password_sha256_hex>",
+		"<access_management>1</access_management>",
+		`<networks replace="replace">`,
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("missing %q in\n%s", want, s)
+		}
+	}
+	if strings.Count(s, "<ip>::1</ip>") != 2 || strings.Count(s, "<ip>127.0.0.1</ip>") != 2 {
+		t.Errorf("networks wrong:\n%s", s)
+	}
+	for _, bad := range []string{"", "xyz", "</x>" + h[4:], strings.ToUpper(h)} {
+		if _, err := RenderClickHouseUsers(bad); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}

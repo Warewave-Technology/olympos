@@ -1,0 +1,20 @@
+<clickhouse>
+    <users>
+        <olympos_admin>
+            <password_sha256_hex>{{.PasswordSHA256Hex}}</password_sha256_hex>
+            <networks>
+                <ip>::1</ip>
+                <ip>127.0.0.1</ip>
+            </networks>
+            <profile>default</profile>
+            <quota>default</quota>
+            <access_management>1</access_management>
+        </olympos_admin>
+        <default>
+            <networks replace="replace">
+                <ip>::1</ip>
+                <ip>127.0.0.1</ip>
+            </networks>
+        </default>
+    </users>
+</clickhouse>
