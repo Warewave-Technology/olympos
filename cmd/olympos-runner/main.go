@@ -20,6 +20,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"syscall"
@@ -31,7 +32,10 @@ import (
 func main() {
 	args := os.Args[1:]
 	cmd := "run"
-	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+	if filepath.Base(os.Args[0]) == "olympos-relay" {
+		// The restore container runs this binary as /olympos-relay.
+		cmd = "relay"
+	} else if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		cmd, args = args[0], args[1:]
 	}
 	var err error
@@ -43,7 +47,7 @@ func main() {
 	case "status":
 		err = statusCmd(args)
 	case "relay":
-		err = errors.New("relay: not implemented")
+		err = relayCmd(args)
 	case "help":
 		usage(os.Stdout)
 		return
@@ -134,6 +138,27 @@ func runCmd(args []string) error {
 		<-runErr
 		return err
 	}
+}
+
+// relayCmd is the relay inside a restore container:
+// olympos-relay --socket-dir /run/olympos --db-port 5432 [--ingest-port 9444]
+func relayCmd(args []string) error {
+	fs := flag.NewFlagSet("olympos-relay", flag.ContinueOnError)
+	dir := fs.String("socket-dir", "", "directory of db.sock and ingest.sock")
+	dbPort := fs.Int("db-port", 0, "the database's loopback port")
+	ingestPort := fs.Int("ingest-port", 0, "loopback port that reaches ingest.sock (0 = none)")
+	if err := fs.Parse(args); err != nil {
+		return usageError{err}
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
+	if *dir == "" || *dbPort <= 0 {
+		return errors.New("relay: --socket-dir and --db-port are required")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	return runner.Relay(ctx, *dir, *dbPort, *ingestPort)
 }
 
 func enrollCmd(args []string) error {
