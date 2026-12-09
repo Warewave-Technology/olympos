@@ -100,10 +100,14 @@ const (
 	RestoreRunnerOnline    = "restore_runner.online"
 	RestoreRunnerDuplicate = "restore_runner.duplicate_connection"
 
-	// Restore tests (docs/design/restore-tests.md). restore_test.failed and
-	// restore_test.cleanup_abandoned go wherever backup.failed goes
-	// (migration 00044); restore_test.cleaned_up has no default route.
+	// Restore tests (docs/design/restore-tests.md). restore_test.failed,
+	// restore_test.cleanup_failed and restore_test.cleanup_abandoned go
+	// wherever backup.failed goes (migration 00044); restore_test.cleaned_up
+	// has no default route. restore_test.succeeded is opt-in like
+	// backup.succeeded: the job's notify_on_success and a route.
+	RestoreTestSucceeded        = "restore_test.succeeded"
 	RestoreTestFailed           = "restore_test.failed"
+	RestoreTestCleanupFailed    = "restore_test.cleanup_failed"
 	RestoreTestCleanupAbandoned = "restore_test.cleanup_abandoned"
 	RestoreTestCleanedUp        = "restore_test.cleaned_up"
 
@@ -112,8 +116,8 @@ const (
 	ReportDelivery = "report.delivery"
 )
 
-// Catalog lists every event type, in display order. backup.succeeded is
-// opt-in: it has no default route.
+// Catalog lists every event type, in display order. backup.succeeded and
+// restore_test.succeeded are opt-in: they have no default route.
 var Catalog = []string{
 	BackupFailed, BackupPartial, BackupMissed, BackupSucceeded, BackupUnlocked, CROpened, CRApproved, CRRejected, CRExpired, CRFailed,
 	RestoreRequested, RestoreApproved, RestoreRejected, RestoreStarted, RestoreSucceeded, RestoreFailed, RestoreBreakGlass,
@@ -125,7 +129,7 @@ var Catalog = []string{
 	UserDisabled, UserEnabled, UserUnlocked, UserStale, UserRecoveryCodesRegenerated, UserRecoveryCodeUsed, AuthModeChanged,
 	ReportArchiveFailed, ReportVerificationFailed, ReportScopeRefused, ReportSent, ReportFailed, SMTPConfigChanged,
 	RestoreRunnerOffline, RestoreRunnerOnline, RestoreRunnerDuplicate,
-	RestoreTestFailed, RestoreTestCleanupAbandoned, RestoreTestCleanedUp,
+	RestoreTestSucceeded, RestoreTestFailed, RestoreTestCleanupFailed, RestoreTestCleanupAbandoned, RestoreTestCleanedUp,
 }
 
 // Event is what modules emit. Payload MUST NOT contain secret values;

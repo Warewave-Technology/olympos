@@ -92,7 +92,9 @@ var tones = map[string]Tone{
 	RestoreRunnerOnline:    ToneSuccess,
 	RestoreRunnerDuplicate: ToneFailure,
 
+	RestoreTestSucceeded:        ToneSuccess,
 	RestoreTestFailed:           ToneFailure,
+	RestoreTestCleanupFailed:    ToneFailure,
 	RestoreTestCleanupAbandoned: ToneFailure,
 	RestoreTestCleanedUp:        ToneSuccess,
 }

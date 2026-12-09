@@ -363,6 +363,26 @@ type RestoreChecker interface {
 	CheckRestored(ctx context.Context, ec EngineContext, databases []string, toc map[string]RestoreTOC, deadline time.Time) ([]RestoreItem, error)
 }
 
+// TestServerPreparer is implemented by restorers whose restore tests
+// prepare the throwaway server on a restore runner before the restore, with
+// the server's admin credential (ec): the server is fresh, and nothing else
+// uses it.
+type TestServerPreparer interface {
+	PrepareTestServer(ctx context.Context, ec EngineContext, p TestServerPrep) error
+}
+
+// TestServerPrep is what a restore test prepares on its server.
+type TestServerPrep struct {
+	// User and Password, when User is set, are a login to create for the
+	// restore (PostgreSQL: LOGIN CREATEDB, nothing more). The caller zeroes
+	// Password.
+	User     string
+	Password []byte
+	// StopMerges stops background merges (ClickHouse: SYSTEM STOP
+	// MERGES), so the rows are counted before any merge.
+	StopMerges bool
+}
+
 // Restorer is the restore direction of an engine (docs/design/ui-restore.md
 // "Engines"). It never drops or replaces anything on the target.
 type Restorer interface {
