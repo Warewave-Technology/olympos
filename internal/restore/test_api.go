@@ -15,6 +15,7 @@ import (
 	"github.com/Warewave-Technology/olympos/internal/authz"
 	"github.com/Warewave-Technology/olympos/internal/backup"
 	"github.com/Warewave-Technology/olympos/internal/httpx"
+	"github.com/Warewave-Technology/olympos/internal/restorerunner"
 	"github.com/Warewave-Technology/olympos/internal/store"
 )
 
@@ -24,6 +25,7 @@ import (
 func (a *API) testRoutes(r chi.Router) {
 	r.Post("/backup/jobs/{id}/restore-test/run", a.runTestNow)
 	r.Get("/backup/jobs/{id}/restore-test/fit", a.testFit)
+	r.Get("/backup/jobs/{id}/restore-test/images", a.testImages)
 	r.Get("/restore-test-runs", a.listTestRuns)
 	r.Get("/restore-test-runs/{id}", a.getTestRun)
 }
@@ -218,6 +220,80 @@ func (a *API) testFit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.JSON(w, http.StatusOK, f)
+}
+
+// TestImages is the images a test of a job may run (RestoreTestImages in
+// openapi): those approved for the version line of its latest backup, in
+// the order a test with no chosen image prefers them. It carries no admin
+// identity and no image ids.
+type TestImages struct {
+	// Line is the version line of the latest restorable backup ("16",
+	// "25.8"); "" without a backup, or when its version is not known.
+	Line   string      `json:"line"`
+	Images []TestImage `json:"images"`
+}
+
+// TestImage is an approved image; Default marks the one a null image of
+// the job's option resolves to (exactly one when there are any).
+type TestImage struct {
+	Image   string `json:"image"`
+	Label   string `json:"label"`
+	Default bool   `json:"default"`
+}
+
+// testImages lists the images approved for the job's backup, with read on
+// the job's cluster.
+func (a *API) testImages(w http.ResponseWriter, r *http.Request) {
+	j, ok := a.scopedJob(w, r, authz.PermRead)
+	if !ok {
+		return
+	}
+	out, err := testImagesOf(r.Context(), a.DB, j.ID, j.Target.Engine, j.Target.DetectedVersion)
+	if err != nil {
+		httpx.Internal(w, r, a.Log, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, out)
+}
+
+// testImagesOf resolves the version line of the job's latest restorable
+// backup and lists its approved images (restorerunner.ImagesFor, the list
+// ChooseImage picks from: the first is the default). The line is in the
+// backup's manifest in storage, which a request does not read: the
+// database knows it from the latest test of that same backup
+// (restore_test_runs.server_version, which the test read from the
+// manifest), else from the target's last detected version.
+func testImagesOf(ctx context.Context, q store.Querier, jobID uuid.UUID, engine, detected string) (TestImages, error) {
+	none := TestImages{Images: []TestImage{}}
+	src, _, err := latestRestorableCopy(ctx, q, jobID)
+	if errors.Is(err, ErrNoBackupToTest) {
+		return none, nil
+	}
+	if err != nil {
+		return none, err
+	}
+	version := detected
+	var tested string
+	err = q.QueryRow(ctx, `SELECT server_version FROM restore_test_runs WHERE job_id = $1 AND backup_run_id = $2 AND server_version <> ''
+		ORDER BY created_at DESC, id DESC LIMIT 1`, jobID, src.RunID).Scan(&tested)
+	if err == nil {
+		version = tested
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return none, err
+	}
+	line, err := restorerunner.LineOf(engine, version)
+	if err != nil {
+		return none, nil
+	}
+	images, err := restorerunner.ImagesFor(ctx, q, engine, line)
+	if err != nil {
+		return none, err
+	}
+	out := TestImages{Line: line, Images: []TestImage{}}
+	for i, im := range images {
+		out.Images = append(out.Images, TestImage{Image: im.Image, Label: im.Label, Default: i == 0})
+	}
+	return out, nil
 }
 
 func (a *API) listTestRuns(w http.ResponseWriter, r *http.Request) {

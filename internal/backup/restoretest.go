@@ -277,6 +277,10 @@ type RestoreTestRunSummary struct {
 	FinishedAt   *time.Time `json:"finished_at"`
 	Error        string     `json:"error"`
 	CleanupState string     `json:"cleanup_state"`
+	// CleanupPending is the job's: a test of the job, this one or an older
+	// one, whose data may still be on a runner (a newer test does not wait
+	// for an older one's cleanup on another runner).
+	CleanupPending bool `json:"cleanup_pending"`
 	// BackupRunID is the backup the test restored; BackupStartedAt is when
 	// the run that wrote the tested copy started (a repair's copy is the
 	// repair's), from which the backup's age is shown.
@@ -289,11 +293,12 @@ type RestoreTestRunSummary struct {
 func lastRestoreTest(ctx context.Context, q store.Querier, jobID uuid.UUID) (*RestoreTestRunSummary, error) {
 	var s RestoreTestRunSummary
 	err := q.QueryRow(ctx, `SELECT x.id, x.status, x.partly_tested, x.trigger, x.scheduled_for, x.started_at, x.finished_at, x.error,
-		x.cleanup_state, x.backup_run_id, COALESCE(c.started_at, b.started_at), x.created_at
+		x.cleanup_state, EXISTS (SELECT 1 FROM restore_test_runs y WHERE y.job_id = x.job_id AND y.cleanup_state = 'pending'),
+		x.backup_run_id, COALESCE(c.started_at, b.started_at), x.created_at
 		FROM restore_test_runs x LEFT JOIN backup_runs b ON b.id = x.backup_run_id LEFT JOIN backup_runs c ON c.id = x.copy_run_id
 		WHERE x.job_id = $1 ORDER BY x.created_at DESC, x.id DESC LIMIT 1`, jobID).
 		Scan(&s.ID, &s.Status, &s.PartlyTested, &s.Trigger, &s.ScheduledFor, &s.StartedAt, &s.FinishedAt, &s.Error,
-			&s.CleanupState, &s.BackupRunID, &s.BackupStartedAt, &s.CreatedAt)
+			&s.CleanupState, &s.CleanupPending, &s.BackupRunID, &s.BackupStartedAt, &s.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

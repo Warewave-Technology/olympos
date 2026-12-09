@@ -6,12 +6,14 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../api/client';
 import type { ItemList, RestoreRunner, RunnerImage, RunnerImageInput, RunnerInstall } from '../../api/types';
 import { useCan } from '../../auth/me';
-import { ago } from '../../lib/format';
+import { ago, dateTime } from '../../lib/format';
 import { tokenCountdown } from '../../ui/InstallProbeDialog';
 import { Badge, CopyButton, EmptyState, Field, ForbiddenState, FormError, Modal, TypeToConfirm, aria, fieldError, useNow, useToast } from '../../ui/kit';
 import { DataTable } from '../../ui/DataTable';
 import { docUrl } from '../../ui/DocLinks';
 import { Select } from '../../ui/Select';
+import { restoreTestsPath } from '../../ui/restoreTest';
+import { SpaLink } from '../../ui/SpaLink';
 import { SettingsLayout } from './SettingsLayout';
 
 const NAME_RE = /^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/;
@@ -180,6 +182,13 @@ function RunnersCard() {
                 {r.pending_cleanups.length > 0 && (
                   <div>
                     <Badge tone="crit" title="The data of these tests is still on the VM">{`Cleanup pending · ${r.pending_cleanups.length}`}</Badge>
+                    <ul className="muted small" style={{ listStyle: 'none', margin: '4px 0 0', padding: 0 }}>
+                      {r.pending_cleanups.map((c) => (
+                        <li key={c.run_id}>
+                          <SpaLink href={restoreTestsPath(c.job_id, c.run_id)}>{`${c.target_service}, test of ${dateTime(c.scheduled_for ?? c.created_at)}`}</SpaLink>
+                        </li>
+                      ))}
+                    </ul>
                   </div>
                 )}
               </>
@@ -330,9 +339,11 @@ function RevokeDialog({ r, onClose }: { r: RestoreRunner; onClose: () => void })
         {left.length > 0 && (
           <div className="note warn" role="alert">
             <b>The data of {left.length === 1 ? 'a test stays' : `${left.length} tests stays`} on the VM</b> until someone wipes it: a revoked runner can no longer be told to remove it.
-            <ul className="mono small" style={{ margin: '6px 0 0', paddingLeft: 18 }}>
+            <ul className="small" style={{ margin: '6px 0 0', paddingLeft: 18 }}>
               {left.map((c) => (
-                <li key={c.run_id}>{c.run_id}</li>
+                <li key={c.run_id}>
+                  <SpaLink href={restoreTestsPath(c.job_id, c.run_id)}>{`${c.target_service}, test of ${dateTime(c.scheduled_for ?? c.created_at)}`}</SpaLink>
+                </li>
               ))}
             </ul>
           </div>

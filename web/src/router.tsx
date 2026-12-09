@@ -7,6 +7,8 @@ import { AccountPage } from './pages/Account';
 import { UsersPage } from './pages/settings/Users';
 import { DashboardPage } from './pages/Dashboard';
 import { BackupsPage } from './pages/Backups';
+import { RestoreTestsPage } from './pages/RestoreTests';
+import type { RestoreTestStatus } from './api/types';
 import { BackupWizardPage } from './pages/BackupWizard';
 import { VaultsPage } from './pages/Vaults';
 import { ApprovalsPage } from './pages/Approvals';
@@ -73,6 +75,14 @@ export const backupsRoute = createRoute({
   path: '/backups',
   validateSearch: opt((s) => ({ tab: pick(s.tab, BACKUP_TABS), cluster: str(s.cluster), self: s.self === true || s.self === 1 || s.self === '1' ? true : undefined, tls: s.tls === true || s.tls === 1 || s.tls === '1' ? true : undefined })),
   component: BackupsPage,
+});
+
+export const RESTORE_TEST_STATUSES = ['queued', 'starting', 'running', 'succeeded', 'failed', 'missed', 'cancelled'] as const satisfies readonly RestoreTestStatus[];
+export const restoreTestsRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/backups/restore-tests',
+  validateSearch: opt((s) => ({ job: str(s.job), run: str(s.run), status: pick(s.status, RESTORE_TEST_STATUSES) })),
+  component: RestoreTestsPage,
 });
 
 export const backupWizardRoute = createRoute({
@@ -218,6 +228,7 @@ export const routeTree = rootRoute.addChildren([
   appRoute.addChildren([
     dashboardRoute,
     backupsRoute,
+    restoreTestsRoute,
     backupWizardRoute,
     vaultsRoute,
     approvalsRoute,

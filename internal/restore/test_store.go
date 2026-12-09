@@ -11,6 +11,7 @@ import (
 
 	"github.com/Warewave-Technology/olympos/internal/backup"
 	"github.com/Warewave-Technology/olympos/internal/notify"
+	"github.com/Warewave-Technology/olympos/internal/restorerunner"
 	"github.com/Warewave-Technology/olympos/internal/store"
 )
 
@@ -149,7 +150,7 @@ func QueueTestRun(ctx context.Context, q store.Querier, jobID uuid.UUID, trigger
 		}
 		subject := ns + "/" + svc
 		ev := notify.Event{Type: notify.RestoreTestFailed, Key: notify.RestoreTestFailed + ":" + id.String(), ChannelID: channel,
-			Title: "Restore test failed: " + subject, Link: "/backups?job=" + jobID.String(),
+			Title: "Restore test failed: " + subject, Link: restorerunner.TestHistoryLink(jobID, id),
 			Fields:  map[string]string{"cluster": cluster, "target": subject, "trigger": trigger, "reason": ErrNoBackupToTest.Error()},
 			Payload: map[string]any{"job_id": jobID.String(), "restore_test_run_id": id.String(), "reason": ErrNoBackupToTest.Error()}}
 		if err := notify.Emit(ctx, q, ev); err != nil {

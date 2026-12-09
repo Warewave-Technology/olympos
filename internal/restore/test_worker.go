@@ -137,6 +137,10 @@ type requeued struct {
 // maxRequeueBackoff bounds the wait before a requeued test is claimed again.
 const maxRequeueBackoff = 5 * time.Minute
 
+// nonSuperuserNote is in the result of a PostgreSQL test that restored as the
+// test user (the web shows it as it is; keep web/src/mocks/restoreTests.ts equal).
+const nonSuperuserNote = "Restored as a non-superuser test user: roles, owners and privileges not tested."
+
 // noteRequeue records that id went back to the queue for reason: it waits
 // Poll, then twice as long each time, up to maxRequeueBackoff.
 func (w *TestWorker) noteRequeue(id uuid.UUID, reason string) {
@@ -1031,6 +1035,7 @@ func (w *TestWorker) perform(ctx context.Context, r *testRun, pw *progressWriter
 			}
 			ec = w.Runners.EngineContext(r.runnerID, runID, login(testUser, testPW))
 			opts.Superuser, opts.Globals = &no, &no
+			o.res.Notes = append(o.res.Notes, nonSuperuserNote)
 		}
 	}
 

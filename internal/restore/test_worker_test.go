@@ -610,6 +610,20 @@ func TestPostgresNonSuperuserByDefault(t *testing.T) {
 	if rc.RequestID != run.String() || len(rc.Databases) != 1 || rc.Databases[0] != "shop" {
 		t.Fatalf("restore context: %s %v", rc.RequestID, rc.Databases)
 	}
+	// The result says what the test user could not test (the web shows it as the run's note).
+	if n := countNote(e.resultOf(run).Notes, nonSuperuserNote); n != 1 {
+		t.Fatalf("the non-superuser note appears %d times: %v", n, e.resultOf(run).Notes)
+	}
+}
+
+func countNote(notes []string, want string) int {
+	n := 0
+	for _, s := range notes {
+		if s == want {
+			n++
+		}
+	}
+	return n
 }
 
 func TestAsSuperuserOption(t *testing.T) {
@@ -636,6 +650,9 @@ func TestAsSuperuserOption(t *testing.T) {
 	_ = json.Unmarshal(rc.Options, &opts)
 	if opts.Superuser == nil || !*opts.Superuser || opts.Globals == nil || !*opts.Globals {
 		t.Fatalf("options %s", rc.Options)
+	}
+	if n := countNote(e.resultOf(run).Notes, nonSuperuserNote); n != 0 {
+		t.Fatalf("the non-superuser note is there as a superuser: %v", e.resultOf(run).Notes)
 	}
 }
 
@@ -1838,5 +1855,39 @@ func TestBackoffPruned(t *testing.T) {
 	}
 	if st, _, _, _ := e.status(run); st != "cancelled" {
 		t.Fatalf("status %s", st)
+	}
+}
+
+// The events of a run link to its place in the restore test history.
+func TestTestEventLinks(t *testing.T) {
+	e := newWorkerEnv(t)
+	e.backupOf([]byte("pg-dump-bytes"), "", "shop")
+	link := func(eventType string, run uuid.UUID) string {
+		var l string
+		e.scan(&l, `SELECT payload->>'link' FROM outbox WHERE event_type = $1 AND idempotency_key = $2`, eventType, eventType+":"+run.String())
+		return l
+	}
+	want := func(run uuid.UUID) string {
+		return "/backups/restore-tests?job=" + e.job.String() + "&run=" + run.String()
+	}
+	// failed, and cleanup_failed (the removal is not confirmed).
+	e.runners.onStart = "failed:image_pull"
+	e.runners.onStop = "silent"
+	run := e.queue()
+	e.claimAndRun(run)
+	if got := link(notify.RestoreTestFailed, run); got != want(run) {
+		t.Fatalf("failed: link %q, want %q", got, want(run))
+	}
+	if got := link(eventCleanupFailed, run); got != want(run) {
+		t.Fatalf("cleanup_failed: link %q, want %q", got, want(run))
+	}
+	e.runners.onStart = ""
+	e.hooks.Removed(context.Background(), e.runner, &pb.ServerRemoved{RunId: run.String()})
+	// cleanup_abandoned (the runner is revoked while the test runs).
+	e.engine.during = func() { e.exec(`UPDATE restore_runners SET status = 'revoked' WHERE id = $1`, e.runner) }
+	run = e.queue()
+	e.claimAndRun(run)
+	if got := link(notify.RestoreTestCleanupAbandoned, run); got != want(run) {
+		t.Fatalf("cleanup_abandoned: link %q, want %q", got, want(run))
 	}
 }

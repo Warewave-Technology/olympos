@@ -422,14 +422,16 @@ on the job's schedule or on demand, so a backup that no longer restores is found
 outage. Tests are for PostgreSQL and ClickHouse jobs (logical and native), not for `olympos-self`. A test is no
 restore request: it needs no checker, writes to no target of yours, and sends no `restore.*` event.
 
-**In this release tests are set up and read through the API only** ([REST API](openapi.yaml)). The UI (the
-job's *Test restores* section, a column on *Backups › Jobs*, the test history and results) follows.
+Tests are turned on in the backup job's *Test restores* section, shown in the *Restore test* column of
+*Backups › Jobs*, and read in each job's test history, where every test opens its result. Each part below says
+the API too ([REST API](openapi.yaml)).
 
 ### Before you start
 
 - **A restore runner.** An admin adds one ([Installing a restore runner](install-runner.md)). It must be online,
-  with its disk quota and user namespaces working (`quota_ok` and `docker_userns` in
-  `GET /api/v1/restore-runners`). Without one, every test fails as *did not start*.
+  with its disk quota and user namespaces working (*Settings › Restore runners*, or `quota_ok` and
+  `docker_userns` in `GET /api/v1/restore-runners`). Without one, every test fails as *did not start*; the
+  *Test restores* section of a job that has a backup says so.
 - **An image for the backup's version line.** The test runs a server of the version line that took the backup
   (the manifest's `server_version`): PostgreSQL 16 and 17, ClickHouse 24.8 and 25.8 have Olympos images; an admin
   can approve others ([Images](install-runner.md#7-images)). A line with no image fails the test with
@@ -437,12 +439,36 @@ job's *Test restores* section, a column on *Backups › Jobs*, the test history 
 - **Native ClickHouse jobs** also need the ingest endpoint (`ingest.url`) and `ingest.host` and `ingest.port` in
   the runner's `runner.yaml`: the test server reads the backup from the endpoint through the runner.
 - **Roles.** Turning tests on, changing them and *Run test now* need `operate` on the job's cluster, like any
-  edit of the job. Seeing the tests needs `read` there.
+  edit of the job; without it, *Run test now* is not shown. Seeing the tests and their results needs `read`
+  there.
 
 ### Turn tests on
 
-Send `restore_test` with the job (`PATCH /api/v1/backup/jobs/{id}`, or `POST /api/v1/backup/jobs` when you create
-it). Omitted fields take their defaults:
+In the backup wizard, for a new job or with *Edit* on *Backups › Jobs*, the step *Destination & schedule* has a
+**Test restores** section under the schedule and the retention. It is there for PostgreSQL and ClickHouse jobs,
+not for Vault, OpenBao or `olympos-self`. Tick **Test restores of this job**, then:
+
+- **Schedule:** *Weekly, Sunday 04:00* (the default), *Daily 04:00*, or *Custom* with a cron. A test runs at most
+  once a day; a cron that runs more often is refused when you save.
+- **Time zone:** the job's when you edit a job, your browser's for a new one.
+- **Maximum duration:** 30 minutes to 24 hours, 6 hours by default. A test that takes longer is stopped and fails.
+- **Databases:** *All of the backup's databases*, or *Only these*, where you type names or add the job's own
+  databases with one click. Leave out a large database to keep a test short; its backup is then not proven.
+- **Image:** a choice only when an admin approved more than one image for the backup's version line, or the job
+  is pinned to one. The default comes first. An image the line no longer approves stays listed, marked *not
+  approved for this line*, until you pick another: such a test would fail with *image not approved*. Otherwise
+  the section says the test runs the default image of the line. The line is that of the job's latest backup,
+  as its latest test found it, else the version Olympos detected on the target: a job never tested on a target
+  whose version was never detected offers no choice until its first test.
+- **Restore as a superuser** (PostgreSQL only): see below.
+
+When you edit a job that has a backup, the section also says whether the latest backup fits on a restore runner
+and how much disk a test needs, or why it does not fit (for example no runner, or none with enough disk). A new
+job is checked after its first backup. The review step shows the option on a *Restore tests* line (*Off* when it
+is off). Unticking the box turns tests off.
+
+Through the API, send `restore_test` with the job (`PATCH /api/v1/backup/jobs/{id}`, or
+`POST /api/v1/backup/jobs` when you create it). Omitted fields take their defaults:
 
 ```json
 {"restore_test": {"cron": "0 4 * * 0", "timezone": "Europe/Amsterdam", "databases": [], "max_duration_seconds": 21600}}
@@ -471,8 +497,13 @@ functions call. The server has no network, but that code runs.
 
 ### Run test now
 
-`POST /api/v1/backup/jobs/{id}/restore-test/run` queues a test at once and answers `202` with the run
-(activity `restore_test.run_now`). It answers `409` when:
+**Run test now** queues a test at once. It sits next to *Run now* on *Backups › Jobs*, for a job with tests on,
+and in the header of the job's test history. It is disabled, and its tooltip says why, while a test of the job is
+queued or running and while the job is paused or disabled (its test would not run). When the test cannot be
+queued, the message says why.
+
+Through the API, `POST /api/v1/backup/jobs/{id}/restore-test/run` answers `202` with the run (activity
+`restore_test.run_now`), and `409` when:
 
 - tests are off for the job;
 - a test of the job is already queued, starting or running;
@@ -484,6 +515,8 @@ A deleted job is not found (`404`).
 
 `GET /api/v1/backup/jobs/{id}/restore-test/fit` says whether the latest backup fits on a runner (`fits`,
 `estimate_bytes`, `reason`), without naming runners. It is a hint from what the runners last reported.
+`GET /api/v1/backup/jobs/{id}/restore-test/images` lists the images a test of the job may run for the backup's
+version line (`line`), the default first; the wizard's image choice reads it.
 
 ### What a test does
 
@@ -524,19 +557,57 @@ test server gets half the runner's memory, at most 8 GiB). The restore's own err
 
 ### Results
 
-`GET /api/v1/restore-test-runs?job_id=<id>` lists a job's tests, newest first (`status` and `limit` filter
-them), and `GET /api/v1/restore-test-runs/{id}` returns one. Each job also shows its latest test in
-`last_restore_test` (`GET /api/v1/backup/jobs`).
+**The *Restore test* column** of *Backups › Jobs* shows each job's latest test:
 
-| `status` | Meaning |
-|---|---|
-| `queued` | Waiting for a runner, a restore slot or an ingest session. |
-| `starting` | A runner is booked; its server is starting. |
-| `running` | Restoring and checking. |
-| `succeeded` | The restore and the checks passed. See *partly tested* below. |
-| `failed` | `error` says why: *no backup to test*, *no image for this version*, *did not start: …*, a corrupted copy, a failed restore or check, *nothing in … could be tested*, *took longer than …*, *the test server stopped: …*, *interrupted: …*. |
-| `missed` | A scheduled test that did not run: Olympos was not scheduling at that time, a later one replaced it, or a test of the job was still running. It is not run late and sends nothing. |
-| `cancelled` | A queued test that was cancelled: tests were turned off, or the job was deleted, disabled or paused, or its cluster revoked. It sends nothing. |
+- its badge, under which a failed, missed or partly tested test says why in one line, and any other test when it
+  ran and the age of the backup it tested (*backup 26 h old*; a test that never started has none). A long line is
+  cut; hover it for the whole line;
+- *Cleanup pending* next to it while the data of a test of the job, this one or an older one, may still be on a
+  runner (a newer test does not clear it), and *Cleanup abandoned* when the latest test's runner was revoked
+  first ([Cleanup](#cleanup));
+- *Not tested yet* for a job with tests on and no test so far, *Off* for a job with tests off (with a *History*
+  link when it had tests before), and *Not available for Vault* or *Not available for Olympos's own backup*.
+
+The badge opens the job's **test history** (*Backups › Restore tests · <job>*, at
+`/backups/restore-tests?job=<id>`): every test of the job, newest first, with when it ran, its trigger (who ran it
+by hand), its result and why, the age of the backup it tested (*—* for a test that never started), the runner and
+the duration. It refreshes while a test is queued or running. Click a test to open its **result**; the address then
+names the test too (`&run=<id>`), so a link to a result can be shared. Without `job`, the page lists the latest 100
+tests of every job you can see.
+
+| Badge | `status` | Meaning |
+|---|---|---|
+| *Queued* | `queued` | Waiting for a runner, a restore slot or an ingest session. |
+| *Running* | `starting` | A runner is booked; its server is starting. |
+| *Running* | `running` | Restoring and checking. |
+| *Passed* | `succeeded` | The restore and the checks passed. |
+| *Partly tested* | `succeeded` | Passed, but part of the backup could not be tested: see *partly tested* below. |
+| *Failed* | `failed` | `error` says why: *no backup to test*, *no image for this version*, *did not start: …*, a corrupted copy, a failed restore or check, *nothing in … could be tested*, *took longer than …*, *the test server stopped: …*, *interrupted: …*. |
+| *Missed* | `missed` | A scheduled test that did not run: Olympos was not scheduling at that time, a later one replaced it, or a test of the job was still running. It is not run late and sends nothing. |
+| *Cancelled* | `cancelled` | A queued test that was cancelled: tests were turned off, or the job was deleted, disabled or paused, or its cluster revoked. It sends nothing. |
+
+**A test's result** shows:
+
+- when it ran and its badge; how long it took; the backup it tested, when that backup was taken and how old it was
+  when the test started; the destination it was read from; the runner; and the image, as the engine, the server
+  version and the start of its digest;
+- five steps, each done, failed, skipped or still to come: *Server started*, *Backup verified*, *Restored*, *Rows
+  match* (ClickHouse) or *Tables readable* (PostgreSQL), and *Server removed*. The failed step is the one the
+  test records it stopped in; once a database is restored, a later failure of the restore shows on the checks'
+  step. The error says what failed;
+- the error, as a restore shows it, or for a partly tested test the reason, as a warning;
+- per database: whether it restored, the count of its tables (ClickHouse: restored of all objects), its size and
+  how long it took, then its tables: failures first, then what was left out or not read, then the tables read,
+  of which the first 10 are shown and the rest open with one click. ClickHouse tables show the rows in the
+  backup and the rows restored; PostgreSQL tables show the rows counted, since a dump does not record them;
+- the notes: what to do about what was not tested. A PostgreSQL test that restored as the test user says that
+  roles, owners and privileges were not tested;
+- what was left out, as a real restore leaves it out, and the removal: when the runner removed the server and its
+  data, or that it has not confirmed it yet.
+
+Through the API, `GET /api/v1/restore-test-runs?job_id=<id>` lists a job's tests, newest first (`status` and
+`limit` filter them), and `GET /api/v1/restore-test-runs/{id}` returns one. Each job also shows its latest test in
+`last_restore_test` (`GET /api/v1/backup/jobs`).
 
 A run also names the backup it tested and when that backup was taken (`backup_run_id`, `copy_run_id`,
 `destination_name`, `backup_started_at`: the age of the backup the test proved), the runner, the image and the
@@ -575,6 +646,13 @@ removes it when it reconnects. Then the state is `done` and `restore_test.cleane
 revoked first, the state is `abandoned`, with `restore_test.cleanup_abandoned`: the restored data stays on the
 VM until you [wipe or destroy it](install-runner.md#9-revoke-and-wipe-a-runner).
 
+A pending or abandoned cleanup shows as *Cleanup pending* or *Cleanup abandoned* next to the test's badge, in the
+*Restore test* column, the history and the result, whose *Removal* box says what is left. The column shows
+*Cleanup pending* for the job: also when a newer test of the job is queued, running or done
+(`last_restore_test.cleanup_pending`). On *Settings › Restore
+runners* (admins), a runner's *Cleanup pending* lists each test whose data it still holds, by job and time, linked
+to its result; *Revoke* lists them the same way before it confirms.
+
 ### Events
 
 The events are `restore_test.succeeded` (opt-in, like `backup.succeeded`), `restore_test.failed`,
@@ -582,7 +660,8 @@ The events are `restore_test.succeeded` (opt-in, like `backup.succeeded`), `rest
 ([Findings and events](findings-and-events.md#events-and-notifications)). The upgrade routes the three failure
 events to every channel that gets `backup.failed`. `restore_test.cleaned_up` has no route: it reaches the job's own
 channel when the job has one; route it to the channel that gets `restore_test.cleanup_failed` to see the
-all-clear there.
+all-clear there. Each event links to the test's result in the job's history
+(`/backups/restore-tests?job=<id>&run=<id>`).
 
 The activity log records *Run test now* (`restore_test.run_now`), every change of a job's option
 (`backup.job.updated`), and every removal that failed or was abandoned (`restore_test.cleanup_failed`,

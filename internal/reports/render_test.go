@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 var update = flag.Bool("update", false, "rewrite the golden HTML files in testdata")
@@ -77,8 +78,26 @@ func sample() *Snapshot {
 	s.Objects.FixableCVEs = []Object{img}
 	s.Objects.Outside = []Object{obj("openbao", "platform", false)}
 	s.Objects.ConfigMapCredentials = []Object{obj("orders", "payments", true), obj("mes", "factory", false)}
+	s.Current.Backups.RestoreTests = sampleRestoreTests()
 	s.Summary = Summarize(s)
 	return s
+}
+
+// sampleRestoreTests are the restore tests of the sample, as the collector
+// orders them: a failed test whose cleanup is pending, a partly tested
+// one, a job never tested and a passed one.
+func sampleRestoreTests() []RestoreTestFact {
+	ist := time.FixedZone("", 3*3600)
+	at := func(day, hour int) *time.Time { t := time.Date(2026, 11, day, hour, 0, 0, 0, ist); return &t }
+	return []RestoreTestFact{
+		{Job: "billing-pg · data", Cluster: "data-cluster", Engine: "postgresql", Status: "failed",
+			Reason: "the restore left out every table", TestedAt: at(29, 4), BackupAge: 3 * time.Hour, CleanupPending: true},
+		{Job: "ledger-pg · payments", Cluster: "payments-cluster", Engine: "postgresql", Status: "partly",
+			Reason: "extension postgis is not on the image", TestedAt: at(29, 5), BackupAge: 26 * time.Hour},
+		{Job: "metrics-ch · data", Cluster: "data-cluster", Engine: "clickhouse", Status: "none"},
+		{Job: "queue-pg · data", Cluster: "data-cluster", Engine: "postgresql", Status: "passed", TestedAt: at(30, 4),
+			BackupAge: 40 * time.Minute},
+	}
 }
 
 // The same snapshot renders to the same bytes, before and after a round
@@ -149,6 +168,75 @@ func storedV2(t *testing.T, typ Type) []byte {
 		t.Fatal(err)
 	}
 	return data
+}
+
+// A snapshot stored by template 3 renders as it did then, without the
+// Restore tests section: the golden files of template 3 (testdata/v3,
+// written before template 4).
+func TestRenderVersion3(t *testing.T) {
+	for _, typ := range []Type{Executive, Backups, Security} {
+		data, err := os.ReadFile(filepath.Join("testdata", "v3", "snapshot-"+string(typ)+".json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := DecodeSnapshot(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.TemplateVersion != "3" {
+			t.Fatalf("%s: template %q", typ, s.TemplateVersion)
+		}
+		want, err := os.ReadFile(filepath.Join("testdata", "v3", "report-"+string(typ)+".html"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := render(t, s); got != string(want) {
+			t.Errorf("%s: a template 3 snapshot renders differently from before", typ)
+		}
+	}
+}
+
+// The backups page's Restore tests section: a row per job with its result
+// as a pill and the reason under it; a failed test and a pending cleanup
+// also need attention; without a job it says so; a long list is cut.
+func TestRenderRestoreTests(t *testing.T) {
+	s := sampleOf(Backups)
+	html := render(t, s)
+	for _, want := range []string{
+		`<div class="h2">Restore tests</div>`,
+		"<th>Job</th><th>Last test</th><th>Result</th><th>Backup age</th>",
+		`<span class="rag r">Failed</span> <span class="rag r">Cleanup pending</span><div class="sub">the restore left out every table</div>`,
+		`<span class="rag a">Partly tested</span><div class="sub">extension postgis is not on the image</div>`,
+		`<span class="rag n">Not tested yet</span>`, `<span class="rag g">Passed</span>`,
+		"Nov 30 04:00", "26\u00a0h", "40\u00a0min",
+		"<td class=\"mono\">billing-pg · data</td><td class=\"mono\">data-cluster</td><td>Restore test failed; cleanup pending</td>",
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("HTML lacks %q", want)
+		}
+	}
+	if strings.Contains(html, "No job has restore tests turned on.") {
+		t.Error("the empty line is shown with jobs")
+	}
+	s.Current.Backups.RestoreTests = nil
+	if html := render(t, s); !strings.Contains(html, "No job has restore tests turned on.") || strings.Contains(html, "Restore test failed") {
+		t.Error("without jobs: no empty line, or a failed test row in Needs attention")
+	}
+	// A long list shows the worst first and counts the rest.
+	s.Current.Backups.RestoreTests = nil
+	for i := 0; i < 10; i++ {
+		s.Current.Backups.RestoreTests = append(s.Current.Backups.RestoreTests,
+			RestoreTestFact{Job: fmt.Sprintf("db-%02d · data", i), Cluster: "data-cluster", Engine: "postgresql", Status: "none"})
+	}
+	html = render(t, s)
+	if !strings.Contains(html, fmt.Sprintf("db-%02d · data", MaxRestoreTestRows-1)) || strings.Contains(html, fmt.Sprintf("db-%02d · data", MaxRestoreTestRows)) ||
+		!strings.Contains(html, fmt.Sprintf("&#43; %d more (the full list is in the report&#39;s data).", 10-MaxRestoreTestRows)) {
+		t.Errorf("a long list is not cut at %d rows", MaxRestoreTestRows)
+	}
+	s.Current.Backups.RestoreTestsTotal = 40
+	if html := render(t, s); !strings.Contains(html, fmt.Sprintf("&#43; %d more (the report&#39;s data lists the first %d).", 40-MaxRestoreTestRows, MaxObjects)) {
+		t.Error("a list cut in the snapshot does not say so")
+	}
 }
 
 // A snapshot stored by template 2 renders as it did then, with the summary

@@ -13,6 +13,7 @@ import { Badge, EmptyState, ErrorState, Field, FormError, Loading, Spinner, aria
 import { PageHead, RunBadge } from '../ui/status';
 import { GroupName, KIND_LABEL, KindBadge, authLabel, destLocation } from '../ui/destinations';
 import { Select } from '../ui/Select';
+import { RestoreTestSection, restoreTestable, restoreTestSummary, validateTestDatabase, testPresetFor, type RestoreTestForm } from '../ui/RestoreTestSection';
 import { TagInput, validateDatabaseName } from '../ui/TagInput';
 
 type Step = 'target' | 'credentials' | 'method' | 'destination' | 'review';
@@ -37,7 +38,8 @@ export function belowNativeVersion(version: string | undefined): boolean {
   return major < 24 || (major === 24 && minor < 8);
 }
 
-interface Form {
+/** The Test restores fields (testOn, testCron, …) come from RestoreTestForm. */
+interface Form extends RestoreTestForm {
   source: 'keyvault_ref' | 'stored';
   kvName: string;
   secretName: string;
@@ -82,9 +84,24 @@ function parseRef(ref: string): { kv: string; secret: string } {
   return m ? { kv: m[1], secret: m[2] } : { kv: '', secret: '' };
 }
 
+/** The Test restores fields of a job's restore_test (null: off, with the defaults ready). */
+function testFields(rt: BackupJob['restore_test'] | undefined, timezone: string): RestoreTestForm {
+  return {
+    testOn: !!rt,
+    testCron: rt?.cron ?? '0 4 * * 0',
+    testCustom: !!rt && !testPresetFor(rt.cron),
+    testTimezone: rt?.timezone || timezone,
+    testDatabases: rt?.databases ?? [],
+    testOnly: (rt?.databases.length ?? 0) > 0,
+    testMaxHours: rt ? hours(rt.max_duration_seconds) : '6',
+    testImage: rt?.image ?? '',
+    testSuperuser: !!rt?.as_superuser,
+  };
+}
+
 function initialForm(job?: BackupJob): Form {
   if (!job) {
-    return { source: 'keyvault_ref', kvName: '', secretName: '', username: '', databases: [], destinationId: '', groupId: '', cron: '0 2 * * *', custom: false, timezone: browserTz, daily: '14', weekly: '8', monthly: '12', notifyChannelId: '', notifyOnSuccess: false, rpo: '', method: '', incremental: '' };
+    return { source: 'keyvault_ref', kvName: '', secretName: '', username: '', databases: [], destinationId: '', groupId: '', cron: '0 2 * * *', custom: false, timezone: browserTz, daily: '14', weekly: '8', monthly: '12', notifyChannelId: '', notifyOnSuccess: false, rpo: '', method: '', incremental: '', ...testFields(null, browserTz) };
   }
   // A vault job has no credential (its backups use the vault's Olympos AppRole).
   const r = parseRef(job.credential?.ref ?? '');
@@ -109,6 +126,7 @@ function initialForm(job?: BackupJob): Form {
     // existing jobs without a method are logical
     method: job.engine_options?.method === 'native' ? 'native' : 'logical',
     incremental: job.engine_options?.incremental === 'weekly_full_daily' ? 'weekly_full_daily' : '',
+    ...testFields(job.restore_test, job.timezone || browserTz),
   };
 }
 
@@ -198,6 +216,8 @@ function Wizard({ target, job, crumbs }: { target: Target; job?: BackupJob; crum
   const isVault = target.engine === 'vault';
   const isClickHouse = target.engine === 'clickhouse';
   const [dbDraftErr, setDbDraftErr] = useState<string | null>(null);
+  const [testDbDraftErr, setTestDbDraftErr] = useState<string | null>(null);
+  const testable = restoreTestable(target);
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setF((p) => ({ ...p, [k]: v }));
   // Vault/OpenBao snapshots use the Olympos AppRole of that vault: it must be configured first.
   const vaultsQ = useQuery({ queryKey: ['vaults'], queryFn: () => api.get<ItemList<Vault>>('/vaults'), enabled: isVault });
@@ -299,6 +319,17 @@ function Wizard({ target, job, crumbs }: { target: Target; job?: BackupJob; crum
         const h = Number(f.rpo);
         if (!Number.isFinite(h) || h * 3600 < 60 || h > RPO_MAX_HOURS) e.target_rpo_seconds = `Hours from 0.02 (one minute) to ${RPO_MAX_HOURS} (400 days), or empty for the default.`;
       }
+      if (testable && f.testOn) {
+        // the server also checks that a test runs at most once a day (restore_test.cron)
+        const testCronErr = validateCron(f.testCron);
+        if (testCronErr) e['restore_test.cron'] = testCronErr;
+        if (f.testOnly) {
+          const bad = f.testDatabases.map((d) => validateTestDatabase(d, f.databases)).find((x) => x);
+          if (testDbDraftErr) e['restore_test.databases'] = testDbDraftErr;
+          else if (f.testDatabases.length === 0) e['restore_test.databases'] = "Name at least one database, or test all of the backup's databases.";
+          else if (bad) e['restore_test.databases'] = bad;
+        }
+      }
     }
     return e;
   };
@@ -351,6 +382,23 @@ function Wizard({ target, job, crumbs }: { target: Target; job?: BackupJob; crum
     notify_channel_id: f.notifyChannelId || null,
     notify_on_success: f.notifyOnSuccess,
     target_rpo_seconds: f.rpo.trim() === '' ? null : Math.round(Number(f.rpo) * 3600),
+    // null turns tests off; a Vault job and Olympos's own backup leave the option out
+    ...(testable
+      ? {
+          restore_test: f.testOn
+            ? {
+                cron: f.testCron.trim(),
+                timezone: f.testTimezone,
+                databases: f.testOnly ? f.testDatabases : [],
+                // an untouched duration keeps the saved seconds: hours() rounds one set through the API
+                max_duration_seconds:
+                  savedJob?.restore_test && f.testMaxHours === hours(savedJob.restore_test.max_duration_seconds) ? savedJob.restore_test.max_duration_seconds : Math.round(Number(f.testMaxHours) * 3600),
+                image: f.testImage || null,
+                as_superuser: target.engine === 'postgresql' && f.testSuperuser,
+              }
+            : null,
+        }
+      : {}),
   });
 
   const save = useAction<BackupJob>();
@@ -399,7 +447,7 @@ function Wizard({ target, job, crumbs }: { target: Target; job?: BackupJob; crum
   useEffect(() => {
     const fields = save.error instanceof ApiError ? Object.keys(save.error.fields) : [];
     const stepOf = (k: string): Step =>
-      /^(method|incremental|tables)$/.test(k) && steps.includes('method') ? 'method' : /^(credential\.|username$|password$|ref$|databases$|engine_options$)/.test(k) ? 'credentials' : 'destination';
+      /^restore_test(\.|$)/.test(k) ? 'destination' : /^(method|incremental|tables)$/.test(k) && steps.includes('method') ? 'method' : /^(credential\.|username$|password$|ref$|databases$|engine_options$)/.test(k) ? 'credentials' : 'destination';
     if (fields.length) setStep(steps[Math.min(...fields.map((k) => steps.indexOf(stepOf(k))))]);
   }, [save.error]);
 
@@ -976,6 +1024,20 @@ function Wizard({ target, job, crumbs }: { target: Target; job?: BackupJob; crum
               </div>
               </div>
 
+              {testable && (
+                <RestoreTestSection
+                  f={f}
+                  patch={(p) => setF((s) => ({ ...s, ...p }))}
+                  fe={fe}
+                  engine={target.engine}
+                  native={isClickHouse && method === 'native'}
+                  jobId={job?.id}
+                  jobDatabases={f.databases}
+                  tzOptions={tzOptions}
+                  onDraftError={setTestDbDraftErr}
+                />
+              )}
+
               <div className="foot-actions">
                 <button type="button" className="btn" onClick={() => go(before('destination'))}>
                   Back
@@ -1056,6 +1118,12 @@ function Wizard({ target, job, crumbs }: { target: Target; job?: BackupJob; crum
                   {channel ? channel.name : 'default routing'}
                   {f.notifyOnSuccess ? ' · also on success' : ''}
                 </dd>
+                {testable && (
+                  <>
+                    <dt>Restore tests</dt>
+                    <dd>{f.testOn ? restoreTestSummary(f, target.engine) : <span className="muted">Off</span>}</dd>
+                  </>
+                )}
               </dl>
 
               <div className="boxed" aria-live="polite">

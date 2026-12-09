@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"time"
 )
 
 // The snapshot is a report's data: one JSON document per run, collected once
@@ -21,9 +22,12 @@ import (
 // Schema 3 and template 3 add the Security and Runtime conditions decided on
 // 2026-12-01 (thresholds.go) and the incidents that closed without being
 // acknowledged; older snapshots keep the summary they were made with.
+// Schema 4 and template 4 add the backups page's Restore tests section
+// (BackupFacts.RestoreTests) and count a passed or partly tested restore
+// test in Restore-tested (90 d).
 const (
-	SnapshotSchema  = 3
-	TemplateVersion = "3"
+	SnapshotSchema  = 4
+	TemplateVersion = "4"
 )
 
 // MaxObjects is how many objects each list of a snapshot keeps: more than
@@ -161,6 +165,34 @@ type BackupFacts struct {
 	RestoreTested RatioFact     `json:"restore_tested"`
 	Restores      RestoreFacts  `json:"restores"`
 	Engines       []EngineFacts `json:"engines"` // by engine
+	// RestoreTests are the jobs' restore tests at period end (schema 4),
+	// the worst first (restoreTestRank), at most MaxObjects of them;
+	// RestoreTestsTotal counts them all. Current facts only.
+	RestoreTests      []RestoreTestFact `json:"restore_tests,omitempty"`
+	RestoreTestsTotal int64             `json:"restore_tests_total,omitempty"`
+}
+
+// RestoreTestFact is a job's restore test: one per job with the option on,
+// and per job with it off that had a test in the period. Its last test is
+// its latest finished one as of period end.
+type RestoreTestFact struct {
+	Job     string `json:"job"` // service · namespace
+	Cluster string `json:"cluster"`
+	Engine  string `json:"engine"`
+	// Status is passed, partly (passed, partly tested), failed, missed,
+	// cancelled, or none (never tested).
+	Status string `json:"status"`
+	// Reason is why a test failed, was missed or is only partly tested:
+	// the first line of its error, shortened.
+	Reason string `json:"reason,omitempty"`
+	// TestedAt is when the test started (a missed one: its slot), in the
+	// definition's time zone.
+	TestedAt *time.Time `json:"tested_at,omitempty"`
+	// BackupAge is how old the tested backup was when the test started.
+	BackupAge time.Duration `json:"backup_age,omitempty"`
+	// CleanupPending is true when a test server of the job is still to be
+	// removed, when the report is made.
+	CleanupPending bool `json:"cleanup_pending,omitempty"`
 }
 
 // Outcomes are the scheduled activations by outcome.

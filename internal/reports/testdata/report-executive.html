@@ -15,6 +15,7 @@ body{margin:0;background:#d5c4a1}
 .h2{font-size:13px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#7c6f64;margin:0 0 6px}
 .lead{margin:0;font-size:13.5px;line-height:1.55;color:#3c3836}
 .sub{font-size:12px;color:#665c54;margin-top:6px}
+.tab .sub,.cs{font-size:10.5px;color:#665c54;margin-top:3px}
 .rag{display:inline-flex;align-items:center;font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;padding:3px 8px;border-radius:4px;white-space:nowrap}
 .g{background:#e3e3a6;color:#5f5c0a}.a{background:#f5dba0;color:#7a5410}.r{background:#f3c1b3;color:#7c0e0e}.n{background:#ebdbb2;color:#665c54}
 .tab{width:100%;border-collapse:collapse;font-size:11.5px}
@@ -75,7 +76,7 @@ dl{margin:0;font-size:11.5px;line-height:1.5}dt{font-weight:600;margin-top:8px}d
 <div class="act"><span class="i">5</span><span>Add backup jobs for 3 databases without one: billing-replica-pg, events-ch-2 and mes-pg</span><span>data &#43;1 team</span><span class="mono">Jan 01</span></div>
 </div>
 <div class="two"><div><div class="h2">Backup success · 6 months</div><div class="bars" role="img" aria-label="Backup success · 6 months"><div class="nd" title="Jun: no data"></div><div class="m" style="height: 99%" title="Jul: 98.9 %"></div><div class="m" style="height: 99%" title="Aug: 98.8 %"></div><div class="m" style="height: 99%" title="Sep: 98.7 %"></div><div class="m" style="height: 99%" title="Oct: 98.6 %"></div><div class="sa" style="height: 99%" title="Nov: 98.5 %"></div></div><div class="bl"><span>Jun</span><span>Jul</span><span>Aug</span><span>Sep</span><span>Oct</span><span>Nov</span></div></div><div><div class="h2">Critical CVEs open · period end</div><div class="bars" role="img" aria-label="Critical CVEs open · period end"><div class="m" style="height: 100%" title="Jun: 18"></div><div class="m" style="height: 89%" title="Jul: 16"></div><div class="m" style="height: 78%" title="Aug: 14"></div><div class="m" style="height: 67%" title="Sep: 12"></div><div class="m" style="height: 56%" title="Oct: 10"></div><div class="sa" style="height: 44%" title="Nov: 8"></div></div><div class="bl"><span>Jun</span><span>Jul</span><span>Aug</span><span>Sep</span><span>Oct</span><span>Nov</span></div></div></div>
-<div class="foot"><span>Monthly · All clusters (1 cluster) · generated Dec 01 2026 08:00 Europe/Istanbul</span><span class="mono">UTC days 2026-11-01 to 2026-11-30 · template 3</span><span>Page 1 of 4</span></div>
+<div class="foot"><span>Monthly · All clusters (1 cluster) · generated Dec 01 2026 08:00 Europe/Istanbul</span><span class="mono">UTC days 2026-11-01 to 2026-11-30 · template 4</span><span>Page 1 of 4</span></div>
 </div>
 
 <div class="pg">
@@ -95,10 +96,10 @@ dl{margin:0;font-size:11.5px;line-height:1.5}dt{font-weight:600;margin-top:8px}d
 <tr><td class="mono">events-ch-2</td><td class="mono">data-cluster</td><td>No backup job</td><td class="mono">—</td><td class="mono">never backed up</td></tr>
 <tr><td class="mono">mes-pg</td><td class="mono">factory-cluster</td><td>No backup job</td><td class="mono">—</td><td class="mono">never backed up</td></tr>
 <tr><td class="mono">metrics-ch</td><td class="mono">data-cluster</td><td>RPO missed</td><td class="mono">24 h</td><td class="mono bad">61 h</td></tr>
+<tr><td class="mono">billing-pg · data</td><td class="mono">data-cluster</td><td>Restore test failed; cleanup pending</td><td class="mono">—</td><td class="mono">—</td></tr>
 <tr><td class="mono">billing-pg</td><td class="mono">data-cluster</td><td>Not restore-tested in 90 days</td><td class="mono">—</td><td class="mono">—</td></tr>
-<tr><td class="mono">orders-pg</td><td class="mono">data-cluster</td><td>Not restore-tested in 90 days</td><td class="mono">—</td><td class="mono">—</td></tr>
 </tbody></table>
-<div class="sub">&#43; 2 more (the full lists are in the report&#39;s data).</div>
+<div class="sub">&#43; 3 more (the full lists are in the report&#39;s data).</div>
 </div>
 <div class="two"><div><div class="h2">Restores tested per period</div><div class="bars" role="img" aria-label="Restores tested per period"><div class="m" style="height: 29%" title="Jun: 2"></div><div class="m" style="height: 43%" title="Jul: 3"></div><div class="m" style="height: 57%" title="Aug: 4"></div><div class="m" style="height: 71%" title="Sep: 5"></div><div class="m" style="height: 86%" title="Oct: 6"></div><div class="sr" style="height: 100%" title="Nov: 7"></div></div><div class="bl"><span>Jun</span><span>Jul</span><span>Aug</span><span>Sep</span><span>Oct</span><span>Nov</span></div></div><div><div class="h2">Backup success · 6 months</div><div class="bars" role="img" aria-label="Backup success · 6 months"><div class="nd" title="Jun: no data"></div><div class="m" style="height: 99%" title="Jul: 98.9 %"></div><div class="m" style="height: 99%" title="Aug: 98.8 %"></div><div class="m" style="height: 99%" title="Sep: 98.7 %"></div><div class="m" style="height: 99%" title="Oct: 98.6 %"></div><div class="sa" style="height: 99%" title="Nov: 98.5 %"></div></div><div class="bl"><span>Jun</span><span>Jul</span><span>Aug</span><span>Sep</span><span>Oct</span><span>Nov</span></div></div></div>
 <div>
@@ -110,7 +111,19 @@ dl{margin:0;font-size:11.5px;line-height:1.5}dt{font-weight:600;margin-top:8px}d
 <tr><td>PostgreSQL</td><td class="num">24</td><td class="num">99.1 %</td><td class="num">19 / 24</td></tr>
 </tbody></table>
 </div>
-<div class="foot"><span>Monthly · All clusters (1 cluster) · generated Dec 01 2026 08:00 Europe/Istanbul</span><span class="mono">UTC days 2026-11-01 to 2026-11-30 · template 3</span><span>Page 2 of 4</span></div>
+<div>
+<div class="h2">Restore tests</div>
+<table class="tab">
+<thead><tr><th>Job</th><th>Last test</th><th>Result</th><th>Backup age</th></tr></thead>
+<tbody>
+<tr><td><span class="mono">billing-pg · data</span><div class="cs">data-cluster · PostgreSQL</div></td><td class="mono">Nov 29 04:00</td><td><span class="rag r">Failed</span> <span class="rag r">Cleanup pending</span><div class="sub">the restore left out every table</div></td><td class="mono">3 h</td></tr>
+<tr><td><span class="mono">ledger-pg · payments</span><div class="cs">payments-cluster · PostgreSQL</div></td><td class="mono">Nov 29 05:00</td><td><span class="rag a">Partly tested</span><div class="sub">extension postgis is not on the image</div></td><td class="mono">26 h</td></tr>
+<tr><td><span class="mono">metrics-ch · data</span><div class="cs">data-cluster · ClickHouse</div></td><td class="mono">never</td><td><span class="rag n">Not tested yet</span></td><td class="mono">—</td></tr>
+<tr><td><span class="mono">queue-pg · data</span><div class="cs">data-cluster · PostgreSQL</div></td><td class="mono">Nov 30 04:00</td><td><span class="rag g">Passed</span></td><td class="mono">40 min</td></tr>
+</tbody></table>
+
+</div>
+<div class="foot"><span>Monthly · All clusters (1 cluster) · generated Dec 01 2026 08:00 Europe/Istanbul</span><span class="mono">UTC days 2026-11-01 to 2026-11-30 · template 4</span><span>Page 2 of 4</span></div>
 </div>
 
 <div class="pg">
@@ -149,7 +162,7 @@ dl{margin:0;font-size:11.5px;line-height:1.5}dt{font-weight:600;margin-top:8px}d
 <tr><td class="mono">edge-1</td><td class="num">71 %</td><td class="num">—</td></tr>
 </tbody></table>
 </div>
-<div class="foot"><span>Monthly · All clusters (1 cluster) · generated Dec 01 2026 08:00 Europe/Istanbul</span><span class="mono">UTC days 2026-11-01 to 2026-11-30 · template 3</span><span>Page 3 of 4</span></div>
+<div class="foot"><span>Monthly · All clusters (1 cluster) · generated Dec 01 2026 08:00 Europe/Istanbul</span><span class="mono">UTC days 2026-11-01 to 2026-11-30 · template 4</span><span>Page 3 of 4</span></div>
 </div>
 
 <div class="pg">
@@ -162,7 +175,7 @@ dl{margin:0;font-size:11.5px;line-height:1.5}dt{font-weight:600;margin-top:8px}d
 <dt>Backup run success</dt><dd>Succeeded ÷ (succeeded + partial + failed + missed) scheduled runs in the period. A retried run counts once, with its last attempt. Dry runs and manual runs are not counted. Partial is not success.</dd>
 <dt>Coverage</dt><dd>Discovered databases (not gone) with at least one enabled backup job ÷ all discovered databases, at period end.</dd>
 <dt>RPO met</dt><dd>Databases whose longest gap between recovery points (successful runs, any destination) during the period is within their target RPO. The default RPO is 1.5 × the longest interval of the job's schedule.</dd>
-<dt>Restore-tested (90 d)</dt><dd>Databases with at least one successful restore of their backups (into any target) in the 90 days before period end.</dd>
+<dt>Restore-tested (90 d)</dt><dd>Databases with at least one successful restore of their backups (into any target), or a passed or partly tested restore test, in the 90 days before period end.</dd>
 <dt>Availability and SLO met</dt><dd>Passed ÷ (passed + failed) runs of customer-facing scenarios; runs skipped while a probe was offline are not counted. A scenario meets its SLO when its availability is at least its SLO target.</dd>
 <dt>Critical CVE MTTR</dt><dd>The mean time from first seen to resolved of the critical CVEs in running images resolved during the period; resolved means no running image of the cluster has it.</dd>
 <dt>Fixable criticals and policy violations</dt><dd>Open critical CVEs with a fixed version available, and open Kyverno failures, at period end.</dd>
@@ -192,7 +205,7 @@ dl{margin:0;font-size:11.5px;line-height:1.5}dt{font-weight:600;margin-top:8px}d
 <tr><td>Change control</td><td>at least 1 change outside Olympos</td><td>at least 1 unapproved change or break-glass restore</td></tr>
 </tbody></table>
 </div>
-<div class="foot"><span>Monthly · All clusters (1 cluster) · generated Dec 01 2026 08:00 Europe/Istanbul</span><span class="mono">UTC days 2026-11-01 to 2026-11-30 · template 3</span><span>Page 4 of 4</span></div>
+<div class="foot"><span>Monthly · All clusters (1 cluster) · generated Dec 01 2026 08:00 Europe/Istanbul</span><span class="mono">UTC days 2026-11-01 to 2026-11-30 · template 4</span><span>Page 4 of 4</span></div>
 </div>
 
 </body>

@@ -258,6 +258,44 @@ func TestPDFMatchesHTML(t *testing.T) {
 	}
 }
 
+// The backups page of template 4 has the Restore tests section, and keeps
+// to one page at its fullest: Needs attention and Restore tests at their
+// most rows, each test with a reason and the "more" line under both.
+func TestPDFRestoreTests(t *testing.T) {
+	p := testPDF(t)
+	s := typed(Backups)
+	long := "the check failed for billing: 12 tables could not be read or do not ma…"
+	s.Current.Backups.RestoreTests = nil
+	for i := 0; i < MaxObjects; i++ {
+		s.Current.Backups.RestoreTests = append(s.Current.Backups.RestoreTests, RestoreTestFact{
+			Job: fmt.Sprintf("billing-replica-%02d-pg · payments-ledger", i), Cluster: "prod-aks-weu-01", Engine: "postgresql",
+			Status: "failed", Reason: long, TestedAt: sampleRestoreTests()[0].TestedAt, BackupAge: 47 * time.Hour, CleanupPending: true})
+	}
+	s.Current.Backups.RestoreTestsTotal = 40
+	// Every engine.
+	s.Current.Backups.Engines = append(s.Current.Backups.Engines,
+		EngineFacts{Engine: "openbao", Targets: 2, Runs: full(60, 60), RestoreTested: full(0, 2)},
+		EngineFacts{Engine: "vault", Targets: 4, Runs: full(120, 120), RestoreTested: full(1, 4)})
+	s.Summary = Summarize(s)
+	doc := render(t, s)
+	pages := textOf(t, renderPDF(t, p, s))
+	if n := len(strings.Split(doc, `<div class="pg">`)) - 1; len(pages) != n {
+		t.Fatalf("PDF has %d pages, the HTML %d: the backups page did not fit", len(pages), n)
+	}
+	backups := squash(pages[0])
+	for _, want := range []string{"Restore tests", "Last test", "Backup age", "Cleanup pending", long,
+		fmt.Sprintf("billing-replica-%02d-pg · payments-ledger", MaxRestoreTestRows-1),
+		fmt.Sprintf("+ %d more (the report's data lists the first %d).", 40-MaxRestoreTestRows, MaxObjects)} {
+		if !strings.Contains(backups, squash(want)) {
+			t.Errorf("the backups page lacks %q", want)
+		}
+	}
+	s.Current.Backups.RestoreTests, s.Current.Backups.RestoreTestsTotal = nil, 0
+	if !strings.Contains(squash(textOf(t, renderPDF(t, p, s))[0]), squash("No job has restore tests turned on.")) {
+		t.Error("without jobs the backups page lacks the empty line")
+	}
+}
+
 // Names come from the clusters and may hold anything, Typst markup and
 // code included. The snapshot reaches Typst as data and its strings are
 // shown as text, so each name prints as it is: nothing is evaluated,

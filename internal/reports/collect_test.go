@@ -848,3 +848,148 @@ func TestRunStoppedWhileCollecting(t *testing.T) {
 		t.Fatalf("run %v, %d attempts, error %q", got, attempts(), msg)
 	}
 }
+
+// The backups report's restore tests: one fact per job with the option
+// on, from its latest finished test as of period end, ordered failed,
+// partly tested, never tested, passed; and a passed or partly tested test
+// in the 90 days makes its database restore-tested, as a restore does.
+func TestCollectRestoreTests(t *testing.T) {
+	db := testutil.DB(t)
+	ctx := context.Background()
+	r := raw{t, db, ctx}
+	cl := r.id(`INSERT INTO clusters (name, labels) VALUES ('prod-1', '{"team":"payments"}') RETURNING id::text`)
+	dest := r.id(`INSERT INTO destinations (name, account, container, auth) VALUES ('d1', 'a', 'c', 'managed_identity') RETURNING id::text`)
+	const option = `{"cron":"0 4 * * 0","timezone":"UTC","max_duration_seconds":21600,"databases":[],"image":null}`
+	jobs := map[string]string{}
+	backups := map[string]string{}
+	for _, tg := range []struct {
+		id     string
+		option bool
+	}{{"pg-pass", true}, {"pg-partly", true}, {"pg-fail", true}, {"pg-never", true}, {"pg-missed", true}, {"pg-off", false}, {"pg-quiet", false}} {
+		r.exec(`INSERT INTO targets (id, cluster_id, namespace, service, port, engine, status) VALUES ($1, $2, 'data', $1, 5432, 'postgresql', 'configured')`,
+			tg.id, cl)
+		var opt *string
+		if tg.option {
+			o := option
+			opt = &o
+		}
+		jobs[tg.id] = r.id(`INSERT INTO backup_jobs (target_id, destination_id, cron, enabled, restore_test) VALUES ($1, $2, '0 2 * * *', true, $3::jsonb)
+			RETURNING id::text`, tg.id, dest, opt)
+		// A backup every day of November: the RPO is met.
+		for dd := 1; dd <= 30; dd++ {
+			id := r.id(`INSERT INTO backup_runs (job_id, trigger, status, scheduled_for, started_at, finished_at)
+				VALUES ($1, 'schedule', 'succeeded', $2, $2, $2::timestamptz + interval '5 minutes') RETURNING id::text`, jobs[tg.id], nov(dd, "02:00"))
+			if dd == 19 {
+				backups[tg.id] = id
+			}
+		}
+	}
+	test := func(job, status string, partly bool, errText, cleanup string, started time.Time, finished *time.Time) {
+		r.exec(`INSERT INTO restore_test_runs (job_id, backup_run_id, scheduled_for, trigger, status, partly_tested, error, cleanup_state,
+			started_at, finished_at, created_at) VALUES ($1, $2, $3, 'schedule', $4, $5, $6, $7, $3, $8, $3)`,
+			jobs[job], backups[job], started, status, partly, errText, cleanup, finished)
+	}
+	at := func(v time.Time) *time.Time { return &v }
+	// pg-pass failed once, then passed on a backup 26 hours old.
+	test("pg-pass", "failed", false, "the test ended elsewhere", "done", nov(13, "04:00"), at(nov(13, "05:00")))
+	test("pg-pass", "succeeded", false, "", "done", nov(20, "04:00"), at(nov(20, "05:00")))
+	// pg-partly was partly tested; its next test still runs at collection.
+	test("pg-partly", "succeeded", true, "partly tested: extension postgis is not on the image", "done", nov(20, "04:00"), at(nov(20, "05:00")))
+	test("pg-partly", "running", false, "", "none", nov(30, "23:00"), nil)
+	// pg-fail failed, its test server not removed yet; the reason's first line only.
+	test("pg-fail", "failed", false, "the restore left out every table\nsecond line", "pending", nov(20, "04:00"), at(nov(20, "05:00")))
+	// pg-missed never started: no backup age (the run's created_at is not
+	// when a test restored it).
+	r.exec(`INSERT INTO restore_test_runs (job_id, backup_run_id, scheduled_for, trigger, status, error, created_at, finished_at)
+		VALUES ($1, $2, $3, 'schedule', 'missed', 'no runner was free', $3, $4)`, jobs["pg-missed"], backups["pg-missed"], nov(27, "04:00"), nov(27, "10:00"))
+	// pg-off has the option off: a test in October makes its database
+	// restore-tested, but the job is not listed (no test in the period).
+	test("pg-off", "succeeded", false, "", "done", ts("2026-10-15T04:00:00Z"), at(ts("2026-10-15T05:00:00Z")))
+	// pg-quiet has the option off and a test before the 90 days: neither.
+	test("pg-quiet", "succeeded", false, "", "done", ts("2026-08-15T04:00:00Z"), at(ts("2026-08-15T05:00:00Z")))
+
+	now := ts("2026-12-01T03:00:00Z")
+	if err := service(db, &now).Rollup(ctx); err != nil {
+		t.Fatal(err)
+	}
+	sched, err := reports.NewSchedule(reports.Monthly, 1, "08:00", "UTC")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := sched.LastFull(ts("2026-12-01T08:00:00Z"))
+	defID := uuid.MustParse(definition(r, "backups", "monthly", 1, "UTC", "all", ts("2026-10-01T00:00:00Z")))
+	def := &reports.Definition{ID: defID, Name: "r", Type: reports.Backups, ScopeSelector: "all", Schedule: sched}
+	snap, err := reports.Collect(ctx, db, def, reports.Run{ID: uuid.New(), Period: p, SendAt: sched.SendAt(p)}, ts("2026-12-01T08:00:00Z"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := snap.Current.Backups
+	var got []string
+	for _, f := range b.RestoreTests {
+		tested := "-"
+		if f.TestedAt != nil {
+			tested = f.TestedAt.Format(time.RFC3339)
+		}
+		got = append(got, fmt.Sprintf("%s|%s|%s|%s|%s|%q|%s|%v", f.Job, f.Cluster, f.Engine, f.Status, tested, f.Reason, f.BackupAge,
+			f.CleanupPending))
+	}
+	want := []string{
+		`pg-fail · data|prod-1|postgresql|failed|2026-11-20T04:00:00Z|"the restore left out every table"|26h0m0s|true`,
+		`pg-missed · data|prod-1|postgresql|missed|2026-11-27T04:00:00Z|"no runner was free"|0s|false`,
+		`pg-partly · data|prod-1|postgresql|partly|2026-11-20T04:00:00Z|"extension postgis is not on the image"|26h0m0s|false`,
+		`pg-never · data|prod-1|postgresql|none|-|""|0s|false`,
+		`pg-pass · data|prod-1|postgresql|passed|2026-11-20T04:00:00Z|""|26h0m0s|false`,
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("restore tests:\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	// pg-pass, pg-partly and pg-off are restore-tested; pg-fail, pg-never
+	// and pg-quiet are not, and are the untested ones.
+	if rt := b.RestoreTested; rt.Num != 3 || rt.Den != 7 || rt.Coverage == reports.CoverageNone {
+		t.Errorf("restore-tested %+v, want 3 of 7", rt)
+	}
+	if len(b.Engines) != 1 || b.Engines[0].RestoreTested.Num != 3 || b.Engines[0].RestoreTested.Den != 7 {
+		t.Errorf("engines %+v", b.Engines)
+	}
+	var untested []string
+	for _, o := range snap.Objects.Untested {
+		untested = append(untested, o.Name)
+	}
+	if strings.Join(untested, ",") != "pg-fail,pg-missed,pg-never,pg-quiet" {
+		t.Errorf("untested %v", untested)
+	}
+	// The snapshot renders with the section, the failed test in Needs attention.
+	html, err := reports.RenderHTML(snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Restore tests", "Restore test failed; cleanup pending", "extension postgis is not on the image"} {
+		if !strings.Contains(string(html), want) {
+			t.Errorf("HTML lacks %q", want)
+		}
+	}
+
+	// The first v4 report after a v3 one (R16): a stored v3 snapshot counted
+	// restores only in Restore-tested, so the trend compares with October's
+	// facts recomputed (as the current ones are, restore tests counted), not
+	// with the stored ones.
+	fresh := snap.Previous.Backups.RestoreTested
+	v3 := &reports.Snapshot{Schema: 3, TemplateVersion: "3", Report: snap.Report, Scope: snap.Scope, Current: *snap.Previous}
+	v3b := *snap.Previous.Backups
+	v3b.RestoreTested = reports.RatioFact{Num: fresh.Num + 1, Den: fresh.Den + 2, Coverage: reports.CoverageFull}
+	v3b.RestoreTests, v3b.RestoreTestsTotal = nil, 0
+	v3.Current.Backups = &v3b
+	stored, err := v3.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.exec(`INSERT INTO report_runs (definition_id, period_start, period_end, send_at, status, snapshot, template_version, generated_at)
+		VALUES ($1, '2026-10-01', '2026-10-31', '2026-11-01T08:00:00Z', 'generated', $2, '3', now())`, defID, stored)
+	again, err := reports.Collect(ctx, db, def, reports.Run{ID: uuid.New(), Period: p, SendAt: sched.SendAt(p)}, ts("2026-12-01T08:00:00Z"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := again.Previous.Backups.RestoreTested; got != fresh {
+		t.Errorf("previous restore-tested %+v after a stored v3 snapshot, want the recomputed %+v", got, fresh)
+	}
+}

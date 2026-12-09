@@ -103,7 +103,8 @@ describe('Settings › Restore runners', () => {
     await user.click(within(rowOf(table, 'runner-weu-2')).getByRole('button', { name: 'Revoke runner-weu-2' }));
     const dialog = await screen.findByRole('dialog');
     expect(dialog).toHaveTextContent('stays on the VM');
-    expect(dialog).toHaveTextContent('c1b2f6a0');
+    expect(dialog).toHaveTextContent('billing-pg, test of');
+    expect(within(dialog).getByRole('link', { name: /billing-pg, test of/ })).toHaveAttribute('href', expect.stringContaining('&run=c1b2f6a0-6f0e-4c55-9d2a-7a3e1c0f9b11'));
     const go = within(dialog).getByRole('button', { name: 'Revoke runner' });
     expect(go).toBeDisabled();
     await user.type(within(dialog).getByLabelText(/to confirm/), 'runner-weu-2');

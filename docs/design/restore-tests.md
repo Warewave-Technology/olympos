@@ -1,8 +1,8 @@
 # Restore tests: restore a job's latest backup into a throwaway server on a schedule
 
 Status: **approved** by the owner on 2026-12-09, with the recommended answers to the three questions
-(decisions 7 to 9). RT0 of issue #182. RT1 (the runner) and RT2 (the tests, through the API) are implemented;
-RT3 (the UI and the results) is next.
+(decisions 7 to 9). RT0 of issue #182. RT1 (the runner), RT2 (the tests, through the API) and RT3 (the UI and
+the results) are implemented; RT4 (the docs and the end-to-end test) is next.
 Mockups: [restore-tests.html](restore-tests.html).
 
 **Revised on 2026-12-09.** The owner changed the direction:
@@ -138,6 +138,52 @@ decided while building it and tested on the lab's Linux runner:
 
 User documentation: [Installing a restore runner](../install-runner.md) and
 [Restoring backups › Restore tests](../restore.md#restore-tests).
+
+## Changes during implementation (RT3)
+
+RT3 of #182 built the UI: the wizard's *Test restores* section, the *Restore test* column and *Run test now* on
+*Backups › Jobs*, a job's test history and a test's result, the pending cleanups on *Settings › Restore runners*,
+and the backups report's *Restore tests* section. What changed from this design, decided while building it:
+
+1. **A new route lists a job's images: `GET /api/v1/backup/jobs/{id}/restore-test/images`**, with `read` on the
+   job's cluster. It returns the version line and the images a test may run for it, the default first, so that
+   the wizard offers a choice only when an admin approved more than one. The line comes from the database, not
+   from the backup's manifest in storage, which a page should not read: the version that the latest test of the
+   job's latest backup found, else the version Olympos detected on the target. A job never tested on a target
+   whose version was never detected offers no choice until its first test, and a target upgraded since its last
+   test shows the old line until a test runs.
+2. **The test history is a page of its own**, *Backups › Restore tests* (`/backups/restore-tests?job=…&run=…`),
+   not a filter of *Backups*. `run` opens a test's result in a dialog, so a result has an address. The events of
+   a test link there.
+3. **The backups report's Restore-tested (90 d) counts restore tests.** A database is restore-tested when a
+   restore of its backups succeeded or a restore test of its job passed or was partly tested in the 90 days
+   before the period's end; the *By engine* column and the untested list count the same way. The owner approved
+   it with the plan. Reports are template 4; older reports render as they were. The first report after the
+   upgrade works out the previous period again (a stored snapshot older than schema 4 is not used for the
+   trend), so the trend compares like with like.
+4. **The report's Restore tests table shows four jobs**, the worst first (failed, missed, partly tested, not
+   tested yet, cancelled, passed), and counts the rest under it: with long names and reasons, more did not fit
+   the PDF's one page. `report.json` keeps 25, with the total, like every list of a snapshot. The last test is
+   the last one that finished before the period's end, and a failed test or a pending cleanup adds a row to
+   *Needs attention*.
+5. **The server writes the non-superuser note.** A PostgreSQL test that restores as the test user adds the note
+   that roles, owners and privileges were not tested to its result, and the UI shows the notes as they are. The
+   UI does not guess it from the job's current option, which may have changed since the test.
+6. **The fit line speaks of disk, not of the backup's size**: *The latest backup fits on a restore runner: a test
+   needs about 3.6 GB of disk.* The fit route returns the disk estimate (the copy's size times the engine's
+   factor), not the backup's size that the mockup showed. Without a runner the line is the route's reason
+   (*no restore runner: tests fail until an admin adds one*). A new job has no backup to fit yet, so the section
+   says that this is checked after the first backup, and does not say whether a runner exists.
+7. **A job pinned to an image keeps a way back.** The image is a select whenever the job is pinned to one, even
+   when the line has one image. An image the line no longer approves stays in the list, marked *not approved for
+   this line*, until someone picks the default or another approved one, rather than being hidden behind *the
+   default image* while every test fails with *image not approved*.
+8. **The schedule is chosen with buttons**, *Weekly, Sunday 04:00*, *Daily 04:00* and *Custom*, like the job's own
+   schedule, not a select. The time zone is a select of its own, the job's when a job is edited.
+9. **The steps of a result follow what the worker records.** After a failure the worker removes the server and
+   records the removal as the last phase, so the UI tells a failed restore from failed checks by whether the
+   result lists restored databases: a restore that failed after a database was restored shows on the checks'
+   step, and the error says what failed.
 
 ## Intent
 

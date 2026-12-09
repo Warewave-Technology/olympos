@@ -434,6 +434,8 @@ export interface BackupJobInput {
   notify_on_success?: boolean;
   /** The job's recovery point objective in seconds; null: 1.5 × the longest interval of the schedule. */
   target_rpo_seconds?: number | null;
+  /** An object turns restore tests on (absent keys take their defaults), null turns them off, absent keeps the option. */
+  restore_test?: RestoreTestOptionInput | null;
 }
 /** partial = a destination group run that wrote some but not all of its copies. */
 export type RunStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'missed' | 'partial';
@@ -582,6 +584,10 @@ export interface BackupJob {
   destinations_last_success?: DestinationLastSuccess[];
   estimated_monthly_bytes: number;
   estimated_monthly_cost: number | null;
+  /** Test restores (docs/design/restore-tests.md): null when off, and always for Vault and Olympos's own backup. */
+  restore_test: RestoreTestOption | null;
+  /** The job's latest restore test, kept after the option is turned off; null when it never ran. */
+  last_restore_test: RestoreTestRunSummary | null;
   created_at: string;
 }
 /** docs/openapi.yaml DestinationLastSuccess. */
@@ -823,7 +829,7 @@ export interface RestoreNativeCheck {
 }
 /** restore_requests.progress: the latest progress of a running restore ({} before it starts). */
 export interface RestoreProgress {
-  /** verify (the checksum pass) | check (the target re-check) | globals (PostgreSQL roles) | restore */
+  /** verify (the checksum pass) | check (the target re-check) | globals (PostgreSQL roles) | restore. A restore test also writes start, checks and remove. */
   phase?: string;
   database?: string;
   table?: string;
@@ -846,6 +852,21 @@ export interface RestoreItem {
   /** What was not restored, with the reason. */
   skipped?: string[];
   error?: string;
+  /** Restore tests: the item's tables one by one, at most 500, failures first. */
+  table_results?: TableResult[];
+  /** How many tables the list leaves out. */
+  table_results_truncated?: number;
+}
+/** One table of a restore test's item (internal/backup TableResult). */
+export interface TableResult {
+  /** schema.table (PostgreSQL) or the table (ClickHouse). */
+  name: string;
+  kind: string;
+  rows_backup?: number;
+  rows_restored?: number;
+  /** match | mismatch | read | not_read | unreadable | left_out | created */
+  status: string;
+  reason?: string;
 }
 /** restore_requests.result ({} until the restore ends). */
 export interface RestoreResult {
@@ -1983,7 +2004,16 @@ export interface RestoreRunner {
   token_expires_at: string | null;
   created_at: string;
   running: number;
-  pending_cleanups: { run_id: string }[];
+  pending_cleanups: PendingCleanup[];
+}
+
+/** A test server a runner may still hold: its removal was not confirmed. */
+export interface PendingCleanup {
+  run_id: string;
+  job_id: string;
+  target_service: string;
+  scheduled_for: string | null;
+  created_at: string;
 }
 
 /** An image a restore test may run for an engine version line, pinned by digest. */
@@ -2009,4 +2039,87 @@ export interface RunnerInstall {
   runner: RestoreRunner;
   command: string;
   expires_at: string;
+}
+
+// ---------------------------------------------------- restore tests (docs/design/restore-tests.md)
+/** A job's restore_test option. The defaults: cron 0 4 * * 0, 21600 s (range 1800–86400), all databases, the line's image. */
+export interface RestoreTestOption {
+  cron: string;
+  timezone: string;
+  /** Empty: every database of the backup. At most 1000. */
+  databases: string[];
+  max_duration_seconds: number;
+  /** An approved image by digest; null: the Olympos image of the backup's version line. */
+  image: string | null;
+  /** PostgreSQL: restore as the superuser, which also tests roles, owners and privileges. */
+  as_superuser: boolean;
+}
+export type RestoreTestOptionInput = Partial<RestoreTestOption>;
+export type RestoreTestStatus = 'queued' | 'starting' | 'running' | 'succeeded' | 'failed' | 'missed' | 'cancelled';
+/** none | pending (the server may still run on the runner) | done | abandoned (given up). */
+export type CleanupState = 'none' | 'pending' | 'done' | 'abandoned';
+/** A job's latest restore test (BackupJob.last_restore_test). */
+export interface RestoreTestRunSummary {
+  id: string;
+  status: RestoreTestStatus;
+  partly_tested: boolean;
+  trigger: 'schedule' | 'manual';
+  scheduled_for: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  /** Why it failed or is only partly tested; empty otherwise. */
+  error: string;
+  cleanup_state: CleanupState;
+  /** The job's: a test of the job, this one or an older one, whose data may still be on a runner. */
+  cleanup_pending: boolean;
+  backup_run_id: string | null;
+  /** When the run that wrote the tested copy started. */
+  backup_started_at: string | null;
+  created_at: string;
+}
+/** A restore test run (GET /restore-test-runs). */
+export interface RestoreTestRun {
+  id: string;
+  job_id: string;
+  cluster_id: string;
+  cluster_name: string;
+  target_namespace: string;
+  target_service: string;
+  engine: string;
+  trigger: 'schedule' | 'manual';
+  triggered_by: string | null;
+  triggered_by_name: string;
+  scheduled_for: string | null;
+  status: RestoreTestStatus;
+  partly_tested: boolean;
+  backup_run_id: string | null;
+  copy_run_id: string | null;
+  destination_id: string | null;
+  destination_name: string;
+  backup_started_at: string | null;
+  /** Kept when the runner is removed. */
+  runner_name: string;
+  /** By digest; set when the run starts. */
+  image: string;
+  server_version: string;
+  estimate_bytes: number;
+  started_at: string | null;
+  finished_at: string | null;
+  progress: RestoreProgress | null;
+  result: RestoreResult | null;
+  error: string;
+  cleanup: { removed_at?: string; error_code?: string; reported_at?: string } | null;
+  cleanup_state: CleanupState;
+  created_at: string;
+}
+/** GET /backup/jobs/{id}/restore-test/fit: names no runner. */
+export interface RestoreTestFit {
+  fits: boolean;
+  estimate_bytes: number;
+  reason: string;
+}
+/** GET /backup/jobs/{id}/restore-test/images: the version line of the latest backup and the images a test may run. */
+export interface RestoreTestImages {
+  line: string;
+  images: { image: string; label: string; default: boolean }[];
 }
