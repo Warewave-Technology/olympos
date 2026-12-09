@@ -247,7 +247,7 @@ func statusCmd(args []string) error {
 	return err
 }
 
-const tokenHelp = "pass the token with <<<: olympos-runner enroll --server ... --ca ... <<< '<token>'"
+const tokenHelp = "pass the token with <<<: sudo -u olympos-runner olympos-runner enroll --server ... --ca ... <<< '<token>'"
 
 // readToken reads the install token from stdin: one line, trimmed. A
 // terminal or an empty input is an error that says how to pass it.

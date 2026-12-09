@@ -24,8 +24,8 @@ func TestParseToken(t *testing.T) {
 	}
 	for _, in := range []string{"", "\n", "   \n"} {
 		_, err := parseToken(strings.NewReader(in))
-		if err == nil || !strings.Contains(err.Error(), "<<<") {
-			t.Errorf("parseToken(%q) = %v, want an error that says to pass the token with <<<", in, err)
+		if err == nil || !strings.Contains(err.Error(), "<<<") || !strings.Contains(err.Error(), "sudo -u olympos-runner olympos-runner enroll") {
+			t.Errorf("parseToken(%q) = %v, want an error that says to pass the token with <<<, as the runner's user", in, err)
 		}
 	}
 }

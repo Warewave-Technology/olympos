@@ -44,11 +44,11 @@ var (
 	// ErrCertExpired is returned with the identity by LoadIdentity when its
 	// certificate has expired. A runner offline for longer than its
 	// certificate's life cannot renew it: it enrolls again.
+	ErrCertExpired = errors.New("runner certificate expired: re-enroll with a new install command")
 	// ErrIdentityDamaged is returned by LoadIdentity for an identity file
 	// that cannot be used (unparsable, or a key that does not match the
 	// certificate). Only enrolling again helps.
 	ErrIdentityDamaged = errors.New("identity damaged: re-enroll with a new install command")
-	ErrCertExpired     = errors.New("runner certificate expired: re-enroll with a new install command")
 )
 
 // renewDue is when a certificate is renewed: at 2/3 of its life. Tests
@@ -72,8 +72,9 @@ type Identity struct {
 	store func(dir string, certDER []byte, key *ecdsa.PrivateKey) error
 }
 
-// LoadIdentity reads tls.crt and tls.key from dir. It returns ErrNotEnrolled
-// when there are none. For an expired certificate it returns the identity
+// LoadIdentity reads identity.pem (the key and the certificate) from dir.
+// It returns ErrNotEnrolled when there is none, and ErrIdentityDamaged when
+// it cannot be used. For an expired certificate it returns the identity
 // together with ErrCertExpired, so that status can show the date.
 func LoadIdentity(dir string) (*Identity, error) {
 	b, err := os.ReadFile(filepath.Join(dir, identityFile))

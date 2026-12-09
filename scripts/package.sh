@@ -64,7 +64,7 @@ if [ "${OLYMPOS_PACKAGE_RUNNER:-}" = 1 ]; then
   mkdir -p "$stage/$name/systemd"
   cp "dist/linux_$arch/olympos-runner" "$stage/$name/"
   cp deploy/runner/olympos-runner.service deploy/runner/runner.yaml deploy/runner/sysusers.conf deploy/runner/tmpfiles.conf "$stage/$name/systemd/"
-  cp LICENSE "$stage/$name/"
+  cp LICENSE docs/install-runner.md "$stage/$name/"
   tar -C "$stage" -czf "dist/$name.tar.gz" "$name"
   rm -rf "$stage"
 fi

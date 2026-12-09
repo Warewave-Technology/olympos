@@ -189,8 +189,11 @@ Things to know about the command:
 
 - **It enrolls as the runner's user and refuses root.** The identity is created with that user as owner. Use the
   command exactly as shown, with `sudo -u olympos-runner`.
-- **The token goes on standard input** (`<<<`), never on the command line, so it is not in the process list or
-  your shell's history of arguments.
+- **The token goes on standard input** (`<<<`), never on the command line, so it is not in the argument list of
+  the process (`ps` does not show it). The `<<<` here-string is part of the command you type, though, so the token
+  **is in your shell's history**. That is acceptable because the token works once and expires in an hour; to keep
+  it out of the history anyway, start the line with a space (bash with `HISTCONTROL=ignorespace`) or clear the
+  entry afterwards.
 - **`--ca` is the Olympos CA whole**, base64 of its PEM. The runner trusts only this CA for the gateway, which
   pins the first contact: a token goes only to a server this CA vouches for. The runner checks the gateway's
   certificate against this CA only, so the gateway must present a certificate that chains to it, which is the
