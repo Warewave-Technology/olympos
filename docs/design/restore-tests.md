@@ -1,7 +1,7 @@
 # Restore tests: restore a job's latest backup into a throwaway server on a schedule
 
-Status: **proposed**, waiting for the owner's approval before any code (RT0 of issue #182). The open questions
-are [at the end](#questions-for-the-owner).
+Status: **approved** by the owner on 2026-12-09, with the recommended answers to the three questions
+(decisions 7 to 9). RT0 of issue #182; RT1 is next.
 Mockups: [restore-tests.html](restore-tests.html).
 
 **Revised on 2026-12-09.** The owner changed the direction:
@@ -45,6 +45,13 @@ it in the middle of an outage.
    - PostgreSQL: every table of the dump exists and can be read, and its rows are reported; dumps record no
      counts.
    - Everything a restore already checks is checked too.
+7. **PostgreSQL tests restore as a non-superuser test user by default** (2026-12-09): `CREATEDB`,
+   `--no-owner --no-privileges`, no roles. A job may opt into *as superuser*, which also tests roles, owners
+   and privileges; the risk is stated next to the switch.
+8. **A restore request does not stop a running test** (2026-12-09). Tests never take the last restore slot or
+   ingest session, and that is enough.
+9. **Images** (2026-12-09). Admins approve images per version line, and a job picks one. A missing extension
+   or locale makes a test *partly tested* (a warning), not failed.
 
 ## Why a throwaway server
 
@@ -567,9 +574,9 @@ The runner's own file (`/etc/olympos-runner/runner.yaml`):
 - the share of the VM's memory and CPU a container may take (default 75%);
 - the one ingest host and port that native tests may reach.
 
-## Questions for the owner
+## Questions for the owner (answered)
 
-My recommendation comes first in each; the design above names where each answer lands.
+The owner chose the recommended answer in each, on 2026-12-09 (decisions 7 to 9).
 
 1. **As which user are PostgreSQL tests restored?** As superuser, a test also restores roles, owners and
    privileges, so it tests them. But it then runs, as superuser, any code the dump's functions call, for
