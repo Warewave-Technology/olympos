@@ -52,9 +52,6 @@ type Config struct {
 	IdentityDir string
 	// DockerSocket is the Docker Engine API socket.
 	DockerSocket string
-	// RegistryMirror is a registry that serves the approved images, if the
-	// VM cannot reach the public ones.
-	RegistryMirror string
 	// Share is the part of the VM's memory and CPUs the runs may use.
 	Share  float64
 	Ingest *IngestTarget
@@ -62,14 +59,13 @@ type Config struct {
 
 // yamlConfig is the file's layout. Unknown keys are an error.
 type yamlConfig struct {
-	Server         string `yaml:"server"`
-	ServerName     string `yaml:"serverName"`
-	CAFile         string `yaml:"caFile"`
-	DataDir        string `yaml:"dataDir"`
-	IdentityDir    string `yaml:"identityDir"`
-	DockerSocket   string `yaml:"dockerSocket"`
-	RegistryMirror string `yaml:"registryMirror"`
-	Limits         struct {
+	Server       string `yaml:"server"`
+	ServerName   string `yaml:"serverName"`
+	CAFile       string `yaml:"caFile"`
+	DataDir      string `yaml:"dataDir"`
+	IdentityDir  string `yaml:"identityDir"`
+	DockerSocket string `yaml:"dockerSocket"`
+	Limits       struct {
 		Share *float64 `yaml:"share"`
 	} `yaml:"limits"`
 	Ingest struct {
@@ -115,7 +111,6 @@ func LoadConfig(path string) (Config, error) {
 	set(&c.DataDir, y.DataDir)
 	set(&c.IdentityDir, y.IdentityDir)
 	set(&c.DockerSocket, y.DockerSocket)
-	set(&c.RegistryMirror, y.RegistryMirror)
 	if y.Limits.Share != nil {
 		c.Share = *y.Limits.Share
 	}

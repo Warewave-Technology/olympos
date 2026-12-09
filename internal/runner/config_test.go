@@ -24,19 +24,19 @@ func TestLoadConfigDefaultsAndUnknownKey(t *testing.T) {
 	}
 	if c.CAFile != "/etc/olympos-runner/ca.crt" || c.DataDir != "/var/lib/olympos-runner/runs" ||
 		c.IdentityDir != "/var/lib/olympos-runner/identity" || c.DockerSocket != "/var/run/docker.sock" ||
-		c.Share != 0.75 || c.Ingest != nil || c.Server != "" || c.RegistryMirror != "" {
+		c.Share != 0.75 || c.Ingest != nil || c.Server != "" {
 		t.Fatalf("defaults: %+v", c)
 	}
 
 	// Keys set, the rest default.
 	p := filepath.Join(dir, "runner.yaml")
-	writeFile(t, p, "server: gw.example.com:8443\nserverName: gw.internal\nregistryMirror: mirror.example.com\n"+
+	writeFile(t, p, "server: gw.example.com:8443\nserverName: gw.internal\n"+
 		"limits:\n  share: 0.5\ningest:\n  host: ingest.example.com\n  port: 9443\n")
 	c, err = LoadConfig(p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Server != "gw.example.com:8443" || c.ServerName != "gw.internal" || c.RegistryMirror != "mirror.example.com" ||
+	if c.Server != "gw.example.com:8443" || c.ServerName != "gw.internal" ||
 		c.Share != 0.5 || c.Ingest == nil || c.Ingest.Host != "ingest.example.com" || c.Ingest.Port != 9443 ||
 		c.DockerSocket != DefaultDockerSocket {
 		t.Fatalf("config: %+v", c)
@@ -46,7 +46,7 @@ func TestLoadConfigDefaultsAndUnknownKey(t *testing.T) {
 	}
 
 	// Unknown keys are an error, nested ones too.
-	for _, body := range []string{"servr: x\n", "limits:\n  share: 0.5\n  cpus: 2\n", "ingest:\n  hostt: x\n"} {
+	for _, body := range []string{"servr: x\n", "registryMirror: mirror.example.com\n", "limits:\n  share: 0.5\n  cpus: 2\n", "ingest:\n  hostt: x\n"} {
 		writeFile(t, p, body)
 		if _, err := LoadConfig(p); err == nil {
 			t.Fatalf("%q: unknown key accepted", body)

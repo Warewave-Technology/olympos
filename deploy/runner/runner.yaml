@@ -23,10 +23,6 @@ server: ""
 # The Docker Engine API socket.
 # dockerSocket: /var/run/docker.sock
 
-# A registry that serves the approved images, when the VM cannot reach the
-# public ones.
-# registryMirror: ""
-
 # limits:
 #   # The part of the VM's memory and CPUs the restored servers may use
 #   # together (above 0, at most 1).

@@ -315,7 +315,7 @@ func (a *API) installCommand(token string) string {
 		v = version.Version
 	}
 	ca := base64.StdEncoding.EncodeToString(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: a.CA.Cert.Raw}))
-	return "apt install ./olympos-runner_" + debVersion(v) + "-1_$(dpkg --print-architecture).deb\n" +
+	return "sudo apt install ./olympos-runner_" + debVersion(v) + "-1_$(dpkg --print-architecture).deb\n" +
 		"sudo -u olympos-runner olympos-runner enroll --server " + a.GatewayURL + " --ca " + ca + " <<< '" + token + "'"
 }
 

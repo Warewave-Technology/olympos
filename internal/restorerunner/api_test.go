@@ -267,7 +267,7 @@ func TestRunnersAPIAdminOnly(t *testing.T) {
 	}
 	cmd := created.Command
 	for _, want := range []string{
-		"apt install ./olympos-runner_0.6.0~rc.1-1_$(dpkg --print-architecture).deb\n",
+		"sudo apt install ./olympos-runner_0.6.0~rc.1-1_$(dpkg --print-architecture).deb\n",
 		"sudo -u olympos-runner olympos-runner enroll --server gw.test:8443 --ca ",
 		" <<< 'olyr_",
 	} {

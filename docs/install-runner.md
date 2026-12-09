@@ -35,7 +35,7 @@ Because of this, give the runner **a VM of its own that runs nothing else**, wit
 | | |
 |---|---|
 | **VM** | Linux, amd64 or arm64, with systemd. Ubuntu 24.04 or Debian 12 (`.deb`), Rocky or Alma 9 (`.rpm`). The runner may use at most 75% of the VM's memory and CPUs for all the servers together (`limits.share`), so size the VM for your largest restore plus that margin. |
-| **Docker Engine** | Installed from your distribution or Docker's repository, with **user namespace remapping**: `"userns-remap": "default"` in `/etc/docker/daemon.json`. Without it the runner refuses to start a server (`docker_not_isolated`): a container's root would be the VM's root. |
+| **Docker Engine** | Installed from your distribution or Docker's repository, with **user namespace remapping**: `"userns-remap": "default"` in `/etc/docker/daemon.json` ([how](#user-namespace-remapping)). Without it the runner refuses to start a server (`docker_not_isolated`): a container's root would be the VM's root. |
 | **XFS data root** | **Docker's data root (`/var/lib/docker`) on an XFS filesystem mounted with `pquota`.** The disk bound of a run is an XFS project quota that Docker applies to the run's volume. Any other filesystem gives no bound, and the runner refuses to start a server (`docker_no_quota`). [Set it up once](#the-docker-data-root-on-xfs-with-pquota) before you start the runner. |
 | **Data disk** | A disk of its own for the data root, **encrypted at rest** (Azure disk encryption, LUKS or what your platform offers), with room for your largest backup after restore, plus the images and 1 GiB. A start fails with `no_space` when the free space is less than the run's disk limit plus 1 GiB. |
 | **`acl` package** | The runner runs `setfacl` on its run directories. The package depends on it. |
@@ -51,10 +51,10 @@ operating-system updates, which you may reach through your own mirror):
 |---|---|---|---|
 | Olympos gateway (the host of `agentGatewayURL`) | 8443/tcp | The runner's stream, certificate renewal and tunnels. gRPC over mTLS: do not put a TLS-terminating proxy in front of it. | Always |
 | Olympos ingest endpoint (the host of `ingest.url`) | 9444/tcp | A restored ClickHouse reads a **native** backup from it, through the runner. | Only for native ClickHouse restores (needs `ingest.url` set on the server) |
-| Your image registry | 443/tcp | Pulls the images by digest: Docker Hub by default, or the mirror in `registryMirror`. | Always; none when the images are already on the VM |
+| The registry of each image you use | 443/tcp | The Docker daemon pulls images by digest. For Docker Hub (Olympos's default images) allow `registry-1.docker.io`, `auth.docker.io` and the blob CDN `production.cloudflare.docker.com`; for another registry, whatever it needs (its API host and its blob storage). | Always, unless the images are already on the VM. The runner's quota self-test pulls the pinned PostgreSQL 16 image at its first connection, so that image must be on the VM or pullable, even if you never test PostgreSQL |
 
-For an Azure network security group that is three outbound rules with the destination of each row, and a deny
-rule for the rest of the internet. The restored servers themselves have no network at all: these rules are for
+For an Azure network security group that is outbound rules for these destinations, and a deny rule for the rest
+of the internet. The restored servers themselves have no network at all: these rules are for
 the runner process and the Docker daemon.
 
 On the Olympos side nothing opens for the runner: it uses the port agents already use. If you set a **source
@@ -63,27 +63,57 @@ CIDR** for the runner (below), the gateway accepts its certificate only from tha
 ### The Docker data root on XFS with `pquota`
 
 Do this once, as root, before the first start of the runner. A dedicated disk is the supported way: a new,
-empty disk `/dev/sdc` here (use `lsblk` to find yours; the command **erases** the disk).
+empty disk `/dev/sdc` here (use `lsblk` to find yours; the command **erases** the disk). `xfsprogs` provides
+`mkfs.xfs` (`apt install xfsprogs`, `dnf install xfsprogs`).
+
+**If Docker already has data** in `/var/lib/docker` (images, containers, volumes of other uses), the commands
+below move it aside, and you copy it back after mounting: stop Docker, `sudo mv /var/lib/docker /var/lib/docker.old`,
+do the steps, then `sudo rsync -aHAX /var/lib/docker.old/ /var/lib/docker/` before you start Docker. On a VM
+that only just got Docker, skip the copy (a runner VM should have nothing else anyway).
 
 ```bash
 sudo systemctl stop docker docker.socket
+sudo mv /var/lib/docker /var/lib/docker.old          # only if it exists
 sudo mkfs.xfs /dev/sdc
 uuid=$(sudo blkid -s UUID -o value /dev/sdc)
 echo "UUID=$uuid /var/lib/docker xfs defaults,pquota 0 0" | sudo tee -a /etc/fstab
 sudo mkdir -p /var/lib/docker
 sudo mount /var/lib/docker
+sudo rsync -aHAX /var/lib/docker.old/ /var/lib/docker/   # only if you moved data aside
 sudo systemctl start docker
 ```
 
-If Docker already has data in `/var/lib/docker`, move it first (`sudo mv /var/lib/docker /var/lib/docker.old`) and
-copy it back after mounting (`sudo rsync -a /var/lib/docker.old/ /var/lib/docker/`), or pull the images again.
-`xfsprogs` provides `mkfs.xfs` (`apt install xfsprogs`, `dnf install xfsprogs`).
+### User namespace remapping
 
-Check both settings:
+Merge the setting into `/etc/docker/daemon.json` (create the file with just this object when it does not exist),
+restart Docker and check it:
+
+```bash
+sudo mkdir -p /etc/docker
+[ -f /etc/docker/daemon.json ] || echo '{}' | sudo tee /etc/docker/daemon.json
+sudo jq '. + {"userns-remap": "default"}' /etc/docker/daemon.json | sudo tee /etc/docker/daemon.json.new
+sudo mv /etc/docker/daemon.json.new /etc/docker/daemon.json
+sudo systemctl restart docker
+docker info --format '{{.SecurityOptions}}'       # contains name=userns
+```
+
+Docker then keeps its data under `/var/lib/docker/<uid>.<gid>` (for example `100000.100000`) on the XFS data
+root. Do this before the runner has data: images and volumes made without the remapping are not visible with it.
+
+### Check the data root
 
 ```bash
 findmnt -no FSTYPE,OPTIONS /var/lib/docker        # xfs  rw,...,prjquota
-docker info --format '{{.SecurityOptions}}'       # contains name=userns
+```
+
+Optionally prove the quota by hand (it needs an image on the VM; use the PostgreSQL 16 image of
+`deploy/runner-images.env`). The write must fail at 64 MiB:
+
+```bash
+v=quota-check-$(date +%s)                         # a name that was never used
+docker volume create --opt size=64m $v
+docker run --rm -v $v:/data --entrypoint sh <image@sha256:…> -c 'dd if=/dev/zero of=/data/f bs=1M count=128'
+docker volume rm $v
 ```
 
 For a lab, an XFS image file mounted with `-o loop,pquota` at `/var/lib/docker` behaves the same (that is how the
@@ -106,6 +136,9 @@ You need the **admin** role with scope *all*.
 2. Give it a name: lowercase letters, digits and dashes, for example `runner-weu-1`.
 3. Olympos shows the **install command** once. It holds a one-time install token (it works once and expires in an
    hour), so copy it now. The runner is listed as **Pending** until it connects.
+
+The command's first line installs the `.deb` (`sudo apt install ./olympos-runner_…deb`). On an RPM system (Rocky,
+Alma) install the `.rpm` instead, with `sudo dnf install ./olympos-runner-….rpm`, and run the second line as shown.
 
 Optional limits are set through the API (`POST /api/v1/restore-runners`, and `PATCH /api/v1/restore-runners/{id}`
 later; [the API description](openapi.yaml) lists the fields):
@@ -182,7 +215,6 @@ change: `sudo systemctl restart olympos-runner`.
 | `dataDir` | path | `/var/lib/olympos-runner/runs` | Sockets, secrets and templates of the runs: small files, any filesystem. **Not** the volume of the data: that is in Docker's data root. The service may write only below `/var/lib/olympos-runner`. |
 | `identityDir` | path | `/var/lib/olympos-runner/identity` | Holds `identity.pem`. |
 | `dockerSocket` | path | `/var/run/docker.sock` | The Docker Engine API socket. |
-| `registryMirror` | string | — | A registry that serves the approved images when the VM cannot reach the public ones. |
 | `limits.share` | number, above 0 and at most 1 | `0.75` | The part of the VM's memory and CPUs that all the servers together may use. A start asking for more is refused. |
 | `ingest.host` | string | — | Where a restored **native** ClickHouse reaches Olympos's ingest endpoint: a host name (not an IP address). Set it together with `ingest.port`. |
 | `ingest.port` | integer, 1 to 65535 | — | The ingest endpoint's port (`9444` by default on the server). Not one of ClickHouse's own ports. |
@@ -213,9 +245,9 @@ was offline longer than its certificate lives (30 days) and could not renew it. 
 | Stays **Pending** | The command did not run, the token expired (use **New install command**), or the VM cannot reach `server` on 8443. |
 | `cannot reach Docker: permission denied` in the log | The runner's user is not in the `docker` group: `sudo usermod -aG docker olympos-runner && sudo systemctl restart olympos-runner`. |
 | `docker_not_isolated` when a server starts | Docker runs without `userns-remap`. Set it in `/etc/docker/daemon.json`, restart Docker. Existing images and volumes move to a new data root directory, so do this before the runner has data. |
-| `docker_no_quota` | The data root is not XFS with `pquota` ([set it up](#the-docker-data-root-on-xfs-with-pquota)); `findmnt` shows what is mounted. |
+| `docker_no_quota` | The data root is not XFS with `pquota` ([set it up](#the-docker-data-root-on-xfs-with-pquota)); `findmnt` shows what is mounted. The same symptom appears when the quota self-test could not pull its PostgreSQL 16 image (the log says *the disk quota self-test did not finish*): allow the registry or pull the image on the VM. |
 | `no_space` | Less free space than the run's disk limit plus 1 GiB. |
-| `image_pull` | The VM cannot pull the image within 10 minutes: check the registry rule and `registryMirror`. |
+| `image_pull` | The VM cannot pull the image within 10 minutes: check the network rules for the registry. |
 | **Offline** | No traffic for 60 seconds. `restore_runner.offline` is sent when it lasts `restoreRunners.offlineAlertAfter`. |
 | A warning that the runner *connected twice* | A second connection with the runner's identity came from another host. See [Security model](security-model.md#restore-runners-production-data-on-a-vm-with-docker); if you did not start a second copy, revoke the runner. |
 
@@ -241,7 +273,14 @@ may then use it. Approving an image lets the runner pull and run it with product
 images you built or reviewed. Remove an approval with **Remove**.
 
 The first pull of an image takes time; a pull that does not finish in 10 minutes fails the start with
-`image_pull`. Pull the images on the VM beforehand to avoid it, or set `registryMirror`.
+`image_pull`. Pull the images on the VM beforehand to avoid it
+(`docker pull <repository>@sha256:…`).
+
+**Another registry.** An admin may approve an image by digest from **any** registry (`registry.example.com/pg16@sha256:…`)
+in *Settings › Restore runners*, and the runner's Docker pulls it from there; allow that registry in the network
+rules. The runner has no setting of its own for a registry. Docker's `registry-mirrors` in `daemon.json` applies to
+Docker Hub images only. The quota self-test always uses Olympos's pinned PostgreSQL 16 image from Docker Hub, so
+that one must be pullable or already on the VM.
 
 ## 8. Upgrade
 
