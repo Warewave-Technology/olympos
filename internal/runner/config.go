@@ -48,7 +48,7 @@ type Config struct {
 	CAFile string
 	// DataDir holds the runs' volumes and secrets.
 	DataDir string
-	// IdentityDir holds tls.crt and tls.key.
+	// IdentityDir holds identity.pem (key and certificate).
 	IdentityDir string
 	// DockerSocket is the Docker Engine API socket.
 	DockerSocket string

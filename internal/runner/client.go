@@ -33,6 +33,8 @@ const (
 	maxBackoff   = time.Minute
 	// lastConnectedEvery is how often the last-connection time is stored.
 	lastConnectedEvery = time.Minute
+	// capacityEvery is how often the runner reports its free capacity.
+	capacityEvery = time.Minute
 )
 
 var (
@@ -71,6 +73,7 @@ type Client struct {
 	// Test seams.
 	silence    time.Duration
 	minBackoff time.Duration
+	capacity   time.Duration
 
 	connected atomic.Bool
 }
@@ -80,7 +83,7 @@ func NewClient(cfg Config, ident *Identity, runs RunHandler, log *slog.Logger) *
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	return &Client{cfg: cfg, ident: ident, runs: runs, log: log, silence: SilenceAfter, minBackoff: minBackoff}
+	return &Client{cfg: cfg, ident: ident, runs: runs, log: log, silence: SilenceAfter, minBackoff: minBackoff, capacity: capacityEvery}
 }
 
 // Connected reports whether a stream is open.
@@ -208,6 +211,7 @@ func (c *Client) stream(ctx context.Context, pool *x509.CertPool, changed <-chan
 	}
 	defer c.connected.Store(false)
 	attached := false
+	go c.reportCapacity(sctx, s)
 
 	msgs := make(chan *pb.ServerRunnerMessage)
 	recvErr := make(chan error, 1)
@@ -267,6 +271,28 @@ func (c *Client) stream(ctx context.Context, pool *x509.CertPool, changed <-chan
 				continue
 			}
 			c.runs.Handle(sctx, priv, m, s.send)
+		}
+	}
+}
+
+// reportCapacity sends the runner's free capacity every c.capacity while the
+// stream is up. A failed reading is logged and skipped.
+func (c *Client) reportCapacity(ctx context.Context, s *runnerStream) {
+	t := time.NewTicker(c.capacity)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		cp, err := c.runs.Capacity(ctx)
+		if err != nil || cp == nil {
+			c.log.Warn("cannot read the runner's capacity", "err", err)
+			continue
+		}
+		if err := s.send(&pb.RunnerMessage{Msg: &pb.RunnerMessage_Capacity{Capacity: cp}}); err != nil {
+			return
 		}
 	}
 }

@@ -3,13 +3,20 @@ package runner
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
 	"crypto/x509"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
+
+	pb "github.com/Warewave-Technology/olympos/internal/gen/olympos/v1"
+	"github.com/Warewave-Technology/olympos/internal/pki"
 )
 
 func TestEnrollReadsTokenFromStdin(t *testing.T) {
@@ -30,8 +37,7 @@ func TestEnrollReadsTokenFromStdin(t *testing.T) {
 		t.Fatalf("O = %v", o)
 	}
 	for path, want := range map[string]os.FileMode{
-		filepath.Join(cfg.IdentityDir, "tls.crt"): 0o600,
-		filepath.Join(cfg.IdentityDir, "tls.key"): 0o600,
+		filepath.Join(cfg.IdentityDir, "identity.pem"): 0o600,
 		cfg.IdentityDir: 0o700,
 		cfg.CAFile:      0o644,
 	} {
@@ -84,7 +90,7 @@ func TestEnrollRefusesWrongCA(t *testing.T) {
 		t.Fatalf("the error shows the token: %v", err)
 	}
 	// Nothing was written.
-	for _, p := range []string{cfg.CAFile, filepath.Join(cfg.IdentityDir, "tls.crt")} {
+	for _, p := range []string{cfg.CAFile, filepath.Join(cfg.IdentityDir, "identity.pem")} {
 		if _, err := os.Stat(p); err == nil {
 			t.Errorf("%s was written", p)
 		}
@@ -168,10 +174,10 @@ func TestRenewLoopRenewsAndReconnects(t *testing.T) {
 	waitFor(t, "renewed certificate", 5*time.Second, func() bool { return ident.Serial() != old })
 	// The new certificate is stored, and the runner connects again with it
 	// (the server accepts only the current serial).
-	stored, err := LoadIdentity(cfg.IdentityDir)
-	if err != nil || stored.Serial() != ident.Serial() {
-		t.Fatalf("stored identity: %v", err)
-	}
+	waitFor(t, "the identity on disk", 5*time.Second, func() bool {
+		stored, err := LoadIdentity(cfg.IdentityDir)
+		return err == nil && stored.Serial() == ident.Serial()
+	})
 	waitFor(t, "a second stream", 5*time.Second, func() bool { return h.helloCount() >= 2 && e.gw.RunnerConnected(id) })
 	var serial string
 	if err := e.db.QueryRow(context.Background(), `SELECT cert_serial FROM restore_runners WHERE id = $1`, id).Scan(&serial); err != nil || serial != ident.Serial() {
@@ -196,5 +202,107 @@ func TestRenewLoopExpiredIsFatal(t *testing.T) {
 	err = ident.RenewLoop(context.Background(), cfg, discardLog())
 	if err == nil || !strings.Contains(err.Error(), "re-enroll") {
 		t.Fatalf("RenewLoop = %v", err)
+	}
+}
+
+func TestIdentityDamagedAsksForReenroll(t *testing.T) {
+	cfg := testConfig(t, "127.0.0.1:1")
+	selfSignedIdentity(t, cfg, time.Now().Add(-time.Hour), time.Now().Add(time.Hour))
+	good, err := os.ReadFile(filepath.Join(cfg.IdentityDir, "identity.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A key that does not belong to the certificate.
+	other := testConfig(t, "127.0.0.1:1")
+	selfSignedIdentity(t, other, time.Now().Add(-time.Hour), time.Now().Add(time.Hour))
+	otherPEM, _ := os.ReadFile(filepath.Join(other.IdentityDir, "identity.pem"))
+	keyEnd := bytes.Index(good, []byte("-----END PRIVATE KEY-----\n")) + len("-----END PRIVATE KEY-----\n")
+	otherKeyEnd := bytes.Index(otherPEM, []byte("-----END PRIVATE KEY-----\n")) + len("-----END PRIVATE KEY-----\n")
+	mismatched := append(append([]byte{}, otherPEM[:otherKeyEnd]...), good[keyEnd:]...)
+
+	for name, body := range map[string][]byte{"mismatch": mismatched, "garbage": []byte("not a pem\n"), "certOnly": good[keyEnd:]} {
+		if err := os.WriteFile(filepath.Join(cfg.IdentityDir, "identity.pem"), body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := LoadIdentity(cfg.IdentityDir)
+		if !errors.Is(err, ErrIdentityDamaged) || errors.Is(err, ErrNotEnrolled) || !strings.Contains(err.Error(), "re-enroll") {
+			t.Fatalf("%s: LoadIdentity = %v", name, err)
+		}
+	}
+	var out bytes.Buffer
+	if err := WriteStatus(&out, cfg); !errors.Is(err, ErrIdentityDamaged) || !strings.Contains(out.String(), "re-enroll: identity damaged") {
+		t.Fatalf("status: %v %q", err, out.String())
+	}
+}
+
+func TestRenewStoreFailureDoesNotRerenew(t *testing.T) {
+	var renews atomic.Int32
+	var ca *pki.CA
+	f := &fakeServer{}
+	f.renew = func(_ context.Context, req *pb.RenewCertRequest) (*pb.RenewCertResponse, error) {
+		renews.Add(1)
+		c, err := ca.SignRunnerCSR(req.CsrDer, uuid.NewString(), 24*time.Hour)
+		if err != nil {
+			return nil, err
+		}
+		return &pb.RenewCertResponse{CertDer: c.Raw}, nil
+	}
+	var addr string
+	addr, ca = startFake(t, f)
+	cfg, ident := fakeSetup(t, addr, ca)
+	old := ident.Serial()
+
+	oldMin, oldMax := renewMinRetry, renewMaxRetry
+	renewMinRetry, renewMaxRetry = 10*time.Millisecond, 20*time.Millisecond
+	oldDue := renewDue
+	renewDue = func(leaf *x509.Certificate) time.Time {
+		if leaf.SerialNumber.Text(16) == old {
+			return time.Now()
+		}
+		return time.Now().Add(time.Hour)
+	}
+	t.Cleanup(func() { renewMinRetry, renewMaxRetry, renewDue = oldMin, oldMax, oldDue })
+
+	var stores atomic.Int32
+	var stored atomic.Value
+	ident.store = func(dir string, certDER []byte, key *ecdsa.PrivateKey) error {
+		if stores.Add(1) <= 3 {
+			return errors.New("disk full")
+		}
+		stored.Store(certDER)
+		return writeIdentity(dir, certDER, key)
+	}
+	changed := ident.Changed()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- ident.RenewLoop(ctx, cfg, discardLog()) }()
+
+	waitFor(t, "the store to succeed", 5*time.Second, func() bool { return stored.Load() != nil })
+	time.Sleep(100 * time.Millisecond) // a wrong second renewal would show now
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if n := renews.Load(); n != 1 {
+		t.Fatalf("%d RenewCert calls, want 1", n)
+	}
+	if n := stores.Load(); n != 4 {
+		t.Fatalf("%d store attempts, want 4 (3 failures, 1 success)", n)
+	}
+	select {
+	case <-changed:
+	default:
+		t.Fatal("Changed did not fire")
+	}
+	select {
+	case <-ident.Changed():
+		t.Fatal("Changed fired twice")
+	default:
+	}
+	if ident.Serial() == old {
+		t.Fatal("identity not renewed")
+	}
+	if loaded, err := LoadIdentity(cfg.IdentityDir); err != nil || loaded.Serial() != ident.Serial() {
+		t.Fatalf("stored identity: %v", err)
 	}
 }

@@ -28,8 +28,9 @@ import (
 )
 
 const (
-	certFile = "tls.crt"
-	keyFile  = "tls.key"
+	// identityFile holds the private key and the certificate as one file,
+	// so that a renewal replaces both with a single rename.
+	identityFile = "identity.pem"
 	// lastConnectedFile records when the runner last had a stream open, for
 	// "olympos-runner status".
 	lastConnectedFile = "last-connected"
@@ -43,7 +44,11 @@ var (
 	// ErrCertExpired is returned with the identity by LoadIdentity when its
 	// certificate has expired. A runner offline for longer than its
 	// certificate's life cannot renew it: it enrolls again.
-	ErrCertExpired = errors.New("runner certificate expired: re-enroll with a new install command")
+	// ErrIdentityDamaged is returned by LoadIdentity for an identity file
+	// that cannot be used (unparsable, or a key that does not match the
+	// certificate). Only enrolling again helps.
+	ErrIdentityDamaged = errors.New("identity damaged: re-enroll with a new install command")
+	ErrCertExpired     = errors.New("runner certificate expired: re-enroll with a new install command")
 )
 
 // renewDue is when a certificate is renewed: at 2/3 of its life. Tests
@@ -62,36 +67,48 @@ type Identity struct {
 	cert    tls.Certificate
 	leaf    *x509.Certificate
 	changed chan struct{} // closed, and replaced, on each new certificate
+
+	// store writes a new identity to dir (a seam for tests).
+	store func(dir string, certDER []byte, key *ecdsa.PrivateKey) error
 }
 
 // LoadIdentity reads tls.crt and tls.key from dir. It returns ErrNotEnrolled
 // when there are none. For an expired certificate it returns the identity
 // together with ErrCertExpired, so that status can show the date.
 func LoadIdentity(dir string) (*Identity, error) {
-	certPEM, err := os.ReadFile(filepath.Join(dir, certFile))
+	b, err := os.ReadFile(filepath.Join(dir, identityFile))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, ErrNotEnrolled
 	}
 	if err != nil {
 		return nil, err
 	}
-	keyPEM, err := os.ReadFile(filepath.Join(dir, keyFile))
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("%w: %s is missing", ErrNotEnrolled, keyFile)
-	}
-	if err != nil {
-		return nil, err
+	var certPEM, keyPEM []byte
+	for rest := b; ; {
+		var blk *pem.Block
+		blk, rest = pem.Decode(rest)
+		if blk == nil {
+			break
+		}
+		switch blk.Type {
+		case "CERTIFICATE":
+			if certPEM == nil {
+				certPEM = pem.EncodeToMemory(blk)
+			}
+		case "PRIVATE KEY":
+			keyPEM = pem.EncodeToMemory(blk)
+		}
 	}
 	pair, err := tls.X509KeyPair(certPEM, keyPEM)
 	if err != nil {
-		return nil, fmt.Errorf("identity in %s: %w", dir, err)
+		return nil, fmt.Errorf("%w (%s: %v)", ErrIdentityDamaged, filepath.Join(dir, identityFile), err)
 	}
 	leaf, err := x509.ParseCertificate(pair.Certificate[0])
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w (%s: %v)", ErrIdentityDamaged, filepath.Join(dir, identityFile), err)
 	}
 	pair.Leaf = leaf
-	i := &Identity{dir: dir, cert: pair, leaf: leaf, changed: make(chan struct{})}
+	i := &Identity{dir: dir, cert: pair, leaf: leaf, changed: make(chan struct{}), store: writeIdentity}
 	if i.Expired() {
 		return i, fmt.Errorf("%w (expired %s)", ErrCertExpired, leaf.NotAfter.UTC().Format(time.RFC3339))
 	}
@@ -162,9 +179,9 @@ func newKeyAndCSR() (*ecdsa.PrivateKey, []byte, error) {
 	return key, csr, err
 }
 
-// writeIdentity stores the certificate and its key in dir (0700, files
-// 0600). The key goes first: a crash between the two leaves a pair that
-// does not match, which LoadIdentity refuses.
+// writeIdentity stores the key and the certificate in dir (0700) as one
+// file (0600), replaced by a single rename: a crash leaves the old identity
+// or the new one, never a mix.
 func writeIdentity(dir string, certDER []byte, key *ecdsa.PrivateKey) error {
 	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
@@ -173,14 +190,14 @@ func writeIdentity(dir string, certDER []byte, key *ecdsa.PrivateKey) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	if err := writeFileAtomic(filepath.Join(dir, keyFile), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), 0o600); err != nil {
-		return err
-	}
-	return writeFileAtomic(filepath.Join(dir, certFile), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certDER}), 0o600)
+	b := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
+	b = append(b, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certDER})...)
+	return writeFileAtomic(filepath.Join(dir, identityFile), b, 0o600)
 }
 
 // writeFileAtomic writes b to path through a temporary file in the same
-// directory.
+// directory. The file is synced before the rename and the directory after
+// it, so that the new content survives a crash.
 func writeFileAtomic(path string, b []byte, mode os.FileMode) error {
 	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
 	if err != nil {
@@ -191,6 +208,9 @@ func writeFileAtomic(path string, b []byte, mode os.FileMode) error {
 	if err == nil {
 		err = f.Chmod(mode)
 	}
+	if err == nil {
+		err = f.Sync()
+	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
@@ -199,8 +219,14 @@ func writeFileAtomic(path string, b []byte, mode os.FileMode) error {
 	}
 	if err != nil {
 		_ = os.Remove(tmp)
+		return err
 	}
-	return err
+	d, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
 }
 
 // loadCAPool reads the CA bundle at path.
@@ -283,7 +309,7 @@ func normalizePEM(b []byte) []byte {
 }
 
 // Renewal retry bounds.
-const (
+var (
 	renewMinRetry = 10 * time.Second
 	renewMaxRetry = 10 * time.Minute
 )
@@ -307,10 +333,15 @@ func (i *Identity) RenewLoop(ctx context.Context, cfg Config, log *slog.Logger) 
 		if i.Expired() {
 			return fmt.Errorf("%w (expired %s)", ErrCertExpired, i.NotAfter().UTC().Format(time.RFC3339))
 		}
-		err := i.renew(ctx, cfg)
+		certDER, key, err := i.renew(ctx, cfg)
 		if err == nil {
 			log.Info("certificate renewed", "expires", i.NotAfter())
 			retry = renewMinRetry
+			// The live identity is new and the server accepts only it:
+			// from here on only the storing is retried, never the renewal.
+			if !i.storeUntilDone(ctx, certDER, key, log) {
+				return nil
+			}
 			continue
 		}
 		if ctx.Err() != nil {
@@ -321,6 +352,27 @@ func (i *Identity) RenewLoop(ctx context.Context, cfg Config, log *slog.Logger) 
 		retry = min(retry*2, renewMaxRetry)
 		if !sleep(ctx, wait) {
 			return nil
+		}
+	}
+}
+
+// storeUntilDone writes the renewed identity to disk, trying again with
+// backoff until it works (true) or ctx ends (false). Until it works, a
+// restart would load the old certificate, which the server no longer
+// accepts.
+func (i *Identity) storeUntilDone(ctx context.Context, certDER []byte, key *ecdsa.PrivateKey, log *slog.Logger) bool {
+	retry := renewMinRetry
+	for {
+		err := i.store(i.dir, certDER, key)
+		if err == nil {
+			return true
+		}
+		wait := retry + time.Duration(mrand.Int64N(int64(retry/2)+1))
+		log.Error("the renewed certificate is in use but could not be stored; a restart would need a new install command",
+			"err", err, "retry_in", wait.Round(time.Second))
+		retry = min(retry*2, renewMaxRetry)
+		if !sleep(ctx, wait) {
+			return false
 		}
 	}
 }
@@ -340,39 +392,35 @@ func sleep(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// renew asks for a new certificate and, once it has it, makes it the
-// identity and stores it. The server accepts only the new one from then on,
-// so it is the identity even if storing it fails.
-func (i *Identity) renew(ctx context.Context, cfg Config) error {
+// renew asks for a new certificate and makes it the identity. The server
+// accepts only the new one from then on. The caller stores it.
+func (i *Identity) renew(ctx context.Context, cfg Config) ([]byte, *ecdsa.PrivateKey, error) {
 	pool, err := loadCAPool(cfg.CAFile)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	key, csr, err := newKeyAndCSR()
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	conn, err := grpc.NewClient(cfg.Server, grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{
 		MinVersion: tls.VersionTLS13, RootCAs: pool, ServerName: cfg.serverName(),
 		GetClientCertificate: i.GetClientCertificate,
 	})))
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	defer conn.Close()
 	rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	resp, err := pb.NewRunnerGatewayClient(conn).RenewCert(rctx, &pb.RenewCertRequest{CsrDer: csr})
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	if err := i.set(resp.CertDer, key); err != nil {
-		return err
+		return nil, nil, err
 	}
-	if err := writeIdentity(i.dir, resp.CertDer, key); err != nil {
-		return fmt.Errorf("the certificate was renewed but not stored (it is used until the runner restarts): %w", err)
-	}
-	return nil
+	return resp.CertDer, key, nil
 }
 
 // touchLastConnected records now as the last time a stream was open.
@@ -399,6 +447,11 @@ func WriteStatus(w io.Writer, cfg Config) error {
 	if errors.Is(err, ErrNotEnrolled) {
 		fmt.Fprintln(w, "enrolled: no")
 		return ErrNotEnrolled
+	}
+	if errors.Is(err, ErrIdentityDamaged) {
+		fmt.Fprintln(w, "enrolled: yes (identity damaged)")
+		fmt.Fprintln(w, "re-enroll: identity damaged")
+		return err
 	}
 	if ident == nil {
 		return err

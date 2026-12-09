@@ -242,3 +242,58 @@ func TestClientAgainstGateway(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestClientSendsCapacity(t *testing.T) {
+	got := make(chan *pb.RunnerCapacity, 8)
+	f := &fakeServer{}
+	f.connect = func(_ int, st pb.RunnerGateway_ConnectServer) error {
+		for {
+			m, err := st.Recv()
+			if err != nil {
+				return err
+			}
+			if c := m.GetCapacity(); c != nil {
+				got <- c
+			}
+		}
+	}
+	addr, ca := startFake(t, f)
+	cfg, ident := fakeSetup(t, addr, ca)
+	h := &capHandler{fakeHandler: newFakeHandler()}
+	c := NewClient(cfg, ident, h, discardLog())
+	c.capacity = 30 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- c.Run(ctx) }()
+	// The first reading fails and is skipped; later ones arrive.
+	for i := 0; i < 2; i++ {
+		select {
+		case cp := <-got:
+			if cp.FreeDiskBytes != 123 || cp.MemoryBytes != 456 {
+				t.Fatalf("capacity = %v", cp)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("no capacity report")
+		}
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// capHandler fails its first Capacity call.
+type capHandler struct {
+	*fakeHandler
+	n int
+}
+
+func (h *capHandler) Capacity(context.Context) (*pb.RunnerCapacity, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.n++
+	if h.n == 1 {
+		return nil, errors.New("docker unreachable")
+	}
+	return &pb.RunnerCapacity{FreeDiskBytes: 123, MemoryBytes: 456}, nil
+}

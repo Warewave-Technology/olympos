@@ -190,7 +190,7 @@ func statusCmd(args []string) error {
 		return err
 	}
 	err = runner.WriteStatus(os.Stdout, cfg)
-	if errors.Is(err, runner.ErrNotEnrolled) || errors.Is(err, runner.ErrCertExpired) {
+	if errors.Is(err, runner.ErrNotEnrolled) || errors.Is(err, runner.ErrCertExpired) || errors.Is(err, runner.ErrIdentityDamaged) {
 		// Already said; the exit code is for scripts.
 		os.Exit(1)
 	}

@@ -173,6 +173,7 @@ func waitFor(t *testing.T, what string, d time.Duration, ok func() bool) {
 type fakeServer struct {
 	pb.UnimplementedRunnerGatewayServer
 	connect func(n int, st pb.RunnerGateway_ConnectServer) error
+	renew   func(ctx context.Context, req *pb.RenewCertRequest) (*pb.RenewCertResponse, error)
 	mu      sync.Mutex
 	n       int
 	times   []time.Time
@@ -228,3 +229,7 @@ func writeFileAtomic2(path string, b []byte) error {
 }
 
 func mkdirAll(d string) error { return os.MkdirAll(d, 0o755) }
+
+func (f *fakeServer) RenewCert(ctx context.Context, req *pb.RenewCertRequest) (*pb.RenewCertResponse, error) {
+	return f.renew(ctx, req)
+}
