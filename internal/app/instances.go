@@ -39,9 +39,9 @@ type instanceGuard struct {
 	blocked error
 }
 
-func newInstanceGuard(ctx context.Context, db *store.DB, log *slog.Logger, multi bool) (*instanceGuard, error) {
+func newInstanceGuard(ctx context.Context, db *store.DB, log *slog.Logger, id uuid.UUID, multi bool) (*instanceGuard, error) {
 	host, _ := os.Hostname()
-	g := &instanceGuard{db: db, log: log, id: uuid.New(), multi: multi}
+	g := &instanceGuard{db: db, log: log, id: id, multi: multi}
 	if _, err := db.Exec(ctx, `INSERT INTO server_instances (id, hostname, version) VALUES ($1, $2, $3)`, g.id, host, version.Version); err != nil {
 		return nil, err
 	}

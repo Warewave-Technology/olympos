@@ -26,6 +26,7 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 
 	"github.com/Warewave-Technology/olympos/internal/authz"
 	"github.com/Warewave-Technology/olympos/internal/config"
@@ -62,6 +63,9 @@ type Deps struct {
 	// Ingest holds the sessions of native ClickHouse runs; nil without
 	// ingest.url (the endpoint is off).
 	Ingest *ingest.Registry
+	// InstanceID names this server process: its server_instances row, and
+	// the restore runner streams it holds (restore_runners.stream_replica).
+	InstanceID uuid.UUID
 
 	// Shared by modules, made at first use (shared.go).
 	slackSink *notify.SlackSink
@@ -377,6 +381,7 @@ func Run(cfgPath string) error {
 	}
 
 	d.Gateway = gateway.New(d.DB, d.CA, log.With("component", "gateway"))
+	d.InstanceID = uuid.New()
 	d.Inventory = &inventory.Service{DB: d.DB, Log: log.With("component", "inventory"), Started: time.Now(),
 		OfflineAlertAfter: cfg.Agents.OfflineAlertAfter, FlappingDisconnects: cfg.Agents.FlappingDisconnects, FlappingWindow: cfg.Agents.FlappingWindow}
 
@@ -440,7 +445,7 @@ func Run(cfgPath string) error {
 	for _, w := range wiring {
 		srv.Modules = append(srv.Modules, w.Modules...)
 	}
-	guard, err := newInstanceGuard(ctx, d.DB, log.With("component", "instances"), cfg.Experimental.MultiReplica)
+	guard, err := newInstanceGuard(ctx, d.DB, log.With("component", "instances"), d.InstanceID, cfg.Experimental.MultiReplica)
 	if err != nil {
 		return fmt.Errorf("register server instance: %w", err)
 	}

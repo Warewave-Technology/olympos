@@ -1,0 +1,640 @@
+package gateway
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdh"
+	"crypto/x509"
+	"errors"
+	"io"
+	"net"
+	"net/netip"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	pb "github.com/Warewave-Technology/olympos/internal/gen/olympos/v1"
+	"github.com/Warewave-Technology/olympos/internal/pki"
+	"github.com/Warewave-Technology/olympos/internal/runnerwire"
+	"github.com/Warewave-Technology/olympos/internal/store"
+)
+
+// ReconcileInterval is how often a runner stream gets a fresh
+// ReconcileList, besides the one right after its hello.
+const ReconcileInterval = 15 * time.Minute
+
+// CapacityEvery is the least time between two Capacity messages the
+// gateway handles on one runner stream; it drops those that come sooner.
+// The runner reports every minute, and once when its quota self-test ends.
+const CapacityEvery = 30 * time.Second
+
+// ErrRunnerOffline is returned when the runner has no ready stream on this
+// replica.
+var ErrRunnerOffline = errors.New("runner_offline")
+
+// ErrRunnerAlreadyConnected is what the Connected hook returns (or wraps)
+// when the runner already has a stream on another replica: the new stream
+// is then refused with AlreadyExists and the Duplicate hook is called, as
+// for a second stream on this replica. The one-stream rule holds across
+// replicas only through it.
+var ErrRunnerAlreadyConnected = errors.New("runner already connected")
+
+// RunnerHooks connect RunnerGateway to the restore runner module. Any hook
+// may be nil. Every hook must honour ctx and return promptly: while a hook
+// blocks, the stream stays registered, and the runner cannot connect again
+// (its next Connect is refused as a duplicate).
+type RunnerHooks struct {
+	// Connected is called for each new runner stream, after its hello and
+	// the second identity check, with the stream's peer address, and
+	// before StartRunnerServer or DialRunner may use the stream. An error
+	// refuses the stream: ErrRunnerAlreadyConnected (the runner is
+	// connected on another replica) with AlreadyExists and a call of
+	// Duplicate, any other with Unavailable.
+	Connected func(ctx context.Context, runnerID uuid.UUID, h *pb.RunnerHello, peer string) error
+	// Seen is called (throttled) whenever traffic arrives from a runner,
+	// with the serial of the certificate its stream connected with.
+	Seen func(ctx context.Context, runnerID uuid.UUID, certSerial string)
+	// Capacity, Ready, Failed and Removed receive what a runner reports.
+	// The run id comes from the runner, so the hook checks that the run
+	// belongs to runnerID.
+	Capacity func(ctx context.Context, runnerID uuid.UUID, c *pb.RunnerCapacity)
+	Ready    func(ctx context.Context, runnerID uuid.UUID, m *pb.ServerReady)
+	Failed   func(ctx context.Context, runnerID uuid.UUID, m *pb.ServerFailed)
+	Removed  func(ctx context.Context, runnerID uuid.UUID, m *pb.ServerRemoved)
+	// Duplicate is called for every Connect refused because the runner
+	// already has a stream, with the refused stream's peer address and
+	// the existing stream's. existingPeer is "" when the existing stream
+	// is on another replica (Connected returned ErrRunnerAlreadyConnected):
+	// the database knows it. The hook throttles the event it sends.
+	Duplicate func(ctx context.Context, runnerID uuid.UUID, refusedPeer, existingPeer string)
+	// RunningRuns lists the runs the runner should keep: the run ids of
+	// each ReconcileList. Nil means none.
+	RunningRuns func(ctx context.Context, runnerID uuid.UUID) ([]string, error)
+}
+
+// RunnerInfo describes the runner stream a StartServer goes out on.
+type RunnerInfo struct {
+	RunnerID uuid.UUID
+	// PublicKey is the stream's HPKE public key (raw X25519): what the
+	// run's password is sealed to.
+	PublicKey []byte
+	// Seq is the StartServer's place in the stream's ReconcileList and
+	// StartServer order.
+	Seq uint64
+}
+
+// runnerSession is the one Connect stream of a runner on this replica.
+type runnerSession struct {
+	runnerID uuid.UUID
+	// serial is the certificate the stream connected with.
+	serial    string
+	peer      string
+	publicKey []byte
+	ctx       context.Context
+	cancel    context.CancelFunc
+
+	sendMu sync.Mutex
+	stream pb.RunnerGateway_ConnectServer
+
+	// seqLock orders the messages that carry a seq (ReconcileList and
+	// StartServer): whoever holds it takes the next seq and sends its
+	// message before the next one may, so the runner sees them in seq
+	// order. It is a channel so that a wait can give up with its context.
+	seqLock chan struct{}
+	seq     uint64 // guarded by seqLock
+
+	// Guarded by Gateway.mu: set once the identity was checked again and
+	// the Connected hook succeeded.
+	ready bool
+
+	mu      sync.Mutex
+	pending map[string]*pendingTunnel
+	open    int
+
+	// lastCapacity is when the stream's last Capacity was handled (the
+	// receive loop only).
+	lastCapacity time.Time
+}
+
+func (s *runnerSession) send(m *pb.ServerRunnerMessage) error {
+	s.sendMu.Lock()
+	defer s.sendMu.Unlock()
+	if err := s.ctx.Err(); err != nil {
+		return err
+	}
+	return s.stream.Send(m)
+}
+
+func (s *runnerSession) lockSeq(ctx context.Context) error {
+	select {
+	case s.seqLock <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-s.ctx.Done():
+		return ErrRunnerOffline
+	}
+}
+
+func (s *runnerSession) unlockSeq() { <-s.seqLock }
+
+// nextSeq returns the stream's next seq; the caller holds seqLock.
+func (s *runnerSession) nextSeq() uint64 {
+	s.seq++
+	return s.seq
+}
+
+// runnerServer serves RunnerGateway. It is apart from Gateway because
+// AgentGateway has an Enroll, a RenewCert and a Tunnel too.
+type runnerServer struct {
+	pb.UnimplementedRunnerGatewayServer
+	g *Gateway
+}
+
+// ---------------------------------------------------------------- identity
+
+// checkRunnerIdentity returns the runner of a verified client certificate.
+// Only a runner identity passes: an agent or probe certificate is refused
+// with PermissionDenied. The runner must not be revoked, and the
+// certificate must be its current one (restore_runners.cert_serial), or,
+// with allowPrev (RenewCert only), the one the current one replaced. A
+// runner with a source network is refused from anywhere else, and the
+// refusal is recorded.
+func (g *Gateway) checkRunnerIdentity(ctx context.Context, allowPrev bool) (uuid.UUID, *x509.Certificate, error) {
+	id, role, cert, err := clientIdentity(ctx)
+	if err != nil {
+		return uuid.Nil, nil, err
+	}
+	if role != pki.RoleRunner {
+		g.Log.Warn("identity refused on RunnerGateway", "id", id, "role", role, "peer", peerAddr(ctx))
+		return uuid.Nil, nil, status.Error(codes.PermissionDenied, "this identity may not use this service")
+	}
+	serial := pki.SerialHex(cert.SerialNumber)
+	var revoked bool
+	var st, cur, prev, cidr string
+	err = g.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM revoked_certs WHERE serial = $1),
+		COALESCE(r.status, ''), COALESCE(r.cert_serial, ''), COALESCE(r.prev_cert_serial, ''), COALESCE(r.source_cidr::text, '')
+		FROM (SELECT 1) AS one LEFT JOIN restore_runners r ON r.id = $2`, serial, id).Scan(&revoked, &st, &cur, &prev, &cidr)
+	if err != nil {
+		return uuid.Nil, nil, status.Error(codes.Unavailable, "identity check failed")
+	}
+	if revoked || st == "revoked" || st == "" {
+		return uuid.Nil, nil, status.Error(codes.PermissionDenied, "runner revoked")
+	}
+	if serial != cur && (!allowPrev || prev == "" || serial != prev) {
+		g.Log.Warn("runner certificate is not the current one", "runner_id", id, "serial", serial, "peer", peerAddr(ctx))
+		return uuid.Nil, nil, status.Error(codes.PermissionDenied, "runner certificate superseded")
+	}
+	if err := g.checkRunnerSource(ctx, id, cidr); err != nil {
+		return uuid.Nil, nil, err
+	}
+	return id, cert, nil
+}
+
+// checkRunnerSource refuses a peer outside the runner's source network
+// (empty: anywhere) and records the refusal.
+func (g *Gateway) checkRunnerSource(ctx context.Context, runnerID uuid.UUID, cidr string) error {
+	if cidr == "" {
+		return nil
+	}
+	peer := peerAddr(ctx)
+	if peerInCIDR(peer, cidr) {
+		return nil
+	}
+	g.Log.Warn("runner refused: outside its allowed network", "runner_id", runnerID, "peer", peer, "source_cidr", cidr)
+	if _, err := g.DB.Exec(ctx, `INSERT INTO activity_log (actor_kind, action, object_type, object_id, details)
+		VALUES ('system', 'restore_runner.refused', 'restore_runner', $1, jsonb_build_object('peer', $2::text, 'source_cidr', $3::text))`,
+		runnerID.String(), peer, cidr); err != nil {
+		g.Log.Error("record runner refusal", "runner_id", runnerID, "err", err)
+	}
+	return status.Error(codes.PermissionDenied, "runner connected from outside its allowed network")
+}
+
+// peerInCIDR reports whether the host of peer ("host:port") is in cidr.
+// Anything that does not parse is outside.
+func peerInCIDR(peer, cidr string) bool {
+	prefix, err := netip.ParsePrefix(cidr)
+	if err != nil {
+		return false
+	}
+	host, _, err := net.SplitHostPort(peer)
+	if err != nil {
+		return false
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		return false
+	}
+	return prefix.Contains(ip.WithZone("").Unmap())
+}
+
+// ---------------------------------------------------------------- enroll and renew
+
+// revokeRunnerSerialsSQL revokes the runner's current and previous serials.
+const revokeRunnerSerialsSQL = `INSERT INTO revoked_certs (serial, runner_id)
+	SELECT s.serial, r.id FROM restore_runners r, LATERAL (VALUES (r.cert_serial), (r.prev_cert_serial)) AS s(serial)
+	WHERE r.id = $1 AND s.serial <> '' ON CONFLICT DO NOTHING`
+
+// Enroll exchanges a runner's one-time install token for its client
+// certificate. The token belongs to one pending runner, lasts until
+// token_expires_at, and is used once. A token used from outside the
+// runner's source network enrolls nothing and stays usable.
+func (r *runnerServer) Enroll(ctx context.Context, req *pb.RunnerEnrollRequest) (*pb.RunnerEnrollResponse, error) {
+	g := r.g
+	if req.BootstrapToken == "" || len(req.CsrDer) == 0 {
+		return nil, status.Error(codes.InvalidArgument, "bootstrap token and csr required")
+	}
+	tx, err := g.DB.Begin(ctx)
+	if err != nil {
+		return nil, status.Error(codes.Unavailable, "database unavailable")
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	// The row lock makes a second Enroll with the same token wait, then
+	// find the token gone.
+	var id uuid.UUID
+	var cidr string
+	err = tx.QueryRow(ctx, `SELECT id, COALESCE(source_cidr::text, '') FROM restore_runners
+		WHERE token_hash = $1 AND token_expires_at > now() AND status = 'pending' FOR UPDATE`,
+		HashToken(req.BootstrapToken)).Scan(&id, &cidr)
+	if errors.Is(err, pgx.ErrNoRows) {
+		g.Log.Warn("runner enroll rejected", "reason", "invalid or expired token", "peer", peerAddr(ctx))
+		return nil, status.Error(codes.PermissionDenied, "invalid or expired bootstrap token")
+	}
+	if err != nil {
+		return nil, status.Error(codes.Unavailable, "database error")
+	}
+	if err := g.checkRunnerSource(ctx, id, cidr); err != nil {
+		return nil, err
+	}
+	cert, err := g.CA.SignRunnerCSR(req.CsrDer, id.String(), pki.AgentCertValidity)
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+	serial := pki.SerialHex(cert.SerialNumber)
+	// A runner that enrolled before (its token was issued again) gets a
+	// new identity: the old one's certificates are revoked.
+	if _, err := tx.Exec(ctx, revokeRunnerSerialsSQL, id); err != nil {
+		return nil, status.Error(codes.Unavailable, "database error")
+	}
+	if _, err := tx.Exec(ctx, `UPDATE restore_runners SET cert_serial = $2, prev_cert_serial = '', cert_expires_at = $3,
+		token_hash = NULL, version = $4 WHERE id = $1`, id, serial, cert.NotAfter, req.RunnerVersion); err != nil {
+		return nil, status.Error(codes.Unavailable, "database error")
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO activity_log (actor_kind, action, object_type, object_id, details)
+		VALUES ('system', 'restore_runner.enrolled', 'restore_runner', $1, jsonb_build_object('cert_serial', $2::text, 'runner_version', $3::text))`,
+		id.String(), serial, req.RunnerVersion); err != nil {
+		return nil, status.Error(codes.Unavailable, "database error")
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, status.Error(codes.Unavailable, "database error")
+	}
+	// The identity was replaced: a stream of the old one goes.
+	g.DisconnectRunner(id)
+	g.Log.Info("runner enrolled", "runner_id", id, "serial", serial)
+	return &pb.RunnerEnrollResponse{RunnerId: id.String(), CertDer: cert.Raw, CaDer: g.CA.Cert.Raw}, nil
+}
+
+// RenewCert issues a new certificate for the authenticated runner. As for
+// the probe, only the new certificate may connect from then on, and the
+// one it replaced may retry the renewal until the runner connects with the
+// new one (a renewal whose answer was lost).
+func (r *runnerServer) RenewCert(ctx context.Context, req *pb.RenewCertRequest) (*pb.RenewCertResponse, error) {
+	g := r.g
+	runnerID, presented, err := g.checkRunnerIdentity(ctx, true)
+	if err != nil {
+		return nil, err
+	}
+	cert, err := g.CA.SignRunnerCSR(req.CsrDer, runnerID.String(), pki.AgentCertValidity)
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+	// Renewing with the current certificate makes it the previous one;
+	// renewing with the previous one keeps it so. The row is checked again
+	// here: a runner revoked, renewed or connected since it authenticated
+	// may find nothing to replace.
+	old := pki.SerialHex(presented.SerialNumber)
+	tag, err := g.DB.Exec(ctx, `UPDATE restore_runners SET
+		prev_cert_serial = CASE WHEN cert_serial = $4 THEN $4 ELSE prev_cert_serial END,
+		cert_serial = $2, cert_expires_at = $3
+		WHERE id = $1 AND status <> 'revoked'
+		  AND (cert_serial = $4 OR (prev_cert_serial <> '' AND prev_cert_serial = $4))`,
+		runnerID, pki.SerialHex(cert.SerialNumber), cert.NotAfter, old)
+	if err != nil {
+		return nil, status.Error(codes.Unavailable, "database error")
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, status.Error(codes.PermissionDenied, "runner revoked or certificate superseded")
+	}
+	g.Log.Info("runner certificate renewed", "runner_id", runnerID, "serial", pki.SerialHex(cert.SerialNumber), "replaced", old)
+	return &pb.RenewCertResponse{CertDer: cert.Raw}, nil
+}
+
+// RevokeRunner denies the runner's certificates (the current one and the
+// one it replaced) and drops its stream. Like Revoke it runs in the
+// caller's transaction, so the caller calls DisconnectRunner again after
+// commit: a runner reconnecting before the commit still sees the old state.
+func (g *Gateway) RevokeRunner(ctx context.Context, q store.Querier, runnerID uuid.UUID) error {
+	if _, err := q.Exec(ctx, revokeRunnerSerialsSQL, runnerID); err != nil {
+		return err
+	}
+	tag, err := q.Exec(ctx, `UPDATE restore_runners SET status = 'revoked', prev_cert_serial = '', token_hash = NULL
+		WHERE id = $1`, runnerID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return store.ErrNotFound
+	}
+	g.DisconnectRunner(runnerID)
+	return nil
+}
+
+// DisconnectRunner drops the runner's stream on this replica, and with it
+// the runner's tunnels.
+func (g *Gateway) DisconnectRunner(runnerID uuid.UUID) {
+	g.mu.Lock()
+	s := g.runners[runnerID]
+	g.mu.Unlock()
+	if s != nil {
+		s.cancel()
+	}
+}
+
+// RunnerConnected reports whether the runner has a ready stream on this
+// replica: StartRunnerServer, StopRunnerServer and DialRunner work here
+// only when true.
+func (g *Gateway) RunnerConnected(runnerID uuid.UUID) bool {
+	return g.readyRunner(runnerID) != nil
+}
+
+func (g *Gateway) readyRunner(runnerID uuid.UUID) *runnerSession {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if s := g.runners[runnerID]; s != nil && s.ready {
+		return s
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------- stream
+
+// Connect handles a runner's long-lived stream.
+func (r *runnerServer) Connect(stream pb.RunnerGateway_ConnectServer) error {
+	return r.g.runnerConnect(stream)
+}
+
+func (g *Gateway) runnerConnect(stream pb.RunnerGateway_ConnectServer) error {
+	runnerID, cert, err := g.checkRunnerIdentity(stream.Context(), false)
+	if err != nil {
+		return err
+	}
+	if h := g.testHooks.awaitingHello; h != nil {
+		h(pki.RoleRunner)
+	}
+	first, err := recvFirst(stream.Context(), g.helloTimeout, stream.Recv)
+	if err != nil {
+		return err
+	}
+	hello := first.GetHello()
+	if hello == nil {
+		return status.Error(codes.FailedPrecondition, "first message must be RunnerHello")
+	}
+	// The run passwords are sealed with DHKEM(X25519).
+	if _, err := ecdh.X25519().NewPublicKey(hello.HpkePublicKey); err != nil {
+		return status.Error(codes.InvalidArgument, "hpke_public_key must be a raw X25519 public key")
+	}
+	peer := peerAddr(stream.Context())
+	ctx, cancel := context.WithCancel(stream.Context())
+	defer cancel()
+	s := &runnerSession{runnerID: runnerID, serial: pki.SerialHex(cert.SerialNumber), peer: peer, publicKey: bytes.Clone(hello.HpkePublicKey),
+		ctx: ctx, cancel: cancel, stream: stream, seqLock: make(chan struct{}, 1), pending: map[string]*pendingTunnel{}}
+
+	// The stream attaches as a probe stream does: register it, not ready
+	// (DisconnectRunner sees it, StartRunnerServer and DialRunner do not);
+	// check the identity again in the statement that clears the previous
+	// serial; run the Connected hook; mark it ready. Unlike the agent, a
+	// second stream is refused and the first one kept: a copied
+	// certificate cannot take over a runner that is online.
+	g.mu.Lock()
+	if old := g.runners[runnerID]; old != nil {
+		g.mu.Unlock()
+		return g.refuseDuplicate(stream.Context(), runnerID, peer, old.peer)
+	}
+	g.runners[runnerID] = s
+	g.mu.Unlock()
+	defer func() {
+		g.mu.Lock()
+		if g.runners[runnerID] == s {
+			delete(g.runners, runnerID)
+		}
+		g.mu.Unlock()
+		g.Log.Info("runner disconnected", "runner_id", runnerID)
+	}()
+
+	// The runner holds the current certificate: the one it replaced may
+	// no longer renew.
+	var still uuid.UUID
+	err = g.DB.QueryRow(ctx, `UPDATE restore_runners SET prev_cert_serial = ''
+		WHERE id = $1 AND status <> 'revoked' AND cert_serial = $2
+		  AND NOT EXISTS (SELECT 1 FROM revoked_certs WHERE serial = $2)
+		RETURNING id`, runnerID, s.serial).Scan(&still)
+	if errors.Is(err, pgx.ErrNoRows) {
+		g.Log.Warn("runner revoked or replaced before it attached", "runner_id", runnerID)
+		return status.Error(codes.PermissionDenied, "runner revoked")
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			return status.Error(codes.Aborted, "session closed")
+		}
+		return status.Error(codes.Unavailable, "identity check failed")
+	}
+	if h := g.testHooks.attached; h != nil {
+		h(pki.RoleRunner)
+	}
+	if ctx.Err() != nil {
+		return status.Error(codes.Aborted, "session closed")
+	}
+	if g.RunnerHooks.Connected != nil {
+		if err := g.RunnerHooks.Connected(ctx, runnerID, hello, peer); err != nil {
+			if errors.Is(err, ErrRunnerAlreadyConnected) {
+				// Connected on another replica: unregister first, so
+				// the Duplicate hook does not see this stream.
+				g.mu.Lock()
+				if g.runners[runnerID] == s {
+					delete(g.runners, runnerID)
+				}
+				g.mu.Unlock()
+				return g.refuseDuplicate(stream.Context(), runnerID, peer, "")
+			}
+			g.Log.Error("runner connect hook", "runner_id", runnerID, "err", err)
+			return status.Error(codes.Unavailable, "server error")
+		}
+	}
+
+	// Ready, with the first ReconcileList sent before any StartServer.
+	if err := s.lockSeq(ctx); err != nil {
+		return status.Error(codes.Aborted, "session closed")
+	}
+	g.mu.Lock()
+	if ctx.Err() != nil {
+		g.mu.Unlock()
+		s.unlockSeq()
+		return status.Error(codes.Aborted, "session closed")
+	}
+	s.ready = true
+	g.mu.Unlock()
+	err = g.reconcileLocked(ctx, s)
+	s.unlockSeq()
+	if err != nil {
+		g.Log.Error("runner reconcile list", "runner_id", runnerID, "err", err)
+		return status.Error(codes.Unavailable, "server error")
+	}
+	g.Log.Info("runner connected", "runner_id", runnerID, "peer", peer, "runner_version", runnerwire.Clip(hello.Version))
+
+	go g.runnerTickers(s)
+	return g.runnerReceive(s)
+}
+
+// refuseDuplicate refuses a second stream of a runner, whose first stream
+// (at existingPeer, "" when on another replica) is kept. The caller does
+// not hold g.mu.
+func (g *Gateway) refuseDuplicate(ctx context.Context, runnerID uuid.UUID, refusedPeer, existingPeer string) error {
+	g.Log.Warn("runner refused: already connected", "runner_id", runnerID, "peer", refusedPeer, "existing_peer", existingPeer)
+	if g.RunnerHooks.Duplicate != nil {
+		g.RunnerHooks.Duplicate(ctx, runnerID, refusedPeer, existingPeer)
+	}
+	return status.Error(codes.AlreadyExists, "this runner is already connected")
+}
+
+// reconcileLocked sends the runner the list of runs to keep. The caller
+// holds s.seqLock. The seq is taken before the runs are read: a StartServer
+// for a run not yet in the list gets a later seq, so the runner keeps it.
+func (g *Gateway) reconcileLocked(ctx context.Context, s *runnerSession) error {
+	seq := s.nextSeq()
+	runs := []string{}
+	if h := g.RunnerHooks.RunningRuns; h != nil {
+		var err error
+		if runs, err = h(ctx, s.runnerID); err != nil {
+			return err
+		}
+	}
+	return s.send(&pb.ServerRunnerMessage{Msg: &pb.ServerRunnerMessage_Reconcile{Reconcile: &pb.ReconcileList{Seq: seq, RunIds: runs}}})
+}
+
+// runnerTickers pings the runner and sends it a fresh ReconcileList
+// periodically, until the stream ends. A failed send ends the stream.
+func (g *Gateway) runnerTickers(s *runnerSession) {
+	ping := time.NewTicker(g.runnerPing)
+	defer ping.Stop()
+	reconcile := time.NewTicker(g.runnerReconcile)
+	defer reconcile.Stop()
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case now := <-ping.C:
+			if err := s.send(&pb.ServerRunnerMessage{Msg: &pb.ServerRunnerMessage_Ping{Ping: &pb.Ping{UnixNano: now.UnixNano()}}}); err != nil {
+				s.cancel()
+				return
+			}
+		case <-reconcile.C:
+			if err := s.lockSeq(s.ctx); err != nil {
+				return
+			}
+			err := g.reconcileLocked(s.ctx, s)
+			s.unlockSeq()
+			if err != nil && s.ctx.Err() == nil {
+				// The next tick tries again; the runner keeps what it has.
+				g.Log.Error("runner reconcile list", "runner_id", s.runnerID, "err", err)
+			}
+		}
+	}
+}
+
+// runnerReceive reads the runner's messages until the stream ends. A
+// watchdog closes the stream after OfflineAfter of silence, as for the
+// agent.
+func (g *Gateway) runnerReceive(s *runnerSession) error {
+	ctx := s.ctx
+	msgs := make(chan *pb.RunnerMessage)
+	recvErr := make(chan error, 1)
+	go func() {
+		for {
+			m, err := s.stream.Recv()
+			if err != nil {
+				recvErr <- err
+				return
+			}
+			select {
+			case msgs <- m:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	var lastSeenWrite time.Time
+	idle := time.NewTimer(OfflineAfter)
+	defer idle.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return status.Error(codes.Aborted, "session closed")
+		case err := <-recvErr:
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
+		case <-idle.C:
+			g.Log.Warn("runner silent, dropping stream", "runner_id", s.runnerID)
+			return status.Error(codes.DeadlineExceeded, "no traffic")
+		case m := <-msgs:
+			idle.Reset(OfflineAfter)
+			if g.RunnerHooks.Seen != nil && time.Since(lastSeenWrite) > PingInterval/2 {
+				lastSeenWrite = time.Now()
+				g.RunnerHooks.Seen(ctx, s.runnerID, s.serial)
+			}
+			g.runnerDispatch(ctx, s, m)
+		}
+	}
+}
+
+func (g *Gateway) runnerDispatch(ctx context.Context, s *runnerSession, m *pb.RunnerMessage) {
+	id := s.runnerID
+	h := g.RunnerHooks
+	switch v := m.Msg.(type) {
+	case *pb.RunnerMessage_Capacity:
+		// A runner cannot make the server write its row more often.
+		if v.Capacity == nil || !s.lastCapacity.IsZero() && time.Since(s.lastCapacity) < CapacityEvery {
+			return
+		}
+		s.lastCapacity = time.Now()
+		if h.Capacity != nil {
+			h.Capacity(ctx, id, v.Capacity)
+		}
+	case *pb.RunnerMessage_Ready:
+		if h.Ready != nil && v.Ready != nil {
+			h.Ready(ctx, id, v.Ready)
+		}
+	case *pb.RunnerMessage_Failed:
+		if h.Failed != nil && v.Failed != nil {
+			h.Failed(ctx, id, v.Failed)
+		}
+	case *pb.RunnerMessage_Removed:
+		if h.Removed != nil && v.Removed != nil {
+			h.Removed(ctx, id, v.Removed)
+		}
+	case *pb.RunnerMessage_TunnelRejected:
+		if v.TunnelRejected == nil {
+			return
+		}
+		reason := runnerwire.Clip(v.TunnelRejected.Reason)
+		s.rejectTunnel(v.TunnelRejected.TunnelId, reason)
+		g.Log.Warn("tunnel rejected by runner", "runner_id", id, "tunnel_id", runnerwire.Clip(v.TunnelRejected.TunnelId), "reason", reason)
+	case *pb.RunnerMessage_TunnelAccepted, *pb.RunnerMessage_Pong, *pb.RunnerMessage_Hello:
+		// The Tunnel RPC attaches a tunnel; a later hello changes nothing.
+	}
+}

@@ -1,0 +1,17 @@
+<clickhouse>
+    <users>
+        <olympos_admin>
+            <password_sha256_hex>{{.PasswordSHA256Hex}}</password_sha256_hex>
+            <networks>
+                <ip>::1</ip>
+                <ip>127.0.0.1</ip>
+            </networks>
+            <profile>default</profile>
+            <quota>default</quota>
+            <access_management>1</access_management>
+        </olympos_admin>
+        <!-- The image's default user has no password; the relay connects
+             from 127.0.0.1, so it would let anyone in. -->
+        <default remove="remove"/>
+    </users>
+</clickhouse>

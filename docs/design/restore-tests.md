@@ -1,7 +1,7 @@
 # Restore tests: restore a job's latest backup into a throwaway server on a schedule
 
 Status: **approved** by the owner on 2026-12-09, with the recommended answers to the three questions
-(decisions 7 to 9). RT0 of issue #182; RT1 is next.
+(decisions 7 to 9). RT0 of issue #182. RT1 (the runner) is implemented; RT2 (the tests) is next.
 Mockups: [restore-tests.html](restore-tests.html).
 
 **Revised on 2026-12-09.** The owner changed the direction:
@@ -12,6 +12,52 @@ Mockups: [restore-tests.html](restore-tests.html).
 
 An independent review of this version against the code shaped the container isolation, the protocol, the
 limits and the security section.
+
+## Changes during implementation (RT1)
+
+RT1 of #182 built the runner, its enrollment and its server side (not the tests). What changed from this design,
+decided while building it and tested in a lab VM:
+
+1. **The CA is delivered whole, not pinned by its hash.** The install command carries `--ca <base64 PEM>`, as
+   an agent gets its CA. A SHA-256 pin would need the gateway to send its CA in the TLS chain, and a gateway
+   with its own `gateway.tlsCertFile` does not. The mockup's command is updated.
+2. **The disk bound is an XFS project quota on Docker's data root, not a loop-file volume.** Docker's local
+   driver refuses `o=loop` (`loop: invalid argument`), so the runner cannot mount a file per run. Docker's data
+   root must be on XFS mounted with `pquota`, and a run's volume is made with `--opt size=<bytes>`. Every
+   volume name is unique and never reused (`olympos-test-<run id>`): Docker silently applies no quota to a name
+   it has seen. The runner self-tests the quota (a 64 MiB volume, 128 MiB written, expecting a failure) in the
+   background from its start, so that a reconnect never waits for it: the hello says `quota_ok` false until the
+   test passed, and a capacity report carries the result when it ends and every minute. A test that could not
+   finish is tried again every 15 minutes. The runner refuses a start without it (`docker_no_quota`). The same quotas bound the
+   database container's writable layer (`StorageOpt size`, `limits.rootfsBytes`, 2 GiB by default), and both
+   containers log through Docker's `local` driver (3 files of 10 MB); ClickHouse logs to the console only.
+   `e2fsprogs` is no prerequisite; the package depends on `acl` for the run directories' ACLs.
+3. **Enrollment runs as the runner's user.** `sudo -u olympos-runner olympos-runner enroll …`; the command
+   refuses root, so the identity is never owned by root.
+4. **A token can be re-issued.** `POST /api/v1/restore-runners/{id}/token` gives a pending runner a new install
+   token (the old one stops working), because the design had no way to recover from an expired one.
+5. **The runner package is opt-in** (`OLYMPOS_PACKAGE_RUNNER=1 ./scripts/package.sh`), because the release
+   workflow's packages job assumes one `.deb` per architecture. Releases carry no runner package until the owner
+   changes the workflow.
+6. **Pids limits per engine:** 4096 for ClickHouse (it starts many threads), 512 for PostgreSQL.
+7. **The admin password is enforced inside the container**: PostgreSQL with `scram-sha-256` for every
+   connection, ClickHouse with its `default` user removed.
+8. **One stream per runner is enforced across server instances**, through the database: a stream claims the
+   runner's row and refreshes it with its traffic, and a claim that nobody refreshed for 35 seconds can be taken
+   over.
+
+**Before RT2 starts** (the restore tests themselves), these must hold; RT1 left them open on purpose:
+
+- **Install the gateway's `RunningRuns` hook.** Until then every `ReconcileList` is empty, and a runner removes
+  every run it has at each list (at each connection and every 15 minutes), including the ones a test just
+  started.
+- **The server books runner capacity from its own estimates.** What a runner reports (free disk, memory) is
+  only a hint, and a compromised runner can lie about it; placement and the caps (`cap_disk_bytes`,
+  `cap_memory_bytes`) use the server's record of the runs it started.
+- **The `Ready`, `Failed` and `Removed` hooks check run ownership.** The run id comes from the runner: a hook
+  acts only on a run that the server started on that runner.
+
+User documentation: [Installing a restore runner](../install-runner.md).
 
 ## Intent
 

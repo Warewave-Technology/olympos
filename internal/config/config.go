@@ -190,6 +190,15 @@ type Server struct {
 
 	Synthetic Synthetic `yaml:"synthetic"`
 
+	// RestoreRunners: the restore runners' alert debounce
+	// (docs/design/restore-tests.md).
+	RestoreRunners struct {
+		// OfflineAlertAfter: restore_runner.offline fires after a runner
+		// has been offline this long (default 5m). One
+		// restore_runner.online follows when it comes back.
+		OfflineAlertAfter time.Duration `yaml:"offlineAlertAfter"`
+	} `yaml:"restoreRunners"`
+
 	// Reports: scheduled reports (docs/design/scheduled-reports.md).
 	Reports struct {
 		// TypstBin renders the report PDFs (default "typst" on PATH; the
@@ -541,6 +550,9 @@ func (c *Server) defaults() {
 		c.Security.SystemNamespaces = []string{"kube-system", "kube-public", "kube-node-lease", "olympos-system", "olympos-bench"}
 	}
 	c.Synthetic.defaults()
+	if c.RestoreRunners.OfflineAlertAfter == 0 {
+		c.RestoreRunners.OfflineAlertAfter = 5 * time.Minute
+	}
 }
 
 // ProxyHops is listen.trustedProxyHops. By default one proxy or ingress is
@@ -578,6 +590,9 @@ func (c *Server) Validate() error {
 	}
 	if c.Reports.MaxDefinitions < 1 || c.Reports.MaxDefinitionsPerOwner < 1 || c.Reports.MaxDefinitionsPerOwner > c.Reports.MaxDefinitions {
 		errs = append(errs, "reports.maxDefinitions and reports.maxDefinitionsPerOwner must be positive, the second at most the first")
+	}
+	if c.RestoreRunners.OfflineAlertAfter < 0 {
+		errs = append(errs, "restoreRunners.offlineAlertAfter must not be negative")
 	}
 	if c.Ingest.MaxRunDuration < 0 {
 		errs = append(errs, "ingest.maxRunDuration must be positive")

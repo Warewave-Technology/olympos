@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/Warewave-Technology/olympos/internal/testutil"
 )
 
@@ -16,11 +18,11 @@ func TestInstanceGuard(t *testing.T) {
 	db := testutil.DB(t)
 	ctx := context.Background()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	first, err := newInstanceGuard(ctx, db, log, false)
+	first, err := newInstanceGuard(ctx, db, log, uuid.New(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := newInstanceGuard(ctx, db, log, false)
+	second, err := newInstanceGuard(ctx, db, log, uuid.New(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,7 +32,7 @@ func TestInstanceGuard(t *testing.T) {
 	if r := second.Ready(); r == nil || !strings.Contains(r.Error(), "single instance") {
 		t.Fatalf("newer instance must not be ready: %v", r)
 	}
-	multi, err := newInstanceGuard(ctx, db, log, true)
+	multi, err := newInstanceGuard(ctx, db, log, uuid.New(), true)
 	if err != nil || multi.Ready() != nil {
 		t.Fatalf("multiReplica: %v %v", err, multi.Ready())
 	}

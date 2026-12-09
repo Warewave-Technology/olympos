@@ -350,6 +350,16 @@ refused.
 
 Test runs are kept for 7 days and alerts forever; neither is configurable.
 
+### `restoreRunners`
+
+[Restore runners](install-runner.md): VMs that run the throwaway servers of restore tests. Zero or unset uses the
+default; a negative value is refused. The runner process has its own file, `/etc/olympos-runner/runner.yaml`
+(every key is in [Installing a restore runner](install-runner.md#5-runneryaml)); this table is the server's side.
+
+| Key | Type | Default | Required | Description |
+|---|---|---|---|---|
+| `restoreRunners.offlineAlertAfter` | duration | `5m` | no | `restore_runner.offline` fires after a runner has been offline this long; one `restore_runner.online` follows when it is back. A runner counts as offline after 60 seconds without traffic. |
+
 ### `reports`
 
 [Scheduled reports](design/scheduled-reports.md) (v0.6).

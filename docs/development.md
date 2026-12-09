@@ -54,6 +54,13 @@ The report PDF tests (`internal/reports`) run the pinned Typst of `deploy/tools.
 directory (`~/.cache/olympos-test` on Linux), checksum-verified. Without the network they skip, except in CI
 (`$CI` set), where they fail.
 
+Pinned versions have their own checks. `scripts/check-tool-versions.sh` keeps `deploy/tools.env` and the server
+image in sync. `scripts/check-runner-images.sh` checks `deploy/runner-images.env`, the images a restore runner runs by
+default: one per supported line, each pinned by the digest of its multi-arch index
+(`docker buildx imagetools inspect <tag>`). It also checks that the copy the server embeds,
+`internal/restorerunner/runner_images.env`, is byte-identical; `TestEmbeddedImagesMatchDeploy` checks the copy in
+`go test` too. To move a line to a newer image, change both files.
+
 `internal/testutil.DB(t)` creates a fresh migrated database per test. `internal/apitest` starts the full HTTP
 API with dev login: `e := apitest.New(t, apitest.Options{Modules: ...}); c := e.Login(e.Principal("ada", "Member", "operator@env=prod"))`.
 `e.LogBuf` holds redacted logs for canary-secret checks.

@@ -48,6 +48,8 @@ property. The SPEC (§0, §18) is normative; this is the rationale and the map t
    ([below](#synthetic-monitoring-credentials-in-the-cluster)). Third exception (SPEC §0's second): a native ClickHouse backup
    or restore gives ClickHouse a credential of its own, for that run's prefix of the ingest endpoint only,
    short-lived and never a storage credential ([below](#native-clickhouse-backups-the-ingest-endpoint)).
+   Fourth exception (SPEC §0's third): a restore runner receives the admin password of each throwaway server it
+   starts, sealed per run ([below](#restore-runners-production-data-on-a-vm-with-docker)).
    The agent still never receives one.
 2. **Server ↛ arbitrary hosts in a cluster.** `OpenTunnel` carries a `target_id`, never `host:port`.
    The agent looks it up in its *own* discovered set (annotated Services) and refuses anything else.
@@ -331,6 +333,124 @@ A probe makes requests from inside the cluster network, so where it may go is bo
 - The chart renders `olympos-probe-identity` with what is in it on every upgrade, so the probe's key ends up
   in the Helm release history; `helm rollback` or a GitOps renderer without `lookup` can overwrite the
   Secret. The agent's Secret has the same limitations.
+
+## Restore runners: production data on a VM with Docker
+
+A [restore runner](install-runner.md) is a VM next to the Olympos server where a throwaway database receives a
+restored backup. Restore tests are built on it. It is the first place outside a customer's cluster and the
+server where **production data is written to a disk** that Olympos does not run, so it has its own section.
+SPEC §0 principle 1 gets one more documented exception (the fourth in the list of
+[Trust boundaries](#trust-boundaries), SPEC §0's third): Olympos gives a runner the admin password of each
+throwaway server it starts, sealed per run, and, for a native ClickHouse restore, the CA of the ingest endpoint.
+The container of a native ClickHouse restore holds that run's short-lived ingest credential (the second
+exception's credential, minted per run, scoped to the run and revoked when it ends). A runner never holds a
+storage credential, a cluster credential or a Key Vault credential.
+
+- **Only an admin adds a runner** (global scope), revokes it, deletes it or approves an image. Adding one
+  creates a one-time install token (`olyr_` and 32 random bytes; only its hash is stored; it works once and
+  expires in an hour; the runner reads it from standard input, never from the command line). The runner
+  enrolls with an ECDSA P-256 key made on the VM and gets a certificate with CN `runner/<uuid>`, valid 30 days,
+  renewed at two thirds of its life. The install command carries the internal CA whole, and the runner sends
+  the token only to a server that CA vouches for.
+- **Only the current certificate connects**; the previous one may only retry its renewal, as for agents and
+  probes. A runner has **one stream**: a second `Connect` is refused and the first kept, so a copied
+  certificate cannot take over a runner that is online. This holds across server instances, through the
+  database: a stream claims its runner's row and refreshes it with its traffic, and a claim that nobody
+  refreshed for 35 seconds can be taken over. A second connection from another host raises
+  `restore_runner.duplicate_connection` (at most once per 30 minutes per runner).
+- **An optional source CIDR** per runner: its certificate is accepted at enrollment and at connection only from
+  that range. **Revoking** denies the runner's certificates and drops its stream. A revoke or a change of the
+  source CIDR clears the stream's claim, and the server instance that holds the stream drops it at the
+  runner's next message: within about one ping (15 seconds) on every instance.
+- **The admin password is sealed per run, per connection.** The runner makes an HPKE key pair (RFC 9180,
+  DHKEM(X25519), HKDF-SHA256, AES-256-GCM) for each stream, in memory only, and sends the public key in its
+  hello. The server seals each run's password to that key with the run and the runner as associated data. A
+  password cannot be opened by another runner, by the same runner on another stream, or replayed for another
+  run. The password reaches the container only as a file (`POSTGRES_PASSWORD_FILE`, or the ClickHouse users file
+  with a SHA-256 of it), never in an environment variable or the command line, and the runner clears its copy
+  once the files are written. It never appears in a log or a message: `ServerFailed` and `ServerRemoved` carry a
+  code from a fixed list, never a container log line.
+- **The admin password is enforced inside the container.** PostgreSQL runs with `scram-sha-256` for every
+  connection and no trust or peer rule, and ClickHouse runs with its `default` user removed and only the
+  run's admin user. Another process that reaches the database, in or out of the container, needs the password.
+- **The container is isolated.** The database container has **no network** (`--network none`, only the
+  loopback), all capabilities dropped except the five its entrypoint needs (`CHOWN`, `SETUID`, `SETGID`,
+  `DAC_OVERRIDE`, `FOWNER`), `no-new-privileges`, Docker's default seccomp profile, a pids limit (512 for
+  PostgreSQL, 4096 for ClickHouse), a `noexec` tmpfs for `/tmp`, memory and CPU limits from the request (at most
+  75% of the VM's by default, `limits.share`), no Docker socket, and no host path except its volume and its
+  secrets directory (read-only). **User namespace remapping** is required: the runner refuses to start a server
+  unless Docker reports `name=userns` (`docker_not_isolated`), so the container's root is an unprivileged user
+  on the VM. **The disk is bounded** by XFS project quotas on Docker's data root: the run's volume has the
+  run's disk limit, the database container's writable layer (what it writes outside the volume) has
+  `limits.rootfsBytes` of `runner.yaml` (2 GiB by default), and both containers log through Docker's `local`
+  driver, at most 3 files of 10 MB each (ClickHouse logs to the console only). The runner proves the volume
+  quota with a self-test before it takes a run (`docker_no_quota`). The only way into the database is the **relay**, a
+  second container in the same network namespace with no capabilities, a read-only root and no mount but the
+  runner binary (read-only) and the run's socket directory: it passes the bytes of Olympos's tunnel to the database over a Unix socket whose directory only
+  the runner and the remapped container root can enter. Images are pulled **by digest**.
+- **Cleanup is verified, not assumed.** A run is removed (relay, database, volume, directory) when it ends,
+  fails or is stopped. Its containers and its volume carry the run's labels, and its directory stays until the
+  containers and the volume are gone, so a removal that failed is found and tried again. After a restart of the
+  runner or the server, and every 15 minutes, a **reconcile list** from the server says which runs still exist;
+  the runner removes the others, and removes nothing before the list arrives. A run
+  that could not be removed is reported to Olympos (`remove_failed`), and Olympos will list it as a pending
+  cleanup on the runner's row once restore tests use runners.
+
+### What a stolen or compromised runner can do
+
+A runner holds, while a test runs, **the restored production data** of that run on its disk and in its
+database's memory, and the run's admin password. Whoever controls the VM, or the `olympos-runner` user, or
+the Docker socket, can read both: the VM's root, or the `docker` group, is the whole of it. From the runner's
+identity alone (a stolen `identity.pem`):
+
+- It can **connect as that runner** while the real one is offline, and then **receive tests**: the sealed
+  passwords and the data Olympos restores into the throwaway servers it reports. A runner that is online keeps
+  its stream, so a copy is refused and alerted.
+- It can **lie**: about its capacity, about a server being removed, and about the data in it. A restore test's
+  **result is only as trustworthy as the runner that reports it**. A compromised runner can report a
+  restore that never happened, or hide one that failed. Treat a runner as part of the trust zone of your
+  backups, not as an independent witness.
+- It **cannot** reach another runner's runs, any cluster, the backup storage, Key Vault or Olympos's database,
+  and holds no credential that does. It cannot choose what Olympos restores into it.
+
+### Mitigations
+
+- **A VM of its own, with nothing else on it.** The same VM must not carry other workloads or users: Docker access
+  is root on it. Give it an **encrypted data disk**, and delete the VM (and its disk) when you retire it.
+- **Network**: outbound only, to the gateway, the ingest endpoint (native ClickHouse only) and the image
+  registry; no inbound port ([Installing a restore runner](install-runner.md#network)). The restored servers
+  have no network at all.
+- **Short-lived identity**: certificates last 30 days, only the current one connects, and a **revoke** ends it
+  within about one ping (15 seconds), on whichever server instance holds the stream. A runner offline for more
+  than 30 days must be added again.
+- **Source CIDR**, if the VM's network is fixed: a stolen identity file is useless elsewhere.
+- **Alerts**: `restore_runner.offline`, `restore_runner.online` and `restore_runner.duplicate_connection` go to
+  the channels that get `backup.failed` ([Findings and events](findings-and-events.md)).
+- **Every change is audited**: adding, changing, revoking and deleting a runner, new install tokens, and image
+  approvals and removals are in the activity log (`restore_runner.*`, `restore_runner_image.*`).
+
+### Residual risks
+
+- **A compromised runner reads the restored data and its password**, as above. The run's data is production
+  data: the runner's disk and memory are in the scope of your data protection rules, and the runner's own removal
+  of a run is no protection against a compromised VM.
+- **A runner can lie about its results** (see above). Restore tests prove that a backup restores on an honest
+  runner; they do not prove anything against a compromised one.
+- **The Docker socket is root on the VM.** The `olympos-runner` user is in the `docker` group by design. A
+  compromise of the runner process is a compromise of the VM, and a container escape would reach the data
+  of the other runs on it. User namespace remapping, the dropped capabilities and the default seccomp profile
+  make an escape harder; they do not remove the kernel from the trusted base.
+- **A native ClickHouse run's container holds its run's ingest credential** and the ingest endpoint's CA, and
+  can read that run's prefix of the ingest endpoint while the run lasts. The credential is
+  scoped and revoked when the run ends; a run's container has no other network, so it reaches the endpoint only
+  through the runner's relay.
+- **An approved image is code that runs next to production data.** Only an admin approves one, by digest, and
+  Olympos's own list is pinned in the repository; the image is not scanned.
+- **The disk quota depends on Docker's behaviour.** The runner's self-test checks it on each start of the
+  process, not on each run, and a Docker daemon that was changed afterwards is not noticed until the next start;
+  a volume is never created under a name that was used before, which would silently have no quota.
+- **Restore tests are not built yet.** Nothing starts a server on a runner by itself in this release, so a
+  runner holds no production data until restore tests use it.
 
 ## Runtime detection: a privileged sensor per node (v0.5)
 
@@ -742,5 +862,8 @@ The files that decide this are on `scripts/security-model-paths.sh`.
 - **Report delivery** puts an SMTP credential on the server and sends aggregate report data to people with no
   Olympos login: a compromised server can email it to the allowed recipient domains and post it to the bot's Slack
   channels ([Delivery](#delivery-by-email-and-slack-milestone-g)).
+- **A restore runner** is a VM with Docker that holds restored production data while a test runs, and whose
+  Docker access is root on it; a compromised one can read that data and lie about its results
+  ([Restore runners](#restore-runners-production-data-on-a-vm-with-docker)); admin-only, on a VM of its own.
 - Dev mode (local key vault, dev login) must never be enabled in production; the server logs a loud
   warning and the config validator refuses `keyVault.provider=local` without it.

@@ -6,6 +6,27 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Restore runners, the foundation of [restore tests](docs/design/restore-tests.md) (#182): *Settings › Restore
+  runners* adds a VM with Docker that starts a throwaway PostgreSQL or ClickHouse server on request and removes
+  it afterwards. The runner (`olympos-runner`) only dials out to the gateway, with an identity of its own, and
+  refuses to start a server unless Docker remaps users (`userns-remap`) and its data root is on XFS with
+  `pquota`, which bounds each run's disk: the run's volume by its disk limit, the database container's writable
+  layer by the new `runner.yaml` key `limits.rootfsBytes` (2 GiB by default), and both containers' logs by
+  Docker's `local` driver (3 files of 10 MB). A restored server has no network, the admin password is sealed to the
+  runner's stream and enforced inside the container, and only an admin may add, revoke or delete a runner or
+  approve an image. New events `restore_runner.offline`, `restore_runner.online` and
+  `restore_runner.duplicate_connection`, the setting `restoreRunners.offlineAlertAfter` and the endpoints under
+  `/api/v1/restore-runners`. Scheduling restore tests and their results come next. The runner package is not in
+  the releases yet; build it with `OLYMPOS_PACKAGE_RUNNER=1 ./scripts/package.sh`. See
+  [Installing a restore runner](docs/install-runner.md) and the new
+  [security model](docs/security-model.md#restore-runners-production-data-on-a-vm-with-docker) section.
+
+### Upgrade notes
+- Migration 00043 adds the restore runner tables; nothing else to do. With no runner added, nothing changes. The
+  upgrade routes `restore_runner.offline` and `restore_runner.duplicate_connection` to every channel that
+  already gets `backup.failed`.
+
 ## [0.6.3] - 2026-12-08
 
 The ClickHouse backup of v0.6.2 ran out of memory again in the field, on a later partition: the server's total

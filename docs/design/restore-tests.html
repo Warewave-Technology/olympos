@@ -129,11 +129,10 @@ a{color:#83a598}a:hover{color:#8ec07c}
 </div>
 <div class="note warn"><div class="note-title">The runner holds production data while a test runs</div>Use a VM that runs nothing else, with Docker in <span class="mono">userns-remap</span> mode: Docker access is root on that VM. Every test's server and data are removed after the test. <a href="#">Installing a runner</a> lists the network rules.</div>
 <div>
-<label class="lbl">On the VM (Docker Engine installed), as root</label>
-<pre class="mono" style="margin: 0; padding: 14px 16px; background: #1d2021; border: 1px solid #3c3836; border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6">apt install ./olympos-runner_0.7.0-1_amd64.deb
-olympos-runner enroll --server olympos.contoso.com:8443 \
-  --ca-sha256 6f1d3c…e29a &lt;&lt;&lt; 'ort_9F2c…kQ7'</pre>
-<div class="hint">The runner refuses a server whose CA does not match the hash. The token is read from standard input, works once and expires at 11:42. The runner appears here as Online when it connects.</div>
+<label class="lbl">On the VM (Docker Engine installed)</label>
+<pre class="mono" style="margin: 0; padding: 14px 16px; background: #1d2021; border: 1px solid #3c3836; border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6">apt install ./olympos-runner_0.7.0-1_$(dpkg --print-architecture).deb
+sudo -u olympos-runner olympos-runner enroll --server olympos.contoso.com:8443 --ca LS0tLS1CRUdJTi…S0tLQo= &lt;&lt;&lt; 'olyr_9F2c…kQ7'</pre>
+<div class="hint">The runner refuses a server whose CA does not match. The token is read from standard input, works once and expires at 11:42. The runner appears here as Online when it connects.</div>
 </div>
 <div style="display: flex; justify-content: flex-end"><button class="btn">Done</button></div>
 </section>

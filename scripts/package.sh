@@ -46,4 +46,26 @@ cp LICENSE docs/install-systemd.md docs/restore-olympos.md "$stage/$name/"
 mkdir -p "$stage/$name/fonts" && cp internal/reports/fonts/OFL-*.txt "$stage/$name/fonts/"
 tar -C "$stage" -czf "dist/$name.tar.gz" "$name"
 rm -rf "$stage"
+# The restore runner (opt-in: the release workflow expects one .deb per arch,
+# see RELEASE-WORKFLOW-RUNNER.patch). Static, because its relay runs inside
+# the database images.
+if [ "${OLYMPOS_PACKAGE_RUNNER:-}" = 1 ]; then
+  CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath \
+    -ldflags "-s -w -X github.com/Warewave-Technology/olympos/internal/runner.Version=v$version" \
+    -o "dist/linux_$arch/olympos-runner" ./cmd/olympos-runner
+  cfg=$(mktemp)
+  sed "s/\${ARCH}/$arch/g" deploy/runner/nfpm.yaml > "$cfg"
+  for p in deb rpm; do
+    VERSION=$base PRERELEASE=$pre ARCH=$arch $NFPM pkg -f "$cfg" -p "$p" -t dist/
+  done
+  rm -f "$cfg"
+  name=olympos-runner_${version}_linux_${arch}
+  stage=$(mktemp -d)
+  mkdir -p "$stage/$name/systemd"
+  cp "dist/linux_$arch/olympos-runner" "$stage/$name/"
+  cp deploy/runner/olympos-runner.service deploy/runner/runner.yaml deploy/runner/sysusers.conf deploy/runner/tmpfiles.conf "$stage/$name/systemd/"
+  cp LICENSE docs/install-runner.md "$stage/$name/"
+  tar -C "$stage" -czf "dist/$name.tar.gz" "$name"
+  rm -rf "$stage"
+fi
 ls -l dist/*"$version"* 2>/dev/null || ls -l dist

@@ -10,7 +10,7 @@ This document is the source of truth for the implementation. Where it says **MUS
 
 ## 0. Principles (read first)
 
-1. **Credentials never enter the cluster.** All work that needs a credential (backups, Vault operations, image scans) runs on the **server**. The agent is discovery + a constrained tunnel. **Documented exception (v0.3):** synthetic monitoring sends the credentials a scenario uses to that cluster's probe, sealed per run to the probe's connection, used in memory and only toward the credential's bound hosts (§4.6, `docs/security-model.md`, `docs/spec-changes.md` #21). **Second documented exception (v0.4):** a native ClickHouse backup or restore gives ClickHouse a credential of its own for that run: minted per run, held in the server's memory only, scoped to the run's prefix of the server's ingest endpoint (write for a backup, plus reading its base chain; read for a restore), revoked when the run ends; it is never a storage credential (§10.2, §10.4, `docs/spec-changes.md` #27). The agent never receives one.
+1. **Credentials never enter the cluster.** All work that needs a credential (backups, Vault operations, image scans) runs on the **server**. The agent is discovery + a constrained tunnel. **Documented exception (v0.3):** synthetic monitoring sends the credentials a scenario uses to that cluster's probe, sealed per run to the probe's connection, used in memory and only toward the credential's bound hosts (§4.6, `docs/security-model.md`, `docs/spec-changes.md` #21). **Second documented exception (v0.4):** a native ClickHouse backup or restore gives ClickHouse a credential of its own for that run: minted per run, held in the server's memory only, scoped to the run's prefix of the server's ingest endpoint (write for a backup, plus reading its base chain; read for a restore), revoked when the run ends; it is never a storage credential (§10.2, §10.4, `docs/spec-changes.md` #27). The agent never receives one. **Third documented exception (v0.7):** a restore runner (§4.7), a VM with Docker that Olympos starts throwaway database servers on, receives the admin password of each server, sealed per run to the runner's stream and used only as a file inside that run's container; for a native ClickHouse restore, that container also holds the run's ingest credential as the second exception defines it. A runner never receives a storage, Vault, cluster or job credential (`docs/security-model.md`, `docs/spec-changes.md` #44).
 2. **The agent is a narrow, boring component.** Distroless, no shell, read-only RBAC, no Secret access except its own identity Secret and the opt-in Secret inventory (metadata only, F3; off by default; `list` on `secrets` would let a stolen agent token read values), no listening port. It only dials out. With opt-in runtime detection (v0.5, §13.7) its only addition is a Role in the runtime namespace to read the Falco pods' logs; nothing cluster-wide and no write.
 3. **The agent only tunnels to targets it discovered itself.** The server can never ask for an arbitrary `host:port`.
 4. **Secret values are never shown in the UI.** Users see keys, never values; values can only be replaced, through maker/checker approval.
@@ -45,6 +45,9 @@ This document is the source of truth for the implementation. Where it says **MUS
    │   ├─ read-only API proxy│                         │
    │   └─ kube-bench runner  │  (opt-in)               │
    └─────────────────────────┴─────────────────────────┘
+
+   restore runner VM (v0.7, §4.7)  ── dials the same gateway, mTLS
+    └─ olympos-runner + Docker: throwaway database servers, no network
 ```
 
 ### 1.1 Stack (suggested unless marked MUST)
@@ -268,6 +271,15 @@ The design and its decisions are in `docs/design/synthetic-monitoring.md`; the u
 - **Credentials** (the §0 exception): stored like backup credentials; sealed per run with HPKE (RFC 9180, DHKEM(X25519)) to a key pair the probe makes for each connection, with the run and cluster ids as AAD; attached only to the credential's bound hosts and removed on a redirect elsewhere; zeroed after the run. Values extracted from a credentialed exchange may only go to the bound hosts. The probe redacts headers, sensitive JSON fields, gitleaks matches and every form of the credentials before anything leaves it.
 - **Scheduling, results and alerts** live on the server: runs per scenario × cluster at the interval with a stable jitter of ±10 %, no new run for an offline probe and the ones already scheduled end skipped (*probe offline*, never failed), cluster alert after N failures in a row, fleet alert at N failing clusters, recovery after N passes, one message per open and resolve.
 
+### 4.7 Restore runner (v0.7)
+
+The design and its decisions are in `docs/design/restore-tests.md`; the user documentation in `docs/install-runner.md`. A restore runner is a VM with Docker next to the server, where a throwaway PostgreSQL or ClickHouse server receives a restore. This phase builds the runner and its server side; scheduling restore tests and their results come next.
+- **Added by an admin** (scope all), in *Settings › Restore runners*; a one-time install token (`olyr_` and 32 random bytes, hash stored, 1 h, read from standard input) and the internal CA, whole, in the install command. The package `olympos-runner` (`.deb`, `.rpm`, tarball; opt-in in `scripts/package.sh` until the release workflow ships it) runs a hardened systemd unit as the user `olympos-runner`.
+- **Identity.** Client certificate CN = `runner/<runner-uuid>`, O `olympos-runner`, ECDSA P-256, 30 days, renewed at 2/3 of its life through `RenewCert`. Only the current serial connects; the previous one may only retry the renewal. An optional source CIDR per runner. Revoking adds the serials to the deny list and drops the stream.
+- **One stream per runner** (`RunnerGateway.Connect`), also across server instances (a claim on the runner's row in the database, refreshed by the stream's traffic). A second one is refused, the first kept, and `restore_runner.duplicate_connection` is sent (once per 30 min per runner, only for a refusal from another host). Heartbeat as for agents (15 s, offline after 60 s); `restore_runner.offline` after `restoreRunners.offlineAlertAfter` (default 5 min), `restore_runner.online` after it.
+- **A run.** The runner starts the database in a container with `--network none`, all capabilities dropped but five, `no-new-privileges`, the default seccomp profile, a pids limit (512 PostgreSQL, 4096 ClickHouse), memory and CPU limits, and its disk bounded by **XFS project quotas** on Docker's data root: the volume (a unique volume name per run) by the run's disk limit, the writable layer by `limits.rootfsBytes` of `runner.yaml` (2 GiB by default), and both containers' logs by Docker's `local` driver (3 files of 10 MB; ClickHouse logs to the console only); and a **relay** container in its network namespace, the only way in (a Unix socket `db.sock`). It refuses a start unless Docker remaps users (`docker_not_isolated`) and its quota self-test passed (`docker_no_quota`). Images only by digest: Olympos's list (`deploy/runner-images.env`: PostgreSQL 16 and 17, ClickHouse 24.8 and 25.8) and what an admin approves. The admin password is sealed with HPKE to the stream's key (§7) and enforced inside the container (PostgreSQL `scram-sha-256`; ClickHouse's `default` user removed). Removal is confirmed (`ServerRemoved`) and reconciled against the server's list (`ReconcileList`) after any restart, removing nothing before the list arrives.
+- **The runner holds restored production data and Docker access is root on its VM** (§0, `docs/security-model.md`): a VM of its own, an encrypted data disk, outbound traffic to the gateway, the ingest endpoint and the registry only. Results and cleanup are only as trustworthy as the runner.
+
 ---
 
 ## 5. Discovery annotations
@@ -364,6 +376,25 @@ service ProbeGateway {                    // probe identity only (CN = <cluster-
 // Probe → server: RunResult { run_id, status, failed step, reason, per-step timings, assertion results,
 //                             extracted variable names, redacted excerpt ≤ 2 KiB } | RunRejected | Pong
 ```
+The restore runner uses its own service on the same listener (`proto/olympos/v1/runner.proto`, §4.7):
+
+```proto
+service RunnerGateway {                   // runner identity only (CN = runner/<runner-uuid>); Enroll: token, no certificate
+  rpc Enroll(RunnerEnrollRequest) returns (RunnerEnrollResponse);     // bootstrap token + CSR -> certificate and CA
+  rpc RenewCert(RenewCertRequest) returns (RenewCertResponse);        // mTLS, the current or the previous certificate
+  rpc Connect(stream RunnerMessage) returns (stream ServerRunnerMessage); // mTLS, one per runner; RunnerHello first
+  rpc Tunnel(stream TunnelFrame) returns (stream TunnelFrame);        // mTLS, one per open tunnel
+}
+// Runner -> server: RunnerHello { version, docker_version, arch, cpus, memory_bytes, free_disk_bytes,
+//                                 hpke_public_key, run_ids, docker_userns, quota_ok } | RunnerCapacity |
+//                   ServerReady | ServerFailed { run_id, code } | ServerRemoved { run_id, error_code } |
+//                   TunnelAccepted | TunnelRejected | Pong
+// Server -> runner: ReconcileList { seq, run_ids } (after the hello, then every 15 min) |
+//                   StartServer { run_id, seq, engine, image (by digest), limits, SealedCredentials, ingest_ca_pem } |
+//                   StopServer | RunnerOpenTunnel { tunnel_id, run_id } | Ping
+```
+`ServerFailed` and `ServerRemoved` carry a code from a fixed list, never a container log line; the only secret on the wire is the admin password, in `SealedCredentials` (HPKE, `info` `olympos-restore-runner-v1`, AAD = run id and runner id).
+
 `AgentGateway.Enroll` takes a role (`agent` or `probe`); a bootstrap token enrolls each role it lists at most once. Heartbeat and the offline rule are the agent's (15 s, 60 s).
 
 Rules:

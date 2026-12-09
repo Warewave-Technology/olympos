@@ -1958,3 +1958,55 @@ export interface ReportDefinitionList {
   items: ReportDefinition[];
   default_thresholds: ReportThresholds;
 }
+
+// Restore runners (internal/restorerunner/api.go; docs/design/restore-tests.md): VMs with Docker next to the server.
+export type RunnerStatus = 'pending' | 'online' | 'offline' | 'revoked';
+
+export interface RestoreRunner {
+  id: string;
+  name: string;
+  status: RunnerStatus;
+  source_cidr: string | null;
+  cap_disk_bytes: number | null;
+  cap_memory_bytes: number | null;
+  version: string;
+  docker_version: string;
+  arch: string;
+  docker_userns: boolean;
+  quota_ok: boolean;
+  cpus: number | null;
+  memory_bytes: number | null;
+  free_disk_bytes: number | null;
+  last_seen_at: string | null;
+  last_peer: string;
+  cert_expires_at: string | null;
+  token_expires_at: string | null;
+  created_at: string;
+  running: number;
+  pending_cleanups: { run_id: string }[];
+}
+
+/** An image a restore test may run for an engine version line, pinned by digest. */
+export interface RunnerImage {
+  /** Empty for Olympos's own images. */
+  id?: string;
+  engine: 'postgresql' | 'clickhouse';
+  line: string;
+  image: string;
+  label: string;
+  source: 'olympos' | 'admin';
+}
+
+export interface RunnerImageInput {
+  engine: string;
+  line: string;
+  image: string;
+  label: string;
+}
+
+/** Answer of POST /restore-runners and /restore-runners/{id}/token: the one-time install command. */
+export interface RunnerInstall {
+  runner: RestoreRunner;
+  command: string;
+  expires_at: string;
+}

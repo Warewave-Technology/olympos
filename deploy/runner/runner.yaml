@@ -1,0 +1,38 @@
+# olympos-runner configuration (docs/install-runner.md). `olympos-runner
+# enroll` fills in `server` and writes the CA. Every other key shows its
+# default; uncomment a line to change it. Unknown keys are an error.
+
+# host:port of the Olympos gateway (the agentGatewayURL of the server).
+server: ""
+
+# TLS server name of the gateway; the host of `server` by default.
+# serverName: ""
+
+# The internal CA that signed the gateway's certificate.
+# caFile: /etc/olympos-runner/ca.crt
+
+# Sockets, secrets and templates of the runs: small files, so any
+# filesystem works. The XFS filesystem with pquota is Docker's data root
+# (where the run volumes live), not this directory. The service may write
+# only below /var/lib/olympos-runner.
+# dataDir: /var/lib/olympos-runner/runs
+
+# The runner's key and certificate.
+# identityDir: /var/lib/olympos-runner/identity
+
+# The Docker Engine API socket.
+# dockerSocket: /var/run/docker.sock
+
+# limits:
+#   # The part of the VM's memory and CPUs the restored servers may use
+#   # together (above 0, at most 1).
+#   share: 0.75
+#   # What a database container may write outside its volume (its writable
+#   # layer), in bytes: an XFS project quota on Docker's data root.
+#   rootfsBytes: 2147483648
+
+# Where a restored ClickHouse reaches the Olympos ingest endpoint; both
+# keys are needed together.
+# ingest:
+#   host: ""
+#   port: 0

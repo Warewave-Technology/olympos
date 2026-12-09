@@ -87,6 +87,10 @@ var tones = map[string]Tone{
 	ReportSent:               ToneSuccess,
 	ReportFailed:             ToneFailure,
 	SMTPConfigChanged:        ToneInfo,
+
+	RestoreRunnerOffline:   ToneFailure,
+	RestoreRunnerOnline:    ToneSuccess,
+	RestoreRunnerDuplicate: ToneFailure,
 }
 
 // ToneOf returns an event type's tone; an event outside the Catalog is info.
