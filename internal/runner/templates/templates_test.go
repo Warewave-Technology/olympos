@@ -17,6 +17,10 @@ func TestRenderClickHouseConfig(t *testing.T) {
 		"<replica>r1</replica>", "<shard>s1</shard>",
 		"<tcp_port>9181</tcp_port>",
 		"<host>127.0.0.1</host>\n            <port>9181</port>",
+		// The container's pids limit is 512: the default schedule pool
+		// alone starts 512 threads.
+		"<background_schedule_pool_size>64</background_schedule_pool_size>",
+		"<max_thread_pool_size>400</max_thread_pool_size>",
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("missing %q in\n%s", want, s)
@@ -48,6 +52,30 @@ func TestRenderClickHouseUsers(t *testing.T) {
 	}
 	for _, bad := range []string{"", "xyz", "</x>" + h[4:], strings.ToUpper(h)} {
 		if _, err := RenderClickHouseUsers(bad); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}
+
+func TestRenderClickHouseIngest(t *testing.T) {
+	b, err := RenderClickHouseIngest("/run/olympos-secrets/ingest-ca.pem")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(b)
+	for _, want := range []string{
+		"<openSSL>", "<client>",
+		"<caConfig>/run/olympos-secrets/ingest-ca.pem</caConfig>",
+		"<loadDefaultCAFile>false</loadDefaultCAFile>",
+		"<verificationMode>strict</verificationMode>",
+		"<name>RejectCertificateHandler</name>",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("missing %q in\n%s", want, s)
+		}
+	}
+	for _, bad := range []string{"", "relative/ca.pem", "/a/<b>.pem"} {
+		if _, err := RenderClickHouseIngest(bad); err == nil {
 			t.Errorf("accepted %q", bad)
 		}
 	}

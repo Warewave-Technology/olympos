@@ -141,3 +141,26 @@ func TestRelaySpec(t *testing.T) {
 		t.Error("unknown engine accepted")
 	}
 }
+
+func TestDatabaseSpecIngestHost(t *testing.T) {
+	r := req("clickhouse")
+	r.IngestHost, r.IngestPort = "ingest.example.com", 9444
+	s, err := DatabaseSpec(r, paths())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(s.ExtraHosts, []string{"ingest.example.com:127.0.0.1"}) {
+		t.Errorf("extra hosts %v", s.ExtraHosts)
+	}
+	// Only a native ClickHouse run (host and port) maps the ingest host.
+	for _, r := range []StartRequest{req("clickhouse"), req("postgresql")} {
+		r.IngestPort = 0
+		if r.Engine == "postgresql" {
+			r.IngestHost, r.IngestPort = "ingest.example.com", 9444
+		}
+		s, err := DatabaseSpec(r, paths())
+		if err != nil || len(s.ExtraHosts) != 0 {
+			t.Errorf("%s: extra hosts %v %v", r.Engine, s.ExtraHosts, err)
+		}
+	}
+}

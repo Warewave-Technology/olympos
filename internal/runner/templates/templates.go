@@ -44,3 +44,16 @@ func RenderClickHouseUsers(passwordSHA256Hex string) ([]byte, error) {
 	}
 	return render("users.xml.tmpl", struct{ PasswordSHA256Hex string }{passwordSHA256Hex})
 }
+
+// safePath is an absolute path without characters that XML would escape.
+var safePath = regexp.MustCompile(`^/[A-Za-z0-9._/-]+$`)
+
+// RenderClickHouseIngest renders config.d/olympos-ingest.xml for a native
+// test: the server's outgoing TLS (to the ingest endpoint) trusts only the
+// CA in caPath, and checks the name strictly.
+func RenderClickHouseIngest(caPath string) ([]byte, error) {
+	if !safePath.MatchString(caPath) {
+		return nil, fmt.Errorf("ingest CA path must be absolute and plain")
+	}
+	return render("ingest.xml.tmpl", struct{ CAPath string }{caPath})
+}

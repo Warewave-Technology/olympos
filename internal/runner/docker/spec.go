@@ -49,6 +49,8 @@ type ContainerSpec struct {
 	NanoCPUs    int64
 	Mounts      []Mount
 	ReadOnlyFS  bool
+	// ExtraHosts are "<name>:<ip>" lines of the container's /etc/hosts.
+	ExtraHosts []string
 }
 
 // RunPaths are the host paths of one run. Dir holds config.d and users.d
@@ -62,7 +64,11 @@ type RunPaths struct {
 type StartRequest struct {
 	RunID, RunnerID, Engine, Image   string
 	MemoryBytes, NanoCPUs, DiskBytes int64
-	IngestPort                       int
+	// IngestHost and IngestPort are set for a native ClickHouse run: the
+	// server reaches the ingest host by name at 127.0.0.1, where the relay
+	// listens on IngestPort.
+	IngestHost string
+	IngestPort int
 }
 
 // VolumeName is the run's volume. It is unique per run and never reused:
@@ -110,6 +116,9 @@ func DatabaseSpec(r StartRequest, p RunPaths) (ContainerSpec, error) {
 		s.Mounts = []Mount{vol, secrets,
 			{Type: "bind", Source: p.Dir + "/config.d", Target: clickhouseConfig, ReadOnly: true},
 			{Type: "bind", Source: p.Dir + "/users.d", Target: clickhouseUsers, ReadOnly: true},
+		}
+		if r.IngestHost != "" && r.IngestPort > 0 {
+			s.ExtraHosts = []string{r.IngestHost + ":127.0.0.1"}
 		}
 	default:
 		return ContainerSpec{}, fmt.Errorf("unknown engine %q", r.Engine)

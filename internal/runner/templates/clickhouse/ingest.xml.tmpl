@@ -1,0 +1,14 @@
+<clickhouse>
+    <openSSL>
+        <client>
+            <caConfig>{{.CAPath}}</caConfig>
+            <loadDefaultCAFile>false</loadDefaultCAFile>
+            <verificationMode>strict</verificationMode>
+            <extendedVerification>true</extendedVerification>
+            <invalidCertificateHandler>
+                <name>RejectCertificateHandler</name>
+            </invalidCertificateHandler>
+            <disableProtocols>sslv2,sslv3,tlsv1,tlsv1_1</disableProtocols>
+        </client>
+    </openSSL>
+</clickhouse>

@@ -174,6 +174,7 @@ type fakeServer struct {
 	pb.UnimplementedRunnerGatewayServer
 	connect func(n int, st pb.RunnerGateway_ConnectServer) error
 	renew   func(ctx context.Context, req *pb.RenewCertRequest) (*pb.RenewCertResponse, error)
+	tunnel  func(st pb.RunnerGateway_TunnelServer) error
 	mu      sync.Mutex
 	n       int
 	times   []time.Time
@@ -233,3 +234,5 @@ func mkdirAll(d string) error { return os.MkdirAll(d, 0o755) }
 func (f *fakeServer) RenewCert(ctx context.Context, req *pb.RenewCertRequest) (*pb.RenewCertResponse, error) {
 	return f.renew(ctx, req)
 }
+
+func (f *fakeServer) Tunnel(st pb.RunnerGateway_TunnelServer) error { return f.tunnel(st) }

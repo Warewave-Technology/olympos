@@ -11,7 +11,6 @@ package main
 import (
 	"bufio"
 	"context"
-	"crypto/hpke"
 	"encoding/base64"
 	"errors"
 	"flag"
@@ -21,12 +20,11 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"syscall"
 
-	pb "github.com/Warewave-Technology/olympos/internal/gen/olympos/v1"
 	"github.com/Warewave-Technology/olympos/internal/runner"
+	"github.com/Warewave-Technology/olympos/internal/runner/docker"
 )
 
 func main() {
@@ -120,7 +118,11 @@ func runCmd(args []string) error {
 	defer stop()
 	log.Info("olympos runner starting", "version", runner.Version, "server", cfg.Server, "runner_id", ident.RunnerID())
 
-	c := runner.NewClient(cfg, ident, idleHandler{}, log)
+	runs := runner.NewRuns(cfg, docker.New(cfg.DockerSocket), ident.RunnerID(), log)
+	// The restore servers stay when the process stops: the next one takes
+	// them over or removes them when the server's list says so.
+	defer runs.Close()
+	c := runner.NewClient(cfg, ident, runs, log)
 	rctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	renewErr := make(chan error, 1)
@@ -243,19 +245,4 @@ func parseToken(r io.Reader) (string, error) {
 		return "", errors.New("no install token on standard input; " + tokenHelp)
 	}
 	return token, nil
-}
-
-// idleHandler stands in for the Docker work (Task 9): it reports the VM's
-// size and does nothing the server asks.
-type idleHandler struct{}
-
-func (idleHandler) Hello(context.Context) (*pb.RunnerHello, error) {
-	return &pb.RunnerHello{Arch: runtime.GOARCH, Cpus: int32(runtime.NumCPU())}, nil
-}
-
-func (idleHandler) Handle(context.Context, hpke.PrivateKey, *pb.ServerRunnerMessage, func(*pb.RunnerMessage) error) {
-}
-
-func (idleHandler) Capacity(context.Context) (*pb.RunnerCapacity, error) {
-	return &pb.RunnerCapacity{}, nil
 }

@@ -1,0 +1,428 @@
+package runner
+
+import (
+	"bufio"
+	"context"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"golang.org/x/sys/unix"
+
+	pb "github.com/Warewave-Technology/olympos/internal/gen/olympos/v1"
+	"github.com/Warewave-Technology/olympos/internal/runner/docker"
+	"github.com/Warewave-Technology/olympos/internal/runner/templates"
+)
+
+// The quota self-test (docs/design/restore-tests.md): a volume of
+// quotaProbeSize must refuse a write of twice that. The image is
+// RUNNER_IMAGE_POSTGRESQL_16 of deploy/runner-images.env
+// (TestQuotaProbeImageIsPinned); any image with sh, dd and stat would do.
+const (
+	quotaProbeImage = "postgres@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a"
+	quotaProbeSize  = 64 << 20
+	quotaTimeout    = 2 * time.Minute
+	labelProbe      = "olympos.quota-probe"
+	// Exit codes of quotaScript.
+	quotaHeld   = 42
+	quotaMissed = 43
+	// clickhouseUID is the clickhouse user of the ClickHouse images.
+	clickhouseUID = 101
+)
+
+// quotaScript writes 128 MiB into a 64 MiB volume: a write that fails
+// with at most 64 MiB on disk means the quota holds.
+const quotaScript = `dd if=/dev/zero of=/q/fill bs=1M count=128 2>/dev/null && exit 43
+s=$(stat -c %s /q/fill 2>/dev/null || echo 0)
+[ "$s" -gt 0 ] && [ "$s" -le 67108864 ] && exit 42
+exit 44`
+
+// imageRef is the only image form a runner runs: <repo>@sha256:<64 hex>.
+var imageRef = regexp.MustCompile(`^[a-z0-9./:_-]+@sha256:[0-9a-f]{64}$`)
+
+// validRunID: run ids are UUIDs in their canonical form, so that one is
+// always safe as a path element and a container name.
+func validRunID(id string) bool {
+	u, err := uuid.Parse(id)
+	return err == nil && u.String() == id
+}
+
+func hasCertificate(b []byte) bool {
+	n := 0
+	for {
+		var blk *pem.Block
+		blk, b = pem.Decode(b)
+		if blk == nil {
+			return n > 0
+		}
+		if blk.Type != "CERTIFICATE" {
+			return false
+		}
+		if _, err := x509.ParseCertificate(blk.Bytes); err != nil {
+			return false
+		}
+		n++
+	}
+}
+
+// ensureQuota runs the quota self-test once per process. A test that could
+// not finish (no image, no Docker) is tried again at the next hello.
+func (r *Runs) ensureQuota(ctx context.Context) bool {
+	r.quotaMu.Lock()
+	defer r.quotaMu.Unlock()
+	if r.quotaKnown {
+		return r.quotaOK
+	}
+	test := r.quotaTest
+	if test == nil {
+		test = r.quotaSelfTest
+	}
+	ok, err := test(ctx)
+	if err != nil {
+		r.log.Warn("the disk quota self-test did not finish; restore servers wait for it", "err", err)
+		return false
+	}
+	r.quotaKnown, r.quotaOK = true, ok
+	if !ok {
+		r.log.Error("Docker does not enforce volume size limits: put the data root on XFS mounted with pquota (docs/install-runner.md)")
+	}
+	return ok
+}
+
+// quotaSelfTest writes past the size of a fresh volume. The volume's name
+// is new: Docker applies the quota only to a name it never had.
+func (r *Runs) quotaSelfTest(ctx context.Context) (bool, error) {
+	pctx, cancel := context.WithTimeout(ctx, r.pullTimeout)
+	err := r.docker.Pull(pctx, quotaProbeImage)
+	cancel()
+	if err != nil {
+		return false, err
+	}
+	name := "olympos-quota-" + uuid.NewString()
+	defer func() {
+		cctx, cancel := context.WithTimeout(context.Background(), removeTimeout)
+		defer cancel()
+		if err := errors.Join(r.docker.Remove(cctx, name), r.docker.VolumeRemove(cctx, name)); err != nil {
+			r.log.Warn("cannot remove the quota self-test", "name", name, "err", err)
+		}
+	}()
+	if err := r.docker.VolumeCreate(ctx, name, quotaProbeSize); err != nil {
+		return false, err
+	}
+	id, err := r.docker.Create(ctx, name, docker.ContainerSpec{
+		Image: quotaProbeImage, Entrypoint: []string{"/bin/sh", "-c", quotaScript}, User: "0:0",
+		Labels: map[string]string{labelProbe: r.runnerID}, NetworkMode: "none",
+		CapDrop: []string{"ALL"}, SecurityOpt: []string{"no-new-privileges"}, PidsLimit: 64, Memory: 256 << 20,
+		Mounts: []docker.Mount{{Type: "volume", Source: name, Target: "/q"}},
+	})
+	if err == nil {
+		err = r.docker.Start(ctx, id)
+	}
+	if err != nil {
+		return false, err
+	}
+	wctx, cancel := context.WithTimeout(ctx, quotaTimeout)
+	defer cancel()
+	for {
+		st, err := r.docker.Inspect(wctx, id)
+		if err != nil {
+			return false, err
+		}
+		if !st.Running {
+			switch st.ExitCode {
+			case quotaHeld:
+				return true, nil
+			case quotaMissed:
+				return false, nil
+			}
+			return false, fmt.Errorf("quota self-test exited with %d", st.ExitCode)
+		}
+		select {
+		case <-wctx.Done():
+			return false, wctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}
+
+// free is the free space for runs: the least of the data dir's and the
+// Docker data root's, where the volumes live.
+func (r *Runs) free(info docker.Info) int64 {
+	var best int64 = -1
+	for _, p := range []string{r.cfg.DataDir, info.RootDir} {
+		if p == "" {
+			continue
+		}
+		// The data dir may not exist yet: its nearest parent counts.
+		for !exists(p) && filepath.Dir(p) != p {
+			p = filepath.Dir(p)
+		}
+		if n, err := r.freeDisk(p); err == nil && (best < 0 || n < best) {
+			best = n
+		}
+	}
+	return max(best, 0)
+}
+
+func statfsFree(path string) (int64, error) {
+	var st unix.Statfs_t
+	if err := unix.Statfs(path, &st); err != nil {
+		return 0, err
+	}
+	return int64(st.Bavail) * int64(st.Bsize), nil //nolint:gosec,unconvert // the field types differ by OS
+}
+
+// remapBase is the host uid of the containers' root: from the daemon's
+// data root ("/var/lib/docker/100000.100000"), or dockremap's range in
+// /etc/subuid.
+func remapBase(info docker.Info) (int, error) {
+	if uid, _, ok := strings.Cut(filepath.Base(info.RootDir), "."); ok {
+		if n, err := strconv.Atoi(uid); err == nil && n > 0 {
+			return n, nil
+		}
+	}
+	f, err := os.Open("/etc/subuid")
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	s := bufio.NewScanner(f)
+	for s.Scan() {
+		parts := strings.Split(strings.TrimSpace(s.Text()), ":")
+		if len(parts) == 3 && parts[0] == "dockremap" {
+			if n, err := strconv.Atoi(parts[1]); err == nil && n > 0 {
+				return n, nil
+			}
+		}
+	}
+	return 0, errors.New("no remapped root uid: neither the Docker data root nor /etc/subuid name it")
+}
+
+// setfacl grants uids perm on path with an ACL entry each.
+func setfacl(ctx context.Context, path string, uids []int, perm string) error {
+	entries := make([]string, len(uids))
+	for i, u := range uids {
+		entries[i] = fmt.Sprintf("u:%d:%s", u, perm)
+	}
+	out, err := exec.CommandContext(ctx, "setfacl", "-m", strings.Join(entries, ","), path).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("setfacl %s: %w: %s", path, err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// prepare makes the run dir, which the runner owns (never dockerd): the
+// relay's socket dir, the secrets and, for ClickHouse, its config. The
+// remapped container users get ACL grants on what they read; nobody else
+// on the host can enter the dir.
+func (r *Runs) prepare(ctx context.Context, rn *run, st *pb.StartServer, pw []byte, base int) error {
+	p := rn.paths
+	if err := os.MkdirAll(r.cfg.DataDir, 0o750); err != nil {
+		return err
+	}
+	for _, d := range []string{p.Dir, p.SecretsDir, p.SocketDir} {
+		if err := mkdir0750(d); err != nil {
+			return err
+		}
+	}
+	if err := r.grant(ctx, p.SocketDir, []int{base}, "rwx"); err != nil {
+		return err
+	}
+	if st.Engine == "postgresql" {
+		// The image's entrypoint reads the file as the container's root.
+		f := filepath.Join(p.SecretsDir, "password")
+		if err := writeExclusive(f, pw, 0o400); err != nil {
+			return err
+		}
+		return errors.Join(r.grant(ctx, p.SecretsDir, []int{base}, "rx"), r.grant(ctx, f, []int{base}, "r"))
+	}
+	// ClickHouse: the entrypoint reads its config as root, the server as
+	// the clickhouse user.
+	readers := []int{base, base + clickhouseUID}
+	cfgXML, err := templates.RenderClickHouseConfig(st.Limits.MemoryBytes)
+	if err != nil {
+		return err
+	}
+	sum := sha256.Sum256(pw)
+	usersXML, err := templates.RenderClickHouseUsers(hex.EncodeToString(sum[:]))
+	if err != nil {
+		return err
+	}
+	files := map[string][]byte{
+		filepath.Join(p.Dir, "config.d", "olympos.xml"): cfgXML,
+		filepath.Join(p.Dir, "users.d", "olympos.xml"):  usersXML,
+	}
+	if len(st.IngestCaPem) > 0 {
+		files[filepath.Join(p.SecretsDir, "ingest-ca.pem")] = st.IngestCaPem
+		ingestXML, err := templates.RenderClickHouseIngest(docker.SecretsMount + "/ingest-ca.pem")
+		if err != nil {
+			return err
+		}
+		files[filepath.Join(p.Dir, "config.d", "olympos-ingest.xml")] = ingestXML
+	}
+	dirs := []string{p.SecretsDir, filepath.Join(p.Dir, "config.d"), filepath.Join(p.Dir, "users.d")}
+	for _, d := range dirs[1:] {
+		if err := mkdir0750(d); err != nil {
+			return err
+		}
+	}
+	for _, d := range dirs {
+		if err := r.grant(ctx, d, readers, "rx"); err != nil {
+			return err
+		}
+	}
+	for f, b := range files {
+		if err := writeExclusive(f, b, 0o600); err != nil {
+			return err
+		}
+		if err := r.grant(ctx, f, readers, "r"); err != nil {
+			return err
+		}
+	}
+	if len(st.IngestCaPem) > 0 {
+		// ctx is the run's: the listener and its connections end with it.
+		return r.serveIngest(ctx, rn)
+	}
+	return nil
+}
+
+func mkdir0750(d string) error {
+	if err := os.Mkdir(d, 0o750); err != nil {
+		return err
+	}
+	return os.Chmod(d, 0o750) // whatever the umask
+}
+
+// writeExclusive writes a new file with mode perm.
+func writeExclusive(path string, b []byte, perm os.FileMode) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(b)
+	return errors.Join(err, f.Close())
+}
+
+// probeEngine connects to db.sock and checks that the engine answers: a
+// PostgreSQL startup gets an authentication request, a ClickHouse hello a
+// hello or an exception.
+func probeEngine(ctx context.Context, engine, sock string) error {
+	var d net.Dialer
+	c, err := d.DialContext(ctx, "unix", sock)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+	if engine == "clickhouse" {
+		return probeClickHouse(c)
+	}
+	return probePostgres(c)
+}
+
+func probePostgres(c net.Conn) error {
+	// SSLRequest: the server answers one byte, S or N.
+	if _, err := c.Write([]byte{0, 0, 0, 8, 0x04, 0xd2, 0x16, 0x2f}); err != nil {
+		return err
+	}
+	b := make([]byte, 1)
+	if _, err := io.ReadFull(c, b); err != nil {
+		return err
+	}
+	if b[0] == 'S' {
+		return nil
+	}
+	if b[0] != 'N' {
+		return fmt.Errorf("postgresql: unexpected answer %q to SSLRequest", b[0])
+	}
+	// A server that has finished starting asks to authenticate (R); one
+	// that is still starting says so (E).
+	body := binary.BigEndian.AppendUint32(nil, 196608)
+	body = append(body, "user\x00olympos_admin\x00database\x00postgres\x00\x00"...)
+	msg := binary.BigEndian.AppendUint32(nil, uint32(4+len(body)))
+	if _, err := c.Write(append(msg, body...)); err != nil {
+		return err
+	}
+	if _, err := io.ReadFull(c, b); err != nil {
+		return err
+	}
+	if b[0] != 'R' {
+		return fmt.Errorf("postgresql: not ready (answer %q)", b[0])
+	}
+	return nil
+}
+
+func probeClickHouse(c net.Conn) error {
+	str := func(b []byte, s string) []byte { return append(binary.AppendUvarint(b, uint64(len(s))), s...) }
+	m := binary.AppendUvarint(nil, 0) // ClientHello
+	m = str(m, "olympos-runner")
+	m = binary.AppendUvarint(m, 24)
+	m = binary.AppendUvarint(m, 8)
+	m = binary.AppendUvarint(m, 54460)
+	m = str(m, "")
+	m = str(m, "olympos_admin")
+	m = str(m, "")
+	if _, err := c.Write(m); err != nil {
+		return err
+	}
+	b := make([]byte, 1)
+	if _, err := io.ReadFull(c, b); err != nil {
+		return err
+	}
+	if b[0] != 0 && b[0] != 2 { // Hello or Exception
+		return fmt.Errorf("clickhouse: unexpected packet %d", b[0])
+	}
+	return nil
+}
+
+// validate checks a StartServer without Docker; it returns why it is
+// refused, or "".
+func (r *Runs) validate(st *pb.StartServer) string {
+	switch {
+	case !validRunID(st.RunId):
+		return "run id is not a UUID"
+	case st.Engine != "postgresql" && st.Engine != "clickhouse":
+		return "unknown engine"
+	case !imageRef.MatchString(st.Image):
+		return "image is not pinned by digest"
+	case st.Limits == nil || st.Limits.MemoryBytes <= 0 || st.Limits.NanoCpus <= 0 || st.Limits.DiskBytes <= 0:
+		return "limits must be positive"
+	case st.Credentials == nil || len(st.Credentials.Enc) == 0 || len(st.Credentials.Ciphertext) == 0:
+		return "no credentials"
+	}
+	if len(st.IngestCaPem) == 0 {
+		return ""
+	}
+	switch in := r.cfg.Ingest; {
+	case st.Engine != "clickhouse":
+		return "an ingest CA for an engine without native tests"
+	case in == nil:
+		return "a native test, but runner.yaml has no ingest"
+	case net.ParseIP(in.Host) != nil:
+		return "ingest.host must be a name: the server reaches it through /etc/hosts"
+	case slices.Contains(clickhousePorts, in.Port):
+		return "ingest.port is a port of the ClickHouse server"
+	case !hasCertificate(st.IngestCaPem):
+		return "ingest CA is not a PEM certificate"
+	}
+	return ""
+}
+
+// clickhousePorts are what the ClickHouse server listens on in its
+// loopback, where the relay's ingest port must not collide.
+var clickhousePorts = []int{8123, 9000, 9004, 9005, 9009, 9181, 9234}

@@ -1,6 +1,11 @@
 <clickhouse>
     <listen_host>127.0.0.1</listen_host>
     <max_server_memory_usage>{{.MaxServerMemoryUsage}}</max_server_memory_usage>
+    <!-- The container may run 512 tasks (pids limit): the default schedule
+         pool alone starts 512 threads, and ClickHouse aborts when it cannot
+         start one. These caps leave room for the queries of a restore test. -->
+    <background_schedule_pool_size>64</background_schedule_pool_size>
+    <max_thread_pool_size>400</max_thread_pool_size>
     <macros>
         <shard>s1</shard>
         <replica>r1</replica>

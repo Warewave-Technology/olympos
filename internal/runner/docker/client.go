@@ -14,7 +14,9 @@ import (
 	"strings"
 )
 
-const apiVersion = "v1.43"
+// apiVersion is the Engine API the client speaks: 1.44 is Docker 25, and
+// the oldest version Docker 29 still accepts.
+const apiVersion = "v1.44"
 
 // Client talks to the Docker Engine API over a Unix socket. Every call is
 // bounded by the caller's context.
@@ -38,6 +40,9 @@ type Info struct {
 	MemTotal      int64
 	NCPU          int
 	BackingFS     string
+	// RootDir is the daemon's data root. Under userns-remap it ends in
+	// "<uid>.<gid>" of the remapped root.
+	RootDir string
 }
 
 // State is the part of a container's state the runner polls.
@@ -100,6 +105,10 @@ func (e *apiError) Error() string {
 	return fmt.Sprintf("docker %s %s: %d: %s", e.method, e.path, e.status, e.msg)
 }
 
+// IsNotFound reports whether err is the daemon's 404 (no such container,
+// volume or image).
+func IsNotFound(err error) bool { return notFound(err) }
+
 func notFound(err error) bool {
 	var ae *apiError
 	return errors.As(err, &ae) && ae.status == http.StatusNotFound
@@ -127,13 +136,14 @@ func (c *Client) Info(ctx context.Context) (Info, error) {
 		ServerVersion   string
 		MemTotal        int64
 		NCPU            int
+		DockerRootDir   string
 		SecurityOptions []string
 		DriverStatus    [][]string
 	}
 	if err := c.call(ctx, "GET", "/info", nil, nil, &raw); err != nil {
 		return Info{}, err
 	}
-	i := Info{ServerVersion: raw.ServerVersion, MemTotal: raw.MemTotal, NCPU: raw.NCPU}
+	i := Info{ServerVersion: raw.ServerVersion, MemTotal: raw.MemTotal, NCPU: raw.NCPU, RootDir: raw.DockerRootDir}
 	for _, o := range raw.SecurityOptions {
 		for _, part := range strings.Split(o, ",") {
 			if part == "name=userns" {
@@ -217,6 +227,9 @@ func (c *Client) Create(ctx context.Context, name string, s ContainerSpec) (stri
 	}
 	if s.Memory > 0 {
 		hc["MemorySwap"] = s.Memory // no swap beyond the memory limit
+	}
+	if len(s.ExtraHosts) > 0 {
+		hc["ExtraHosts"] = s.ExtraHosts
 	}
 	body := map[string]any{"Image": s.Image, "Labels": s.Labels, "Env": s.Env, "HostConfig": hc}
 	if len(s.Entrypoint) > 0 {

@@ -3,6 +3,7 @@ package runner
 import (
 	"bytes"
 	"context"
+	"crypto/hpke"
 	"errors"
 	"strings"
 	"testing"
@@ -296,4 +297,72 @@ func (h *capHandler) Capacity(context.Context) (*pb.RunnerCapacity, error) {
 		return nil, errors.New("docker unreachable")
 	}
 	return &pb.RunnerCapacity{FreeDiskBytes: 123, MemoryBytes: 456}, nil
+}
+
+// tunnelHandler opens a Tunnel stream from Handle's ctx, as Runs does for
+// RunnerOpenTunnel.
+type tunnelHandler struct {
+	*fakeHandler
+	err chan error
+}
+
+func (h *tunnelHandler) Handle(ctx context.Context, priv hpke.PrivateKey, m *pb.ServerRunnerMessage, send func(*pb.RunnerMessage) error) {
+	open := tunnelOpenerFrom(ctx)
+	if open == nil {
+		h.err <- errors.New("no tunnel opener in the handler's ctx")
+		return
+	}
+	go func() {
+		st, err := open(ctx)
+		if err == nil {
+			err = st.Send(&pb.TunnelFrame{TunnelId: "t-1"})
+		}
+		h.err <- err
+	}()
+}
+
+func TestClientGivesHandlerATunnelOpener(t *testing.T) {
+	gotFrame := make(chan string, 1)
+	f := &fakeServer{}
+	f.connect = func(_ int, st pb.RunnerGateway_ConnectServer) error {
+		if _, err := st.Recv(); err != nil {
+			return err
+		}
+		if err := st.Send(&pb.ServerRunnerMessage{Msg: &pb.ServerRunnerMessage_Reconcile{Reconcile: &pb.ReconcileList{Seq: 1}}}); err != nil {
+			return err
+		}
+		<-st.Context().Done()
+		return nil
+	}
+	f.tunnel = func(st pb.RunnerGateway_TunnelServer) error {
+		fr, err := st.Recv()
+		if err != nil {
+			return err
+		}
+		gotFrame <- fr.TunnelId
+		return nil
+	}
+	addr, ca := startFake(t, f)
+	cfg, ident := fakeSetup(t, addr, ca)
+	h := &tunnelHandler{fakeHandler: newFakeHandler(), err: make(chan error, 1)}
+	c := NewClient(cfg, ident, h, discardLog())
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = c.Run(ctx) }()
+	select {
+	case err := <-h.err:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the handler opened no tunnel")
+	}
+	select {
+	case id := <-gotFrame:
+		if id != "t-1" {
+			t.Fatalf("tunnel frame %q", id)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the server got no tunnel frame")
+	}
 }

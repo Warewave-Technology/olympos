@@ -66,7 +66,7 @@ func TestClientAgainstFakeDaemon(t *testing.T) {
 			w.WriteHeader(204)
 		case strings.HasSuffix(r.URL.Path, "/json") && strings.Contains(r.URL.Path, "/containers/abc123"):
 			io.WriteString(w, `{"State":{"Running":false,"ExitCode":137,"OOMKilled":true}}`)
-		case r.URL.Path == "/v1.43/containers/json":
+		case r.URL.Path == "/v1.44/containers/json":
 			io.WriteString(w, `[{"Id":"abc123","Names":["/olympos-db-run-1"],"Labels":{"olympos.run":"run-1"}}]`)
 		case r.Method == "DELETE":
 			w.WriteHeader(204)
@@ -133,7 +133,7 @@ func TestClientAgainstFakeDaemon(t *testing.T) {
 		return rec{}
 	}
 	for _, r := range got {
-		if !strings.HasPrefix(r.Path, "/v1.43/") {
+		if !strings.HasPrefix(r.Path, "/v1.44/") {
 			t.Errorf("unversioned path %s", r.Path)
 		}
 	}
@@ -210,5 +210,40 @@ func TestClientErrorMessage(t *testing.T) {
 	_, err := c.Create(context.Background(), "n", ContainerSpec{})
 	if err == nil || !strings.Contains(err.Error(), "name in use") {
 		t.Fatalf("%v", err)
+	}
+}
+
+func TestClientExtras(t *testing.T) {
+	c, recs := fake(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/info"):
+			io.WriteString(w, `{"ServerVersion":"29.1.3","DockerRootDir":"/var/lib/docker/100000.100000","SecurityOptions":["name=userns"]}`)
+		case strings.HasSuffix(r.URL.Path, "/containers/create"):
+			w.WriteHeader(201)
+			io.WriteString(w, `{"Id":"abc123"}`)
+		default:
+			w.WriteHeader(404)
+			io.WriteString(w, `{"message":"No such container: x"}`)
+		}
+	})
+	ctx := context.Background()
+	info, err := c.Info(ctx)
+	if err != nil || info.RootDir != "/var/lib/docker/100000.100000" {
+		t.Fatalf("info %+v %v", info, err)
+	}
+	if _, err := c.Create(ctx, "n", ContainerSpec{ExtraHosts: []string{"ingest.example.com:127.0.0.1"}}); err != nil {
+		t.Fatal(err)
+	}
+	var body struct{ HostConfig struct{ ExtraHosts []string } }
+	json.Unmarshal([]byte((*recs)[1].Body), &body)
+	if len(body.HostConfig.ExtraHosts) != 1 || body.HostConfig.ExtraHosts[0] != "ingest.example.com:127.0.0.1" {
+		t.Errorf("create body %s", (*recs)[1].Body)
+	}
+	_, err = c.Inspect(ctx, "x")
+	if !IsNotFound(err) {
+		t.Errorf("IsNotFound(%v) = false", err)
+	}
+	if IsNotFound(nil) {
+		t.Error("IsNotFound(nil)")
 	}
 }

@@ -61,6 +61,29 @@ type RunHandler interface {
 	Capacity(ctx context.Context) (*pb.RunnerCapacity, error)
 }
 
+// tunnelStream is a Tunnel stream the runner opened.
+type tunnelStream interface {
+	Send(*pb.TunnelFrame) error
+	Recv() (*pb.TunnelFrame, error)
+	CloseSend() error
+}
+
+// tunnelOpener opens a Tunnel stream on the current Connect stream's
+// connection. The client puts it in the ctx it gives RunHandler.Handle.
+type tunnelOpener func(ctx context.Context) (tunnelStream, error)
+
+type tunnelOpenerKey struct{}
+
+func withTunnelOpener(ctx context.Context, f tunnelOpener) context.Context {
+	return context.WithValue(ctx, tunnelOpenerKey{}, f)
+}
+
+// tunnelOpenerFrom returns the opener in ctx, or nil.
+func tunnelOpenerFrom(ctx context.Context) tunnelOpener {
+	f, _ := ctx.Value(tunnelOpenerKey{}).(tunnelOpener)
+	return f
+}
+
 // Client is olympos-runner's connection to the Olympos gateway. It dials
 // RunnerGateway.Connect with the runner identity and, for each stream,
 // makes a new HPKE key pair whose public half goes in the RunnerHello.
@@ -195,7 +218,11 @@ func (c *Client) stream(ctx context.Context, pool *x509.CertPool, changed <-chan
 
 	sctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	st, err := pb.NewRunnerGatewayClient(conn).Connect(sctx)
+	gw := pb.NewRunnerGatewayClient(conn)
+	// The handler opens its tunnels on this stream's connection: a tunnel
+	// never outlives the stream its RunnerOpenTunnel came on.
+	sctx = withTunnelOpener(sctx, func(ctx context.Context) (tunnelStream, error) { return gw.Tunnel(ctx) })
+	st, err := gw.Connect(sctx)
 	if err != nil {
 		return err
 	}

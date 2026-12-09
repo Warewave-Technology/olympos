@@ -1,0 +1,1014 @@
+package runner
+
+import (
+	"bytes"
+	"context"
+	"crypto/hpke"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"net"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"google.golang.org/protobuf/encoding/prototext"
+
+	pb "github.com/Warewave-Technology/olympos/internal/gen/olympos/v1"
+	"github.com/Warewave-Technology/olympos/internal/pki"
+	"github.com/Warewave-Technology/olympos/internal/runner/docker"
+	"github.com/Warewave-Technology/olympos/internal/runnerwire"
+	"github.com/Warewave-Technology/olympos/internal/synthetic/spec"
+)
+
+const (
+	pgImage = "postgres@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a"
+	chImage = "clickhouse/clickhouse-server@sha256:0152dd511befe6a2c2ef53e930726179669b08116da78500b37c51c96ff5ee77"
+)
+
+// fakeDocker is a Docker daemon in memory. Container ids are "id-" + name;
+// ops records the calls of the runs (the quota probe's calls go to probeOps).
+type fakeDocker struct {
+	mu         sync.Mutex
+	info       docker.Info
+	ops        []string
+	probeOps   []string
+	specs      []docker.ContainerSpec
+	containers map[string]docker.Listed // by name
+	state      map[string]docker.State  // by name
+	volumes    map[string]int64
+	pull       func(ctx context.Context, image string) error
+	removeErr  error
+	probeExit  int
+}
+
+func newFakeDocker() *fakeDocker {
+	return &fakeDocker{
+		info: docker.Info{ServerVersion: "29.1.3", UsernsRemap: true, MemTotal: 16 << 30, NCPU: 8,
+			BackingFS: "xfs", RootDir: "/var/lib/docker/100000.100000"},
+		containers: map[string]docker.Listed{}, state: map[string]docker.State{}, volumes: map[string]int64{},
+		probeExit: 42,
+	}
+}
+
+func isProbe(name string) bool { return strings.HasPrefix(name, "olympos-quota-") }
+
+func (f *fakeDocker) record(name, op string) {
+	if isProbe(name) {
+		f.probeOps = append(f.probeOps, op)
+	} else {
+		f.ops = append(f.ops, op)
+	}
+}
+
+func nameOf(id string) string { return strings.TrimPrefix(id, "id-") }
+
+func (f *fakeDocker) Info(context.Context) (docker.Info, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.info, nil
+}
+
+func (f *fakeDocker) Pull(ctx context.Context, image string) error {
+	f.mu.Lock()
+	pull := f.pull
+	f.mu.Unlock()
+	if pull != nil {
+		if err := pull(ctx, image); err != nil {
+			return err
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ops = append(f.ops, "pull "+image)
+	return nil
+}
+
+func (f *fakeDocker) VolumeCreate(_ context.Context, name string, size int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.record(name, fmt.Sprintf("volume-create %s %d", name, size))
+	f.volumes[name] = size
+	return nil
+}
+
+func (f *fakeDocker) VolumeRemove(_ context.Context, name string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.record(name, "volume-remove "+name)
+	delete(f.volumes, name)
+	return nil
+}
+
+func (f *fakeDocker) Create(_ context.Context, name string, s docker.ContainerSpec) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.record(name, "create "+name)
+	if _, ok := f.containers[name]; ok {
+		return "", errors.New("name in use")
+	}
+	f.specs = append(f.specs, s)
+	f.containers[name] = docker.Listed{ID: "id-" + name, Name: name, Labels: s.Labels}
+	return "id-" + name, nil
+}
+
+func (f *fakeDocker) Start(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	name := nameOf(id)
+	f.record(name, "start "+name)
+	if isProbe(name) {
+		f.state[name] = docker.State{ExitCode: f.probeExit}
+	} else {
+		f.state[name] = docker.State{Running: true}
+	}
+	return nil
+}
+
+func (f *fakeDocker) Inspect(_ context.Context, id string) (docker.State, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	st, ok := f.state[nameOf(id)]
+	if !ok {
+		return docker.State{}, errors.New("docker GET /containers/x/json: 404: No such container")
+	}
+	return st, nil
+}
+
+func (f *fakeDocker) Remove(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	name := nameOf(id)
+	f.record(name, "remove "+name)
+	if f.removeErr != nil && !isProbe(name) {
+		return f.removeErr
+	}
+	delete(f.containers, name)
+	delete(f.state, name)
+	return nil
+}
+
+func (f *fakeDocker) ListByLabel(_ context.Context, key string) ([]docker.Listed, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []docker.Listed
+	for _, c := range f.containers {
+		if _, ok := c.Labels[key]; ok {
+			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeDocker) opsSnapshot() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.ops)
+}
+
+func (f *fakeDocker) setState(name string, st docker.State) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.state[name] = st
+}
+
+// addLeftover puts a run's containers, volume and directory in place, as a
+// runner that restarted finds them.
+func (f *fakeDocker) addLeftover(t *testing.T, r *Runs, runID string) {
+	t.Helper()
+	f.mu.Lock()
+	for _, n := range []string{"olympos-db-" + runID, "olympos-relay-" + runID} {
+		f.containers[n] = docker.Listed{ID: "id-" + n, Name: n, Labels: map[string]string{"olympos.run": runID, "olympos.runner": r.runnerID}}
+		f.state[n] = docker.State{Running: true}
+	}
+	f.volumes[docker.VolumeName(runID)] = 1 << 30
+	f.mu.Unlock()
+	if err := os.MkdirAll(filepath.Join(r.cfg.DataDir, runID, "sock"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type grantCall struct {
+	path string
+	uids []int
+	perm string
+}
+
+type testRuns struct {
+	*Runs
+	fd     *fakeDocker
+	priv   hpke.PrivateKey
+	out    chan *pb.RunnerMessage
+	mu     sync.Mutex
+	grants []grantCall
+}
+
+// shortTempDir is a temp dir with a short path: a Unix socket path is at
+// most 104 bytes on macOS.
+func shortTempDir(t *testing.T) string {
+	t.Helper()
+	d, err := os.MkdirTemp("/tmp", "olr-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(d) })
+	return d
+}
+
+func newTestRuns(t *testing.T, fd *fakeDocker, log *slog.Logger) *testRuns {
+	t.Helper()
+	cfg := DefaultConfig()
+	cfg.DataDir = filepath.Join(shortTempDir(t), "runs")
+	if log == nil {
+		log = discardLog()
+	}
+	priv, err := spec.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := &testRuns{fd: fd, priv: priv, out: make(chan *pb.RunnerMessage, 64)}
+	r := NewRuns(cfg, fd, uuid.NewString(), log)
+	r.freeDisk = func(string) (int64, error) { return 100 << 30, nil }
+	r.grant = func(_ context.Context, path string, uids []int, perm string) error {
+		tr.mu.Lock()
+		defer tr.mu.Unlock()
+		tr.grants = append(tr.grants, grantCall{path, slices.Clone(uids), perm})
+		return nil
+	}
+	r.probe = func(context.Context, string, string) error { return nil }
+	r.quotaTest = func(context.Context) (bool, error) { return true, nil }
+	r.relayBinary = "/usr/bin/olympos-runner"
+	r.pollEvery = 20 * time.Millisecond
+	r.readyEvery = 5 * time.Millisecond
+	tr.Runs = r
+	t.Cleanup(r.Close)
+	return tr
+}
+
+func (tr *testRuns) send(m *pb.RunnerMessage) error {
+	tr.out <- m
+	return nil
+}
+
+func (tr *testRuns) hello(t *testing.T) *pb.RunnerHello {
+	t.Helper()
+	h, err := tr.Hello(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+func (tr *testRuns) handle(m *pb.ServerRunnerMessage) {
+	tr.Handle(context.Background(), tr.priv, m, tr.send)
+}
+
+func (tr *testRuns) next(t *testing.T) *pb.RunnerMessage {
+	t.Helper()
+	select {
+	case m := <-tr.out:
+		return m
+	case <-time.After(5 * time.Second):
+		t.Fatal("no message from the runs")
+		return nil
+	}
+}
+
+func (tr *testRuns) quiet(t *testing.T, d time.Duration) {
+	t.Helper()
+	select {
+	case m := <-tr.out:
+		t.Fatalf("unexpected message %v", m)
+	case <-time.After(d):
+	}
+}
+
+type startOpt func(*pb.StartServer)
+
+func (tr *testRuns) start(t *testing.T, runID string, seq uint64, engine string, pw string, opts ...startOpt) *pb.ServerRunnerMessage {
+	t.Helper()
+	enc, ct, err := runnerwire.SealPassword(tr.priv.PublicKey().Bytes(), runID, tr.runnerID, []byte(pw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	img := pgImage
+	if engine == "clickhouse" {
+		img = chImage
+	}
+	st := &pb.StartServer{RunId: runID, Seq: seq, Engine: engine, Image: img,
+		Limits:      &pb.ServerLimits{MemoryBytes: 1 << 30, NanoCpus: 1e9, DiskBytes: 5 << 30},
+		Credentials: &pb.SealedCredentials{Enc: enc, Ciphertext: ct}}
+	for _, o := range opts {
+		o(st)
+	}
+	return &pb.ServerRunnerMessage{Msg: &pb.ServerRunnerMessage_Start{Start: st}}
+}
+
+func stopMsg(runID string) *pb.ServerRunnerMessage {
+	return &pb.ServerRunnerMessage{Msg: &pb.ServerRunnerMessage_Stop{Stop: &pb.StopServer{RunId: runID}}}
+}
+
+func listMsg(seq uint64, ids ...string) *pb.ServerRunnerMessage {
+	return &pb.ServerRunnerMessage{Msg: &pb.ServerRunnerMessage_Reconcile{Reconcile: &pb.ReconcileList{Seq: seq, RunIds: ids}}}
+}
+
+func wantReady(t *testing.T, m *pb.RunnerMessage, runID string) {
+	t.Helper()
+	if m.GetReady().GetRunId() != runID {
+		t.Fatalf("want ServerReady{%s}, got %v", runID, m)
+	}
+}
+
+func wantFailed(t *testing.T, m *pb.RunnerMessage, runID, code string) {
+	t.Helper()
+	if f := m.GetFailed(); f == nil || f.RunId != runID || f.Code != code {
+		t.Fatalf("want ServerFailed{%s, %s}, got %v", runID, code, m)
+	}
+}
+
+func wantRemoved(t *testing.T, m *pb.RunnerMessage, runID, code string) {
+	t.Helper()
+	if r := m.GetRemoved(); r == nil || r.RunId != runID || r.ErrorCode != code {
+		t.Fatalf("want ServerRemoved{%s, %q}, got %v", runID, code, m)
+	}
+}
+
+func countPrefix(ops []string, prefix string) int {
+	n := 0
+	for _, o := range ops {
+		if strings.HasPrefix(o, prefix) {
+			n++
+		}
+	}
+	return n
+}
+
+func TestStartServerHappyPath(t *testing.T) {
+	tr := newTestRuns(t, newFakeDocker(), nil)
+	tr.hello(t)
+	id := uuid.NewString()
+	tr.handle(tr.start(t, id, 1, "postgresql", "pw-happy"))
+	wantReady(t, tr.next(t), id)
+
+	want := []string{
+		"pull " + pgImage,
+		fmt.Sprintf("volume-create olympos-test-%s %d", id, int64(5<<30)),
+		"create olympos-db-" + id, "start olympos-db-" + id,
+		"create olympos-relay-" + id, "start olympos-relay-" + id,
+	}
+	if got := tr.fd.opsSnapshot(); !slices.Equal(got, want) {
+		t.Fatalf("calls\n got %q\nwant %q", got, want)
+	}
+	// The password is a file, 0400, readable by the remapped container root.
+	pwFile := filepath.Join(tr.cfg.DataDir, id, "secrets", "password")
+	b, err := os.ReadFile(pwFile)
+	if err != nil || string(b) != "pw-happy" {
+		t.Fatalf("password file %q %v", b, err)
+	}
+	if fi, _ := os.Stat(pwFile); fi.Mode().Perm() != 0o400 {
+		t.Errorf("password file mode %v", fi.Mode())
+	}
+	if fi, _ := os.Stat(filepath.Join(tr.cfg.DataDir, id)); fi.Mode().Perm() != 0o750 {
+		t.Errorf("run dir mode %v", fi.Mode())
+	}
+	tr.mu.Lock()
+	grants := slices.Clone(tr.grants)
+	tr.mu.Unlock()
+	granted := func(path string, uid int, perm string) bool {
+		for _, g := range grants {
+			if g.path == path && slices.Contains(g.uids, uid) && g.perm == perm {
+				return true
+			}
+		}
+		return false
+	}
+	if !granted(pwFile, 100000, "r") || !granted(filepath.Join(tr.cfg.DataDir, id, "secrets"), 100000, "rx") ||
+		!granted(filepath.Join(tr.cfg.DataDir, id, "sock"), 100000, "rwx") {
+		t.Errorf("grants %+v", grants)
+	}
+	// The relay is the runner's own binary.
+	tr.fd.mu.Lock()
+	relay := tr.fd.specs[1]
+	tr.fd.mu.Unlock()
+	if relay.Mounts[0].Source != "/usr/bin/olympos-runner" || relay.NetworkMode != "container:id-olympos-db-"+id {
+		t.Errorf("relay spec %+v", relay)
+	}
+	if !slices.Contains(tr.hello(t).RunIds, id) {
+		t.Error("the hello does not report the run")
+	}
+}
+
+func TestStartServerPullFails(t *testing.T) {
+	fd := newFakeDocker()
+	fd.pull = func(ctx context.Context, _ string) error {
+		<-ctx.Done() // an air-gapped VM: the pull hangs
+		return ctx.Err()
+	}
+	tr := newTestRuns(t, fd, nil)
+	tr.pullTimeout = 100 * time.Millisecond
+	tr.hello(t)
+	id := uuid.NewString()
+	begin := time.Now()
+	tr.handle(tr.start(t, id, 1, "postgresql", "pw"))
+	wantFailed(t, tr.next(t), id, "image_pull")
+	if d := time.Since(begin); d > 3*time.Second {
+		t.Errorf("failed after %v", d)
+	}
+	ops := tr.fd.opsSnapshot()
+	if countPrefix(ops, "create ") != 0 || countPrefix(ops, "start ") != 0 {
+		t.Errorf("a container was created: %q", ops)
+	}
+	fd.mu.Lock()
+	vols := len(fd.volumes)
+	fd.mu.Unlock()
+	if vols != 0 {
+		t.Errorf("volumes left: %d", vols)
+	}
+	if exists(filepath.Join(tr.cfg.DataDir, id)) {
+		t.Error("run dir left")
+	}
+}
+
+func TestStartServerNoSpace(t *testing.T) {
+	tr := newTestRuns(t, newFakeDocker(), nil)
+	tr.hello(t)
+	other := uuid.NewString()
+	tr.handle(tr.start(t, other, 1, "postgresql", "pw"))
+	wantReady(t, tr.next(t), other)
+	before := tr.fd.opsSnapshot()
+
+	tr.freeDisk = func(string) (int64, error) { return 5<<30 + 512<<20, nil } // below 5 GiB + 1 GiB
+	id := uuid.NewString()
+	tr.handle(tr.start(t, id, 2, "postgresql", "pw"))
+	wantFailed(t, tr.next(t), id, "no_space")
+	if got := tr.fd.opsSnapshot(); !slices.Equal(got, before) {
+		t.Errorf("docker calls after no_space: %q", got[len(before):])
+	}
+	if exists(filepath.Join(tr.cfg.DataDir, id)) {
+		t.Error("run dir made")
+	}
+	// The other run is untouched.
+	if tr.state(other) != stateReady || !exists(filepath.Join(tr.cfg.DataDir, other)) {
+		t.Error("the other run was touched")
+	}
+}
+
+func TestStartServerRefusesWithoutUserns(t *testing.T) {
+	fd := newFakeDocker()
+	fd.info.UsernsRemap = false
+	tr := newTestRuns(t, fd, nil)
+	if tr.hello(t).DockerUserns {
+		t.Error("hello says userns")
+	}
+	id := uuid.NewString()
+	tr.handle(tr.start(t, id, 1, "postgresql", "pw"))
+	wantFailed(t, tr.next(t), id, "docker_not_isolated")
+	if ops := tr.fd.opsSnapshot(); len(ops) != 0 {
+		t.Errorf("docker calls: %q", ops)
+	}
+}
+
+func TestStartServerNeedsQuota(t *testing.T) {
+	tr := newTestRuns(t, newFakeDocker(), nil)
+	tr.quotaTest = func(context.Context) (bool, error) { return false, nil }
+	if tr.hello(t).QuotaOk {
+		t.Error("hello says quota_ok")
+	}
+	id := uuid.NewString()
+	tr.handle(tr.start(t, id, 1, "postgresql", "pw"))
+	wantFailed(t, tr.next(t), id, "docker_no_quota")
+	if ops := tr.fd.opsSnapshot(); len(ops) != 0 {
+		t.Errorf("docker calls: %q", ops)
+	}
+}
+
+func TestStartServerRetriesUnfinishedQuotaTest(t *testing.T) {
+	tr := newTestRuns(t, newFakeDocker(), nil)
+	tries := 0
+	tr.quotaTest = func(context.Context) (bool, error) {
+		if tries++; tries == 1 {
+			return false, errors.New("pull failed")
+		}
+		return true, nil
+	}
+	if tr.hello(t).QuotaOk {
+		t.Fatal("quota_ok after a failed self-test")
+	}
+	id := uuid.NewString()
+	tr.handle(tr.start(t, id, 1, "postgresql", "pw"))
+	wantReady(t, tr.next(t), id)
+	if tries != 2 {
+		t.Errorf("self-test ran %d times", tries)
+	}
+}
+
+func TestStartServerInvalid(t *testing.T) {
+	ca := caPEM(pki.NewForTest())
+	for name, tc := range map[string]struct {
+		runID  string
+		engine string
+		opt    startOpt
+		ingest bool
+	}{
+		"run id not a uuid": {runID: "../../etc", engine: "postgresql"},
+		"unknown engine":    {engine: "mysql"},
+		"image by tag":      {engine: "postgresql", opt: func(s *pb.StartServer) { s.Image = "postgres:16" }},
+		"memory above share": {engine: "postgresql", opt: func(s *pb.StartServer) {
+			s.Limits.MemoryBytes = 13 << 30 // 75% of 16 GiB is 12 GiB
+		}},
+		"cpus above share": {engine: "postgresql", opt: func(s *pb.StartServer) { s.Limits.NanoCpus = 7e9 }},
+		"no disk":          {engine: "postgresql", opt: func(s *pb.StartServer) { s.Limits.DiskBytes = 0 }},
+		"no limits":        {engine: "postgresql", opt: func(s *pb.StartServer) { s.Limits = nil }},
+		"native without ingest": {engine: "clickhouse", opt: func(s *pb.StartServer) {
+			s.IngestCaPem = ca
+		}},
+		"native postgresql": {engine: "postgresql", ingest: true, opt: func(s *pb.StartServer) { s.IngestCaPem = ca }},
+		"ingest ca not pem": {engine: "clickhouse", ingest: true, opt: func(s *pb.StartServer) {
+			s.IngestCaPem = []byte("not a certificate")
+		}},
+		"bad credentials": {engine: "postgresql", opt: func(s *pb.StartServer) { s.Credentials.Ciphertext[0] ^= 1 }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tr := newTestRuns(t, newFakeDocker(), nil)
+			if tc.ingest {
+				tr.cfg.Ingest = &IngestTarget{Host: "ingest.example.com", Port: 9444}
+			}
+			tr.hello(t)
+			id := tc.runID
+			if id == "" {
+				id = uuid.NewString()
+			}
+			sealFor := id
+			if tc.runID != "" {
+				sealFor = uuid.NewString() // the seal refuses odd ids itself
+			}
+			m := tr.start(t, sealFor, 1, tc.engine, "pw")
+			m.GetStart().RunId = id
+			if tc.opt != nil {
+				tc.opt(m.GetStart())
+			}
+			tr.handle(m)
+			wantFailed(t, tr.next(t), id, "invalid_request")
+			ops := tr.fd.opsSnapshot()
+			if countPrefix(ops, "create ") != 0 || countPrefix(ops, "pull ") != 0 {
+				t.Errorf("docker calls: %q", ops)
+			}
+			entries, _ := os.ReadDir(tr.cfg.DataDir)
+			if len(entries) != 0 {
+				t.Errorf("data dir has %d entries", len(entries))
+			}
+		})
+	}
+}
+
+func TestStartServerContainerExits(t *testing.T) {
+	tr := newTestRuns(t, newFakeDocker(), nil)
+	tr.pollEvery = 50 * time.Millisecond
+	tr.hello(t)
+	id := uuid.NewString()
+	tr.handle(tr.start(t, id, 1, "postgresql", "pw"))
+	wantReady(t, tr.next(t), id)
+	tr.fd.setState("olympos-db-"+id, docker.State{Running: false, ExitCode: 137, OOMKilled: true})
+	begin := time.Now()
+	wantFailed(t, tr.next(t), id, "container_exited")
+	if d := time.Since(begin); d > time.Second {
+		t.Errorf("container_exited after %v (poll is 50 ms)", d)
+	}
+	ops := tr.fd.opsSnapshot()
+	for _, want := range []string{"remove olympos-relay-" + id, "remove olympos-db-" + id, "volume-remove olympos-test-" + id} {
+		if !slices.Contains(ops, want) {
+			t.Errorf("no %q in %q", want, ops)
+		}
+	}
+	if exists(filepath.Join(tr.cfg.DataDir, id)) {
+		t.Error("run dir left")
+	}
+	if _, err := tr.DialRun(id); err == nil {
+		t.Error("DialRun of a removed run")
+	}
+}
+
+func TestStopServerRemovesAll(t *testing.T) {
+	tr := newTestRuns(t, newFakeDocker(), nil)
+	tr.hello(t)
+	id := uuid.NewString()
+	tr.handle(tr.start(t, id, 1, "postgresql", "pw"))
+	wantReady(t, tr.next(t), id)
+	n := len(tr.fd.opsSnapshot())
+	tr.handle(stopMsg(id))
+	wantRemoved(t, tr.next(t), id, "")
+	want := []string{"remove olympos-relay-" + id, "remove olympos-db-" + id, "volume-remove olympos-test-" + id}
+	if got := tr.fd.opsSnapshot()[n:]; !slices.Equal(got, want) {
+		t.Fatalf("calls\n got %q\nwant %q", got, want)
+	}
+	if exists(filepath.Join(tr.cfg.DataDir, id)) {
+		t.Error("run dir left")
+	}
+	// Stopping again is not an error.
+	tr.handle(stopMsg(id))
+	wantRemoved(t, tr.next(t), id, "")
+}
+
+func TestStopServerRemoveFails(t *testing.T) {
+	tr := newTestRuns(t, newFakeDocker(), nil)
+	tr.hello(t)
+	id := uuid.NewString()
+	tr.handle(tr.start(t, id, 1, "postgresql", "pw"))
+	wantReady(t, tr.next(t), id)
+	tr.fd.mu.Lock()
+	tr.fd.removeErr = errors.New("daemon busy")
+	tr.fd.mu.Unlock()
+	tr.handle(stopMsg(id))
+	wantRemoved(t, tr.next(t), id, "remove_failed")
+}
+
+func TestStopServerDuringStart(t *testing.T) {
+	fd := newFakeDocker()
+	pulling := make(chan struct{})
+	fd.pull = func(ctx context.Context, _ string) error {
+		close(pulling)
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	tr := newTestRuns(t, fd, nil)
+	tr.hello(t)
+	id := uuid.NewString()
+	tr.handle(tr.start(t, id, 1, "postgresql", "pw"))
+	<-pulling
+	tr.handle(stopMsg(id))
+	wantRemoved(t, tr.next(t), id, "")
+	tr.quiet(t, 100*time.Millisecond) // no ServerFailed for a stopped start
+	if exists(filepath.Join(tr.cfg.DataDir, id)) {
+		t.Error("run dir left")
+	}
+}
+
+func TestReconcileWaitsForList(t *testing.T) {
+	fd := newFakeDocker()
+	tr := newTestRuns(t, fd, nil)
+	a, b := uuid.NewString(), uuid.NewString()
+	fd.addLeftover(t, tr.Runs, a)
+	fd.addLeftover(t, tr.Runs, b)
+
+	h := tr.hello(t)
+	ids := slices.Clone(h.RunIds)
+	slices.Sort(ids)
+	want := []string{a, b}
+	slices.Sort(want)
+	if !slices.Equal(ids, want) {
+		t.Fatalf("hello run_ids %v, want %v", h.RunIds, want)
+	}
+	// No list: the server may be unreachable. Nothing is removed.
+	tr.quiet(t, 200*time.Millisecond)
+	if ops := tr.fd.opsSnapshot(); countPrefix(ops, "remove ") != 0 || countPrefix(ops, "volume-remove ") != 0 {
+		t.Fatalf("removed before a list: %q", ops)
+	}
+
+	tr.handle(listMsg(3, a))
+	wantRemoved(t, tr.next(t), b, "")
+	ops := tr.fd.opsSnapshot()
+	wantOps := []string{"remove olympos-relay-" + b, "remove olympos-db-" + b, "volume-remove olympos-test-" + b}
+	if !slices.Equal(ops, wantOps) {
+		t.Fatalf("calls\n got %q\nwant %q", ops, wantOps)
+	}
+	if exists(filepath.Join(tr.cfg.DataDir, b)) || !exists(filepath.Join(tr.cfg.DataDir, a)) {
+		t.Error("wrong run dir removed")
+	}
+	// The kept run is adopted: it is watched again.
+	if tr.state(a) != stateReady {
+		t.Errorf("run a state %q", tr.state(a))
+	}
+	tr.fd.setState("olympos-db-"+a, docker.State{ExitCode: 1})
+	wantFailed(t, tr.next(t), a, "container_exited")
+}
+
+func TestReconcileKeepsNewerStart(t *testing.T) {
+	tr := newTestRuns(t, newFakeDocker(), nil)
+	tr.hello(t)
+	c := uuid.NewString()
+	tr.handle(tr.start(t, c, 5, "postgresql", "pw"))
+	wantReady(t, tr.next(t), c)
+	tr.handle(listMsg(4))
+	tr.quiet(t, 200*time.Millisecond)
+	if tr.state(c) != stateReady || countPrefix(tr.fd.opsSnapshot(), "remove ") != 0 {
+		t.Fatal("a run started after the list was removed")
+	}
+	// A list that is newer than the start and lacks the run removes it.
+	tr.handle(listMsg(6))
+	wantRemoved(t, tr.next(t), c, "")
+}
+
+func TestReconcileNewStreamResetsSeq(t *testing.T) {
+	tr := newTestRuns(t, newFakeDocker(), nil)
+	tr.hello(t)
+	c := uuid.NewString()
+	tr.handle(tr.start(t, c, 5, "postgresql", "pw"))
+	wantReady(t, tr.next(t), c)
+	// A new stream starts its seq counter again: seq 5 of the old stream
+	// says nothing about list 1 of the new one.
+	tr.hello(t)
+	tr.handle(listMsg(1))
+	wantRemoved(t, tr.next(t), c, "")
+}
+
+func TestReconcileIgnoresForeignLabels(t *testing.T) {
+	fd := newFakeDocker()
+	tr := newTestRuns(t, fd, nil)
+	// A container whose run label is not a run id must not steer a path.
+	fd.mu.Lock()
+	fd.containers["evil"] = docker.Listed{ID: "id-evil", Name: "evil", Labels: map[string]string{"olympos.run": "../victim"}}
+	fd.mu.Unlock()
+	// DataDir/../victim, inside the test's own temp dir.
+	victim := filepath.Join(filepath.Dir(tr.cfg.DataDir), "victim")
+	if err := os.MkdirAll(victim, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if h := tr.hello(t); len(h.RunIds) != 0 {
+		t.Errorf("run_ids %v", h.RunIds)
+	}
+	tr.handle(listMsg(1))
+	tr.quiet(t, 200*time.Millisecond)
+	if !exists(victim) {
+		t.Fatal("a path outside the data dir was removed")
+	}
+}
+
+func TestPasswordNeverInSpec(t *testing.T) {
+	const canary = "canary-5f1e2d-not-in-any-spec"
+	var logs bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	fd := newFakeDocker()
+	tr := newTestRuns(t, fd, log)
+	tr.hello(t)
+	pg, ch := uuid.NewString(), uuid.NewString()
+	var msgs []string
+	tr.handle(tr.start(t, pg, 1, "postgresql", canary))
+	m := tr.next(t)
+	wantReady(t, m, pg)
+	msgs = append(msgs, prototext.Format(m))
+	tr.handle(tr.start(t, ch, 2, "clickhouse", canary))
+	m = tr.next(t)
+	wantReady(t, m, ch)
+	msgs = append(msgs, prototext.Format(m))
+	tr.handle(stopMsg(pg))
+	m = tr.next(t)
+	msgs = append(msgs, prototext.Format(m))
+
+	fd.mu.Lock()
+	specs := fmt.Sprintf("%#v", fd.specs)
+	fd.mu.Unlock()
+	if strings.Contains(specs, canary) {
+		t.Error("the password is in a container spec")
+	}
+	if strings.Contains(logs.String(), canary) {
+		t.Error("the password is in the log")
+	}
+	if strings.Contains(strings.Join(msgs, "\n"), canary) {
+		t.Error("the password is in a message")
+	}
+	// On disk it is only in the PostgreSQL password file (now removed with
+	// its run); ClickHouse's users file holds its SHA-256 only.
+	var holders []string
+	_ = filepath.WalkDir(tr.cfg.DataDir, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			if b, _ := os.ReadFile(p); bytes.Contains(b, []byte(canary)) {
+				holders = append(holders, p)
+			}
+		}
+		return nil
+	})
+	if len(holders) != 0 {
+		t.Errorf("password in %v", holders)
+	}
+	sum := sha256.Sum256([]byte(canary))
+	users, err := os.ReadFile(filepath.Join(tr.cfg.DataDir, ch, "users.d", "olympos.xml"))
+	if err != nil || !bytes.Contains(users, []byte(hex.EncodeToString(sum[:]))) {
+		t.Errorf("users file %s %v", users, err)
+	}
+}
+
+func TestStartServerNativeIngest(t *testing.T) {
+	// The ingest endpoint the runner dials: from runner.yaml, never from
+	// the server.
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	got := make(chan string, 1)
+	go func() {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		b, _ := io.ReadAll(io.LimitReader(c, 5))
+		got <- string(b)
+	}()
+	port := l.Addr().(*net.TCPAddr).Port
+
+	tr := newTestRuns(t, newFakeDocker(), nil)
+	tr.cfg.Ingest = &IngestTarget{Host: "localhost", Port: port}
+	tr.hello(t)
+	id := uuid.NewString()
+	ca := caPEM(pki.NewForTest())
+	tr.handle(tr.start(t, id, 1, "clickhouse", "pw", func(s *pb.StartServer) { s.IngestCaPem = ca }))
+	wantReady(t, tr.next(t), id)
+
+	tr.fd.mu.Lock()
+	db, relay := tr.fd.specs[0], tr.fd.specs[1]
+	tr.fd.mu.Unlock()
+	if !slices.Equal(db.ExtraHosts, []string{"localhost:127.0.0.1"}) {
+		t.Errorf("extra hosts %v", db.ExtraHosts)
+	}
+	if !slices.Contains(relay.Cmd, "--ingest-port") || relay.Cmd[len(relay.Cmd)-1] != fmt.Sprint(port) {
+		t.Errorf("relay cmd %v", relay.Cmd)
+	}
+	dir := filepath.Join(tr.cfg.DataDir, id)
+	if b, err := os.ReadFile(filepath.Join(dir, "secrets", "ingest-ca.pem")); err != nil || !bytes.Equal(b, ca) {
+		t.Errorf("ingest ca %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "config.d", "olympos-ingest.xml")); err != nil ||
+		!bytes.Contains(b, []byte("<caConfig>/run/olympos-secrets/ingest-ca.pem</caConfig>")) {
+		t.Errorf("ingest config %s %v", b, err)
+	}
+	// What the relay hands to ingest.sock reaches the configured endpoint.
+	c, err := net.Dial("unix", filepath.Join(dir, "sock", "ingest.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if _, err := c.Write([]byte("hello")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case s := <-got:
+		if s != "hello" {
+			t.Errorf("ingest got %q", s)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("nothing reached the ingest endpoint")
+	}
+	if fi, err := os.Stat(filepath.Join(dir, "sock", "ingest.sock")); err != nil || fi.Mode().Perm() != 0o666 {
+		t.Errorf("ingest.sock %v %v", fi, err)
+	}
+	tr.handle(stopMsg(id))
+	wantRemoved(t, tr.next(t), id, "")
+}
+
+func TestHelloAndCapacity(t *testing.T) {
+	tr := newTestRuns(t, newFakeDocker(), nil)
+	tr.freeDisk = func(string) (int64, error) { return 7 << 30, nil }
+	h := tr.hello(t)
+	if h.DockerVersion != "29.1.3" || h.Cpus != 8 || h.MemoryBytes != 16<<30 || !h.DockerUserns || !h.QuotaOk ||
+		h.FreeDiskBytes != 7<<30 || h.Arch == "" || len(h.RunIds) != 0 {
+		t.Fatalf("hello %v", h)
+	}
+	c, err := tr.Capacity(context.Background())
+	if err != nil || c.FreeDiskBytes != 7<<30 || c.MemoryBytes != 16<<30 {
+		t.Fatalf("capacity %v %v", c, err)
+	}
+}
+
+func TestQuotaSelfTest(t *testing.T) {
+	for _, tc := range []struct {
+		exit int
+		ok   bool
+	}{{42, true}, {43, false}} {
+		fd := newFakeDocker()
+		fd.probeExit = tc.exit
+		tr := newTestRuns(t, fd, nil)
+		tr.quotaTest = nil // the real self-test
+		if got := tr.hello(t).QuotaOk; got != tc.ok {
+			t.Errorf("exit %d: quota_ok %v", tc.exit, got)
+		}
+		fd.mu.Lock()
+		probe := slices.Clone(fd.probeOps)
+		var spec docker.ContainerSpec
+		for _, s := range fd.specs {
+			if s.Labels["olympos.quota-probe"] != "" {
+				spec = s
+			}
+		}
+		left := len(fd.volumes) + len(fd.containers)
+		fd.mu.Unlock()
+		if countPrefix(probe, "volume-create olympos-quota-") != 1 || !strings.HasSuffix(probe[0], fmt.Sprint(64<<20)) ||
+			countPrefix(probe, "remove ") != 1 || countPrefix(probe, "volume-remove ") != 1 {
+			t.Errorf("probe calls %q", probe)
+		}
+		if spec.NetworkMode != "none" || spec.Image != pgImage || spec.Labels["olympos.run"] != "" {
+			t.Errorf("probe spec %+v", spec)
+		}
+		if left != 0 {
+			t.Errorf("probe left %d objects", left)
+		}
+		// Once per process.
+		tr.hello(t)
+		fd.mu.Lock()
+		again := len(fd.probeOps)
+		fd.mu.Unlock()
+		if again != len(probe) {
+			t.Error("the self-test ran twice")
+		}
+	}
+}
+
+func TestQuotaProbeImageIsPinned(t *testing.T) {
+	b, err := os.ReadFile("../../deploy/runner-images.env")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "RUNNER_IMAGE_POSTGRESQL_16="+quotaProbeImage+"\n") {
+		t.Errorf("quotaProbeImage %s is not RUNNER_IMAGE_POSTGRESQL_16 of deploy/runner-images.env", quotaProbeImage)
+	}
+}
+
+func TestTunnelUnknownRunRejected(t *testing.T) {
+	tr := newTestRuns(t, newFakeDocker(), nil)
+	tr.hello(t)
+	id := uuid.NewString()
+	opened := false
+	ctx := withTunnelOpener(context.Background(), func(context.Context) (tunnelStream, error) {
+		opened = true
+		return nil, errors.New("not expected")
+	})
+	tr.Handle(ctx, tr.priv, &pb.ServerRunnerMessage{Msg: &pb.ServerRunnerMessage_OpenTunnel{OpenTunnel: &pb.RunnerOpenTunnel{TunnelId: "t1", RunId: id}}}, tr.send)
+	m := tr.next(t)
+	if r := m.GetTunnelRejected(); r == nil || r.TunnelId != "t1" || r.Reason != "unknown run" {
+		t.Fatalf("got %v", m)
+	}
+	if opened {
+		t.Error("a tunnel stream was opened for an unknown run")
+	}
+	if _, err := tr.DialRun(id); err == nil {
+		t.Error("DialRun of an unknown run")
+	}
+}
+
+// pipeStream is a tunnel stream in memory.
+type pipeStream struct {
+	in  chan *pb.TunnelFrame
+	out chan *pb.TunnelFrame
+}
+
+func (p *pipeStream) Send(f *pb.TunnelFrame) error { p.out <- f; return nil }
+func (p *pipeStream) Recv() (*pb.TunnelFrame, error) {
+	f, ok := <-p.in
+	if !ok {
+		return nil, io.EOF
+	}
+	return f, nil
+}
+func (p *pipeStream) CloseSend() error { return nil }
+
+func TestTunnelBridgesToRun(t *testing.T) {
+	tr := newTestRuns(t, newFakeDocker(), nil)
+	tr.hello(t)
+	id := uuid.NewString()
+	tr.handle(tr.start(t, id, 1, "postgresql", "pw"))
+	wantReady(t, tr.next(t), id)
+	// The relay's db.sock, played by the test: it echoes.
+	l, err := net.Listen("unix", filepath.Join(tr.cfg.DataDir, id, "sock", "db.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go func() {
+		c, err := l.Accept()
+		if err == nil {
+			_, _ = io.Copy(c, c)
+			c.Close()
+		}
+	}()
+	ps := &pipeStream{in: make(chan *pb.TunnelFrame, 8), out: make(chan *pb.TunnelFrame, 8)}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ctx = withTunnelOpener(ctx, func(context.Context) (tunnelStream, error) { return ps, nil })
+	tr.Handle(ctx, tr.priv, &pb.ServerRunnerMessage{Msg: &pb.ServerRunnerMessage_OpenTunnel{OpenTunnel: &pb.RunnerOpenTunnel{TunnelId: "t2", RunId: id}}}, tr.send)
+	first := <-ps.out
+	if first.TunnelId != "t2" || len(first.Data) != 0 {
+		t.Fatalf("first frame %v", first)
+	}
+	if m := tr.next(t); m.GetTunnelAccepted().GetTunnelId() != "t2" {
+		t.Fatalf("got %v", m)
+	}
+	ps.in <- &pb.TunnelFrame{Data: []byte("ping")}
+	select {
+	case f := <-ps.out:
+		if string(f.Data) != "ping" {
+			t.Fatalf("echo %q", f.Data)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no echo")
+	}
+	close(ps.in)
+}
