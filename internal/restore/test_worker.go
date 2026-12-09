@@ -105,7 +105,7 @@ type TestWorker struct {
 	Now          func() time.Time
 
 	// Tests replace these.
-	readyTimeout, removeTimeout time.Duration
+	readyTimeout, removeTimeout, settleTimeout time.Duration
 	restorerFor                 func(engine string) (backup.Restorer, bool)
 	inspectorFor                func(engine string) (TargetInspector, bool)
 	newPassword                 func() ([]byte, error)
@@ -548,8 +548,8 @@ type testOutcome struct {
 	// only partly tested. Both scrubbed.
 	msg, partly string
 	// started: a StartServer was sent, so the server is removed; removed:
-	// the runner confirmed that already.
-	started, removed bool
+	// the runner confirmed that already; ready: the server was ready.
+	started, removed, ready bool
 	// requeue: a resource the test needs was taken (requeueReason); it
 	// goes back to queued.
 	requeue       bool
@@ -595,7 +595,11 @@ func (w *TestWorker) execute(ctx context.Context, id uuid.UUID) (requeued bool) 
 
 	o := w.perform(timed, r, pw)
 	lost := errors.Is(context.Cause(work), errLostOwnership)
-	o.msg = classifyOutcome(o.msg, o.started, context.Cause(timed), w.Runners.Connected(r.runnerID), ctx.Err() != nil, r.maxDuration())
+	cause := context.Cause(timed)
+	if o.msg != "" && o.ready && !o.removed && cause == nil && ctx.Err() == nil {
+		w.serverStopped(ctx, r, &o)
+	}
+	o.msg = classifyOutcome(o.msg, o.started, cause, w.Runners.Connected(r.runnerID), ctx.Err() != nil, r.maxDuration())
 	if o.msg != "" {
 		o.partly = ""
 	}
@@ -700,6 +704,48 @@ func classifyOutcome(msg string, started bool, cause error, connected, shuttingD
 		return testInterruptedMessage
 	}
 	return msg
+}
+
+// serverStopped looks, for a test that failed after its server was ready,
+// for what the runner said of the server meanwhile (ruling P25): a
+// ServerFailed (its container exited, as when it runs out of memory) or a
+// ServerRemoved of the run, taken without waiting. When the test's error
+// says that its connection to the server ended (lostConnection), the word
+// may still be coming (the runner looks at its containers every 15 s and
+// removes them first), so it waits up to settleTimeout (default 30 s) for
+// it, or for the runner to go away (classifyOutcome then says so). With
+// the word, the test failed because its server stopped: o.msg says so, and
+// the test's own error goes to the notes.
+func (w *TestWorker) serverStopped(ctx context.Context, r *testRun, o *testOutcome) {
+	runID := r.id.String()
+	take := func(d time.Duration) (RunnerEvent, bool) {
+		wctx, cancel := context.WithTimeout(ctx, d)
+		defer cancel()
+		ev, err := w.Events.Wait(wctx, runID, RunnerFailed, RunnerRemoved)
+		return ev, err == nil
+	}
+	ev, ok := take(0)
+	if !ok && lostConnection(o.msg) {
+		until := time.Now().Add(dflt(w.settleTimeout, 30*time.Second))
+		for !ok && ctx.Err() == nil && w.Runners.Connected(r.runnerID) && time.Now().Before(until) {
+			ev, ok = take(min(250*time.Millisecond, time.Until(until)))
+		}
+	}
+	if !ok {
+		return
+	}
+	why := "the runner reported " + ev.Code
+	switch {
+	case ev.Kind == RunnerRemoved && ev.Code == "":
+		why, o.removed = "the runner removed it", true
+	case ev.Kind == RunnerRemoved:
+		why = "the runner removed it (" + ev.Code + ")"
+	case ev.Code == "container_exited":
+		why = "its container exited (container_exited); it may have run out of memory: a test server gets half the runner's memory, " +
+			"at most 8 GiB, shared by restoreTests.perRunner tests"
+	}
+	o.res.Notes = append(o.res.Notes, "The test's own error, after its server stopped: "+o.msg)
+	o.msg = "the test server stopped: " + why
 }
 
 // connectionLost are what a restore or a check says when its tunnel ended
@@ -897,6 +943,7 @@ func (w *TestWorker) perform(ctx context.Context, r *testRun, pw *progressWriter
 	if msg != "" {
 		return fail(msg)
 	}
+	o.ready = true
 
 	// 5. Running.
 	tag, err := w.DB.Exec(ctx, `UPDATE restore_test_runs SET status = 'running', heartbeat_at = now() WHERE id = $1 AND status = 'starting'`, r.id)

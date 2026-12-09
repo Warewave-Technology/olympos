@@ -405,7 +405,7 @@ func (e *workerEnv) newWorker(log *slog.Logger) *TestWorker {
 	var n atomic.Int32
 	return &TestWorker{DB: e.db, Log: log, Blobs: e.blobs, Runners: e.runners, Events: e.events, Slots: NewSlots(2), PerRunner: 1,
 		StartWindow: 2 * time.Hour, Poll: 10 * time.Millisecond, Heartbeat: 20 * time.Millisecond, StaleAfter: time.Minute,
-		ProgressEvery: time.Millisecond, readyTimeout: 3 * time.Second, removeTimeout: 3 * time.Second,
+		ProgressEvery: time.Millisecond, readyTimeout: 3 * time.Second, removeTimeout: 3 * time.Second, settleTimeout: 3 * time.Second,
 		restorerFor:  func(string) (backup.Restorer, bool) { return e.engine, true },
 		inspectorFor: func(string) (TargetInspector, bool) { return e.engine, true },
 		newPassword: func() ([]byte, error) {
@@ -1721,4 +1721,72 @@ func TestSuperuserHintOnPermissionError(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Ruling P25: a test server that stops after it was ready (its container
+// exited, as when it runs out of memory) fails the test with what the
+// runner said, not the restore's own error, which would blame the backup.
+// The runner reports it after its next look at the containers, so a lost
+// connection waits a moment for it; a runner that went away meanwhile is
+// "the runner went away".
+func TestServerStoppedMidRestore(t *testing.T) {
+	const lost = "pg_restore: error: error returned by PQputCopyData: server closed the connection unexpectedly"
+	for _, c := range []struct {
+		name  string
+		after time.Duration // when the runner reports, or goes away, after the restore's failure
+		event bool          // ServerFailed{container_exited}; else the runner goes away
+		want  string
+	}{
+		{"reported before the restore failed", 0, true, "the test server stopped: its container exited"},
+		{"reported after the restore failed", 300 * time.Millisecond, true, "the test server stopped: its container exited"},
+		{"the runner went away after the restore failed", 300 * time.Millisecond, false, testRunnerLostMessage},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newWorkerEnv(t)
+			e.w.Heartbeat = time.Hour // only the outcome's own look sees the runner go
+			e.backupOf([]byte("pg-dump-bytes"), "", "shop")
+			run := e.queue()
+			report := func() {
+				if c.event {
+					e.hooks.Failed(context.Background(), e.runner, &pb.ServerFailed{RunId: run.String(), Code: "container_exited"})
+				} else {
+					e.runners.setConnected(e.runner, false)
+				}
+			}
+			e.engine.restoreErr = lost
+			e.engine.during = func() {
+				if c.after == 0 {
+					report()
+					return
+				}
+				time.AfterFunc(c.after, report)
+			}
+			e.claimAndRun(run)
+			st, _, msg, _ := e.status(run)
+			if st != "failed" || !strings.HasPrefix(msg, c.want) {
+				t.Fatalf("%s %q, want %q", st, msg, c.want)
+			}
+			if c.event {
+				if !strings.Contains(msg, "memory") {
+					t.Fatalf("no hint of the memory: %q", msg)
+				}
+				if res := e.resultOf(run); !strings.Contains(strings.Join(res.Notes, " "), "server closed the connection unexpectedly") {
+					t.Fatalf("the restore's own error is not kept: %v", res.Notes)
+				}
+			}
+		})
+	}
+	// A lost connection with no word from a runner that is still there is
+	// the restore's own failure, after the wait.
+	t.Run("no word from the runner", func(t *testing.T) {
+		e := newWorkerEnv(t)
+		e.w.settleTimeout = 200 * time.Millisecond
+		e.backupOf([]byte("pg-dump-bytes"), "", "shop")
+		e.engine.restoreErr = lost
+		run := e.queue()
+		e.claimAndRun(run)
+		if st, _, msg, _ := e.status(run); st != "failed" || !strings.Contains(msg, "server closed the connection unexpectedly") {
+			t.Fatalf("%s %q", st, msg)
+		}
+	})
 }
