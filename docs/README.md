@@ -25,6 +25,7 @@ screenshot, no Azure account needed.
 | [Azure prerequisites](azure.md) | Entra app, managed identity and Workload Identity, Key Vault and backup storage with the Bicep templates |
 | [Installing on Kubernetes](install.md) | Prerequisites (Entra ID, Key Vault, storage), the Helm charts, agents, storage hardening, notifications, verifying releases |
 | [Installing on a Linux VM](install-systemd.md) | `.deb` / `.rpm` packages, the hardened systemd unit, local PostgreSQL |
+| [Installing a restore runner](install-runner.md) | The VM that starts throwaway databases for restore tests: Docker with `userns-remap` and an XFS data root, the network rules, enrolling, `runner.yaml`, images, revoking |
 | [Configuration](configuration.md) | Every server setting, Helm value and environment variable |
 | [Upgrading](upgrade.md) | Upgrading the server and agents, downgrades, uninstalling |
 | [Troubleshooting](troubleshooting.md) | Common problems by what you see, with the fix |
