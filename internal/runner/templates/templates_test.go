@@ -17,6 +17,9 @@ func TestRenderClickHouseConfig(t *testing.T) {
 		"<replica>r1</replica>", "<shard>s1</shard>",
 		"<tcp_port>9181</tcp_port>",
 		"<host>127.0.0.1</host>\n            <port>9181</port>",
+		// Logs to the console only, which Docker bounds; no log files in
+		// the container's writable layer.
+		"<level>warning</level>", "<console>1</console>", `<log remove="remove"/>`, `<errorlog remove="remove"/>`,
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("missing %q in\n%s", want, s)

@@ -29,6 +29,9 @@ const (
 	DefaultIdentityDir  = "/var/lib/olympos-runner/identity"
 	DefaultDockerSocket = "/var/run/docker.sock"
 	DefaultShare        = 0.75
+	// DefaultRootfsBytes bounds what a database container writes outside
+	// its volume (its writable layer): 2 GiB.
+	DefaultRootfsBytes = 2 << 30
 )
 
 // IngestTarget is where a restored ClickHouse's server reaches the ingest
@@ -53,8 +56,10 @@ type Config struct {
 	// DockerSocket is the Docker Engine API socket.
 	DockerSocket string
 	// Share is the part of the VM's memory and CPUs the runs may use.
-	Share  float64
-	Ingest *IngestTarget
+	Share float64
+	// RootfsBytes bounds each database container's writable layer.
+	RootfsBytes int64
+	Ingest      *IngestTarget
 }
 
 // yamlConfig is the file's layout. Unknown keys are an error.
@@ -66,7 +71,8 @@ type yamlConfig struct {
 	IdentityDir  string `yaml:"identityDir"`
 	DockerSocket string `yaml:"dockerSocket"`
 	Limits       struct {
-		Share *float64 `yaml:"share"`
+		Share       *float64 `yaml:"share"`
+		RootfsBytes *int64   `yaml:"rootfsBytes"`
 	} `yaml:"limits"`
 	Ingest struct {
 		Host string `yaml:"host"`
@@ -78,7 +84,7 @@ type yamlConfig struct {
 func DefaultConfig() Config {
 	return Config{
 		CAFile: DefaultCAFile, DataDir: DefaultDataDir, IdentityDir: DefaultIdentityDir,
-		DockerSocket: DefaultDockerSocket, Share: DefaultShare,
+		DockerSocket: DefaultDockerSocket, Share: DefaultShare, RootfsBytes: DefaultRootfsBytes,
 	}
 }
 
@@ -116,6 +122,12 @@ func LoadConfig(path string) (Config, error) {
 	}
 	if c.Share <= 0 || c.Share > 1 {
 		return c, fmt.Errorf("%s: limits.share must be above 0 and at most 1", path)
+	}
+	if y.Limits.RootfsBytes != nil {
+		c.RootfsBytes = *y.Limits.RootfsBytes
+	}
+	if c.RootfsBytes <= 0 {
+		return c, fmt.Errorf("%s: limits.rootfsBytes must be above 0", path)
 	}
 	if y.Ingest.Host != "" || y.Ingest.Port != 0 {
 		if y.Ingest.Host == "" || y.Ingest.Port < 1 || y.Ingest.Port > 65535 {

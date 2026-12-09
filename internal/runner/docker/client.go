@@ -251,6 +251,12 @@ func (c *Client) Create(ctx context.Context, name string, s ContainerSpec) (stri
 	if len(s.ExtraHosts) > 0 {
 		hc["ExtraHosts"] = s.ExtraHosts
 	}
+	if len(s.StorageOpt) > 0 {
+		hc["StorageOpt"] = s.StorageOpt
+	}
+	if s.LogConfig != nil {
+		hc["LogConfig"] = map[string]any{"Type": s.LogConfig.Type, "Config": s.LogConfig.Config}
+	}
 	body := map[string]any{"Image": s.Image, "Labels": s.Labels, "Env": s.Env, "HostConfig": hc}
 	if len(s.Entrypoint) > 0 {
 		body["Entrypoint"] = s.Entrypoint

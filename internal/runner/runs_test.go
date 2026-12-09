@@ -428,8 +428,12 @@ func TestStartServerHappyPath(t *testing.T) {
 	}
 	// The relay is the runner's own binary.
 	tr.fd.mu.Lock()
-	relay := tr.fd.specs[1]
+	db, relay := tr.fd.specs[0], tr.fd.specs[1]
 	tr.fd.mu.Unlock()
+	// The database's writable layer has limits.rootfsBytes.
+	if db.StorageOpt["size"] != "2147483648" {
+		t.Errorf("database storage opt %v", db.StorageOpt)
+	}
 	if relay.Mounts[0].Source != "/usr/bin/olympos-runner" || relay.NetworkMode != "container:id-olympos-db-"+id {
 		t.Errorf("relay spec %+v", relay)
 	}

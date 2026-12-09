@@ -162,7 +162,12 @@ func TestClientAgainstFakeDaemon(t *testing.T) {
 			Memory      int64
 			NanoCpus    int64
 			Tmpfs       map[string]string
-			Mounts      []struct {
+			StorageOpt  map[string]string
+			LogConfig   struct {
+				Type   string
+				Config map[string]string
+			}
+			Mounts []struct {
 				Type, Source, Target string
 				ReadOnly             bool
 			}
@@ -173,7 +178,9 @@ func TestClientAgainstFakeDaemon(t *testing.T) {
 	}
 	hc := body.HostConfig
 	if body.Image != testImage || hc.NetworkMode != "none" || hc.PidsLimit != 512 || hc.Memory != 1<<30 || hc.NanoCpus != 2e9 ||
-		hc.Tmpfs["/tmp"] != "rw,noexec,nosuid,size=256m" || len(hc.Mounts) != 2 || !hc.Mounts[1].ReadOnly || body.Labels["olympos.run"] != "run-1" {
+		hc.Tmpfs["/tmp"] != "rw,noexec,nosuid,size=256m" || len(hc.Mounts) != 2 || !hc.Mounts[1].ReadOnly || body.Labels["olympos.run"] != "run-1" ||
+		hc.StorageOpt["size"] != "2147483648" || hc.LogConfig.Type != "local" || hc.LogConfig.Config["max-size"] != "10m" ||
+		hc.LogConfig.Config["max-file"] != "3" {
 		t.Errorf("create body %s", cr.Body)
 	}
 	var relayCreate struct {

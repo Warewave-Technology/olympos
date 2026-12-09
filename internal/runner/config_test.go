@@ -24,20 +24,20 @@ func TestLoadConfigDefaultsAndUnknownKey(t *testing.T) {
 	}
 	if c.CAFile != "/etc/olympos-runner/ca.crt" || c.DataDir != "/var/lib/olympos-runner/runs" ||
 		c.IdentityDir != "/var/lib/olympos-runner/identity" || c.DockerSocket != "/var/run/docker.sock" ||
-		c.Share != 0.75 || c.Ingest != nil || c.Server != "" {
+		c.Share != 0.75 || c.RootfsBytes != 2147483648 || c.Ingest != nil || c.Server != "" {
 		t.Fatalf("defaults: %+v", c)
 	}
 
 	// Keys set, the rest default.
 	p := filepath.Join(dir, "runner.yaml")
 	writeFile(t, p, "server: gw.example.com:8443\nserverName: gw.internal\n"+
-		"limits:\n  share: 0.5\ningest:\n  host: ingest.example.com\n  port: 9443\n")
+		"limits:\n  share: 0.5\n  rootfsBytes: 1073741824\ningest:\n  host: ingest.example.com\n  port: 9443\n")
 	c, err = LoadConfig(p)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if c.Server != "gw.example.com:8443" || c.ServerName != "gw.internal" ||
-		c.Share != 0.5 || c.Ingest == nil || c.Ingest.Host != "ingest.example.com" || c.Ingest.Port != 9443 ||
+		c.Share != 0.5 || c.RootfsBytes != 1<<30 || c.Ingest == nil || c.Ingest.Host != "ingest.example.com" || c.Ingest.Port != 9443 ||
 		c.DockerSocket != DefaultDockerSocket {
 		t.Fatalf("config: %+v", c)
 	}
@@ -53,7 +53,8 @@ func TestLoadConfigDefaultsAndUnknownKey(t *testing.T) {
 		}
 	}
 	// Invalid values.
-	for _, body := range []string{"limits:\n  share: 0\n", "limits:\n  share: 1.5\n", "ingest:\n  host: x\n", "ingest:\n  port: 9\n"} {
+	for _, body := range []string{"limits:\n  share: 0\n", "limits:\n  share: 1.5\n", "limits:\n  rootfsBytes: 0\n", "limits:\n  rootfsBytes: -1\n",
+		"ingest:\n  host: x\n", "ingest:\n  port: 9\n"} {
 		writeFile(t, p, body)
 		if _, err := LoadConfig(p); err == nil {
 			t.Fatalf("%q: accepted", body)

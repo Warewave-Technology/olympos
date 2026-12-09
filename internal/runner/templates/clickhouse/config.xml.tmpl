@@ -1,5 +1,13 @@
 <clickhouse>
     <listen_host>127.0.0.1</listen_host>
+    <!-- To the console only, which Docker rotates (max 3 x 10 MB): no log
+         files of 1000M x 10 in the container's writable layer. -->
+    <logger>
+        <level>warning</level>
+        <console>1</console>
+        <log remove="remove"/>
+        <errorlog remove="remove"/>
+    </logger>
     <max_server_memory_usage>{{.MaxServerMemoryUsage}}</max_server_memory_usage>
     <macros>
         <shard>s1</shard>

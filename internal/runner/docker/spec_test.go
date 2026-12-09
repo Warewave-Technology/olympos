@@ -10,8 +10,10 @@ const testImage = "postgres@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98
 
 func req(engine string) StartRequest {
 	return StartRequest{RunID: "run-1", RunnerID: "runner-1", Engine: engine, Image: testImage,
-		MemoryBytes: 1 << 30, NanoCPUs: 2e9, DiskBytes: 5 << 30, IngestPort: 5432}
+		MemoryBytes: 1 << 30, NanoCPUs: 2e9, DiskBytes: 5 << 30, RootfsBytes: 2 << 30, IngestPort: 5432}
 }
+
+var wantLogs = &LogConfig{Type: "local", Config: map[string]string{"max-size": "10m", "max-file": "3"}}
 
 func paths() RunPaths {
 	return RunPaths{Dir: "/var/lib/olympos-runner/runs/run-1", SecretsDir: "/var/lib/olympos-runner/runs/run-1/secrets",
@@ -46,6 +48,14 @@ func TestDatabaseSpecIsolation(t *testing.T) {
 			}
 			if s.Tmpfs["/tmp"] != "rw,noexec,nosuid,size=256m" {
 				t.Errorf("tmpfs %v", s.Tmpfs)
+			}
+			// The disk bound covers the writable layer and the logs, not
+			// only the volume.
+			if !reflect.DeepEqual(s.StorageOpt, map[string]string{"size": "2147483648"}) {
+				t.Errorf("storage opt %v", s.StorageOpt)
+			}
+			if !reflect.DeepEqual(s.LogConfig, wantLogs) {
+				t.Errorf("log config %+v", s.LogConfig)
 			}
 			if s.Labels["olympos.run"] != "run-1" || s.Labels["olympos.runner"] != "runner-1" || len(s.Labels) != 2 {
 				t.Errorf("labels %v", s.Labels)
@@ -100,6 +110,11 @@ func TestDatabaseSpecRejects(t *testing.T) {
 	if _, err := DatabaseSpec(r, paths()); err == nil {
 		t.Error("tag image accepted")
 	}
+	r = req("postgres")
+	r.RootfsBytes = 0
+	if _, err := DatabaseSpec(r, paths()); err == nil {
+		t.Error("an unbounded writable layer accepted")
+	}
 }
 
 func TestRelaySpec(t *testing.T) {
@@ -122,6 +137,10 @@ func TestRelaySpec(t *testing.T) {
 	}
 	if s.Image != testImage || s.Labels["olympos.run"] != "run-1" {
 		t.Errorf("image/labels %v", s.Labels)
+	}
+	// Read-only root: no StorageOpt needed, but its logs are bounded.
+	if !reflect.DeepEqual(s.LogConfig, wantLogs) || s.StorageOpt != nil {
+		t.Errorf("log config %+v, storage opt %v", s.LogConfig, s.StorageOpt)
 	}
 	for _, tc := range []struct {
 		engine string

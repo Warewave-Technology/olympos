@@ -273,6 +273,30 @@ func TestRunnerOnLinux(t *testing.T) {
 			} else {
 				t.Logf("write of 768 MiB: %s", out)
 			}
+			// So does the writable layer's (limits.rootfsBytes, 2 GiB by
+			// default): a write outside the volume stops there.
+			fill := cfg.RootfsBytes>>20 + 256
+			out, err = dockerExec(db, "bash", "-c", fmt.Sprintf("dd if=/dev/zero of=/olympos-fill bs=1M count=%d 2>&1; rc=$?; rm -f /olympos-fill; exit $rc", fill))
+			if err == nil {
+				t.Errorf("wrote %d MiB into a writable layer of %d MiB: %s", fill, cfg.RootfsBytes>>20, out)
+			} else if !strings.Contains(out, "No space left") {
+				t.Errorf("write beyond the writable layer's bound failed otherwise: %s", out)
+			} else {
+				t.Logf("write of %d MiB outside the volume: %s", fill, out)
+			}
+			if out := dockerCLI(t, "inspect", "-f", "{{.HostConfig.StorageOpt}} {{.HostConfig.LogConfig.Type}} {{.HostConfig.LogConfig.Config}}", db); out != fmt.Sprintf("map[size:%d] local map[max-file:3 max-size:10m]", cfg.RootfsBytes) {
+				t.Errorf("database host config: %s", out)
+			}
+			if out := dockerCLI(t, "inspect", "-f", "{{.HostConfig.LogConfig.Type}} {{.HostConfig.LogConfig.Config}}", "olympos-relay-"+id); out != "local map[max-file:3 max-size:10m]" {
+				t.Errorf("relay log config: %s", out)
+			}
+			if tc.engine == "clickhouse" {
+				// The server logs to the console only: no log files in the
+				// writable layer.
+				if out, err := dockerExec(db, "bash", "-c", "find /var/log/clickhouse-server -type f 2>/dev/null"); err != nil || out != "" {
+					t.Errorf("ClickHouse log files (%v): %s", err, out)
+				}
+			}
 		})
 	}
 }

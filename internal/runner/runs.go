@@ -366,7 +366,7 @@ func (r *Runs) startRun(ctx context.Context, rn *run, priv hpke.PrivateKey, st *
 		return fail("internal", "volume", err)
 	}
 	req := docker.StartRequest{RunID: id, RunnerID: r.runnerID, Engine: st.Engine, Image: st.Image,
-		MemoryBytes: lim.MemoryBytes, NanoCPUs: lim.NanoCpus, DiskBytes: lim.DiskBytes}
+		MemoryBytes: lim.MemoryBytes, NanoCPUs: lim.NanoCpus, DiskBytes: lim.DiskBytes, RootfsBytes: r.cfg.RootfsBytes}
 	if len(st.IngestCaPem) > 0 {
 		req.IngestHost, req.IngestPort = r.cfg.Ingest.Host, r.cfg.Ingest.Port
 	}

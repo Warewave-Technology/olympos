@@ -51,6 +51,23 @@ type ContainerSpec struct {
 	ReadOnlyFS  bool
 	// ExtraHosts are "<name>:<ip>" lines of the container's /etc/hosts.
 	ExtraHosts []string
+	// StorageOpt bounds the container's writable layer ({"size": bytes});
+	// overlay2 needs its backing filesystem on XFS with pquota for it.
+	StorageOpt map[string]string
+	// LogConfig is the container's log driver; nil is the daemon's default.
+	LogConfig *LogConfig
+}
+
+// LogConfig is HostConfig.LogConfig.
+type LogConfig struct {
+	Type   string
+	Config map[string]string
+}
+
+// boundedLogs keeps at most 3 files of 10 MB of a container's output: the
+// local driver, which Docker rotates.
+func boundedLogs() *LogConfig {
+	return &LogConfig{Type: "local", Config: map[string]string{"max-size": "10m", "max-file": "3"}}
 }
 
 // RunPaths are the host paths of one run. Dir holds config.d and users.d
@@ -64,6 +81,9 @@ type RunPaths struct {
 type StartRequest struct {
 	RunID, RunnerID, Engine, Image   string
 	MemoryBytes, NanoCPUs, DiskBytes int64
+	// RootfsBytes bounds the database container's writable layer (what it
+	// writes outside its volume): runner.yaml's limits.rootfsBytes.
+	RootfsBytes int64
 	// IngestHost and IngestPort are set for a native ClickHouse run: the
 	// server reaches the ingest host by name at 127.0.0.1, where the relay
 	// listens on IngestPort.
@@ -81,7 +101,8 @@ func labels(r StartRequest) map[string]string {
 
 // DatabaseSpec builds the isolated database container: no network, no
 // capabilities beyond what the images' entrypoints need, bounded memory, CPU
-// and pids, the run's volume and the read-only secrets as the only mounts.
+// and pids, a bounded writable layer and bounded logs, the run's volume and
+// the read-only secrets as the only mounts.
 func DatabaseSpec(r StartRequest, p RunPaths) (ContainerSpec, error) {
 	if r.RunID == "" || r.RunnerID == "" {
 		return ContainerSpec{}, errors.New("run id and runner id are required")
@@ -91,6 +112,9 @@ func DatabaseSpec(r StartRequest, p RunPaths) (ContainerSpec, error) {
 	}
 	if r.MemoryBytes <= 0 || r.NanoCPUs <= 0 {
 		return ContainerSpec{}, errors.New("memory and cpu must be positive")
+	}
+	if r.RootfsBytes <= 0 {
+		return ContainerSpec{}, errors.New("the writable layer's bound must be positive")
 	}
 	s := ContainerSpec{
 		Image:       r.Image,
@@ -103,6 +127,8 @@ func DatabaseSpec(r StartRequest, p RunPaths) (ContainerSpec, error) {
 		Tmpfs:       map[string]string{"/tmp": "rw,noexec,nosuid,size=256m"},
 		Memory:      r.MemoryBytes,
 		NanoCPUs:    r.NanoCPUs,
+		StorageOpt:  map[string]string{"size": strconv.FormatInt(r.RootfsBytes, 10)},
+		LogConfig:   boundedLogs(),
 	}
 	vol := Mount{Type: "volume", Source: VolumeName(r.RunID)}
 	secrets := Mount{Type: "bind", Source: p.SecretsDir, Target: SecretsMount, ReadOnly: true}
@@ -169,6 +195,7 @@ func RelaySpec(r StartRequest, p RunPaths, dbID string) (ContainerSpec, error) {
 		PidsLimit:   64,
 		Memory:      128 << 20,
 		ReadOnlyFS:  true,
+		LogConfig:   boundedLogs(),
 		Mounts: []Mount{
 			{Type: "bind", Source: p.RelayBinary, Target: RelayPath, ReadOnly: true},
 			{Type: "bind", Source: p.SocketDir, Target: SocketMount},
