@@ -117,3 +117,76 @@ func TestSaveServerKeepsMode(t *testing.T) {
 		t.Fatalf("new file mode = %v, want 0640", fi.Mode().Perm())
 	}
 }
+
+// The package ships deploy/runner/runner.yaml with an empty `server: ""`;
+// enroll must fill that key, not add a second one (a duplicate key makes
+// every later LoadConfig fail).
+func TestSaveServerFillsEmptyKey(t *testing.T) {
+	shipped, err := os.ReadFile("../../deploy/runner/runner.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(shipped), "\nserver: \"\"\n") {
+		t.Fatal("the shipped runner.yaml no longer has an empty server key; update this test")
+	}
+	p := filepath.Join(t.TempDir(), "runner.yaml")
+	if err := os.WriteFile(p, shipped, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveServer(p, "olympos.example.com:8443"); err != nil {
+		t.Fatal(err)
+	}
+	c, err := LoadConfig(p)
+	if err != nil {
+		t.Fatalf("LoadConfig after SaveServer on the shipped runner.yaml: %v", err)
+	}
+	if c.Server != "olympos.example.com:8443" {
+		t.Fatalf("server = %q", c.Server)
+	}
+	b, _ := os.ReadFile(p)
+	if n := strings.Count(string(b), "\nserver:"); n != 1 {
+		t.Fatalf("%d server keys:\n%s", n, b)
+	}
+	// Only the server line changed: every comment and other line survives.
+	want := strings.Replace(string(shipped), "\nserver: \"\"\n", "\nserver: \"olympos.example.com:8443\"\n", 1)
+	if string(b) != want {
+		t.Fatalf("file changed beyond the server line:\n%s", b)
+	}
+	// A second enroll leaves the filled key alone.
+	if err := SaveServer(p, "other:1"); err != nil {
+		t.Fatal(err)
+	}
+	if b2, _ := os.ReadFile(p); string(b2) != want {
+		t.Fatalf("a filled server was changed:\n%s", b2)
+	}
+}
+
+func TestSaveServerEmptyForms(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"server:\nlimits:\n  share: 0.5\n", "server: \"gw.test:8443\"\nlimits:\n  share: 0.5\n"},
+		{"# c\nserver: '' # set by enroll\n", "# c\nserver: \"gw.test:8443\" # set by enroll\n"},
+		{"server: ~\n", "server: \"gw.test:8443\"\n"},
+		{"server: null", "server: \"gw.test:8443\"\n"},
+		{"limits:\n  share: 0.5\n", "limits:\n  share: 0.5\nserver: \"gw.test:8443\"\n"},
+		{"server: \"gw.example.com:8443\"\n", "server: \"gw.example.com:8443\"\n"},
+	} {
+		p := filepath.Join(t.TempDir(), "runner.yaml")
+		writeFile(t, p, tc.in)
+		if err := SaveServer(p, "gw.test:8443"); err != nil {
+			t.Fatalf("%q: %v", tc.in, err)
+		}
+		b, _ := os.ReadFile(p)
+		if string(b) != tc.want {
+			t.Fatalf("%q: got %q, want %q", tc.in, b, tc.want)
+		}
+		if _, err := LoadConfig(p); err != nil {
+			t.Fatalf("%q: %v", tc.in, err)
+		}
+	}
+	// A server key that is not a plain value is refused, not doubled.
+	p := filepath.Join(t.TempDir(), "runner.yaml")
+	writeFile(t, p, "server: [a]\n")
+	if err := SaveServer(p, "gw.test:8443"); err == nil {
+		t.Fatal("a list server was accepted")
+	}
+}

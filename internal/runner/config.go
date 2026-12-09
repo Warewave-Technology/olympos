@@ -150,13 +150,16 @@ func (c Config) serverName() string {
 }
 
 // SaveServer writes server to the config file at path when the file has no
-// server yet. A file that has one is left as it is; other keys and comments
-// stay.
+// server yet. A top-level server key with an empty value (the packaged
+// runner.yaml ships `server: ""`) is filled in on its own line; without the
+// key, one is appended. A file that has a server is left as it is. Other
+// keys, comments and the file's mode stay.
 func SaveServer(path, server string) error {
 	b, err := os.ReadFile(path)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
+	line := "server: " + strconv.Quote(server)
 	if len(b) > 0 {
 		var y yamlConfig
 		dec := yaml.NewDecoder(bytes.NewReader(b))
@@ -167,11 +170,28 @@ func SaveServer(path, server string) error {
 		if y.Server != "" {
 			return nil
 		}
+		at, comment, err := emptyServerLine(b)
+		if err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
 		if !bytes.HasSuffix(b, []byte("\n")) {
 			b = append(b, '\n')
 		}
+		if at >= 0 {
+			// Replace that one line (a top-level key with an empty scalar
+			// value spans one line), keeping its comment.
+			if comment != "" {
+				line += " " + comment
+			}
+			lines := bytes.SplitAfter(b, []byte("\n"))
+			lines[at] = []byte(line + "\n")
+			b = bytes.Join(lines, nil)
+		} else {
+			b = append(b, []byte(line+"\n")...)
+		}
+	} else {
+		b = []byte(line + "\n")
 	}
-	b = append(b, []byte("server: "+strconv.Quote(server)+"\n")...)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
@@ -182,4 +202,36 @@ func SaveServer(path, server string) error {
 		mode = fi.Mode().Perm()
 	}
 	return writeFileAtomic(path, b, mode)
+}
+
+// emptyServerLine finds the top-level server key of a config whose server is
+// empty: its 0-based line and the comment on that line. -1 when the document
+// has no such key.
+func emptyServerLine(b []byte) (int, string, error) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(b, &doc); err != nil {
+		return 0, "", err
+	}
+	if doc.Kind != yaml.DocumentNode || len(doc.Content) == 0 {
+		return -1, "", nil
+	}
+	m := doc.Content[0]
+	if m.Kind != yaml.MappingNode {
+		return -1, "", nil
+	}
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		k, v := m.Content[i], m.Content[i+1]
+		if k.Value != "server" {
+			continue
+		}
+		if m.Style&yaml.FlowStyle != 0 || k.Column != 1 || v.Kind != yaml.ScalarNode || v.Line != k.Line {
+			return 0, "", errors.New("server: expected `server: \"host:port\"` on a line of its own")
+		}
+		comment := v.LineComment
+		if comment == "" {
+			comment = k.LineComment
+		}
+		return k.Line - 1, comment, nil
+	}
+	return -1, "", nil
 }

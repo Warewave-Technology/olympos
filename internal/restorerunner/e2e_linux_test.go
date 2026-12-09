@@ -121,10 +121,16 @@ func TestRunnerEndToEnd(t *testing.T) {
 	// The install command's enroll line, as the admin runs it on the VM,
 	// with the token on standard input (a pipe), never in argv. It runs as
 	// the runner's user (sudo -u olympos-runner); this test is that user.
+	// The config starts as the package ships it (with its empty `server: ""`,
+	// which enroll fills in), plus this test's paths.
 	dir := shortDir(t)
 	cfgPath := filepath.Join(dir, "runner.yaml")
-	if err := os.WriteFile(cfgPath, []byte("caFile: "+filepath.Join(dir, "ca.crt")+"\nidentityDir: "+filepath.Join(dir, "identity")+
-		"\ndataDir: "+filepath.Join(dir, "runs")+"\n"), 0o600); err != nil {
+	shipped, err := os.ReadFile("../../deploy/runner/runner.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, append(shipped, []byte("caFile: "+filepath.Join(dir, "ca.crt")+"\nidentityDir: "+filepath.Join(dir, "identity")+
+		"\ndataDir: "+filepath.Join(dir, "runs")+"\n")...), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	enrollLine := created.Command[strings.LastIndex(created.Command, "\n")+1:]
