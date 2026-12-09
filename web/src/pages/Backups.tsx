@@ -2,16 +2,18 @@ import { useState } from 'react';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, errorMessage } from '../api/client';
-import type { BackupClusterSummary, BackupJob, BackupRun, ItemList, Target } from '../api/types';
+import type { BackupClusterSummary, BackupJob, BackupRun, ItemList, RestoreTestRun, Target } from '../api/types';
 import { useCan } from '../auth/me';
 import { describeCron, formatInZone } from '../lib/cron';
-import { age, between, bytes, duration, engineLabel, money, plural, relDateTime } from '../lib/format';
+import { age, between, bytes, dateTime, duration, engineLabel, money, plural, relDateTime, shortText } from '../lib/format';
 import { backupsRoute } from '../router';
 import { Badge, EmptyState, QueryView, Tabs, useToast } from '../ui/kit';
 import { PageHead, RunBadge, TlsBadge } from '../ui/status';
 import { Select } from '../ui/Select';
 import { DataTable, type Column } from '../ui/DataTable';
 import { SelfBackupCard } from '../ui/SelfBackupCard';
+import { RestoreTestBadge, backupAge, restoreTestsPath } from '../ui/restoreTest';
+import { SpaLink } from '../ui/SpaLink';
 import { TLSNameChanges } from '../ui/TLSNameChanges';
 import { BackupRunDialog } from '../ui/BackupRunDialog';
 import { GroupName, JobDestination, LastCopies, jobDestinationName } from '../ui/destinations';
@@ -312,6 +314,43 @@ function CandidatesTab({
   );
 }
 
+const testActive = (j: BackupJob) => ['queued', 'starting', 'running'].includes(j.last_restore_test?.status ?? '');
+
+/** The Restore test column: the job's latest test (the badge opens its history), or why there is none. */
+function RestoreTestCell({ job: j }: { job: BackupJob }) {
+  const last = j.last_restore_test;
+  if (j.engine === 'vault') return <span className="muted">Not available for Vault</span>;
+  if (j.target.service === 'olympos-self') return <span className="muted">Not available for Olympos&apos;s own backup</span>;
+  if (!j.restore_test) {
+    return (
+      <>
+        <span className="muted">Off</span>
+        {last && (
+          <>
+            {' '}
+            <SpaLink href={restoreTestsPath(j.id)} className="small">
+              History
+            </SpaLink>
+          </>
+        )}
+      </>
+    );
+  }
+  if (!last) return <span className="muted">Not tested yet</span>;
+  // a failed or partly tested run says why; any other run says when it ran and how old its backup was
+  const why = last.status === 'failed' || last.partly_tested ? shortText(last.error.replace(/^partly tested: /, '')) : '';
+  const age = backupAge(last);
+  const sub = why || [dateTime(last.started_at ?? last.created_at), age && `backup ${age}`].filter(Boolean).join(' · ');
+  return (
+    <>
+      <SpaLink href={restoreTestsPath(j.id)}>
+        <RestoreTestBadge run={last} />
+      </SpaLink>
+      <div className="muted small">{sub}</div>
+    </>
+  );
+}
+
 function JobsTab({ jobsQ, canOperate, inCluster }: { jobsQ: Q<ItemList<BackupJob>>; canOperate: boolean; inCluster: (clusterId: string) => boolean }) {
   const jobs = jobsQ.data ? jobsQ.data.items.filter((j) => inCluster(j.target.cluster_id)) : undefined;
   const qc = useQueryClient();
@@ -323,6 +362,15 @@ function JobsTab({ jobsQ, canOperate, inCluster }: { jobsQ: Q<ItemList<BackupJob
       void qc.invalidateQueries({ queryKey: ['backup-runs'] });
     },
     onError: (e) => toast(`Could not queue the run: ${errorMessage(e)}`, 'crit'),
+  });
+  const runTest = useMutation({
+    mutationFn: (id: string) => api.post<RestoreTestRun>(`/backup/jobs/${id}/restore-test/run`, {}),
+    onSuccess: (_run, id) => {
+      toast('Restore test queued.');
+      void qc.invalidateQueries({ queryKey: ['backup-jobs'] });
+      void qc.invalidateQueries({ queryKey: ['restore-test-runs', id] });
+    },
+    onError: (e) => toast(`Could not queue the restore test: ${errorMessage(e)}`, 'crit'),
   });
   const toggle = useMutation({
     mutationFn: (j: BackupJob) => api.patch<BackupJob>(`/backup/jobs/${j.id}`, { enabled: !j.enabled }),
@@ -373,6 +421,12 @@ function JobsTab({ jobsQ, canOperate, inCluster }: { jobsQ: Q<ItemList<BackupJob
     { id: 'next', header: 'Next run', sortValue: (j) => (j.enabled ? j.next_run_at : null), className: 'mono', cell: (j) => (j.enabled && j.next_run_at ? formatInZone(j.next_run_at, j.timezone) : '—') },
     { id: 'last', header: 'Last run', sortValue: (j) => j.last_run?.status ?? null, cell: (j) => (j.last_run ? <RunBadge run={j.last_run} /> : <span className="muted">Never</span>) },
     {
+      id: 'restoreTest',
+      header: 'Restore test',
+      sortValue: (j) => j.last_restore_test?.status ?? null,
+      cell: (j) => <RestoreTestCell job={j} />,
+    },
+    {
       id: 'bytes',
       header: 'Est. monthly transfer',
       align: 'num',
@@ -406,6 +460,18 @@ function JobsTab({ jobsQ, canOperate, inCluster }: { jobsQ: Q<ItemList<BackupJob
           <button type="button" className="btn sm" onClick={() => runNow.mutate(j.id)} disabled={runNow.isPending || !j.enabled} aria-label={`Run ${j.target.service} now`}>
             Run now
           </button>
+          {j.restore_test && (
+            <button
+              type="button"
+              className="btn sm"
+              onClick={() => runTest.mutate(j.id)}
+              disabled={runTest.isPending || testActive(j)}
+              title={testActive(j) ? 'A restore test of this job is already queued or running' : undefined}
+              aria-label={`Run a restore test of ${j.target.service} now`}
+            >
+              Run test now
+            </button>
+          )}
           <button type="button" className="btn sm" onClick={() => toggle.mutate(j)} disabled={toggle.isPending}>
             {j.enabled ? 'Pause' : 'Enable'}
           </button>
