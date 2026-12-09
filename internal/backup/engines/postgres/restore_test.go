@@ -108,6 +108,82 @@ func TestTOCScan(t *testing.T) {
 	}
 }
 
+// TestTOCScanKeepsTableNames: the TABLE, MATERIALIZED VIEW and FOREIGN
+// TABLE entries are kept whole ("<desc> <schema> <name> <owner>"), in the
+// listing's order, for the check after a restore, which matches them with
+// the server's relations; the count of tables keeps its meaning (TABLE
+// only).
+func TestTOCScanKeepsTableNames(t *testing.T) {
+	// The names shown for entries, as tocEntryName guesses them.
+	names := func(s *tocScan) []string {
+		var out []string
+		for _, e := range s.Entries {
+			desc, rest, ok := splitTOCEntry(e)
+			if !ok {
+				t.Fatalf("entry %q", e)
+			}
+			n := tocEntryName(rest)
+			if desc != "TABLE" {
+				n = desc + " " + n
+			}
+			out = append(out, n)
+		}
+		return out
+	}
+	toc := `;
+; Archive created at 2026-12-01 04:00:00 UTC
+;
+3400; 1262 16384 DATABASE - shop olympos
+210; 1259 16390 TABLE public a olympos
+211; 1259 16393 TABLE public b olympos
+212; 1259 16396 MATERIALIZED VIEW public m olympos
+213; 1259 16399 VIEW public v olympos
+214; 1259 16401 SEQUENCE public a_id_seq olympos
+3390; 0 16390 TABLE DATA public a olympos
+3391; 0 0 MATERIALIZED VIEW DATA public m olympos
+`
+	s := &tocScan{DB: "shop"}
+	chunky(t, s, []byte(toc))
+	if want := []string{"public.a", "public.b", "MATERIALIZED VIEW public.m"}; !reflect.DeepEqual(names(s), want) || s.Tables != 2 {
+		t.Fatalf("names %q, tables %d", names(s), s.Tables)
+	}
+	if want := []string{"TABLE public a olympos", "TABLE public b olympos", "MATERIALIZED VIEW public m olympos"}; !reflect.DeepEqual(s.Entries, want) {
+		t.Fatalf("entries %q", s.Entries)
+	}
+
+	// The probe: a name with a space, a partitioned table and its
+	// partition, a materialized view in another schema.
+	s = &tocScan{DB: "toc_probe"}
+	chunky(t, s, readTestdata(t, "probe-pg17.toc"))
+	if want := []string{"public.Odd Name", "MATERIALIZED VIEW s.mv", "s.p", "s.p1", "s.t"}; !reflect.DeepEqual(names(s), want) || s.Tables != 4 {
+		t.Fatalf("probe: names %q, tables %d", names(s), s.Tables)
+	}
+
+	// A foreign table is kept (listed, not read, by the check); so are an
+	// owner left out by pg_dump --no-owner and an owner with spaces
+	// (pg_restore prints it unquoted: the entry is kept whole).
+	s = &tocScan{DB: "shop"}
+	chunky(t, s, []byte("3400; 1262 16384 DATABASE - shop olympos\n215; 1259 16405 FOREIGN TABLE public f olympos\n"+
+		"216; 1259 16408 TABLE public n \n217; 1259 16410 TABLE public t DBA Team\n"))
+	if want := []string{"FOREIGN TABLE public f olympos", "TABLE public n ", "TABLE public t DBA Team"}; !reflect.DeepEqual(s.Entries, want) || s.Tables != 2 {
+		t.Fatalf("foreign: entries %q, tables %d", s.Entries, s.Tables)
+	}
+
+	// Bounded: at most maxTOCCands entries are kept, the rest are counted;
+	// an entry longer than three PostgreSQL names is not kept either.
+	var b strings.Builder
+	b.WriteString("1; 1262 5 DATABASE - shop o\n")
+	for i := 0; i < maxTOCCands+3; i++ {
+		fmt.Fprintf(&b, "%d; 1259 %d TABLE public t%d o\n", 10+i, 10+i, i)
+	}
+	fmt.Fprintf(&b, "99999; 1259 1 TABLE public %s o\n", strings.Repeat("x", 300))
+	s = &tocScan{DB: "shop"}
+	chunky(t, s, []byte(b.String()))
+	if len(s.Entries) != maxTOCCands || s.TooMany != 3 || s.TooLong != 1 || s.Tables != maxTOCCands+4 {
+		t.Fatalf("bounded: %d entries, %d too many, %d too long, %d tables", len(s.Entries), s.TooMany, s.TooLong, s.Tables)
+	}
+}
+
 func TestDatabaseDefinitionFromEntries(t *testing.T) {
 	d, err := databaseDefinition(string(readTestdata(t, "probe-pg17-dbentries.sql")), "toc_probe")
 	if err != nil {

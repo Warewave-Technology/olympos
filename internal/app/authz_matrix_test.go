@@ -121,7 +121,7 @@ func TestAuthzMatrix(t *testing.T) {
 	}
 	leaks := []string{ids["cluster"], ids["target"], ids["job"], ids["vault"], ids["cr"], ids["restore"], ids["run"], "prod-secret-cluster",
 		ids["scenario"], ids["synthetic_run"], "prod-secret-scenario", "secret-host.prod.test", ids["runtime_incident"], "prod-secret-rule", ids["runtime_exception"], "prod-secret-exception",
-		ids["report_definition"], ids["report_run"], "prod-secret-report"}
+		ids["report_definition"], ids["report_run"], "prod-secret-report", ids["restore_test_run"], "prod-secret-runner"}
 	// Readable by every signed-in reader by design: global configuration
 	// that cluster-scoped operators pick from (destinations, notification
 	// channels; no secret material in the views; docs/security-review-v0.1.md).
@@ -209,6 +209,7 @@ func fill(pattern string, ids map[string]string) string {
 		{"/api/v1/synthetic/allowlist/", "allow_rule"}, {"/api/v1/synthetic/credentials/", "synthetic_credential"},
 		{"/api/v1/security/runtime/incidents/", "runtime_incident"}, {"/api/v1/security/runtime/exceptions/", "runtime_exception"},
 		{"/api/v1/reports/definitions/", "report_definition"}, {"/api/v1/reports/runs/", "report_run"},
+		{"/api/v1/restore-test-runs/", "restore_test_run"},
 	}
 	id := uuid.NewString()
 	for _, p := range prefixes {
@@ -317,5 +318,13 @@ func seedProd(t *testing.T, db *store.DB) map[string]string {
 		RETURNING id::text`, ids["destination"])
 	q("report_run", `INSERT INTO report_runs (definition_id, period_start, period_end, send_at, status, snapshot, data_sha256, template_version, generated_at, archive_status)
 		VALUES ($1, '2026-10-01', '2026-10-31', now(), 'generated', '{"scope":{"selector":"env=prod"}}', 'h', '1', now(), 'failed') RETURNING id::text`, ids["report_definition"])
+	// The prod job tests its restores; a test ran on a runner, which a
+	// reader of the prod cluster sees by name and nobody else does.
+	if _, err := db.Exec(ctx, `UPDATE backup_jobs SET restore_test = '{"cron":"0 4 * * 0","timezone":"UTC","databases":[],"max_duration_seconds":21600}'
+		WHERE id = $1`, ids["job"]); err != nil {
+		t.Fatal(err)
+	}
+	q("restore_test_run", `INSERT INTO restore_test_runs (job_id, backup_run_id, trigger, runner_name, status, finished_at)
+		VALUES ($1, $2, 'manual', 'prod-secret-runner', 'succeeded', now()) RETURNING id::text`, ids["job"], ids["run"])
 	return ids
 }

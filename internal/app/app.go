@@ -39,6 +39,7 @@ import (
 	"github.com/Warewave-Technology/olympos/internal/notify"
 	"github.com/Warewave-Technology/olympos/internal/pki"
 	"github.com/Warewave-Technology/olympos/internal/reports"
+	"github.com/Warewave-Technology/olympos/internal/restore"
 	"github.com/Warewave-Technology/olympos/internal/schedule"
 	"github.com/Warewave-Technology/olympos/internal/secrets"
 	"github.com/Warewave-Technology/olympos/internal/server"
@@ -71,6 +72,7 @@ type Deps struct {
 	slackSink *notify.SlackSink
 	handlers  map[string]notify.Handler
 	mail      *email.Service
+	runEvents *restore.RunEvents
 }
 
 // Worker is a background loop started with the server.
@@ -730,6 +732,9 @@ func (d *Deps) metricsLoop(ctx context.Context) {
 				}
 			}
 			rows.Close()
+		}
+		if err := restore.RefreshTestMetrics(ctx, d.DB); err != nil && ctx.Err() == nil {
+			d.Log.Warn("restore test metrics", "err", err)
 		}
 		select {
 		case <-ctx.Done():

@@ -138,6 +138,8 @@ type dbPlan struct {
 	create  string // the generated CREATE DATABASE ("" when it exists)
 	objs    []*objPlan
 	skipped []string
+	// leftOut are the table results of the objects not created.
+	leftOut []backup.TableResult
 	notes   []string
 }
 
@@ -252,6 +254,10 @@ func planDatabase(md *Database, entries map[string]*zip.File, ts *targetState, r
 	for i := range p.skipped {
 		p.skipped[i] = printable(p.skipped[i])
 	}
+	for i := range p.leftOut {
+		p.leftOut[i].Name = printable(p.leftOut[i].Name)
+		p.leftOut[i].Reason = printable(p.leftOut[i].Reason)
+	}
 	for i := range p.notes {
 		p.notes[i] = printable(p.notes[i])
 	}
@@ -326,8 +332,16 @@ func planDatabase1(md *Database, entries map[string]*zip.File, ts *targetState, 
 	}
 	for _, t := range md.Tables {
 		what := md.Name + "." + t.Name + " (" + kindWord(t.Kind) + ")"
+		leaveOut := func(name, reason string) {
+			r := backup.TableResult{Name: name, Kind: tableKind(t.Kind), Status: backup.TableLeftOut, Reason: reason}
+			if t.HasData {
+				r.RowsBackup = rowsPtr(t.Rows)
+			}
+			p.leftOut = append(p.leftOut, r)
+		}
 		if t.Kind != KindTable && t.Kind != KindMVInner {
 			p.skipped = append(p.skipped, what+": "+notRecreated)
+			leaveOut(t.Name, notRecreated)
 			continue
 		}
 		target := t.Name
@@ -364,8 +378,10 @@ func planDatabase1(md *Database, entries map[string]*zip.File, ts *targetState, 
 		if why != "" {
 			if t.Kind == KindMVInner {
 				p.skipped = append(p.skipped, fmt.Sprintf("%s (%d rows) was not restored: %s; not created (create it by hand)", what, t.Rows, why))
+				leaveOut(target, "the data of materialized view "+t.InnerOf+": "+why+"; not created (create it by hand)")
 			} else {
 				p.skipped = append(p.skipped, what+": "+why+"; not created (create it by hand)")
+				leaveOut(target, why+"; not created (create it by hand)")
 			}
 			continue
 		}
@@ -442,6 +458,7 @@ func (Engine) Restore(ctx context.Context, rc backup.RestoreContext) (_ *backup.
 			for k := range res.Items[i].Skipped {
 				res.Items[i].Skipped[k] = scrub.Scrub(res.Items[i].Skipped[k])
 			}
+			res.Items[i].ScrubTableResults(scrub)
 		}
 		for i := range res.Notes {
 			res.Notes[i] = scrub.Scrub(res.Notes[i])
@@ -548,7 +565,8 @@ func (Engine) Restore(ctx context.Context, rc backup.RestoreContext) (_ *backup.
 	r.stepFn = r.do
 	defer func() { s = r.s }()
 	for _, p := range plans {
-		item := backup.RestoreItem{Name: p.db.Name, Status: "failed", Skipped: append([]string{}, p.skipped...)}
+		item := backup.RestoreItem{Name: p.db.Name, Status: "failed", Skipped: append([]string{}, p.skipped...),
+			TableResults: append([]backup.TableResult{}, p.leftOut...)}
 		if p.exists {
 			item.Skipped = append(item.Skipped, "the database existed on the target without tables: restored into it, without CREATE DATABASE")
 		}
@@ -559,7 +577,28 @@ func (Engine) Restore(ctx context.Context, rc backup.RestoreContext) (_ *backup.
 		r.items[res.Items[i].Name] = &res.Items[i]
 	}
 	r.run(ctx, plans)
+	for i := range res.Items {
+		res.Items[i].CapTableResults()
+	}
 	return res, nil
+}
+
+// tableKind is the backup.TableResult kind of a manifest's kind.
+func tableKind(kind string) string {
+	switch kind {
+	case KindView, KindOther:
+		return backup.TableKindView
+	case KindMaterializedView:
+		return backup.TableKindMaterializedView
+	case KindDictionary:
+		return backup.TableKindDictionary
+	}
+	return backup.TableKindTable
+}
+
+func rowsPtr(n uint64) *int64 {
+	v := int64(n)
+	return &v
 }
 
 func indexOf(list []string, s string) int {
@@ -690,6 +729,12 @@ func (r *restorer) do(ctx context.Context, st step) error {
 		rows, n, err := r.load(ctx, db, o.target, o.t)
 		item.Rows += int64(rows)
 		item.Bytes += n
+		res := backup.TableResult{Name: printable(o.target), Kind: backup.TableKindTable, RowsBackup: rowsPtr(o.t.Rows),
+			RowsRestored: rowsPtr(rows), Status: backup.TableMatch}
+		if err != nil {
+			res.Status, res.Reason = backup.TableMismatch, printable(err.Error())
+		}
+		item.TableResults = append(item.TableResults, res)
 		return err
 	}
 	if err := r.s.exec(ctx, o.sql); err != nil {
@@ -700,6 +745,14 @@ func (r *restorer) do(ctx context.Context, st step) error {
 		return err
 	}
 	item.Tables++
+	if !o.t.HasData || !hasEntries(o.t) {
+		// No data step: an empty table, or one without data of its own.
+		res := backup.TableResult{Name: printable(o.target), Kind: backup.TableKindTable, Status: backup.TableCreated}
+		if o.t.HasData {
+			res.Status, res.RowsBackup, res.RowsRestored = backup.TableMatch, rowsPtr(o.t.Rows), rowsPtr(0)
+		}
+		item.TableResults = append(item.TableResults, res)
+	}
 	return nil
 }
 

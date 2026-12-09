@@ -22,6 +22,7 @@ import (
 	"github.com/Warewave-Technology/olympos/internal/authz"
 	"github.com/Warewave-Technology/olympos/internal/gateway"
 	"github.com/Warewave-Technology/olympos/internal/httpx"
+	"github.com/Warewave-Technology/olympos/internal/notify"
 	"github.com/Warewave-Technology/olympos/internal/pki"
 	"github.com/Warewave-Technology/olympos/internal/store"
 	"github.com/Warewave-Technology/olympos/internal/version"
@@ -81,7 +82,7 @@ func admin(w http.ResponseWriter, r *http.Request) bool {
 }
 
 // PendingCleanup is a test's data that a runner has not confirmed removed
-// yet. Restore tests (RT2) fill the list; it is empty until then.
+// yet (restore_test_runs.cleanup_state pending).
 type PendingCleanup struct {
 	RunID string `json:"run_id"`
 }
@@ -108,15 +109,18 @@ type Runner struct {
 	CertExpiresAt  *time.Time `json:"cert_expires_at"`
 	TokenExpiresAt *time.Time `json:"token_expires_at"`
 	CreatedAt      time.Time  `json:"created_at"`
-	// Running counts the tests it runs, and PendingCleanups lists what
-	// it has not removed yet: restore tests (RT2) fill them.
+	// Running counts the tests it runs (starting or running), and
+	// PendingCleanups lists the runs whose data it has not removed yet.
 	Running         int              `json:"running"`
 	PendingCleanups []PendingCleanup `json:"pending_cleanups"`
 }
 
 const runnerSelect = `SELECT id, name, status, source_cidr::text, cap_disk_bytes, cap_memory_bytes, version, docker_version, arch,
 	docker_userns, quota_ok, cpus, memory_bytes, free_disk_bytes, last_seen_at, last_peer, cert_expires_at,
-	CASE WHEN status = 'pending' AND token_hash IS NOT NULL THEN token_expires_at END, created_at
+	CASE WHEN status = 'pending' AND token_hash IS NOT NULL THEN token_expires_at END, created_at,
+	(SELECT count(*) FROM restore_test_runs x WHERE x.runner_id = restore_runners.id AND x.status IN ('starting', 'running'))::int,
+	COALESCE((SELECT array_agg(x.id::text ORDER BY x.created_at, x.id) FROM restore_test_runs x
+		WHERE x.runner_id = restore_runners.id AND x.cleanup_state = 'pending'), '{}')
 	FROM restore_runners`
 
 func scanRunners(rows pgx.Rows) ([]Runner, error) {
@@ -124,10 +128,14 @@ func scanRunners(rows pgx.Rows) ([]Runner, error) {
 	out := []Runner{}
 	for rows.Next() {
 		x := Runner{PendingCleanups: []PendingCleanup{}}
+		var pending []string
 		if err := rows.Scan(&x.ID, &x.Name, &x.Status, &x.SourceCIDR, &x.CapDiskBytes, &x.CapMemoryBytes, &x.Version, &x.DockerVersion, &x.Arch,
 			&x.DockerUserns, &x.QuotaOK, &x.CPUs, &x.MemoryBytes, &x.FreeDiskBytes, &x.LastSeenAt, &x.LastPeer, &x.CertExpiresAt,
-			&x.TokenExpiresAt, &x.CreatedAt); err != nil {
+			&x.TokenExpiresAt, &x.CreatedAt, &x.Running, &pending); err != nil {
 			return nil, err
+		}
+		for _, id := range pending {
+			x.PendingCleanups = append(x.PendingCleanups, PendingCleanup{RunID: id})
 		}
 		out = append(out, x)
 	}
@@ -463,7 +471,8 @@ func (a *API) patch(w http.ResponseWriter, r *http.Request) {
 // revoke denies the runner's certificates and drops its stream; its token
 // stops working. Irreversible: the runner is added again as a new one. The
 // stream is dropped here, and the cleared claim makes the replica that
-// holds it drop it at its next Seen (within one ping).
+// holds it drop it at its next Seen (within one ping). The runner's pending
+// cleanups are abandoned: the server can no longer remove that data.
 func (a *API) revoke(w http.ResponseWriter, r *http.Request) {
 	if !admin(w, r) {
 		return
@@ -486,7 +495,12 @@ func (a *API) revoke(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.Exec(r.Context(), `UPDATE restore_runners SET stream_replica = NULL, stream_seen_at = NULL WHERE id = $1`, id); err != nil {
 			return err
 		}
-		return httpx.Record(r, tx, "restore_runner.revoked", "restore_runner", id.String(), nil, map[string]any{"previous_status": st})
+		abandoned, err := abandonCleanups(r.Context(), tx, id)
+		if err != nil {
+			return err
+		}
+		return httpx.Record(r, tx, "restore_runner.revoked", "restore_runner", id.String(), nil, map[string]any{"previous_status": st,
+			"abandoned_cleanups": abandoned})
 	})
 	if !a.done(w, r, err) {
 		return
@@ -494,6 +508,50 @@ func (a *API) revoke(w http.ResponseWriter, r *http.Request) {
 	// Again after commit: a stream that attached before it saw the old row.
 	a.Svc.Gateway.DisconnectRunner(id)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// abandonCleanups marks the pending cleanups of a revoked runner abandoned
+// (in the revoke's transaction) and sends restore_test.cleanup_abandoned
+// for each, to the job's channel when it has one. It returns their run
+// ids.
+func abandonCleanups(ctx context.Context, tx pgx.Tx, runnerID uuid.UUID) ([]string, error) {
+	type run struct {
+		id, job                  uuid.UUID
+		channel                  *uuid.UUID
+		ns, svc, cluster, runner string
+	}
+	rows, err := tx.Query(ctx, `WITH a AS (
+			UPDATE restore_test_runs SET cleanup_state = 'abandoned' WHERE runner_id = $1 AND cleanup_state = 'pending'
+			RETURNING id, job_id, runner_name)
+		SELECT a.id, a.job_id, j.notify_channel_id, t.namespace, t.service, c.name, COALESCE(NULLIF(a.runner_name, ''), r.name)
+		FROM a JOIN backup_jobs j ON j.id = a.job_id JOIN targets t ON t.id = j.target_id JOIN clusters c ON c.id = t.cluster_id
+		JOIN restore_runners r ON r.id = $1
+		ORDER BY a.id`, runnerID)
+	if err != nil {
+		return nil, err
+	}
+	runs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (run, error) {
+		var x run
+		err := row.Scan(&x.id, &x.job, &x.channel, &x.ns, &x.svc, &x.cluster, &x.runner)
+		return x, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(runs))
+	for _, x := range runs {
+		ids = append(ids, x.id.String())
+		subject := x.ns + "/" + x.svc
+		if err := notify.Emit(ctx, tx, notify.Event{Type: notify.RestoreTestCleanupAbandoned,
+			Key: notify.RestoreTestCleanupAbandoned + ":" + x.id.String(), ChannelID: x.channel,
+			Title: "Restore test data left on a revoked runner: " + subject, Link: "/backups?job=" + x.job.String(),
+			Fields: map[string]string{"cluster": x.cluster, "target": subject, "runner": x.runner,
+				"what to do": "wipe or destroy the runner's VM: the restored data stays on it"},
+			Payload: map[string]any{"job_id": x.job.String(), "restore_test_run_id": x.id.String()}}); err != nil {
+			return nil, err
+		}
+	}
+	return ids, nil
 }
 
 // remove deletes a revoked runner. Its certificates stay on the deny list

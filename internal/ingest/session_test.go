@@ -566,3 +566,34 @@ func TestSessionSetMaxBytes(t *testing.T) {
 		t.Fatal("a limit under what was written did not stop the session")
 	}
 }
+
+func TestRegistryFree(t *testing.T) {
+	reg, _, _, c := newRegistry(t, 3)
+	if f := reg.Free(); f != 3 {
+		t.Fatalf("free of an empty registry = %d", f)
+	}
+	a, _ := open(t, reg, backupOptions())
+	open(t, reg, backupOptions())
+	if f := reg.Free(); f != 1 {
+		t.Fatalf("free with two open = %d", f)
+	}
+	// A stopped session keeps its slot until it is revoked.
+	a.Stop("quota")
+	if f := reg.Free(); f != 1 {
+		t.Fatalf("free after a stop = %d", f)
+	}
+	a.Revoke("done")
+	if f := reg.Free(); f != 2 {
+		t.Fatalf("free after a revoke = %d", f)
+	}
+	// Expired sessions free their slots.
+	c.add(2 * time.Hour)
+	if f := reg.Free(); f != 3 {
+		t.Fatalf("free after expiry = %d", f)
+	}
+	// Never negative.
+	small, _, _, _ := newRegistry(t, 0)
+	if f := small.Free(); f != 0 {
+		t.Fatalf("free of a zero registry = %d", f)
+	}
+}

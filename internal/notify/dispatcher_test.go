@@ -132,7 +132,7 @@ func TestCatalog(t *testing.T) {
 		if e.Description == "" {
 			t.Errorf("%s has no description", e.EventType)
 		}
-		if e.OptIn != (e.EventType == notify.BackupSucceeded) {
+		if e.OptIn != (e.EventType == notify.BackupSucceeded || e.EventType == notify.RestoreTestSucceeded) {
 			t.Errorf("%s opt_in = %v", e.EventType, e.OptIn)
 		}
 	}
@@ -167,6 +167,37 @@ func TestRestoreRunnerEvents(t *testing.T) {
 	if notify.RestoreRunnerOffline != "restore_runner.offline" || notify.RestoreRunnerOnline != "restore_runner.online" ||
 		notify.RestoreRunnerDuplicate != "restore_runner.duplicate_connection" {
 		t.Error("event names")
+	}
+}
+
+// Restore test cleanup events: in the catalog, not opt-in; an abandoned
+// cleanup is a failure, a cleanup done after a failed one a recovery.
+func TestRestoreTestCleanupEvents(t *testing.T) {
+	for ev, tone := range map[string]notify.Tone{notify.RestoreTestFailed: notify.ToneFailure,
+		notify.RestoreTestCleanupAbandoned: notify.ToneFailure, notify.RestoreTestCleanedUp: notify.ToneSuccess} {
+		if !notify.Known(ev) || notify.IsOptIn(ev) || notify.ToneOf(ev) != tone || !slices.Contains(notify.Catalog, ev) {
+			t.Errorf("%s: known %v, opt-in %v, tone %s", ev, notify.Known(ev), notify.IsOptIn(ev), notify.ToneOf(ev))
+		}
+	}
+	if notify.RestoreTestCleanupAbandoned != "restore_test.cleanup_abandoned" || notify.RestoreTestCleanedUp != "restore_test.cleaned_up" {
+		t.Error("event names")
+	}
+}
+
+// A restore test's result events: succeeded is opt-in like
+// backup.succeeded (the job's notify_on_success and a route), with a success
+// tone; cleanup_failed is a failure, never opt-in.
+func TestRestoreTestResultEvents(t *testing.T) {
+	if notify.RestoreTestSucceeded != "restore_test.succeeded" || notify.RestoreTestCleanupFailed != "restore_test.cleanup_failed" {
+		t.Fatal("event names")
+	}
+	for ev, c := range map[string]struct {
+		tone  notify.Tone
+		optIn bool
+	}{notify.RestoreTestSucceeded: {notify.ToneSuccess, true}, notify.RestoreTestCleanupFailed: {notify.ToneFailure, false}} {
+		if !notify.Known(ev) || notify.IsOptIn(ev) != c.optIn || notify.ToneOf(ev) != c.tone || !slices.Contains(notify.Catalog, ev) {
+			t.Errorf("%s: known %v, opt-in %v, tone %s", ev, notify.Known(ev), notify.IsOptIn(ev), notify.ToneOf(ev))
+		}
 	}
 }
 
@@ -427,5 +458,23 @@ func TestDispatchAtLeastOnce(t *testing.T) {
 	}
 	if s := state(t, db, "cr-1"); !s.Delivered {
 		t.Fatal("not delivered on retry")
+	}
+}
+
+// restore_test.succeeded is opt-in, like backup.succeeded: with no route it
+// is not sent, and it is the only restore test event that is.
+func TestRestoreTestSucceededIsOptIn(t *testing.T) {
+	if !notify.IsOptIn(notify.RestoreTestSucceeded) || !notify.IsOptIn(notify.BackupSucceeded) {
+		t.Fatal("restore_test.succeeded and backup.succeeded are opt-in")
+	}
+	for _, ev := range []string{notify.RestoreTestFailed, notify.RestoreTestCleanupFailed, notify.RestoreTestCleanupAbandoned, notify.RestoreTestCleanedUp} {
+		if notify.IsOptIn(ev) {
+			t.Errorf("%s is opt-in", ev)
+		}
+	}
+	for _, e := range notify.CatalogEntries() {
+		if e.EventType == notify.RestoreTestSucceeded && !e.OptIn {
+			t.Error("the catalog entry is not marked opt-in")
+		}
 	}
 }

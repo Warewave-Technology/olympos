@@ -1,9 +1,14 @@
 package app
 
 import (
+	"bytes"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/pem"
+	"errors"
+	"fmt"
 	"net/http"
+	"os"
 	"sync"
 	"time"
 
@@ -106,4 +111,53 @@ func (d *Deps) internalServerCert(what string, hosts []string, validity time.Dur
 		}
 		return cur, nil
 	}, nil
+}
+
+// restoreTestIngestCA is the CA a restore test's ClickHouse trusts for the
+// ingest endpoint, as the agent install has ClickHouse trust it
+// (docs/install.md › ClickHouse trusts the endpoint): the internal CA,
+// which issues the endpoint's certificate by default. With
+// ingest.tlsCertFile, the certificates the file holds after the leaf (its
+// issuers), or the leaf itself when it is self-signed; none when the file
+// holds only a leaf from a CA the server image trusts already. Nil for a
+// plain-HTTP endpoint or one that is off. It is read once, at start.
+func (d *Deps) restoreTestIngestCA() ([]byte, error) {
+	if !d.Cfg.IngestEnabled() || !d.Cfg.IngestTLS() {
+		return nil, nil
+	}
+	if d.Cfg.Ingest.TLSCertFile == "" {
+		return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: d.CA.Cert.Raw}), nil
+	}
+	b, err := os.ReadFile(d.Cfg.Ingest.TLSCertFile)
+	if err != nil {
+		return nil, err
+	}
+	var leaf *x509.Certificate
+	var issuers []byte
+	for {
+		var block *pem.Block
+		block, b = pem.Decode(b)
+		if block == nil {
+			break
+		}
+		if block.Type != "CERTIFICATE" {
+			continue
+		}
+		if leaf == nil {
+			if leaf, err = x509.ParseCertificate(block.Bytes); err != nil {
+				return nil, fmt.Errorf("ingest.tlsCertFile: %w", err)
+			}
+			continue
+		}
+		issuers = append(issuers, pem.EncodeToMemory(block)...)
+	}
+	switch {
+	case leaf == nil:
+		return nil, errors.New("ingest.tlsCertFile holds no certificate")
+	case len(issuers) > 0:
+		return issuers, nil
+	case bytes.Equal(leaf.RawIssuer, leaf.RawSubject) && leaf.CheckSignature(leaf.SignatureAlgorithm, leaf.RawTBSCertificate, leaf.Signature) == nil:
+		return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf.Raw}), nil
+	}
+	return nil, nil
 }

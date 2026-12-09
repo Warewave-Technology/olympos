@@ -35,6 +35,20 @@ var (
 	ImageScans = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "olympos_image_scans_total", Help: "Image scans by result.",
 	}, []string{"result"})
+	RestoreTestRuns = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "olympos_restore_test_runs_total",
+		Help: "Finished restore tests by result: succeeded, partly (succeeded, but an extension or locale was missing), failed, missed, cancelled.",
+	}, []string{"result"})
+	RestoreTestLastSuccess = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "olympos_restore_test_last_success_timestamp_seconds",
+		Help: "When the last successful restore test of a backup job finished (Unix time), by job ID.",
+	}, []string{"job"})
+	RestoreRunnerUp = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "olympos_restore_runner_up", Help: "1 when a restore runner is online, 0 when it is not, by runner name.",
+	}, []string{"runner"})
+	RestoreTestCleanupPending = prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: "olympos_restore_test_cleanup_pending", Help: "Restore tests whose server and data a runner has not yet confirmed removed.",
+	})
 )
 
 // Registry holds all Olympos metrics plus Go/process collectors.
@@ -42,5 +56,11 @@ var Registry = prometheus.NewRegistry()
 
 func init() {
 	Registry.MustRegister(prometheus.NewGoCollector(), prometheus.NewProcessCollector(prometheus.ProcessCollectorOpts{}),
-		AgentsOnline, Tunnels, BackupRuns, BackupDuration, BackupCopies, SchedulerLag, OutboxBacklog, ChangeRequests, AuditRuns, ImageScans)
+		AgentsOnline, Tunnels, BackupRuns, BackupDuration, BackupCopies, SchedulerLag, OutboxBacklog, ChangeRequests, AuditRuns, ImageScans,
+		RestoreTestRuns, RestoreTestLastSuccess, RestoreRunnerUp, RestoreTestCleanupPending)
+	// Every result has its series from the start, so that increase() sees
+	// the first of each after a restart.
+	for _, r := range []string{"succeeded", "partly", "failed", "missed", "cancelled"} {
+		RestoreTestRuns.WithLabelValues(r)
+	}
 }

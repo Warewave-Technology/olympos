@@ -1,7 +1,8 @@
 # Restore tests: restore a job's latest backup into a throwaway server on a schedule
 
 Status: **approved** by the owner on 2026-12-09, with the recommended answers to the three questions
-(decisions 7 to 9). RT0 of issue #182. RT1 (the runner) is implemented; RT2 (the tests) is next.
+(decisions 7 to 9). RT0 of issue #182. RT1 (the runner) and RT2 (the tests, through the API) are implemented;
+RT3 (the UI and the results) is next.
 Mockups: [restore-tests.html](restore-tests.html).
 
 **Revised on 2026-12-09.** The owner changed the direction:
@@ -37,8 +38,8 @@ decided while building it and tested in a lab VM:
 4. **A token can be re-issued.** `POST /api/v1/restore-runners/{id}/token` gives a pending runner a new install
    token (the old one stops working), because the design had no way to recover from an expired one.
 5. **The runner package is opt-in** (`OLYMPOS_PACKAGE_RUNNER=1 ./scripts/package.sh`), because the release
-   workflow's packages job assumes one `.deb` per architecture. Releases carry no runner package until the owner
-   changes the workflow.
+   workflow's packages job assumed one `.deb` per architecture. Since RT1 the release workflow sets it and checks
+   each package by name (#189), so releases carry the runner package from the next release on.
 6. **Pids limits per engine:** 4096 for ClickHouse (it starts many threads), 512 for PostgreSQL.
 7. **The admin password is enforced inside the container**: PostgreSQL with `scram-sha-256` for every
    connection, ClickHouse with its `default` user removed.
@@ -46,18 +47,97 @@ decided while building it and tested in a lab VM:
    runner's row and refreshes it with its traffic, and a claim that nobody refreshed for 35 seconds can be taken
    over.
 
-**Before RT2 starts** (the restore tests themselves), these must hold; RT1 left them open on purpose:
+**Before RT2 starts** (the restore tests themselves), these had to hold; RT1 left them open on purpose. All
+three hold in RT2:
 
 - **Install the gateway's `RunningRuns` hook.** Until then every `ReconcileList` is empty, and a runner removes
   every run it has at each list (at each connection and every 15 minutes), including the ones a test just
-  started.
+  started. *Held:* the hook lists the runner's starting and running tests, and the booking is committed before
+  `StartServer` goes out, so a reconcile never removes a test that just started.
 - **The server books runner capacity from its own estimates.** What a runner reports (free disk, memory) is
   only a hint, and a compromised runner can lie about it; placement and the caps (`cap_disk_bytes`,
-  `cap_memory_bytes`) use the server's record of the runs it started.
+  `cap_memory_bytes`) use the server's record of the runs it started. *Held:* placement subtracts the disk of
+  the runner's starting and running tests (each test's estimate + 10%, at least 1 GiB) from its last reported
+  free disk, within `cap_disk_bytes`; a test server's memory is at most `cap_memory_bytes`.
 - **The `Ready`, `Failed` and `Removed` hooks check run ownership.** The run id comes from the runner: a hook
-  acts only on a run that the server started on that runner.
+  acts only on a run that the server started on that runner. *Held:* each hook looks the run up by its id and
+  the runner's, and ignores (and logs) a run the runner does not hold or that is no longer active.
 
-User documentation: [Installing a restore runner](../install-runner.md).
+## Changes during implementation (RT2)
+
+RT2 of #182 built the tests behind the API: the job option, the scheduler, the shared restore limit, the claim,
+the worker, the checks, the cleanup, the events and the metrics. The UI is RT3. What changed from this design,
+decided while building it and tested on the lab's Linux runner:
+
+1. ***Run test now* answers 409 when the test cannot be queued**, and records nothing: when the job has no backup
+   to test, and when the job is disabled or paused or its cluster was revoked. Only a scheduled test without a backup is recorded as failed
+   (*no backup to test*) and sends `restore_test.failed`, so repeated clicks page no channel. When it can be
+   queued it answers 202 with the run, like the job's *Run now*.
+2. **The image and the server version are chosen when the test starts, not when it is queued.** They come from
+   the backup's manifest in storage, which the scheduler's transaction does not read. The disk estimate is still
+   computed at queue time, from the copy sizes in the database, because placement needs it. A job without an
+   image of its own gets the line's Olympos image, or else the oldest image an admin approved for the line; never
+   an image that is not approved.
+3. **Per-table results are a new field, `table_results`**, next to the item's `tables` count, which keeps its
+   meaning; restore requests' results and the web types stay compatible. A ClickHouse restore request fills it
+   too.
+4. **Merges are stopped by statement, not by the server template.** A native test restores in two phases: a
+   `RESTORE` of the structure only, then `SYSTEM STOP MERGES`, then the data into the existing tables. Restore
+   requests still run one `RESTORE`. The lab test checks that a ReplacingMergeTree with unmerged duplicates
+   counts the backup's rows.
+5. **A partly tested test is `succeeded`, with the reason in `error`** and `partly_tested` set. Besides a
+   missing extension or locale, it covers an extension the non-superuser test user may not create (the notes
+   suggest `as_superuser`), PostgreSQL 16's wording for a missing extension, relations the dump's table of
+   contents lists beyond what a restore keeps (not checked), and tables whose names are the same there (not
+   read). It needs a table read in every database (item 15). Its event is `restore_test.succeeded` (*passed,
+   partly tested*), opt-in like any success; there is no warning event of its own.
+6. **A test server's disk is at least 1 GiB**: the estimate + 10%, or 1 GiB when that is more, and placement books
+   the same value. In the lab a 10 KB dump got a 48 KB volume, on which PostgreSQL could not even initialize.
+7. **Placement books disk only.** Memory is bounded per server (half the runner's, at most 8 GiB, within
+   `cap_memory_bytes`) and by `restoreTests.perRunner`, not booked.
+8. **A native test checks its chain and the ingest headroom before any server starts.** When the ingest sessions
+   or the native check slot are taken, the test goes back to the queue without a server, and is tried again
+   after the claim's poll interval, doubling up to 5 minutes.
+9. **The claim also cancels a queued test whose job was disabled or paused, or whose cluster was revoked**, not
+   only one whose option was turned off or whose job was deleted. A test that already started finishes.
+10. **More activations are missed.** An activation that comes due while a test of the job is still active, or
+    that a later one replaced, is recorded `missed` and sends nothing, as one that came due while the server was
+    down. *At most once a day* is measured on the wall clock of the schedule's time zone, so a daily test stays
+    daily across a change of daylight saving time.
+11. **A runner that goes away is noticed at the next heartbeat** (every 30 seconds), or at once when the
+    restore's connection to it breaks, not by a hook of the gateway. The test fails with *interrupted: the runner
+    went away*.
+12. **A pending cleanup is asked for again every 3 minutes** while its runner is connected, not only when the
+    runner reconnects.
+13. ***Did not start* names what kept the test waiting**: no runner connected (or the runners connected to other
+    Olympos servers did not take it), every runner busy or with a cleanup pending, no room for its disk, the
+    restore slots, or the ingest sessions.
+14. **`restore_test.cleaned_up` has no route after the upgrade.** The migration routes only the three failure
+    events; `cleaned_up` reaches the job's own channel when it has one, and otherwise a channel someone routes it
+    to.
+15. **A PostgreSQL database of which no table was read fails the test**, even when what stopped its restore is
+    something the test server cannot test: *nothing in <database> could be tested*, with what stopped it and
+    what to do. pg_restore stops at the first error, and `CREATE EXTENSION` comes before every table, so a
+    missing extension used to make a test *partly tested* with nothing checked, and count as a success. A
+    database the restore never reached fails the same way. Partly tested still counts as a last success.
+16. **A table the checks did not read in time fails the test** as *took longer than* the maximum duration,
+    decided from the table results: the check stops by the clock and by the server's statement timeout, which
+    can come before the worker's own deadline. A deadline that passes after the checks all finished no longer
+    fails a test that passed.
+17. **A PostgreSQL test as the test user leaves out publications and subscriptions.** Backups keep them, and a
+    `FOR ALL TABLES` publication (change data capture) needs a superuser, so a fine backup failed. Any other
+    failure that only a superuser could have avoided says to turn on `as_superuser`. Restore requests are
+    unchanged.
+18. **A test server that stops under the test is named as the reason.** When a test fails after its server was
+    ready, the worker looks for the runner's word that the server stopped (its container exited, usually out of
+    memory), waiting up to 30 seconds when the restore's connection to it ended, and fails the test with *the
+    test server stopped: …*. Before, the restore's own error blamed the backup.
+19. **The tests of one runner share its half.** A test server gets half the runner's memory and CPUs divided by
+    `restoreTests.perRunner`, so that two or more servers together stay within half the VM; nothing changes at
+    the default of 1.
+
+User documentation: [Installing a restore runner](../install-runner.md) and
+[Restoring backups › Restore tests](../restore.md#restore-tests).
 
 ## Intent
 

@@ -42,6 +42,9 @@ type Executor struct {
 	// PerCluster the max running backup runs and restores together per
 	// cluster, across replicas (backup.perClusterConcurrency, default 2).
 	Global, PerCluster int
+	// Slots is the server's restore limit, shared with restore tests; nil
+	// means a limiter of Global slots of its own.
+	Slots *Slots
 	// Poll is the idle wait between claims (default 5 s).
 	Poll time.Duration
 	// Heartbeat writes progress at least this often (default 30 s); a
@@ -129,15 +132,16 @@ func (x *Executor) Run(ctx context.Context) {
 	if poll <= 0 {
 		poll = 5 * time.Second
 	}
-	sem := make(chan struct{}, global)
-	done := make(chan struct{}, global)
+	slots := x.Slots
+	if slots == nil {
+		slots = NewSlots(global)
+	}
+	// wake tells the loop that a restore ended: a limit that held a request
+	// back may be free now.
+	wake := make(chan struct{}, 1)
+	var wg sync.WaitGroup
+	defer wg.Wait()
 	var lastReap time.Time
-	inflight := 0
-	defer func() {
-		for ; inflight > 0; inflight-- {
-			<-done
-		}
-	}()
 	for {
 		if time.Since(lastReap) > time.Minute {
 			lastReap = time.Now()
@@ -145,34 +149,36 @@ func (x *Executor) Run(ctx context.Context) {
 				x.Log.Error("reap stale restores", "err", err.Error())
 			}
 		}
-		select {
-		case <-ctx.Done():
+		release, err := slots.AcquireRequest(ctx)
+		if err != nil {
 			return
-		case <-done:
-			inflight--
-			continue
-		case sem <- struct{}{}:
 		}
 		id, err := x.Claim(ctx)
 		if err != nil && ctx.Err() == nil {
 			x.Log.Error("claim restore request", "err", err.Error())
 		}
 		if id == uuid.Nil {
-			<-sem
+			release()
 			select {
 			case <-ctx.Done():
 				return
-			case <-done:
-				inflight--
+			case <-wake:
 			case <-time.After(poll):
 			}
 			continue
 		}
-		inflight++
 		// On the list of restores in flight before the next reap.
 		x.track(id)
+		wg.Add(1)
 		go func() {
-			defer func() { <-sem; done <- struct{}{} }()
+			defer func() {
+				release()
+				wg.Done()
+				select {
+				case wake <- struct{}{}:
+				default:
+				}
+			}()
 			x.Execute(ctx, id)
 		}()
 	}
@@ -231,7 +237,7 @@ func (x *Executor) Execute(ctx context.Context, id uuid.UUID) {
 	defer x.untrack(id)
 	pctx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
-	pw := newProgressWriter(x, id, stop)
+	pw := newProgressWriter(x.progressConf(), id, stop)
 	j, err := x.load(ctx, id)
 	if err != nil {
 		x.Log.Error("load restore request", "restore_id", id, "err", err.Error())
@@ -380,7 +386,7 @@ func (x *Executor) perform(ctx context.Context, j *job, pw *progressWriter) (*ba
 		return fail(fmt.Sprintf("the backup copy is corrupted: its SHA-256 is %s, the backup recorded %s; nothing was written to the target",
 			sum, strings.ToLower(src.SHA256)))
 	}
-	if msg, note := x.checkManifest(ctx, rd, src, sum); msg != "" {
+	if msg, note := checkManifest(ctx, rd, src, sum); msg != "" {
 		return fail(msg)
 	} else if note != "" {
 		res.Notes = append(res.Notes, note)
@@ -467,23 +473,7 @@ func (x *Executor) checkTarget(ctx context.Context, j *job, tr *backup.SecretScr
 // request's outcome: its failure ("" when it succeeded), scrubbed of the
 // request's secrets. failed, when set, replaces the engine's error.
 func (x *Executor) restored(res, out *backup.RestoreResult, err error, tr *backup.SecretScrubber, failed string) (*backup.RestoreResult, string) {
-	if out != nil {
-		if out.Items != nil {
-			res.Items = out.Items
-		}
-		res.Notes = append(res.Notes, out.Notes...)
-		res.Created = union(out.Created, nil)
-	}
-	// Engines report what the target said: never with the credential in it.
-	for i := range res.Items {
-		res.Items[i].Error = tr.Scrub(res.Items[i].Error)
-		for k, sk := range res.Items[i].Skipped {
-			res.Items[i].Skipped[k] = tr.Scrub(sk)
-		}
-	}
-	for i, n := range res.Notes {
-		res.Notes[i] = tr.Scrub(n)
-	}
+	mergeRestored(res, out, tr)
 	switch {
 	case failed != "":
 		return res, tr.Scrub(failed)
@@ -502,11 +492,35 @@ func (x *Executor) restored(res, out *backup.RestoreResult, err error, tr *backu
 	return res, ""
 }
 
+// mergeRestored records what the engine returned (out, may be nil) in res,
+// scrubbed of the secrets tr tracks: engines report what the target said.
+func mergeRestored(res, out *backup.RestoreResult, tr *backup.SecretScrubber) {
+	if out != nil {
+		if out.Items != nil {
+			res.Items = out.Items
+		}
+		res.Notes = append(res.Notes, out.Notes...)
+		res.Created = union(out.Created, nil)
+		res.TOC = out.TOC
+	}
+	// Engines report what the target said: never with the credential in it.
+	for i := range res.Items {
+		res.Items[i].Error = tr.Scrub(res.Items[i].Error)
+		for k, sk := range res.Items[i].Skipped {
+			res.Items[i].Skipped[k] = tr.Scrub(sk)
+		}
+		res.Items[i].ScrubTableResults(tr)
+	}
+	for i, n := range res.Notes {
+		res.Notes[i] = tr.Scrub(n)
+	}
+}
+
 // checkManifest compares the copy's digest with the one its sidecar
 // manifest records. A different digest fails the request; a manifest that
 // cannot be read (or records none) is a note: the copy row is the
 // authority and was checked already.
-func (x *Executor) checkManifest(ctx context.Context, rd blob.Reader, src *backup.RestoreSource, sum string) (fail, note string) {
+func checkManifest(ctx context.Context, rd blob.Reader, src *backup.RestoreSource, sum string) (fail, note string) {
 	const unread = "The copy was verified against the SHA-256 Olympos recorded; its sidecar manifest "
 	o, err := rd.Open(ctx, backup.ManifestPath(src.BlobPath, src.CopyRunID))
 	if err != nil {
@@ -705,18 +719,46 @@ func (x *Executor) heartbeat() time.Duration {
 
 // ---------------------------------------------------------------- progress
 
+// progressConf is where and how often a progressWriter writes: a restore
+// request's progress (restore_requests) or a restore test's
+// (restore_test_runs).
+type progressConf struct {
+	db  *store.DB
+	log *slog.Logger
+	// idKey names the id in log lines.
+	idKey string
+	// write updates the progress ($2) of the row $1 while it is active; it
+	// matches no row once the row ended elsewhere.
+	write string
+	// heartbeat, every and lease are the Executor's Heartbeat,
+	// ProgressEvery and lease().
+	heartbeat, every, lease time.Duration
+}
+
+// progressConf is the request's progressWriter configuration.
+func (x *Executor) progressConf() progressConf {
+	every := x.ProgressEvery
+	if every <= 0 {
+		every = 2 * time.Second
+	}
+	return progressConf{db: x.DB, log: x.Log, idKey: "restore_id",
+		write:     `UPDATE restore_requests SET progress = $2 WHERE id = $1 AND status = 'running'`,
+		heartbeat: x.heartbeat(), every: every, lease: x.lease()}
+}
+
 // progressWriter keeps a request's latest progress and writes it: at most
 // every ProgressEvery, at least every Heartbeat (the heartbeat the reaper
 // looks for), and at once when a database was created, so that a stopped
 // server still lists it. Bytes and Total are the executor's: bytes of the
 // backup read in the current phase (each byte once, however often the
-// restorer reads it), of its size.
+// restorer reads it), of its size. A restore test's writer is the same,
+// with its own progressConf.
 //
 // It also holds the restore's lease on its request: stop cancels the
 // restore when a write finds the request no longer running, and when no
 // write succeeded for the lease (watchLease).
 type progressWriter struct {
-	x    *Executor
+	c    progressConf
 	id   uuid.UUID
 	stop context.CancelCauseFunc
 	read atomic.Int64
@@ -735,8 +777,8 @@ type progressWriter struct {
 	writeMu sync.Mutex
 }
 
-func newProgressWriter(x *Executor, id uuid.UUID, stop context.CancelCauseFunc) *progressWriter {
-	return &progressWriter{x: x, id: id, stop: stop, kick: make(chan struct{}, 1), lastOK: time.Now()}
+func newProgressWriter(c progressConf, id uuid.UUID, stop context.CancelCauseFunc) *progressWriter {
+	return &progressWriter{c: c, id: id, stop: stop, kick: make(chan struct{}, 1), lastOK: time.Now()}
 }
 
 func (p *progressWriter) poke() {
@@ -830,12 +872,12 @@ func (p *progressWriter) flush(ctx context.Context) writeResult {
 		return writeFail
 	}
 	sent := time.Now()
-	wctx, cancel := context.WithTimeout(ctx, min(max(p.x.heartbeat(), time.Second), 10*time.Second))
+	wctx, cancel := context.WithTimeout(ctx, min(max(p.c.heartbeat, time.Second), 10*time.Second))
 	defer cancel()
-	tag, err := p.x.DB.Exec(wctx, `UPDATE restore_requests SET progress = $2 WHERE id = $1 AND status = 'running'`, p.id, b)
+	tag, err := p.c.db.Exec(wctx, p.c.write, p.id, b)
 	if err != nil {
 		if ctx.Err() == nil {
-			p.x.Log.Warn("restore progress", "restore_id", p.id, "err", err.Error())
+			p.c.log.Warn("restore progress", p.c.idKey, p.id, "err", err.Error())
 		}
 		return writeFail
 	}
@@ -852,11 +894,11 @@ func (p *progressWriter) flush(ctx context.Context) writeResult {
 }
 
 func (p *progressWriter) run(ctx context.Context) {
-	every := p.x.ProgressEvery
+	every := p.c.every
 	if every <= 0 {
 		every = 2 * time.Second
 	}
-	tick := time.NewTicker(p.x.heartbeat())
+	tick := time.NewTicker(p.c.heartbeat)
 	defer tick.Stop()
 	var timer <-chan time.Time
 	for {
@@ -887,8 +929,8 @@ func (p *progressWriter) run(ctx context.Context) {
 // writing to it by then. It checks every heartbeat (at most every 5 s), on
 // its own so that a write that hangs does not delay it.
 func (p *progressWriter) watchLease(ctx context.Context) {
-	lease := p.x.lease()
-	tick := time.NewTicker(min(p.x.heartbeat(), 5*time.Second))
+	lease := p.c.lease
+	tick := time.NewTicker(min(p.c.heartbeat, 5*time.Second))
 	defer tick.Stop()
 	for {
 		select {
@@ -899,8 +941,8 @@ func (p *progressWriter) watchLease(ctx context.Context) {
 			since := time.Since(p.lastOK)
 			p.mu.Unlock()
 			if since > lease {
-				p.x.Log.Error("restore stopped: its progress could not be written for too long; another server may fail it",
-					"restore_id", p.id, "since", since.Round(time.Second).String())
+				p.c.log.Error("restore stopped: its progress could not be written for too long; another server may fail it",
+					p.c.idKey, p.id, "since", since.Round(time.Second).String())
 				p.stop(&leaseExpired{since: since})
 				return
 			}

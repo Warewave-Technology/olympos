@@ -329,6 +329,9 @@ type NativeRestore struct {
 	Stop <-chan string
 	// Sent, when set, is called just before the RESTORE is sent.
 	Sent func()
+	// BeforeData, when set (restore tests only), splits the RESTORE in two
+	// phases (restorePhases): the structure, then BeforeData, then the data.
+	BeforeData func(ctx context.Context) error
 }
 
 // String and LogValue keep the secret out of every print and log.
@@ -346,7 +349,7 @@ var _ backup.NativeRestorer = Engine{}
 // RestoreNativeBackup implements backup.NativeRestorer with RestoreNative.
 func (e Engine) RestoreNativeBackup(ctx context.Context, rc backup.RestoreContext, run backup.NativeRestoreRun) (*backup.RestoreResult, error) {
 	nr := NativeRestore{URL: run.URL, RunID: run.RunID, AccessKey: run.AccessKey, Secret: run.Secret, DDL: run.DDL, Rows: run.Rows,
-		Definitions: run.Definitions, Stop: run.Stop, Sent: run.Sent}
+		Definitions: run.Definitions, Stop: run.Stop, Sent: run.Sent, BeforeData: run.BeforeData}
 	for _, d := range run.Decisions {
 		nr.Decisions = append(nr.Decisions, Decision(d))
 	}
@@ -444,9 +447,27 @@ func planNativeRestore(requestID string, databases []string, nr NativeRestore) (
 	return p, nil
 }
 
-// restoreStatement is the RESTORE of a native restore (design §6, R26, R51). It
-// holds the secret: never log it, log redactStatement of it.
-func restoreStatement(p *nativeRestorePlan, nr NativeRestore, requestID string) string {
+// restorePhase is one RESTORE of a native restore: its id in
+// system.backups (its query id is NativeRestoreQueryID of it) and the
+// settings it adds.
+type restorePhase struct{ id, settings string }
+
+// restorePhases are the RESTOREs of a native restore: one for a restore
+// request; for a restore test (two), the structure under its own id
+// (<request id>-structure), then the data under the request id into the
+// tables the first made (ruling P16), with the same exclusions.
+func restorePhases(requestID string, two bool) []restorePhase {
+	if !two {
+		return []restorePhase{{id: requestID}}
+	}
+	return []restorePhase{{id: requestID + "-structure", settings: "structure_only = 1"},
+		{id: requestID, settings: "allow_non_empty_tables = 1"}}
+}
+
+// restoreStatement is the RESTORE of a native restore (design §6, R26, R51),
+// with id in system.backups and the phase's settings added. It holds the
+// secret: never log it, log redactStatement of it.
+func restoreStatement(p *nativeRestorePlan, nr NativeRestore, requestID, settings string) string {
 	var b strings.Builder
 	b.WriteString("RESTORE ")
 	for i, db := range p.databases {
@@ -469,6 +490,9 @@ func restoreStatement(p *nativeRestorePlan, nr NativeRestore, requestID string) 
 	// own S3 client), past the endpoint's verified read.
 	b.WriteString(" SETTINGS async = 1, allow_different_table_def = 1, allow_s3_native_copy = 0, " +
 		"use_same_s3_credentials_for_base_backup = 1, id = " + quoteString(requestID))
+	if settings != "" {
+		b.WriteString(", " + settings)
+	}
 	return b.String()
 }
 
@@ -484,7 +508,8 @@ func restoreStatement(p *nativeRestorePlan, nr NativeRestore, requestID string) 
 // connection, and on a new one when it lost track of it (an error wrapping
 // backup.ErrNativeOrphan says that did not end it either). After RESTORED,
 // every allowed table's row count must be the backup's; a table that
-// differs fails the restore, named.
+// differs fails the restore, named. With nr.BeforeData (a restore test),
+// the RESTORE runs in two phases (restorePhases), BeforeData between them.
 //
 // The statement and its secret are never logged or returned.
 func (Engine) RestoreNative(ctx context.Context, rc backup.RestoreContext, nr NativeRestore) (_ *backup.RestoreResult, err error) {
@@ -580,17 +605,27 @@ func (Engine) RestoreNative(ctx context.Context, rc backup.RestoreContext, nr Na
 		return res, err
 	}
 	again := func(ctx context.Context) (*session, error) { return connect(ctx, rc.EngineContext, opts) }
-	if err := s.runRestore(ctx, log, plan, nr, rc.RequestID, again); err != nil {
-		// A RESTORE that failed or was ended leaves what it created (R52):
-		// what of that is not what was approved, or was to be left out, is
-		// dropped all the same (security review v0.4, finding 1). Not while
-		// it may still run.
-		if !errors.Is(err, ErrNativeOrphan) {
-			if perr := s.checkAfterRestore(context.WithoutCancel(ctx), log, plan, again); perr != nil {
-				err = fmt.Errorf("%w; besides, %v", err, strings.TrimPrefix(perr.Error(), "clickhouse: "))
+	// A restore test's two phases: the structure, the step between (it
+	// stops merges), then the data.
+	for i, ph := range restorePhases(rc.RequestID, nr.BeforeData != nil) {
+		err := s.runRestore(ctx, log, plan, nr, ph.id, ph.settings, again)
+		if err == nil && i == 0 && nr.BeforeData != nil {
+			if berr := nr.BeforeData(ctx); berr != nil {
+				err = fmt.Errorf("clickhouse: between the structure and the data of the restore: %w", berr)
 			}
 		}
-		return res, err
+		if err != nil {
+			// A RESTORE that failed or was ended leaves what it created (R52):
+			// what of that is not what was approved, or was to be left out, is
+			// dropped all the same (security review v0.4, finding 1). Not while
+			// it may still run.
+			if !errors.Is(err, ErrNativeOrphan) {
+				if perr := s.checkAfterRestore(context.WithoutCancel(ctx), log, plan, again); perr != nil {
+					err = fmt.Errorf("%w; besides, %v", err, strings.TrimPrefix(perr.Error(), "clickhouse: "))
+				}
+			}
+			return res, err
+		}
 	}
 
 	// 4. What the target holds now: exactly what was allowed, as it was
@@ -613,12 +648,29 @@ func (Engine) RestoreNative(ctx context.Context, rc backup.RestoreContext, nr Na
 				return res, fmt.Errorf("clickhouse: the row count of %s.%s is %q", clip(db), clip(d.Name), clip(n))
 			}
 			want := nr.Rows[restoreKey(db, d.Name)]
+			tr := backup.TableResult{Name: printable(d.Name), Kind: backup.TableKindTable, RowsBackup: rowsPtr(want), RowsRestored: rowsPtr(got),
+				Status: backup.TableMatch}
 			if got != want {
 				mismatched = append(mismatched, fmt.Sprintf("%s.%s has %d rows, the backup %d", printable(db), printable(d.Name), got, want))
 				item.Status = "failed"
+				tr.Status, tr.Reason = backup.TableMismatch, fmt.Sprintf("%d rows on the target, the backup %d", got, want)
 			}
+			item.TableResults = append(item.TableResults, tr)
 			item.Tables++
 			item.Rows += int64(got)
+		}
+		// The other objects restored (views, dictionaries, ...), and those
+		// left out, in the decisions' order.
+		for _, d := range nr.Decisions {
+			switch {
+			case d.Database != db || d.Allowed && d.Kind == KindTable:
+			case d.Allowed:
+				item.TableResults = append(item.TableResults, backup.TableResult{Name: printable(d.Name), Kind: tableKind(d.Kind),
+					Status: backup.TableCreated})
+			default:
+				item.TableResults = append(item.TableResults, backup.TableResult{Name: printable(d.Name), Kind: tableKind(d.Kind),
+					Status: backup.TableLeftOut, Reason: printable(d.Reason)})
+			}
 		}
 		for _, d := range plan.except[db] {
 			item.Skipped = append(item.Skipped, printable(d.Name)+": "+d.Reason)
@@ -626,6 +678,7 @@ func (Engine) RestoreNative(ctx context.Context, rc backup.RestoreContext, nr Na
 		if item.Status == "failed" {
 			item.Error = "row counts differ from the backup's"
 		}
+		item.CapTableResults()
 		res.Items = append(res.Items, item)
 		rc.Progress(backup.Progress{Phase: "restore", Database: db, Done: doneNames(res.Items), Created: slices.Clone(res.Created)})
 	}
@@ -647,7 +700,8 @@ func doneNames(items []backup.RestoreItem) []string {
 // a backup: once the statement may have reached the server, every way out
 // that did not see the restore end goes through a KILL, on the run's
 // connection when it still works, else on a new one.
-func (s *session) runRestore(ctx context.Context, log *slog.Logger, p *nativeRestorePlan, nr NativeRestore, requestID string, again redial) error {
+func (s *session) runRestore(ctx context.Context, log *slog.Logger, p *nativeRestorePlan, nr NativeRestore, requestID, settings string,
+	again redial) error {
 	select {
 	case reason, ok := <-nr.Stop:
 		return fmt.Errorf("clickhouse: native restore not started: the ingest session stopped (%s)", stopReason(reason, ok))
@@ -657,7 +711,7 @@ func (s *session) runRestore(ctx context.Context, log *slog.Logger, p *nativeRes
 		return fmt.Errorf("clickhouse: native restore not started: %w", err)
 	}
 	op := restoreOp(requestID, nr.Secret)
-	stmt := restoreStatement(p, nr, requestID)
+	stmt := restoreStatement(p, nr, requestID, settings)
 	log.Info("clickhouse: starting a native restore", "query_id", op.queryID, "statement", redactStatement(stmt))
 	if nr.Sent != nil {
 		nr.Sent()

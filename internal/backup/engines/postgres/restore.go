@@ -334,6 +334,10 @@ func (e *Engine) Restore(ctx context.Context, rc backup.RestoreContext) (_ *back
 		}
 		return res, nil
 	}
+	res.TOC = map[string]backup.RestoreTOC{}
+	for _, p := range plans {
+		res.TOC[p.db] = p.toc
+	}
 
 	// The roles the target had before the restore: they are never changed
 	// (globals, per-role settings in a database).
@@ -350,8 +354,13 @@ func (e *Engine) Restore(ctx context.Context, rc backup.RestoreContext) (_ *back
 	// Globals: roles, superuser only.
 	switch {
 	case !rc.Superuser:
-		res.Notes = append(res.Notes, "The credential is not a superuser: roles (globals.sql) were not restored, and the databases were "+
-			"restored with --no-owner --no-privileges, so their objects belong to "+cred.Username+" and carry no grants.")
+		note := "The credential is not a superuser: roles (globals.sql) were not restored, and the databases were " +
+			"restored with --no-owner --no-privileges, so their objects belong to " + cred.Username + " and carry no grants."
+		if rc.TestServer {
+			note += " Publications and subscriptions were not restored either (--no-publications --no-subscriptions): only a " +
+				"superuser may create some of them."
+		}
+		res.Notes = append(res.Notes, note)
 	case ro.Globals != nil && !*ro.Globals:
 		res.Notes = append(res.Notes, "Roles (globals.sql) were not restored: turned off for this request.")
 	case entries["globals.sql"] == nil:
@@ -490,6 +499,7 @@ type dbPlan struct {
 	hdr    archiveHeader
 	tool   *Tool
 	tables int
+	toc    backup.RestoreTOC // the relations of the table of contents
 	def    dbDefinition
 }
 
@@ -540,6 +550,7 @@ func (s *session) prepareDatabase(ctx context.Context, st *targetState, f *zip.F
 		return plan, fmt.Sprintf("read the archive's table of contents: %v", err)
 	}
 	plan.tables = toc.Tables
+	plan.toc = backup.RestoreTOC{Entries: toc.Entries, TooMany: toc.TooMany, TooLong: toc.TooLong}
 	if len(toc.DBEntries) == 0 {
 		return plan, "the archive has no entry for the database itself (not a pg_dump -Fc archive of one database)"
 	}
@@ -617,6 +628,12 @@ func (s *session) restoreDatabase(ctx context.Context, conn *pgx.Conn, rc backup
 	args := []string{"--exit-on-error", "--no-tablespaces", "--no-password"}
 	if !rc.Superuser {
 		args = append(args, "--no-owner", "--no-privileges")
+		if rc.TestServer {
+			// A FOR ALL TABLES publication or a subscription needs a
+			// superuser: a restore test as the test user leaves them out
+			// rather than failing a fine backup.
+			args = append(args, "--no-publications", "--no-subscriptions")
+		}
 	}
 	kv := s.conninfoFor(db, sslArgs, "olympos-restore")
 	if err := s.feedTool(ctx, plan.tool.PgRestore, args, kv, env, plan.f, io.Discard, true); err != nil {

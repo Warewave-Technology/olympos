@@ -809,3 +809,57 @@ func TestLeaseStopsRestore(t *testing.T) {
 		t.Fatalf("events: %v", ev)
 	}
 }
+
+// TestExecutorUsesSharedSlots: the executor's concurrency comes from the
+// shared limiter; while a test (or anything) holds every slot, no request
+// is claimed.
+func TestExecutorUsesSharedSlots(t *testing.T) {
+	x := newXEnv(t)
+	slots := restore.NewSlots(2)
+	x.ex.Slots = slots
+	x.ex.Poll = 10 * time.Millisecond
+	id := x.approved(x.pgTarget)
+	r1, err := slots.AcquireRequest(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2, err := slots.AcquireRequest(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// With every slot held, Run waits for a slot before it claims anything:
+	// ending its context makes it return, and the request is still approved.
+	held, stop := context.WithCancel(context.Background())
+	heldDone := make(chan struct{})
+	go func() { x.ex.Run(held); close(heldDone) }()
+	stop()
+	select {
+	case <-heldDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not end while waiting for a slot")
+	}
+	if s := x.stored(id); s.Status != restore.StatusApproved {
+		t.Fatalf("claimed with every slot held: %v", s.Status)
+	}
+	r1()
+	r2()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { x.ex.Run(ctx); close(done) }()
+	defer func() { cancel(); <-done }()
+	waitFor(t, "the request to be executed", func() bool { return x.stored(id).Status == restore.StatusSucceeded })
+	// The executor gives its slot back after it wrote the result.
+	waitFor(t, "the executor's slot to be free", func() bool { return slots.Free() == 2 })
+}
+
+// waitFor polls cond for up to 5 s.
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}

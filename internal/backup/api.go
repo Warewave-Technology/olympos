@@ -21,6 +21,7 @@ import (
 	"github.com/Warewave-Technology/olympos/internal/findings"
 	"github.com/Warewave-Technology/olympos/internal/gateway"
 	"github.com/Warewave-Technology/olympos/internal/httpx"
+	"github.com/Warewave-Technology/olympos/internal/metrics"
 	"github.com/Warewave-Technology/olympos/internal/schedule"
 	"github.com/Warewave-Technology/olympos/internal/secrets"
 	"github.com/Warewave-Technology/olympos/internal/store"
@@ -38,6 +39,9 @@ type API struct {
 	// IngestEnabled is cfg.IngestEnabled(): the ingest endpoint of native
 	// ClickHouse backups is on (ingest.url is set).
 	IngestEnabled bool
+	// IngestMaxRunDuration is ingest.maxRunDuration (default 6 h): the
+	// longest restore test of a native ClickHouse job.
+	IngestMaxRunDuration time.Duration
 }
 
 // Routes mounts the module under /api/v1.
@@ -145,6 +149,23 @@ type JobInput struct {
 	// TargetRPOSeconds: the job's recovery point objective; null (or
 	// omitted on create) is the default.
 	TargetRPOSeconds optSeconds `json:"target_rpo_seconds"`
+	// RestoreTest: the job's restore test option; null turns it off, an
+	// object turns it on with that option (omitted fields take their
+	// defaults), and omitted keeps it.
+	RestoreTest optRestoreTest `json:"restore_test"`
+}
+
+// restoreTestIngestMax is the cap of a restore test's maximum duration for
+// a job of engine with these options: ingest.maxRunDuration for a native
+// ClickHouse job, none (0) for others.
+func (a *API) restoreTestIngestMax(engine string, opts json.RawMessage) time.Duration {
+	if !nativeOptions(engine, opts) {
+		return 0
+	}
+	if a.IngestMaxRunDuration > 0 {
+		return a.IngestMaxRunDuration
+	}
+	return 6 * time.Hour
 }
 
 // needsCredential reports whether jobs for engine need a user credential
@@ -414,6 +435,19 @@ func (a *API) createJob(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	checkTargetRPO(in.TargetRPOSeconds, fields)
+	opts := in.EngineOptions
+	if len(opts) == 0 {
+		opts = json.RawMessage(`{}`)
+	}
+	var rt *RestoreTestOption
+	if in.RestoreTest.V != nil {
+		rt = in.RestoreTest.V.Option(tz)
+		now := a.now()
+		rt.LastScheduledFor = &now
+		for k, v := range ValidateRestoreTest(engine, "", rt, a.restoreTestIngestMax(engine, opts)) {
+			fields[k] = v
+		}
+	}
 	if err := a.checkRefs(ctx, &in, fields); err != nil {
 		httpx.Internal(w, r, a.Log, err)
 		return
@@ -421,10 +455,6 @@ func (a *API) createJob(w http.ResponseWriter, r *http.Request) {
 	if len(fields) > 0 {
 		httpx.FieldErrors(w, "invalid job", fields)
 		return
-	}
-	opts := in.EngineOptions
-	if len(opts) == 0 {
-		opts = json.RawMessage(`{}`)
 	}
 	enabled := in.Enabled != nil && *in.Enabled
 	retB, _ := json.Marshal(ret)
@@ -439,16 +469,16 @@ func (a *API) createJob(w http.ResponseWriter, r *http.Request) {
 			credID = &cid
 		}
 		if err := tx.QueryRow(ctx, `INSERT INTO backup_jobs (target_id, credential_id, destination_id, destination_group_id, engine_options, cron, timezone,
-			retention, enabled, notify_channel_id, created_by, last_scheduled_for, notify_on_success, target_rpo)
-			VALUES ($1,$2,$3,$12,$4,$5,$6,$7,$8,$9,$10, CASE WHEN $8 THEN now() END, $11, make_interval(secs => $13)) RETURNING id`,
+			retention, enabled, notify_channel_id, created_by, last_scheduled_for, notify_on_success, target_rpo, restore_test)
+			VALUES ($1,$2,$3,$12,$4,$5,$6,$7,$8,$9,$10, CASE WHEN $8 THEN now() END, $11, make_interval(secs => $13), $14) RETURNING id`,
 			*in.TargetID, credID, in.DestinationID, opts, cron, tz, retB, enabled, in.NotifyChannelID.V, httpx.ActorID(r),
-			in.NotifyOnSuccess != nil && *in.NotifyOnSuccess, in.DestinationGroupID, in.TargetRPOSeconds.V).Scan(&id); err != nil {
+			in.NotifyOnSuccess != nil && *in.NotifyOnSuccess, in.DestinationGroupID, in.TargetRPOSeconds.V, rt.stored()).Scan(&id); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE targets SET status = 'configured' WHERE id = $1 AND status = 'candidate'`, *in.TargetID); err != nil {
 			return err
 		}
-		details := map[string]any{"target_id": *in.TargetID, "cron": cron, "timezone": tz, "enabled": enabled}
+		details := map[string]any{"target_id": *in.TargetID, "cron": cron, "timezone": tz, "enabled": enabled, "restore_test": rt != nil}
 		if in.TargetRPOSeconds.V != nil {
 			details["target_rpo_seconds"] = *in.TargetRPOSeconds.V
 		}
@@ -568,6 +598,34 @@ func (a *API) patchJob(w http.ResponseWriter, r *http.Request) {
 		}
 		changed = append(changed, "credential")
 	}
+	// The restore test option: checked when it or the engine options (a
+	// native job caps its duration) change.
+	rt, rtChanged := j.RestoreTest, false
+	if in.RestoreTest.Set {
+		var next *RestoreTestOption
+		if in.RestoreTest.V != nil {
+			next = in.RestoreTest.V.Option(tz)
+		}
+		if !sameRestoreTest(rt, next) {
+			if next != nil {
+				// Its schedule starts now when it is turned on or moved,
+				// so that the time before is not reported as missed.
+				if rt != nil && rt.Cron == next.Cron && rt.Timezone == next.Timezone {
+					next.LastScheduledFor = rt.LastScheduledFor
+				} else {
+					now := a.now()
+					next.LastScheduledFor = &now
+				}
+			}
+			rt, rtChanged = next, true
+			changed = append(changed, "restore_test")
+		}
+	}
+	if rt != nil && (rtChanged || len(in.EngineOptions) > 0) {
+		for k, v := range ValidateRestoreTest(j.Target.Engine, j.System, rt, a.restoreTestIngestMax(j.Target.Engine, opts)) {
+			fields[k] = v
+		}
+	}
 	if err := a.checkRefs(ctx, &in, fields); err != nil {
 		httpx.Internal(w, r, a.Log, err)
 		return
@@ -579,8 +637,15 @@ func (a *API) patchJob(w http.ResponseWriter, r *http.Request) {
 	// Restart the schedule from now when it is (re)enabled or changed, so
 	// time while disabled is not reported as missed.
 	resetSchedule := enabled && (!j.Enabled || cron != j.Cron || tz != j.Timezone)
+	// The restore test's schedule restarts with the job's: the time the job
+	// was disabled is not a run of missed tests either.
+	if resetSchedule && rtChanged && rt != nil {
+		now := a.now()
+		rt.LastScheduledFor = &now
+	}
 	retB, _ := json.Marshal(ret)
 	clusterID := j.Target.ClusterID
+	cancelled := 0
 	err := store.Tx(ctx, a.DB, func(tx pgx.Tx) error {
 		credID := j.CredentialID
 		if in.Credential != nil {
@@ -593,9 +658,21 @@ func (a *API) patchJob(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.Exec(ctx, `UPDATE backup_jobs SET credential_id = $2, destination_id = $3, destination_group_id = $12, engine_options = $4, cron = $5,
 			timezone = $6, retention = $7, enabled = $8, notify_channel_id = $9,
 			last_scheduled_for = CASE WHEN $10 THEN now() ELSE last_scheduled_for END,
-			notify_on_success = COALESCE($11, notify_on_success), target_rpo = make_interval(secs => $13) WHERE id = $1`,
-			j.ID, credID, dest, opts, cron, tz, retB, enabled, notifyCh, resetSchedule, in.NotifyOnSuccess, group, rpo); err != nil {
+			notify_on_success = COALESCE($11, notify_on_success), target_rpo = make_interval(secs => $13),
+			restore_test = CASE WHEN $15 THEN $14::jsonb
+				WHEN $10 AND jsonb_typeof(restore_test) = 'object' THEN jsonb_set(restore_test, '{last_scheduled_for}', to_jsonb(now()))
+				ELSE restore_test END WHERE id = $1`,
+			j.ID, credID, dest, opts, cron, tz, retB, enabled, notifyCh, resetSchedule, in.NotifyOnSuccess, group, rpo, rt.stored(), rtChanged); err != nil {
 			return err
+		}
+		// Turning restore tests off cancels a queued test; one that started
+		// finishes, with its cleanup (Review Focus 3).
+		if rtChanged && rt == nil {
+			n, err := CancelQueuedTestsTx(ctx, tx, j.ID, "restore tests were turned off")
+			if err != nil {
+				return err
+			}
+			cancelled = n
 		}
 		if in.Credential != nil && j.CredentialID != nil {
 			if err := a.Creds.Delete(ctx, tx, *j.CredentialID); err != nil {
@@ -603,6 +680,9 @@ func (a *API) patchJob(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		details := map[string]any{"changed": changed}
+		if rtChanged {
+			details["restore_test"] = rt != nil
+		}
 		if in.Credential != nil {
 			details["credential_source"] = in.Credential.Source
 		}
@@ -612,6 +692,7 @@ func (a *API) patchJob(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, a.Log, err)
 		return
 	}
+	metrics.RestoreTestRuns.WithLabelValues("cancelled").Add(float64(cancelled))
 	a.writeJob(w, r, http.StatusOK, j.ID)
 }
 
@@ -622,6 +703,7 @@ func (a *API) deleteJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	clusterID := j.Target.ClusterID
+	cancelled := 0
 	err := store.Tx(ctx, a.DB, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `UPDATE backup_jobs SET deleted_at = now(), enabled = false, credential_id = NULL WHERE id = $1`, j.ID); err != nil {
 			return err
@@ -635,6 +717,12 @@ func (a *API) deleteJob(w http.ResponseWriter, r *http.Request) {
 			WHERE job_id = $1 AND status = 'queued'`, j.ID); err != nil {
 			return err
 		}
+		// A queued restore test of the job goes with it; one that started
+		// finishes, with its cleanup.
+		var err error
+		if cancelled, err = CancelQueuedTestsTx(ctx, tx, j.ID, "the job was deleted"); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, `UPDATE targets SET status = 'candidate' WHERE id = $1 AND status = 'configured'
 			AND NOT EXISTS (SELECT 1 FROM backup_jobs x WHERE x.target_id = targets.id AND x.deleted_at IS NULL)`, j.Target.ID); err != nil {
 			return err
@@ -646,6 +734,7 @@ func (a *API) deleteJob(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, a.Log, err)
 		return
 	}
+	metrics.RestoreTestRuns.WithLabelValues("cancelled").Add(float64(cancelled))
 	w.WriteHeader(http.StatusNoContent)
 }
 

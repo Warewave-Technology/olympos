@@ -74,10 +74,12 @@ func OnTargetGone(ctx context.Context, tx pgx.Tx, clusterID uuid.UUID, targetID 
 }
 
 // OnTargetUpsert unpauses jobs whose target reappeared. The schedule restarts
-// from now: the time the target was gone is not reported as missed (the
-// target_gone event already covered it).
+// from now, the restore test's too: the time the target was gone is not
+// reported as missed (the target_gone event already covered it).
 func OnTargetUpsert(ctx context.Context, tx pgx.Tx, clusterID uuid.UUID, t *pb.Target) error {
-	rows, err := tx.Query(ctx, `UPDATE backup_jobs SET paused_reason = '', last_scheduled_for = now()
+	rows, err := tx.Query(ctx, `UPDATE backup_jobs SET paused_reason = '', last_scheduled_for = now(),
+		restore_test = CASE WHEN jsonb_typeof(restore_test) = 'object' THEN jsonb_set(restore_test, '{last_scheduled_for}', to_jsonb(now()))
+			ELSE restore_test END
 		WHERE target_id = $1 AND deleted_at IS NULL AND paused_reason = $2 RETURNING id`, t.TargetId, PausedTargetGone)
 	if err != nil {
 		return err

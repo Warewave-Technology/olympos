@@ -12,11 +12,14 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/Warewave-Technology/olympos/internal/apitest"
 	"github.com/Warewave-Technology/olympos/internal/backup"
+	"github.com/Warewave-Technology/olympos/internal/metrics"
 	"github.com/Warewave-Technology/olympos/internal/secrets"
 	"github.com/Warewave-Technology/olympos/internal/server"
+	"github.com/Warewave-Technology/olympos/internal/store"
 )
 
 const canaryPW = "Canary-Stored-Pw-4b7e19"
@@ -1096,5 +1099,305 @@ func TestJobsAPITargetRPO(t *testing.T) {
 	input["target_id"] = a.prod.TargetID
 	if code := op.Do("POST", "/api/v1/backup/jobs", input, &job); code != http.StatusCreated || job.TargetRPOSeconds == nil || *job.TargetRPOSeconds != 7200 {
 		t.Fatalf("create with an RPO: %d %v", code, job.TargetRPOSeconds)
+	}
+}
+
+// restoreTestJob makes the prod target a PostgreSQL one and creates a job on
+// it; restore tests are for PostgreSQL and ClickHouse jobs only.
+func restoreTestJob(t *testing.T, a *apiEnv, op *apitest.Client) string {
+	t.Helper()
+	if _, err := a.e.DB.Exec(context.Background(), `UPDATE targets SET engine = 'postgresql' WHERE id = $1`, a.prod.TargetID); err != nil {
+		t.Fatal(err)
+	}
+	var job struct{ ID string }
+	if code := op.Do("POST", "/api/v1/backup/jobs", map[string]any{"target_id": a.prod.TargetID, "destination_id": a.prod.DestID,
+		"cron": "0 2 * * *", "timezone": "Europe/Istanbul", "credential": map[string]any{"source": "stored", "username": "backup", "password": "pw"}},
+		&job); code != http.StatusCreated {
+		t.Fatalf("create: %d", code)
+	}
+	return job.ID
+}
+
+// lastChanged is the changed list of the job's latest backup.job.updated.
+func lastChanged(t *testing.T, a *apiEnv, jobID string) []string {
+	t.Helper()
+	var details struct{ Changed []string }
+	var raw []byte
+	if err := a.e.DB.QueryRow(context.Background(), `SELECT details FROM activity_log WHERE action = 'backup.job.updated' AND object_id = $1
+		ORDER BY at DESC, id DESC LIMIT 1`, jobID).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	_ = json.Unmarshal(raw, &details)
+	return details.Changed
+}
+
+// Changing a job's restore test needs operate on its cluster, like any other
+// edit of the job (decision 1); the option's defaults fill what is omitted.
+func TestPatchRestoreTestNeedsOperate(t *testing.T) {
+	a := newAPI(t)
+	e := a.e
+	op := e.Login(e.Principal("ada", "Member", "operator@env=prod"))
+	viewer := e.Login(e.Principal("vic", "Member", "viewer@env=prod"))
+	id := restoreTestJob(t, a, op)
+	path := "/api/v1/backup/jobs/" + id
+	on := map[string]any{"restore_test": map[string]any{}}
+	if code := viewer.Do("PATCH", path, on, nil); code != http.StatusForbidden {
+		t.Fatalf("viewer: %d", code)
+	}
+	var job backup.JobView
+	if code := viewer.Do("GET", path, nil, &job); code != http.StatusOK || job.RestoreTest != nil || job.LastRestoreTest != nil {
+		t.Fatalf("still off after the viewer's patch: %d %+v", code, job.RestoreTest)
+	}
+
+	// Defaults: weekly on Sunday at 04:00 in the job's time zone, every
+	// database, 6 hours, the line's own image, as the test user.
+	if code := op.Do("PATCH", path, on, &job); code != http.StatusOK {
+		t.Fatalf("operator: %d", code)
+	}
+	rt := job.RestoreTest
+	if rt == nil || rt.Cron != "0 4 * * 0" || rt.Timezone != "Europe/Istanbul" || rt.Databases == nil || len(rt.Databases) != 0 ||
+		rt.MaxDurationSeconds != 21600 || rt.Image != nil || rt.AsSuperuser {
+		t.Fatalf("defaults: %+v", rt)
+	}
+	if c := lastChanged(t, a, id); len(c) != 1 || c[0] != "restore_test" {
+		t.Fatalf("changed: %v", c)
+	}
+	var last *time.Time
+	if err := e.DB.QueryRow(context.Background(), `SELECT (restore_test->>'last_scheduled_for')::timestamptz FROM backup_jobs WHERE id = $1`, id).
+		Scan(&last); err != nil || last == nil {
+		t.Fatalf("turning it on starts its schedule now: %v %v", last, err)
+	}
+
+	// The same option again changes nothing; another one is recorded.
+	if code := op.Do("PATCH", path, map[string]any{"restore_test": map[string]any{"cron": "0 4 * * 0", "timezone": "Europe/Istanbul"},
+		"enabled": true}, &job); code != http.StatusOK {
+		t.Fatalf("same: %d", code)
+	}
+	if c := lastChanged(t, a, id); len(c) != 1 || c[0] != "enabled" {
+		t.Fatalf("an unchanged option is not listed: %v", c)
+	}
+	img := "docker.io/library/postgres@sha256:" + strings.Repeat("ab", 32)
+	if code := op.Do("PATCH", path, map[string]any{"restore_test": map[string]any{"cron": "0 3 * * *", "databases": []string{"shop"},
+		"max_duration_seconds": 3600, "image": img, "as_superuser": true}}, &job); code != http.StatusOK {
+		t.Fatalf("set: %d", code)
+	}
+	rt = job.RestoreTest
+	if rt == nil || rt.Cron != "0 3 * * *" || len(rt.Databases) != 1 || rt.MaxDurationSeconds != 3600 || rt.Image == nil || *rt.Image != img || !rt.AsSuperuser {
+		t.Fatalf("set: %+v", rt)
+	}
+	// Omitting restore_test keeps it.
+	if code := op.Do("PATCH", path, map[string]any{"enabled": false}, &job); code != http.StatusOK || job.RestoreTest == nil || job.RestoreTest.Cron != "0 3 * * *" {
+		t.Fatalf("omitted: %d %+v", code, job.RestoreTest)
+	}
+
+	// Field errors (422), and nothing changes.
+	var verr struct{ Fields map[string]string }
+	for in, field := range map[string]map[string]any{
+		"restore_test.cron":                 {"cron": "0 */6 * * *"},
+		"restore_test.max_duration_seconds": {"max_duration_seconds": 600},
+		"restore_test.image":                {"image": "postgres:17"},
+	} {
+		verr.Fields = nil
+		if code := op.Do("PATCH", path, map[string]any{"restore_test": field}, &verr); code != http.StatusUnprocessableEntity || verr.Fields[in] == "" {
+			t.Errorf("%s: %d %v", in, code, verr.Fields)
+		}
+	}
+	// A job of another engine refuses the option.
+	if _, err := e.DB.Exec(context.Background(), `UPDATE targets SET engine = $2 WHERE id = $1`, a.prod.TargetID, "vault"); err != nil {
+		t.Fatal(err)
+	}
+	verr.Fields = nil
+	if code := op.Do("PATCH", path, on, &verr); code != http.StatusUnprocessableEntity || verr.Fields["restore_test"] == "" {
+		t.Fatalf("vault: %d %v", code, verr.Fields)
+	}
+	if code := op.Do("GET", path, nil, &job); code != http.StatusOK || job.RestoreTest == nil || job.RestoreTest.Cron != "0 3 * * *" {
+		t.Fatalf("after refusals: %+v", job.RestoreTest)
+	}
+}
+
+// Review Focus 3: turning the option off cancels a queued test in the same
+// transaction; a running one finishes (its cleanup with it).
+func TestOptionOffCancelsQueued(t *testing.T) {
+	a := newAPI(t)
+	e, ctx := a.e, context.Background()
+	op := e.Login(e.Principal("ada", "Member", "operator@env=prod"))
+	id := restoreTestJob(t, a, op)
+	path := "/api/v1/backup/jobs/" + id
+	if code := op.Do("PATCH", path, map[string]any{"restore_test": map[string]any{}}, nil); code != http.StatusOK {
+		t.Fatalf("on: %d", code)
+	}
+	var queued uuid.UUID
+	if err := e.DB.QueryRow(ctx, `INSERT INTO restore_test_runs (job_id, trigger, status) VALUES ($1, 'manual', 'queued') RETURNING id`, id).Scan(&queued); err != nil {
+		t.Fatal(err)
+	}
+	var job backup.JobView
+	if code := op.Do("GET", path, nil, &job); code != http.StatusOK || job.LastRestoreTest == nil || job.LastRestoreTest.ID != queued ||
+		job.LastRestoreTest.Status != "queued" {
+		t.Fatalf("last test: %+v", job.LastRestoreTest)
+	}
+	// Other edits leave the queued test alone.
+	if code := op.Do("PATCH", path, map[string]any{"cron": "0 3 * * *", "restore_test": map[string]any{"max_duration_seconds": 7200}}, nil); code != http.StatusOK {
+		t.Fatalf("edit: %d", code)
+	}
+	status := func(run uuid.UUID) (st, msg string) {
+		t.Helper()
+		if err := e.DB.QueryRow(ctx, `SELECT status, error FROM restore_test_runs WHERE id = $1`, run).Scan(&st, &msg); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	if st, _ := status(queued); st != "queued" {
+		t.Fatalf("after an edit: %s", st)
+	}
+	if code := op.Do("PATCH", path, map[string]any{"restore_test": nil}, &job); code != http.StatusOK || job.RestoreTest != nil {
+		t.Fatalf("off: %d %+v", code, job.RestoreTest)
+	}
+	if st, msg := status(queued); st != "cancelled" || msg == "" {
+		t.Fatalf("queued after off: %s %q", st, msg)
+	}
+	if c := lastChanged(t, a, id); len(c) != 1 || c[0] != "restore_test" {
+		t.Fatalf("changed: %v", c)
+	}
+	var fin *time.Time
+	if err := e.DB.QueryRow(ctx, `SELECT finished_at FROM restore_test_runs WHERE id = $1`, queued).Scan(&fin); err != nil || fin == nil {
+		t.Fatalf("finished_at: %v %v", fin, err)
+	}
+
+	// A running test is not stopped.
+	if code := op.Do("PATCH", path, map[string]any{"restore_test": map[string]any{}}, nil); code != http.StatusOK {
+		t.Fatalf("on again: %d", code)
+	}
+	var running uuid.UUID
+	if err := e.DB.QueryRow(ctx, `INSERT INTO restore_test_runs (job_id, trigger, status, started_at) VALUES ($1, 'manual', 'running', now()) RETURNING id`,
+		id).Scan(&running); err != nil {
+		t.Fatal(err)
+	}
+	if code := op.Do("PATCH", path, map[string]any{"restore_test": nil}, nil); code != http.StatusOK {
+		t.Fatalf("off again: %d", code)
+	}
+	if st, _ := status(running); st != "running" {
+		t.Fatalf("running after off: %s", st)
+	}
+	// Off when already off changes nothing.
+	if code := op.Do("PATCH", path, map[string]any{"restore_test": nil, "enabled": true}, nil); code != http.StatusOK {
+		t.Fatalf("off twice: %d", code)
+	}
+	if c := lastChanged(t, a, id); len(c) != 1 || c[0] != "enabled" {
+		t.Fatalf("changed when already off: %v", c)
+	}
+}
+
+// The restore test's schedule restarts with the job's: re-enabling the job
+// or its target coming back does not turn the time in between into missed
+// tests.
+func TestRestoreTestScheduleResets(t *testing.T) {
+	a := newAPI(t)
+	e, ctx := a.e, context.Background()
+	op := e.Login(e.Principal("ada", "Member", "operator@env=prod"))
+	id := restoreTestJob(t, a, op)
+	path := "/api/v1/backup/jobs/" + id
+	if code := op.Do("PATCH", path, map[string]any{"restore_test": map[string]any{}, "enabled": true}, nil); code != http.StatusOK {
+		t.Fatalf("on: %d", code)
+	}
+	old := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	age := func(what string) {
+		t.Helper()
+		var last *time.Time
+		if err := e.DB.QueryRow(ctx, `SELECT (restore_test->>'last_scheduled_for')::timestamptz FROM backup_jobs WHERE id = $1`, id).Scan(&last); err != nil {
+			t.Fatal(err)
+		}
+		if last == nil || time.Since(*last) > time.Minute {
+			t.Fatalf("%s: restore_test.last_scheduled_for = %v, want about now", what, last)
+		}
+	}
+	setOld := func(sets string) {
+		t.Helper()
+		if _, err := e.DB.Exec(ctx, `UPDATE backup_jobs SET restore_test = jsonb_set(restore_test, '{last_scheduled_for}', to_jsonb($2::timestamptz)), `+sets+
+			` WHERE id = $1`, id, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// A PATCH that does not reset the job's schedule keeps the test's.
+	setOld("enabled = true")
+	if code := op.Do("PATCH", path, map[string]any{"enabled": true, "retention": map[string]int{"daily": 3}}, nil); code != http.StatusOK {
+		t.Fatalf("patch: %d", code)
+	}
+	var kept time.Time
+	if err := e.DB.QueryRow(ctx, `SELECT (restore_test->>'last_scheduled_for')::timestamptz FROM backup_jobs WHERE id = $1`, id).Scan(&kept); err != nil ||
+		!kept.Equal(old) {
+		t.Fatalf("kept: %v %v", kept, err)
+	}
+
+	// Re-enabling the job.
+	setOld("enabled = false")
+	if code := op.Do("PATCH", path, map[string]any{"enabled": true}, nil); code != http.StatusOK {
+		t.Fatalf("re-enable: %d", code)
+	}
+	age("re-enabled")
+
+	// Re-enabling it with a new option of the same schedule.
+	setOld("enabled = false")
+	if code := op.Do("PATCH", path, map[string]any{"enabled": true, "restore_test": map[string]any{"max_duration_seconds": 7200}}, nil); code != http.StatusOK {
+		t.Fatalf("re-enable with an option: %d", code)
+	}
+	age("re-enabled with a new option")
+
+	// The target comes back.
+	setOld("paused_reason = '" + backup.PausedTargetGone + "'")
+	if err := store.Tx(ctx, e.DB, func(tx pgxTx) error {
+		return backup.OnTargetUpsert(ctx, tx, a.prod.ClusterID, pbTarget(a.prod.TargetID))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	age("unpaused")
+	// A job without the option stays without it.
+	if code := op.Do("PATCH", path, map[string]any{"restore_test": nil}, nil); code != http.StatusOK {
+		t.Fatalf("off: %d", code)
+	}
+	if _, err := e.DB.Exec(ctx, `UPDATE backup_jobs SET paused_reason = $2 WHERE id = $1`, id, backup.PausedTargetGone); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Tx(ctx, e.DB, func(tx pgxTx) error {
+		return backup.OnTargetUpsert(ctx, tx, a.prod.ClusterID, pbTarget(a.prod.TargetID))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var null bool
+	if err := e.DB.QueryRow(ctx, `SELECT restore_test IS NULL FROM backup_jobs WHERE id = $1`, id).Scan(&null); err != nil || !null {
+		t.Fatalf("an unpaused job without the option: null %v %v", null, err)
+	}
+}
+
+// Deleting a job cancels its queued restore test in the same transaction;
+// a running one finishes with its cleanup (TestJobDeletedWhileRunning in
+// internal/restore).
+func TestJobDeletedCancelsQueuedTest(t *testing.T) {
+	a := newAPI(t)
+	e, ctx := a.e, context.Background()
+	op := e.Login(e.Principal("ada", "Member", "operator@env=prod"))
+	id := restoreTestJob(t, a, op)
+	path := "/api/v1/backup/jobs/" + id
+	if code := op.Do("PATCH", path, map[string]any{"restore_test": map[string]any{}}, nil); code != http.StatusOK {
+		t.Fatalf("on: %d", code)
+	}
+	var queued uuid.UUID
+	if err := e.DB.QueryRow(ctx, `INSERT INTO restore_test_runs (job_id, trigger, status) VALUES ($1, 'manual', 'queued') RETURNING id`, id).Scan(&queued); err != nil {
+		t.Fatal(err)
+	}
+	before := testutil.ToFloat64(metrics.RestoreTestRuns.WithLabelValues("cancelled"))
+	if code := op.Do("DELETE", path, nil, nil); code != http.StatusNoContent && code != http.StatusOK {
+		t.Fatalf("delete: %d", code)
+	}
+	var st, msg string
+	var fin *time.Time
+	if err := e.DB.QueryRow(ctx, `SELECT status, error, finished_at FROM restore_test_runs WHERE id = $1`, queued).Scan(&st, &msg, &fin); err != nil {
+		t.Fatal(err)
+	}
+	if st != "cancelled" || msg != "the job was deleted" || fin == nil {
+		t.Fatalf("queued after delete: %s %q %v", st, msg, fin)
+	}
+	if got := testutil.ToFloat64(metrics.RestoreTestRuns.WithLabelValues("cancelled")) - before; got != 1 {
+		t.Fatalf("cancelled counter moved by %v", got)
 	}
 }

@@ -36,7 +36,7 @@ func init() {
 		d.Inventory.OnTargetUpsert = append(d.Inventory.OnTargetUpsert, backup.OnTargetUpsert)
 
 		api := &backup.API{DB: d.DB, Log: log, Dialer: d.Gateway, Creds: creds,
-			IngestEnabled: d.Cfg.IngestEnabled()}
+			IngestEnabled: d.Cfg.IngestEnabled(), IngestMaxRunDuration: d.Cfg.Ingest.MaxRunDuration}
 		sched := &backup.Scheduler{DB: d.DB, Log: log.With("loop", "scheduler"), DeadMansSwitchURL: d.Cfg.DeadMansSwitch.URL}
 		blobs := blob.NewResolver(d.DB, d.KV, d.Envelope, d.Cred, blob.WithStorage(storage))
 		worker := &backup.Worker{
@@ -74,11 +74,32 @@ func init() {
 		// and the same per-cluster limit (backup runs and restores together).
 		executor := &restore.Executor{DB: d.DB, Log: rlog.With("loop", "executor"), Dialer: d.Gateway, Blobs: readers,
 			Creds: creds, Envelope: d.Envelope, PerCluster: d.Cfg.Backup.PerClusterConcurrency, Native: native}
+		// Restore tests (docs/design/restore-tests.md) share the server's
+		// restore limit with restore requests: one Slots for both, of the
+		// executor's size. A test takes a slot only while two are free.
+		global := executor.Global
+		if global <= 0 {
+			global = 2
+		}
+		slots := restore.NewSlots(global)
+		executor.Slots = slots
+		ingestCA, err := d.restoreTestIngestCA()
+		if err != nil {
+			return Wiring{}, fmt.Errorf("restore tests: the ingest endpoint's CA: %w", err)
+		}
+		tlog := d.Log.With("component", "restore-tests")
+		tests := &restore.TestWorker{DB: d.DB, Log: tlog.With("loop", "worker"), Blobs: readers, Runners: d.restoreRunners(),
+			Events: d.restoreTestEvents(), Slots: slots, Native: native, IngestCA: ingestCA, PerRunner: d.Cfg.RestoreTests.PerRunner,
+			StartWindow: d.Cfg.RestoreTests.StartWindow, Agents: d.Gateway, PerCluster: d.Cfg.Backup.PerClusterConcurrency}
+		// The scheduler queues due tests on its own leader lock.
+		testSched := &restore.TestScheduler{DB: d.DB, Log: tlog.With("loop", "scheduler")}
 		return Wiring{
 			Modules: []server.Module{api, restores},
 			// Restore expiry runs on its own leader lock, next to the module
 			// that owns restores (the vaults maintenance loop is Vault's).
-			Workers: []Worker{sched.Run, worker.Run, self.Run, restores.RunExpiry, executor.Run},
+			// Every replica runs the test worker (for the runners connected
+			// to it) and its maintenance (start window, stale tests).
+			Workers: []Worker{sched.Run, worker.Run, self.Run, restores.RunExpiry, executor.Run, testSched.Run, tests.Run, tests.RunMaintenance},
 		}, nil
 	})
 }

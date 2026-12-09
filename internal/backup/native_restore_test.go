@@ -648,3 +648,44 @@ func TestNativeCheckSlots(t *testing.T) {
 	}
 	<-entered
 }
+
+// TestTryWithNativeRestoreBusy: the try variant does not wait for the
+// executor's check slot; it says so at once, and runs when the slot is free.
+func TestTryWithNativeRestoreBusy(t *testing.T) {
+	db := testutil.DB(t)
+	ctx := context.Background()
+	e := seedIncremental(t, db)
+	scheduled(t, e, db, time.Date(2026, 11, 23, 2, 0, 0, 0, time.UTC))
+	inc := scheduled(t, e, db, time.Date(2026, 11, 24, 2, 0, 0, 0, time.UTC))
+	src, err := backup.FindRestoreSource(ctx, db, inc, &e.DestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entered, release := make(chan struct{}, 8), make(chan struct{})
+	held := make(chan error, 1)
+	go func() {
+		held <- backup.WithNativeRestore(ctx, db, e.B1, blockingEngine{entered: entered, release: release}, restoreCfg(e), src, nil, quietLog(),
+			func(*backup.NativeRestore) error { return nil })
+	}()
+	<-entered
+	start := time.Now()
+	called := false
+	ok, err := backup.TryWithNativeRestore(ctx, db, e.B1, fakeEngine{}, restoreCfg(e), src, nil, quietLog(), func(*backup.NativeRestore) error {
+		called = true
+		return nil
+	})
+	if ok || err != nil || called || time.Since(start) > 2*time.Second {
+		t.Fatalf("busy slot: ok %v err %v called %v after %v", ok, err, called, time.Since(start))
+	}
+	close(release)
+	if err := <-held; err != nil {
+		t.Fatal(err)
+	}
+	ok, err = backup.TryWithNativeRestore(ctx, db, e.B1, fakeEngine{}, restoreCfg(e), src, nil, quietLog(), func(n *backup.NativeRestore) error {
+		called = n.Source() != nil
+		return nil
+	})
+	if !ok || err != nil || !called {
+		t.Fatalf("free slot: ok %v err %v called %v", ok, err, called)
+	}
+}

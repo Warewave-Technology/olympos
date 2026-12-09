@@ -22,7 +22,6 @@ import (
 	"github.com/Warewave-Technology/olympos/internal/gateway"
 	pb "github.com/Warewave-Technology/olympos/internal/gen/olympos/v1"
 	"github.com/Warewave-Technology/olympos/internal/notify"
-	"github.com/Warewave-Technology/olympos/internal/runnerwire"
 	"github.com/Warewave-Technology/olympos/internal/schedule"
 	"github.com/Warewave-Technology/olympos/internal/store"
 )
@@ -92,25 +91,14 @@ func (s *Service) replicaID() string {
 
 func interval(d time.Duration) string { return fmt.Sprintf("%d milliseconds", d.Milliseconds()) }
 
-// InstallHooks connects the service to the gateway's RunnerGateway.
-// RunningRuns stays unset until restore tests exist (RT2): every
-// ReconcileList is empty until then.
+// InstallHooks connects the service to the gateway's RunnerGateway: the
+// runner's state (Connected, Seen, Capacity) and the duplicate connection
+// alert. The hooks about runs (Ready, Failed, Removed, RunningRuns) are the
+// restore tests' (restore.InstallTestHooks), installed after these.
 func (s *Service) InstallHooks(h *gateway.RunnerHooks) {
 	h.Connected = s.connected
 	h.Seen = s.seen
 	h.Capacity = s.capacity
-	// What a runner reports is clipped before it is logged.
-	h.Ready = func(_ context.Context, runnerID uuid.UUID, m *pb.ServerReady) {
-		s.Log.Info("restore runner server ready", "runner_id", runnerID, "run_id", runnerwire.Clip(m.GetRunId()))
-	}
-	h.Failed = func(_ context.Context, runnerID uuid.UUID, m *pb.ServerFailed) {
-		s.Log.Warn("restore runner server failed", "runner_id", runnerID, "run_id", runnerwire.Clip(m.GetRunId()),
-			"code", runnerwire.Clip(m.GetCode()))
-	}
-	h.Removed = func(_ context.Context, runnerID uuid.UUID, m *pb.ServerRemoved) {
-		s.Log.Info("restore runner server removed", "runner_id", runnerID, "run_id", runnerwire.Clip(m.GetRunId()),
-			"error_code", runnerwire.Clip(m.GetErrorCode()))
-	}
 	h.Duplicate = s.duplicate
 }
 
