@@ -9,6 +9,7 @@ import { runtimeRoutes } from './runtime';
 import { localUserRoutes } from './localUsers';
 import { reportRoutes } from './reports';
 import { restoreRunnerRoutes } from './restoreRunners';
+import { applyRestoreTest, restoreTestRoutes } from './restoreTests';
 
 export interface MockReq {
   method: string;
@@ -440,6 +441,7 @@ const routes: [string, string, Handler][] = [
   ...runtimeRoutes,
   ...localUserRoutes,
   ...restoreRunnerRoutes,
+  ...restoreTestRoutes,
   ...reportRoutes,
   ['GET', '/me', () => ok(db.me())],
   ['GET', '/dashboard', () => ok(dashboard())],
@@ -960,6 +962,8 @@ const routes: [string, string, Handler][] = [
       const group = db.destinationGroups.find((g) => g.id === b.destination_group_id);
       if (b.destination_id && !dest) return invalid('invalid job', { destination_id: 'Pick a destination.' });
       if (b.destination_group_id && !group) return invalid('invalid job', { destination_group_id: 'Unknown destination group.' });
+      const rt = applyRestoreTest(t.engine, null, b.timezone ?? 'UTC', b.restore_test);
+      if ('fields' in rt) return invalid('invalid job', rt.fields);
       if (group) group.jobs++;
       const job: BackupJob = {
         id: db.uuid(),
@@ -982,6 +986,8 @@ const routes: [string, string, Handler][] = [
         last_run: null,
         estimated_monthly_bytes: 3.1e9 * runsPerMonth(b.cron ?? '0 2 * * *'),
         estimated_monthly_cost: null,
+        restore_test: rt.option,
+        last_restore_test: null,
         created_at: new Date().toISOString(),
       };
       db.jobs.push(job);
@@ -1002,6 +1008,9 @@ const routes: [string, string, Handler][] = [
       if (b.credential?.source === 'stored' && !b.credential.password) return invalid('invalid job', { 'credential.password': 'required' });
       const refused = j.engine === 'clickhouse' && b.engine_options ? clickHouseOptionErrors(b.engine_options) : null;
       if (refused) return refused;
+      const rt = applyRestoreTest(j.engine, j.restore_test, b.timezone ?? j.timezone, b.restore_test);
+      if ('fields' in rt) return invalid('invalid job', rt.fields);
+      j.restore_test = rt.option;
       if (b.enabled !== undefined) {
         j.enabled = b.enabled;
         j.next_run_at = b.enabled ? (nextRuns(j.cron, 1, new Date(), j.timezone)[0] ?? null) : null;

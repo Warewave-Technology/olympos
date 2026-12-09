@@ -43,7 +43,7 @@ const connected = { version: '0.7.0', docker_version: '28.3', arch: 'amd64', doc
 
 export const runners: RestoreRunner[] = [
   runner('runner-weu-1', 'online', { ...connected, free_disk_bytes: 412 * GiB, last_seen_at: at(12_000), last_peer: '10.20.4.7', running: 1 }),
-  runner('runner-weu-2', 'offline', { ...connected, last_seen_at: at(2 * 3600_000), last_peer: '10.20.4.8', pending_cleanups: [{ run_id: 'c1b2f6a0-6f0e-4c55-9d2a-7a3e1c0f9b11' }] }),
+  runner('runner-weu-2', 'offline', { ...connected, last_seen_at: at(2 * 3600_000), last_peer: '10.20.4.8', pending_cleanups: [{ run_id: 'c1b2f6a0-6f0e-4c55-9d2a-7a3e1c0f9b11', job_id: '', target_service: 'billing-pg', scheduled_for: at(5 * 3600_000), created_at: at(5 * 3600_000) }] }),
   runner('runner-weu-3', 'pending', { token_expires_at: ahead(40 * 60_000) }),
 ];
 

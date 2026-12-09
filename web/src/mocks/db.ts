@@ -37,10 +37,10 @@ import type {
 const NOW = Date.now();
 export const iso = (msAgo: number) => new Date(NOW - msAgo).toISOString();
 export const isoIn = (msAhead: number) => new Date(NOW + msAhead).toISOString();
-const MIN = 60_000;
-const H = 60 * MIN;
-const D = 24 * H;
-const GB = 1e9;
+export const MIN = 60_000;
+export const H = 60 * MIN;
+export const D = 24 * H;
+export const GB = 1e9;
 const TENANT = '72f988bf-86f1-41af-91ab-2d7cd011db47';
 
 /** Deterministic pseudo-random numbers so generated fixtures look the same on every load. */
@@ -692,7 +692,7 @@ export const catalog: Routes['catalog'] = [
   { event_type: 'sas.expiring', description: 'A destination SAS token expires in 14 or 3 days', opt_in: false },
 ];
 
-function run(p: Partial<BackupRun> & Pick<BackupRun, 'job_id' | 'target_service' | 'cluster_name' | 'engine'>): BackupRun {
+export function run(p: Partial<BackupRun> & Pick<BackupRun, 'job_id' | 'target_service' | 'cluster_name' | 'engine'>): BackupRun {
   return {
     id: uuid(),
     trigger: 'schedule',
@@ -713,7 +713,7 @@ function run(p: Partial<BackupRun> & Pick<BackupRun, 'job_id' | 'target_service'
   };
 }
 
-function job(t: Target, p: Partial<BackupJob>): BackupJob {
+export function job(t: Target, p: Partial<BackupJob>): BackupJob {
   return {
     id: uuid(),
     target: t,
@@ -734,6 +734,9 @@ function job(t: Target, p: Partial<BackupJob>): BackupJob {
     last_run: null,
     estimated_monthly_bytes: 93 * GB,
     estimated_monthly_cost: null,
+    // restore tests (mocks/restoreTests.ts turns them on for some jobs)
+    restore_test: null,
+    last_restore_test: null,
     created_at: iso(40 * D),
     ...p,
   };
