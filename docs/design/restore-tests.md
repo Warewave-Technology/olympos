@@ -1,8 +1,17 @@
-# Restore tests: restore the latest backup into a test server on a schedule
+# Restore tests: restore a job's latest backup into a throwaway server on a schedule
 
-Status: **proposed**, waiting for the owner's approval before any code (RT0 of issue #182). The questions
-for the owner are [at the end](#questions-for-the-owner).
+Status: **proposed**, waiting for the owner's approval before any code (RT0 of issue #182). The open questions
+are [at the end](#questions-for-the-owner).
 Mockups: [restore-tests.html](restore-tests.html).
+
+**Revised on 2026-12-09.** The owner changed the direction:
+- **Before:** the first version restored into a test server that the user deploys in a cluster, under a
+  standing two-person approval.
+- **Now:** tests run on a **restore runner**, a VM next to the Olympos server. For each test it starts a
+  fresh database in Docker and removes it afterwards.
+
+An independent review of this version against the code shaped the container isolation, the protocol, the
+limits and the security section.
 
 ## Intent
 
@@ -10,594 +19,636 @@ A backup is only as good as its restore. Olympos checks a copy when it restores 
 CRC-32), and the restore itself compares ClickHouse row counts with the backup. But nobody knows that a
 backup restores until someone opens a restore request, and that usually happens during an incident.
 
-A **restore test** gives that proof on a schedule. It restores a job's latest backup into a test server kept
-for this purpose and checks what was restored. Then it drops what it wrote and reports the result. When a
-backup stops restoring, people learn it from a red Slack message on a quiet weekday. They do not learn it in
-the middle of an outage.
+A **restore test** gives that proof on a schedule. On a backup job, the user turns on *Test restores*. Then:
+1. A restore runner starts a fresh server of the backup's engine and version in Docker.
+2. Olympos restores the job's latest backup into it, through the runner, with the restore code a real
+   restore uses.
+3. Olympos checks what was restored.
+4. The runner removes the container and its data.
 
-The restore machinery exists (`docs/design/ui-restore.md`, `docs/design/clickhouse-native.md`): the restore
-executor, the engines' restorers, the target inspectors and the agent tunnels. This design adds what an
-unattended restore needs:
-- an approval that lasts, and stays tied to the server it approved;
-- a credential that outlives one request;
-- a record of everything a run writes, made before it writes;
-- cleanup of that, and nothing else;
-- results that people see.
-
-[What changes in the existing code](#what-changes-in-the-existing-restore-code) lists, for the builder,
-where the existing restore does not fit as it is.
+When a backup stops restoring, people learn it from a red Slack message on a quiet weekday. They do not learn
+it in the middle of an outage.
 
 ## Decisions taken with the owner
 
-The plan in #182, which the owner accepted as the basis for this design on 2026-12-08:
+1. **A restore test is an option of the backup job** (2026-12-09). Turning it on or changing it needs
+   `operate` on the job's cluster, like any other edit of the job. There is no maker/checker for tests.
+2. **Adding a restore runner is an admin's job** (2026-12-09), like adding a cluster. The runner is where
+   production data is restored, so only admins decide where that is.
+3. **The runner is a separate VM next to the Olympos server** (2026-12-09), with Docker. It is in the
+   server's trust zone, not in a customer cluster.
+4. **Vault/OpenBao is not in the first phase** (2026-12-09). A snapshot could be loaded into a throwaway Vault,
+   but it would need the source's unseal keys to be checked.
+5. **PostgreSQL and ClickHouse (logical and native)** are in the first phase (#182).
+6. **What is checked** (#182):
+   - ClickHouse: every restored table's rows against the backup's manifest.
+   - PostgreSQL: every table of the dump exists and can be read, and its rows are reported; dumps record no
+     counts.
+   - Everything a restore already checks is checked too.
 
-1. **Engines: PostgreSQL and ClickHouse (logical and native).** Vault/OpenBao is out. A snapshot restore
-   replaces the test Vault's tokens and unseal keys with the source's, so the target cannot be used again
-   after the first test.
-2. **A dedicated test target; names are not changed.** The test restores into a target kept for it, under the
-   backup's own database names. A native restore's objects refer to other databases by name. Renaming the
-   databases would test something other than a real restore.
-3. **Approved once, by two people.** A test is set up like a restore request: a maker, then a checker who is
-   another person, with the same roles. After approval it runs on its schedule without a new approval.
-   Changing what it tests needs a new approval. The approval expires after `restoreTests.approvalTTL`
-   (90 days by default).
-4. **A standing credential.** The test target's admin login is kept for as long as the test exists: a Key
-   Vault reference, or stored envelope-encrypted.
-5. **What is checked.** ClickHouse: every restored table's rows against the backup's manifest. PostgreSQL:
-   every table of the dump exists on the target and can be read; row counts are reported, not compared.
-   Everything a restore already checks is checked too.
-6. **Cleanup.** After the checks the test drops exactly what that run wrote, and never anything else. A failed
-   cleanup is its own event. The next test does not start until the target is clean again.
-7. **Scope: chosen databases.** ClickHouse table-level selection is not in v1.
-8. **Resources.** A test counts as a restore against every limit. A restore request always goes first.
+## Why a throwaway server
+
+The first version had to protect a server the user owns and keeps. Its review produced rules that are not
+needed now:
+- pinning the server's identity;
+- recording every object before creating it;
+- never restoring into an existing database;
+- an isolated-Keeper flag;
+- a standing credential with a 90-day approval.
+
+Each test now gets a server nobody else uses, a throwaway admin password, its own Keeper and no network.
+Cleanup is removing the container. It also tests what a real disaster recovery does: a restore into a new,
+empty server of the same version.
+
+What the runner adds instead is a host that runs what a backup contains. Most of this design is about
+keeping that host safe from a hostile backup, and keeping tests from getting in the way of real restores.
 
 ## Goals
 
-- Set up a restore test for a PostgreSQL or ClickHouse backup job:
-  - the test target and its credential;
-  - the copy to read, for destination groups;
-  - the databases;
-  - a schedule;
-  - a maximum duration;
-  - a justification.
-  A checker approves it on *Approvals*.
-- On its schedule, and on *Run now*, the test restores the job's latest restorable copy into the test target,
-  checks it, drops what it wrote and records the result.
-- A result per database and per table: rows in the backup, rows restored, and what was left out, with the
-  reason. Then the cleanup: what was dropped.
-- Events for a passed test, a failed test, a failed cleanup, data left on a target, and an approval that runs
-  out. They use the Slack layout with tones. The backups report shows each job's last restore test.
-- Docs:
-  - a *Restore tests* section in `docs/restore.md`;
+- **Restore runners.** *Settings › Restore runners* (admin) does the following:
+  - adds a runner with a one-time install command;
+  - shows each runner: status, version, Docker version, CPU, memory, free disk, the tests it runs, and its
+    pending cleanups;
+  - revokes and deletes runners.
+- **The job option.** *Test restores* on a PostgreSQL or ClickHouse job, in the wizard and in the job's edit,
+  sets:
+  - the schedule (weekly by default, at most once a day);
+  - the databases (all by default);
+  - the maximum duration;
+  - the image, when an admin has approved more than one for the backup's version line.
+
+  *Run test now* runs a test at once.
+- **A test run:**
+  1. It picks the job's latest restorable copy and a runner with room for it.
+  2. The runner starts a server of the same engine and version line.
+  3. Olympos restores into it and checks it.
+  4. The runner removes it, and the run records the result.
+- **Results.**
+  - Per database and per table: rows in the backup, rows restored, what was left out and why.
+  - The runner and the image.
+  - The removal.
+
+  The jobs table shows each job's last test, and the backups report gets a *Restore tests* section.
+- **Events**, in the Slack layout with tones: a passed test, a failed test, a failed cleanup, a runner offline.
+- **Docs:**
+  - `docs/install-runner.md`;
+  - *Restore tests* in `docs/restore.md`;
   - the security model;
   - the events;
-  - SPEC §10.4 and a spec-changes row;
+  - SPEC;
   - lab screenshots.
 
 ## Non-goals
 
-- Vault/OpenBao (decision 1).
-- Creating, starting or sizing the test server. As with restores, the user deploys and annotates it, and the
-  agent discovers it.
-- Restoring under other names, into a database that already exists on the test server, or into a server
-  that holds other data.
-- Comparing PostgreSQL row counts with the source. Dumps do not record them; recording counts at backup time
-  could be a follow-up.
-- Comparing restored data with the live source (checksums of rows, sampling queries).
-- Table-level selection, partition sampling, or restoring a point in time other than the latest backup.
+- Vault/OpenBao (decision 4).
+- Restoring into a server the user owns. Restore requests do that.
+- Runners in customer clusters or on Kubernetes.
+- Comparing PostgreSQL row counts with the source, or restored data with the live source.
+- Table-level selection, partition sampling, or a point in time other than the latest backup.
 - Restore tests of `olympos-self`.
+- Building database images. An admin can approve their own image (with extensions or locales) by digest.
 
 ## Anti-goals (failures even if everything "works")
 
-- A test that drops or changes anything it did not write, on the test server or on any other server its name
-  later points at.
-- A test that restores into a server holding anything else: another restore, a backup job's data, an
-  application's data.
-- Production data left on a test server without a red event and a visible "cleanup pending" state, including
-  objects the run did not manage to record.
-- A test that reports a pass for a copy that is damaged, a table that is missing, or rows that differ
-  (ClickHouse).
-- One person setting up a standing copy of production data into another system, widening one (a new
-  database, a new server, more runs), or keeping it after the approval has run out or the people who gave it
-  have lost the rights.
-- A test that delays a restore request during an incident.
-- The test credential returned by the API, logged, or sent anywhere but the pinned test server.
-- Usable production credentials copied to the test server, such as PostgreSQL role passwords.
+- A test that reports a pass for a damaged copy, a missing table or rows that differ (ClickHouse).
+- Production data left on a runner without a red event and a visible "cleanup pending", including on a
+  runner that was revoked.
+- A restored object, or code that a backup contains, that reaches anything outside its own container: the
+  runner VM, the Olympos server, its database, Key Vault, a customer cluster or the internet. The one
+  exception is a native test's single ingest host and port.
+- A runner that receives a storage, Vault, cluster or job credential.
+- A test that delays or fails a restore request or a backup.
+- One user, who is not an admin, choosing which machine production data goes to.
 
 ## Constraints
 
-- The existing restore rules hold for every test run:
-  - verify before writing;
-  - re-check the target;
-  - no SQL text from a logical backup runs on the target;
-  - the native allowlist;
-  - Keeper paths under `/olympos-restore/<request id>/`.
-- Authorization, with no new roles:
-  - the **maker** needs `read` on the job's cluster and `operate` on the target's cluster;
-  - the **checker** must be another person, not a guest, with `operate` on both clusters. People are
-    compared by `principal_id`, as for restores.
-  - There is no break-glass: a test is never urgent.
-- Limits:
-  - a test run counts against the server's two running restores and against the target cluster's
-    `backup.perClusterConcurrency`;
-  - one approved or running restore per target still applies.
+- **The server stays the only reader of backup storage.** It streams the copy through the runner's tunnel to
+  the container, as it streams a restore through an agent's tunnel. A native ClickHouse restore reads from the
+  server's ingest endpoint with its per-run credential, as it does today.
+- **Tests restore with the restore code.** That means the engines' `Restorer`, the target inspectors, the
+  verify pass, the native allowlist, and Keeper paths under `/olympos-restore/<run id>/`. A test must not
+  become a second restore implementation. Where that code is tied to restore requests today, it is split, as
+  listed in [What changes in the existing code](#what-changes-in-the-existing-code).
+- **Tests come after restores and backups.** They never take the last free restore slot, the last free ingest
+  session, or the single native check slot.
 - Plain pgx, goose migrations (merged migrations are immutable), append-only audit. English in code, docs
   and UI.
-- The release that ships this changes the security model. It needs an RC, a focused lab test and an
-  independent review (`docs/design/rc-rule.md`).
+- The release that ships this changes the security model: a new component that holds production data and
+  runs what a backup contains, a new identity, and a new credential exception. It needs an RC, a focused lab
+  test and an independent review (`docs/design/rc-rule.md`).
 
 ## Approaches considered
 
-1. **A test object; each run is a restore request (chosen).**
-   - A new `restore_tests` table holds the configuration and its approval.
-   - Each run is a `restore_requests` row with `test_id` set, created already approved under the test's
-     approval.
-   - The executor, its lease and progress, the reaper, the per-target index, the limits and the result view
-     are reused, with the changes listed below.
-2. **A separate executor for tests.** It would be cleaner to read, but it would copy the lease, reaper,
-   progress and limit logic that took several review rounds to get right. Rejected.
-3. **A test as an option of the backup job.** It would be fewer screens. But a job is edited without
-   approval today, so the job edit would have to become a maker/checker flow, or the test's approval would
-   live apart from the setting it guards. Rejected.
+1. **A runner with its own gateway service that serves a throwaway target (chosen).**
+   - The runner enrolls with its own identity and uses its own gRPC service on the gateway, as the probe
+     does.
+   - For a test, the server asks it to start a container and then tunnels to it.
+   - The engines' restore code runs against that target through a dialer built for the run.
+2. **The server starts the containers itself**, on its own host. That needs no new component. But it puts
+   Docker (root-equivalent) and code from backups on the Olympos server, and it competes with the server for
+   disk and memory. It contradicts decision 3. Rejected.
+3. **The runner pulls the copy from storage and restores locally.** That makes the runner a second reader of
+   backup storage, with storage credentials and its own restore code. Rejected (constraints).
 
 ## Design
 
-### The test server, pinned
+### The restore runner
 
-A target id is computed from cluster, namespace, Service and port (`internal/agent/discovery.go`). Whoever
-may change that Service in Kubernetes decides which server answers. A standing approval must guard **a
-server**, not a name.
+- **Binary and install.**
+  - `olympos-runner` is a static Go binary, shipped as `.deb` and `.rpm` with a systemd unit, like the server.
+  - `olympos-ansible` gets a role for it, and `docs/install-runner.md` covers a manual install.
+  - It needs Docker Engine on the VM, configured with `userns-remap` (or rootless Docker): a container's root
+    is then not the VM's root.
+  - The runner runs as the user `olympos-runner`, which may use Docker. Docker access is root on that VM,
+    which is why the VM runs nothing else.
+  - **The VM's own network.** Outbound, it may reach only the Olympos gateway (`:8443`), the ingest
+    endpoint (`:9444`, for native tests) and the image registry. It has no route to the Olympos database,
+    Key Vault or the customer clusters.
+  - The install guide gives the NSG rules. `olympos-ansible` applies them where it can, and says where it
+    cannot.
+  - **Disks.** The runner's data directory (`/var/lib/olympos-runner/runs`) is on a filesystem of its own, not
+    the one that holds `/var/lib/docker` or the runner's state. A full disk then stops tests, not the runner.
+- **Enrollment.**
+  1. *Settings › Restore runners › Add runner* (admin) creates a runner row and a one-time token. The token
+     lasts one hour, and its hash is stored on the runner row.
+  2. The UI shows the install command, which carries the gateway address and the **SHA-256 of the server's
+     CA**. The runner refuses a server whose chain does not match it.
+  3. The token is read from standard input, not from the command line.
+  4. The runner makes an ECDSA P-256 key in memory and enrolls (`RunnerGateway.Enroll`). It gets a client
+     certificate with CN `runner/<runner id>`, valid 30 days. The key and certificate are kept in
+     `/var/lib/olympos-runner/identity` (0600).
+  5. **Renewal** (`RunnerGateway.RenewCert`) happens at two thirds of the certificate's life. As for the
+     probe, only the **current** serial may connect, and the previous one may only retry a renewal.
+  6. Optional: an admin sets a source CIDR per runner. A connection from elsewhere is refused and recorded.
+     The UI shows each connection's peer address.
+- **One stream per runner.** A second `Connect` while one is open is refused, and sends
+  `restore_runner.duplicate_connection`. The first stream is not replaced: a thief with a copied certificate
+  cannot take over a runner that is online.
+- **Revocation** adds the serial to the deny list and drops the stream. Revoking a runner with pending
+  cleanups lists them and says that their data stays on the VM until someone wipes or destroys it. Those
+  runs become *cleanup abandoned*, which sends `restore_test.cleanup_abandoned`.
+- **Delete** is allowed only for a revoked runner. Runs keep the runner's name.
 
-- **Server identity.**
-  - At *Check target* the inspector reads the server's identity: PostgreSQL `system_identifier` from
-    `pg_control_system()`, ClickHouse `serverUUID()`.
-  - The approval records the identity and the checker sees it.
-  - Every run, and every cleanup attempt, reads it again before its first write or drop. A different
-    identity stops the run or the cleanup before anything is sent: `the test server changed: approve the
-    test again`.
-- **TLS.** The approval records whether the connection is verified TLS (a CA certificate and the server name,
-  as for restores), and the checker sees it. Without TLS the identity guards against mistakes, such as a
-  Service pointed at another server, but not against someone who controls the test namespace and answers
-  with a fake identity. Whether verified TLS is required is [question 1](#questions-for-the-owner).
-- **Object identity.** Each database the run creates is recorded with its identity right after `CREATE`:
-  PostgreSQL's database oid, ClickHouse's database UUID (`Atomic`). The same goes for PostgreSQL roles (role
-  oid). Cleanup drops an object only while the name still has the recorded identity.
+### `RunnerGateway` (`proto/olympos/v1/runner.proto`)
 
-### Data model (one migration)
+```proto
+service RunnerGateway {
+  rpc Enroll(RunnerEnrollRequest) returns (RunnerEnrollResponse);      // token, CSR; server-TLS only
+  rpc RenewCert(RenewCertRequest) returns (RenewCertResponse);         // runner identity
+  rpc Connect(stream RunnerMessage) returns (stream ServerRunnerMessage); // runner identity, one per runner
+  rpc Tunnel(stream TunnelFrame) returns (stream TunnelFrame);         // runner identity, one per open tunnel
+}
+// Runner → server: RunnerHello { version, docker_version, arch, cpu, memory, free_disk, hpke_public_key,
+//                                containers: [run_id] }
+//                  Capacity { free_disk, memory }                       (every minute)
+//                  ServerReady { run_id } | ServerFailed { run_id, code } | ServerRemoved { run_id, error_code }
+//                  TunnelAccepted / TunnelRejected, Pong
+// Server → runner: ReconcileList { seq, run_ids }                       (after the hello, then every 15 min)
+//                  StartServer { run_id, seq, engine, image@digest, limits, SealedCredentials, native: { ca_pem } }
+//                  StopServer { run_id }, OpenTunnel { tunnel_id, run_id }, Ping
+```
 
-- **`restore_tests`:**
-  - **What is tested:** `id`, `job_id` (→ `backup_jobs`), `target_id` (→ `targets`), `destination_id` (→
-    `destinations`, nullable: the copy to read; null takes the restore guide's default),
-    `databases text[] NOT NULL` (explicit, never empty).
-  - **The pinned server:** `server_identity`, `tls_verified bool`, `keeper_isolated bool` (ClickHouse; see
-    [Replicated tables](#clickhouse-replicated-tables-and-keeper)).
-  - **Native ClickHouse:** `native_excluded jsonb`, the objects the allowlist leaves out, as approved.
-  - **When:** `cron`, `timezone`, `max_duration_seconds`.
-  - **Access:** `options jsonb` (`tls_ca_pem`), `credential_id` (→ `credentials`, owned by this row
-    alone).
-  - **Approval:** `status`, `maker_principal_id`, `justification`, `checker_principal_id`, `decided_at`,
-    `decision_comment`, `expires_at` (pending), `approved_until`, `replaces_id` (→ `restore_tests`),
-    `ended_reason`.
-  - **Scheduling:** `last_scheduled_for`, `last_run_now_at`, timestamps.
-  - **Checks:** `CHECK (checker_principal_id IS NULL OR checker_principal_id <> maker_principal_id)`;
-    `CHECK (cardinality(databases) > 0)`.
-- **Status:**
-  - `pending`: waits for a checker;
-  - `active`: approved and running on its schedule;
-  - `disabled`: approved, not scheduled;
-  - `rejected`;
-  - `expired`: a pending one past `changeRequests.ttl`; an approved one past `approved_until`; or one whose
-    maker or checker lost the rights (`ended_reason`);
-  - `superseded`: replaced by an approved change or renewal;
-  - `deleted`.
+- **The identity.** A runner identity may use `RunnerGateway` only. An agent or probe identity never may.
+  The identity check looks up `restore_runners`, not `clusters`.
+- **No credentials in clear.** `runner.proto` joins `TestProtoHasNoCredentialFields`. Only `SealedCredentials`
+  may carry a secret: the container's admin password, sealed per run with HPKE to the key the runner sent in
+  its hello, as for the probe.
+- **Errors are codes.** `ServerFailed` and `ServerRemoved` carry a code and a fixed reason, never the
+  container's log. A database's log can quote production data.
+- **`OpenTunnel` names a run id.** The runner connects only to that run's relay (below), never to a host or
+  port of the server's choosing.
+- **Reconciling.**
+  - The runner keeps the containers of the latest `ReconcileList`, and of every `StartServer` whose `seq`
+    is newer than that list. It removes every other labelled container and its data.
+  - The server writes `runner_id` and `starting` before it sends `StartServer`.
+- **Multiple server replicas.** Runner messages are applied through the database, as agents' are. A test is
+  claimed only by the replica that holds the runner's stream, as `Claim` checks `Dialer.Connected` for
+  agents.
 
-  Rows are never removed, so the audit trail can always name a test.
-- **Partial unique indexes:**
-  - one `pending`, `active` or `disabled` test per job, not counting a pending row that replaces another;
-  - one per target, with the same rule.
-- **`restore_requests`** gains:
-  - `test_id` (nullable → `restore_tests`);
-  - `scheduled_for` (nullable), with a partial unique index on `(test_id, scheduled_for)`;
-  - `intent jsonb`: what the run is about to create, written **before** each create (below);
-  - `cleanup jsonb`: the cleanup's status, each statement's outcome, attempts and next attempt.
-- **A test run's row.** The backup is picked when the row is queued, so the row's `source_*` columns, which
-  are NOT NULL, are filled as for any request. `credential_id` stays null: the executor resolves the test's
-  credential. So the rule that deletes a request's credential at every terminal state never touches it.
-  `decided_at` is the time the row is queued, so restore requests approved earlier are claimed first.
-- **The target stays reserved** while any test row on it is not `deleted`, `rejected` or `superseded`, or
-  any of its runs has cleanup pending:
-  - a restore request into it is refused;
-  - a backup job on it is refused;
-  - a second test on it is refused.
+### Containers
 
-  Setting up a test is refused on a target that a job backs up, that a restore request uses, or that is a
-  configured Vault. Another Service or port in front of the same server is a different target id: the
-  identity check catches it. A test refuses a server whose identity another test has pinned.
+Each test runs two containers from the same pinned image:
 
-### Setting up, changing and renewing a test
+- **The database container**, `olympos-test-<run id>`, labelled `olympos.run=<run id>`:
+  - **Network:** `--network none`, so it has no interface but loopback.
+  - **Privileges:** `--cap-drop ALL`, plus only the capabilities the image's entrypoint needs (`CHOWN`,
+    `SETUID`, `SETGID`, `DAC_OVERRIDE`, `FOWNER`); `--security-opt no-new-privileges`; the default seccomp
+    profile; `--pids-limit`.
+  - **Limits:** memory and CPU limits.
+  - **Filesystem:** a tmpfs `/tmp`; no Docker socket, no host paths but its run directory.
+  - **The admin password** is given as a file (`POSTGRES_PASSWORD_FILE`, ClickHouse's users file), never
+    in the environment, where `docker inspect` would show it.
+  - **Server configuration** comes from a template that Olympos ships:
+    - ClickHouse: the admin user, an embedded Keeper and `{replica}` macros, so that Replicated tables
+      restore; `max_server_memory_usage` fitted to the container; and **merges stopped** for the test
+      (below).
+    - PostgreSQL: the test user (see [question 1](#questions-for-the-owner)).
+- **The relay**, run with `--network container:<db>`, so it shares the database's loopback and nothing else.
+  It is the runner's own small binary, mounted read-only into the same pinned image. It does two things:
+  - It exposes the database's port to the runner over a Unix socket in the run directory. The runner's
+    tunnel for this run dials that socket only.
+  - For a native ClickHouse test, it listens on `127.0.0.1:<ingest port>`. The database container gets
+    `--add-host <ingest host>:127.0.0.1`. The relay passes bytes to the runner, which dials **the ingest host
+    and port from its own `runner.yaml`**. The server cannot widen that. TLS and its server name stay end to
+    end.
 
-- **Setup.**
-  1. The maker opens *New restore test* on *Backups › Restore tests* and picks a job (PostgreSQL or
-     ClickHouse, not `olympos-self`) and a test target. The target must be discovered, of the same engine, in
-     any cluster, not the job's own target, and not reserved.
-  2. The maker gives the credential (a Key Vault reference or stored), an optional CA certificate, the
-     databases, the schedule, the maximum duration and a justification.
-  3. *Check target* runs without writing anything. The same checks run again before every test run:
-     - the credential works;
-     - the server's identity, and whether TLS is verified;
-     - **the target holds no user database with user objects in it**, checking every database, not only the
-       selected ones;
-     - **none of the selected databases exists on the target**, even empty. A test never restores into an
-       existing database, so it never has to undo writes into one. `postgres` (PostgreSQL) and `default`
-       (ClickHouse) exist on every server, so they cannot be selected. A backup whose data is in them is
-       tested on a server prepared without that database (PostgreSQL allows `DROP DATABASE postgres`),
-       or left out.
-     - PostgreSQL: whether the credential is a superuser; the dump's major against the target's (same or
-       older);
-     - native ClickHouse: the latest backup's chain verifies, and the objects the allowlist leaves out. Those
-       are recorded in `native_excluded`.
-- **Databases.** An explicit list, chosen from the latest backup's databases. A database added to the job
-  later is not tested until the test is changed and approved again. A run tests the selected databases that
-  are in the backup it reads; one that is missing from it fails the run.
-- **The schedule** is a cron expression with a time zone, as for jobs. It may fire **at most once a day**; the
-  default is weekly. A test reads a full copy and fills a server, so a test every hour is a mistake.
-- **Maximum duration:** 6 hours by default, from 30 minutes to 24 hours. For native ClickHouse the limit is
-  also capped at the ingest credential's lifetime (`ingest.maxRunDuration`).
-- **Approval.**
-  - The checker sees on *Approvals*:
-    - the job and its cluster;
-    - the test target, its server identity, and whether TLS is verified;
-    - the copy;
-    - the databases;
-    - the schedule and maximum duration;
-    - the credential's user name, never the password;
-    - the CA certificate;
-    - for ClickHouse, whether Keeper is isolated;
-    - for native backups, the objects left out;
-    - the check's findings;
-    - the justification;
-    - `approved_until`.
-  - The dialog states the effect: *every run copies production data into the test target without asking
-    again, until \<date\>*.
-  - **Approve** sets `active` and `approved_until = now + restoreTests.approvalTTL`. **Reject** needs a
-    comment. A pending test expires after `changeRequests.ttl`.
-- **A change.** Any change to what the checker saw creates a new `pending` row with `replaces_id`. The
-  approved row keeps running until the new one is approved. A change that keeps the credential copies it
-  into a new `credentials` row, so rejecting the change never deletes the running test's credential.
-  *Renew* is the same flow with nothing changed.
-- **Rights at every run.** Before a run is queued, the maker's rights (`read` on the job's cluster, `operate`
-  on the target's) and the checker's (`operate` on both, not a guest) are evaluated again. A principal
-  that is disabled, deleted or has lost a right moves the test to `expired`, with that reason in
-  `ended_reason`, and `restore_test.expired` is sent.
-- **The approval runs out.** `restore_test.approval_expiring` is sent once, 14 days before `approved_until`.
-  At `approved_until` the test moves to `expired` and `restore_test.expired` is sent.
-- **Disable, expiry and delete.** A queued run is cancelled. A running one finishes, with its cleanup.
-  - *Disable* stops scheduling. It is allowed with `operate` on either cluster, because stopping is always
-    safe.
-  - *Enable* needs the maker's rights and an approval that has not run out.
-  - *Delete* needs the maker's rights and deletes the credential, unless cleanup is pending. Then:
-    - the delete is refused;
-    - an admin on both clusters can delete with *leave the data on the target*;
-    - that sends `restore_test.data_left` (failure tone, routed like `restore_test.failed`) and is audited;
-    - the target stays reserved until someone empties it and a check finds it clean.
+Nothing here depends on Docker bridges, internal networks or the embedded DNS. The database container cannot
+reach the VM, the Olympos server or the internet. A dictionary, foreign table, `remote()`, Kafka or S3 table
+it restores fails to connect, and a function that tries to open a connection fails the same way.
+
+**Data and its limit.**
+- Each run gets its own directory, on its own disk quota: an XFS project quota, or a loop-mounted file per
+  run. The builder picks one and proves it in the lab.
+- A run that reaches its quota fails with *the restore did not fit*, and nothing else is affected.
+- The quota is the run's disk estimate plus a margin, capped at what the runner has free.
+
+**Removal.** The runner stops both containers and removes the run's directory. The files belong to the
+database's user, so they are removed with a one-off container from the same image:
+`docker run --rm -v <dir>:/d <image@digest> rm -rf /d`. Then the quota or loop file is removed.
+`ServerRemoved` is sent only when everything is gone.
+
+**Images.**
+- Each Olympos release pins one image per supported version line, by digest, in `deploy/runner-images.env`:
+  - PostgreSQL: one per major version;
+  - ClickHouse: one per release line, for example 24.8 or 25.8.
+- An admin can approve more images per line by digest under *Settings › Restore runners*, for example one with
+  PostGIS or a Turkish locale. This is audited.
+- A job chooses one of the approved images of its line. The default is the Olympos one.
+- A test uses the line of the server that took the backup (the manifest's `server_version`). A line with no
+  approved image fails the test with *no image for this version*.
+- The runner pulls only by digest, from Docker Hub or from the registry mirror it is configured with.
+
+### The job option
+
+- **Where it is stored.** `backup_jobs.restore_test jsonb`. When it is null the option is off. Otherwise it
+  holds:
+  - `cron` and `timezone`. The schedule may fire at most once a day; the default is weekly, Sunday 04:00.
+  - `databases`: empty means all of the backup's databases.
+  - `max_duration_seconds`: 6 hours by default, from 30 minutes to 24 hours. For native ClickHouse it is
+    also capped at `ingest.maxRunDuration`.
+  - `image`: the digest of an approved image, or null for the line's default.
+  - `last_scheduled_for`.
+- **Who may change it.** Turning it on or off, or changing it, needs `operate` on the job's cluster and is
+  audited.
+- **What the wizard checks.**
+  - It warns when no runner exists.
+  - For a native job, it checks that `ingest.url` names a host that a runner can reach. An in-cluster
+    Service name cannot be reached, and the wizard says so.
+- **What it shows.** It does not name the runners, because the runner list is admin-only. It says whether the
+  latest backup fits on a runner.
+- **Which jobs.** PostgreSQL and ClickHouse jobs only.
+- **Scheduler rules.** The scheduler follows the job's own: a paused or disabled job queues no test. A test
+  that came due while the server was down is *missed*: it is not run late, and it sends nothing. Turning the
+  option off, or deleting the job, cancels a queued test. A running test finishes.
 
 ### A test run
 
-1. **Queue.** The backup scheduler (leader only) queues due tests. *Run now* queues the same way. The queueing
-   transaction:
-   - takes the job's latest backup run with a succeeded copy on the test's destination, including a
-     repair's copy, as the restore guide offers. A dry run (`trigger = 'test'`) never counts.
-   - inserts a `restore_requests` row: `approved`, the test's maker and checker, `decided_at = now`, and
-     `scheduled_for` for scheduled runs.
-   - when there is no such backup, records a terminal `failed` row (`no backup to test`).
-   - when a run of this test is already queued or running, does not queue another. *Run now* answers 409.
-   - queues nothing for an `expired`, `disabled` or `deleted` test.
-2. **Claim.** `Claim` orders rows without `test_id` first, so a restore request always gets the next free
-   slot. A test that has started is not pre-empted. A test run that has not started within
-   `restoreTests.startWindow` (2 hours) ends `failed` with `did not start` and the reason: the agent was
-   offline, a restore held the target, or the limits were full. It does not end with the 24-hour expiry
-   of restore requests.
-3. **Lock the target.** The run takes an advisory lock on the test target for its whole life. Cleanup
-   attempts take the same lock, so a cleanup retry and the next run never overlap, even on two replicas.
-4. **Finish an earlier cleanup.** A pending cleanup of an earlier run of this test is attempted first (step
-   8). If it fails, the run fails without writing.
-5. **Check the target.** These run inside the executor, right before the first write:
-   - the server's identity;
-   - every database is empty;
-   - the selected databases do not exist;
-   - native ClickHouse: the excluded objects equal `native_excluded`. A different set fails the run with
-     `the backup's objects changed: approve the test again`, and the diff. A run does not record exclusions
-     that nobody approved.
-6. **Restore, recording intent first.** The existing executor verifies the copy, re-checks the target and
-   restores. Before each object is created, the run writes what it is about to create into `intent`, and
-   it refuses to create the object if that write fails:
-   - each database;
-   - each PostgreSQL role;
-   - for native ClickHouse, the whole list of objects `RESTORE` will create, before `RESTORE` is sent.
-
-   After each create, the object's identity is added. This replaces the best-effort flush of
-   `Progress.Created`, which can fail silently. A run that passes the maximum duration is stopped, cleaned
-   up, and fails.
-7. **Check.** These come on top of what the restore checks:
-   - **ClickHouse logical:** the restore fails a table when the rows it sent (the client's processed-rows
-     count) differ from the manifest. The result shows that number per table as *rows sent*.
-     - There is no `count()` afterwards. A table of a merging engine (Replacing, Summing, Aggregating,
-       Collapsing) may lose rows to background merges after the restore, so a later count would fail a
-       correct restore.
-   - **ClickHouse native:** the restore compares every table's rows with the manifest. The result shows
-     both numbers per table.
+1. **Queue.**
+   - The backup scheduler (leader only) queues due tests, and *Run test now* queues the same way.
+   - The queueing transaction inserts a `restore_test_runs` row with the job's latest run that has a
+     succeeded copy (a repair's copy included, as the restore guide offers; a dry run never counts), that
+     copy's destination, the image, and the disk estimate.
+   - With no such backup, it records a failed run (*no backup to test*).
+   - A partial unique index on `(job_id) WHERE status IN ('queued', 'starting', 'running')` keeps one test per
+     job, so *Run test now* answers 409 while one is queued or running.
+2. **Claim.** A test is claimed when all of these hold:
+   - **A spare restore slot.** Restore requests and tests share one restore limit per server, moved out of
+     the restore executor's loop. A test may take a slot only while at least one stays free.
+   - **A spare ingest session** (native only). A test may open one only while at least one stays free for
+     backups and restore requests. It never takes the single native check slot while a restore request needs
+     it.
+   - **A runner with room.**
+     - The server books runners by the estimates of the tests it has assigned to them, against each runner's
+       last reported free disk and memory, and an admin cap per runner. It does not rely on the reports
+       alone.
+     - The runner's stream must be on this replica.
+     - The runner must have no pending cleanup.
+     - At most `restoreTests.perRunner` tests per runner (default 1).
+3. **Start the server.** The replica writes `runner_id` and `starting`, then sends `StartServer`. If there is
+   no `ServerReady` within 5 minutes, the test fails with the runner's code.
+4. **Restore.** The test worker builds a `RestoreContext` for the run:
+   - The dialer opens the runner's tunnel for this run. `UseTLS` is false and the transfer is compressed:
+     there is no certificate on a throwaway server, and the runner sees the data in clear anyway. Runner
+     targets open no `tls.missing` finding.
+   - The credential is the run's admin password.
+   - Then the worker runs the verify pass (SHA-256, manifests) and the inspector, which on a fresh server
+     finds nothing. Then it runs the engine's `Restore`.
+   - **Native ClickHouse:** the worker calls `WithNativeRestore` directly. The exclusions (the allowlist)
+     are computed at the start and recorded in the result; there is no approved list to compare them with.
+   - **PostgreSQL:** see [question 1](#questions-for-the-owner) for the test user.
+   - **Tunnel limits.** Runner tunnels get an idle limit of 30 minutes and a lifetime of the maximum duration
+     plus 15 minutes, enforced at both ends. A long `count(*)` or index build sends nothing for minutes.
+5. **Check.**
+   - **ClickHouse logical:** the restore fails a table when the rows it sent differ from the manifest. The
+     result shows that number per table as *rows sent*.
+   - **ClickHouse native:** the restore compares every table's rows with the manifest, and the result shows
+     both numbers. The test server's template stops background merges before `RESTORE`, so that tables of
+     merging engines (Replacing, Collapsing, Summing, Aggregating) are counted before any merge. The lab proves
+     it with unmerged duplicates. Restore requests may need the same fix; that is checked separately.
    - **PostgreSQL:**
-     - every table of the dump's TOC exists on the target;
+     - every table of the dump's TOC exists;
      - each ordinary, partitioned or materialized table (`relkind` `r`, `p`, `m`) is counted with
        `SELECT count(*)` under the run's deadline, and the count is reported;
-     - foreign tables are listed as *not read*: they would reach whatever their restored server definition
-       names, possibly production;
-     - a table with row-level security that applies to the credential is marked, because its count may be
-       short;
+     - foreign tables are listed as *not read*, and a table with row-level security that applies to the test
+       user is marked;
      - a table that cannot be read fails the test.
-   - **Everything left out** (views of a logical ClickHouse backup, objects outside the native allowlist,
-     roles that existed) is listed. It does not fail the test, because a real restore leaves out the same
-     things. A test whose restore left out **every** table fails.
-8. **Clean up.** Under the target lock, after the identity check, cleanup drops what `intent` lists and
-   nothing else, each object only while its recorded identity still matches:
-   - **PostgreSQL:**
-     - from `template1`, `DROP DATABASE … WITH (FORCE)` for each database of the run;
-     - then, for each role of the run, `DROP OWNED BY` in each database that is left, then `DROP ROLE`.
-   - **ClickHouse:**
-     - first, if a `RESTORE` with this request's query id still runs (`system.processes`,
-       `system.backups`), it is killed (`KILL QUERY`, as a stopped restore does today) and the cleanup
-       waits until it ends;
-     - then `DROP DATABASE … SYNC` for each database of the run;
-     - then the Keeper part, below.
-   - Each statement's outcome is recorded in `cleanup`.
-   - A cleanup that fails sets the run's cleanup to pending, sends `restore_test.cleanup_failed` once, and
-     is tried again every `restoreTests.cleanupRetry` (1 hour).
-   - When a later attempt succeeds, `restore_test.cleaned_up` is sent.
-   - An object listed in `intent` without an identity (the run stopped between the intent write and the
-     create) is dropped only if it exists and the empty check before the run proves it was not there.
-     Otherwise it is reported and left alone.
-9. **Result.** The run is `succeeded` only when the restore, the checks and the cleanup all passed; otherwise
-   it is `failed`. `restore_test.succeeded` or `restore_test.failed` is sent; never `restore.*`.
+   - **Not testable on this image.** A missing extension or locale is a warning, not a failure, for example
+     `CREATE EXTENSION postgis` or `LC_COLLATE 'tr_TR.UTF-8'` on the official image. The test is marked
+     *partly tested*, names what was missing, and suggests approving an image that has it.
+   - **What was left out** is listed and does not fail the test: views of a logical ClickHouse backup, and
+     objects outside the native allowlist. A test whose restore left out every table fails.
+6. **Remove.** `StopServer` goes out, and the run waits up to 10 minutes for `ServerRemoved`.
+   - **Every terminal state without a confirmed removal sets `cleanup_pending`:** succeeded, failed,
+     interrupted, timed out, or a runner that went away.
+   - It sends `restore_test.cleanup_failed` once.
+   - The runner's reconciliation removes the data when it is back. `restore_test.cleaned_up` is sent then,
+     only after a `cleanup_failed`.
+   - A runner with cleanup pending takes no new test.
+7. **Result.** The run succeeds when the restore and the checks passed. A pending cleanup does not change the
+   result of the restore, but it is shown next to it with its own event. `restore_test.succeeded` or
+   `restore_test.failed` is sent.
 
-**A stopped server.** The reaper fails a run left `running`, as it fails a restore (`interrupted`). For a test
-run it sets cleanup to pending from `intent`. The cleanup retries, or the next run's step 4, drop it.
+**Maximum duration.** A test that passes it is stopped: the restore is cancelled, with `KILL QUERY` for a
+native `RESTORE`. Then the server is removed and the run fails.
 
-### ClickHouse Replicated tables and Keeper
+**A stopped Olympos server, or a lost runner.** A run left `running` without a heartbeat is failed by a
+reaper (`interrupted`), as restores are. A runner that disconnects fails its running tests at once, because
+the tunnel is gone. In both cases `cleanup_pending` is set until the runner confirms the removal.
 
-A Replicated table in the test restore gets the Keeper path `/olympos-restore/<request id>/<db>/<table>`, as in
-a restore. If the test server shares Keeper with production, an admin login on the test server can create
-tables on any Keeper path, including production's. Then the test credential reaches further than the test
-server.
+### What changes in the existing code
 
-- At setup the maker states whether the test server's Keeper is **isolated** from production. The checker
-  sees it, and it is recorded as `keeper_isolated`. Olympos cannot verify it.
-- With `keeper_isolated = false`, Replicated tables are **left out** of the test and listed as left out, with
-  the reason. The rest of the database is tested. Whether this is the rule is
-  [question 4](#questions-for-the-owner).
-- **Cleanup.** `DROP DATABASE … SYNC` removes the last replica and its Keeper path. Then `SYSTEM DROP REPLICA
-  … FROM ZKPATH` removes what is left under the run's prefix. The code asserts that every path starts with
-  `/olympos-restore/<this request id>/` before sending it. The credential needs the `SYSTEM DROP REPLICA`
-  grant, which the setup check tests. The lab e2e test proves that nothing is left under the prefix.
+The builder must not assume reuse "as it is":
 
-### PostgreSQL roles
+- **Gateway:**
+  - `RunnerGateway`, with its own session map keyed by runner id;
+  - the CN form `runner/<id>` in `pki.ParseIdentityCN`;
+  - a runner branch in the identity check, which today joins `clusters`;
+  - enrollment against `restore_runners`;
+  - the probe's current-serial rule;
+  - refusing a second stream.
+- **The dialer:** a `RunnerDialer` that builds an `EngineContext` from the run (tunnel, credential,
+  `UseTLS = false`). Today's dialers are keyed by cluster and take a `targets` row.
+- **The restore pieces:**
+  - the progress writer, parameterized by table (today it writes `restore_requests`);
+  - the restore slot limit, moved out of `Executor.Run` and shared with tests;
+  - `Claim` keeping restore requests first;
+  - the native path called without the request's R50 record;
+  - PostgreSQL options set from the test user (question 1).
+- **The engines' results:** `RestoreItem` gains `Tables []{name, kind, rows_backup, rows_restored, status,
+  reason}`, filled by both ClickHouse paths and by the PostgreSQL check. It is capped as under *Left to the
+  builder*. Restore requests gain the same detail.
+- **Tunnels:** runner tunnels use their own idle and lifetime limits.
 
-`globals.sql` sets every role's production password hash. On a test server those hashes would sit for hours,
-or for days if cleanup fails, and md5 hashes can be used as passwords.
+### Data model (one migration)
 
-A test therefore restores roles **without passwords and as `NOLOGIN`**: the role statements run with the
-password and `LOGIN` taken out, which still tests the role definitions and memberships. Roles that exist on
-the test server are left alone, as in a restore. A credential that is not a superuser restores no roles,
-also as in a restore. Cleanup drops the run's roles after its databases (step 8).
+- **`restore_runners`:**
+  - `id`, `name`, `status` (`pending`, `online`, `offline`, `revoked`);
+  - `cert_serial`, `prev_cert_serial`, `token_hash`, `token_expires_at`;
+  - `source_cidr`, `cap_disk_bytes`, `cap_memory_bytes`;
+  - the last hello: version, Docker version, architecture, CPU, memory, free disk;
+  - `last_seen_at`, `last_peer`, `created_by`, timestamps.
+- **`restore_runner_images`:** `engine`, `line`, `image`, `digest`, `label`, `source` (`olympos` or
+  `admin`), `added_by`, `added_at`.
+- **`backup_jobs.restore_test jsonb`:** as above.
+- **`restore_test_runs`:**
+  - **The source:** `id`, `job_id` (`ON DELETE CASCADE`), `backup_run_id`, `copy_run_id`, `destination_id`,
+    `scheduled_for`, `trigger`.
+  - **Where it ran:** `runner_id` (`ON DELETE SET NULL`), `runner_name`, `image`, `estimate_bytes`.
+  - **Lifecycle:** `status` (`queued`, `starting`, `running`, `succeeded`, `failed`, `missed`, `cancelled`),
+    `started_at`, `finished_at`, `heartbeat_at`.
+  - **Outcome:** `progress jsonb`, `result jsonb`, `error`, `cleanup jsonb`, and `cleanup_state`
+    (`none`, `pending`, `done`, `abandoned`).
+- **Indexes:** the partial unique index per job above, and `(runner_id) WHERE cleanup_state = 'pending'`.
+- Restore requests and their approval states are not touched.
 
-### What changes in the existing restore code
+### Security
 
-The builder must not assume reuse "as it is". These need a change, each covered by tests:
+`docs/security-model.md` gains a *Restore runners* section.
 
-- **`checkTarget`** fails when the request has no credential (`internal/restore/executor.go`). For a test run
-  it resolves the test's credential.
-- **`Claim`** orders by `decided_at` (`claim.go`). It must put requests without `test_id` first.
-- **`recordStarted` and `finishTx`** always send `restore.*`. For test runs they send `restore_test.*` and do
-  not append "databases created and left in place".
-- **`ExpireDue`** expires an approved request 24 hours after approval. Test runs instead fail after
-  `startWindow`, with `did not start`.
-- **The target re-check** checks the selected databases (`CheckReport`). For test runs it adds every
-  database, the server's identity and the `native_excluded` comparison.
-- **`Progress.Created`** is best effort and lists databases only. Test runs use `intent`, written before each
-  create, with identities.
-- **`RestoreItem`** has totals per database:
-  - logical ClickHouse sums the rows;
-  - native ClickHouse keeps only the strings for mismatches.
+- **What a runner holds.** While a test runs, a runner holds a restored copy of production data, on its disk
+  and in its containers' memory. A runner is as sensitive as backup storage.
+  - Its disk should be encrypted at rest (Azure managed disks are, by default).
+  - Data is removed after each test, and reconciliation removes what a crash left.
+  - A revoked runner's leftovers are listed until someone wipes the VM. The install guide says how.
+- **What a backup can do there.** A test runs what the backup contains: DDL, functions and, for PostgreSQL
+  as superuser, code that a function or a role's settings call. A database that an attacker controls in a
+  customer cluster could plant code that runs on the next test. The containers limit what that code
+  reaches:
+  - no network;
+  - no capabilities beyond the entrypoint's;
+  - a remapped user namespace;
+  - a disk quota;
+  - the VM's outbound rules.
 
-  The restorers report per-table rows: rows sent (logical) and rows in the manifest and on the target
-  (native).
-- **The native per-request exclusion rule (R50)** compares a run's exclusions with the request's. Test runs
-  compare them with the test's `native_excluded`.
-- **The inspectors** read the server identity, and the PostgreSQL globals restore takes a "no passwords,
-  `NOLOGIN`" mode.
-- **`GET /restores`** leaves test runs out unless it is given `test_id`, so *Approvals* stays a queue of
-  decisions.
-
-### Secrets
-
-- The test credential is stored like a restore request's: a Key Vault reference (recommended: a password
-  rotated in Key Vault needs no new approval) or a `credentials` row encrypted with the KEK. Each test row
-  owns its own credential row.
-- The credential is deleted when the test is rejected, deleted, or expires while pending. An expired
-  approved test keeps it for renewal, for at most `approvalTTL` after it expired.
-- The API never returns it. Only the server reads it: at the check, while a run executes and for its
-  cleanup attempts. It is sent only to the pinned test server.
-- Native ClickHouse runs mint their own ingest credential per run, as restores do.
-- `docs/security-model.md` gains:
-  - a row in the secrets table;
-  - a *Restore tests* section: the standing approval, the pinned server and its limits without TLS, the
-    reserved target, the Keeper rule, roles without passwords, what a stolen test credential reaches, and
-    why the approval expires and follows people's rights.
+  The security model names this risk and what is accepted. Question 1 decides how much of it PostgreSQL tests
+  take.
+- **What it receives.**
+  - The throwaway admin password of its own containers, sealed per run.
+  - For a native test, its container receives the per-run ingest credential, read-only and limited to that
+    run's prefix, as any native restore target does.
+  - It never receives a storage, Vault, cluster or job credential.
+  - This is the **fourth** documented exception to SPEC §0.
+- **What a stolen runner identity or a compromised runner can do.**
+  - It can receive the tests sent to it, which means production data. Several measures limit that:
+    - only the current certificate connects;
+    - a second stream is refused, and announced;
+    - the optional source CIDR;
+    - certificates last 30 days;
+    - revocation is immediate.
+  - It can lie: report capacity it does not have (the server books by its own estimates and the admin's
+    caps), report a removal it did not do, or answer a test with a fake database. **Results and cleanup are
+    only as trustworthy as the runner.** The security model says so.
+- **Enrollment** pins the server's CA by hash, and the token never appears in a process list or shell history.
+- **Images.** Only images approved by digest run: Olympos's own list, or an admin's audited addition.
 
 ### API
 
-- `GET /api/v1/restore-tests` and `GET /api/v1/restore-tests/{id}`: the configuration, the approval, the
-  last run and any pending cleanup. Visible with `read` on the job's cluster.
-- `POST /api/v1/restore-tests`: set up, with the credential write-only. `POST /api/v1/restore-tests/check`:
-  check without saving.
-- `POST /api/v1/restore-tests/{id}/change`: a change or a renewal. It creates the replacing pending row.
-- `POST /api/v1/restore-tests/{id}/approve|reject|disable|enable|run|delete`.
-  - **`run` (*Run now*)** needs the maker's rights. It is allowed once per day per test, plus once after
-    each failed run.
-- `GET /api/v1/restore-tests/{id}/runs`: the runs. Each run's detail is `GET /api/v1/restores/{id}`, which
-  gains `test_id`, `intent` and `cleanup`.
+- **Runners (admin):**
+  - `GET /api/v1/restore-runners` and `POST /api/v1/restore-runners` (adds one, and returns the install
+    command once);
+  - `PATCH /api/v1/restore-runners/{id}` (source CIDR, caps);
+  - `POST /api/v1/restore-runners/{id}/revoke`;
+  - `DELETE /api/v1/restore-runners/{id}` (revoked only).
+- **Images (admin):** `GET|POST|DELETE /api/v1/restore-runners/images`.
+- **The job option:**
+  - `PATCH /api/v1/backup/jobs/{id}` accepts `restore_test`;
+  - `GET /api/v1/backup/jobs/{id}/restore-test/fit` answers whether the latest backup fits on a runner, with
+    no runner names;
+  - `POST /api/v1/backup/jobs/{id}/restore-test/run` is *Run test now*, with `operate` on the job's cluster.
+- **Results:** `GET /api/v1/restore-test-runs?job_id=…` and `GET /api/v1/restore-test-runs/{id}`, visible
+  with `read` on the job's cluster. Runner names are shown on runs.
 
 ### UI (mockups: [restore-tests.html](restore-tests.html))
 
-- **Backups › Restore tests**, a new tab next to *Jobs* and *Runs*.
-  - The tab header holds *New restore test*, the only button for it. The empty state explains what a test
-    is and what to deploy first, without repeating the button.
-  - Each row of the table shows:
-    - the job;
-    - the test target;
-    - the schedule and the next run;
-    - the last test (badge, when, and the age of the backup it restored);
-    - the approval (active until, pending, expires in N days, expired);
-    - the actions *Run now* and *Disable*.
+- **Settings › Restore runners** (admin):
+  - The header holds *Add runner*, the only button for it. The empty state explains what a runner is and
+    what it needs, without repeating the button.
+  - Each runner shows:
+    - its status (`pending`, online, offline, `revoked`);
+    - its version and Docker version;
+    - its CPU, memory and free disk;
+    - its peer address;
+    - the tests it runs;
+    - its pending cleanups.
+  - *Add runner* shows the install command once.
+  - *Revoke* lists pending cleanups before it confirms.
+  - An *Images* section lists the approved images per line.
+- **The job (wizard step 3, and editing a job):** a *Test restores* section with:
+  - the switch;
+  - the schedule;
+  - the databases;
+  - the maximum duration;
+  - the image;
+  - whether the latest backup fits.
 
-  A row with cleanup pending shows a red badge.
-- **The test's details:**
-  - the configuration;
-  - the approval (maker, checker, until), with *Renew…* and *Change…*;
-  - the run history.
-- **A run's result:**
-  - the backup it read, and its age;
-  - each step (verify, check, restore, checks, cleanup) with its status;
-  - per database: per table, the rows (as above), then what was left out;
-  - the cleanup: what was dropped.
+  Without a runner, it says that tests fail until an admin adds one.
+- **Backups › Jobs:**
+  - a *Restore test* column shows the last test's badge, when it ran, and the age of the backup it proved;
+  - *Run test now* sits next to *Run now* for a job with tests on;
+  - the badge opens the job's test history.
+- **A test run's result:**
+  - the backup and its age;
+  - the runner and the image;
+  - each step with its status: start server, verify, restore, checks, remove;
+  - per database and per table, the rows;
+  - what was left out, and what this image could not test;
+  - the removal.
 
-  It is the restore detail page with a test header and a cleanup section. Server errors are shown as a
-  restore shows them: code, name and the start of the first line.
-- **Approvals:** a *Restore test* kind next to Vault changes and restore requests.
-- **The issue said "the job page's section".** There is no job page today; jobs are a table. A tab keeps
-  restore tests next to *Jobs* and *Runs* without adding one.
+  Server errors are shown as a restore shows them: code, name and the start of the first line.
 
 ### Events, reports, metrics, audit
 
-- **Events, each with a tone in `internal/notify/tone.go`:**
+- **Events, each with a tone in `internal/notify/tone.go`,** with the same tones as agents and probes:
 
   | Event | Tone |
   |---|---|
-  | `restore_test.requested` | info |
-  | `restore_test.approved` | info |
-  | `restore_test.rejected` | info |
   | `restore_test.succeeded` | success |
   | `restore_test.failed` | failure |
   | `restore_test.cleanup_failed` | failure |
-  | `restore_test.data_left` | failure |
+  | `restore_test.cleanup_abandoned` | failure |
   | `restore_test.cleaned_up` | success |
-  | `restore_test.approval_expiring` | warning |
-  | `restore_test.expired` | warning |
+  | `restore_runner.offline` | failure |
+  | `restore_runner.online` | success |
+  | `restore_runner.duplicate_connection` | failure |
 
-  `restore_test.failed` carries `reason` as a wide field (`did not start`, `no backup to test`, `the test
-  server changed`, a failed check). Each event's fields name the job's target and cluster, the test target,
-  the run, and the backup run's time and age. There is no `started` event; the UI shows progress.
-- **Routes:** the migration routes `restore_test.failed`, `restore_test.cleanup_failed`,
-  `restore_test.data_left`, `restore_test.approval_expiring` and `restore_test.expired` to every channel
-  that gets `backup.failed`, as 00023 did for `restore.failed`. `restore_test.succeeded` is routed nowhere
-  by default; adding a route turns it on.
-- **The backups report** (scheduled reports) gains a *Restore tests* section: per job, the last test, its
-  result, and the age of the backup it proved.
+  - `restore_test.failed` carries `reason` as a wide field: *did not start*, *no backup to test*, *no image
+    for this version*, *the restore did not fit*, a failed check.
+  - Fields name the job's target and cluster, the runner, the image, and the backup's time and age.
+  - `restore_runner.offline` follows the agent's debounce (5 minutes); `online` is sent only after an
+    `offline`.
+- **Routes:** the migration routes the failure events to every channel that gets `backup.failed`.
+  `restore_test.succeeded` follows the job's *notify on success*, as `backup.succeeded` does.
+- **The backups report** gains a *Restore tests* section: per job, the last test, its result, and the age of
+  the backup it proved.
 - **Metrics:**
   - `olympos_restore_test_last_success_timestamp_seconds{job}`;
   - `olympos_restore_test_runs_total{result}`;
+  - `olympos_restore_runner_up{runner}`;
   - `olympos_restore_test_cleanup_pending`.
-- **Audit:** the following are audited, with the job's and the target's clusters:
-  - setup;
-  - change;
-  - renewal;
-  - every decision;
-  - disable, enable and delete (with or without leaving data);
-  - *Run now*;
-  - every cleanup statement;
-  - every identity mismatch.
+- **Audit:**
+  - adding, changing, revoking and deleting a runner;
+  - every refused connection;
+  - image approvals;
+  - every change of a job's option;
+  - *Run test now*;
+  - every removal that fails or is abandoned.
 
 ### Configuration
 
 | Key | Default | Meaning |
 |---|---|---|
-| `restoreTests.approvalTTL` | `2160h` (90 days) | How long an approval lasts. 7 to 365 days. |
-| `restoreTests.startWindow` | `2h` | A queued run that has not started by then fails as `did not start`. |
-| `restoreTests.cleanupRetry` | `1h` | Interval of the cleanup retries. |
+| `restoreTests.startWindow` | `2h` | A queued test not started by then fails as `did not start`. |
+| `restoreTests.perRunner` | `1` | Tests one runner runs at once. |
+
+The runner's own file (`/etc/olympos-runner/runner.yaml`):
+- the gateway address and the CA file;
+- the data directory and its quota method;
+- the registry mirror;
+- the share of the VM's memory and CPU a container may take (default 75%);
+- the one ingest host and port that native tests may reach.
 
 ## Questions for the owner
 
-My recommendation comes first in each. The design above is written with the recommendations.
+My recommendation comes first in each; the design above names where each answer lands.
 
-1. **Verified TLS for test servers?** Recommended: **recommended, not required**. The checker sees whether it
-   is verified, and the server identity catches a Service pointed at the wrong server. Requiring it also
-   stops someone who controls the test namespace from posing as the server, but every test server then
-   needs a certificate.
-2. **A test never restores into an existing database, so `postgres` and `default` cannot be tested.**
-   Recommended: **yes**. Undoing writes into an existing database cannot be done safely: it would lose
-   extensions, settings, grants and anything written meanwhile. A backup whose data lives in `postgres` is
-   tested on a server prepared without that database.
-3. **Roles without passwords and `NOLOGIN`?** Recommended: **yes**. Production password hashes do not belong
-   on a test server.
-4. **ClickHouse with a shared Keeper.** Recommended: Replicated tables are tested only when the maker states
-   that Keeper is isolated and the checker approves it. Otherwise they are left out. The alternative is to
-   require an isolated Keeper for every ClickHouse test.
-5. **Native backups whose objects change.** Recommended: the left-out objects are part of the approval. A run
-   whose set differs fails with "approve the test again". SPEC §10.4 is amended to say so.
-6. **Leaving data on a deleted test's target.** Recommended: only an admin on both clusters may do it. It
-   sends a red event, and the target stays reserved until a check finds it clean.
-7. **Rights and limits.**
-   - Rights: a maker or checker who loses a right, is disabled or is deleted stops the test until it is
-     renewed.
-   - Schedule: at most once a day, and the schedule is part of the approval.
-   - *Run now*: once a day, plus once after each failure.
-   - Start: a run that does not start within 2 hours fails.
-   - Credential: an expired approved test keeps it for at most another 90 days.
+1. **As which user are PostgreSQL tests restored?** As superuser, a test also restores roles, owners and
+   privileges, so it tests them. But it then runs, as superuser, any code the dump's functions call, for
+   example `COPY … TO PROGRAM` from a function a CHECK constraint uses. In a container without network, on a
+   remapped user, on a VM of its own, that code can do little, but it runs.
+   - **Recommended: a non-superuser test user by default** (`CREATEDB`, `--no-owner --no-privileges`, no
+     roles). It tests the data and the schema, and the dump's code runs without superuser.
+   - A job may opt into *as superuser* (roles and owners tested), with the risk stated next to the switch.
+2. **May a restore request stop a running test?** The design keeps one restore slot and one ingest session
+   free for restore requests and backups, so a test never blocks them.
+   - **Recommended: that is enough.** A test that runs is not stopped.
+   - The alternative: an incoming restore request also cancels the newest running test, which fails as
+     *pre-empted* without a red event.
+3. **Images for real databases.** The official PostgreSQL image has no PostGIS or TimescaleDB, and only the
+   `en_US.UTF-8` locale.
+   - **Recommended: admins approve images per line, a job picks one, and a missing extension or locale makes a
+     test *partly tested* (a warning), not failed.**
+   - The alternative: Olympos ships only the official images, and such jobs fail their tests until an admin
+     adds an image.
+
+## My calls, for the owner to confirm
+
+1. The schedule is a cron expression: weekly by default, at most once a day. A test that came due while the
+   server was down is missed, not run late.
+2. All of the backup's databases by default. A database added to the job later is tested from the next run
+   on.
+3. One test per runner at a time.
+4. A test that cannot be removed does not fail; it has its own red event, and the runner takes no new test
+   until the removal is done.
+5. `restore_test.succeeded` follows the job's *notify on success*.
 
 ## Left to the builder
 
-- The exact queries of the empty-target check per engine, of the identity reads, and how the PostgreSQL TOC
-  lists tables for the existence check.
-- How the per-table result is stored in `result`. It may grow large for databases with thousands of tables:
-  keep the failures and the totals, cap the rest.
-- The advisory lock key per target, and the intent write's format.
-- Event payload fields, API error texts, UI copy within the mockups.
-- The lab: a test PostgreSQL (prepared without `postgres`, to prove that path) and a test ClickHouse with
-  its own Keeper.
+- **Messages and packaging:** the exact protobuf messages, and the packaging (paths, unit hardening, the
+  relay binary).
+- **The disk quota:** the method (XFS project quotas or loop files), and the disk estimate's factors per
+  engine, measured in the lab.
+- **Server templates:** the templates per engine and line. That includes how merges are stopped on
+  ClickHouse 24.8 and 25.8, and how `max_server_memory_usage` is fitted.
+- **The result size:** how the per-table result is capped for databases with thousands of tables. Keep the
+  failures and the totals, and cap the rest.
+- **The lab:** a runner on a **Linux** VM (an OrbStack Linux machine with Docker and `userns-remap`), not on
+  macOS. An e2e test covers:
+  - a PostgreSQL, a logical ClickHouse and a native ClickHouse test that pass, the native one with a
+    ReplacingMergeTree holding unmerged duplicates;
+  - a damaged copy that fails;
+  - a version line with no image;
+  - a restore over its quota;
+  - a runner that stops mid-test and reconciles;
+  - a dictionary, a foreign table and a function that try to reach out, and fail;
+  - a second connection with the same certificate, refused;
+  - a revoked runner with a pending cleanup.
 
 ## Milestones
 
 - **RT0:** this document and the mockups. The owner approves them and answers the questions.
-- **RT1:**
-  - the migration, setup, approval, change and renewal;
-  - the server identity and the target reservation;
-  - the credential lifecycle;
-  - rights at every run;
-  - the API;
-  - `docs/security-model.md`.
-- **RT2:**
-  - queueing and claim order;
-  - the target lock;
-  - intent records;
-  - the run's checks;
-  - roles without passwords;
-  - cleanup, retries and the reaper;
-  - the start window and the maximum duration;
-  - the changes to the existing restore code listed above.
-- **RT3:**
-  - the events and routes;
-  - the UI tab, dialogs, Approvals and run result;
+- **RT1: the runner.**
+  - `cmd/olympos-runner`, the relay, `RunnerGateway`;
+  - enrollment, renewal, revocation and the one-stream rule;
+  - capacity, containers, quotas, images and reconciliation;
+  - packaging, and the `olympos-ansible` role with the VM's network rules;
+  - *Settings › Restore runners*;
+  - `docs/install-runner.md`;
+  - the security model.
+- **RT2: tests.**
+  - the job option and the API;
+  - the scheduler, the shared restore limit, the claim and the start window;
+  - the test worker and the `RunnerDialer`;
+  - the checks, per-table results, removal and reaper;
+  - events and routes.
+- **RT3: the UI and the results.**
+  - the wizard section;
+  - the jobs column and history;
+  - the run result;
   - the backups report;
   - the metrics.
-- **RT4:**
-  - the docs (`restore.md`, `findings-and-events.md`, `configuration.md`, SPEC §10.4, `spec-changes.md`, the
-    CHANGELOG);
-  - a lab e2e test that covers:
-    - a PostgreSQL, a logical ClickHouse and a native ClickHouse test that pass;
-    - a damaged copy that fails;
-    - a target that is not empty and is refused;
-    - a server whose identity changed and is refused, with no drop sent;
-    - a cleanup after a stopped server, including an interrupted native `RESTORE`;
-    - nothing left in Keeper;
-    - roles restored without passwords;
+- **RT4: the docs and the end-to-end test.**
+  - the docs (`restore.md`, `findings-and-events.md`, `configuration.md`, SPEC §0, §1, §4, §7 and §10.4,
+    `spec-changes.md`, the CHANGELOG);
+  - the lab e2e test;
   - screenshots.
 - **Release:** an RC, a focused lab test and an independent review, then the final tag.
