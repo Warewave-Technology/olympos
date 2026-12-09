@@ -94,6 +94,12 @@ const (
 	// by default to wherever grant.changed goes (migration 00041).
 	SMTPConfigChanged = "smtp.config_changed"
 
+	// Restore runners (docs/design/restore-tests.md). The two failure
+	// events go wherever backup.failed goes (migration 00043).
+	RestoreRunnerOffline   = "restore_runner.offline"
+	RestoreRunnerOnline    = "restore_runner.online"
+	RestoreRunnerDuplicate = "restore_runner.duplicate_connection"
+
 	// ReportDelivery is not in the catalog and never routed: it is the work
 	// of delivering one report run to one channel, done by a Handler.
 	ReportDelivery = "report.delivery"
@@ -111,6 +117,7 @@ var Catalog = []string{
 	AuthLogin, AuthLoginFailed, AuthLocked, UserCreated, UserInviteReissued, UserPasswordReset, UserMFAReset,
 	UserDisabled, UserEnabled, UserUnlocked, UserStale, UserRecoveryCodesRegenerated, UserRecoveryCodeUsed, AuthModeChanged,
 	ReportArchiveFailed, ReportVerificationFailed, ReportScopeRefused, ReportSent, ReportFailed, SMTPConfigChanged,
+	RestoreRunnerOffline, RestoreRunnerOnline, RestoreRunnerDuplicate,
 }
 
 // Event is what modules emit. Payload MUST NOT contain secret values;

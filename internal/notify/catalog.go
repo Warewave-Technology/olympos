@@ -77,6 +77,10 @@ var descriptions = map[string]string{
 	ReportSent:               "A scheduled report was accepted for every recipient: by the mail server for each email address (not a confirmation of delivery to the mailbox) and by Slack for its channel.",
 	ReportFailed:             "A scheduled report could not be sent to some or all of its recipients: a mail server refused them (5xx), kept deferring them (4xx, after 3 retries), or Slack did not take the post. The report stays in the archive.",
 	SMTPConfigChanged:        "The outgoing email settings (Settings › Email) changed: server, encryption, sign-in, sender, CA or allowed recipient domains.",
+
+	RestoreRunnerOffline:   "A restore runner has been offline for 5 minutes (configurable: restoreRunners.offlineAlertAfter).",
+	RestoreRunnerOnline:    "A restore runner is back online after a restore_runner.offline alert.",
+	RestoreRunnerDuplicate: "A second connection with a restore runner's identity, from another host, was refused while the runner was connected: its certificate may have been copied (at most one message per runner and 30 minutes).",
 }
 
 // IsOptIn reports whether an event type is opt-in.

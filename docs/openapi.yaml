@@ -662,6 +662,124 @@ paths:
         "403": {description: Not a global admin}
         "409": {description: Email is not configured}
         "422": {description: "to: not an address, or outside the allowed recipient domains"}
+  /restore-runners:
+    get:
+      tags: [settings]
+      summary: >-
+        Settings › Restore runners (admin with scope all): every runner with its status (pending, online, offline,
+        revoked) and what its last hello and capacity report said. running and pending_cleanups are filled by
+        restore tests (0 and [] until then).
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/RestoreRunnerList"}}}}
+        "403": {description: Not a global admin}
+    post:
+      tags: [settings]
+      summary: >-
+        Add a restore runner (admin with scope all). Returns the one-time install command: the package for the VM's
+        architecture, then `olympos-runner enroll --server <agentGatewayURL> --ca <base64 PEM of the internal CA>
+        <<< '<token>'`. The token (olyr_…, 1 h) is read from standard input, is shown only here, and only its hash is
+        stored. Activity: restore_runner.created.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: {type: string, pattern: "^[a-z0-9][a-z0-9-]{0,62}$"}
+                source_cidr: {type: [string, "null"], description: "The only network the runner may connect from (CIDR); empty or null: anywhere"}
+                cap_disk_bytes: {type: [integer, "null"], minimum: 1, description: The most disk the server books on it}
+                cap_memory_bytes: {type: [integer, "null"], minimum: 1, description: The most memory the server books on it}
+      responses:
+        "201": {description: Added, content: {application/json: {schema: {$ref: "#/components/schemas/RunnerInstallResponse"}}}}
+        "403": {description: Not a global admin}
+        "422": {description: "Field errors (fields): name (also when taken), source_cidr, cap_disk_bytes, cap_memory_bytes"}
+  /restore-runners/{id}:
+    parameters: [{$ref: "#/components/parameters/id"}]
+    patch:
+      tags: [settings]
+      summary: >-
+        Change a runner's source network and caps (admin with scope all). A field left out is kept; null clears it.
+        A changed source network drops the runner's stream, so that it is checked when the runner reconnects.
+        Activity: restore_runner.changed.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                source_cidr: {type: [string, "null"]}
+                cap_disk_bytes: {type: [integer, "null"], minimum: 1}
+                cap_memory_bytes: {type: [integer, "null"], minimum: 1}
+      responses:
+        "200": {description: Changed, content: {application/json: {schema: {$ref: "#/components/schemas/RestoreRunner"}}}}
+        "409": {description: The runner is revoked}
+        "422": {description: Field errors (fields)}
+    delete:
+      tags: [settings]
+      summary: >-
+        Delete a revoked runner (admin with scope all). Its certificates stay denied. Activity:
+        restore_runner.deleted.
+      responses:
+        "204": {description: Deleted}
+        "409": {description: The runner is not revoked}
+  /restore-runners/{id}/token:
+    parameters: [{$ref: "#/components/parameters/id"}]
+    post:
+      tags: [settings]
+      summary: >-
+        Issue a pending runner's install command again (admin with scope all): a new token, and the previous one
+        stops working. Activity: restore_runner.token.
+      responses:
+        "200": {description: Install command, content: {application/json: {schema: {$ref: "#/components/schemas/RunnerInstallResponse"}}}}
+        "409": {description: "The runner is not pending: revoke it and add it again"}
+  /restore-runners/{id}/revoke:
+    parameters: [{$ref: "#/components/parameters/id"}]
+    post:
+      tags: [settings]
+      summary: >-
+        Revoke a runner (admin with scope all): its certificates are denied, its stream is dropped, its token stops
+        working. Irreversible. Activity: restore_runner.revoked.
+      responses:
+        "204": {description: Revoked}
+        "409": {description: Revoked already}
+  /restore-runners/images:
+    get:
+      tags: [settings]
+      summary: >-
+        The images restore tests may run (admin with scope all): Olympos's own per line (source olympos, from
+        deploy/runner-images.env, no id), then the admins' approvals (source admin).
+      responses:
+        "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/RunnerImageList"}}}}
+    post:
+      tags: [settings]
+      summary: >-
+        Approve an image for a version line (admin with scope all), by digest only. Activity:
+        restore_runner_image.approved.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [engine, line, image]
+              properties:
+                engine: {type: string, enum: [postgresql, clickhouse]}
+                line: {type: string, description: "PostgreSQL: the major version (16); ClickHouse: the release line (25.8)"}
+                image: {type: string, pattern: "^[a-z0-9./:_-]+@sha256:[0-9a-f]{64}$"}
+                label: {type: string, maxLength: 100}
+      responses:
+        "201": {description: Approved, content: {application/json: {schema: {$ref: "#/components/schemas/RunnerImage"}}}}
+        "409": {description: Approved already, or Olympos's own image for the line}
+        "422": {description: "Field errors (fields): engine, line, image, label"}
+  /restore-runners/images/{id}:
+    parameters: [{$ref: "#/components/parameters/id"}]
+    delete:
+      tags: [settings]
+      summary: "Withdraw an approval (admin with scope all). Activity: restore_runner_image.removed."
+      responses:
+        "204": {description: Removed}
   /backup/settings:
     get:
       tags: [backups]
@@ -2221,6 +2339,56 @@ components:
           properties:
             secrets: {type: string, description: "kubectl commands containing the one-time token"}
             values: {type: string, description: "YAML; no token"}
+    RestoreRunner:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        status: {type: string, enum: [pending, online, offline, revoked]}
+        source_cidr: {type: [string, "null"]}
+        cap_disk_bytes: {type: [integer, "null"]}
+        cap_memory_bytes: {type: [integer, "null"]}
+        version: {type: string}
+        docker_version: {type: string}
+        arch: {type: string}
+        docker_userns: {type: boolean, description: Docker remaps users (userns-remap); a runner without it starts no server}
+        quota_ok: {type: boolean, description: Docker enforces a disk quota per volume}
+        cpus: {type: [integer, "null"]}
+        memory_bytes: {type: [integer, "null"]}
+        free_disk_bytes: {type: [integer, "null"]}
+        last_seen_at: {type: [string, "null"], format: date-time}
+        last_peer: {type: string}
+        cert_expires_at: {type: [string, "null"], format: date-time}
+        token_expires_at: {type: [string, "null"], format: date-time, description: A pending runner's install token}
+        created_at: {type: string, format: date-time}
+        running: {type: integer, description: The restore tests it runs}
+        pending_cleanups:
+          type: array
+          description: Tests whose data the runner has not confirmed removed
+          items: {type: object, properties: {run_id: {type: string}}}
+    RestoreRunnerList:
+      type: object
+      properties:
+        items: {type: array, items: {$ref: "#/components/schemas/RestoreRunner"}}
+    RunnerInstallResponse:
+      type: object
+      properties:
+        runner: {$ref: "#/components/schemas/RestoreRunner"}
+        command: {type: string, description: "Two lines: the package install, then the enrollment with the one-time token on standard input"}
+        expires_at: {type: string, format: date-time}
+    RunnerImage:
+      type: object
+      properties:
+        id: {type: string, description: "The approval's id; absent for Olympos's own images"}
+        engine: {type: string, enum: [postgresql, clickhouse]}
+        line: {type: string}
+        image: {type: string}
+        label: {type: string}
+        source: {type: string, enum: [olympos, admin]}
+    RunnerImageList:
+      type: object
+      properties:
+        items: {type: array, items: {$ref: "#/components/schemas/RunnerImage"}}
     Node:
       type: object
       properties:

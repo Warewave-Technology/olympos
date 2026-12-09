@@ -39,6 +39,26 @@ func TestSyntheticYAML(t *testing.T) {
 	}
 }
 
+func TestRestoreRunnersConfig(t *testing.T) {
+	c := &Server{}
+	c.defaults()
+	if c.RestoreRunners.OfflineAlertAfter != 5*time.Minute {
+		t.Fatalf("restoreRunners.offlineAlertAfter default %s", c.RestoreRunners.OfflineAlertAfter)
+	}
+	c = &Server{}
+	if err := yaml.Unmarshal([]byte("restoreRunners:\n  offlineAlertAfter: 15m\n"), c); err != nil {
+		t.Fatal(err)
+	}
+	c.defaults()
+	if c.RestoreRunners.OfflineAlertAfter != 15*time.Minute {
+		t.Fatalf("parsed %s", c.RestoreRunners.OfflineAlertAfter)
+	}
+	c.RestoreRunners.OfflineAlertAfter = -time.Minute
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "restoreRunners.offlineAlertAfter") {
+		t.Fatalf("negative: %v", err)
+	}
+}
+
 func TestIngestDefaults(t *testing.T) {
 	c := &Server{}
 	c.defaults()

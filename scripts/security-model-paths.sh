@@ -71,6 +71,7 @@ paths=(
   internal/store/migrations/00041_report_delivery.sql
   internal/store/migrations/00042_report_slack_channels.sql
   internal/notify/dispatcher.go
+  internal/restorerunner
   deploy/bicep/keyvault.bicep
 )
 

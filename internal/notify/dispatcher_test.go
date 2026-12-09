@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -151,6 +152,21 @@ func TestCatalog(t *testing.T) {
 		if !listed[ev] || !notify.Known(ev) || notify.IsOptIn(ev) {
 			t.Errorf("%s: listed %v, known %v, opt-in %v", ev, listed[ev], notify.Known(ev), notify.IsOptIn(ev))
 		}
+	}
+}
+
+// Restore runner events (docs/design/restore-tests.md): in the catalog,
+// none opt-in, with the tones of the agent's.
+func TestRestoreRunnerEvents(t *testing.T) {
+	for ev, tone := range map[string]notify.Tone{"restore_runner.offline": notify.ToneFailure, "restore_runner.online": notify.ToneSuccess,
+		"restore_runner.duplicate_connection": notify.ToneFailure} {
+		if !notify.Known(ev) || notify.IsOptIn(ev) || notify.ToneOf(ev) != tone || !slices.Contains(notify.Catalog, ev) {
+			t.Errorf("%s: known %v, opt-in %v, tone %s", ev, notify.Known(ev), notify.IsOptIn(ev), notify.ToneOf(ev))
+		}
+	}
+	if notify.RestoreRunnerOffline != "restore_runner.offline" || notify.RestoreRunnerOnline != "restore_runner.online" ||
+		notify.RestoreRunnerDuplicate != "restore_runner.duplicate_connection" {
+		t.Error("event names")
 	}
 }
 

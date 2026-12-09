@@ -57,7 +57,8 @@ func TestRestoreRunnersMigration(t *testing.T) {
 	}
 
 	id := scan(`INSERT INTO restore_runners (name) VALUES ('runner-1') RETURNING id::text`)
-	if got := scan(`SELECT status || '|' || cert_serial || '|' || quota_ok || '|' || offline_alerted FROM restore_runners WHERE id = $1`, id); got != "pending||false|false" {
+	if got := scan(`SELECT status || '|' || cert_serial || '|' || quota_ok || '|' || offline_alerted || '|' || stream_peer || '|' ||
+		(stream_replica IS NULL AND stream_seen_at IS NULL) FROM restore_runners WHERE id = $1`, id); got != "pending||false|false||true" {
 		t.Fatalf("defaults %s", got)
 	}
 	mustExec(`UPDATE restore_runners SET status = 'online' WHERE id = $1`, id)

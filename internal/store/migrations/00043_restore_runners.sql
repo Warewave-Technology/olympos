@@ -26,6 +26,12 @@ CREATE TABLE restore_runners (
   offline_since        timestamptz,
   offline_alerted      boolean NOT NULL DEFAULT false,
   duplicate_alerted_at timestamptz,
+  -- The one stream across replicas: the server process that holds it
+  -- (server_instances.id), the stream's peer, and when that replica last
+  -- had traffic from it. A claim not refreshed for 35 s is free.
+  stream_replica       text,
+  stream_peer          text NOT NULL DEFAULT '',
+  stream_seen_at       timestamptz,
   created_by           uuid REFERENCES principals(id),
   created_at           timestamptz NOT NULL DEFAULT now(),
   updated_at           timestamptz NOT NULL DEFAULT now()
