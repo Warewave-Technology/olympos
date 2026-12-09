@@ -145,7 +145,7 @@ later; [the API description](openapi.yaml) lists the fields):
 
 | Field | Meaning |
 |---|---|
-| `source_cidr` | The runner's certificate is accepted only from this network (for example the VM's subnet). Enrolling from elsewhere is refused. Changing it drops the runner's stream. |
+| `source_cidr` | The runner's certificate is accepted only from this network (for example the VM's subnet). Enrolling from elsewhere is refused. Changing it drops the runner's stream within about one ping (15 seconds), and the runner reconnects through the new check. |
 | `cap_disk_bytes`, `cap_memory_bytes` | Upper bounds for one run on this runner, below what the VM has. |
 
 A token that expired, or that you did not copy, is replaced with **New install command** on the pending runner
@@ -312,9 +312,9 @@ Then **Delete** removes the revoked runner from the list. Its name can be used a
 certificate expired, revoke and delete it and add it again: a new install command is only for runners that are
 still pending.
 
-A revoke drops the runner's stream on the server instance that handles it. Several instances on one database are
-unsupported (`experimental.multiReplica`), but if you run them, a stream held by another instance stays open
-until the runner reconnects; the revoked certificate cannot open a new one or be renewed.
+A revoke reaches every server instance within about one ping (15 seconds): the instance that holds the runner's
+stream drops it at the runner's next message, and the revoked certificate can neither open a new stream nor be
+renewed.
 
 ## 10. Uninstall
 

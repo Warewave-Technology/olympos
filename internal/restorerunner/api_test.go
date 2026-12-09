@@ -440,6 +440,91 @@ func TestDeleteOnlyRevoked(t *testing.T) {
 	}
 }
 
+// A stream held on this replica ends at its next Seen once its row no
+// longer names it: what a revoke, or a source network change, saved on
+// another replica leaves (that replica cannot drop the stream itself).
+func TestStreamEndsWhenItsRowLetsGo(t *testing.T) {
+	for name, change := range map[string]string{
+		"revoked elsewhere": `UPDATE restore_runners SET status = 'revoked' WHERE id = $1`,
+		"claim cleared":     `UPDATE restore_runners SET stream_replica = NULL, stream_seen_at = NULL WHERE id = $1`,
+		"claim taken":       `UPDATE restore_runners SET stream_replica = 'replica-b' WHERE id = $1`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			x := newAPIEnv(t)
+			rg := x.grpcRunner()
+			created := x.add("r1")
+			id := uuid.MustParse(created.Runner.ID)
+			cert, err := enrollCert(rg, token(t, created.Command))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			st, m, err := connect(ctx, x.dial(cert))
+			if err != nil || m.GetReconcile() == nil {
+				t.Fatalf("connect: %v %v", m, err)
+			}
+			x.exec(change, id)
+			// The runner's next message makes the gateway call Seen.
+			if err := st.Send(&pb.RunnerMessage{Msg: &pb.RunnerMessage_Pong{Pong: &pb.Pong{UnixNano: 1}}}); err != nil {
+				t.Fatal(err)
+			}
+			for {
+				if _, err := st.Recv(); err != nil {
+					if ctx.Err() != nil {
+						t.Fatal("the stream stayed open")
+					}
+					break
+				}
+			}
+			deadline := time.Now().Add(5 * time.Second)
+			for x.Gateway.RunnerConnected(id) {
+				if time.Now().After(deadline) {
+					t.Fatal("the gateway still counts the stream")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		})
+	}
+}
+
+// Changing the source network clears the stream claim, so the replica that
+// holds the stream drops it at its next Seen and the runner reconnects
+// through the new check. Setting the same network, or a cap, keeps it.
+func TestPatchSourceCIDRClearsTheClaim(t *testing.T) {
+	x := newAPIEnv(t)
+	created := x.add("r1")
+	id := created.Runner.ID
+	claim := `UPDATE restore_runners SET status = 'online', cert_serial = 'abc123', stream_replica = 'replica-b', stream_seen_at = now() WHERE id = $1`
+	held := `SELECT COALESCE(stream_replica, '-') FROM restore_runners WHERE id = $1`
+	x.exec(claim, id)
+	if code := x.admin.Do("PATCH", "/api/v1/restore-runners/"+id, map[string]any{"cap_disk_bytes": 1 << 30}, nil); code != 200 {
+		t.Fatalf("patch cap: %d", code)
+	}
+	if got := x.str(held, id); got != "replica-b" {
+		t.Fatalf("a cap change cleared the claim: %s", got)
+	}
+	if code := x.admin.Do("PATCH", "/api/v1/restore-runners/"+id, map[string]any{"source_cidr": "10.1.0.0/16"}, nil); code != 200 {
+		t.Fatalf("patch cidr: %d", code)
+	}
+	if got := x.str(held, id); got != "-" {
+		t.Fatalf("a new source network kept the claim: %s", got)
+	}
+	x.exec(claim, id)
+	if code := x.admin.Do("PATCH", "/api/v1/restore-runners/"+id, map[string]any{"source_cidr": "10.1.2.3/16"}, nil); code != 200 {
+		t.Fatalf("patch same cidr: %d", code)
+	}
+	if got := x.str(held, id); got != "replica-b" {
+		t.Fatalf("the same source network cleared the claim: %s", got)
+	}
+	if code := x.admin.Do("PATCH", "/api/v1/restore-runners/"+id, map[string]any{"source_cidr": nil}, nil); code != 200 {
+		t.Fatalf("patch no cidr: %d", code)
+	}
+	if got := x.str(held, id); got != "-" {
+		t.Fatalf("removing the source network kept the claim: %s", got)
+	}
+}
+
 // An image is approved only by digest, for a known engine and a line of
 // its form; the list shows Olympos's images and the approvals.
 func TestImageApprovalValidates(t *testing.T) {

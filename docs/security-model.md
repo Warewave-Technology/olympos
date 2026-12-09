@@ -359,7 +359,9 @@ storage credential, a cluster credential or a Key Vault credential.
   refreshed for 35 seconds can be taken over. A second connection from another host raises
   `restore_runner.duplicate_connection` (at most once per 30 minutes per runner).
 - **An optional source CIDR** per runner: its certificate is accepted at enrollment and at connection only from
-  that range. **Revoking** denies the runner's certificates and drops its stream.
+  that range. **Revoking** denies the runner's certificates and drops its stream. A revoke or a change of the
+  source CIDR clears the stream's claim, and the server instance that holds the stream drops it at the
+  runner's next message: within about one ping (15 seconds) on every instance.
 - **The admin password is sealed per run, per connection.** The runner makes an HPKE key pair (RFC 9180,
   DHKEM(X25519), HKDF-SHA256, AES-256-GCM) for each stream, in memory only, and sends the public key in its
   hello. The server seals each run's password to that key with the run and the runner as associated data. A
@@ -413,8 +415,9 @@ identity alone (a stolen `identity.pem`):
 - **Network**: outbound only, to the gateway, the ingest endpoint (native ClickHouse only) and the image
   registry; no inbound port ([Installing a restore runner](install-runner.md#network)). The restored servers
   have no network at all.
-- **Short-lived identity**: certificates last 30 days, only the current one connects, and a **revoke** ends it at
-  once. A runner offline for more than 30 days must be added again.
+- **Short-lived identity**: certificates last 30 days, only the current one connects, and a **revoke** ends it
+  within about one ping (15 seconds), on whichever server instance holds the stream. A runner offline for more
+  than 30 days must be added again.
 - **Source CIDR**, if the VM's network is fixed: a stolen identity file is useless elsewhere.
 - **Alerts**: `restore_runner.offline`, `restore_runner.online` and `restore_runner.duplicate_connection` go to
   the channels that get `backup.failed` ([Findings and events](findings-and-events.md)).
@@ -436,10 +439,6 @@ identity alone (a stolen `identity.pem`):
   can read that run's prefix of the ingest endpoint while the run lasts. The credential is
   scoped and revoked when the run ends; a run's container has no other network, so it reaches the endpoint only
   through the runner's relay.
-- **A revoke may not reach a stream held by another server instance until it reconnects.** Running more than one
-  server instance on one database is unsupported (`experimental.multiReplica`); with one instance the stream is
-  dropped when the revoke is saved. In either case the revoked certificate can neither renew nor open a new
-  stream.
 - **An approved image is code that runs next to production data.** Only an admin approves one, by digest, and
   Olympos's own list is pinned in the repository; the image is not scanned.
 - **The disk quota depends on Docker's behaviour.** The runner's self-test checks it on each start of the

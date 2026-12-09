@@ -387,8 +387,9 @@ func (a *API) newToken(w http.ResponseWriter, r *http.Request) {
 }
 
 // patch changes a runner's source network and caps. A changed source
-// network drops the runner's stream on this replica, so that it is
-// checked again when the runner reconnects.
+// network clears the stream claim and drops the stream on this replica:
+// the replica that holds it drops it at its next Seen, and the runner is
+// checked against the new network when it reconnects.
 func (a *API) patch(w http.ResponseWriter, r *http.Request) {
 	if !admin(w, r) {
 		return
@@ -407,6 +408,7 @@ func (a *API) patch(w http.ResponseWriter, r *http.Request) {
 		httpx.FieldErrors(w, "invalid runner", fields)
 		return
 	}
+	var cidrChanged bool
 	err := store.Tx(r.Context(), a.Svc.DB, func(tx pgx.Tx) error {
 		st, err := runnerState(r.Context(), tx, id)
 		if err != nil {
@@ -417,7 +419,15 @@ func (a *API) patch(w http.ResponseWriter, r *http.Request) {
 		}
 		details := map[string]any{}
 		if req.SourceCIDR.Set {
-			if _, err := tx.Exec(r.Context(), `UPDATE restore_runners SET source_cidr = $2::cidr WHERE id = $1`, id, cidr); err != nil {
+			// The row is locked (runnerState): the old network is read here.
+			if err := tx.QueryRow(r.Context(), `SELECT source_cidr IS DISTINCT FROM $2::cidr FROM restore_runners WHERE id = $1`,
+				id, cidr).Scan(&cidrChanged); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(r.Context(), `UPDATE restore_runners SET source_cidr = $2::cidr,
+					stream_replica = CASE WHEN $3 THEN NULL ELSE stream_replica END,
+					stream_seen_at = CASE WHEN $3 THEN NULL ELSE stream_seen_at END
+				WHERE id = $1`, id, cidr, cidrChanged); err != nil {
 				return err
 			}
 			details["source_cidr"] = cidr
@@ -439,7 +449,7 @@ func (a *API) patch(w http.ResponseWriter, r *http.Request) {
 	if !a.done(w, r, err) {
 		return
 	}
-	if req.SourceCIDR.Set && a.Svc.Gateway != nil {
+	if cidrChanged && a.Svc.Gateway != nil {
 		a.Svc.Gateway.DisconnectRunner(id)
 	}
 	run, err := a.load(r.Context(), a.Svc.DB, id)
@@ -451,7 +461,9 @@ func (a *API) patch(w http.ResponseWriter, r *http.Request) {
 }
 
 // revoke denies the runner's certificates and drops its stream; its token
-// stops working. Irreversible: the runner is added again as a new one.
+// stops working. Irreversible: the runner is added again as a new one. The
+// stream is dropped here, and the cleared claim makes the replica that
+// holds it drop it at its next Seen (within one ping).
 func (a *API) revoke(w http.ResponseWriter, r *http.Request) {
 	if !admin(w, r) {
 		return

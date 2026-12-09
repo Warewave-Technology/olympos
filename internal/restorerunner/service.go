@@ -203,22 +203,24 @@ func markOnline(ctx context.Context, tx pgx.Tx, runnerID uuid.UUID) error {
 // seen is the gateway's Seen hook (throttled by the gateway). It records
 // the runner's traffic and refreshes the stream claim, only for a stream
 // of the current certificate on the replica that holds the claim; a runner
-// marked offline while its stream stayed open comes back online. A stream
-// whose claim another replica took (this one could not refresh it) is
-// dropped: the runner has one stream.
+// marked offline while its stream stayed open comes back online.
+//
+// A stream whose row no longer matches is dropped: the runner was revoked
+// or deleted, its certificate was superseded, another replica took the
+// claim, or the claim was cleared (a revoke or a source network change
+// saved on any replica clears it). That is how such a change reaches the
+// replica that holds the stream, within one ping. A runner that may still
+// connect comes back through the identity and source network checks.
 func (s *Service) seen(ctx context.Context, runnerID uuid.UUID, certSerial string) {
 	var st string
 	err := s.DB.QueryRow(ctx, `UPDATE restore_runners SET last_seen_at = now(), stream_seen_at = now()
 		WHERE id = $1 AND status IN ('online','offline') AND cert_serial <> '' AND cert_serial = $2 AND stream_replica = $3
 		RETURNING status`, runnerID, certSerial, s.replicaID()).Scan(&st)
 	if errors.Is(err, pgx.ErrNoRows) {
-		var holder *string
-		if err := s.DB.QueryRow(ctx, `SELECT stream_replica FROM restore_runners WHERE id = $1`, runnerID).Scan(&holder); err == nil &&
-			holder != nil && *holder != s.replicaID() {
-			s.Log.Warn("restore runner stream claimed by another replica, dropping it here", "runner_id", runnerID)
-			if s.Gateway != nil {
-				s.Gateway.DisconnectRunner(runnerID)
-			}
+		s.Log.Warn("restore runner stream no longer matches its row (revoked, superseded, or claim cleared or taken), dropping it",
+			"runner_id", runnerID)
+		if s.Gateway != nil {
+			s.Gateway.DisconnectRunner(runnerID)
 		}
 		return
 	}
