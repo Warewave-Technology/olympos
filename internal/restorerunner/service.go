@@ -22,6 +22,7 @@ import (
 	"github.com/Warewave-Technology/olympos/internal/gateway"
 	pb "github.com/Warewave-Technology/olympos/internal/gen/olympos/v1"
 	"github.com/Warewave-Technology/olympos/internal/notify"
+	"github.com/Warewave-Technology/olympos/internal/runnerwire"
 	"github.com/Warewave-Technology/olympos/internal/schedule"
 	"github.com/Warewave-Technology/olympos/internal/store"
 )
@@ -98,14 +99,17 @@ func (s *Service) InstallHooks(h *gateway.RunnerHooks) {
 	h.Connected = s.connected
 	h.Seen = s.seen
 	h.Capacity = s.capacity
+	// What a runner reports is clipped before it is logged.
 	h.Ready = func(_ context.Context, runnerID uuid.UUID, m *pb.ServerReady) {
-		s.Log.Info("restore runner server ready", "runner_id", runnerID, "run_id", m.GetRunId())
+		s.Log.Info("restore runner server ready", "runner_id", runnerID, "run_id", runnerwire.Clip(m.GetRunId()))
 	}
 	h.Failed = func(_ context.Context, runnerID uuid.UUID, m *pb.ServerFailed) {
-		s.Log.Warn("restore runner server failed", "runner_id", runnerID, "run_id", m.GetRunId(), "code", m.GetCode())
+		s.Log.Warn("restore runner server failed", "runner_id", runnerID, "run_id", runnerwire.Clip(m.GetRunId()),
+			"code", runnerwire.Clip(m.GetCode()))
 	}
 	h.Removed = func(_ context.Context, runnerID uuid.UUID, m *pb.ServerRemoved) {
-		s.Log.Info("restore runner server removed", "runner_id", runnerID, "run_id", m.GetRunId(), "error_code", m.GetErrorCode())
+		s.Log.Info("restore runner server removed", "runner_id", runnerID, "run_id", runnerwire.Clip(m.GetRunId()),
+			"error_code", runnerwire.Clip(m.GetErrorCode()))
 	}
 	h.Duplicate = s.duplicate
 }

@@ -19,12 +19,18 @@ import (
 
 	pb "github.com/Warewave-Technology/olympos/internal/gen/olympos/v1"
 	"github.com/Warewave-Technology/olympos/internal/pki"
+	"github.com/Warewave-Technology/olympos/internal/runnerwire"
 	"github.com/Warewave-Technology/olympos/internal/store"
 )
 
 // ReconcileInterval is how often a runner stream gets a fresh
 // ReconcileList, besides the one right after its hello.
 const ReconcileInterval = 15 * time.Minute
+
+// CapacityEvery is the least time between two Capacity messages the
+// gateway handles on one runner stream; it drops those that come sooner.
+// The runner reports every minute, and once when its quota self-test ends.
+const CapacityEvery = 30 * time.Second
 
 // ErrRunnerOffline is returned when the runner has no ready stream on this
 // replica.
@@ -108,6 +114,10 @@ type runnerSession struct {
 	mu      sync.Mutex
 	pending map[string]*pendingTunnel
 	open    int
+
+	// lastCapacity is when the stream's last Capacity was handled (the
+	// receive loop only).
+	lastCapacity time.Time
 }
 
 func (s *runnerSession) send(m *pb.ServerRunnerMessage) error {
@@ -483,7 +493,7 @@ func (g *Gateway) runnerConnect(stream pb.RunnerGateway_ConnectServer) error {
 		g.Log.Error("runner reconcile list", "runner_id", runnerID, "err", err)
 		return status.Error(codes.Unavailable, "server error")
 	}
-	g.Log.Info("runner connected", "runner_id", runnerID, "peer", peer, "runner_version", hello.Version)
+	g.Log.Info("runner connected", "runner_id", runnerID, "peer", peer, "runner_version", runnerwire.Clip(hello.Version))
 
 	go g.runnerTickers(s)
 	return g.runnerReceive(s)
@@ -597,7 +607,12 @@ func (g *Gateway) runnerDispatch(ctx context.Context, s *runnerSession, m *pb.Ru
 	h := g.RunnerHooks
 	switch v := m.Msg.(type) {
 	case *pb.RunnerMessage_Capacity:
-		if h.Capacity != nil && v.Capacity != nil {
+		// A runner cannot make the server write its row more often.
+		if v.Capacity == nil || !s.lastCapacity.IsZero() && time.Since(s.lastCapacity) < CapacityEvery {
+			return
+		}
+		s.lastCapacity = time.Now()
+		if h.Capacity != nil {
 			h.Capacity(ctx, id, v.Capacity)
 		}
 	case *pb.RunnerMessage_Ready:
@@ -616,8 +631,9 @@ func (g *Gateway) runnerDispatch(ctx context.Context, s *runnerSession, m *pb.Ru
 		if v.TunnelRejected == nil {
 			return
 		}
-		s.rejectTunnel(v.TunnelRejected.TunnelId, v.TunnelRejected.Reason)
-		g.Log.Warn("tunnel rejected by runner", "runner_id", id, "tunnel_id", v.TunnelRejected.TunnelId, "reason", v.TunnelRejected.Reason)
+		reason := runnerwire.Clip(v.TunnelRejected.Reason)
+		s.rejectTunnel(v.TunnelRejected.TunnelId, reason)
+		g.Log.Warn("tunnel rejected by runner", "runner_id", id, "tunnel_id", runnerwire.Clip(v.TunnelRejected.TunnelId), "reason", reason)
 	case *pb.RunnerMessage_TunnelAccepted, *pb.RunnerMessage_Pong, *pb.RunnerMessage_Hello:
 		// The Tunnel RPC attaches a tunnel; a later hello changes nothing.
 	}

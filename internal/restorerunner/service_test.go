@@ -16,6 +16,7 @@ import (
 	"github.com/Warewave-Technology/olympos/internal/notify"
 	"github.com/Warewave-Technology/olympos/internal/pki"
 	"github.com/Warewave-Technology/olympos/internal/restorerunner"
+	"github.com/Warewave-Technology/olympos/internal/runnerwire"
 	"github.com/Warewave-Technology/olympos/internal/store"
 	"github.com/Warewave-Technology/olympos/internal/testutil"
 )
@@ -326,5 +327,23 @@ func TestDuplicateConnectionEventThrottled(t *testing.T) {
 	}
 	if n := e.str(`SELECT count(*)::text FROM activity_log WHERE action = 'restore_runner.duplicate_connection' AND object_id = $1`, id.String()); n != "3" {
 		t.Fatalf("duplicate activity %s, want 3 (one per refusal from another host)", n)
+	}
+}
+
+// What a runner reports is clipped before it is logged.
+func TestHooksClipRunnerStrings(t *testing.T) {
+	var buf strings.Builder
+	s := &restorerunner.Service{Log: slog.New(slog.NewTextHandler(&buf, nil))}
+	h := &gateway.RunnerHooks{}
+	s.InstallHooks(h)
+	long := strings.Repeat("z", 4096)
+	ctx := context.Background()
+	h.Ready(ctx, uuid.New(), &pb.ServerReady{RunId: long})
+	h.Failed(ctx, uuid.New(), &pb.ServerFailed{RunId: long, Code: long})
+	h.Removed(ctx, uuid.New(), &pb.ServerRemoved{RunId: long, ErrorCode: long})
+	out := buf.String()
+	if strings.Count(out, "\n") != 3 || strings.Contains(out, strings.Repeat("z", runnerwire.MaxLogString+1)) ||
+		!strings.Contains(out, strings.Repeat("z", runnerwire.MaxLogString)) {
+		t.Fatalf("not clipped to %d bytes:\n%.400s", runnerwire.MaxLogString, out)
 	}
 }

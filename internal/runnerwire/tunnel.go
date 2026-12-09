@@ -1,6 +1,9 @@
 package runnerwire
 
-import "time"
+import (
+	"time"
+	"unicode/utf8"
+)
 
 // The limits of a runner tunnel, the same at both ends: the gateway's
 // default (Gateway.RunnerTunnelLimits unset) and the runner's. A restore may
@@ -11,3 +14,19 @@ const (
 	TunnelIdle     = 30 * time.Minute
 	TunnelLifetime = 24*time.Hour + 15*time.Minute
 )
+
+// MaxLogString bounds a string a runner sends (a run id, a code, a reason,
+// a version) where the server logs it.
+const MaxLogString = 128
+
+// Clip cuts s to at most MaxLogString bytes, not inside a rune.
+func Clip(s string) string {
+	if len(s) <= MaxLogString {
+		return s
+	}
+	n := MaxLogString
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}

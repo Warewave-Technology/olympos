@@ -934,3 +934,74 @@ func TestRunnerTunnelLimitsDefault(t *testing.T) {
 		t.Fatalf("set %+v", got)
 	}
 }
+
+// The gateway handles at most one Capacity per 30 s per stream, and clips
+// what a runner sends before it logs it.
+func TestRunnerCapacityThrottledAndStringsClipped(t *testing.T) {
+	e := start(t)
+	var logBuf syncBuffer
+	e.gw.Log = slog.New(slog.NewTextHandler(&logBuf, nil))
+	calls := make(chan int64, 8)
+	e.gw.RunnerHooks.Capacity = func(_ context.Context, _ uuid.UUID, c *pb.RunnerCapacity) { calls <- c.FreeDiskBytes }
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	id, cert := e.enrolledRunner(t)
+	r, err := connectRunner(t, ctx, e.dialRunner(t, cert))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitRunner(t, e.gw, id)
+	long := strings.Repeat("x", 4096)
+	for _, m := range []*pb.RunnerMessage{
+		{Msg: &pb.RunnerMessage_Capacity{Capacity: &pb.RunnerCapacity{FreeDiskBytes: 1}}},
+		{Msg: &pb.RunnerMessage_Capacity{Capacity: &pb.RunnerCapacity{FreeDiskBytes: 2}}},
+		{Msg: &pb.RunnerMessage_Capacity{Capacity: &pb.RunnerCapacity{FreeDiskBytes: 3}}},
+		{Msg: &pb.RunnerMessage_TunnelRejected{TunnelRejected: &pb.TunnelRejected{TunnelId: "t-" + long, Reason: "r-" + long}}},
+	} {
+		if err := r.st.Send(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	select {
+	case n := <-calls:
+		if n != 1 {
+			t.Fatalf("first capacity %d", n)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no capacity")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(logBuf.String(), "tunnel rejected by runner") {
+		if time.Now().After(deadline) {
+			t.Fatalf("no rejection logged:\n%s", logBuf.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	select {
+	case n := <-calls:
+		t.Fatalf("capacity %d handled within 30 s of the first", n)
+	default:
+	}
+	out := logBuf.String()
+	if strings.Contains(out, strings.Repeat("x", runnerwire.MaxLogString)) || !strings.Contains(out, "r-"+strings.Repeat("x", runnerwire.MaxLogString-2)) {
+		t.Fatalf("runner strings not clipped to %d bytes:\n%.600s", runnerwire.MaxLogString, out)
+	}
+}
+
+// syncBuffer is a bytes.Buffer for a logger used by several goroutines.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
