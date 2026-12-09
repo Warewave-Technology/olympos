@@ -571,10 +571,9 @@ test server gets half the runner's memory, at most 8 GiB). The restore's own err
 The badge opens the job's **test history** (*Backups › Restore tests · <job>*, at
 `/backups/restore-tests?job=<id>`): every test of the job, newest first, with when it ran, its trigger (who ran it
 by hand), its result and why, the age of the backup it tested (*—* for a test that never started), the runner and
-the duration. It refreshes while a
-test is queued or running. Click a test to open its **result**; the address then names the test too
-(`&run=<id>`), so a link to a result can be shared. Without `job`, the page lists the latest 100 tests of every job
-you can see.
+the duration. It refreshes while a test is queued or running. Click a test to open its **result**; the address then
+names the test too (`&run=<id>`), so a link to a result can be shared. Without `job`, the page lists the latest 100
+tests of every job you can see.
 
 | Badge | `status` | Meaning |
 |---|---|---|
@@ -589,9 +588,9 @@ you can see.
 
 **A test's result** shows:
 
-- when it ran and its badge; how long it took; the backup it tested, when that backup was taken and how old it
-  was when the test started; the destination it was read from; the runner; and the image, as the engine, the server version and the
-  start of its digest;
+- when it ran and its badge; how long it took; the backup it tested, when that backup was taken and how old it was
+  when the test started; the destination it was read from; the runner; and the image, as the engine, the server
+  version and the start of its digest;
 - five steps, each done, failed, skipped or still to come: *Server started*, *Backup verified*, *Restored*, *Rows
   match* (ClickHouse) or *Tables readable* (PostgreSQL), and *Server removed*. The failed step is the one the
   test records it stopped in; once a database is restored, a later failure of the restore shows on the checks'

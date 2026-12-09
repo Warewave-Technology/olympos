@@ -5,7 +5,10 @@ import { between, bytes, capitalize, dateTime, duration, ENGINE_LABEL, plural, s
 import { Badge, ClampedError, type Tone } from './kit';
 import { backupAge, RestoreTestBadge, testSteps, type TestStep } from './restoreTest';
 
-/** Read (or matching) rows shown before the rest collapses into "… N more tables, all read" ("all match" for ClickHouse). */
+/**
+ * Read rows shown before the rest collapses into "… N more tables, all read". A ClickHouse tail holds matching tables
+ * and created objects (views, dictionaries, empty tables): "… N more objects, all restored".
+ */
 const SHOWN_READ = 10;
 const PARTLY = 'partly tested: ';
 
@@ -139,7 +142,7 @@ function ItemSection({ item, ch, runError }: { item: RestoreItem; ch: boolean; r
                 <tr>
                   <td colSpan={ch ? 4 : 3}>
                     <button type="button" className="link-btn small" onClick={() => setAll(true)}>
-                      … {hidden} more {hidden === 1 ? 'table' : 'tables'}, {ch ? 'all match' : 'all read'}
+                      {ch ? `… ${hidden} more ${hidden === 1 ? 'object' : 'objects'}, all restored` : `… ${hidden} more ${hidden === 1 ? 'table' : 'tables'}, all read`}
                     </button>
                   </td>
                 </tr>

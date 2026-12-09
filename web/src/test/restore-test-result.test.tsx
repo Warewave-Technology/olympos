@@ -93,12 +93,17 @@ describe('RestoreTestResult', () => {
     expect(screen.getByRole('list', { name: 'Steps' })).toHaveAttribute('role', 'list');
   });
 
-  it('folds ClickHouse tables that all match as "all match"', () => {
+  it('folds a ClickHouse tail of matching tables and created objects as "all restored"', () => {
     const r = passed();
     const item = r.result!.items![0];
-    const tables = Array.from({ length: 12 }, (_, i) => ({ name: `t_${i}`, kind: 'table', status: 'match' as const, rows_backup: i, rows_restored: i }));
+    // native restore appends views and dictionaries after the tables, marked created
+    const tables = [
+      ...Array.from({ length: 9 }, (_, i) => ({ name: `t_${i}`, kind: 'table', status: 'match', rows_backup: i, rows_restored: i })),
+      ...['v_daily', 'mv_hourly', 'dict_regions', 'empty_t'].map((name) => ({ name, kind: name.startsWith('dict') ? 'dictionary' : 'view', status: 'created' })),
+    ];
     render(<RestoreTestResult run={{ ...r, result: { ...r.result!, items: [{ ...item, table_results: tables }] } }} />);
-    expect(screen.getByRole('button', { name: '… 2 more tables, all match' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '… 3 more objects, all restored' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /all match/ })).toBeNull();
   });
 
   it('says no server was started when the run failed starting it', () => {
