@@ -8,6 +8,7 @@ import { credentialAttention, syntheticRoutes } from './synthetic';
 import { runtimeRoutes } from './runtime';
 import { localUserRoutes } from './localUsers';
 import { reportRoutes } from './reports';
+import { restoreRunnerRoutes } from './restoreRunners';
 
 export interface MockReq {
   method: string;
@@ -438,6 +439,7 @@ const routes: [string, string, Handler][] = [
   ...syntheticRoutes,
   ...runtimeRoutes,
   ...localUserRoutes,
+  ...restoreRunnerRoutes,
   ...reportRoutes,
   ['GET', '/me', () => ok(db.me())],
   ['GET', '/dashboard', () => ok(dashboard())],
