@@ -803,6 +803,32 @@ func TestNotStartedExpires(t *testing.T) {
 	if _, _, msg, _ := e.status(run); msg != want {
 		t.Fatalf("re-derived %q", msg)
 	}
+	// A replica the runner is not connected to does not blame its own
+	// connections alone (found in the lab: "no runner that can run tests is
+	// connected to this server", while the runner was connected to the
+	// other replica and had no room).
+	run = e.queue()
+	e.exec(`UPDATE restore_test_runs SET created_at = now() - interval '3 hours' WHERE id = $1`, run)
+	elsewhere := e.newWorker(slog.New(slog.DiscardHandler))
+	elsewhere.Runners = newScriptRunners(t, e.hooks)
+	if err := elsewhere.ExpireNotStarted(ctx); err != nil {
+		t.Fatal(err)
+	}
+	want = "did not start: no runner has room (no runner that can run tests is connected to the Olympos server that expired it; " +
+		"1 connected to other Olympos servers did not start it: busy, a cleanup pending, or no room for it)"
+	if _, _, msg, _ := e.status(run); msg != want {
+		t.Fatalf("expired by a replica without the runner: %q, want %q", msg, want)
+	}
+	// With no runner online anywhere, the reason stays the plain one.
+	e.exec(`UPDATE restore_runners SET status = 'offline'`)
+	run = e.queue()
+	e.exec(`UPDATE restore_test_runs SET created_at = now() - interval '3 hours' WHERE id = $1`, run)
+	if err := elsewhere.ExpireNotStarted(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, msg, _ := e.status(run); msg != "did not start: no runner has room (no runner that can run tests is connected to this server)" {
+		t.Fatalf("no runner online: %q", msg)
+	}
 }
 
 func TestNativeWaitsForHeadroom(t *testing.T) {

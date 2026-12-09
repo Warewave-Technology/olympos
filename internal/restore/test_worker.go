@@ -1435,6 +1435,14 @@ func (w *TestWorker) notStartedReason(ctx context.Context, tx pgx.Tx, id uuid.UU
 	_, err := pickRunner(ctx, tx, w.Runners, diskNeed(estimate), w.PerRunner)
 	switch {
 	case errors.Is(err, ErrNoRunner):
+		// This replica never tried the test: its runners may be connected to
+		// another one, which kept the test queued for its own reason.
+		if elsewhere, err2 := w.runnersElsewhere(ctx, tx); err2 != nil {
+			return "", err2
+		} else if elsewhere > 0 {
+			return fmt.Sprintf("%v (no runner that can run tests is connected to the Olympos server that expired it; %d connected to "+
+				"other Olympos servers did not start it: busy, a cleanup pending, or no room for it)", ErrNoRunner, elsewhere), nil
+		}
 		return err.Error(), nil
 	case err != nil:
 		return "", err
@@ -1442,6 +1450,28 @@ func (w *TestWorker) notStartedReason(ctx context.Context, tx pgx.Tx, id uuid.UU
 		return "the restore slots were taken by restore requests and other tests", nil
 	}
 	return "no server started it within " + window.String(), nil
+}
+
+// runnersElsewhere counts the runners that can run tests, are online, and
+// whose stream is not on this replica (0 when one is on this replica: its
+// reason is this replica's own).
+func (w *TestWorker) runnersElsewhere(ctx context.Context, q pgx.Tx) (int, error) {
+	rows, err := q.Query(ctx, `SELECT id FROM restore_runners WHERE status = 'online' AND quota_ok AND docker_userns`)
+	if err != nil {
+		return 0, err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, id := range ids {
+		if w.Runners.Connected(id) {
+			return 0, nil
+		}
+		n++
+	}
+	return n, nil
 }
 
 // ReapStale fails the tests left starting or running without a heartbeat
