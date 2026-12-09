@@ -12,6 +12,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	pb "github.com/Warewave-Technology/olympos/internal/gen/olympos/v1"
+	"github.com/Warewave-Technology/olympos/internal/runnerwire"
 	"github.com/Warewave-Technology/olympos/internal/tunnel"
 )
 
@@ -148,6 +149,15 @@ func (s *runnerSession) rejectTunnel(id, reason string) {
 	}
 }
 
+// runnerTunnelLimits are RunnerTunnelLimits, or runnerwire's when unset:
+// the limits the runner's end uses too.
+func (g *Gateway) runnerTunnelLimits() tunnel.Limits {
+	if g.RunnerTunnelLimits == (tunnel.Limits{}) {
+		return tunnel.Limits{Idle: runnerwire.TunnelIdle, Lifetime: runnerwire.TunnelLifetime}
+	}
+	return g.RunnerTunnelLimits
+}
+
 // Tunnel attaches a runner-opened tunnel stream to a pending DialRunner.
 // The tunnel id must be pending on this runner's own stream: an id of
 // another runner, an unknown one or one already attached is NotFound. The
@@ -191,7 +201,7 @@ func (r *runnerServer) Tunnel(stream pb.RunnerGateway_TunnelServer) error {
 	pre := &prefixStream{AgentGateway_TunnelServer: stream, first: first}
 	in := &endingStream{Stream: pre, frames: make(chan recvResult), end: s.ctx.Done()}
 	go in.pump(handlerDone)
-	err = tunnel.Bridge(ours, in, p.compressed, g.RunnerTunnelLimits, c.counters, nil)
+	err = tunnel.Bridge(ours, in, p.compressed, g.runnerTunnelLimits(), c.counters, nil)
 	if err != nil && !errors.Is(err, context.Canceled) {
 		g.Log.Debug("runner tunnel closed with error", "runner_id", runnerID, "err", err)
 	}

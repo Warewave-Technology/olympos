@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"slices"
@@ -30,6 +31,7 @@ import (
 	"github.com/Warewave-Technology/olympos/internal/gateway"
 	pb "github.com/Warewave-Technology/olympos/internal/gen/olympos/v1"
 	"github.com/Warewave-Technology/olympos/internal/pki"
+	"github.com/Warewave-Technology/olympos/internal/runnerwire"
 	"github.com/Warewave-Technology/olympos/internal/store"
 	"github.com/Warewave-Technology/olympos/internal/tunnel"
 )
@@ -916,5 +918,19 @@ func TestRunnerRevokedWhileAwaitingHello(t *testing.T) {
 	wantCode(t, "hello after revoke", recvErr(t, func() error { _, err := st.Recv(); return err }), codes.PermissionDenied)
 	if e.gw.RunnerConnected(id) || connects.Load() != 0 {
 		t.Fatalf("revoked runner attached (connected hooks: %d)", connects.Load())
+	}
+}
+
+// Runner tunnels use runnerwire's limits unless RunnerTunnelLimits is set:
+// the runner's end uses the same.
+func TestRunnerTunnelLimitsDefault(t *testing.T) {
+	g := gateway.New(nil, pki.NewForTest(), slog.New(slog.DiscardHandler))
+	want := tunnel.Limits{Idle: runnerwire.TunnelIdle, Lifetime: runnerwire.TunnelLifetime}
+	if got := gateway.RunnerTunnelLimits(g); got != want {
+		t.Fatalf("default %+v, want %+v", got, want)
+	}
+	g.RunnerTunnelLimits = tunnel.Limits{Idle: time.Minute}
+	if got := gateway.RunnerTunnelLimits(g); got != g.RunnerTunnelLimits {
+		t.Fatalf("set %+v", got)
 	}
 }

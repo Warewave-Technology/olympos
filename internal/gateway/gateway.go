@@ -86,7 +86,7 @@ type Gateway struct {
 	// RunnerHooks connect RunnerGateway to the restore runner module.
 	RunnerHooks RunnerHooks
 	// RunnerTunnelLimits bound each runner tunnel; the zero value means
-	// tunnel's defaults.
+	// runnerwire's (TunnelIdle, TunnelLifetime), which the runner uses too.
 	RunnerTunnelLimits tunnel.Limits
 
 	mu       sync.Mutex

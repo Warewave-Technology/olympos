@@ -28,6 +28,7 @@ import (
 	"github.com/Warewave-Technology/olympos/internal/runner/docker"
 	"github.com/Warewave-Technology/olympos/internal/runnerwire"
 	"github.com/Warewave-Technology/olympos/internal/synthetic/spec"
+	"github.com/Warewave-Technology/olympos/internal/tunnel"
 )
 
 const (
@@ -1135,6 +1136,13 @@ func TestQuotaProbeImageIsPinned(t *testing.T) {
 	}
 	if !strings.Contains(string(b), "RUNNER_IMAGE_POSTGRESQL_16="+quotaProbeImage+"\n") {
 		t.Errorf("quotaProbeImage %s is not RUNNER_IMAGE_POSTGRESQL_16 of deploy/runner-images.env", quotaProbeImage)
+	}
+}
+
+// The runner's end of a tunnel has the gateway's limits.
+func TestRunnerTunnelLimits(t *testing.T) {
+	if runnerTunnelLimits != (tunnel.Limits{Idle: runnerwire.TunnelIdle, Lifetime: runnerwire.TunnelLifetime}) {
+		t.Fatalf("limits %+v", runnerTunnelLimits)
 	}
 }
 

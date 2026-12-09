@@ -9,8 +9,13 @@ import (
 	"path/filepath"
 
 	pb "github.com/Warewave-Technology/olympos/internal/gen/olympos/v1"
+	"github.com/Warewave-Technology/olympos/internal/runnerwire"
 	"github.com/Warewave-Technology/olympos/internal/tunnel"
 )
+
+// runnerTunnelLimits bound the runner's end of a tunnel, as the gateway
+// bounds its own.
+var runnerTunnelLimits = tunnel.Limits{Idle: runnerwire.TunnelIdle, Lifetime: runnerwire.TunnelLifetime}
 
 // DialRun connects to the database of a ready run through its relay's
 // db.sock. An unknown run is an error.
@@ -60,7 +65,7 @@ func (r *Runs) openTunnel(ctx context.Context, ot *pb.RunnerOpenTunnel, send fun
 			return
 		}
 		r.emit(send, &pb.RunnerMessage{Msg: &pb.RunnerMessage_TunnelAccepted{TunnelAccepted: &pb.TunnelAccepted{TunnelId: ot.TunnelId}}})
-		if err := tunnel.Bridge(local, st, ot.Compressed, tunnel.Limits{}, nil, func() { _ = st.CloseSend() }); err != nil && tctx.Err() == nil {
+		if err := tunnel.Bridge(local, st, ot.Compressed, runnerTunnelLimits, nil, func() { _ = st.CloseSend() }); err != nil && tctx.Err() == nil {
 			r.log.Debug("tunnel closed", "tunnel_id", ot.TunnelId, "err", err)
 		}
 	})

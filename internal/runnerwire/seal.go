@@ -1,5 +1,6 @@
 // Package runnerwire holds what the server and the restore runner share on
-// the RunnerGateway wire: the password seal and the ServerFailed codes.
+// the RunnerGateway wire: the password seal, the ServerFailed codes and the
+// tunnel limits.
 package runnerwire
 
 import (
