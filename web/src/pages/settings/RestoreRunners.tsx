@@ -10,6 +10,7 @@ import { ago } from '../../lib/format';
 import { tokenCountdown } from '../../ui/InstallProbeDialog';
 import { Badge, CopyButton, EmptyState, Field, ForbiddenState, FormError, Modal, TypeToConfirm, aria, fieldError, useNow, useToast } from '../../ui/kit';
 import { DataTable } from '../../ui/DataTable';
+import { docUrl } from '../../ui/DocLinks';
 import { Select } from '../../ui/Select';
 import { SettingsLayout } from './SettingsLayout';
 
@@ -23,6 +24,28 @@ const ENGINES = [
   { value: 'clickhouse', label: 'ClickHouse' },
 ];
 
+/** The isolation prerequisites an online runner reports (docker_userns, quota_ok): the runner refuses to start a server without them. */
+const PREREQS: { ok: (r: RestoreRunner) => boolean; text: string; doc: string }[] = [
+  { ok: (r) => r.docker_userns, text: 'Docker without userns-remap', doc: 'docs/install-runner.md#user-namespace-remapping' },
+  { ok: (r) => r.quota_ok, text: 'disk quota not working', doc: 'docs/install-runner.md#the-docker-data-root-on-xfs-with-pquota' },
+];
+
+function PrereqWarnings({ r }: { r: RestoreRunner }) {
+  const missing = PREREQS.filter((p) => !p.ok(r));
+  if (r.status !== 'online' || missing.length === 0) return null;
+  return (
+    <div className="inline-sm" style={{ flexWrap: 'wrap', marginTop: 4 }}>
+      {missing.map((p) => (
+        <a key={p.doc} href={docUrl(p.doc)} target="_blank" rel="noreferrer">
+          <Badge tone="warn" title="The runner refuses to start a restore server until this is fixed. Opens the install guide.">
+            {p.text}
+          </Badge>
+        </a>
+      ))}
+    </div>
+  );
+}
+
 function StatusCell({ r, now }: { r: RestoreRunner; now: number }) {
   switch (r.status) {
     case 'online':
@@ -33,6 +56,7 @@ function StatusCell({ r, now }: { r: RestoreRunner; now: number }) {
             seen {ago(r.last_seen_at, now)}
             {r.last_peer ? ` · from ${r.last_peer}` : ''}
           </div>
+          <PrereqWarnings r={r} />
         </>
       );
     case 'offline':
@@ -147,16 +171,16 @@ function RunnersCard() {
             cell: (r) => (
               <span className="inline-sm">
                 {r.status === 'pending' && (
-                  <button type="button" className="btn sm" onClick={() => setInstalling(r)}>
+                  <button type="button" className="btn sm" onClick={() => setInstalling(r)} aria-label={`Install command for ${r.name}`}>
                     New install command
                   </button>
                 )}
                 {r.status !== 'revoked' ? (
-                  <button type="button" className="btn sm danger" onClick={() => setRevoking(r)}>
+                  <button type="button" className="btn sm danger" onClick={() => setRevoking(r)} aria-label={`Revoke ${r.name}`}>
                     Revoke
                   </button>
                 ) : (
-                  <button type="button" className="btn sm danger" onClick={() => setDeleting(r)}>
+                  <button type="button" className="btn sm danger" onClick={() => setDeleting(r)} aria-label={`Delete ${r.name}`}>
                     Delete
                   </button>
                 )}

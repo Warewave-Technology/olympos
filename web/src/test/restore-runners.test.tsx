@@ -35,7 +35,13 @@ describe('Settings › Restore runners', () => {
     expect(rowOf(table, 'runner-weu-2')).toHaveTextContent('Cleanup pending');
     const pending = rowOf(table, 'runner-weu-3');
     expect(pending).toHaveTextContent('Pending');
-    expect(within(pending).getByRole('button', { name: 'New install command' })).toBeInTheDocument();
+    expect(within(pending).getByRole('button', { name: 'Install command for runner-weu-3' })).toBeInTheDocument();
+    // each row's buttons name their runner
+    expect(within(online).getByRole('button', { name: 'Revoke runner-weu-1' })).toBeInTheDocument();
+    expect(within(pending).getByRole('button', { name: 'Revoke runner-weu-3' })).toBeInTheDocument();
+    // both isolation prerequisites hold: no warning
+    expect(online).not.toHaveTextContent('userns-remap');
+    expect(online).not.toHaveTextContent('disk quota');
     // images: Olympos's own and the admin's, pinned by digest
     const imgs = await screen.findByRole('table', { name: 'Images' }, T);
     expect(within(imgs).getAllByRole('row').length).toBeGreaterThan(5);
@@ -91,7 +97,7 @@ describe('Settings › Restore runners', () => {
     await renderApp('/settings/restore-runners');
     const table = await screen.findByRole('table', { name: 'Restore runners' }, T);
     await within(table).findByText('runner-weu-2', {}, T);
-    await user.click(within(rowOf(table, 'runner-weu-2')).getByRole('button', { name: 'Revoke' }));
+    await user.click(within(rowOf(table, 'runner-weu-2')).getByRole('button', { name: 'Revoke runner-weu-2' }));
     const dialog = await screen.findByRole('dialog');
     expect(dialog).toHaveTextContent('stays on the VM');
     expect(dialog).toHaveTextContent('c1b2f6a0');
@@ -102,7 +108,27 @@ describe('Settings › Restore runners', () => {
     await user.click(go);
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull(), T);
     await waitFor(() => expect(rowOf(table, 'runner-weu-2')).toHaveTextContent('Revoked'), T);
-    expect(within(rowOf(table, 'runner-weu-2')).getByRole('button', { name: 'Delete' })).toBeInTheDocument();
+    expect(within(rowOf(table, 'runner-weu-2')).getByRole('button', { name: 'Delete runner-weu-2' })).toBeInTheDocument();
+  });
+
+  it('warns when an online runner lacks an isolation prerequisite', async () => {
+    runners[0] = { ...runners[0], docker_userns: false, quota_ok: false };
+    runners.push({ ...runners[0], id: 'r-quota', name: 'runner-weu-4', docker_userns: true, quota_ok: false });
+    // offline: what it last reported says nothing about now
+    runners[1] = { ...runners[1], docker_userns: false };
+    await renderApp('/settings/restore-runners');
+    const table = await screen.findByRole('table', { name: 'Restore runners' }, T);
+    await within(table).findByText('runner-weu-1', { exact: true }, T);
+    const both = rowOf(table, 'runner-weu-1');
+    expect(both).toHaveTextContent('Docker without userns-remap');
+    expect(both).toHaveTextContent('disk quota not working');
+    expect(within(both).getByRole('link', { name: /userns-remap/ })).toHaveAttribute('href', expect.stringContaining('docs/install-runner.md#user-namespace-remapping'));
+    const quota = rowOf(table, 'runner-weu-4');
+    expect(quota).toHaveTextContent('disk quota not working');
+    expect(quota).not.toHaveTextContent('userns-remap');
+    expect(within(quota).getByRole('link', { name: /disk quota/ })).toHaveAttribute('href', expect.stringContaining('docs/install-runner.md#the-docker-data-root-on-xfs-with-pquota'));
+    expect(rowOf(table, 'runner-weu-2')).not.toHaveTextContent('userns-remap');
+    expect(rowOf(table, 'runner-weu-3')).not.toHaveTextContent('disk quota');
   });
 
   it('images approve validates the digest', async () => {
