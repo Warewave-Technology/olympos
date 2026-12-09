@@ -25,7 +25,8 @@ add a runner: **a runner holds production data, and Docker access on it is root.
 - Each test server gets **half the VM's memory** (at most 8 GiB, and within the runner's `cap_memory_bytes`),
   **half its CPUs**, and a disk of the test's estimate + 10%, at least 1 GiB (within the free disk and
   `cap_disk_bytes`). The estimate is the backup copy's size × 4 for PostgreSQL, × 3 for a logical ClickHouse
-  backup and × 1.5 for a native one. By default one test runs on a runner at a time (`restoreTests.perRunner` on the server).
+  backup and × 1.5 for a native one. By default one test runs on a runner at a time (`restoreTests.perRunner` on
+  the server); with more, they share that half of the memory and the CPUs.
 - The runner receives, per run, the database's **admin password**, sealed to a key that exists only in the
   runner's memory for that stream. For a native ClickHouse restore it also receives the CA of the ingest endpoint
   and the container gets a short-lived ingest credential. It never receives a storage credential.
@@ -36,7 +37,7 @@ Because of this, give the runner **a VM of its own that runs nothing else**, wit
 
 | | |
 |---|---|
-| **VM** | Linux, amd64 or arm64, with systemd. Ubuntu 24.04 or Debian 12 (`.deb`), Rocky or Alma 9 (`.rpm`). The runner refuses a server that asks for more than 75% of the VM's memory or CPUs (`limits.share`); Olympos asks for half of each per test. Size the VM so that half its memory holds your largest database comfortably. |
+| **VM** | Linux, amd64 or arm64, with systemd. Ubuntu 24.04 or Debian 12 (`.deb`), Rocky or Alma 9 (`.rpm`). The runner refuses a server that asks for more than 75% of the VM's memory or CPUs (`limits.share`); Olympos asks for half of each, shared by the tests the runner may run at once (`restoreTests.perRunner`). Size the VM so that half its memory holds your largest database comfortably. |
 | **Docker Engine** | Installed from your distribution or Docker's repository, with **user namespace remapping**: `"userns-remap": "default"` in `/etc/docker/daemon.json` ([how](#user-namespace-remapping)). Without it the runner refuses to start a server (`docker_not_isolated`): a container's root would be the VM's root. |
 | **XFS data root** | **Docker's data root (`/var/lib/docker`) on an XFS filesystem mounted with `pquota`.** The disk bound of a run is XFS project quotas that Docker applies: to the run's volume (the run's disk limit) and to the database container's writable layer (`limits.rootfsBytes`, 2 GiB by default). The containers' logs are bounded too (Docker's `local` driver, 3 files of 10 MB). Any other filesystem gives no bound, and the runner refuses to start a server (`docker_no_quota`). [Set it up once](#the-docker-data-root-on-xfs-with-pquota) before you start the runner. |
 | **`overlay2` storage driver** | Docker must use the `overlay2` graph driver on that XFS data root. The containerd image store (the `containerd-snapshotter` feature, on by default in some new installs) does not support `StorageOpt size`, so every database start fails there; turn it off with `"features": {"containerd-snapshotter": false}` in `/etc/docker/daemon.json` before Docker has data. Check it with `docker info --format '{{.Driver}}'`: it must print `overlay2` ([see below](#check-the-data-root)). |
@@ -247,7 +248,7 @@ change: `sudo systemctl restart olympos-runner`.
 | `dataDir` | path | `/var/lib/olympos-runner/runs` | Sockets, secrets and templates of the runs: small files, any filesystem. **Not** the volume of the data: that is in Docker's data root. The service may write only below `/var/lib/olympos-runner`. |
 | `identityDir` | path | `/var/lib/olympos-runner/identity` | Holds `identity.pem`. |
 | `dockerSocket` | path | `/var/run/docker.sock` | The Docker Engine API socket. |
-| `limits.share` | number, above 0 and at most 1 | `0.75` | The part of the VM's memory and CPUs one server may ask for. A start asking for more is refused (`invalid_request`). Olympos asks for half of each per test. |
+| `limits.share` | number, above 0 and at most 1 | `0.75` | The part of the VM's memory and CPUs one server may ask for. A start asking for more is refused (`invalid_request`). Olympos asks for half of each, divided by `restoreTests.perRunner`, so its test servers together stay within half the VM. |
 | `limits.rootfsBytes` | integer, above 0 | `2147483648` (2 GiB) | What a database container may write outside its volume (its writable layer: temporary files, anything the image writes to `/`). An XFS project quota on Docker's data root; a write past it fails with *No space left on device*. |
 | `ingest.host` | string | — | Where a restored **native** ClickHouse reaches Olympos's ingest endpoint: a host name (not an IP address). Set it together with `ingest.port`. |
 | `ingest.port` | integer, 1 to 65535 | — | The ingest endpoint's port (`9444` by default on the server). Not one of ClickHouse's own ports. |

@@ -1147,6 +1147,17 @@ func TestServerLimitsObeyCaps(t *testing.T) {
 	if err != nil || l.GetMemoryBytes() != 4*gib || l.GetNanoCpus() != 2e9 || l.GetDiskBytes() != 11*gib {
 		t.Fatalf("%+v %v", l, err)
 	}
+	// Ruling P26: two tests per runner share that half (the disk is each
+	// test's own estimate).
+	e.w.PerRunner = 2
+	if l, err := e.w.limits(ctx, r); err != nil || l.GetMemoryBytes() != 2*gib || l.GetNanoCpus() != 1e9 || l.GetDiskBytes() != 11*gib {
+		t.Fatalf("two per runner: %+v %v", l, err)
+	}
+	e.w.PerRunner = 0 // unset: one
+	if l, err := e.w.limits(ctx, r); err != nil || l.GetMemoryBytes() != 4*gib || l.GetNanoCpus() != 2e9 {
+		t.Fatalf("per runner unset: %+v %v", l, err)
+	}
+	e.w.PerRunner = 1
 	// A small backup still gets the server's own disk (found in the lab: a
 	// 10 KB dump's 48 KB quota left PostgreSQL unable to run initdb).
 	if l, err := e.w.limits(ctx, &testRun{runnerID: e.runner, estimate: 43584}); err != nil || l.GetDiskBytes() != gib {

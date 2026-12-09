@@ -1120,7 +1120,9 @@ func (w *TestWorker) startServer(ctx context.Context, r *testRun, image string, 
 
 // limits are a test server's limits (the global constraints): half the
 // runner's memory, at most 8 GiB and within its admin cap; half its CPUs;
-// the disk of the estimate + 10%, within its free disk and cap.
+// the disk of the estimate + 10%, within its free disk and cap. The half
+// of the memory and the CPUs is shared by the PerRunner tests a runner may
+// run at once (ruling P26).
 func (w *TestWorker) limits(ctx context.Context, r *testRun) (*pb.ServerLimits, error) {
 	var cpus int32
 	var memory, free int64
@@ -1129,7 +1131,8 @@ func (w *TestWorker) limits(ctx context.Context, r *testRun) (*pb.ServerLimits, 
 		FROM restore_runners WHERE id = $1`, r.runnerID).Scan(&cpus, &memory, &free, &capMem, &capDisk); err != nil {
 		return nil, err
 	}
-	mem := min(memory/2, 8<<30)
+	per := int64(max(w.PerRunner, 1))
+	mem := min(memory/2/per, 8<<30)
 	if capMem != nil && *capMem < mem {
 		mem = *capMem
 	}
@@ -1140,7 +1143,7 @@ func (w *TestWorker) limits(ctx context.Context, r *testRun) (*pb.ServerLimits, 
 	if free > 0 && disk > free {
 		disk = free
 	}
-	return &pb.ServerLimits{MemoryBytes: mem, NanoCpus: int64(cpus) * 500_000_000, DiskBytes: disk}, nil
+	return &pb.ServerLimits{MemoryBytes: mem, NanoCpus: int64(cpus) * 500_000_000 / per, DiskBytes: disk}, nil
 }
 
 // testSidecar is what a test reads of the copy's sidecar manifest.
