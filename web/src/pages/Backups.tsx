@@ -12,8 +12,7 @@ import { PageHead, RunBadge, TlsBadge } from '../ui/status';
 import { Select } from '../ui/Select';
 import { DataTable, type Column } from '../ui/DataTable';
 import { SelfBackupCard } from '../ui/SelfBackupCard';
-import { RestoreTestBadge, backupAge, restoreTestsPath } from '../ui/restoreTest';
-import { SpaLink } from '../ui/SpaLink';
+import { RestoreTestBadge, backupAge } from '../ui/restoreTest';
 import { TLSNameChanges } from '../ui/TLSNameChanges';
 import { BackupRunDialog } from '../ui/BackupRunDialog';
 import { GroupName, JobDestination, LastCopies, jobDestinationName } from '../ui/destinations';
@@ -328,9 +327,9 @@ function RestoreTestCell({ job: j }: { job: BackupJob }) {
         {last && (
           <>
             {' '}
-            <SpaLink href={restoreTestsPath(j.id)} className="small">
+            <Link to="/backups/restore-tests" search={{ job: j.id }} className="small">
               History
-            </SpaLink>
+            </Link>
           </>
         )}
       </>
@@ -343,9 +342,9 @@ function RestoreTestCell({ job: j }: { job: BackupJob }) {
   const sub = why || [dateTime(last.started_at ?? last.created_at), age && `backup ${age}`].filter(Boolean).join(' · ');
   return (
     <>
-      <SpaLink href={restoreTestsPath(j.id)}>
+      <Link to="/backups/restore-tests" search={{ job: j.id }}>
         <RestoreTestBadge run={last} />
-      </SpaLink>
+      </Link>
       <div className="muted small">{sub}</div>
     </>
   );
