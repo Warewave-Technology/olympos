@@ -40,6 +40,8 @@ type testFixture struct {
 	job     uuid.UUID
 	a, b    uuid.UUID // destinations
 	channel uuid.UUID
+	// objects, when set, makes the runs run inserts native ones.
+	objects *int
 }
 
 func newTestFixture(t *testing.T) *testFixture {
@@ -86,8 +88,8 @@ func (f *testFixture) run(ago time.Duration, status, trigger string, repairOf *u
 		dests = append(dests, c.dest)
 	}
 	started := time.Now().Add(-ago)
-	f.exec(`INSERT INTO backup_runs (id, job_id, trigger, status, started_at, finished_at, blob_path, sha256, bytes, repair_of, destination_ids)
-		VALUES ($1, $2, $3, $4, $5, $5, '', '', 1, $6, $7)`, id, f.job, trigger, status, started, repairOf, dests)
+	f.exec(`INSERT INTO backup_runs (id, job_id, trigger, status, started_at, finished_at, blob_path, sha256, bytes, repair_of, destination_ids, objects)
+		VALUES ($1, $2, $3, $4, $5, $5, '', '', 1, $6, $7, $8)`, id, f.job, trigger, status, started, repairOf, dests, f.objects)
 	for _, c := range copies {
 		blob := ""
 		if c.status == "succeeded" {
@@ -135,17 +137,34 @@ func TestPicksLatestRestorableCopy(t *testing.T) {
 	}
 }
 
-// With no restorable copy, a test is recorded as failed ("no backup to
-// test") and sends restore_test.failed, once.
+// With no restorable copy, a scheduled test is recorded as failed ("no
+// backup to test") and sends restore_test.failed, once; a manual one
+// (Run test now) records nothing and sends nothing (ruling P7).
 func TestNoBackupToTest(t *testing.T) {
 	f := newTestFixture(t)
 	ctx := context.Background()
 	f.run(2*time.Hour, "succeeded", "test", nil, testCopy{f.a, "succeeded", 5})
 	f.run(time.Hour, "failed", "schedule", nil, testCopy{f.a, "failed", 0})
-	var id uuid.UUID
+
 	err := store.Tx(ctx, f.db, func(tx pgx.Tx) error {
+		_, err := QueueTestRun(ctx, tx, f.job, TestTriggerManual, nil, nil)
+		return err
+	})
+	if !errors.Is(err, ErrNoBackupToTest) {
+		t.Fatalf("manual: %v", err)
+	}
+	var rowsN, eventsN int
+	f.scan(&rowsN, `SELECT count(*) FROM restore_test_runs`)
+	f.scan(&eventsN, `SELECT count(*) FROM outbox`)
+	if rowsN != 0 || eventsN != 0 {
+		t.Fatalf("manual: %d rows, %d events", rowsN, eventsN)
+	}
+
+	at := time.Date(2026, 12, 6, 4, 0, 0, 0, time.UTC)
+	var id uuid.UUID
+	err = store.Tx(ctx, f.db, func(tx pgx.Tx) error {
 		var err error
-		id, err = QueueTestRun(ctx, tx, f.job, "manual", nil, nil)
+		id, err = QueueTestRun(ctx, tx, f.job, TestTriggerSchedule, &at, nil)
 		return err
 	})
 	if err != nil {
@@ -159,7 +178,7 @@ func TestNoBackupToTest(t *testing.T) {
 	f.scan(&trigger, `SELECT trigger FROM restore_test_runs WHERE id = $1`, id)
 	f.scan(&finished, `SELECT finished_at FROM restore_test_runs WHERE id = $1`, id)
 	f.scan(&backupRun, `SELECT backup_run_id FROM restore_test_runs WHERE id = $1`, id)
-	if status != "failed" || msg != "no backup to test" || trigger != "manual" || finished == nil || backupRun != nil {
+	if status != "failed" || msg != "no backup to test" || trigger != "schedule" || finished == nil || backupRun != nil {
 		t.Fatalf("run: %s %q %s %v %v", status, msg, trigger, finished, backupRun)
 	}
 	rows, err := f.db.Query(ctx, `SELECT channel_id, payload FROM outbox WHERE event_type = $1`, notify.RestoreTestFailed)
@@ -232,5 +251,45 @@ func TestQueueTestRun(t *testing.T) {
 	})
 	if !errors.Is(err, ErrTestActive) {
 		t.Fatalf("a second active test: %v", err)
+	}
+}
+
+// A native incremental restores its whole chain: the estimate is the sum
+// of the chain's copies on the destination, not the incremental's alone.
+func TestNativeChainEstimate(t *testing.T) {
+	f := newTestFixture(t)
+	ctx := context.Background()
+	f.exec(`UPDATE targets SET engine = 'clickhouse'`)
+	objects := 3
+	f.objects = &objects
+	full := f.run(48*time.Hour, "succeeded", "schedule", nil, testCopy{f.a, "succeeded", 1000}, testCopy{f.b, "succeeded", 7})
+	incr := f.run(24*time.Hour, "succeeded", "schedule", nil, testCopy{f.a, "succeeded", 200})
+	cred := func(run uuid.UUID, read []string) {
+		scope, _ := json.Marshal(map[string]any{"write": run.String() + "/", "read": read})
+		f.exec(`INSERT INTO ingest_credentials (access_key, run_id, kind, scope, fingerprint, expires_at) VALUES ($1, $2, 'backup', $3, 'fp', now())`,
+			"AK"+run.String(), run, scope)
+	}
+	cred(full, []string{})
+	cred(incr, []string{full.String() + "/"})
+
+	src, n, err := latestRestorableCopy(ctx, f.db, f.job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if src.CopyRunID != incr || src.DestinationID != f.a || n != 1200 {
+		t.Fatalf("chain: %+v %d, want the incremental on a with 1000 + 200 bytes", src, n)
+	}
+	var id uuid.UUID
+	if err := store.Tx(ctx, f.db, func(tx pgx.Tx) error {
+		var err error
+		id, err = QueueTestRun(ctx, tx, f.job, TestTriggerManual, nil, nil)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var estimate int64
+	f.scan(&estimate, `SELECT estimate_bytes FROM restore_test_runs WHERE id = $1`, id)
+	if estimate != 1800 {
+		t.Fatalf("estimate = %d, want 1200 × 1.5", estimate)
 	}
 }

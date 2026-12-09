@@ -173,6 +173,9 @@ func (a *API) runTestNow(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, ErrTestActive):
 		httpx.Error(w, http.StatusConflict, "a restore test of this job is already queued or running")
 		return
+	case errors.Is(err, ErrNoBackupToTest):
+		httpx.Error(w, http.StatusConflict, ErrNoBackupToTest.Error())
+		return
 	case err != nil:
 		httpx.Internal(w, r, a.Log, err)
 		return
@@ -182,7 +185,7 @@ func (a *API) runTestNow(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, a.Log, err)
 		return
 	}
-	httpx.JSON(w, http.StatusAccepted, map[string]any{"run": run})
+	httpx.JSON(w, http.StatusAccepted, run)
 }
 
 // testFit says whether the job's latest backup fits on a restore runner,

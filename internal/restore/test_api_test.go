@@ -37,11 +37,10 @@ func TestRunTestNow(t *testing.T) {
 	if code := e.do(viewer, "POST", path, nil, nil); code != http.StatusForbidden {
 		t.Fatalf("viewer: %d", code)
 	}
-	var out struct{ Run restore.TestRun }
-	if code := e.do(op, "POST", path, nil, &out); code != http.StatusAccepted {
+	var r restore.TestRun
+	if code := e.do(op, "POST", path, nil, &r); code != http.StatusAccepted {
 		t.Fatalf("run: %d %s", code, e.bodies[len(e.bodies)-1])
 	}
-	r := out.Run
 	if r.Status != "queued" || r.Trigger != "manual" || r.JobID != job || r.BackupRunID == nil || *r.BackupRunID != e.pgRun ||
 		r.DestinationID == nil || *r.DestinationID != e.dest || r.TriggeredBy == nil {
 		t.Fatalf("queued run: %+v", r)
@@ -66,6 +65,27 @@ func TestRunTestNow(t *testing.T) {
 	}
 	if code := e.do(e.login("eve", "operator@env=stage"), "POST", path, nil, nil); code != http.StatusNotFound {
 		t.Fatalf("operator of another cluster: %d", code)
+	}
+
+	// Ruling P7: a job without a restorable backup answers 409 at once,
+	// with no run and no event, however often it is asked.
+	failedRun := e.run(e.target(e.prod, "orders-pg-2", "postgresql", ""), "failed", "manual", "zip", nil)
+	var empty uuid.UUID
+	e.scan(&empty, `SELECT job_id FROM backup_runs WHERE id = $1`, failedRun)
+	e.exec(`UPDATE backup_jobs SET restore_test = $2 WHERE id = $1`, empty, testOption)
+	for i := 0; i < 2; i++ {
+		eb = errBody{}
+		if code := e.do(op, "POST", "/api/v1/backup/jobs/"+empty.String()+"/restore-test/run", nil, &eb); code != http.StatusConflict ||
+			eb.Error != "no backup to test" {
+			t.Fatalf("no backup: %d %+v", code, eb)
+		}
+	}
+	var runs, events, acts2 int
+	e.scan(&runs, `SELECT count(*) FROM restore_test_runs WHERE job_id = $1`, empty)
+	e.scan(&events, `SELECT count(*) FROM outbox WHERE event_type LIKE 'restore_test.%'`)
+	e.scan(&acts2, `SELECT count(*) FROM activity_log WHERE action = 'restore_test.run_now' AND details->>'job_id' = $1`, empty.String())
+	if runs != 0 || events != 0 || acts2 != 0 {
+		t.Fatalf("no backup: %d runs, %d events, %d activity entries", runs, events, acts2)
 	}
 }
 

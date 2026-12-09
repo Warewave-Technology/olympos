@@ -17,6 +17,7 @@ import (
 	"github.com/Warewave-Technology/olympos/internal/backup"
 	"github.com/Warewave-Technology/olympos/internal/secrets"
 	"github.com/Warewave-Technology/olympos/internal/server"
+	"github.com/Warewave-Technology/olympos/internal/store"
 )
 
 const canaryPW = "Canary-Stored-Pw-4b7e19"
@@ -1281,5 +1282,87 @@ func TestOptionOffCancelsQueued(t *testing.T) {
 	}
 	if c := lastChanged(t, a, id); len(c) != 1 || c[0] != "enabled" {
 		t.Fatalf("changed when already off: %v", c)
+	}
+}
+
+// The restore test's schedule restarts with the job's: re-enabling the job
+// or its target coming back does not turn the time in between into missed
+// tests.
+func TestRestoreTestScheduleResets(t *testing.T) {
+	a := newAPI(t)
+	e, ctx := a.e, context.Background()
+	op := e.Login(e.Principal("ada", "Member", "operator@env=prod"))
+	id := restoreTestJob(t, a, op)
+	path := "/api/v1/backup/jobs/" + id
+	if code := op.Do("PATCH", path, map[string]any{"restore_test": map[string]any{}, "enabled": true}, nil); code != http.StatusOK {
+		t.Fatalf("on: %d", code)
+	}
+	old := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	age := func(what string) {
+		t.Helper()
+		var last *time.Time
+		if err := e.DB.QueryRow(ctx, `SELECT (restore_test->>'last_scheduled_for')::timestamptz FROM backup_jobs WHERE id = $1`, id).Scan(&last); err != nil {
+			t.Fatal(err)
+		}
+		if last == nil || time.Since(*last) > time.Minute {
+			t.Fatalf("%s: restore_test.last_scheduled_for = %v, want about now", what, last)
+		}
+	}
+	setOld := func(sets string) {
+		t.Helper()
+		if _, err := e.DB.Exec(ctx, `UPDATE backup_jobs SET restore_test = jsonb_set(restore_test, '{last_scheduled_for}', to_jsonb($2::timestamptz)), `+sets+
+			` WHERE id = $1`, id, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// A PATCH that does not reset the job's schedule keeps the test's.
+	setOld("enabled = true")
+	if code := op.Do("PATCH", path, map[string]any{"enabled": true, "retention": map[string]int{"daily": 3}}, nil); code != http.StatusOK {
+		t.Fatalf("patch: %d", code)
+	}
+	var kept time.Time
+	if err := e.DB.QueryRow(ctx, `SELECT (restore_test->>'last_scheduled_for')::timestamptz FROM backup_jobs WHERE id = $1`, id).Scan(&kept); err != nil ||
+		!kept.Equal(old) {
+		t.Fatalf("kept: %v %v", kept, err)
+	}
+
+	// Re-enabling the job.
+	setOld("enabled = false")
+	if code := op.Do("PATCH", path, map[string]any{"enabled": true}, nil); code != http.StatusOK {
+		t.Fatalf("re-enable: %d", code)
+	}
+	age("re-enabled")
+
+	// Re-enabling it with a new option of the same schedule.
+	setOld("enabled = false")
+	if code := op.Do("PATCH", path, map[string]any{"enabled": true, "restore_test": map[string]any{"max_duration_seconds": 7200}}, nil); code != http.StatusOK {
+		t.Fatalf("re-enable with an option: %d", code)
+	}
+	age("re-enabled with a new option")
+
+	// The target comes back.
+	setOld("paused_reason = '" + backup.PausedTargetGone + "'")
+	if err := store.Tx(ctx, e.DB, func(tx pgxTx) error {
+		return backup.OnTargetUpsert(ctx, tx, a.prod.ClusterID, pbTarget(a.prod.TargetID))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	age("unpaused")
+	// A job without the option stays without it.
+	if code := op.Do("PATCH", path, map[string]any{"restore_test": nil}, nil); code != http.StatusOK {
+		t.Fatalf("off: %d", code)
+	}
+	if _, err := e.DB.Exec(ctx, `UPDATE backup_jobs SET paused_reason = $2 WHERE id = $1`, id, backup.PausedTargetGone); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Tx(ctx, e.DB, func(tx pgxTx) error {
+		return backup.OnTargetUpsert(ctx, tx, a.prod.ClusterID, pbTarget(a.prod.TargetID))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var null bool
+	if err := e.DB.QueryRow(ctx, `SELECT restore_test IS NULL FROM backup_jobs WHERE id = $1`, id).Scan(&null); err != nil || !null {
+		t.Fatalf("an unpaused job without the option: null %v %v", null, err)
 	}
 }

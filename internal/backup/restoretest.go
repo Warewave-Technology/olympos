@@ -313,3 +313,19 @@ func CancelQueuedTestsTx(ctx context.Context, tx store.Querier, jobID uuid.UUID,
 
 // HumanBytes formats a size in binary units ("1.5 GiB"), as events show it.
 func HumanBytes(n int64) string { return humanBytes(n) }
+
+// NativeChainBytes is the size of what a restore of the native copy src
+// reads: the sum of the succeeded copies on src's destination of every run
+// of its chain (the full and the incrementals up to the copy's run), as
+// the native restore resolves the chain (restoreChain), from the database
+// only. A chain that does not resolve wraps ErrNativeChain.
+func NativeChainBytes(ctx context.Context, q store.Querier, src *RestoreSource) (int64, error) {
+	runs, _, err := restoreChain(ctx, q, src)
+	if err != nil {
+		return 0, err
+	}
+	var n int64
+	err = q.QueryRow(ctx, `SELECT COALESCE(sum(bytes), 0)::bigint FROM backup_run_copies
+		WHERE run_id = ANY($1) AND destination_id = $2 AND status = 'succeeded'`, runs, src.DestinationID).Scan(&n)
+	return n, err
+}

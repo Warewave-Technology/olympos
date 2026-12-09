@@ -636,6 +636,12 @@ func (a *API) patchJob(w http.ResponseWriter, r *http.Request) {
 	// Restart the schedule from now when it is (re)enabled or changed, so
 	// time while disabled is not reported as missed.
 	resetSchedule := enabled && (!j.Enabled || cron != j.Cron || tz != j.Timezone)
+	// The restore test's schedule restarts with the job's: the time the job
+	// was disabled is not a run of missed tests either.
+	if resetSchedule && rtChanged && rt != nil {
+		now := a.now()
+		rt.LastScheduledFor = &now
+	}
 	retB, _ := json.Marshal(ret)
 	clusterID := j.Target.ClusterID
 	err := store.Tx(ctx, a.DB, func(tx pgx.Tx) error {
@@ -651,7 +657,9 @@ func (a *API) patchJob(w http.ResponseWriter, r *http.Request) {
 			timezone = $6, retention = $7, enabled = $8, notify_channel_id = $9,
 			last_scheduled_for = CASE WHEN $10 THEN now() ELSE last_scheduled_for END,
 			notify_on_success = COALESCE($11, notify_on_success), target_rpo = make_interval(secs => $13),
-			restore_test = CASE WHEN $15 THEN $14::jsonb ELSE restore_test END WHERE id = $1`,
+			restore_test = CASE WHEN $15 THEN $14::jsonb
+				WHEN $10 AND jsonb_typeof(restore_test) = 'object' THEN jsonb_set(restore_test, '{last_scheduled_for}', to_jsonb(now()))
+				ELSE restore_test END WHERE id = $1`,
 			j.ID, credID, dest, opts, cron, tz, retB, enabled, notifyCh, resetSchedule, in.NotifyOnSuccess, group, rpo, rt.stored(), rtChanged); err != nil {
 			return err
 		}

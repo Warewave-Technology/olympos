@@ -38,8 +38,11 @@ const latestCandidates = 50
 // Focus 5): the latest original run, succeeded or partial, that has a
 // succeeded copy, a repair's copy included, chosen as the run's restore
 // guide offers it by default (backup.FindRestoreSource). A dry run or a
-// failed run never counts. It also returns the copy's size, the base of the
-// disk estimate. ErrNoBackupToTest when there is none.
+// failed run never counts. It also returns the size a restore of the copy
+// reads, the base of the disk estimate: the copy's, or for a native copy
+// the sum of its chain's copies on that destination (an incremental
+// restores its full and every incremental before it). ErrNoBackupToTest
+// when there is none.
 func latestRestorableCopy(ctx context.Context, q store.Querier, jobID uuid.UUID) (*backup.RestoreSource, int64, error) {
 	rows, err := q.Query(ctx, `SELECT id FROM backup_runs WHERE job_id = $1 AND repair_of IS NULL AND trigger <> 'test'
 		AND status IN ('succeeded', 'partial') ORDER BY COALESCE(started_at, created_at) DESC, created_at DESC LIMIT $2`, jobID, latestCandidates)
@@ -66,6 +69,22 @@ func latestRestorableCopy(ctx context.Context, q store.Querier, jobID uuid.UUID)
 		}
 		if err != nil {
 			return nil, 0, err
+		}
+		native, err := copyIsNative(ctx, q, src.RunID)
+		if err != nil {
+			return nil, 0, err
+		}
+		if native {
+			n, err := backup.NativeChainBytes(ctx, q, src)
+			if err == nil {
+				return src, n, nil
+			}
+			// A chain that does not resolve fails the test when it
+			// restores, with that reason; until then the copy's own size
+			// stands for it.
+			if !errors.Is(err, backup.ErrNativeChain) {
+				return nil, 0, err
+			}
 		}
 		// A run from before destination groups has no copy row: its own
 		// size is the copy's.
@@ -104,9 +123,11 @@ func copyIsNative(ctx context.Context, q store.Querier, runID uuid.UUID) (bool, 
 
 // QueueTestRun queues a restore test of the job, in the caller's
 // transaction (the scheduler's or Run test now's). It records the copy the
-// test restores and the disk estimate. With no copy to test, the run is
-// recorded as failed ("no backup to test") and restore_test.failed is sent.
-// A job with an active test is ErrTestActive. by is who asked (nil for the
+// test restores and the disk estimate. With no copy to test, a scheduled
+// test is recorded as failed ("no backup to test") and restore_test.failed
+// is sent; a manual one records nothing and returns ErrNoBackupToTest (Run
+// test now answers at once, and repeated clicks page no channel). A job
+// with an active test is ErrTestActive. by is who asked (nil for the
 // scheduler); scheduledFor is the activation of a scheduled test.
 func QueueTestRun(ctx context.Context, q store.Querier, jobID uuid.UUID, trigger string, scheduledFor *time.Time, by *uuid.UUID) (uuid.UUID, error) {
 	var engine, cluster, ns, svc string
@@ -117,6 +138,9 @@ func QueueTestRun(ctx context.Context, q store.Querier, jobID uuid.UUID, trigger
 		return uuid.Nil, store.NotFound(err)
 	}
 	src, copyBytes, err := latestRestorableCopy(ctx, q, jobID)
+	if errors.Is(err, ErrNoBackupToTest) && trigger == TestTriggerManual {
+		return uuid.Nil, ErrNoBackupToTest
+	}
 	if errors.Is(err, ErrNoBackupToTest) {
 		var id uuid.UUID
 		if err := q.QueryRow(ctx, `INSERT INTO restore_test_runs (job_id, scheduled_for, trigger, triggered_by, status, error, finished_at)

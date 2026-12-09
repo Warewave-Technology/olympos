@@ -484,7 +484,7 @@ paths:
         "200": {description: Job, content: {application/json: {schema: {$ref: "#/components/schemas/BackupJob"}}}}
     patch:
       tags: [backups]
-      summary: Partial update. target_id cannot change. A new credential replaces (and deletes) the old one. Enabling or changing the schedule restarts it from now. engine_options replaces the whole object and is checked like on create (a native ClickHouse job needs the ingest endpoint); a PATCH without engine_options does not re-check the stored ones. restore_test turns restore tests on, changes them or turns them off (null, which cancels a queued test in the same transaction); turning them on or changing their cron or time zone restarts their schedule from now.
+      summary: Partial update. target_id cannot change. A new credential replaces (and deletes) the old one. Enabling or changing the schedule restarts it from now. engine_options replaces the whole object and is checked like on create (a native ClickHouse job needs the ingest endpoint); a PATCH without engine_options does not re-check the stored ones. restore_test turns restore tests on, changes them or turns them off (null, which cancels a queued test in the same transaction); turning them on or changing their cron or time zone restarts their schedule from now, and so does a reset of the job's own schedule (enabling it, changing its cron or time zone, or its target coming back).
       requestBody: {content: {application/json: {schema: {$ref: "#/components/schemas/BackupJobInput"}}}}
       responses:
         "200": {description: Updated, content: {application/json: {schema: {$ref: "#/components/schemas/BackupJob"}}}}
@@ -513,15 +513,13 @@ paths:
       summary: >-
         Run test now (docs/design/restore-tests.md): queue a restore test of the job, with operate on its cluster, as the
         scheduler queues one. The test restores the job's latest original run that has a succeeded copy (a repair's copy
-        included; a dry run never counts). With no such backup the run is recorded as failed (no backup to test) and
-        restore_test.failed is sent. Activity: restore_test.run_now.
+        included; a dry run never counts). Its disk estimate is that copy's size (for a native ClickHouse incremental, the
+        size of its whole chain on that destination) × the engine's factor. Activity: restore_test.run_now.
       responses:
-        "202":
-          description: Queued, or failed with no backup to test
-          content: {application/json: {schema: {type: object, properties: {run: {$ref: "#/components/schemas/RestoreTestRun"}}}}}
+        "202": {description: Queued, content: {application/json: {schema: {$ref: "#/components/schemas/RestoreTestRun"}}}}
         "403": {description: Read but not operate on the job's cluster}
         "404": {description: Missing, deleted, or outside read scope}
-        "409": {description: "Restore tests are off for this job (restore_test is null), or a test of it is already queued, starting or running"}
+        "409": {description: "Restore tests are off for this job (restore_test is null); a test of it is already queued, starting or running; or the job has no backup to test (error: \"no backup to test\"), in which case nothing is recorded and no event is sent. Only a scheduled test without a backup is recorded as failed and sends restore_test.failed."}
   /backup/jobs/{id}/restore-test/fit:
     parameters: [{$ref: "#/components/parameters/id"}]
     get:
@@ -2881,7 +2879,7 @@ components:
         runner_name: {type: string, description: "The runner it ran on; kept when the runner is removed"}
         image: {type: string, description: "The image it ran, by digest (set when it starts)"}
         server_version: {type: string}
-        estimate_bytes: {type: integer, description: "The disk estimate: the copy's size × 4 (PostgreSQL), × 3 (ClickHouse logical), × 1.5 (ClickHouse native)"}
+        estimate_bytes: {type: integer, description: "The disk estimate: the copy's size × 4 (PostgreSQL), × 3 (ClickHouse logical), × 1.5 (ClickHouse native, whose size is that of the copy's whole chain on its destination: the full and every incremental up to it)"}
         started_at: {type: [string, "null"], format: date-time}
         finished_at: {type: [string, "null"], format: date-time}
         progress: {type: [object, "null"]}
