@@ -103,11 +103,9 @@ type Runs struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
-	mu      sync.Mutex
-	runs    map[string]*run
-	gen     uint64 // +1 per Hello: one per stream
-	listSeq uint64
-	gotList bool // a ReconcileList came on the current stream
+	mu   sync.Mutex
+	runs map[string]*run
+	gen  uint64 // +1 per Hello: one per stream
 
 	// The quota self-test (runs_host.go): its result once known, the
 	// attempt in progress (closed when it ends), and when the last attempt
@@ -168,14 +166,13 @@ func (r *Runs) dockerCtx(ctx context.Context) (context.Context, context.CancelFu
 	return context.WithTimeout(ctx, dockerTimeout)
 }
 
-// Hello starts a new stream: the reconcile state resets, as the server's
-// seq counter does. It reports Docker, the quota self-test's result so far
+// Hello starts a new stream: a new generation, whose ReconcileList seqs
+// start again, as the server's seq counter does. It reports Docker, the quota self-test's result so far
 // (false while it runs: Hello never waits for it, and starts it if it is
 // due) and the runs this runner has.
 func (r *Runs) Hello(ctx context.Context) (*pb.RunnerHello, error) {
 	r.mu.Lock()
 	r.gen++
-	r.gotList, r.listSeq = false, 0
 	r.mu.Unlock()
 	h := &pb.RunnerHello{Arch: runtime.GOARCH, Cpus: int32(runtime.NumCPU())}
 	ictx, cancel := r.dockerCtx(ctx)
@@ -562,7 +559,6 @@ func (r *Runs) reconcile(l *pb.ReconcileList, send func(*pb.RunnerMessage) error
 		keep[id] = true
 	}
 	r.mu.Lock()
-	r.gotList, r.listSeq = true, l.Seq
 	gen := r.gen
 	for id, rn := range r.runs {
 		if keep[id] || rn.gen == gen && rn.seq > l.Seq {
@@ -577,6 +573,8 @@ func (r *Runs) reconcile(l *pb.ReconcileList, send func(*pb.RunnerMessage) error
 
 // sweep removes the labelled containers and volumes and the run dirs of
 // runs that are neither in memory nor in the list, and adopts listed ones.
+// It runs only from reconcile, for a ReconcileList the server sent: that
+// is what guarantees that nothing is removed before a list arrives.
 func (r *Runs) sweep(gen uint64, keep map[string]bool, send func(*pb.RunnerMessage) error) {
 	r.sweepMu.Lock()
 	defer r.sweepMu.Unlock()
