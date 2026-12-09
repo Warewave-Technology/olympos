@@ -42,6 +42,9 @@ type Executor struct {
 	// PerCluster the max running backup runs and restores together per
 	// cluster, across replicas (backup.perClusterConcurrency, default 2).
 	Global, PerCluster int
+	// Slots is the server's restore limit, shared with restore tests; nil
+	// means a limiter of Global slots of its own.
+	Slots *Slots
 	// Poll is the idle wait between claims (default 5 s).
 	Poll time.Duration
 	// Heartbeat writes progress at least this often (default 30 s); a
@@ -129,15 +132,16 @@ func (x *Executor) Run(ctx context.Context) {
 	if poll <= 0 {
 		poll = 5 * time.Second
 	}
-	sem := make(chan struct{}, global)
-	done := make(chan struct{}, global)
+	slots := x.Slots
+	if slots == nil {
+		slots = NewSlots(global)
+	}
+	// wake tells the loop that a restore ended: a limit that held a request
+	// back may be free now.
+	wake := make(chan struct{}, 1)
+	var wg sync.WaitGroup
+	defer wg.Wait()
 	var lastReap time.Time
-	inflight := 0
-	defer func() {
-		for ; inflight > 0; inflight-- {
-			<-done
-		}
-	}()
 	for {
 		if time.Since(lastReap) > time.Minute {
 			lastReap = time.Now()
@@ -145,34 +149,36 @@ func (x *Executor) Run(ctx context.Context) {
 				x.Log.Error("reap stale restores", "err", err.Error())
 			}
 		}
-		select {
-		case <-ctx.Done():
+		release, err := slots.AcquireRequest(ctx)
+		if err != nil {
 			return
-		case <-done:
-			inflight--
-			continue
-		case sem <- struct{}{}:
 		}
 		id, err := x.Claim(ctx)
 		if err != nil && ctx.Err() == nil {
 			x.Log.Error("claim restore request", "err", err.Error())
 		}
 		if id == uuid.Nil {
-			<-sem
+			release()
 			select {
 			case <-ctx.Done():
 				return
-			case <-done:
-				inflight--
+			case <-wake:
 			case <-time.After(poll):
 			}
 			continue
 		}
-		inflight++
 		// On the list of restores in flight before the next reap.
 		x.track(id)
+		wg.Add(1)
 		go func() {
-			defer func() { <-sem; done <- struct{}{} }()
+			defer func() {
+				release()
+				wg.Done()
+				select {
+				case wake <- struct{}{}:
+				default:
+				}
+			}()
 			x.Execute(ctx, id)
 		}()
 	}

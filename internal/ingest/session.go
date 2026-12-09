@@ -370,6 +370,18 @@ func (r *Registry) openRuns() int {
 	return n
 }
 
+// Free is how many more sessions may be opened now: maxRuns less the open
+// and the opening ones, never negative. Expired sessions do not count.
+func (r *Registry) Free() int {
+	n := r.openRuns()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if f := r.maxRuns - n - r.opening; f > 0 {
+		return f
+	}
+	return 0
+}
+
 func (r *Registry) countStop(reason string) {
 	if f := r.onStop.Load(); f != nil {
 		(*f)(reason)

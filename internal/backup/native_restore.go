@@ -237,7 +237,7 @@ func CheckNativeRestore(ctx context.Context, q store.Querier, r blob.Reader, eng
 		nativeUserChecks.Unlock()
 	}()
 	var out *NativeRestoreCheck
-	err := withNativeRestore(ctx, nativeAPICheckSlots, true, q, r, eng, cfg, src, databases, log, func(n *NativeRestore) error {
+	_, err := withNativeRestore(ctx, nativeAPICheckSlots, true, false, q, r, eng, cfg, src, databases, log, func(n *NativeRestore) error {
 		if n != nil {
 			out = &NativeRestoreCheck{Databases: n.Databases, Objects: n.Objects, RefusedDatabases: n.RefusedDatabases}
 		}
@@ -263,14 +263,24 @@ func CheckNativeRestore(ctx context.Context, q store.Querier, r blob.Reader, eng
 // verification error it cut is logged at Debug).
 func WithNativeRestore(ctx context.Context, q store.Querier, r blob.Reader, eng NativeRestoreEngine, cfg NativeRestoreConfig,
 	src *RestoreSource, databases []string, log *slog.Logger, use func(*NativeRestore) error) error {
-	return withNativeRestore(ctx, nativeExecutorSlots, false, q, r, eng, cfg, src, databases, log, use)
+	_, err := withNativeRestore(ctx, nativeExecutorSlots, false, false, q, r, eng, cfg, src, databases, log, use)
+	return err
+}
+
+// TryWithNativeRestore is WithNativeRestore that does not wait for the
+// executor's slot: when another check holds it, nothing runs and ok is
+// false. A restore test uses it, so a test never holds up a restore's
+// check. ok is true when the check ran (err is then as WithNativeRestore's).
+func TryWithNativeRestore(ctx context.Context, q store.Querier, r blob.Reader, eng NativeRestoreEngine, cfg NativeRestoreConfig,
+	src *RestoreSource, databases []string, log *slog.Logger, use func(*NativeRestore) error) (ok bool, err error) {
+	return withNativeRestore(ctx, nativeExecutorSlots, false, true, q, r, eng, cfg, src, databases, log, use)
 }
 
 // withNativeRestore is WithNativeRestore on slots; waitCounts: the check's
 // limit (nativeCheckTimeout) runs from the start, the wait for a slot
 // included, not from when it holds one.
-func withNativeRestore(parent context.Context, slots chan struct{}, waitCounts bool, q store.Querier, r blob.Reader, eng NativeRestoreEngine,
-	cfg NativeRestoreConfig, src *RestoreSource, databases []string, log *slog.Logger, use func(*NativeRestore) error) error {
+func withNativeRestore(parent context.Context, slots chan struct{}, waitCounts, try bool, q store.Querier, r blob.Reader, eng NativeRestoreEngine,
+	cfg NativeRestoreConfig, src *RestoreSource, databases []string, log *slog.Logger, use func(*NativeRestore) error) (ran bool, _ error) {
 	if log == nil {
 		log = slog.Default()
 	}
@@ -282,13 +292,22 @@ func withNativeRestore(parent context.Context, slots chan struct{}, waitCounts b
 	defer cancel()
 	timedOut := false
 	err := func() error {
-		select {
-		case slots <- struct{}{}:
-			defer func() { <-slots }()
-		case <-ctx.Done():
-			timedOut = errors.Is(ctx.Err(), context.DeadlineExceeded)
-			return ctx.Err()
+		if try {
+			select {
+			case slots <- struct{}{}:
+			default:
+				return nil
+			}
+		} else {
+			select {
+			case slots <- struct{}{}:
+			case <-ctx.Done():
+				timedOut = errors.Is(ctx.Err(), context.DeadlineExceeded)
+				return ctx.Err()
+			}
 		}
+		ran = true
+		defer func() { <-slots }()
 		ctx := ctx
 		if !waitCounts {
 			var cancel context.CancelFunc
@@ -303,9 +322,9 @@ func withNativeRestore(parent context.Context, slots chan struct{}, waitCounts b
 		// The check's own limit, not its caller's end.
 		log.Warn("native restore: a check took longer than its limit", "copy_run_id", src.CopyRunID, "limit", limit.String(),
 			"err", err.Error())
-		return fmt.Errorf("%w: it took longer than %s; check again, or restore a run with a shorter chain", ErrNativeCheckLimit, limit)
+		return ran, fmt.Errorf("%w: it took longer than %s; check again, or restore a run with a shorter chain", ErrNativeCheckLimit, limit)
 	}
-	return err
+	return ran, err
 }
 
 // checkNativeChain is withNativeRestore once it holds a slot.
