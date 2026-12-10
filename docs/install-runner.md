@@ -189,6 +189,7 @@ verify it like the server's ([Verifying releases](install.md#verifying-releases)
 release without it, build it from a checkout of that version with
 `OLYMPOS_PACKAGE_RUNNER=1 ./scripts/package.sh <version> <arch>` (for example
 `OLYMPOS_PACKAGE_RUNNER=1 ./scripts/package.sh 0.7.0 amd64`), which writes the same files to `dist/`.
+`OLYMPOS_PACKAGE_RUNNER=only` builds the runner's files alone, without the server's.
 
 Install it, then run the command Olympos showed:
 
