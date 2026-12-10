@@ -316,12 +316,15 @@ func newToken() (token, hash string, err error) {
 	return token, gateway.HashToken(token), nil
 }
 
-// debVersion is the version in the runner package's file name: nfpm's
-// (no leading v; a pre-release after a tilde).
+// debVersion is the version in the runner .deb's name as the release
+// publishes it: no leading v, and a pre-release after a dot. nfpm names
+// the file x.y.z~pre (the version inside the package keeps the tilde, so
+// that a pre-release sorts first), but GitHub turns "~" in asset names
+// into ".", and the release workflow renames the files that way first.
 func debVersion(v string) string {
 	v = strings.TrimPrefix(v, "v")
 	if base, pre, ok := strings.Cut(v, "-"); ok {
-		return base + "~" + pre
+		return base + "." + pre
 	}
 	return v
 }

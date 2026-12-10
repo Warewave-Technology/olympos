@@ -206,10 +206,14 @@ A token that expired, or that you did not copy, is replaced with **New install c
 
 **Releases carry the runner package from the next release on**: `olympos-runner_<version>-1_<arch>.deb`, an
 `.rpm` and a tarball, next to the server's packages. Download it from the release of the version your server runs,
-verify it like the server's ([Verifying releases](install.md#verifying-releases)) and copy it to the VM. For a
-release without it, build it from a checkout of that version with
+verify it like the server's ([Verifying releases](install.md#verifying-releases)) and copy it to the VM. A release
+candidate's packages have a dot where its tag has a hyphen: v0.7.0-rc.2 publishes
+`olympos-runner_0.7.0.rc.2-1_amd64.deb` and `olympos-runner-0.7.0.rc.2-1.x86_64.rpm`, and the tarball keeps the
+tag's version (`olympos-runner_0.7.0-rc.2_linux_amd64.tar.gz`). The install command names the `.deb` that way. For
+a release without it, build it from a checkout of that version with
 `OLYMPOS_PACKAGE_RUNNER=1 ./scripts/package.sh <version> <arch>` (for example
-`OLYMPOS_PACKAGE_RUNNER=1 ./scripts/package.sh 0.7.0 amd64`), which writes the same files to `dist/`.
+`OLYMPOS_PACKAGE_RUNNER=1 ./scripts/package.sh 0.7.0 amd64`), which writes the same files to `dist/` (a
+pre-release's with a `~` where the release has the dot: install it by that name).
 `OLYMPOS_PACKAGE_RUNNER=only` builds the runner's files alone, without the server's.
 
 Install it, then run the command Olympos showed:
