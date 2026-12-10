@@ -271,8 +271,10 @@ func sameHost(a, b string) bool {
 // claim ended, and releases it, so that the runner may renew at once. Only
 // the stream's own claim is cleared: this replica's, with the stream's
 // peer. A newer stream's claim (another replica's, or another connection's)
-// stays. A replica that stops without this (a crash) leaves its claim to
-// lapse after ClaimStaleAfter.
+// stays. A replica that stops ends its runner streams before it closes its
+// database (Gateway.EndRunnerStreams), so this runs for each of them; one
+// that is killed or crashes, or loses its database first, leaves the
+// claim to lapse after ClaimStaleAfter.
 func (s *Service) disconnected(ctx context.Context, runnerID uuid.UUID, peer string) {
 	if _, err := s.DB.Exec(ctx, `UPDATE restore_runners SET stream_replica = NULL, stream_seen_at = NULL
 		WHERE id = $1 AND stream_replica = $2 AND stream_peer = $3`, runnerID, s.replicaID(), peer); err != nil {

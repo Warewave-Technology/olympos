@@ -598,7 +598,8 @@ database's user, so they are removed with a one-off container from the same imag
      - a table that cannot be read fails the test.
    - **Not testable on this image.** A missing extension or locale is a warning, not a failure, for example
      `CREATE EXTENSION postgis` or `LC_COLLATE 'tr_TR.UTF-8'` on the official image. The test is marked
-     *partly tested*, names what was missing, and suggests approving an image that has it.
+     *partly tested*, says that the image lacks an extension or a locale, and suggests approving an image that
+     has it; the result names what was missing.
    - **What was left out** is listed and does not fail the test: views of a logical ClickHouse backup, and
      objects outside the native allowlist. A test whose restore left out every table fails.
 6. **Remove.** `StopServer` goes out, and the run waits up to 10 minutes for `ServerRemoved`.

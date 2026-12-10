@@ -591,9 +591,59 @@ func Run(cfgPath string) error {
 			_ = ingestSrv.Close()
 		}
 	}
-	gs.GracefulStop()
-	wg.Wait()
-	return nil
+	workersDone := make(chan struct{})
+	go func() { wg.Wait(); close(workersDone) }()
+	stopServing(log, workersDone, d.Gateway, gs, defaultShutdownWaits)
+	return nil // the database closes now (deferred)
+}
+
+// shutdownWaits bound the steps of stopServing.
+type shutdownWaits struct{ workers, runners, grpc time.Duration }
+
+// defaultShutdownWaits keep a stop, after the HTTP listeners, within about
+// 25 seconds: inside Kubernetes' default grace period of 30 seconds when
+// the HTTP shutdown is quick, as it usually is. A restore test's worker
+// waits up to 5 seconds for its test server's removal once stopped.
+var defaultShutdownWaits = shutdownWaits{workers: 15 * time.Second, runners: 6 * time.Second, grpc: 4 * time.Second}
+
+// stopServing stops the workers and the gateway, in this order, once the
+// HTTP listeners are shut and ctx is done:
+//
+//  1. The workers finish (workersDone), for up to w.workers: a restore
+//     test's worker removes its test server over the runner's stream, so
+//     the streams stay until then.
+//  2. The runner streams end (Gateway.EndRunnerStreams), for up to
+//     w.runners: each stream's end releases the runner's claim while the
+//     database is still open, so the runner connects to another server, or
+//     renews, at once. New runner streams are refused from then on.
+//  3. The gRPC server stops gracefully, for up to w.grpc, then at once: an
+//     agent's or a probe's stream never ends on its own either.
+//
+// The caller closes the database after it returns.
+func stopServing(log *slog.Logger, workersDone <-chan struct{}, runners interface{ EndRunnerStreams(context.Context) error },
+	gs interface {
+		GracefulStop()
+		Stop()
+	}, w shutdownWaits) {
+	select {
+	case <-workersDone:
+	case <-time.After(w.workers):
+		log.Warn("workers still running at shutdown; stopping anyway", "waited", w.workers.String())
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), w.runners)
+	if err := runners.EndRunnerStreams(ctx); err != nil {
+		log.Warn("runner streams not all ended at shutdown; their claims lapse on their own", "waited", w.runners.String())
+	}
+	cancel()
+	stopped := make(chan struct{})
+	go func() { gs.GracefulStop(); close(stopped) }()
+	select {
+	case <-stopped:
+	case <-time.After(w.grpc):
+		log.Info("gateway streams still open at shutdown; closing them", "waited", w.grpc.String())
+		gs.Stop()
+		<-stopped
+	}
 }
 
 // startIngest revokes the ingest credentials the last process left open

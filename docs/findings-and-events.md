@@ -413,7 +413,7 @@ Overrides and opt-in:
 - **Restore test events** go to the job's own channel when it has one, like its backup events. Besides the
   message fields, the stored event carries `job_id` and `restore_test_run_id`, `reason` for a failure or a partly
   tested pass, and `partly_tested: true` for the latter. The reason is the error's
-  [safe reason](restore.md#events): Olympos's own sentences, pg_restore's own words and the SQLSTATE, never the
+  [safe reason](restore.md#events): Olympos's own sentences, pg_restore's own words and the SQLSTATE when there is one, never the
   test server's message or quoted text. They never carry the test server's passwords.
 - **Per-scenario channel.** A synthetic scenario can name a channel and a critical channel for its
   `synthetic.failing`, `synthetic.critical` and `synthetic.recovered` (*Alerting* in the editor). Without

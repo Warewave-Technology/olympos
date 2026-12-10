@@ -538,8 +538,8 @@ version line (`line`), the default first; the wizard's image choice reads it.
    needs a runner connected to the same Olympos server, with no pending cleanup, fewer than
    `restoreTests.perRunner` tests (default 1), and room for the test's disk. Of those runners, the test goes to
    the one with the fewest tests running, then to the one that got a test least recently (each Olympos server
-   keeps its own turn); the free disk a runner reports only rules it out, so a runner never draws tests by
-   reporting more. A test still queued after `restoreTests.startWindow` (default 2
+   keeps its own turn); the free disk a runner reports only rules it out, so a runner cannot draw tests by what
+   it reports; one that ends tests sooner is free sooner. A test still queued after `restoreTests.startWindow` (default 2
    hours) fails with *did not start* and the reason.
 3. **The runner starts a server** of the backup's engine and version line, with no network. The server gets the
    disk estimate + 10%, at least 1 GiB, within the runner's free disk and `cap_disk_bytes`; half the runner's
@@ -715,8 +715,10 @@ raised. So the safe reason keeps Olympos's own sentences as they are (*took long
 out of disk: …*, *nothing in shop could be tested: none of its 4 tables was read*). Of another system's error it
 keeps only pg_restore's own words before the server's message, a ClickHouse client's code, and the SQLSTATE when
 the error names one, never quoted text. For example, *the restore failed for shop: pg_restore: error: COPY failed
-for table*. An error with nothing of these is *the restore failed; the full error is in the test's result*. The
-whole error stays in the test's result, which readers of the job's cluster see.
+for table*. A partly tested reason is Olympos's own sentence, such as *partly tested: shop: an extension or locale
+the image lacks; approve an image that has it (Settings › Restore runners)*: the extension's or locale's name is
+in the result, not in the reason. An error with nothing of these is *the restore failed; the full error is in the
+test's result*. The whole error stays in the test's result, which readers of the job's cluster see.
 
 The activity log records *Run test now* (`restore_test.run_now`), every change of a job's option
 (`backup.job.updated`), and every removal that failed or was abandoned (`restore_test.cleanup_failed`,

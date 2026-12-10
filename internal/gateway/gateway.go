@@ -97,6 +97,8 @@ type Gateway struct {
 	probeSeqNum uint64
 	// runners holds the one Connect stream of each runner on this replica.
 	runners map[uuid.UUID]*runnerSession
+	// runnersClosed: EndRunnerStreams ran, new runner streams are refused.
+	runnersClosed bool
 	// runnerPing and runnerReconcile pace each runner stream (tests
 	// shorten them).
 	runnerPing, runnerReconcile time.Duration

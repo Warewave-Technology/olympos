@@ -91,7 +91,11 @@ All notable changes to this project are documented here. The format follows
   the v0.7 security review). Before, the copy could renew the certificate from another host, which ended the
   runner's stream and refused the runner from then on, without an alert. While a stream of the runner holds it,
   `RenewCert` is now refused from every host: the runner closes its stream before it renews and connects again
-  with the new certificate, and a stream's end releases the runner. A certificate that is neither the runner's
+  with the new certificate, and a stream's end releases the runner. A server that stops ends its runner streams,
+  after its restore tests removed their servers and before it closes its database, so their runners connect
+  elsewhere, or renew, at once, and closes the gateway's other streams (agents, probes) after 4 seconds. Before,
+  a stop waited for the gateway's streams until the server was killed, and the runners for their claims to
+  lapse. A certificate that is neither the runner's
   current one nor its previous one (what the real runner holds after a copy renewed while it was offline) is
   refused from any host. Both refusals are recorded in the activity log and send
   `restore_runner.duplicate_connection`, throttled with the second connections, whose title is now
@@ -126,9 +130,12 @@ All notable changes to this project are documented here. The format follows
   server's message can quote a row of the backup, such as a value a `COPY` could not parse or the text a function
   called by a `CHECK` constraint raised, and it reached `restore_test.failed`, the backups report and the server
   log. These now carry the error's safe reason: Olympos's own sentences as they are, and of another system's
-  error only pg_restore's own words before the server's message, a ClickHouse client's code and the SQLSTATE,
-  never quoted text; anything else is *the restore failed; the full error is in the test's result*. The whole
-  error stays in the test's result, for readers of the job's cluster
+  error only pg_restore's own words before the server's message (from its error line, never the context it prints
+  before it), a ClickHouse client's code and the SQLSTATE when there is one, never quoted text; anything else is
+  *the restore failed; the full error is in the test's result*. A partly tested reason is Olympos's own sentence,
+  such as *shop: an extension or locale the image lacks; approve an image that has it (Settings › Restore
+  runners)*; the extension's name is in the result. The whole error stays in the test's result, for readers of
+  the job's cluster
   ([Restore tests › Events](docs/restore.md#events)). A restore request's own error is unchanged.
 - The restore runners' activity rows (`restore_runner.*`, `restore_runner_image.*`) are shown only to admins of
   scope `all`, like *Settings › Restore runners* (#182, finding 11 of the v0.7 security review). Before, every

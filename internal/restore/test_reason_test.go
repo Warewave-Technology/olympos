@@ -162,3 +162,129 @@ func TestFailedEventCarriesSafeReason(t *testing.T) {
 		t.Errorf("the server log holds the row value, or not the safe reason:\n%s", logs)
 	}
 }
+
+// pg_restore's output, as Olympos keeps it (its "pg_restore: " lines), for
+// a COPY that failed, an extension the image lacks and one the test user
+// may not create. Captured on 2026-12-10 from pg_restore 16.16 of the
+// pinned PostgreSQL 16 image, with -v: it prints its context ("while
+// PROCESSING TOC:", "from TOC entry …") before the error. Olympos does not
+// pass -v, and pg_restore 16 and 17 then print only the error line; an
+// output cut by the 8 KiB tail can start at the TOC entry line.
+const (
+	capturedCopyFailed = "pg_restore failed: exit status 1: pg_restore: while PROCESSING TOC:\n" +
+		"pg_restore: from TOC entry 3411; 0 16388 TABLE DATA cards postgres\n" +
+		"pg_restore: error: COPY failed for table \"cards\": ERROR:  card 4111111111111111 rejected"
+	capturedNoExtension = "pg_restore failed: exit status 1: pg_restore: while PROCESSING TOC:\n" +
+		"pg_restore: from TOC entry 2; 3079 16394 EXTENSION postgis (no owner)\n" +
+		"pg_restore: error: could not execute query: ERROR:  extension \"postgis\" is not available"
+	capturedNoSuperuser = "pg_restore failed: exit status 1: pg_restore: while PROCESSING TOC:\n" +
+		"pg_restore: from TOC entry 2; 3079 16399 EXTENSION postgres_fdw (no owner)\n" +
+		"pg_restore: error: could not execute query: ERROR:  permission denied to create extension \"postgres_fdw\""
+)
+
+// The reason is pg_restore's error line, never its context: "while
+// PROCESSING TOC:" says nothing, and a TOC entry names a table and its
+// owner unquoted.
+func TestSafeReasonSkipsPgRestoreContext(t *testing.T) {
+	const copyReason = "the restore failed for shop: pg_restore: error: COPY failed for table"
+	cut := strings.SplitN(capturedCopyFailed, "\n", 2)[1]
+	for in, want := range map[string]string{
+		"the restore failed for shop: " + capturedCopyFailed: copyReason,
+		// The 8 KiB tail cut the head: the TOC entry line comes first.
+		"the restore failed for shop: pg_restore failed: exit status 1: " + cut: copyReason,
+		// Only the context: nothing of it is kept.
+		"the restore failed for shop: pg_restore failed: exit status 1: pg_restore: from TOC entry 3411; 0 16388 TABLE DATA cards postgres": "the restore failed for shop",
+		"the restore failed: pg_restore failed: exit status 1: pg_restore: while PROCESSING TOC:":                                           "the restore failed",
+		// Olympos's own first line stays first.
+		diskFullSentence(3<<30, "postgresql", false) + "\nthe restore failed for shop: " + capturedCopyFailed: diskFullSentence(3<<30, "postgresql", false),
+	} {
+		got := SafeReason(in)
+		if got != want {
+			t.Errorf("SafeReason(%q)\n got %q\nwant %q", in, got, want)
+		}
+		for _, leak := range []string{"PROCESSING", "TOC entry", "TABLE DATA", "cards", "4111111111111111", "postgres "} {
+			if strings.Contains(got, leak) {
+				t.Errorf("SafeReason(%q) = %q holds %q", in, got, leak)
+			}
+		}
+	}
+}
+
+// What a restore stopped on is pg_restore's error line in the test's own
+// error too, and in the reason of restore_test.failed.
+func TestRestoreErrorIsPgRestoresErrorLine(t *testing.T) {
+	e := newWorkerEnv(t)
+	e.backupOf([]byte("pg-dump-bytes"), "", "shop")
+	e.engine.itemError = capturedCopyFailed
+	run := e.queue()
+	e.claimAndRun(run)
+	st, _, msg, _ := e.status(run)
+	const own = "the restore failed for shop: pg_restore failed: exit status 1: pg_restore: error: COPY failed for table \"cards\": " +
+		"ERROR:  card 4111111111111111 rejected"
+	if st != "failed" || msg != own {
+		t.Fatalf("%s %q, want failed with\n%q", st, msg, own)
+	}
+	var reason string
+	e.scan(&reason, `SELECT payload->>'reason' FROM outbox WHERE idempotency_key = $1`, notify.RestoreTestFailed+":"+run.String())
+	if want := "the restore failed for shop: pg_restore: error: COPY failed for table"; reason != want {
+		t.Errorf("event reason %q, want %q", reason, want)
+	}
+
+	// A database of which nothing could be tested says what stopped it:
+	// the error line, with the extension, in the test's own error.
+	e = newWorkerEnv(t)
+	e.backupOf([]byte("pg-dump-bytes"), "", "shop")
+	e.engine.itemError, e.engine.check = capturedNoExtension, "missing"
+	run = e.queue()
+	e.claimAndRun(run)
+	st, _, msg, _ = e.status(run)
+	if st != "failed" || !strings.HasPrefix(msg, "nothing in shop could be tested: pg_restore failed: exit status 1: pg_restore: error: "+
+		"could not execute query: ERROR:  extension \"postgis\" is not available; approve an image") {
+		t.Fatalf("%s %q", st, msg)
+	}
+}
+
+// Minor 6 of the final review: a partly tested reason is Olympos's own
+// sentence, which the safe reason keeps whole: what the image lacks, or
+// that the test user may not create an extension, and what to do. The
+// server's message, with the extension's name, stays in the result.
+func TestPartlyTestedReasonIsOwnSentence(t *testing.T) {
+	for _, c := range []struct{ name, itemError, want string }{
+		{"an extension the image lacks", capturedNoExtension,
+			"partly tested: shop: an extension or locale the image lacks; approve an image that has it (Settings › Restore runners)"},
+		{"an extension the test user may not create", capturedNoSuperuser,
+			"partly tested: shop: the test user may not create an extension; turn on as_superuser (Test as superuser) in the job's " +
+				"restore test option to test it"},
+		{"a locale the image lacks", `pg_restore failed: exit status 1: pg_restore: error: could not execute query: ERROR:  invalid locale name: "tr_TR.UTF-8"`,
+			"partly tested: shop: an extension or locale the image lacks; approve an image that has it (Settings › Restore runners)"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newWorkerEnv(t)
+			e.backupOf([]byte("pg-dump-bytes"), "", "shop")
+			e.engine.itemError = c.itemError
+			run := e.queue()
+			e.claimAndRun(run)
+			st, _, reason, partly := e.status(run)
+			if st != "succeeded" || !partly || reason != c.want {
+				t.Fatalf("%s partly=%v\n got %q\nwant %q", st, partly, reason, c.want)
+			}
+			if got := SafeReason(reason); got != reason {
+				t.Errorf("SafeReason(%q) = %q, want it whole", reason, got)
+			}
+			res := e.resultOf(run)
+			if len(res.Items) != 1 || !strings.Contains(res.Items[0].Error, strings.SplitN(c.itemError, "ERROR:  ", 2)[1]) {
+				t.Errorf("the result lost the server's message: %+v", res.Items)
+			}
+		})
+	}
+	// A restore error of its own (no database) has the sentence alone.
+	e := newWorkerEnv(t)
+	e.backupOf([]byte("pg-dump-bytes"), "", "shop")
+	e.engine.restoreErr = "pg_restore failed: exit status 1: pg_restore: error: could not execute query: ERROR:  extension \"postgis\" is not available"
+	run := e.queue()
+	e.claimAndRun(run)
+	const want = "partly tested: an extension or locale the image lacks; approve an image that has it (Settings › Restore runners)"
+	if st, _, reason, partly := e.status(run); st != "succeeded" || !partly || reason != want || SafeReason(reason) != reason {
+		t.Fatalf("%s partly=%v %q", st, partly, reason)
+	}
+}

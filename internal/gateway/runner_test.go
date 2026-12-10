@@ -1398,3 +1398,54 @@ func TestRunnerRenewWhenOffline(t *testing.T) {
 		t.Fatalf("%d events and %d rows, want none", n, len(rows))
 	}
 }
+
+// A server that stops ends its runner streams before it closes its
+// database (EndRunnerStreams): each stream's end releases the runner's
+// claim, so the runner may connect to another replica, or renew, at once
+// rather than after the claim lapses. A runner stream never ends on its
+// own, so without this GracefulStop waits for it until the process is
+// killed. Meanwhile a new stream is refused, as Unavailable.
+func TestEndRunnerStreamsReleasesClaims(t *testing.T) {
+	e := start(t)
+	e.runnerService(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	id, cert := e.enrolledRunner(t)
+	r, err := connectRunner(t, ctx, e.dialRunner(t, cert))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitRunner(t, e.gw, id)
+	if c := e.claim(t, id); !strings.HasPrefix(c, "replica-a|127.0.0.1:") {
+		t.Fatalf("claim %q", c)
+	}
+
+	ectx, ecancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer ecancel()
+	if err := e.gw.EndRunnerStreams(ectx); err != nil {
+		t.Fatalf("EndRunnerStreams: %v", err)
+	}
+	// Released by the time it returns: the database may close next.
+	if c := e.claim(t, id); c != "" {
+		t.Fatalf("claim %q after the runner streams ended, want none", c)
+	}
+	if e.gw.RunnerConnected(id) {
+		t.Fatal("the runner still counts as connected")
+	}
+	if err := r.ended(t); err == nil {
+		t.Fatal("the stream did not end")
+	}
+	err = refusedRunner(t, e.dialRunner(t, cert))
+	wantCode(t, "Connect while the server stops", err, codes.Unavailable)
+	if c := e.claim(t, id); c != "" {
+		t.Fatalf("claim %q after a refused stream, want none", c)
+	}
+
+	stopped := make(chan struct{})
+	go func() { e.srv.GracefulStop(); close(stopped) }()
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("GracefulStop still waits after the runner streams ended")
+	}
+}

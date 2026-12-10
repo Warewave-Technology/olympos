@@ -53,6 +53,10 @@ var ownReasons = []struct {
 	{reason(`[^:;]+: \d+ (?:relations not checked|tables not read|tables are not on the test server)`), true},
 	{reason(`turn on as_superuser \(Test as superuser\)`), true},
 	{reason(`approve an image that has it`), true},
+	// notTestableSentence, with the database's name in a partly tested
+	// reason.
+	{reason(`(?:[^:;]+: )?an extension or locale the image lacks`), true},
+	{reason(`(?:[^:;]+: )?the test user may not create an extension`), true},
 	// The restore.
 	{reason(`the restore failed: the backup's object `), true},
 	{reason(`the restore failed for [^:;]+`), false},
@@ -129,7 +133,8 @@ var sqlStateClasses = []string{"00", "01", "02", "03", "08", "09", "0A", "0B", "
 var superuserSuffix = " (the test user is not a superuser: " + notTestableHint(notTestableSuperuser) + ")"
 
 // SafeReason is the part of a restore test's error (or of its partly
-// tested reason) that may leave the test's result: the first line, cut
+// tested reason) that may leave the test's result: the first line (of
+// pg_restore's output its error line, never its context: errorLine), cut
 // where a server's own text starts (ERROR:, FATAL:, PANIC:,
 // DB::Exception:), whose "; "-separated parts are kept only when they are
 // Olympos's own sentences (ownReasons), with pg_restore's own words and a
@@ -138,7 +143,7 @@ var superuserSuffix = " (the test user is not a superuser: " + notTestableHint(n
 // text ("…", '…', `…`) is never kept. With nothing kept, it is
 // safeReasonFallback.
 func SafeReason(msg string) string {
-	line := strings.TrimSpace(firstLine(msg))
+	line := strings.TrimSpace(errorLine(msg))
 	if line == "" {
 		return ""
 	}

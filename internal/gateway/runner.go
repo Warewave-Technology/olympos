@@ -166,6 +166,9 @@ type runnerSession struct {
 	publicKey []byte
 	ctx       context.Context
 	cancel    context.CancelFunc
+	// ended is closed once the stream is unregistered, after the
+	// Disconnected hook released its claim (EndRunnerStreams waits for it).
+	ended chan struct{}
 
 	sendMu sync.Mutex
 	stream pb.RunnerGateway_ConnectServer
@@ -504,6 +507,35 @@ func (g *Gateway) DisconnectRunner(runnerID uuid.UUID) {
 	}
 }
 
+// EndRunnerStreams ends every runner stream on this replica, for a server
+// that stops, and refuses new ones from then on (Unavailable): a runner
+// stream never ends on its own, so GracefulStop would wait for it until the
+// process is killed. Each stream's end runs the Disconnected hook, which
+// releases the runner's claim while the database is still open, so that
+// the runner may connect to another replica, or renew, at once rather than
+// after the claim lapses. It returns once every stream has ended, or with
+// ctx's error.
+func (g *Gateway) EndRunnerStreams(ctx context.Context) error {
+	g.mu.Lock()
+	g.runnersClosed = true
+	ss := make([]*runnerSession, 0, len(g.runners))
+	for _, s := range g.runners {
+		ss = append(ss, s)
+	}
+	g.mu.Unlock()
+	for _, s := range ss {
+		s.cancel()
+	}
+	for _, s := range ss {
+		select {
+		case <-s.ended:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
 // RunnerConnected reports whether the runner has a ready stream on this
 // replica: StartRunnerServer, StopRunnerServer and DialRunner work here
 // only when true.
@@ -551,7 +583,7 @@ func (g *Gateway) runnerConnect(stream pb.RunnerGateway_ConnectServer) error {
 	ctx, cancel := context.WithCancel(stream.Context())
 	defer cancel()
 	s := &runnerSession{runnerID: runnerID, serial: pki.SerialHex(cert.SerialNumber), peer: peer, publicKey: bytes.Clone(hello.HpkePublicKey),
-		ctx: ctx, cancel: cancel, stream: stream, seqLock: make(chan struct{}, 1), pending: map[string]*pendingTunnel{}}
+		ctx: ctx, cancel: cancel, ended: make(chan struct{}), stream: stream, seqLock: make(chan struct{}, 1), pending: map[string]*pendingTunnel{}}
 
 	// The stream attaches as a probe stream does: register it, not ready
 	// (DisconnectRunner sees it, StartRunnerServer and DialRunner do not);
@@ -560,12 +592,18 @@ func (g *Gateway) runnerConnect(stream pb.RunnerGateway_ConnectServer) error {
 	// second stream is refused and the first one kept: a copied
 	// certificate cannot take over a runner that is online.
 	g.mu.Lock()
+	if g.runnersClosed {
+		g.mu.Unlock()
+		return status.Error(codes.Unavailable, "the server is stopping")
+	}
 	if old := g.runners[runnerID]; old != nil {
 		g.mu.Unlock()
 		return g.refuseRunner(stream.Context(), runnerID, RefusedSecondStream, peer, old.peer)
 	}
 	g.runners[runnerID] = s
 	g.mu.Unlock()
+	// Closed last, after the deferred release below.
+	defer close(s.ended)
 	// claimed: the Connected hook succeeded, and the stream holds the
 	// runner until Disconnected releases it.
 	claimed := false

@@ -361,7 +361,9 @@ the runner already holds the backup that carries them).
   probes. A runner has **one stream**: a second `Connect` is refused and the first kept, so a copied
   certificate cannot take over a runner that is online. This holds across server instances, through the
   database: a stream claims its runner's row and refreshes it with its traffic, and a claim that nobody
-  refreshed for 35 seconds can be taken over; a stream that ends releases its claim. **While a stream holds
+  refreshed for 35 seconds can be taken over; a stream that ends releases its claim, and a server instance
+  that stops ends its runner streams before it closes its database, so only one that is killed or crashes
+  leaves a claim to lapse. **While a stream holds
   the claim, the certificate is not renewed**, from any host: the runner closes its stream before it renews
   and connects again with the new certificate, so a copy cannot make its own certificate the current one and
   push an online runner out. The rule does not depend on the peer's address, which a load balancer may
@@ -467,7 +469,8 @@ identity alone (a stolen `identity.pem`):
   tests by what it reports**: Olympos places a test by its own bookings, on the runner with the fewest
   tests running, then on the one placed least recently, and the free disk a runner reports only rules it out
   (finding 9 of the v0.7 security review). So a compromised runner can **refuse or slow tests** (fail them,
-  report no room, or hold them until they time out), but cannot draw them: it gets its turn, like any runner.
+  report no room, or hold them until they time out). It cannot draw tests by what it reports; one that ends
+  tests sooner is free sooner, so it gets the next one sooner, as any fast runner does.
   A restore test's
   **result is only as trustworthy as the runner that reports it**. A compromised runner can report a
   restore that never happened, or hide one that failed. Treat a runner as part of the trust zone of your
@@ -496,8 +499,8 @@ identity alone (a stolen `identity.pem`):
 - **A test's error stays with the test.** A test server's message can quote restored rows (a value a `COPY`
   could not parse, the text a function raised). `restore_test.failed`, a partly tested `restore_test.succeeded`,
   the backups report and the server log carry only the error's safe reason: Olympos's own sentences,
-  pg_restore's own words before the server's message, a ClickHouse client's code and the SQLSTATE, never quoted
-  text ([Restore tests › Events](restore.md#events), finding 5 of the v0.7 security review). The whole error is
+  pg_restore's own words before the server's message, a ClickHouse client's code and the SQLSTATE when there is
+  one, never quoted text ([Restore tests › Events](restore.md#events), finding 5 of the v0.7 security review). The whole error is
   in the test's result, for readers of the job's cluster, who may read its backups anyway.
 - **The record of data on a runner is kept.** The down migration of `restore_test_runs` (00044) is refused while a
   test is starting or running or a cleanup is pending or abandoned, and that of the runners (00043) while a

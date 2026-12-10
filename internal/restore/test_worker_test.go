@@ -754,8 +754,12 @@ func TestPartlyTested(t *testing.T) {
 	run := e.queue()
 	e.claimAndRun(run)
 	st, _, msg, partly := e.status(run)
-	if st != "succeeded" || !partly || !strings.Contains(msg, "postgis.control") {
+	if st != "succeeded" || !partly || !strings.Contains(msg, "the image lacks") {
 		t.Fatalf("%s partly=%v %q", st, partly, msg)
+	}
+	// The reason is Olympos's sentence; the control file is in the result.
+	if res := e.resultOf(run); len(res.Items) != 1 || !strings.Contains(res.Items[0].Error, "postgis.control") {
+		t.Fatalf("items %+v", res.Items)
 	}
 	if len(e.engine.checks) != 1 {
 		t.Fatalf("the checks did not run on what was restored: %v", e.engine.checks)
@@ -1612,7 +1616,7 @@ func TestNotTestableAsSuperuser(t *testing.T) {
 	run := e.queue()
 	e.claimAndRun(run)
 	st, _, reason, partly := e.status(run)
-	if st != "succeeded" || !partly || !strings.Contains(reason, "postgis") {
+	if st != "succeeded" || !partly || !strings.Contains(reason, "as_superuser") {
 		t.Fatalf("%s %v %q", st, partly, reason)
 	}
 	var res backup.RestoreResult
@@ -1621,6 +1625,10 @@ func TestNotTestableAsSuperuser(t *testing.T) {
 	_ = json.Unmarshal(raw, &res)
 	if !strings.Contains(strings.Join(res.Notes, " "), "as_superuser") {
 		t.Fatalf("notes %v", res.Notes)
+	}
+	// The reason is Olympos's sentence; the extension is in the result.
+	if len(res.Items) != 1 || !strings.Contains(res.Items[0].Error, "postgis") {
+		t.Fatalf("items %+v", res.Items)
 	}
 }
 

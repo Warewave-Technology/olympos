@@ -66,6 +66,46 @@ func firstLine(s string) string {
 	return s
 }
 
+// errorLine is the line of an error that says what failed: its first
+// line, unless pg_restore's words there are its context, "pg_restore:
+// while PROCESSING TOC:" or "pg_restore: from TOC entry <n>; <oids> <desc>
+// <name> <owner>". pg_restore prints those before its error with -v, which
+// Olympos does not pass; an output cut by its 8 KiB tail can still start
+// at a TOC entry. Then it is what the first line says before pg_restore's
+// words, followed by the first "pg_restore: error:" line (fatal: for
+// pg_restore 13 and 14), or by nothing when there is none. A context line
+// is never taken: a TOC entry names a table and its owner unquoted.
+func errorLine(s string) string {
+	first, rest, _ := strings.Cut(s, "\n")
+	i := strings.Index(first, "pg_restore: ")
+	if i < 0 || !pgRestoreContext.MatchString(first[i:]) {
+		return first
+	}
+	head := first[:i]
+	for _, l := range strings.Split(rest, "\n") {
+		if j := pgRestoreError.FindStringIndex(l); j != nil {
+			return head + l[j[0]:]
+		}
+	}
+	return strings.TrimRight(head, ": ")
+}
+
+var (
+	pgRestoreContext = regexp.MustCompile(`^pg_restore: (?:while [A-Z]+(?: TOC)?:|from TOC entry )`)
+	pgRestoreError   = regexp.MustCompile(`pg_restore: (?:error|fatal): `)
+)
+
+// notTestableSentence is Olympos's own sentence for what a test server
+// could not test (k), and what to do. A partly tested reason uses it, not
+// the server's message: SafeReason keeps it whole. The message, with the
+// extension's or locale's name, stays in the result.
+func notTestableSentence(k notTestable) string {
+	if k == notTestableSuperuser {
+		return "the test user may not create an extension; " + notTestableHint(k)
+	}
+	return "an extension or locale the image lacks; " + notTestableHint(k)
+}
+
 // checkRestored runs the checks of what the restore left in res (merged
 // and scrubbed already; restoreErr is the restore's own error, scrubbed)
 // and returns the test's verdict: msg why it failed ("" when it passed),
@@ -112,10 +152,16 @@ func (w *TestWorker) checkRestored(ctx context.Context, r *testRun, restorer bac
 		}
 		return superuserHint(msg, r)
 	}
+	// line takes what failed from an item's error: for PostgreSQL,
+	// pg_restore's error line (errorLine).
+	line := firstLine
+	if r.engine == "postgresql" {
+		line = errorLine
+	}
 	if restoreErr != "" {
 		if k := notTestableKind(restoreErr); k != testable {
 			kinds[k] = true
-			partial = append(partial, firstLine(restoreErr))
+			partial = append(partial, notTestableSentence(k))
 		} else {
 			failures = append(failures, hint(restoreErr))
 			hard = true
@@ -127,11 +173,11 @@ func (w *TestWorker) checkRestored(ctx context.Context, r *testRun, restorer bac
 		}
 		if k := notTestableKind(it.Error); k != testable {
 			kinds[k] = true
-			stopped[it.Name], stopMsg[it.Name] = k, firstLine(it.Error)
-			partial = append(partial, it.Name+": "+firstLine(it.Error))
+			stopped[it.Name], stopMsg[it.Name] = k, line(it.Error)
+			partial = append(partial, it.Name+": "+notTestableSentence(k))
 		} else {
 			failed[it.Name] = true
-			failures = append(failures, hint("the restore failed for "+it.Name+": "+firstLine(it.Error)))
+			failures = append(failures, hint("the restore failed for "+it.Name+": "+line(it.Error)))
 		}
 	}
 
