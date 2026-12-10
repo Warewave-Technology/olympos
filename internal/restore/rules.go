@@ -124,6 +124,10 @@ func CheckDatabases(engine string, selected, inBackup []string) ([]string, strin
 	return out, ""
 }
 
+// notSuperuserCheckNote is CheckReport's note for a PostgreSQL credential
+// that is not a superuser.
+const notSuperuserCheckNote = "The credential is not a superuser: owners, privileges and globals (roles) are not restored (pg_restore --no-owner --no-privileges)"
+
 // CheckReport applies the open-time (and start-time) checks to what the
 // target's inspector found: no selected database may exist with user
 // objects in it (an existing empty one is restored into), and a Vault must
@@ -169,7 +173,7 @@ func CheckReport(engine string, databases []string, r *TargetReport) (map[string
 		notes = append(notes, "Exist on the target without user objects and are restored into: "+strings.Join(empty, ", "))
 	}
 	if engine == "postgresql" && !r.Superuser {
-		notes = append(notes, "The credential is not a superuser: owners, privileges and globals (roles) are not restored (pg_restore --no-owner --no-privileges)")
+		notes = append(notes, notSuperuserCheckNote)
 	}
 	return f, notes
 }

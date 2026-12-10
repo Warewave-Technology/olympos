@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -1059,6 +1060,12 @@ func (w *TestWorker) perform(ctx context.Context, r *testRun, pw *progressWriter
 	}
 	if len(fields) > 0 {
 		return fail("the test server cannot take this restore: " + describeFields(fields))
+	}
+	if !superuser {
+		// The check's note is about a restore request's credential: a test
+		// as the test user says it with nonSuperuserNote, and the restore's
+		// own note says what that left out.
+		notes = slices.DeleteFunc(notes, func(n string) bool { return n == notSuperuserCheckNote })
 	}
 	o.res.Notes = append(o.res.Notes, notes...)
 	raw, err := json.Marshal(opts)

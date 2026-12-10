@@ -614,6 +614,11 @@ func TestPostgresNonSuperuserByDefault(t *testing.T) {
 	if n := countNote(e.resultOf(run).Notes, nonSuperuserNote); n != 1 {
 		t.Fatalf("the non-superuser note appears %d times: %v", n, e.resultOf(run).Notes)
 	}
+	// The open-time check's note about a restore request's credential is
+	// not repeated: nonSuperuserNote and the restore's own note say it.
+	if n := countNote(e.resultOf(run).Notes, notSuperuserCheckNote); n != 0 {
+		t.Fatalf("the check's not-a-superuser note is in a test's result: %v", e.resultOf(run).Notes)
+	}
 }
 
 func countNote(notes []string, want string) int {
