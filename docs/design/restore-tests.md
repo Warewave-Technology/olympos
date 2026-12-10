@@ -219,7 +219,8 @@ design, decided while building it:
 5. ***Backups › Jobs* has no *Status* column.** A paused or disabled job says so in *Next run*, where its next run
    would be; *Last run* keeps the last result. *Schedule* shows the cron, its readable form and the time zone on
    up to three lines, *Est. monthly* the transfer with its cost under it (the cost column went), and the actions sit in two
-   rows, so that the table fits a laptop and every job's monthly figures show at every width.
+   rows, so that the table fits a laptop and every job's monthly figures show at every width. The owner approved this layout
+   on 2026-12-10.
 6. **The lab runs the tests on an installed runner (M14).** `TestM14RestoreTests` needs an OrbStack machine
    (`E2E_RUNNER_MACHINE`; it skips without one), outside kind, with Docker (`userns-remap`) and its data root on
    XFS with `pquota`. `test/e2e/runner.sh` installs the runner's `.deb` there, built with
