@@ -1,11 +1,13 @@
 import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
-import { readFileSync } from 'node:fs';
 
 // The Go server (a copy of deploy/dev/config.yaml) serves /api and /auth.
 const backend = process.env.OLYMPOS_BACKEND ?? 'http://127.0.0.1:18080';
 
-const version = (JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as { version: string }).version;
+// The footer of the login page shows the version the server was built with. The release build
+// (scripts/package.sh, deploy/docker/server.Dockerfile) passes OLYMPOS_VERSION as the same v-prefixed
+// value it links into the server (v0.7.0). Any other build is not a release: it says "dev".
+const version = process.env.OLYMPOS_VERSION || 'dev';
 
 export default defineConfig({
   plugins: [react()],

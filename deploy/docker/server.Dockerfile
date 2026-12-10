@@ -8,10 +8,12 @@
 ARG PG_VERSIONS="13 14 15 16 17"
 
 FROM --platform=$BUILDPLATFORM node:22-bookworm-slim AS web
+ARG VERSION=dev
 WORKDIR /web
 RUN corepack enable
 COPY web/ ./
-RUN if [ -f package.json ]; then pnpm install --frozen-lockfile && pnpm build; else mkdir -p dist; fi
+# The login page footer shows the same version the server is linked with below.
+RUN if [ -f package.json ]; then pnpm install --frozen-lockfile && OLYMPOS_VERSION=$VERSION pnpm build; else mkdir -p dist; fi
 
 FROM --platform=$BUILDPLATFORM golang:1.27 AS build
 ARG TARGETOS TARGETARCH VERSION=dev

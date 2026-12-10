@@ -17,7 +17,8 @@ if [ "${OLYMPOS_PACKAGE_RUNNER:-}" != only ]; then
 # The web UI is embedded in the binary (web/embed.go): build it first. A
 # package without it serves a blank page (CHANGELOG 0.4.1). This replaces
 # the committed placeholder web/dist/index.html; do not commit the result.
-(cd web && pnpm install --frozen-lockfile && pnpm build)
+# OLYMPOS_VERSION is the version the login page footer shows (the server's, with its v).
+(cd web && pnpm install --frozen-lockfile && OLYMPOS_VERSION="v$version" pnpm build)
 assets=$(grep -o '"/assets/[^"]*"' web/dist/index.html | tr -d '"' | sort -u)
 [ -n "$assets" ] || { echo "web/dist/index.html loads no assets: the web UI was not built"; exit 1; }
 for a in $assets; do
