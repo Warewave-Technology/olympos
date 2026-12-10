@@ -67,7 +67,8 @@ if [ ! -f "$WORK/lab-ca.crt" ]; then
     -days 30 -extfile "$WORK/pg.ext" -out "$WORK/pg.crt" 2>/dev/null
 fi
 # restore-pg: the PostgreSQL that backups are restored into (docs/restore.md).
-# legacy-pg: PostgreSQL 15, which no restore runner image serves (TestM14).
+# legacy-pg: PostgreSQL 15, which no restore runner image serves; TestM14
+# applies it (manifests/legacy-pg.yaml).
 for name in restore-pg legacy-pg; do
   if [ ! -f "$WORK/$name.crt" ]; then
     openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=$name.lab.svc" \
@@ -172,7 +173,7 @@ kubectl -n lab rollout status statefulset/orders-pg --timeout=180s >/dev/null
 kubectl -n lab rollout status deploy/vault --timeout=180s >/dev/null
 kubectl -n lab rollout status deploy/openbao --timeout=180s >/dev/null
 kubectl -n lab rollout status deploy/metrics-ch --timeout=240s >/dev/null
-for d in native-ch legacy-pg restore-pg restore-ch restore-native-ch restore-vault; do kubectl -n lab rollout status "deploy/$d" --timeout=240s >/dev/null; done
+for d in native-ch restore-pg restore-ch restore-native-ch restore-vault; do kubectl -n lab rollout status "deploy/$d" --timeout=240s >/dev/null; done
 kubectl -n olympos rollout status deploy/azurite --timeout=180s >/dev/null
 kubectl -n lab rollout status deploy/synth-web --timeout=120s >/dev/null
 # Same image tag on every build: restart so the freshly loaded fake-slack is used.

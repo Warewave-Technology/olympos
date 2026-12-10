@@ -117,7 +117,14 @@ func TestM14RestoreTests(t *testing.T) {
 	pgSQL(fmt.Sprintf("INSERT INTO %s SELECT g, 'restore test ' || g FROM generate_series(1, %d) g", rtFixtureTable, rtFixtureRows))
 	runAndWait(t, admin, pgJob.ID.String(), "manual")
 
-	// legacy-pg: a job on the M2 destination, backed up once.
+	// legacy-pg: applied here, not by run.sh, so the browsable lab does not
+	// list it; it stays for the restore tests tour (a reset deletes it). A
+	// job on the M2 destination, backed up once.
+	run(t, "kubectl", "apply", "-f", "test/e2e/manifests/legacy-pg.yaml")
+	if out, err := runOK(t, "kubectl", "-n", "lab", "rollout", "status", "deploy/"+legacyPG, "--timeout=3m"); err != nil {
+		t.Fatalf("%s did not become ready in 3 minutes (check `kubectl -n lab describe pod -l app=%s` and the secret legacy-pg-tls, "+
+			"which run.sh creates): %v\n%s", legacyPG, legacyPG, err, out)
+	}
 	var legacy inventory.Target
 	eventually(t, 2*time.Minute, legacyPG+" discovered (test/e2e/manifests/targets.yaml)", func() (bool, string) {
 		var ts struct{ Items []inventory.Target }
