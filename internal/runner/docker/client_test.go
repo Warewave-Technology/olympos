@@ -306,7 +306,7 @@ func TestImageExists(t *testing.T) {
 func TestEveryContainerHasNoCoreDumps(t *testing.T) {
 	c, recs := fake(t, func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(201)
-		io.WriteString(w, `{"Id":"abc123"}`)
+		_, _ = io.WriteString(w, `{"Id":"abc123"}`)
 	})
 	ctx := context.Background()
 	db, err := DatabaseSpec(req("postgresql"), paths())
@@ -355,12 +355,12 @@ func TestImageVolumes(t *testing.T) {
 	c, recs := fake(t, func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.Contains(r.URL.Path, "/images/postgres@sha256:"):
-			io.WriteString(w, `{"Id":"sha256:abc","Config":{"Volumes":{"/var/lib/postgresql":{},"/b":{}}}}`)
+			_, _ = io.WriteString(w, `{"Id":"sha256:abc","Config":{"Volumes":{"/var/lib/postgresql":{},"/b":{}}}}`)
 		case strings.Contains(r.URL.Path, "/images/clickhouse@sha256:"):
-			io.WriteString(w, `{"Id":"sha256:abc","Config":{"Volumes":null}}`)
+			_, _ = io.WriteString(w, `{"Id":"sha256:abc","Config":{"Volumes":null}}`)
 		default:
 			w.WriteHeader(404)
-			io.WriteString(w, `{"message":"No such image"}`)
+			_, _ = io.WriteString(w, `{"message":"No such image"}`)
 		}
 	})
 	ctx := context.Background()
@@ -386,11 +386,11 @@ func TestImageVolumes(t *testing.T) {
 func TestVolumeExists(t *testing.T) {
 	c, recs := fake(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1.44/volumes/olympos-test-a" {
-			io.WriteString(w, `{"Name":"olympos-test-a"}`)
+			_, _ = io.WriteString(w, `{"Name":"olympos-test-a"}`)
 			return
 		}
 		w.WriteHeader(404)
-		io.WriteString(w, `{"message":"get olympos-test-b: no such volume"}`)
+		_, _ = io.WriteString(w, `{"message":"get olympos-test-b: no such volume"}`)
 	})
 	ctx := context.Background()
 	if ok, err := c.VolumeExists(ctx, "olympos-test-a"); err != nil || !ok {
@@ -411,7 +411,7 @@ func TestVolumeExists(t *testing.T) {
 // volume by its name (an anonymous one included), a bind by its host path.
 func TestContainerMounts(t *testing.T) {
 	c, recs := fake(t, func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, `{"State":{"Running":false},"Mounts":[`+
+		_, _ = io.WriteString(w, `{"State":{"Running":false},"Mounts":[`+
 			`{"Type":"volume","Name":"olympos-test-run-1-0123456789abcdef","Source":"/var/lib/docker/volumes/x/_data","Destination":"/var/lib/postgresql/data","RW":true},`+
 			`{"Type":"volume","Name":"84e04241e18d","Source":"/var/lib/docker/volumes/84e04241e18d/_data","Destination":"/var/lib/postgresql/data/sub","RW":true},`+
 			`{"Type":"bind","Source":"/var/lib/olympos-runner/runs/run-1/secrets","Destination":"/run/olympos-secrets","RW":false}]}`)
