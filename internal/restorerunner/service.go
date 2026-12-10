@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"sync"
 	"time"
 
@@ -91,14 +92,24 @@ func (s *Service) replicaID() string {
 
 func interval(d time.Duration) string { return fmt.Sprintf("%d milliseconds", d.Milliseconds()) }
 
+// claimHeld is the SQL condition, on a restore_runners row, that a stream
+// holds the runner: a replica took the claim and refreshed it within the
+// interval in parameter param (ClaimStaleAfter). The one-stream rule and
+// the renewal rule use it both.
+func claimHeld(param string) string {
+	return "COALESCE(stream_replica IS NOT NULL AND stream_seen_at >= now() - " + param + "::interval, false)"
+}
+
 // InstallHooks connects the service to the gateway's RunnerGateway: the
-// runner's state (Connected, Seen, Capacity) and the duplicate connection
-// alert. The hooks about runs (Ready, Failed, Removed, RunningRuns) are the
-// restore tests' (restore.InstallTestHooks), installed after these.
+// runner's state (Connected, Seen, Capacity), the renewal rule (Renewing)
+// and the duplicate connection alert. The hooks about runs (Ready, Failed,
+// Removed, RunningRuns) are the restore tests' (restore.InstallTestHooks),
+// installed after these.
 func (s *Service) InstallHooks(h *gateway.RunnerHooks) {
 	h.Connected = s.connected
 	h.Seen = s.seen
 	h.Capacity = s.capacity
+	h.Renewing = s.renewing
 	h.Duplicate = s.duplicate
 }
 
@@ -118,8 +129,7 @@ func (s *Service) connected(ctx context.Context, runnerID uuid.UUID, h *pb.Runne
 	return store.Tx(ctx, s.DB, func(tx pgx.Tx) error {
 		var prev string
 		var claimable bool
-		err := tx.QueryRow(ctx, `SELECT status,
-				stream_replica IS NULL OR stream_replica = $2 OR stream_seen_at IS NULL OR stream_seen_at < now() - $3::interval
+		err := tx.QueryRow(ctx, `SELECT status, stream_replica IS NOT DISTINCT FROM $2 OR NOT `+claimHeld("$3")+`
 			FROM restore_runners WHERE id = $1 FOR UPDATE`, runnerID, s.replicaID(), interval(ClaimStaleAfter)).Scan(&prev, &claimable)
 		if errors.Is(err, pgx.ErrNoRows) || err == nil && prev == "revoked" {
 			return errRunnerGone
@@ -234,22 +244,76 @@ func (s *Service) capacity(ctx context.Context, runnerID uuid.UUID, c *pb.Runner
 	}
 }
 
-// host is the host part of a peer address ("host:port"), or the address.
-func host(peer string) string {
-	if h, _, err := net.SplitHostPort(peer); err == nil {
-		return h
+// sameHost reports whether two peer addresses ("host:port") are of the
+// same host: the same IP, whatever the port (a NAT may give the runner's
+// stream and its renewal different ones). IPv4-mapped IPv6 addresses are
+// their IPv4 address. An address without an IP is compared as text.
+func sameHost(a, b string) bool {
+	if a == "" || b == "" {
+		return false
 	}
-	return peer
+	ha, hb := a, b
+	if h, _, err := net.SplitHostPort(a); err == nil {
+		ha = h
+	}
+	if h, _, err := net.SplitHostPort(b); err == nil {
+		hb = h
+	}
+	ia, errA := netip.ParseAddr(ha)
+	ib, errB := netip.ParseAddr(hb)
+	if errA != nil || errB != nil {
+		return ha == hb
+	}
+	return ia.WithZone("").Unmap() == ib.WithZone("").Unmap()
 }
 
-// duplicate is the gateway's Duplicate hook: a Connect refused because the
-// runner already has a stream. A refusal from the host of the stream that
-// holds the claim is a runner reconnecting before its old stream ended
-// (after a renewal, or a network change): it is only logged, and the runner
-// retries. One from another host is recorded in the activity log, and sends
-// restore_runner.duplicate_connection at most once per DuplicateAlertEvery:
-// the runner's certificate may have been copied.
-func (s *Service) duplicate(ctx context.Context, runnerID uuid.UUID, refusedPeer, existingPeer string) {
+// renewing is the gateway's Renewing hook. While a stream holds the
+// runner's claim (claimHeld, the one-stream rule's freshness), a renewal
+// is accepted only from the host of that stream (stream_peer): the runner
+// renews while its stream is open, from where the stream comes. A renewal
+// from anywhere else would make a copy's certificate the current one; the
+// runner's stream would then be dropped and the runner refused. It is
+// refused with ErrRunnerAlreadyConnected, which the gateway records
+// through the Duplicate hook. Without a fresh claim (the runner is
+// offline), only the gateway's checks apply.
+func (s *Service) renewing(ctx context.Context, runnerID uuid.UUID, peer string) error {
+	var streamPeer string
+	var held bool
+	err := s.DB.QueryRow(ctx, `SELECT stream_peer, `+claimHeld("$2")+` FROM restore_runners WHERE id = $1`,
+		runnerID, interval(ClaimStaleAfter)).Scan(&streamPeer, &held)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// Deleted since the identity check: the renewal finds nothing to
+		// replace and is refused there.
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !held || sameHost(streamPeer, peer) {
+		return nil
+	}
+	return fmt.Errorf("runner %s has a stream from %s: %w", runnerID, streamPeer, gateway.ErrRunnerAlreadyConnected)
+}
+
+// refusedText says, in the event, what was refused.
+var refusedText = map[gateway.RunnerRefusal]string{
+	gateway.RefusedSecondStream: "a second connection",
+	gateway.RefusedRenewal:      "a certificate renewal from another host than the runner's connection",
+	gateway.RefusedSuperseded:   "a superseded certificate",
+}
+
+// duplicate is the gateway's Duplicate hook, and the one place a refused
+// use of a runner's identity is recorded: a second Connect while the runner
+// has a stream, a renewal from another host than the stream's, or a
+// superseded certificate (why). A second Connect from the host of the
+// stream that holds the claim is a runner reconnecting before its old
+// stream ended (after a renewal, or a network change): it is only logged,
+// and the runner retries. Every other refusal is recorded in the activity
+// log, and sends restore_runner.duplicate_connection at most once per
+// DuplicateAlertEvery: the runner's identity file may have been copied. The
+// runner itself never renews from another host while its stream is open,
+// and never holds a superseded certificate, whatever host it is on.
+func (s *Service) duplicate(ctx context.Context, runnerID uuid.UUID, why gateway.RunnerRefusal, refusedPeer, existingPeer string) {
 	err := store.Tx(ctx, s.DB, func(tx pgx.Tx) error {
 		var name, streamPeer string
 		if err := tx.QueryRow(ctx, `SELECT name, stream_peer FROM restore_runners WHERE id = $1 FOR UPDATE`, runnerID).Scan(&name, &streamPeer); err != nil {
@@ -258,13 +322,13 @@ func (s *Service) duplicate(ctx context.Context, runnerID uuid.UUID, refusedPeer
 		if existingPeer == "" {
 			existingPeer = streamPeer
 		}
-		if existingPeer != "" && host(existingPeer) == host(refusedPeer) {
+		if why == gateway.RefusedSecondStream && sameHost(existingPeer, refusedPeer) {
 			s.Log.Info("restore runner reconnecting from the host of its stream, refused until that stream ends",
 				"runner_id", runnerID, "peer", refusedPeer, "existing_peer", existingPeer)
 			return nil
 		}
 		if err := activity.Record(ctx, tx, activity.Entry{Action: "restore_runner.duplicate_connection", ObjectType: "restore_runner",
-			ObjectID: runnerID.String(), Details: map[string]any{"refused_peer": refusedPeer, "existing_peer": existingPeer}}); err != nil {
+			ObjectID: runnerID.String(), Details: map[string]any{"refused": string(why), "refused_peer": refusedPeer, "existing_peer": existingPeer}}); err != nil {
 			return err
 		}
 		tag, err := tx.Exec(ctx, `UPDATE restore_runners SET duplicate_alerted_at = now()
@@ -276,8 +340,12 @@ func (s *Service) duplicate(ctx context.Context, runnerID uuid.UUID, refusedPeer
 		if connectedFrom == "" {
 			connectedFrom = "unknown"
 		}
-		return notify.Emit(ctx, tx, notify.Event{Type: notify.RestoreRunnerDuplicate, Title: "Restore runner connected twice: " + name,
-			Link: eventLink, Fields: map[string]string{"runner": name, "refused from": refusedPeer, "connected from": connectedFrom}})
+		refused := refusedText[why]
+		if refused == "" {
+			refused = string(why)
+		}
+		return notify.Emit(ctx, tx, notify.Event{Type: notify.RestoreRunnerDuplicate, Title: "Restore runner identity used elsewhere: " + name,
+			Link: eventLink, Fields: map[string]string{"runner": name, "refused": refused, "refused from": refusedPeer, "connected from": connectedFrom}})
 	})
 	if err != nil && ctx.Err() == nil {
 		s.Log.Warn("record restore runner duplicate connection", "runner_id", runnerID, "err", err)

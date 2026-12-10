@@ -35,6 +35,7 @@ type env struct {
 	gw   *gateway.Gateway
 	addr string
 	ca   *pki.CA
+	srv  *grpc.Server
 }
 
 func start(t *testing.T) *env {
@@ -53,7 +54,7 @@ func start(t *testing.T) *env {
 	}
 	go func() { _ = srv.Serve(l) }()
 	t.Cleanup(srv.Stop)
-	return &env{gw: gw, addr: l.Addr().String(), ca: ca}
+	return &env{gw: gw, addr: l.Addr().String(), ca: ca, srv: srv}
 }
 
 func (e *env) newCluster(t *testing.T) (uuid.UUID, string) {

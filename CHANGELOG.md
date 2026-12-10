@@ -77,6 +77,17 @@ All notable changes to this project are documented here. The format follows
   commands that also removes a disk check left behind, and works for an admin who is not `olympos-runner`.
   `scripts/package.sh` builds the runner's package alone with `OLYMPOS_PACKAGE_RUNNER=only`.
 
+### Security
+- A copy of a restore runner's identity file cannot take the runner over while it is online (#182, finding 1 of
+  the v0.7 security review). Before, the copy could renew the certificate from another host, which ended the
+  runner's stream and refused the runner from then on, without an alert. While the runner's stream holds it,
+  `RenewCert` is now accepted only from the stream's IP address; a renewal from another host is refused. A
+  certificate that is neither the runner's current one nor its previous one (what the real runner holds after a
+  copy renewed while it was offline) is refused from any host. Both refusals are recorded in the activity log and
+  send `restore_runner.duplicate_connection`, throttled with the second connections, whose title is now
+  *Restore runner identity used elsewhere* and which says what was refused
+  ([Security model](docs/security-model.md#restore-runners-production-data-on-a-vm-with-docker)).
+
 ### Upgrade notes
 - Migration 00043 adds the restore runner tables; nothing else to do. With no runner added, nothing changes. The
   upgrade routes `restore_runner.offline` and `restore_runner.duplicate_connection` to every channel that

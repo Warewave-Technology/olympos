@@ -43,6 +43,23 @@ var ErrRunnerOffline = errors.New("runner_offline")
 // replicas only through it.
 var ErrRunnerAlreadyConnected = errors.New("runner already connected")
 
+// RunnerRefusal says why the Duplicate hook is called: the runner's
+// identity was used where only the runner itself may use it.
+type RunnerRefusal string
+
+const (
+	// RefusedSecondStream is a Connect while the runner has a stream.
+	RefusedSecondStream RunnerRefusal = "second_stream"
+	// RefusedRenewal is a RenewCert from another host than the runner's
+	// stream, while that stream holds the runner (the Renewing hook).
+	RefusedRenewal RunnerRefusal = "renewal"
+	// RefusedSuperseded is a certificate of a runner that is not revoked,
+	// but that is neither the runner's current certificate nor the one
+	// it replaced and may still renew: it was replaced by a renewal that
+	// its holder did not make, or by one it made before a copy was taken.
+	RefusedSuperseded RunnerRefusal = "superseded_certificate"
+)
+
 // RunnerHooks connect RunnerGateway to the restore runner module. Any hook
 // may be nil. Every hook must honour ctx and return promptly: while a hook
 // blocks, the stream stays registered, and the runner cannot connect again
@@ -65,12 +82,24 @@ type RunnerHooks struct {
 	Ready    func(ctx context.Context, runnerID uuid.UUID, m *pb.ServerReady)
 	Failed   func(ctx context.Context, runnerID uuid.UUID, m *pb.ServerFailed)
 	Removed  func(ctx context.Context, runnerID uuid.UUID, m *pb.ServerRemoved)
-	// Duplicate is called for every Connect refused because the runner
-	// already has a stream, with the refused stream's peer address and
-	// the existing stream's. existingPeer is "" when the existing stream
-	// is on another replica (Connected returned ErrRunnerAlreadyConnected):
-	// the database knows it. The hook throttles the event it sends.
-	Duplicate func(ctx context.Context, runnerID uuid.UUID, refusedPeer, existingPeer string)
+	// Renewing is called for each RenewCert after the identity check,
+	// before a certificate is signed, with the peer address. While the
+	// runner's stream (on any replica) holds the runner, only the
+	// stream's host may renew: otherwise a copy of the identity file
+	// could make its own certificate the current one and push the runner
+	// out. It returns ErrRunnerAlreadyConnected (or wraps it) to refuse
+	// the renewal with PermissionDenied and a call of Duplicate
+	// (RefusedRenewal); any other error refuses it with Unavailable.
+	Renewing func(ctx context.Context, runnerID uuid.UUID, peer string) error
+	// Duplicate is called for every use of a runner's identity refused
+	// because only the runner itself may make it (why): a second Connect
+	// while the runner has a stream, a renewal from another host than the
+	// stream's, or a superseded certificate. refusedPeer is the refused
+	// call's peer address, existingPeer the stream's, or "" when this
+	// replica does not know it (the stream is on another replica, or
+	// there is none): the database knows it. The hook throttles the event
+	// it sends.
+	Duplicate func(ctx context.Context, runnerID uuid.UUID, why RunnerRefusal, refusedPeer, existingPeer string)
 	// RunningRuns lists the runs the runner should keep: the run ids of
 	// each ReconcileList. Nil means none.
 	RunningRuns func(ctx context.Context, runnerID uuid.UUID) ([]string, error)
@@ -162,8 +191,10 @@ type runnerServer struct {
 // with PermissionDenied. The runner must not be revoked, and the
 // certificate must be its current one (restore_runners.cert_serial), or,
 // with allowPrev (RenewCert only), the one the current one replaced. A
-// runner with a source network is refused from anywhere else, and the
-// refusal is recorded.
+// certificate that is neither (nor the replaced one, which may only
+// renew) is a superseded one: refused, and handed to the Duplicate hook,
+// since the runner itself never holds one. A runner with a source network
+// is refused from anywhere else, and the refusal is recorded.
 func (g *Gateway) checkRunnerIdentity(ctx context.Context, allowPrev bool) (uuid.UUID, *x509.Certificate, error) {
 	id, role, cert, err := clientIdentity(ctx)
 	if err != nil {
@@ -185,9 +216,15 @@ func (g *Gateway) checkRunnerIdentity(ctx context.Context, allowPrev bool) (uuid
 	if revoked || st == "revoked" || st == "" {
 		return uuid.Nil, nil, status.Error(codes.PermissionDenied, "runner revoked")
 	}
-	if serial != cur && (!allowPrev || prev == "" || serial != prev) {
-		g.Log.Warn("runner certificate is not the current one", "runner_id", id, "serial", serial, "peer", peerAddr(ctx))
-		return uuid.Nil, nil, status.Error(codes.PermissionDenied, "runner certificate superseded")
+	if serial != cur {
+		isPrev := prev != "" && serial == prev
+		if !isPrev {
+			return uuid.Nil, nil, g.refuseRunner(ctx, id, RefusedSuperseded, peerAddr(ctx), "")
+		}
+		if !allowPrev {
+			g.Log.Warn("runner certificate is the previous one, which may only renew", "runner_id", id, "serial", serial, "peer", peerAddr(ctx))
+			return uuid.Nil, nil, status.Error(codes.PermissionDenied, "runner certificate superseded")
+		}
 	}
 	if err := g.checkRunnerSource(ctx, id, cidr); err != nil {
 		return uuid.Nil, nil, err
@@ -301,12 +338,24 @@ func (r *runnerServer) Enroll(ctx context.Context, req *pb.RunnerEnrollRequest) 
 // RenewCert issues a new certificate for the authenticated runner. As for
 // the probe, only the new certificate may connect from then on, and the
 // one it replaced may retry the renewal until the runner connects with the
-// new one (a renewal whose answer was lost).
+// new one (a renewal whose answer was lost). Unlike the probe's, a renewal
+// while the runner's stream holds it comes only from the stream's host
+// (the Renewing hook).
 func (r *runnerServer) RenewCert(ctx context.Context, req *pb.RenewCertRequest) (*pb.RenewCertResponse, error) {
 	g := r.g
 	runnerID, presented, err := g.checkRunnerIdentity(ctx, true)
 	if err != nil {
 		return nil, err
+	}
+	if h := g.RunnerHooks.Renewing; h != nil {
+		peer := peerAddr(ctx)
+		if err := h(ctx, runnerID, peer); err != nil {
+			if errors.Is(err, ErrRunnerAlreadyConnected) {
+				return nil, g.refuseRunner(ctx, runnerID, RefusedRenewal, peer, "")
+			}
+			g.Log.Error("runner renewing hook", "runner_id", runnerID, "err", err)
+			return nil, status.Error(codes.Unavailable, "server error")
+		}
 	}
 	cert, err := g.CA.SignRunnerCSR(req.CsrDer, runnerID.String(), pki.AgentCertValidity)
 	if err != nil {
@@ -422,7 +471,7 @@ func (g *Gateway) runnerConnect(stream pb.RunnerGateway_ConnectServer) error {
 	g.mu.Lock()
 	if old := g.runners[runnerID]; old != nil {
 		g.mu.Unlock()
-		return g.refuseDuplicate(stream.Context(), runnerID, peer, old.peer)
+		return g.refuseRunner(stream.Context(), runnerID, RefusedSecondStream, peer, old.peer)
 	}
 	g.runners[runnerID] = s
 	g.mu.Unlock()
@@ -468,7 +517,7 @@ func (g *Gateway) runnerConnect(stream pb.RunnerGateway_ConnectServer) error {
 					delete(g.runners, runnerID)
 				}
 				g.mu.Unlock()
-				return g.refuseDuplicate(stream.Context(), runnerID, peer, "")
+				return g.refuseRunner(stream.Context(), runnerID, RefusedSecondStream, peer, "")
 			}
 			g.Log.Error("runner connect hook", "runner_id", runnerID, "err", err)
 			return status.Error(codes.Unavailable, "server error")
@@ -499,15 +548,24 @@ func (g *Gateway) runnerConnect(stream pb.RunnerGateway_ConnectServer) error {
 	return g.runnerReceive(s)
 }
 
-// refuseDuplicate refuses a second stream of a runner, whose first stream
-// (at existingPeer, "" when on another replica) is kept. The caller does
-// not hold g.mu.
-func (g *Gateway) refuseDuplicate(ctx context.Context, runnerID uuid.UUID, refusedPeer, existingPeer string) error {
-	g.Log.Warn("runner refused: already connected", "runner_id", runnerID, "peer", refusedPeer, "existing_peer", existingPeer)
+// refuseRunner refuses a use of the runner's identity that only the runner
+// itself may make (why), hands it to the Duplicate hook, and returns the
+// refusal for the caller to return. The runner's stream, if any (at
+// existingPeer, "" when this replica does not know it), is kept. Every such
+// refusal goes through here. The caller does not hold g.mu.
+func (g *Gateway) refuseRunner(ctx context.Context, runnerID uuid.UUID, why RunnerRefusal, refusedPeer, existingPeer string) error {
+	g.Log.Warn("runner identity refused", "runner_id", runnerID, "refused", why, "peer", refusedPeer, "existing_peer", existingPeer)
 	if g.RunnerHooks.Duplicate != nil {
-		g.RunnerHooks.Duplicate(ctx, runnerID, refusedPeer, existingPeer)
+		g.RunnerHooks.Duplicate(ctx, runnerID, why, refusedPeer, existingPeer)
 	}
-	return status.Error(codes.AlreadyExists, "this runner is already connected")
+	switch why {
+	case RefusedSecondStream:
+		return status.Error(codes.AlreadyExists, "this runner is already connected")
+	case RefusedRenewal:
+		return status.Error(codes.PermissionDenied, "this runner is connected from another host, which alone may renew its certificate")
+	default:
+		return status.Error(codes.PermissionDenied, "runner certificate superseded")
+	}
 }
 
 // reconcileLocked sends the runner the list of runs to keep. The caller

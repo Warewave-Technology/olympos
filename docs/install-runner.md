@@ -295,9 +295,14 @@ version and Docker version, its CPUs, memory and free disk, and the tests it is 
 | `container_exited` | A restore server's container stopped for another reason. |
 | `image_pull` | The VM cannot pull the image within 10 minutes: check the network rules for the registry. |
 | **Offline** | No traffic for 60 seconds. `restore_runner.offline` is sent when it lasts `restoreRunners.offlineAlertAfter`. |
-| A warning that the runner *connected twice* | A second connection with the runner's identity came from another host. See [Security model](security-model.md#restore-runners-production-data-on-a-vm-with-docker); if you did not start a second copy, revoke the runner. |
+| A warning that the runner's *identity was used elsewhere* (`restore_runner.duplicate_connection`) | A connection or renewal with the runner's identity was refused: a second connection from another host, a renewal from another host than the runner's connection, or a superseded certificate (a copy renewed while the runner was offline, or the VM was restored from a snapshot older than its last renewal). See [Security model](security-model.md#restore-runners-production-data-on-a-vm-with-docker). If you did not start a second copy, revoke the runner and add it again. |
 
-The runner's certificate renews itself at two thirds of its life, with the next one taking over at once.
+The runner's certificate renews itself at two thirds of its life, with the next one taking over at once. While
+the runner is connected, Olympos accepts its renewal only from the IP address its connection comes from, so the
+VM must reach the gateway from one address (a NAT with several outbound addresses for one VM can make the
+renewal fail and raise `restore_runner.duplicate_connection`; the runner retries with backoff, up to every 10
+minutes). Do not restore the VM from a snapshot older than its last renewal: its certificate is then
+superseded, refused and alerted, and the runner must be added again.
 
 ## 7. Images
 

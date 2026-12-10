@@ -30,7 +30,9 @@ import (
 
 	"github.com/Warewave-Technology/olympos/internal/gateway"
 	pb "github.com/Warewave-Technology/olympos/internal/gen/olympos/v1"
+	"github.com/Warewave-Technology/olympos/internal/notify"
 	"github.com/Warewave-Technology/olympos/internal/pki"
+	"github.com/Warewave-Technology/olympos/internal/restorerunner"
 	"github.com/Warewave-Technology/olympos/internal/runnerwire"
 	"github.com/Warewave-Technology/olympos/internal/store"
 	"github.com/Warewave-Technology/olympos/internal/tunnel"
@@ -38,11 +40,17 @@ import (
 
 func (e *env) dialRunner(t *testing.T, cert *tls.Certificate) pb.RunnerGatewayClient {
 	t.Helper()
+	return e.dialRunnerAt(t, e.addr, cert)
+}
+
+// dialRunnerAt dials the gateway at addr: e.addr, or otherHost's.
+func (e *env) dialRunnerAt(t *testing.T, addr string, cert *tls.Certificate) pb.RunnerGatewayClient {
+	t.Helper()
 	cfg := &tls.Config{RootCAs: e.ca.Pool(), ServerName: "127.0.0.1", MinVersion: tls.VersionTLS13}
 	if cert != nil {
 		cfg.Certificates = []tls.Certificate{*cert}
 	}
-	conn, err := grpc.NewClient(e.addr, grpc.WithTransportCredentials(credentials.NewTLS(cfg)))
+	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(credentials.NewTLS(cfg)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,9 +95,14 @@ func (e *env) enrolledRunner(t *testing.T) (uuid.UUID, *tls.Certificate) {
 
 func (e *env) renewRunner(t *testing.T, cert *tls.Certificate) (*tls.Certificate, error) {
 	t.Helper()
+	return e.renewRunnerAt(t, e.addr, cert)
+}
+
+func (e *env) renewRunnerAt(t *testing.T, addr string, cert *tls.Certificate) (*tls.Certificate, error) {
+	t.Helper()
 	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	csr, _ := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{}, key)
-	resp, err := e.dialRunner(t, cert).RenewCert(context.Background(), &pb.RenewCertRequest{CsrDer: csr})
+	resp, err := e.dialRunnerAt(t, addr, cert).RenewCert(context.Background(), &pb.RenewCertRequest{CsrDer: csr})
 	if err != nil {
 		return nil, err
 	}
@@ -317,7 +330,10 @@ func TestRunnerSecondStreamRefused(t *testing.T) {
 		mu.Unlock()
 		return nil
 	}
-	e.gw.RunnerHooks.Duplicate = func(_ context.Context, _ uuid.UUID, refusedPeer, existingPeer string) {
+	e.gw.RunnerHooks.Duplicate = func(_ context.Context, _ uuid.UUID, why gateway.RunnerRefusal, refusedPeer, existingPeer string) {
+		if why != gateway.RefusedSecondStream {
+			t.Errorf("Duplicate hook why %q, want %q", why, gateway.RefusedSecondStream)
+		}
 		mu.Lock()
 		dups = append(dups, [2]string{refusedPeer, existingPeer})
 		mu.Unlock()
@@ -373,7 +389,10 @@ func TestRunnerConnectedHookRefusesDuplicate(t *testing.T) {
 		return fmt.Errorf("runner %s holds a stream on replica b: %w", id, gateway.ErrRunnerAlreadyConnected)
 	}
 	id, cert := e.enrolledRunner(t)
-	e.gw.RunnerHooks.Duplicate = func(_ context.Context, rid uuid.UUID, refusedPeer, existingPeer string) {
+	e.gw.RunnerHooks.Duplicate = func(_ context.Context, rid uuid.UUID, why gateway.RunnerRefusal, refusedPeer, existingPeer string) {
+		if why != gateway.RefusedSecondStream {
+			t.Errorf("Duplicate hook why %q, want %q", why, gateway.RefusedSecondStream)
+		}
 		if e.gw.RunnerConnected(rid) {
 			t.Error("Duplicate hook called while the refused stream is still registered")
 		}
@@ -1004,4 +1023,277 @@ func (s *syncBuffer) String() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.b.String()
+}
+
+// ---------------------------------------------------------------- a copied identity (security review v0.7, finding 1)
+
+// otherHost serves the gateway on the IPv6 loopback too and returns that
+// address: a client that dials it connects from ::1, another host than a
+// client of e.addr (127.0.0.1).
+func (e *env) otherHost(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "[::1]:0")
+	if err != nil {
+		t.Skipf("no IPv6 loopback to connect from another host: %v", err)
+	}
+	go func() { _ = e.srv.Serve(l) }()
+	return l.Addr().String()
+}
+
+// runnerService installs the restore runner service's hooks on the
+// gateway, as the server does.
+func (e *env) runnerService(t *testing.T) {
+	t.Helper()
+	s := &restorerunner.Service{DB: e.gw.DB, Gateway: e.gw, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Replica: "replica-a"}
+	s.InstallHooks(&e.gw.RunnerHooks)
+}
+
+func (e *env) runnerSerials(t *testing.T, id uuid.UUID) (cur, prev string) {
+	t.Helper()
+	if err := e.gw.DB.QueryRow(context.Background(), `SELECT cert_serial, prev_cert_serial FROM restore_runners WHERE id = $1`, id).
+		Scan(&cur, &prev); err != nil {
+		t.Fatal(err)
+	}
+	return cur, prev
+}
+
+func (e *env) duplicateEvents(t *testing.T) int {
+	t.Helper()
+	var n int
+	if err := e.gw.DB.QueryRow(context.Background(), `SELECT count(*) FROM outbox WHERE event_type = $1`, notify.RestoreRunnerDuplicate).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// duplicateRows returns the details of the runner's
+// restore_runner.duplicate_connection rows, oldest first.
+func (e *env) duplicateRows(t *testing.T, id uuid.UUID) []string {
+	t.Helper()
+	rows, err := e.gw.DB.Query(context.Background(), `SELECT details::text FROM activity_log WHERE object_type = 'restore_runner'
+		AND object_id = $1 AND action = 'restore_runner.duplicate_connection' ORDER BY at`, id.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var d string
+		if err := rows.Scan(&d); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, d)
+	}
+	return out
+}
+
+// stillServed sends the runner's traffic and waits until the Seen hook
+// recorded it: the hook drops a stream whose certificate is no longer the
+// runner's current one, so a stream that is still connected afterwards was
+// kept. The gateway calls Seen at a stream's first message, then at most
+// every PingInterval/2: call it once per stream.
+func (e *env) stillServed(t *testing.T, r *fakeRunner, id uuid.UUID) {
+	t.Helper()
+	if _, err := e.gw.DB.Exec(context.Background(), `UPDATE restore_runners SET last_seen_at = now() - interval '1 hour' WHERE id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.st.Send(&pb.RunnerMessage{Msg: &pb.RunnerMessage_Pong{Pong: &pb.Pong{UnixNano: time.Now().UnixNano()}}}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var seen bool
+		if err := e.gw.DB.QueryRow(context.Background(), `SELECT last_seen_at > now() - interval '1 minute' FROM restore_runners WHERE id = $1`, id).
+			Scan(&seen); err != nil {
+			t.Fatal(err)
+		}
+		if seen {
+			break
+		}
+		select {
+		case err := <-r.done:
+			t.Fatalf("the runner's stream ended: %v", err)
+		case <-time.After(20 * time.Millisecond):
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the runner's traffic was not recorded")
+		}
+	}
+	select {
+	case err := <-r.done:
+		t.Fatalf("the runner's stream ended: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if !e.gw.RunnerConnected(id) {
+		t.Fatal("the runner's stream was dropped")
+	}
+}
+
+// A copy of an online runner's identity file, on another host, cannot
+// renew: a renewal would make the copy's certificate the current one, and
+// the real runner's stream would be dropped. The refusal is recorded and
+// alerted like a second stream from another host.
+func TestRunnerRenewFromAnotherHostWhileOnline(t *testing.T) {
+	e := start(t)
+	e.runnerService(t)
+	other := e.otherHost(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	id, cert := e.enrolledRunner(t)
+	r, err := connectRunner(t, ctx, e.dialRunner(t, cert))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitRunner(t, e.gw, id)
+
+	_, err = e.renewRunnerAt(t, other, cert)
+	wantCode(t, "RenewCert from another host while the runner is online", err, codes.PermissionDenied)
+	if cur, prev := e.runnerSerials(t, id); cur != serialOf(t, cert) || prev != "" {
+		t.Fatalf("serials changed: current %q previous %q", cur, prev)
+	}
+	if n := e.duplicateEvents(t); n != 1 {
+		t.Fatalf("%d restore_runner.duplicate_connection events, want 1", n)
+	}
+	rows := e.duplicateRows(t, id)
+	if len(rows) != 1 || !strings.Contains(rows[0], `"refused": "renewal"`) || !strings.Contains(rows[0], `"refused_peer": "[::1]:`) ||
+		!strings.Contains(rows[0], `"existing_peer": "127.0.0.1:`) {
+		t.Fatalf("activity rows %v, want one renewal refused from ::1 with the stream at 127.0.0.1", rows)
+	}
+
+	// Again: another row, and the event is throttled.
+	_, err = e.renewRunnerAt(t, other, cert)
+	wantCode(t, "second RenewCert from another host", err, codes.PermissionDenied)
+	if n, rows := e.duplicateEvents(t), e.duplicateRows(t, id); n != 1 || len(rows) != 2 {
+		t.Fatalf("%d events and %d rows, want 1 and 2", n, len(rows))
+	}
+	e.stillServed(t, r, id)
+}
+
+// The runner itself renews while its stream is open, from the stream's
+// host (another port): that works, the renewal leaves the stream, and the
+// runner then connects with the new certificate. Nothing is alerted.
+func TestRunnerRenewFromStreamHost(t *testing.T) {
+	e := start(t)
+	e.runnerService(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	id, cert := e.enrolledRunner(t)
+	sctx, scancel := context.WithCancel(ctx)
+	r, err := connectRunner(t, sctx, e.dialRunner(t, cert))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitRunner(t, e.gw, id)
+
+	renewed, err := e.renewRunner(t, cert)
+	if err != nil {
+		t.Fatalf("renewal from the stream's host: %v", err)
+	}
+	if cur, prev := e.runnerSerials(t, id); cur != serialOf(t, renewed) || prev != serialOf(t, cert) {
+		t.Fatalf("serials: current %q previous %q", cur, prev)
+	}
+	if !e.gw.RunnerConnected(id) {
+		t.Fatal("the renewal dropped the stream")
+	}
+	// The runner ends the old certificate's stream and connects with the new one.
+	scancel()
+	_ = r.ended(t)
+	for i := 0; i < 200 && e.gw.RunnerConnected(id); i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	r2, err := connectRunner(t, ctx, e.dialRunner(t, renewed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitRunner(t, e.gw, id)
+	e.stillServed(t, r2, id)
+	if _, prev := e.runnerSerials(t, id); prev != "" {
+		t.Fatalf("previous serial %q after connecting with the new certificate", prev)
+	}
+	if n, rows := e.duplicateEvents(t), e.duplicateRows(t, id); n != 0 || len(rows) != 0 {
+		t.Fatalf("%d events and %d rows, want none", n, len(rows))
+	}
+}
+
+// After a copy took the identity over (the runner was offline, so the
+// copy could renew and connect), the real runner's certificate is neither
+// the current one nor the renewable previous one. Its Connect and its
+// RenewCert are refused and alerted, whatever host they come from. The
+// previous certificate before the copy connected (a renewal whose answer
+// was lost) is refused without an alert.
+func TestRunnerSupersededCertAlerts(t *testing.T) {
+	e := start(t)
+	e.runnerService(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	id, first := e.enrolledRunner(t)
+	second, err := e.renewRunner(t, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCode(t, "Connect with the renewable previous certificate", refusedRunner(t, e.dialRunner(t, first)), codes.PermissionDenied)
+	if n, rows := e.duplicateEvents(t), e.duplicateRows(t, id); n != 0 || len(rows) != 0 {
+		t.Fatalf("previous certificate: %d events and %d rows, want none", n, len(rows))
+	}
+
+	copied, err := connectRunner(t, ctx, e.dialRunner(t, second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitRunner(t, e.gw, id)
+
+	wantCode(t, "Connect with a superseded certificate", refusedRunner(t, e.dialRunner(t, first)), codes.PermissionDenied)
+	if n := e.duplicateEvents(t); n != 1 {
+		t.Fatalf("%d restore_runner.duplicate_connection events, want 1", n)
+	}
+	rows := e.duplicateRows(t, id)
+	if len(rows) != 1 || !strings.Contains(rows[0], `"refused": "superseded_certificate"`) || !strings.Contains(rows[0], `"refused_peer": "127.0.0.1:`) {
+		t.Fatalf("activity rows %v, want one superseded certificate", rows)
+	}
+	_, err = e.renewRunner(t, first)
+	wantCode(t, "RenewCert with a superseded certificate", err, codes.PermissionDenied)
+	if n, rows := e.duplicateEvents(t), e.duplicateRows(t, id); n != 1 || len(rows) != 2 {
+		t.Fatalf("%d events and %d rows, want 1 and 2", n, len(rows))
+	}
+	// The refusals change nothing: the connected copy is what the alert
+	// asks an admin to revoke.
+	e.stillServed(t, copied, id)
+}
+
+// Without a fresh claim (the runner is offline) a renewal is limited only
+// by the source network, as before: it works from another host.
+func TestRunnerRenewWhenOffline(t *testing.T) {
+	e := start(t)
+	e.runnerService(t)
+	other := e.otherHost(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	id, cert := e.enrolledRunner(t)
+	sctx, scancel := context.WithCancel(ctx)
+	r, err := connectRunner(t, sctx, e.dialRunner(t, cert))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitRunner(t, e.gw, id)
+	scancel()
+	_ = r.ended(t)
+	for i := 0; i < 200 && e.gw.RunnerConnected(id); i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	// The stream ended more than ClaimStaleAfter ago, and the runner may
+	// connect only from ::1.
+	if _, err := e.gw.DB.Exec(ctx, `UPDATE restore_runners SET stream_seen_at = now() - $2::interval, source_cidr = '::1/128' WHERE id = $1`,
+		id, fmt.Sprintf("%d seconds", int(restorerunner.ClaimStaleAfter.Seconds())+5)); err != nil {
+		t.Fatal(err)
+	}
+	renewed, err := e.renewRunnerAt(t, other, cert)
+	if err != nil {
+		t.Fatalf("renewal while offline: %v", err)
+	}
+	if cur, _ := e.runnerSerials(t, id); cur != serialOf(t, renewed) {
+		t.Fatalf("current serial %q, want the renewed one", cur)
+	}
+	if n, rows := e.duplicateEvents(t), e.duplicateRows(t, id); n != 0 || len(rows) != 0 {
+		t.Fatalf("%d events and %d rows, want none", n, len(rows))
+	}
 }

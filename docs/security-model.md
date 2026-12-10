@@ -356,8 +356,13 @@ storage credential, a cluster credential or a Key Vault credential.
   probes. A runner has **one stream**: a second `Connect` is refused and the first kept, so a copied
   certificate cannot take over a runner that is online. This holds across server instances, through the
   database: a stream claims its runner's row and refreshes it with its traffic, and a claim that nobody
-  refreshed for 35 seconds can be taken over. A second connection from another host raises
-  `restore_runner.duplicate_connection` (at most once per 30 minutes per runner).
+  refreshed for 35 seconds can be taken over. **While the stream holds the claim, only the stream's host
+  renews** the certificate (the same IP, whatever the port): a copy elsewhere cannot make its own certificate
+  the current one and push the runner out. Without the claim (the runner is offline), a renewal is limited
+  only by the source CIDR. A certificate that is neither the current one nor the previous one is
+  **superseded**, and the runner itself never holds one: it is refused from any host. A second connection
+  from another host, a renewal from another host, and any use of a superseded certificate are recorded in the
+  activity log and raise `restore_runner.duplicate_connection` (at most once per 30 minutes per runner).
 - **An optional source CIDR** per runner: its certificate is accepted at enrollment and at connection only from
   that range. **Revoking** denies the runner's certificates and drops its stream. A revoke or a change of the
   source CIDR clears the stream's claim, and the server instance that holds the stream drops it at the
@@ -405,7 +410,11 @@ identity alone (a stolen `identity.pem`):
 
 - It can **connect as that runner** while the real one is offline, and then **receive tests**: the sealed
   passwords and the data Olympos restores into the throwaway servers it reports. A runner that is online keeps
-  its stream, so a copy is refused and alerted.
+  its stream, so a copy is refused and alerted. A copy cannot renew from another host while the runner is
+  online either: that renewal would have made the copy's certificate the current one, ended the runner's
+  stream and refused the runner from then on (finding 1 of the v0.7 security review).
+  A copy that renewed while the runner was offline leaves the runner with a superseded certificate, so the
+  runner's next connection or renewal is refused and alerted. Revoke the runner, then add it again.
 - It can **lie**: about its capacity, about a server being removed, and about the data in it. A restore test's
   **result is only as trustworthy as the runner that reports it**. A compromised runner can report a
   restore that never happened, or hide one that failed. Treat a runner as part of the trust zone of your
