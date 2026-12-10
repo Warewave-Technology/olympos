@@ -1126,10 +1126,9 @@ func TestReconcileWaitsForList(t *testing.T) {
 	if exists(filepath.Join(tr.cfg.DataDir, b)) || !exists(filepath.Join(tr.cfg.DataDir, a)) {
 		t.Error("wrong run dir removed")
 	}
-	// The kept run is adopted: it is watched again.
-	if tr.state(a) != stateReady {
-		t.Errorf("run a state %q", tr.state(a))
-	}
+	// The kept run is adopted: it is watched again. The sweep handles ids in
+	// sorted order, so b's removal can be reported before a is adopted: wait.
+	waitFor(t, "the kept run a to be adopted", 2*time.Second, func() bool { return tr.state(a) == stateReady })
 	tr.fd.setState("olympos-db-"+a, docker.State{ExitCode: 1})
 	wantFailed(t, tr.next(t), a, "container_exited")
 }
