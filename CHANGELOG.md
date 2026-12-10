@@ -64,6 +64,18 @@ All notable changes to this project are documented here. The format follows
   `oom_killed`, new `ServerFailed` codes next to `container_exited`, and the test's error is that sentence alone,
   or *The test server ran out of memory: it had …*; otherwise the restore's own error follows on the next line
   ([Results](docs/restore.md#results)).
+- Restore tests read better (#182). A test whose image fails says what to do on its own, *PostgreSQL 15 has no
+  approved image (Settings › Restore runners)*, without a prefix that pushed it out of the one line *Backups › Jobs*
+  shows. A PostgreSQL test as the test user no longer repeats the restore requests' note that the credential is not a
+  superuser: its result says what was not tested. The wizard's fit line shows the disk a test books, as the server
+  books it (the estimate plus 10%, at least 1 GiB), so a small backup says *about 1 GiB*. *Backups › Jobs* has no
+  *Status* column any more: a paused or disabled job says so in *Next run*. *Schedule* shows the cron, its readable
+  form and the time zone, and *Est. monthly* the transfer with its cost under it, for every job at every width.
+- Revoking a restore runner writes `restore_test.cleanup_abandoned` to the activity log for each test whose data
+  stays on its VM, by the admin who revoked it; the event was already sent. The wipe in
+  [Installing a restore runner](docs/install-runner.md#9-revoke-and-wipe-a-runner) is one `sudo` block that also
+  removes a disk check left behind, and works for an admin who is not `olympos-runner`. `scripts/package.sh` builds
+  the runner's package alone with `OLYMPOS_PACKAGE_RUNNER=only`.
 
 ### Upgrade notes
 - Migration 00043 adds the restore runner tables; nothing else to do. With no runner added, nothing changes. The
