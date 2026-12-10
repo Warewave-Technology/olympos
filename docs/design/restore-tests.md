@@ -184,9 +184,13 @@ and the backups report's *Restore tests* section. What changed from this design,
 8. **The schedule is chosen with buttons**, *Weekly, Sunday 04:00*, *Daily 04:00* and *Custom*, like the job's own
    schedule, not a select. The time zone is a select of its own, the job's when a job is edited.
 9. **The steps of a result follow what the worker records.** After a failure the worker removes the server and
-   records the removal as the last phase, so the UI tells a failed restore from failed checks by whether the
-   result lists restored databases: a restore that failed after a database was restored shows on the checks'
-   step, and the error says what failed.
+   records the removal as the last phase, so it also records the phase the test failed in, `progress.failed_phase`
+   (no migration: `progress` is JSON), and the UI marks that step failed. A restore that failed after a database
+   was restored shows on the checks' step, and the error says what failed; one that failed before any database is
+   recorded as `restore`. Changed after the v0.7.0-rc.1 lab test: at first the UI guessed the step from whether
+   the result listed restored databases, which showed a damaged copy as *Backup verified* and *Restored* failed.
+   A run recorded without the field (before v0.7.0-rc.2, or failed by another server's reaper, which keeps the
+   phase it stopped in) keeps that guess.
 
 ## Changes during implementation (RT4)
 

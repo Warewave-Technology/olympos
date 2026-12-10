@@ -51,6 +51,32 @@ describe('testSteps', () => {
     const r = run({ status: 'failed', progress: { phase: 'remove', bytes: 0 }, cleanup_state: 'done', result: { items: [{ name: 'a', status: 'succeeded', bytes: 1, duration_seconds: 1, tables: 1, rows: 1 }] }, error: 'x' });
     expect(states(r)).toEqual(['done', 'done', 'done', 'failed', 'done']);
   });
+  it('a failed run shows the step of failed_phase, though the removal replaced the phase (the rc.1 lab: a damaged copy)', () => {
+    const failed = (failed_phase: string, cleanup_state: RestoreTestRun['cleanup_state'] = 'done') =>
+      states(run({ status: 'failed', progress: { phase: 'remove', bytes: 0, failed_phase }, cleanup_state, result: { items: [] }, error: 'x' }));
+    expect(failed('start', 'none')).toEqual(['failed', 'skipped', 'skipped', 'skipped', 'skipped']);
+    expect(failed('start')).toEqual(['failed', 'skipped', 'skipped', 'skipped', 'done']);
+    expect(failed('verify')).toEqual(['done', 'failed', 'skipped', 'skipped', 'done']);
+    expect(failed('check')).toEqual(['done', 'done', 'failed', 'skipped', 'done']);
+    expect(failed('restore', 'pending')).toEqual(['done', 'done', 'failed', 'skipped', 'failed']);
+    expect(failed('checks')).toEqual(['done', 'done', 'done', 'failed', 'done']);
+  });
+  it('failed_phase wins over the guess from the result', () => {
+    const items = [{ name: 'a', status: 'failed', bytes: 1, duration_seconds: 1, tables: 1, rows: 0 }];
+    const r = run({ status: 'failed', progress: { phase: 'remove', bytes: 0, failed_phase: 'restore' }, cleanup_state: 'done', result: { items }, error: 'x' });
+    expect(states(r)).toEqual(['done', 'done', 'failed', 'skipped', 'done']);
+  });
+  it('a failed run without failed_phase (before v0.7.0-rc.2) keeps the guess', () => {
+    const r = run({ status: 'failed', progress: { phase: 'remove', bytes: 0 }, cleanup_state: 'done', result: { items: [] }, error: 'x' });
+    expect(states(r)).toEqual(['done', 'done', 'failed', 'skipped', 'done']);
+  });
+  it('a running run that failed shows the failed step while its server is removed', () => {
+    const r = run({ status: 'running', progress: { phase: 'remove', bytes: 0, failed_phase: 'verify' }, result: null });
+    expect(states(r)).toEqual(['done', 'failed', 'skipped', 'skipped', 'active']);
+  });
+  it('the mock failed runs record failed_phase', () => {
+    for (const r of testRuns.filter((x) => x.status === 'failed' && x.started_at)) expect(r.progress?.failed_phase).toBeTruthy();
+  });
   it('a run that did not start fails the first step and skips the rest', () => {
     const r = run({ status: 'failed', started_at: null, result: null, error: 'did not start: no runner has room' });
     expect(states(r)).toEqual(['failed', 'skipped', 'skipped', 'skipped', 'skipped']);

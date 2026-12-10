@@ -235,6 +235,9 @@ type fakeTestEngine struct {
 	// stopFirst makes only the first database fail with itemError; the
 	// others are skipped, as pg_restore's first failure ends a restore.
 	stopFirst bool
+	// prepErr makes PrepareTestServer fail with it; earlyErr makes Restore
+	// fail with it before any database.
+	prepErr, earlyErr string
 }
 
 func (e *fakeTestEngine) InspectRestoreTarget(ctx context.Context, ec backup.EngineContext, databases []string) (*TargetReport, error) {
@@ -249,6 +252,9 @@ func (e *fakeTestEngine) PrepareTestServer(ctx context.Context, ec backup.Engine
 	p.Password = bytes.Clone(p.Password)
 	e.prepared = append(e.prepared, p)
 	e.prepCred = append(e.prepCred, c)
+	if e.prepErr != "" {
+		return errors.New(e.prepErr)
+	}
 	return nil
 }
 
@@ -258,8 +264,11 @@ func (e *fakeTestEngine) Restore(ctx context.Context, rc backup.RestoreContext) 
 	e.restores = append(e.restores, rc)
 	e.restoreCred = append(e.restoreCred, c)
 	block, started, during := e.block, e.started, e.during
-	itemErr, restoreErr, leak := e.itemError, e.restoreErr, e.leak
+	itemErr, restoreErr, leak, earlyErr := e.itemError, e.restoreErr, e.leak, e.earlyErr
 	e.mu.Unlock()
+	if earlyErr != "" {
+		return &backup.RestoreResult{Items: []backup.RestoreItem{}, Notes: []string{}, Created: []string{}}, errors.New(earlyErr)
+	}
 	if started != nil {
 		close(started)
 	}
@@ -2003,5 +2012,62 @@ func TestWithoutSentinel(t *testing.T) {
 		if got := withoutSentinel(c.err); got != c.want {
 			t.Errorf("withoutSentinel(%q) = %q, want %q", c.err, got, c.want)
 		}
+	}
+}
+
+// The phase a test failed in is kept in its progress (failed_phase), for
+// every phase the worker fails in, and survives the server's removal,
+// which overwrites the phase itself with "remove" (found in the
+// v0.7.0-rc.1 lab: a damaged copy showed Backup verified as passed). A
+// restore that failed before any database is the restore's failure,
+// though the worker reports it in the checks; a passed test has none.
+func TestFailedPhaseRecorded(t *testing.T) {
+	cases := []struct {
+		name, want, phase string
+		setup             func(e *workerEnv)
+	}{
+		{"start, no image", "start", "start", func(e *workerEnv) {
+			e.exec(`UPDATE backup_jobs SET restore_test = jsonb_set(restore_test, '{image}', to_jsonb($2::text)) WHERE id = $1`, e.job,
+				"postgres@sha256:"+strings.Repeat("0", 64))
+		}},
+		{"start, server failed", "start", "", func(e *workerEnv) { e.runners.onStart = "failed:image_pull" }},
+		{"verify", "verify", "remove", nil},
+		{"check", "check", "remove", func(e *workerEnv) { e.engine.prepErr = "permission denied to create role" }},
+		{"restore, an error before any database", "restore", "remove", func(e *workerEnv) { e.engine.earlyErr = "pg_restore: error: input file is too short" }},
+		{"restore, took too long", "restore", "remove", func(e *workerEnv) {
+			o := defaultOption()
+			o["max_duration_seconds"] = 1
+			e.setOption(o)
+			e.engine.block, e.engine.started = make(chan struct{}), make(chan struct{})
+		}},
+		{"checks", "checks", "remove", func(e *workerEnv) { e.engine.check = "missing" }},
+		{"checks, the restore failed after a database", "checks", "remove", func(e *workerEnv) {
+			e.engine.restoreErr = "pg_restore: error: could not write to file: No space left on device"
+		}},
+		{"passed", "", "remove", func(*workerEnv) {}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e := newWorkerEnv(t)
+			if c.setup == nil { // the damaged copy
+				e.backupOf([]byte("pg-dump-bytes"), strings.Repeat("ab", 32), "shop")
+			} else {
+				e.backupOf([]byte("pg-dump-bytes"), "", "shop")
+				c.setup(e)
+			}
+			run := e.queue()
+			e.claimAndRun(run)
+			st, _, msg, _ := e.status(run)
+			if want := map[bool]string{true: "succeeded", false: "failed"}[c.want == ""]; st != want {
+				t.Fatalf("status %s %q, want %s\nlogs:\n%s", st, msg, want, e.logs)
+			}
+			got := e.str(`SELECT coalesce(progress->>'failed_phase', '') || '|' || coalesce(progress->>'phase', '') FROM restore_test_runs WHERE id = $1`, run)
+			if c.phase == "" {
+				got = got[:strings.Index(got, "|")+1]
+			}
+			if want := c.want + "|" + c.phase; got != want {
+				t.Fatalf("failed_phase|phase %q, want %q (error %q)", got, want, msg)
+			}
+		})
 	}
 }
