@@ -508,7 +508,7 @@ func (a *API) revoke(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.Exec(r.Context(), `UPDATE restore_runners SET stream_replica = NULL, stream_seen_at = NULL WHERE id = $1`, id); err != nil {
 			return err
 		}
-		abandoned, err := abandonCleanups(r.Context(), tx, id)
+		abandoned, err := abandonCleanups(r, tx, id)
 		if err != nil {
 			return err
 		}
@@ -525,18 +525,20 @@ func (a *API) revoke(w http.ResponseWriter, r *http.Request) {
 
 // abandonCleanups marks the pending cleanups of a revoked runner abandoned
 // (in the revoke's transaction) and sends restore_test.cleanup_abandoned
-// for each, to the job's channel when it has one. It returns their run
-// ids.
-func abandonCleanups(ctx context.Context, tx pgx.Tx, runnerID uuid.UUID) ([]string, error) {
+// for each, to the job's channel when it has one, and records it in the
+// activity log, by the admin who revoked (as the restore test worker
+// records a removal it finds abandoned). It returns their run ids.
+func abandonCleanups(r *http.Request, tx pgx.Tx, runnerID uuid.UUID) ([]string, error) {
+	ctx := r.Context()
 	type run struct {
-		id, job                  uuid.UUID
+		id, job, clusterID       uuid.UUID
 		channel                  *uuid.UUID
 		ns, svc, cluster, runner string
 	}
 	rows, err := tx.Query(ctx, `WITH a AS (
 			UPDATE restore_test_runs SET cleanup_state = 'abandoned' WHERE runner_id = $1 AND cleanup_state = 'pending'
 			RETURNING id, job_id, runner_name)
-		SELECT a.id, a.job_id, j.notify_channel_id, t.namespace, t.service, c.name, COALESCE(NULLIF(a.runner_name, ''), r.name)
+		SELECT a.id, a.job_id, c.id, j.notify_channel_id, t.namespace, t.service, c.name, COALESCE(NULLIF(a.runner_name, ''), r.name)
 		FROM a JOIN backup_jobs j ON j.id = a.job_id JOIN targets t ON t.id = j.target_id JOIN clusters c ON c.id = t.cluster_id
 		JOIN restore_runners r ON r.id = $1
 		ORDER BY a.id`, runnerID)
@@ -545,7 +547,7 @@ func abandonCleanups(ctx context.Context, tx pgx.Tx, runnerID uuid.UUID) ([]stri
 	}
 	runs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (run, error) {
 		var x run
-		err := row.Scan(&x.id, &x.job, &x.channel, &x.ns, &x.svc, &x.cluster, &x.runner)
+		err := row.Scan(&x.id, &x.job, &x.clusterID, &x.channel, &x.ns, &x.svc, &x.cluster, &x.runner)
 		return x, err
 	})
 	if err != nil {
@@ -554,6 +556,10 @@ func abandonCleanups(ctx context.Context, tx pgx.Tx, runnerID uuid.UUID) ([]stri
 	ids := make([]string, 0, len(runs))
 	for _, x := range runs {
 		ids = append(ids, x.id.String())
+		if err := httpx.Record(r, tx, notify.RestoreTestCleanupAbandoned, "restore_test_run", x.id.String(), &x.clusterID,
+			map[string]any{"job_id": x.job.String(), "runner": x.runner}); err != nil {
+			return nil, err
+		}
 		subject := x.ns + "/" + x.svc
 		if err := notify.Emit(ctx, tx, notify.Event{Type: notify.RestoreTestCleanupAbandoned,
 			Key: notify.RestoreTestCleanupAbandoned + ":" + x.id.String(), ChannelID: x.channel,

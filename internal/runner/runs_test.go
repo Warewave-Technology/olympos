@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -54,6 +55,12 @@ type fakeDocker struct {
 	// volumeRemoveFails fails that many VolumeRemove calls of the runs.
 	volumeRemoveFails int
 	probeExit         int
+	// probeRemoveErr fails the Remove of the probes (the quota self-test,
+	// the disk check): one left behind.
+	probeRemoveErr error
+	// mounts are the volumes each container mounts: Docker refuses to
+	// remove a volume that a container mounts.
+	mounts map[string][]string
 }
 
 func newFakeDocker() *fakeDocker {
@@ -61,7 +68,7 @@ func newFakeDocker() *fakeDocker {
 		info: docker.Info{ServerVersion: "29.1.3", UsernsRemap: true, MemTotal: 16 << 30, NCPU: 8,
 			BackingFS: "xfs", RootDir: "/var/lib/docker/100000.100000"},
 		containers: map[string]docker.Listed{}, state: map[string]docker.State{}, volumes: map[string]int64{},
-		volLabels: map[string]map[string]string{}, images: map[string]bool{}, probeExit: 42,
+		volLabels: map[string]map[string]string{}, images: map[string]bool{}, probeExit: 42, mounts: map[string][]string{},
 	}
 }
 
@@ -121,6 +128,11 @@ func (f *fakeDocker) VolumeRemove(_ context.Context, name string) error {
 		f.volumeRemoveFails--
 		return errors.New("volume is in use")
 	}
+	for c, vols := range f.mounts {
+		if _, ok := f.containers[c]; ok && slices.Contains(vols, name) {
+			return fmt.Errorf("remove %s: volume is in use - [%s]", name, c)
+		}
+	}
 	delete(f.volumes, name)
 	delete(f.volLabels, name)
 	return nil
@@ -156,6 +168,11 @@ func (f *fakeDocker) Create(_ context.Context, name string, s docker.ContainerSp
 	}
 	f.specs = append(f.specs, s)
 	f.containers[name] = docker.Listed{ID: "id-" + name, Name: name, Labels: s.Labels}
+	for _, m := range s.Mounts {
+		if m.Type == "volume" {
+			f.mounts[name] = append(f.mounts[name], m.Source)
+		}
+	}
 	return "id-" + name, nil
 }
 
@@ -190,8 +207,12 @@ func (f *fakeDocker) Remove(_ context.Context, id string) error {
 	if f.removeErr != nil && !isProbe(name) {
 		return f.removeErr
 	}
+	if f.probeRemoveErr != nil && isProbe(name) {
+		return f.probeRemoveErr
+	}
 	delete(f.containers, name)
 	delete(f.state, name)
+	delete(f.mounts, name)
 	return nil
 }
 
@@ -285,6 +306,7 @@ func newTestRuns(t *testing.T, fd *fakeDocker, log *slog.Logger) *testRuns {
 	}
 	r.probe = func(context.Context, string, string) error { return nil }
 	r.quotaTest = func(context.Context) (bool, error) { return true, nil }
+	r.volumeFull = func(context.Context, string) (bool, error) { return false, nil }
 	r.relayBinary = "/usr/bin/olympos-runner"
 	r.pollEvery = 20 * time.Millisecond
 	r.readyEvery = 5 * time.Millisecond
@@ -715,7 +737,7 @@ func TestStartServerContainerExits(t *testing.T) {
 	id := uuid.NewString()
 	tr.handle(tr.start(t, id, 1, "postgresql", "pw"))
 	wantReady(t, tr.next(t), id)
-	tr.fd.setState("olympos-db-"+id, docker.State{Running: false, ExitCode: 137, OOMKilled: true})
+	tr.fd.setState("olympos-db-"+id, docker.State{Running: false, ExitCode: 1})
 	begin := time.Now()
 	wantFailed(t, tr.next(t), id, "container_exited")
 	if d := time.Since(begin); d > time.Second {
@@ -733,6 +755,230 @@ func TestStartServerContainerExits(t *testing.T) {
 	if _, err := tr.DialRun(id); err == nil {
 		t.Error("DialRun of a removed run")
 	}
+}
+
+// The code of a stopped server says why, as far as the runner can see: a
+// volume at its quota (checked before the volume is removed) is
+// disk_full, even when the kernel also killed something for memory; then
+// OOMKilled is oom_killed; else container_exited. A check that fails says
+// nothing about the disk. While starting, the same.
+func TestStoppedServerCode(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		full     bool
+		checkErr error
+		oom      bool
+		starting bool
+		want     string
+	}{
+		{"disk full", true, nil, false, false, "disk_full"},
+		{"disk full and oom", true, nil, true, false, "disk_full"},
+		{"oom", false, nil, true, false, "oom_killed"},
+		{"exited", false, nil, false, false, "container_exited"},
+		{"check failed, oom", false, errors.New("no image"), true, false, "oom_killed"},
+		{"check failed", false, errors.New("no image"), false, false, "container_exited"},
+		{"disk full while starting", true, nil, false, true, "disk_full"},
+		{"oom while starting", false, nil, true, true, "oom_killed"},
+		// OOMKilled of the relay, Olympos's own process, says nothing about
+		// the database's memory.
+		{"the relay oom killed", false, nil, true, false, "container_exited"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := newTestRuns(t, newFakeDocker(), nil)
+			stopped := "olympos-db-"
+			if strings.HasPrefix(tc.name, "the relay") {
+				stopped = "olympos-relay-"
+			}
+			var checked []string
+			var volumeThere bool
+			tr.volumeFull = func(_ context.Context, runID string) (bool, error) {
+				checked = append(checked, runID)
+				volumeThere = tr.fd.hasVolume("olympos-test-" + runID)
+				return tc.full, tc.checkErr
+			}
+			id := uuid.NewString()
+			if tc.starting {
+				tr.probe = func(context.Context, string, string) error {
+					tr.fd.setState("olympos-db-"+id, docker.State{ExitCode: 1, OOMKilled: tc.oom})
+					return errors.New("not yet")
+				}
+			}
+			tr.hello(t)
+			tr.handle(tr.start(t, id, 1, "postgresql", "pw"))
+			if !tc.starting {
+				wantReady(t, tr.next(t), id)
+				tr.fd.setState(stopped+id, docker.State{ExitCode: 1, OOMKilled: tc.oom})
+			}
+			wantFailed(t, tr.next(t), id, tc.want)
+			if len(checked) != 1 || checked[0] != id || !volumeThere {
+				t.Errorf("volume checked for %v (the volume there: %v), want %s once before its removal", checked, volumeThere, id)
+			}
+			if tr.fd.hasVolume("olympos-test-" + id) {
+				t.Error("volume left")
+			}
+		})
+	}
+}
+
+// The disk check reads the run's volume as the quota self-test reads one:
+// a container of its image, without network or capabilities, that mounts
+// the volume read-only and answers with its exit code; it is removed
+// after. The image is never pulled for it.
+func TestVolumeAtQuotaCheck(t *testing.T) {
+	for _, tc := range []struct {
+		exit    int
+		local   bool
+		full    bool
+		wantErr bool
+	}{{42, true, true, false}, {43, true, false, false}, {1, true, false, true}, {42, false, false, true}} {
+		fd := newFakeDocker()
+		fd.probeExit = tc.exit
+		fd.images[pgImage] = tc.local
+		tr := newTestRuns(t, fd, nil)
+		id := uuid.NewString()
+		full, err := tr.volumeAtQuotaCheck(context.Background(), id)
+		if full != tc.full || (err != nil) != tc.wantErr {
+			t.Errorf("exit %d, image local %v: full %v, err %v", tc.exit, tc.local, full, err)
+			continue
+		}
+		fd.mu.Lock()
+		probe, specs := slices.Clone(fd.probeOps), slices.Clone(fd.specs)
+		fd.mu.Unlock()
+		if slices.Contains(fd.opsSnapshot(), "pull "+pgImage) || slices.Contains(probe, "pull "+pgImage) {
+			t.Errorf("the image was pulled for the disk check")
+		}
+		if !tc.local {
+			if len(specs) != 0 {
+				t.Errorf("a container without its image: %+v", specs)
+			}
+			continue
+		}
+		name := "olympos-quota-disk-" + id
+		if !slices.Contains(probe, "create "+name) || !slices.Contains(probe, "remove "+name) {
+			t.Errorf("probe ops %q", probe)
+		}
+		s := specs[len(specs)-1]
+		want := []docker.Mount{{Type: "volume", Source: "olympos-test-" + id, Target: "/q", ReadOnly: true}}
+		if s.Image != pgImage || s.NetworkMode != "none" || !slices.Equal(s.CapDrop, []string{"ALL"}) || !slices.Equal(s.Mounts, want) ||
+			s.Labels[labelProbe] == "" || !slices.Equal(s.SecurityOpt, []string{"no-new-privileges"}) || s.PidsLimit != 64 ||
+			s.Memory != 64<<20 || s.User != "0:0" || !slices.Equal(s.Entrypoint, []string{"/bin/sh", "-c", volumeScript}) {
+			t.Errorf("spec %+v", s)
+		}
+	}
+}
+
+// The disk check's script calls a volume full when what is left of its
+// quota is under 1 % of it or 64 MiB, whichever is more: PostgreSQL
+// panics when it cannot write a 16 MiB WAL segment and removes the part it
+// wrote, so a 1 GiB volume it filled is left about 98 % used. It counts in
+// bytes, whatever the block size. Run with a stat that answers for /q.
+func TestVolumeScript(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no sh")
+	}
+	const mib, gib = 1 << 20, 1 << 30
+	for _, tc := range []struct {
+		name               string
+		quota, free, block int64
+		want               int
+	}{
+		{"1 GiB, full", gib, 0, 4096, volumeAtQuota},
+		{"1 GiB, a WAL segment left after a panic", gib, 25 * mib, 4096, volumeAtQuota},
+		{"1 GiB, under 64 MiB left", gib, 63 * mib, 4096, volumeAtQuota},
+		{"1 GiB, 65 MiB left", gib, 65 * mib, 4096, volumeBelowQuota},
+		{"1 GiB, half used", gib, gib / 2, 4096, volumeBelowQuota},
+		{"1 GiB, 1 KiB blocks", gib, 30 * mib, 1024, volumeAtQuota},
+		{"1 GiB, 64 KiB blocks", gib, 100 * mib, 65536, volumeBelowQuota},
+		{"100 GiB, under 1 % left", 100 * gib, gib / 2, 4096, volumeAtQuota},
+		{"100 GiB, 2 GiB left", 100 * gib, 2 * gib, 4096, volumeBelowQuota},
+		{"no blocks", 0, 0, 4096, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			stat := fmt.Sprintf("#!/bin/sh\n[ \"$1 $2 $3 $4\" = \"-f -c %%b %%f %%S /q\" ] || exit 9\necho %d %d %d\n",
+				tc.quota/tc.block, tc.free/tc.block, tc.block)
+			if err := os.WriteFile(filepath.Join(dir, "stat"), []byte(stat), 0o755); err != nil { //nolint:gosec // a test's script
+				t.Fatal(err)
+			}
+			cmd := exec.Command(sh, "-c", volumeScript)
+			cmd.Env = []string{"PATH=" + dir + ":/usr/bin:/bin"}
+			err := cmd.Run()
+			got := 0
+			var ee *exec.ExitError
+			if errors.As(err, &ee) {
+				got = ee.ExitCode()
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.want {
+				t.Fatalf("exit %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+// A disk check left behind (the runner killed during it, or its removal
+// failed) mounts the run's volume, which Docker then refuses to remove.
+// It carries the run's labels, so the sweep finds the run, and the run's
+// removal removes it before the volume.
+func TestLeftoverDiskCheckDoesNotPinTheVolume(t *testing.T) {
+	leave := func(t *testing.T, tr *testRuns, id string) {
+		t.Helper()
+		tr.fd.mu.Lock()
+		tr.fd.images[pgImage] = true
+		tr.fd.probeRemoveErr = errors.New("the runner was killed")
+		tr.fd.mu.Unlock()
+		if _, err := tr.volumeAtQuotaCheck(context.Background(), id); err != nil {
+			t.Error(err) // not Fatal: the run's goroutine may call it
+			return
+		}
+		tr.fd.mu.Lock()
+		l, ok := tr.fd.containers[diskCheckName(id)]
+		tr.fd.probeRemoveErr = nil
+		tr.fd.mu.Unlock()
+		if !ok || l.Labels["olympos.run"] != id || l.Labels["olympos.runner"] != tr.runnerID {
+			t.Errorf("the disk check left behind: %v %+v", ok, l)
+		}
+	}
+	gone := func(t *testing.T, tr *testRuns, id string) {
+		t.Helper()
+		if tr.fd.hasVolume(docker.VolumeName(id)) {
+			t.Error("the run's volume is left")
+		}
+		tr.fd.mu.Lock()
+		_, left := tr.fd.containers[diskCheckName(id)]
+		tr.fd.mu.Unlock()
+		if left {
+			t.Error("the disk check is left")
+		}
+	}
+	t.Run("swept after a restart", func(t *testing.T) {
+		tr := newTestRuns(t, newFakeDocker(), nil)
+		id := uuid.NewString()
+		tr.fd.addLeftover(t, tr.Runs, id)
+		leave(t, tr, id)
+		if h := tr.hello(t); !slices.Contains(h.RunIds, id) {
+			t.Fatalf("run_ids %v", h.RunIds)
+		}
+		tr.handle(listMsg(1))
+		wantRemoved(t, tr.next(t), id, "")
+		gone(t, tr, id)
+	})
+	t.Run("a run that stopped", func(t *testing.T) {
+		tr := newTestRuns(t, newFakeDocker(), nil)
+		id := uuid.NewString()
+		tr.volumeFull = func(_ context.Context, runID string) (bool, error) {
+			leave(t, tr, runID)
+			return true, nil
+		}
+		tr.hello(t)
+		tr.handle(tr.start(t, id, 1, "postgresql", "pw"))
+		wantReady(t, tr.next(t), id)
+		tr.fd.setState("olympos-db-"+id, docker.State{ExitCode: 1})
+		wantFailed(t, tr.next(t), id, "disk_full")
+		gone(t, tr, id)
+	})
 }
 
 func TestStopServerRemovesAll(t *testing.T) {
@@ -880,10 +1126,9 @@ func TestReconcileWaitsForList(t *testing.T) {
 	if exists(filepath.Join(tr.cfg.DataDir, b)) || !exists(filepath.Join(tr.cfg.DataDir, a)) {
 		t.Error("wrong run dir removed")
 	}
-	// The kept run is adopted: it is watched again.
-	if tr.state(a) != stateReady {
-		t.Errorf("run a state %q", tr.state(a))
-	}
+	// The kept run is adopted: it is watched again. The sweep handles ids in
+	// sorted order, so b's removal can be reported before a is adopted: wait.
+	waitFor(t, "the kept run a to be adopted", 2*time.Second, func() bool { return tr.state(a) == stateReady })
 	tr.fd.setState("olympos-db-"+a, docker.State{ExitCode: 1})
 	wantFailed(t, tr.next(t), a, "container_exited")
 }

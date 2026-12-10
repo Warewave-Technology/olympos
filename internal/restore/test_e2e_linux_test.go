@@ -448,56 +448,7 @@ CREATE TABLE public.kept (id int); INSERT INTO public.kept SELECT generate_serie
 	})
 
 	t.Run("runner_killed_mid_restore", func(t *testing.T) {
-		l.enable(t, jobBig, map[string]any{"databases": []string{}})
-		killed := make(chan struct{})
-		var killErr atomic.Value
-		l.obs.set(&obsHooks{restore: func(ctx context.Context, rc backup.RestoreContext, inner restoreFunc) (*backup.RestoreResult, error) {
-			type out struct {
-				res *backup.RestoreResult
-				err error
-			}
-			done := make(chan out, 1)
-			go func() {
-				res, err := inner(ctx, rc)
-				done <- out{res, err}
-			}()
-			select {
-			case o := <-done:
-				killErr.Store("the restore ended before the runner was killed")
-				close(killed)
-				return o.res, o.err
-			case <-time.After(700 * time.Millisecond):
-			}
-			if err := l.killRunner(); err != nil {
-				killErr.Store(err.Error())
-			}
-			close(killed)
-			select {
-			case o := <-done:
-				return o.res, o.err
-			case <-time.After(5 * time.Minute):
-				return nil, errors.New("e2e: the restore did not end within 5 min of the runner's kill")
-			}
-		}})
-		id := l.runNow(t, jobBig)
-		deadline := time.Now().Add(15 * time.Minute)
-	wait:
-		for {
-			select {
-			case <-killed:
-				break wait
-			case <-time.After(time.Second):
-			}
-			if st := l.str(`SELECT status FROM restore_test_runs WHERE id = $1`, id); st != "queued" && st != "starting" && st != "running" {
-				t.Fatalf("the test ended (%s %q) before its restore started", st, l.str(`SELECT error FROM restore_test_runs WHERE id = $1`, id))
-			}
-			if time.Now().After(deadline) {
-				t.Fatal("the restore did not start within 15 min")
-			}
-		}
-		if v := killErr.Load(); v != nil {
-			t.Fatalf("kill: %v", v)
-		}
+		id := l.runAndKillInRestore(t, jobBig)
 		run := l.waitDone(t, id, 5*time.Minute)
 		l.wantStatus(t, run, "failed", false)
 		if run.Error != "interrupted: the runner went away" || run.CleanupState != "pending" {
@@ -511,7 +462,7 @@ CREATE TABLE public.kept (id int); INSERT INTO public.kept SELECT generate_serie
 		}
 		l.startRunner()
 		waitRunnerView(t, l.admin, l.runnerID, 5*time.Minute, func(r restorerunner.Runner) bool { return r.Status == "online" })
-		deadline = time.Now().Add(5 * time.Minute)
+		deadline := time.Now().Add(5 * time.Minute)
 		for l.str(`SELECT cleanup_state FROM restore_test_runs WHERE id = $1`, id) != "done" {
 			if time.Now().After(deadline) {
 				t.Fatalf("the cleanup is not done 5 min after the runner restarted")
@@ -524,6 +475,150 @@ CREATE TABLE public.kept (id int); INSERT INTO public.kept SELECT generate_serie
 		run = l.waitDone(t, id, time.Minute)
 		t.Logf("killed mid-restore: %q; after the restart cleanup %s %s", run.Error, run.CleanupState, run.Cleanup)
 		l.wantRemoved(t, run)
+	})
+
+	t.Run("over_quota_postgres", func(t *testing.T) {
+		// About 1.5 GB of rows whose dump compresses to a few MB: the
+		// estimate is under the 1 GiB floor, so the test server gets 1 GiB
+		// and runs out of disk in the restore. The error says so first.
+		l.obs.set(nil)
+		pg.psql("postgres", `CREATE DATABASE huge;`)
+		pg.psql("huge", `CREATE TABLE filler AS SELECT g AS id, repeat('x', 1000) AS t FROM generate_series(1, 1500000) g;`)
+		defer pg.psql("postgres", `DROP DATABASE huge;`)
+		jobHuge := l.job("pg-huge", "postgresql", 5432, pg.addr, "postgres", pg.password, `{"databases":["huge"]}`)
+		l.backup(jobHuge)
+		l.enable(t, jobHuge, map[string]any{"databases": []string{}})
+		run := l.waitDone(t, l.runNow(t, jobHuge), 15*time.Minute)
+		res := l.wantStatus(t, run, "failed", false)
+		if !strings.HasPrefix(run.Error, "The test server ran out of disk: it had 1.0 GiB") {
+			t.Errorf("error %q, want it to start with the disk-full sentence and 1.0 GiB; notes %q", run.Error, res.Notes)
+		}
+		l.wantRemoved(t, run)
+		if run = l.waitDone(t, run.ID, time.Minute); run.CleanupState != "done" {
+			t.Errorf("cleanup %s, want done", run.CleanupState)
+		}
+		t.Logf("over the quota: %q", run.Error)
+	})
+
+	t.Run("clickhouse_dictionary_reaches_out", func(t *testing.T) {
+		// A dictionary whose source is a URL, on a test server with no
+		// network: the restore does not depend on reaching out. The native
+		// allowlist leaves the dictionary out; the table is restored and
+		// its rows match.
+		l.obs.set(nil)
+		ch25.query(chDictionarySchema)
+		jobDict := l.job("ch-dict-25", "clickhouse", 9000, ch25.addr, chUser, ch25.password, `{"method":"native","databases":["dict"]}`)
+		l.backup(jobDict)
+		l.enable(t, jobDict, map[string]any{"databases": []string{}})
+		run := l.waitDone(t, l.runNow(t, jobDict), 15*time.Minute)
+		var res backup.RestoreResult
+		if len(run.Result) > 0 {
+			if err := json.Unmarshal(run.Result, &res); err != nil {
+				t.Fatalf("result %s: %v", run.Result, err)
+			}
+		}
+		if run.Status == "failed" {
+			t.Fatalf("run %s failed: %q\nresult %s", run.ID, run.Error, run.Result)
+		}
+		if tr := findTable(&res, "dict", "t"); tr == nil || tr.Status != backup.TableMatch || tr.RowsRestored == nil || *tr.RowsRestored != 1000 {
+			t.Errorf("dict.t: %s, want match of 1000 rows", describe(tr))
+		}
+		d := findTable(&res, "dict", "d")
+		if d == nil || (d.Status != backup.TableLeftOut && d.Status != backup.TableNotRead) {
+			t.Errorf("dict.d: %s, want left out or not read", describe(d))
+		}
+		said := []string{run.Error}
+		said = append(said, res.Notes...)
+		for _, it := range res.Items {
+			said = append(said, it.Error)
+			said = append(said, it.Skipped...)
+			for _, tr := range it.TableResults {
+				said = append(said, tr.Reason)
+			}
+		}
+		for _, m := range said {
+			if reachedOut.MatchString(m) {
+				t.Errorf("%q mentions a DNS lookup or a connection", m)
+			}
+		}
+		t.Logf("a dictionary that reaches out: %s %q; dict.d %s", run.Status, run.Error, describe(d))
+		l.wantRemoved(t, run)
+	})
+
+	t.Run("revoked_runner_with_pending_cleanup", func(t *testing.T) {
+		// A runner killed mid-restore, then revoked: Olympos can no longer
+		// remove the test's data, so its cleanup is abandoned and audited.
+		// The wipe of docs/install-runner.md section 9 then removes what
+		// the runner left, and a new runner is enrolled for what follows.
+		id := l.runAndKillInRestore(t, jobBig)
+		run := l.waitDone(t, id, 5*time.Minute)
+		l.wantStatus(t, run, "failed", false)
+		if run.Error != "interrupted: the runner went away" || run.CleanupState != "pending" {
+			t.Fatalf("after the kill: %q, cleanup %s", run.Error, run.CleanupState)
+		}
+		// Revoke lists the pending cleanup before it confirms.
+		old := l.runnerID
+		waitRunnerView(t, l.admin, old, time.Minute, func(r restorerunner.Runner) bool {
+			return slices.ContainsFunc(r.PendingCleanups, func(c restorerunner.PendingCleanup) bool { return c.RunID == id.String() })
+		})
+		if code := l.admin.Do("POST", "/api/v1/restore-runners/"+old.String()+"/revoke", nil, nil); code != 204 {
+			t.Fatalf("revoke: %d", code)
+		}
+		var listed bool
+		l.scan(&listed, `SELECT COALESCE(bool_or(details->'abandoned_cleanups' @> jsonb_build_array($2::text)), false) FROM activity_log
+			WHERE action = 'restore_runner.revoked' AND object_id = $1`, old.String(), id.String())
+		if !listed {
+			t.Errorf("restore_runner.revoked does not list run %s under abandoned_cleanups", id)
+		}
+		if run = l.waitDone(t, id, time.Minute); run.CleanupState != "abandoned" {
+			t.Errorf("cleanup %s, want abandoned", run.CleanupState)
+		}
+		var audited int
+		l.scan(&audited, `SELECT count(*) FROM activity_log WHERE action = $1 AND object_type = 'restore_test_run' AND object_id = $2`,
+			notify.RestoreTestCleanupAbandoned, id.String())
+		if audited != 1 {
+			t.Errorf("activity %s: %d rows, want 1", notify.RestoreTestCleanupAbandoned, audited)
+		}
+		if n := l.outbox(notify.RestoreTestCleanupAbandoned, id); n != 1 {
+			t.Errorf("restore_test.cleanup_abandoned events: %d", n)
+		}
+		if out := dockerOut(t, "ps", "-aq", "--filter", "label=olympos.run="+id.String()); out == "" {
+			t.Fatalf("the revoked runner's server is gone before the wipe")
+		}
+
+		// The wipe, as docs/install-runner.md section 9 says it: its
+		// commands, read from the guide. The runner's process is stopped
+		// already (step 1); the data dir is this test's, and this test's
+		// user owns it and may use Docker, so it runs them without sudo.
+		// (The documented form, with sudo, as an admin who does not own
+		// the directory, was checked by hand: see wipeCommands.)
+		for _, c := range wipeCommands(t, filepath.Join(l.dir, "runs")) {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+			out, err := exec.CommandContext(ctx, "sh", "-c", c).CombinedOutput()
+			cancel()
+			if err != nil {
+				t.Fatalf("%s: %v\n%s", c, err, out)
+			}
+		}
+		if out := dockerOut(t, "ps", "-aq", "--filter", "label=olympos.run"); out != "" {
+			t.Errorf("containers of runs left after the wipe: %s", out)
+		}
+		if out := dockerOut(t, "volume", "ls", "-q", "--filter", "label=olympos.run"); out != "" {
+			t.Errorf("volumes of runs left after the wipe: %s", out)
+		}
+		if _, err := os.Stat(filepath.Join(l.dir, "runs", id.String())); err == nil {
+			t.Errorf("run directory of %s left after the wipe", id)
+		}
+
+		// A new runner, for what follows: the revoked one is deleted, so
+		// its name can be used again.
+		if code := l.admin.Do("DELETE", "/api/v1/restore-runners/"+old.String(), nil, nil); code != 204 {
+			t.Fatalf("delete the revoked runner: %d", code)
+		}
+		l.enroll(l.gatewayAddr, l.ingestPort)
+		l.startRunner()
+		waitRunnerView(t, l.admin, l.runnerID, 10*time.Minute, func(r restorerunner.Runner) bool { return r.Status == "online" && r.QuotaOK })
+		t.Logf("revoked with a pending cleanup: run %s abandoned and audited; wiped; runner %s enrolled in its place", id, l.runnerID)
 	})
 
 	t.Run("nothing_left", func(t *testing.T) {
@@ -593,6 +688,57 @@ CREATE VIEW nat.v AS SELECT id FROM nat.r;
 `
 )
 
+// wipeCommands are the commands of the wipe in docs/install-runner.md
+// section 9 (its bash block, but the service's stop), for the data dir
+// dataDir and without sudo. The guide's own form was checked by hand on the
+// lab VM, as an admin that is not the runner's user and has no Docker
+// access of its own, on a runs directory of mode 0750.
+func wipeCommands(t *testing.T, dataDir string) []string {
+	t.Helper()
+	b, err := os.ReadFile("../../docs/install-runner.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := string(b)
+	start := strings.Index(doc, "## 9. Revoke and wipe a runner")
+	end := strings.Index(doc, "## 10. Uninstall")
+	if start < 0 || end < start {
+		t.Fatal("no section 9 in docs/install-runner.md")
+	}
+	sec := doc[start:end]
+	i := strings.Index(sec, "```bash\n")
+	if i < 0 {
+		t.Fatal("no bash block in section 9")
+	}
+	block, _, _ := strings.Cut(sec[i+len("```bash\n"):], "```")
+	var out []string
+	for _, line := range strings.Split(block, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") || strings.Contains(line, "systemctl") {
+			continue
+		}
+		line = strings.ReplaceAll(line, "sudo ", "")
+		out = append(out, strings.ReplaceAll(line, "/var/lib/olympos-runner/runs", dataDir))
+	}
+	if len(out) != 3 || !strings.Contains(out[2], dataDir) {
+		t.Fatalf("section 9's commands: %q", out)
+	}
+	return out
+}
+
+// chDictionarySchema: a MergeTree table and a dictionary whose source is a
+// URL. The source server loads a dictionary only when it is used.
+const chDictionarySchema = `
+CREATE DATABASE dict;
+CREATE TABLE dict.t (id UInt64, v String) ENGINE = MergeTree ORDER BY id;
+INSERT INTO dict.t SELECT number, toString(number) FROM numbers(1000);
+CREATE DICTIONARY dict.d (k UInt64, v String) PRIMARY KEY k SOURCE(HTTP(url 'http://example.invalid/d.tsv' format 'TSV')) LAYOUT(FLAT()) LIFETIME(0);
+`
+
+// reachedOut matches what a server says when it tried to reach another
+// host: a DNS lookup, a connection, ClickHouse's network errors.
+var reachedOut = regexp.MustCompile(`(?i)\bdns\b|resolv|connection|connect to|unreachable|\bcode: (198|209|210)\b`)
+
 // manyInserts are 20 inserts of 100 rows into nat.many: 20 parts.
 var manyInserts = func() string {
 	var b strings.Builder
@@ -641,6 +787,9 @@ type lab struct {
 	ingestHost string
 	ingestCA   []byte
 	chBin      string
+	// gatewayAddr and ingestPort enroll a runner again.
+	gatewayAddr string
+	ingestPort  int
 }
 
 func newLab(t *testing.T) *lab {
@@ -756,7 +905,8 @@ func newLab(t *testing.T) *lab {
 	t.Cleanup(func() { _ = isrv.Close() })
 	l.ingestCA = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: e.CA.Cert.Raw})
 
-	l.enroll(gwl.Addr().String(), ingestPort)
+	l.gatewayAddr, l.ingestPort = gwl.Addr().String(), ingestPort
+	l.enroll(l.gatewayAddr, l.ingestPort)
 	t.Cleanup(func() {
 		l.stopRunner()
 		cleanupRuns(l.runnerID.String(), filepath.Join(l.dir, "runs"))
@@ -868,6 +1018,64 @@ func (l *lab) enroll(gateway string, ingestPort int) {
 	if err != nil || cfg.Server != gateway || cfg.Ingest == nil || cfg.Ingest.Port != ingestPort {
 		t.Fatalf("runner.yaml after enroll: %+v %v", cfg, err)
 	}
+}
+
+// runAndKillInRestore runs a test of job (a PostgreSQL job whose restore
+// takes some seconds) and kills the runner's process (SIGKILL) 700 ms
+// after its restore began. It returns the run once the runner is killed.
+func (l *lab) runAndKillInRestore(t *testing.T, job uuid.UUID) uuid.UUID {
+	t.Helper()
+	l.enable(t, job, map[string]any{"databases": []string{}})
+	killed := make(chan struct{})
+	var killErr atomic.Value
+	l.obs.set(&obsHooks{restore: func(ctx context.Context, rc backup.RestoreContext, inner restoreFunc) (*backup.RestoreResult, error) {
+		type out struct {
+			res *backup.RestoreResult
+			err error
+		}
+		done := make(chan out, 1)
+		go func() {
+			res, err := inner(ctx, rc)
+			done <- out{res, err}
+		}()
+		select {
+		case o := <-done:
+			killErr.Store("the restore ended before the runner was killed")
+			close(killed)
+			return o.res, o.err
+		case <-time.After(700 * time.Millisecond):
+		}
+		if err := l.killRunner(); err != nil {
+			killErr.Store(err.Error())
+		}
+		close(killed)
+		select {
+		case o := <-done:
+			return o.res, o.err
+		case <-time.After(5 * time.Minute):
+			return nil, errors.New("e2e: the restore did not end within 5 min of the runner's kill")
+		}
+	}})
+	id := l.runNow(t, job)
+	deadline := time.Now().Add(15 * time.Minute)
+wait:
+	for {
+		select {
+		case <-killed:
+			break wait
+		case <-time.After(time.Second):
+		}
+		if st := l.str(`SELECT status FROM restore_test_runs WHERE id = $1`, id); st != "queued" && st != "starting" && st != "running" {
+			t.Fatalf("the test ended (%s %q) before its restore started", st, l.str(`SELECT error FROM restore_test_runs WHERE id = $1`, id))
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the restore did not start within 15 min")
+		}
+	}
+	if v := killErr.Load(); v != nil {
+		t.Fatalf("kill: %v", v)
+	}
+	return id
 }
 
 // runnerProc is the runner, `olympos-runner run`, as systemd runs it.

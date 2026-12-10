@@ -7,6 +7,9 @@
 #   SKIP_BUILD=1 ./test/e2e/run.sh
 #   E2E_CPUS=4 ./test/e2e/run.sh # nodes limited to 4 CPUs, like a CI runner
 #   ./test/e2e/run.sh down       # delete the lab cluster
+#   E2E_RUNNER_MACHINE=olympos-runner-lab ./test/e2e/run.sh
+#                                # with a restore runner (TestM14RestoreTests);
+#                                # down and every reset wipe its runner
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$PWD
@@ -17,6 +20,7 @@ mkdir -p "$WORK"
 
 if [ "${1:-}" = down ]; then
   kind delete cluster --name "$CLUSTER" --kubeconfig "$KUBECONFIG"
+  if [ -n "${E2E_RUNNER_MACHINE:-}" ]; then test/e2e/runner.sh down "$E2E_RUNNER_MACHINE"; fi
   exit 0
 fi
 
@@ -63,13 +67,17 @@ if [ ! -f "$WORK/lab-ca.crt" ]; then
     -days 30 -extfile "$WORK/pg.ext" -out "$WORK/pg.crt" 2>/dev/null
 fi
 # restore-pg: the PostgreSQL that backups are restored into (docs/restore.md).
-if [ ! -f "$WORK/restore-pg.crt" ]; then
-  openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=restore-pg.lab.svc" \
-    -keyout "$WORK/restore-pg.key" -out "$WORK/restore-pg.csr" 2>/dev/null
-  printf 'subjectAltName=DNS:restore-pg.lab.svc,DNS:restore-pg.lab.svc.cluster.local\n' > "$WORK/restore-pg.ext"
-  openssl x509 -req -in "$WORK/restore-pg.csr" -CA "$WORK/lab-ca.crt" -CAkey "$WORK/lab-ca.key" -CAcreateserial \
-    -days 30 -extfile "$WORK/restore-pg.ext" -out "$WORK/restore-pg.crt" 2>/dev/null
-fi
+# legacy-pg: PostgreSQL 15, which no restore runner image serves; TestM14
+# applies it (manifests/legacy-pg.yaml).
+for name in restore-pg legacy-pg; do
+  if [ ! -f "$WORK/$name.crt" ]; then
+    openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=$name.lab.svc" \
+      -keyout "$WORK/$name.key" -out "$WORK/$name.csr" 2>/dev/null
+    printf 'subjectAltName=DNS:%s.lab.svc,DNS:%s.lab.svc.cluster.local\n' "$name" "$name" > "$WORK/$name.ext"
+    openssl x509 -req -in "$WORK/$name.csr" -CA "$WORK/lab-ca.crt" -CAkey "$WORK/lab-ca.key" -CAcreateserial \
+      -days 30 -extfile "$WORK/$name.ext" -out "$WORK/$name.crt" 2>/dev/null
+  fi
+done
 for name in openbao restore-vault; do
   if [ ! -f "$WORK/$name.crt" ]; then
     openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=$name.lab.svc" \
@@ -101,6 +109,7 @@ kubectl create namespace lab --dry-run=client -o yaml | kubectl apply -f - >/dev
 kubectl -n lab create secret tls pg-tls --cert "$WORK/pg.crt" --key "$WORK/pg.key" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 kubectl -n lab create secret tls openbao-tls --cert "$WORK/openbao.crt" --key "$WORK/openbao.key" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 kubectl -n lab create secret tls restore-pg-tls --cert "$WORK/restore-pg.crt" --key "$WORK/restore-pg.key" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+kubectl -n lab create secret tls legacy-pg-tls --cert "$WORK/legacy-pg.crt" --key "$WORK/legacy-pg.key" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 kubectl -n lab create secret tls restore-vault-tls --cert "$WORK/restore-vault.crt" --key "$WORK/restore-vault.key" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 kubectl -n lab create secret tls vault-tls --cert "$WORK/vault.crt" --key "$WORK/vault.key" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 kubectl -n olympos create configmap target-ca --from-file=ca.crt="$WORK/lab-ca.crt" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
@@ -184,6 +193,9 @@ if [ -n "${SETUP_ONLY:-}" ]; then
 fi
 
 log "running e2e tests"
-# The whole suite takes about 25 minutes on a workstation.
+# The whole suite takes about 25 minutes on a workstation; the restore tests
+# on a runner (TestM14RestoreTests) add up to 15 minutes.
+timeout=40m
+[ -z "${E2E_RUNNER_MACHINE:-}" ] || timeout=60m
 OLYMPOS_E2E_KUBECONFIG=$KUBECONFIG OLYMPOS_E2E_URL=http://127.0.0.1:28080 \
-  go test -tags e2e -count=1 -timeout 40m -v ${E2E_RUN:+-run "$E2E_RUN"} ./test/e2e/... 2>&1 | tee "$WORK/e2e.log"
+  go test -tags e2e -count=1 -timeout "$timeout" -v ${E2E_RUN:+-run "$E2E_RUN"} ./test/e2e/... 2>&1 | tee "$WORK/e2e.log"

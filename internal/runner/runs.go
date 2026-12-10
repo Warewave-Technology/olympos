@@ -125,7 +125,8 @@ type Runs struct {
 	freeDisk                  func(path string) (int64, error)
 	grant                     func(ctx context.Context, path string, uids []int, perm string) error
 	probe                     func(ctx context.Context, engine, sock string) error
-	quotaTest                 func(ctx context.Context) (bool, error) // nil: quotaSelfTest
+	quotaTest                 func(ctx context.Context) (bool, error)               // nil: quotaSelfTest
+	volumeFull                func(ctx context.Context, runID string) (bool, error) // nil: volumeAtQuotaCheck
 	quotaRetry                time.Duration
 	relayBinary               string
 }
@@ -421,7 +422,7 @@ func (r *Runs) waitReady(ctx context.Context, rn *run) string {
 	for {
 		if st, err := r.docker.Inspect(tctx, dbName(rn.id)); err == nil && !st.Running {
 			r.log.Warn("restore server exited while starting", "run_id", rn.id, "exit_code", st.ExitCode, "oom_killed", st.OOMKilled)
-			return "container_exited"
+			return r.exitCode(ctx, rn, dbName(rn.id), st)
 		}
 		if last = r.probe(tctx, rn.engine, sock); last == nil {
 			return ""
@@ -438,7 +439,8 @@ func (r *Runs) waitReady(ctx context.Context, rn *run) string {
 }
 
 // watch inspects the run's containers every pollEvery until ctx ends ("")
-// or one is gone or not running ("container_exited").
+// or one is gone or not running (exitCode: disk_full, oom_killed or
+// container_exited).
 func (r *Runs) watch(ctx context.Context, rn *run) string {
 	t := time.NewTicker(r.pollEvery)
 	defer t.Stop()
@@ -461,7 +463,7 @@ func (r *Runs) watch(ctx context.Context, rn *run) string {
 			}
 			if err != nil || !st.Running {
 				r.log.Warn("restore container exited", "run_id", rn.id, "container", name, "exit_code", st.ExitCode, "oom_killed", st.OOMKilled)
-				return "container_exited"
+				return r.exitCode(ctx, rn, name, st)
 			}
 		}
 	}
@@ -513,6 +515,9 @@ func (r *Runs) removeRun(runID string, ingest net.Listener, made stage) error {
 		errs = append(errs, r.docker.Remove(ctx, dbName(runID)))
 	}
 	if made >= madeVolume {
+		// A disk check left behind (the runner was killed during it) mounts
+		// the volume, which Docker would not remove while it is there.
+		errs = append(errs, r.docker.Remove(ctx, diskCheckName(runID)))
 		errs = append(errs, r.docker.VolumeRemove(ctx, docker.VolumeName(runID)))
 	}
 	if err := errors.Join(errs...); err != nil {

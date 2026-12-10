@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -136,6 +137,20 @@ type requeued struct {
 
 // maxRequeueBackoff bounds the wait before a requeued test is claimed again.
 const maxRequeueBackoff = 5 * time.Minute
+
+// withoutSentinel is the message of ChooseImage's err without the
+// sentinel's prefix (*no image for this version: *, *image not approved: *):
+// the rest names the version line and what to do, and the jobs table shows a
+// failed test's reason cut to one line.
+func withoutSentinel(err error) string {
+	msg := err.Error()
+	for _, s := range []error{ErrNoImage, ErrImageNotApproved} {
+		if rest, ok := strings.CutPrefix(msg, s.Error()+": "); ok {
+			return rest
+		}
+	}
+	return msg
+}
 
 // nonSuperuserNote is in the result of a PostgreSQL test that restored as the
 // test user (the web shows it as it is; keep web/src/mocks/restoreTests.ts equal).
@@ -513,6 +528,10 @@ type testRun struct {
 	opt                                backup.RestoreTestOption
 	optErr                             string
 	native                             bool
+	// diskBytes and memoryBytes are the disk quota and the memory limits()
+	// asked the runner for: what a server that ran out of them had
+	// (diskFullHint, serverStopped).
+	diskBytes, memoryBytes int64
 }
 
 // maxDuration is the option's maximum duration (default 6 h).
@@ -728,14 +747,16 @@ func classifyOutcome(msg string, started bool, cause error, connected, shuttingD
 
 // serverStopped looks, for a test that failed after its server was ready,
 // for what the runner said of the server meanwhile (ruling P25): a
-// ServerFailed (its container exited, as when it runs out of memory) or a
+// ServerFailed (disk_full: its volume is at its quota; oom_killed: the
+// kernel killed it for memory; container_exited: it exited) or a
 // ServerRemoved of the run, taken without waiting. When the test's error
 // says that its connection to the server ended (lostConnection), the word
 // may still be coming (the runner looks at its containers every 15 s and
 // removes them first), so it waits up to settleTimeout (default 30 s) for
 // it, or for the runner to go away (classifyOutcome then says so). With
-// the word, the test failed because its server stopped: o.msg says so, and
-// the test's own error goes to the notes.
+// the word, the test failed because its server stopped: o.msg says so (a
+// full disk or memory in a sentence of its own), and the test's own error
+// goes to the notes.
 func (w *TestWorker) serverStopped(ctx context.Context, r *testRun, o *testOutcome) {
 	runID := r.id.String()
 	take := func(d time.Duration) (RunnerEvent, bool) {
@@ -754,18 +775,35 @@ func (w *TestWorker) serverStopped(ctx context.Context, r *testRun, o *testOutco
 	if !ok {
 		return
 	}
+	o.res.Notes = append(o.res.Notes, "The test's own error, after its server stopped: "+o.msg)
 	why := "the runner reported " + ev.Code
 	switch {
 	case ev.Kind == RunnerRemoved && ev.Code == "":
 		why, o.removed = "the runner removed it", true
 	case ev.Kind == RunnerRemoved:
 		why = "the runner removed it (" + ev.Code + ")"
+	case stoppedSentence(ev.Code, r) != "":
+		o.msg = stoppedSentence(ev.Code, r)
+		return
 	case ev.Code == "container_exited":
-		why = "its container exited (container_exited); it may have run out of memory: a test server gets half the runner's memory, " +
-			"at most 8 GiB, shared by restoreTests.perRunner tests"
+		why = "its container exited (container_exited)"
 	}
-	o.res.Notes = append(o.res.Notes, "The test's own error, after its server stopped: "+o.msg)
 	o.msg = "the test server stopped: " + why
+}
+
+// stoppedSentence is what a test fails with when its server stopped, ready
+// or not, of a cause the runner names (ServerFailed{code}): disk_full, the
+// run's volume at its quota, and oom_killed, with what the server had; ""
+// for any other code.
+func stoppedSentence(code string, r *testRun) string {
+	switch code {
+	case "disk_full":
+		return diskFullSentence(r.diskBytes, r.engine, r.native)
+	case "oom_killed":
+		return fmt.Sprintf("The test server ran out of memory: it had %s, half the runner's memory divided by restoreTests.perRunner "+
+			"(at most 8 GiB, within cap_memory_bytes).", backup.HumanBytes(r.memoryBytes))
+	}
+	return ""
 }
 
 // connectionLost are what a restore or a check says when its tunnel ended
@@ -903,7 +941,7 @@ func (w *TestWorker) perform(ctx context.Context, r *testRun, pw *progressWriter
 	}
 	image, err := ChooseImage(ctx, w.DB, r.engine, side.ServerVersion, r.opt.Image)
 	if errors.Is(err, ErrNoImage) || errors.Is(err, ErrImageNotApproved) {
-		return fail(err.Error())
+		return fail(withoutSentinel(err))
 	}
 	if err != nil {
 		return internal("choose the image", err)
@@ -1047,6 +1085,12 @@ func (w *TestWorker) perform(ctx context.Context, r *testRun, pw *progressWriter
 	if len(fields) > 0 {
 		return fail("the test server cannot take this restore: " + describeFields(fields))
 	}
+	if !superuser {
+		// The check's note is about a restore request's credential: a test
+		// as the test user says it with nonSuperuserNote, and the restore's
+		// own note says what that left out.
+		notes = slices.DeleteFunc(notes, func(n string) bool { return n == notSuperuserCheckNote })
+	}
 	o.res.Notes = append(o.res.Notes, notes...)
 	raw, err := json.Marshal(opts)
 	if err != nil {
@@ -1105,6 +1149,7 @@ func (w *TestWorker) startServer(ctx context.Context, r *testRun, image string, 
 	if err != nil {
 		return false, false, "read the runner's capacity: " + err.Error()
 	}
+	r.diskBytes, r.memoryBytes = limits.GetDiskBytes(), limits.GetMemoryBytes()
 	runID, runnerID := r.id.String(), r.runnerID.String()
 	err = w.Runners.Start(ctx, r.runnerID, func(pub []byte) (*pb.StartServer, error) {
 		enc, ct, err := runnerwire.SealPassword(pub, runID, runnerID, password)
@@ -1131,6 +1176,8 @@ func (w *TestWorker) startServer(ctx context.Context, r *testRun, image string, 
 		return true, false, fmt.Sprintf("the test server was not ready within %s", wait)
 	case err != nil:
 		return true, false, "the test server did not start: " + ctx.Err().Error()
+	case ev.Kind == RunnerFailed && stoppedSentence(ev.Code, r) != "":
+		return true, false, stoppedSentence(ev.Code, r)
 	case ev.Kind == RunnerFailed:
 		return true, false, "the runner could not start the test server: " + ev.Code
 	case ev.Kind == RunnerRemoved:

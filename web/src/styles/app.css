@@ -697,6 +697,26 @@ code,
 .t .actions .btn + .btn {
   margin-left: 6px;
 }
+/* A table of many columns (Backups › Jobs): narrower cell padding, so it fits a laptop's width. */
+.dt-dense .t th:not(.sortable),
+.dt-dense .t td,
+.dt-dense .t .th-sort {
+  padding-left: 10px;
+  padding-right: 10px;
+}
+/* A header on as many lines as it has words (Backups › Jobs: Est. monthly), as narrow as the figures under it. */
+.th-2l {
+  width: min-content;
+  white-space: normal;
+  text-align: inherit;
+}
+/* Actions in rows (Backups › Jobs): each row right-aligned, the rows 6px apart. */
+.t .actions .actions-rows {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
 .up {
   color: var(--crit-fg);
   font-weight: 600;
@@ -1049,6 +1069,12 @@ mark {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* A cut line of a set width (Backups › Jobs: the latest restore test's line): the table gives its column that much
+   before it shares out the rest. */
+.line-trunc.narrow {
+  width: 13.5rem;
+  max-width: 13.5rem;
 }
 .badge.ok {
   background: var(--ok-bg);

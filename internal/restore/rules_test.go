@@ -227,7 +227,9 @@ func TestCheckReport(t *testing.T) {
 		t.Fatalf("existing database with data: %v", f)
 	}
 	f, notes = CheckReport("postgresql", []string{"billing"}, &TargetReport{})
-	if len(f) != 0 || len(notes) != 1 || !strings.Contains(notes[0], "superuser") {
+	// A restore request's credential that is not a superuser: the note a
+	// restore test drops (it says so with nonSuperuserNote) is this one.
+	if len(f) != 0 || len(notes) != 1 || notes[0] != notSuperuserCheckNote {
 		t.Fatalf("not a superuser: %v %v", f, notes)
 	}
 	// Vault: initialized, unsealed, token allowed to snapshot-force.

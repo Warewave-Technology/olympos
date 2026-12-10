@@ -614,6 +614,11 @@ func TestPostgresNonSuperuserByDefault(t *testing.T) {
 	if n := countNote(e.resultOf(run).Notes, nonSuperuserNote); n != 1 {
 		t.Fatalf("the non-superuser note appears %d times: %v", n, e.resultOf(run).Notes)
 	}
+	// The open-time check's note about a restore request's credential is
+	// not repeated: nonSuperuserNote and the restore's own note say it.
+	if n := countNote(e.resultOf(run).Notes, notSuperuserCheckNote); n != 0 {
+		t.Fatalf("the check's not-a-superuser note is in a test's result: %v", e.resultOf(run).Notes)
+	}
 }
 
 func countNote(notes []string, want string) int {
@@ -673,6 +678,37 @@ func TestServerFailedCode(t *testing.T) {
 	e.scan(&reason, `SELECT payload->>'reason' FROM outbox WHERE idempotency_key = $1`, notify.RestoreTestFailed+":"+run.String())
 	if !strings.Contains(reason, "image_pull") {
 		t.Fatalf("event reason %q", reason)
+	}
+}
+
+// A server that stops while it starts, out of disk or memory, fails the
+// test with the same sentences as one that stops after it was ready, not
+// the runner's code.
+func TestServerFailedWhileStarting(t *testing.T) {
+	for _, code := range []string{"disk_full", "oom_killed"} {
+		t.Run(code, func(t *testing.T) {
+			e := newWorkerEnv(t)
+			e.backupOf([]byte("pg-dump-bytes"), "", "shop")
+			e.runners.onStart = "failed:" + code
+			l, err := e.w.limits(context.Background(), &testRun{runnerID: e.runner, estimate: 13 * 4})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := "The test server ran out of disk: it had " + backup.HumanBytes(l.GetDiskBytes()) +
+				", the backup's size × 4 plus 10% (at least 1 GiB). This backup restores larger than Olympos estimates."
+			if code == "oom_killed" {
+				want = fmt.Sprintf("The test server ran out of memory: it had %s, half the runner's memory divided by restoreTests.perRunner "+
+					"(at most 8 GiB, within cap_memory_bytes).", backup.HumanBytes(l.GetMemoryBytes()))
+			}
+			run := e.queue()
+			e.claimAndRun(run)
+			if st, _, msg, _ := e.status(run); st != "failed" || msg != want {
+				t.Fatalf("%s %q, want %q", st, msg, want)
+			}
+			if e.engine.restoreCount() != 0 {
+				t.Fatal("restored after the server failed")
+			}
+		})
 	}
 }
 
@@ -1762,31 +1798,49 @@ func TestSuperuserHintOnPermissionError(t *testing.T) {
 }
 
 // Ruling P25: a test server that stops after it was ready (its container
-// exited, as when it runs out of memory) fails the test with what the
-// runner said, not the restore's own error, which would blame the backup.
-// The runner reports it after its next look at the containers, so a lost
-// connection waits a moment for it; a runner that went away meanwhile is
-// "the runner went away".
+// exited, as when it runs out of memory or disk) fails the test with what
+// the runner said, not the restore's own error, which would blame the
+// backup. The runner reports it after its next look at the containers, so
+// a lost connection waits a moment for it; a runner that went away
+// meanwhile is "the runner went away". A full disk (disk_full: the run's
+// volume at its quota) and memory (oom_killed) are a sentence of their
+// own, with what the server had; the restore's own error stays in the
+// notes.
 func TestServerStoppedMidRestore(t *testing.T) {
 	const lost = "pg_restore: error: error returned by PQputCopyData: server closed the connection unexpectedly"
+	const disk = "The test server ran out of disk: it had 1.0 GiB, the backup's size × 4 plus 10% (at least 1 GiB). " +
+		"This backup restores larger than Olympos estimates."
 	for _, c := range []struct {
 		name  string
 		after time.Duration // when the runner reports, or goes away, after the restore's failure
-		event bool          // ServerFailed{container_exited}; else the runner goes away
-		want  string
+		code  string        // ServerFailed{code}; "" the runner goes away
+		want  string        // "memory": the oom_killed sentence, with limits()'s memory
+		exact bool
 	}{
-		{"reported before the restore failed", 0, true, "the test server stopped: its container exited"},
-		{"reported after the restore failed", 300 * time.Millisecond, true, "the test server stopped: its container exited"},
-		{"the runner went away after the restore failed", 300 * time.Millisecond, false, testRunnerLostMessage},
+		{"reported before the restore failed", 0, "container_exited", "the test server stopped: its container exited (container_exited)", true},
+		{"reported after the restore failed", 300 * time.Millisecond, "container_exited",
+			"the test server stopped: its container exited (container_exited)", true},
+		{"the disk is full", 300 * time.Millisecond, "disk_full", disk, true},
+		{"out of memory", 0, "oom_killed", "memory", true},
+		{"the runner went away after the restore failed", 300 * time.Millisecond, "", testRunnerLostMessage, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newWorkerEnv(t)
 			e.w.Heartbeat = time.Hour // only the outcome's own look sees the runner go
 			e.backupOf([]byte("pg-dump-bytes"), "", "shop")
+			want := c.want
+			if want == "memory" {
+				l, err := e.w.limits(context.Background(), &testRun{runnerID: e.runner, estimate: 13 * 4})
+				if err != nil {
+					t.Fatal(err)
+				}
+				want = fmt.Sprintf("The test server ran out of memory: it had %s, half the runner's memory divided by restoreTests.perRunner "+
+					"(at most 8 GiB, within cap_memory_bytes).", backup.HumanBytes(l.GetMemoryBytes()))
+			}
 			run := e.queue()
 			report := func() {
-				if c.event {
-					e.hooks.Failed(context.Background(), e.runner, &pb.ServerFailed{RunId: run.String(), Code: "container_exited"})
+				if c.code != "" {
+					e.hooks.Failed(context.Background(), e.runner, &pb.ServerFailed{RunId: run.String(), Code: c.code})
 				} else {
 					e.runners.setConnected(e.runner, false)
 				}
@@ -1801,13 +1855,10 @@ func TestServerStoppedMidRestore(t *testing.T) {
 			}
 			e.claimAndRun(run)
 			st, _, msg, _ := e.status(run)
-			if st != "failed" || !strings.HasPrefix(msg, c.want) {
-				t.Fatalf("%s %q, want %q", st, msg, c.want)
+			if st != "failed" || (c.exact && msg != want) || (!c.exact && !strings.HasPrefix(msg, want)) {
+				t.Fatalf("%s %q, want %q", st, msg, want)
 			}
-			if c.event {
-				if !strings.Contains(msg, "memory") {
-					t.Fatalf("no hint of the memory: %q", msg)
-				}
+			if c.code != "" {
 				if res := e.resultOf(run); !strings.Contains(strings.Join(res.Notes, " "), "server closed the connection unexpectedly") {
 					t.Fatalf("the restore's own error is not kept: %v", res.Notes)
 				}
@@ -1889,5 +1940,40 @@ func TestTestEventLinks(t *testing.T) {
 	e.claimAndRun(run)
 	if got := link(notify.RestoreTestCleanupAbandoned, run); got != want(run) {
 		t.Fatalf("cleanup_abandoned: link %q, want %q", got, want(run))
+	}
+}
+
+// A test whose image cannot be chosen records the reason without the
+// sentinel's prefix: the one line the jobs table shows is cut, and the rest
+// names the line and what to do.
+func TestImageFailureWithoutSentinel(t *testing.T) {
+	e := newWorkerEnv(t)
+	e.backupOf([]byte("pg-dump-bytes"), "", "shop")
+	run := e.queue()
+	const pinned = "postgres@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+	e.exec(`UPDATE backup_jobs SET restore_test = jsonb_set(restore_test, '{image}', to_jsonb($2::text)) WHERE id = $1`, e.job, pinned)
+	e.claimAndRun(run)
+	st, _, msg, _ := e.status(run)
+	if want := pinned + " is not approved for PostgreSQL 16"; st != "failed" || msg != want {
+		t.Fatalf("%s %q, want failed %q", st, msg, want)
+	}
+	if len(e.runners.startCalls()) != 0 {
+		t.Fatal("a server was started without an image")
+	}
+}
+
+func TestWithoutSentinel(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{fmt.Errorf("%w: PostgreSQL 15 has no approved image (Settings › Restore runners)", ErrNoImage), "PostgreSQL 15 has no approved image (Settings › Restore runners)"},
+		{fmt.Errorf("%w: x is not approved for ClickHouse 24.8", ErrImageNotApproved), "x is not approved for ClickHouse 24.8"},
+		{ErrNoImage, "no image for this version"},
+		{errors.New("something else: no image for this version"), "something else: no image for this version"},
+	} {
+		if got := withoutSentinel(c.err); got != c.want {
+			t.Errorf("withoutSentinel(%q) = %q, want %q", c.err, got, c.want)
+		}
 	}
 }

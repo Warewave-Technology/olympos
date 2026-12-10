@@ -225,6 +225,121 @@ func (r *Runs) quotaSelfTest(ctx context.Context) (bool, error) {
 	}
 }
 
+// Exit codes of volumeScript.
+const (
+	volumeAtQuota    = 42
+	volumeBelowQuota = 43
+	// A run's volume is full, its server said to have run out of disk,
+	// when what is left of its quota is under volumeFullPercent of it or
+	// volumeFullBytes, whichever is more. PostgreSQL panics when it cannot
+	// write a 16 MiB WAL segment and removes the part it wrote, which
+	// leaves a 1 GiB volume it filled about 98 % used: the bytes cover a
+	// few segments; the percent, a large quota.
+	volumeFullPercent = 1
+	volumeFullBytes   = 64 << 20
+)
+
+// volumeScript reads the volume's quota as statfs reports an XFS project
+// quota inside a container that mounts it: the blocks are the quota, the
+// free blocks what is left of it, in blocks of the fundamental size.
+var volumeScript = fmt.Sprintf(`set -- $(stat -f -c '%%b %%f %%S' /q) || exit 1
+[ "$1" -gt 0 ] && [ "$3" -gt 0 ] || exit 1
+m=$(( $1 * $3 * %d / 100 ))
+[ "$m" -ge %d ] || m=%d
+[ $(( $2 * $3 )) -lt "$m" ] && exit %d
+exit %d`, volumeFullPercent, volumeFullBytes, volumeFullBytes, volumeAtQuota, volumeBelowQuota)
+
+// diskCheckName is the container of volumeAtQuotaCheck for a run.
+func diskCheckName(runID string) string { return "olympos-quota-disk-" + runID }
+
+// volumeAtQuotaCheck reports whether the run's volume is at its quota
+// (less than volumeFullPercent of it, or volumeFullBytes, left), as the
+// quota self-test reads a volume: a short-lived container of its image
+// that mounts the volume, read-only here, and answers with its exit code.
+// The runner's own user cannot read the Docker data root. The image is not
+// pulled: the self-test put it on the VM before any run started.
+func (r *Runs) volumeAtQuotaCheck(ctx context.Context, runID string) (bool, error) {
+	ictx, cancel := r.dockerCtx(ctx)
+	local, err := r.docker.ImageExists(ictx, quotaProbeImage)
+	cancel()
+	if err != nil {
+		return false, err
+	}
+	if !local {
+		return false, errors.New("the quota self-test's image is not on the VM")
+	}
+	name := diskCheckName(runID)
+	defer func() {
+		cctx, cancel := context.WithTimeout(context.Background(), removeTimeout)
+		defer cancel()
+		if err := r.docker.Remove(cctx, name); err != nil && !docker.IsNotFound(err) {
+			r.log.Warn("cannot remove the disk check of a run", "run_id", runID, "err", err)
+		}
+	}()
+	id, err := r.docker.Create(ctx, name, docker.ContainerSpec{
+		Image: quotaProbeImage, Entrypoint: []string{"/bin/sh", "-c", volumeScript}, User: "0:0",
+		// The run's labels too: it mounts the run's volume, so a check left
+		// behind (a killed runner) is the run's, for the sweep and the wipe.
+		Labels:      map[string]string{labelProbe: r.runnerID, labelRun: runID, labelRunner: r.runnerID},
+		NetworkMode: "none",
+		CapDrop:     []string{"ALL"}, SecurityOpt: []string{"no-new-privileges"}, PidsLimit: 64, Memory: 64 << 20,
+		Mounts: []docker.Mount{{Type: "volume", Source: docker.VolumeName(runID), Target: "/q", ReadOnly: true}},
+	})
+	if err == nil {
+		err = r.docker.Start(ctx, id)
+	}
+	if err != nil {
+		return false, err
+	}
+	wctx, cancel := context.WithTimeout(ctx, quotaTimeout)
+	defer cancel()
+	for {
+		st, err := r.docker.Inspect(wctx, id)
+		if err != nil {
+			return false, err
+		}
+		if !st.Running {
+			switch st.ExitCode {
+			case volumeAtQuota:
+				return true, nil
+			case volumeBelowQuota:
+				return false, nil
+			}
+			return false, fmt.Errorf("the disk check exited with %d", st.ExitCode)
+		}
+		select {
+		case <-wctx.Done():
+			return false, wctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}
+
+// exitCode names why a run's container stopped (name, and st its last
+// state): disk_full when the run's volume is at its quota, else oom_killed
+// when Docker says the kernel killed the database for memory, else
+// container_exited. A database that fills its disk often dies of it
+// (PostgreSQL panics when it cannot write its WAL), and only the runner
+// can still see the volume. The relay is Olympos's own: its memory says
+// nothing about the database's.
+func (r *Runs) exitCode(ctx context.Context, rn *run, name string, st docker.State) string {
+	check := r.volumeFull
+	if check == nil {
+		check = r.volumeAtQuotaCheck
+	}
+	full, err := check(ctx, rn.id)
+	switch {
+	case err != nil:
+		r.log.Warn("cannot check the disk of a stopped restore server", "run_id", rn.id, "err", err)
+	case full:
+		return "disk_full"
+	}
+	if st.OOMKilled && name == dbName(rn.id) {
+		return "oom_killed"
+	}
+	return "container_exited"
+}
+
 // free is the free space for runs: the least of the data dir's and the
 // Docker data root's, where the volumes live.
 func (r *Runs) free(info docker.Info) int64 {

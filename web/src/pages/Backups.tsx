@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, errorMessage } from '../api/client';
 import type { BackupClusterSummary, BackupJob, BackupRun, ItemList, RestoreTestRun, Target } from '../api/types';
 import { useCan } from '../auth/me';
-import { describeCron, formatInZone } from '../lib/cron';
+import { describeCron, formatInZone, normalize } from '../lib/cron';
 import { age, between, bytes, dateTime, duration, engineLabel, money, plural, relDateTime, shortText } from '../lib/format';
 import { backupsRoute } from '../router';
 import { Badge, EmptyState, QueryView, Tabs, useToast } from '../ui/kit';
@@ -30,9 +30,16 @@ function targetEngine(t: Target) {
   return engineLabel(t.engine, t.detected_version, t.vault_provider) + (t.engine === 'vault' ? ' (raft)' : '');
 }
 
-function jobStatus(j: BackupJob) {
+/** Why a job does not run: paused (by Olympos, with why) or disabled; null for a job that runs. */
+function jobPaused(j: BackupJob) {
   if (j.paused_reason) return <Badge tone="warn">Paused · {j.paused_reason === 'target_gone' ? 'target gone' : j.paused_reason}</Badge>;
   if (!j.enabled) return <Badge tone="mute">Disabled</Badge>;
+  return null;
+}
+
+function jobStatus(j: BackupJob) {
+  const paused = jobPaused(j);
+  if (paused) return paused;
   if (j.last_run && (j.last_run.status === 'failed' || j.last_run.status === 'missed')) return <Badge tone="crit">Last run {j.last_run.status}</Badge>;
   // partial needs attention (a copy is missing) but is not a failure: a restorable backup exists
   if (j.last_run?.status === 'partial') return <Badge tone="warn">Last run partial</Badge>;
@@ -346,9 +353,22 @@ function RestoreTestCell({ job: j }: { job: BackupJob }) {
       <Link to="/backups/restore-tests" search={{ job: j.id }}>
         <RestoreTestBadge run={last} />
       </Link>
-      <div className="muted small line-trunc" title={sub}>
+      <div className="muted small line-trunc narrow" title={sub}>
         {sub}
       </div>
+    </>
+  );
+}
+
+/** A job's cron, and under it what it means (Daily 02:00) and its time zone, each on its line (a cron with no shorter
+ * wording has none): narrow, so the jobs table fits a laptop's width. */
+function ScheduleCell({ job: j }: { job: BackupJob }) {
+  const said = describeCron(j.cron);
+  return (
+    <>
+      <div className="mono">{j.cron}</div>
+      {said !== j.cron && said !== normalize(j.cron) && <div className="muted small">{said}</div>}
+      <div className="muted small">{j.timezone}</div>
     </>
   );
 }
@@ -410,11 +430,8 @@ function JobsTab({ jobsQ, canOperate, inCluster }: { jobsQ: Q<ItemList<BackupJob
       id: 'cron',
       header: 'Schedule',
       sortValue: (j) => j.cron,
-      cell: (j) => (
-        <>
-          <span className="mono">{j.cron}</span> <span className="muted small">{j.timezone}</span>
-        </>
-      ),
+      // the cron, and under it what it means and in which zone, as the target's cluster is under its name
+      cell: (j) => <ScheduleCell job={j} />,
     },
     {
       id: 'dest',
@@ -428,7 +445,14 @@ function JobsTab({ jobsQ, canOperate, inCluster }: { jobsQ: Q<ItemList<BackupJob
         </>
       ),
     },
-    { id: 'next', header: 'Next run', sortValue: (j) => (j.enabled ? j.next_run_at : null), className: 'mono', cell: (j) => (j.enabled && j.next_run_at ? formatInZone(j.next_run_at, j.timezone) : '—') },
+    {
+      // a paused or disabled job has no next run: it says so here (its last run's result is in Last run)
+      id: 'next',
+      header: 'Next run',
+      sortValue: (j) => (j.enabled && !j.paused_reason ? j.next_run_at : null),
+      cell: (j) =>
+        j.paused_reason || !j.enabled ? jobPaused(j) : <span className="mono">{j.next_run_at ? formatInZone(j.next_run_at, j.timezone) : '—'}</span>,
+    },
     { id: 'last', header: 'Last run', sortValue: (j) => j.last_run?.status ?? null, cell: (j) => (j.last_run ? <RunBadge run={j.last_run} /> : <span className="muted">Never</span>) },
     {
       id: 'restoreTest',
@@ -437,27 +461,20 @@ function JobsTab({ jobsQ, canOperate, inCluster }: { jobsQ: Q<ItemList<BackupJob
       cell: (j) => <RestoreTestCell job={j} />,
     },
     {
+      // the transfer, and under it what it costs at the cluster's egress rate; the header on two lines, as narrow as
+      // the figures
       id: 'bytes',
-      header: 'Est. monthly transfer',
+      header: <span className="th-2l">Est. monthly</span>,
+      headerText: 'Est. monthly',
       align: 'num',
       sortValue: (j) => j.estimated_monthly_bytes || null,
       defaultDir: 'desc',
-      cell: (j) => (j.estimated_monthly_bytes ? bytes(j.estimated_monthly_bytes) : '—'),
-    },
-    {
-      id: 'cost',
-      header: 'Est. cost',
-      align: 'num',
-      sortValue: (j) => j.estimated_monthly_cost,
-      defaultDir: 'desc',
-      cell: (j) => (j.estimated_monthly_cost != null ? `≈ ${money(j.estimated_monthly_cost)}` : <span className="muted">no rate</span>),
-    },
-    {
-      id: 'status',
-      header: 'Status',
-      // failed first, then partial (needs attention, not failed), paused, disabled, healthy
-      sortValue: (j) => (j.paused_reason ? 2 : !j.enabled ? 3 : j.last_run?.status === 'partial' ? 1 : j.last_run && j.last_run.status !== 'succeeded' ? 0 : 4),
-      cell: jobStatus,
+      cell: (j) => (
+        <>
+          <div>{j.estimated_monthly_bytes ? bytes(j.estimated_monthly_bytes) : '—'}</div>
+          <div className="muted small">{j.estimated_monthly_cost != null ? `≈ ${money(j.estimated_monthly_cost)}` : 'no rate'}</div>
+        </>
+      ),
     },
     {
       id: 'actions',
@@ -465,30 +482,35 @@ function JobsTab({ jobsQ, canOperate, inCluster }: { jobsQ: Q<ItemList<BackupJob
       srOnlyHeader: true,
       align: 'actions',
       hidden: !canOperate,
+      // two rows, the runs over the job's own settings: four buttons in one row would push the table past a laptop's width
       cell: (j) => (
-        <>
-          <button type="button" className="btn sm" onClick={() => runNow.mutate(j.id)} disabled={runNow.isPending || !j.enabled} aria-label={`Run ${j.target.service} now`}>
-            Run now
-          </button>
-          {j.restore_test && (
-            <button
-              type="button"
-              className="btn sm"
-              onClick={() => runTest.mutate(j.id)}
-              disabled={runTest.isPending || !!runTestBlocked(j)}
-              title={runTestBlocked(j)}
-              aria-label={`Run a restore test of ${j.target.service} now`}
-            >
-              Run test now
+        <div className="actions-rows">
+          <div>
+            <button type="button" className="btn sm" onClick={() => runNow.mutate(j.id)} disabled={runNow.isPending || !j.enabled} aria-label={`Run ${j.target.service} now`}>
+              Run now
             </button>
-          )}
-          <button type="button" className="btn sm" onClick={() => toggle.mutate(j)} disabled={toggle.isPending}>
-            {j.enabled ? 'Pause' : 'Enable'}
-          </button>
-          <Link to="/backups/new" search={{ job: j.id }} className="btn sm">
-            Edit
-          </Link>
-        </>
+            {j.restore_test && (
+              <button
+                type="button"
+                className="btn sm"
+                onClick={() => runTest.mutate(j.id)}
+                disabled={runTest.isPending || !!runTestBlocked(j)}
+                title={runTestBlocked(j)}
+                aria-label={`Run a restore test of ${j.target.service} now`}
+              >
+                Run test now
+              </button>
+            )}
+          </div>
+          <div>
+            <button type="button" className="btn sm" onClick={() => toggle.mutate(j)} disabled={toggle.isPending}>
+              {j.enabled ? 'Pause' : 'Enable'}
+            </button>
+            <Link to="/backups/new" search={{ job: j.id }} className="btn sm">
+              Edit
+            </Link>
+          </div>
+        </div>
       ),
     },
   ];
@@ -516,6 +538,7 @@ function JobsTab({ jobsQ, canOperate, inCluster }: { jobsQ: Q<ItemList<BackupJob
       <DataTable
         label="Backup jobs"
         what="backup jobs"
+        className="dt-dense"
         rows={jobs}
         loading={jobsQ.isPending}
         error={jobsQ.isError ? jobsQ.error : undefined}

@@ -1,8 +1,8 @@
 # Restore tests: restore a job's latest backup into a throwaway server on a schedule
 
 Status: **approved** by the owner on 2026-12-09, with the recommended answers to the three questions
-(decisions 7 to 9). RT0 of issue #182. RT1 (the runner), RT2 (the tests, through the API) and RT3 (the UI and
-the results) are implemented; RT4 (the docs and the end-to-end test) is next.
+(decisions 7 to 9). RT0 of issue #182. RT1 (the runner), RT2 (the tests, through the API), RT3 (the UI and
+the results) and RT4 (the docs and the end-to-end test) are implemented; the release is next.
 Mockups: [restore-tests.html](restore-tests.html).
 
 **Revised on 2026-12-09.** The owner changed the direction:
@@ -170,20 +170,75 @@ and the backups report's *Restore tests* section. What changed from this design,
    that roles, owners and privileges were not tested to its result, and the UI shows the notes as they are. The
    UI does not guess it from the job's current option, which may have changed since the test.
 6. **The fit line speaks of disk, not of the backup's size**: *The latest backup fits on a restore runner: a test
-   needs about 3.6 GB of disk.* The fit route returns the disk estimate (the copy's size times the engine's
-   factor), not the backup's size that the mockup showed. Without a runner the line is the route's reason
+   needs about 3.9 GiB of disk.* The fit route returns the disk estimate (the copy's size times the engine's
+   factor), not the backup's size that the mockup showed, and the line shows the disk a test books from it, as the
+   server books it and as a fit that does not fit names it: the estimate plus 10%, at least 1 GiB (a small
+   backup's test says *about 1 GiB*). Without a runner the line is the route's reason
    (*no restore runner: tests fail until an admin adds one*). A new job has no backup to fit yet, so the section
    says that this is checked after the first backup, and does not say whether a runner exists.
 7. **A job pinned to an image keeps a way back.** The image is a select whenever the job is pinned to one, even
    when the line has one image. An image the line no longer approves stays in the list, marked *not approved for
    this line*, until someone picks the default or another approved one, rather than being hidden behind *the
-   default image* while every test fails with *image not approved*.
+   default image* while every test fails with *\<image\> is not approved for \<engine\> \<line\>*.
 8. **The schedule is chosen with buttons**, *Weekly, Sunday 04:00*, *Daily 04:00* and *Custom*, like the job's own
    schedule, not a select. The time zone is a select of its own, the job's when a job is edited.
 9. **The steps of a result follow what the worker records.** After a failure the worker removes the server and
    records the removal as the last phase, so the UI tells a failed restore from failed checks by whether the
    result lists restored databases: a restore that failed after a database was restored shows on the checks'
    step, and the error says what failed.
+
+## Changes during implementation (RT4)
+
+RT4 of #182 wrote the docs, the lab test and the screenshots, and fixed what they found. What changed from this
+design, decided while building it:
+
+1. **A test server that ran out of disk or memory is named.** The runner gives two new `ServerFailed` codes next to
+   `container_exited`: `disk_full`, when less than 1 % of the run's volume's quota or 64 MiB, whichever is more, is
+   left (a short-lived container of the quota self-test's image mounts it read-only, because only the runner can see
+   the volume, and PostgreSQL often dies of a full disk before it can say so: it panics when it cannot write a 16 MiB
+   WAL segment and removes the part it wrote, which leaves a 1 GiB volume about 98 % used), and `oom_killed`, when
+   Docker says the kernel killed the database's container (not the relay's: it is Olympos's own). The disk check
+   comes first. A test then fails with *The test server ran out of disk: it had 1.0 GiB, the backup's size × 4
+   plus 10% (at least 1 GiB). This backup restores larger than Olympos estimates.* or *The test server ran out of
+   memory: it had 2.0 GiB, half the runner's memory divided by restoreTests.perRunner (at most 8 GiB, within
+   cap_memory_bytes).* The size is the disk or memory the server got, the factor the engine's estimate. When the
+   restore's own error is a full disk (PostgreSQL's SQLSTATE 53100 or *No space left on device*, ClickHouse's
+   `NOT_ENOUGH_SPACE`, the volume's *Disk quota exceeded*) but the server kept running, the sentence is the first line
+   of the error and the restore's error follows; no *as_superuser* hint is added to a full disk. The restore's own
+   error is kept in the result's notes when the runner's word replaces it.
+2. **Revoking a runner writes `restore_test.cleanup_abandoned` to the activity log**, one row per abandoned
+   cleanup, by the admin who revoked it, as the worker records an abandonment it finds. The event had been sent and
+   the state set, but the log had no row. *Revoke and wipe* in the install guide is one bash block of `sudo`
+   commands that also removes a disk check left behind; a wipe by an admin who is not `olympos-runner` failed on the
+   runs' directories before.
+3. **A failed image choice is recorded without its sentinel's prefix:** *PostgreSQL 15 has no approved image (Settings
+   › Restore runners)*, not *no image for this version: PostgreSQL 15 has …*. The jobs table shows a failed test's
+   reason cut to one line, and the prefix pushed the useful part out of it. A test as the test user no longer repeats
+   the *credential is not a superuser* note of restore requests: its own note says what was not tested.
+4. **The fit line shows the disk a test books**, at least 1 GiB, not the estimate (RT3 change 6 says how).
+5. ***Backups › Jobs* has no *Status* column.** A paused or disabled job says so in *Next run*, where its next run
+   would be; *Last run* keeps the last result. *Schedule* shows the cron, its readable form and the time zone on
+   up to three lines, *Est. monthly* the transfer with its cost under it (the cost column went), and the actions sit in two
+   rows, so that the table fits a laptop and every job's monthly figures show at every width.
+6. **The lab runs the tests on an installed runner (M14).** `TestM14RestoreTests` needs an OrbStack machine
+   (`E2E_RUNNER_MACHINE`; it skips without one), outside kind, with Docker (`userns-remap`) and its data root on
+   XFS with `pquota`. `test/e2e/runner.sh` installs the runner's `.deb` there, built with
+   `OLYMPOS_PACKAGE_RUNNER=only ./scripts/package.sh`, and enrolls it as the install guide says. The machine reaches the
+   gateway through a port-forward the test starts, as `host.orb.internal:<port>`; the runner's `runner.yaml` sets
+   `serverName: olympos-gateway.olympos.svc`, so that the gateway's certificate is checked against its in-cluster name.
+   The test runs restore tests of M2's PostgreSQL and ClickHouse jobs, waits for each runner's removal to be
+   confirmed, and fails a job on a version line no image serves (`legacy-pg`, PostgreSQL 15, applied by the test).
+   `run.sh down` and every reset wipe the runner (the install guide's *Revoke and wipe*) and purge its package. The
+   cases of the disk quota, a dictionary and a revoked runner with a pending cleanup stay in the Linux end-to-end test
+   of `internal/restore`, which runs on the lab's runner machine.
+7. **The tour takes the screenshots and checks the UI** (`web/scripts/restore-tests-tour.mjs`), from what M14 leaves in
+   the lab, and fails on a console error, an uncaught exception or a 5xx response. **The backups report's screenshot
+   is opt-in** (`RESTORE_TESTS_REPORT=1`) and is not in the docs: M13's reports end on the last day rolled up
+   (yesterday, UTC) and list only the tests that finished before that, so in a lab built in one day every job in the
+   report's *Restore tests* section is *Not tested yet*, and a screenshot would show no test.
+
+User documentation: [Restoring backups › Restore tests](../restore.md#restore-tests), [Installing a restore
+runner](../install-runner.md) and the [e2e lab](../../test/e2e/README.md).
 
 ## Intent
 
@@ -454,7 +509,7 @@ database's user, so they are removed with a one-off container from the same imag
   PostGIS or a Turkish locale. This is audited.
 - A job chooses one of the approved images of its line. The default is the Olympos one.
 - A test uses the line of the server that took the backup (the manifest's `server_version`). A line with no
-  approved image fails the test with *no image for this version*.
+  approved image fails the test with *\<engine\> \<line\> has no approved image*.
 - The runner pulls only by digest, from Docker Hub or from the registry mirror it is configured with.
 
 ### The job option

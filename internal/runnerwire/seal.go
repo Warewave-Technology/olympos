@@ -21,7 +21,7 @@ const (
 )
 
 // ServerFailedCodes are the codes of ServerFailed.code.
-var ServerFailedCodes = []string{"docker_not_isolated", "docker_no_quota", "image_pull", "no_space", "container_exited", "not_ready", "invalid_request", "internal"}
+var ServerFailedCodes = []string{"docker_not_isolated", "docker_no_quota", "image_pull", "no_space", "container_exited", "disk_full", "oom_killed", "not_ready", "invalid_request", "internal"}
 
 func sealAAD(runID, runnerID string) ([]byte, error) {
 	// A ":" in either id would make two pairs of ids give the same AAD.

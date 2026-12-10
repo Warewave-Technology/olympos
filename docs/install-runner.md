@@ -189,6 +189,7 @@ verify it like the server's ([Verifying releases](install.md#verifying-releases)
 release without it, build it from a checkout of that version with
 `OLYMPOS_PACKAGE_RUNNER=1 ./scripts/package.sh <version> <arch>` (for example
 `OLYMPOS_PACKAGE_RUNNER=1 ./scripts/package.sh 0.7.0 amd64`), which writes the same files to `dist/`.
+`OLYMPOS_PACKAGE_RUNNER=only` builds the runner's files alone, without the server's.
 
 Install it, then run the command Olympos showed:
 
@@ -277,6 +278,11 @@ was offline longer than its certificate lives (30 days) and could not renew it. 
 (`RestartPreventExitStatus=78`); enroll the runner again. Logs: `journalctl -u olympos-runner`
 (JSON lines: `connected to olympos`, `restore server ready`, `restore server failed` with a `code`).
 
+In Olympos, *Settings › Restore runners* shows the runner **Online**, when it was last seen and from where, its
+version and Docker version, its CPUs, memory and free disk, and the tests it is running:
+
+![Settings › Restore runners: lab-runner online, seen seconds ago, with its version, resources and free disk, and no test running; under it the approved images](images/restore-tests-06-runner.png)
+
 | Symptom | Cause and fix |
 |---|---|
 | Stays **Pending** | The command did not run, the token expired (use **New install command**), or the VM cannot reach `server` on 8443. |
@@ -284,6 +290,9 @@ was offline longer than its certificate lives (30 days) and could not renew it. 
 | `docker_not_isolated` when a server starts | Docker runs without `userns-remap`. Set it in `/etc/docker/daemon.json`, restart Docker. Existing images and volumes move to a new data root directory, so do this before the runner has data. |
 | `docker_no_quota` | The data root is not XFS with `pquota` ([set it up](#the-docker-data-root-on-xfs-with-pquota)); `findmnt` shows what is mounted. The same symptom appears when the quota self-test could not pull its PostgreSQL 16 image (the log says *the disk quota self-test did not finish*): allow the registry or pull the image on the VM. The runner tries again every 15 minutes; `sudo systemctl restart olympos-runner` tries at once. |
 | `no_space` | Less free space than the run's disk limit plus 1 GiB. |
+| `disk_full` | A restore server stopped with its volume at its disk quota (less than 1 % of the quota, or 64 MiB, left): the backup restores larger than Olympos estimates ([Results](restore.md#results)). The runner checks the volume with a short-lived container of the quota self-test's image that mounts it read-only. |
+| `oom_killed` | The kernel killed a restore server for memory. A server gets half the VM's memory divided by `restoreTests.perRunner`, at most 8 GiB and within the runner's memory cap. |
+| `container_exited` | A restore server's container stopped for another reason. |
 | `image_pull` | The VM cannot pull the image within 10 minutes: check the network rules for the registry. |
 | **Offline** | No traffic for 60 seconds. `restore_runner.offline` is sent when it lasts `restoreRunners.offlineAlertAfter`. |
 | A warning that the runner *connected twice* | A second connection with the runner's identity came from another host. See [Security model](security-model.md#restore-runners-production-data-on-a-vm-with-docker); if you did not start a second copy, revoke the runner. |
@@ -331,6 +340,10 @@ The package restarts the service and keeps `runner.yaml` and the identity. The r
 running while the process restarts; the new process adopts them or, when Olympos's list says they are gone,
 removes them (it removes **nothing** before that list arrives).
 
+Upgrade the runners with the server. An older runner keeps working but says less: one built before `disk_full` and
+`oom_killed` reports a test server that ran out of disk or memory as `container_exited`, so the test fails with
+*the test server stopped: its container exited (container_exited)* instead of naming the disk or the memory it had.
+
 ## 9. Revoke and wipe a runner
 
 *Settings › Restore runners › Revoke* is irreversible. Olympos denies the runner's certificates, drops its stream
@@ -340,13 +353,20 @@ abandoned**, each with `restore_test.cleanup_abandoned`: Olympos can no longer r
 lists them first, by job and time, each linked to the test's result. Use it when the VM is lost, copied,
 compromised or retired.
 
-Revoking does not reach into the VM. To make sure no data stays on it:
+Revoking does not reach into the VM. To make sure no data stays on it, run this on the VM as an admin who may use
+`sudo` (the runs' directories belong to `olympos-runner`, so every step runs as root):
 
-1. Stop the service: `sudo systemctl disable --now olympos-runner`.
-2. Remove the restore servers and their volumes, if any are left:
-   `docker ps -aq --filter label=olympos.run | xargs -r docker rm -f` and
-   `docker volume ls -q --filter label=olympos.run | xargs -r docker volume rm`.
-3. Better: delete the VM and its disk. That is the only way to be sure of what was on the disk.
+```bash
+# 1. Stop the service.
+sudo systemctl disable --now olympos-runner
+# 2. Remove what is left of the restore servers (with their disk checks) and their volumes.
+sudo docker ps -aq --filter label=olympos.run | xargs -r sudo docker rm -f -v
+sudo docker volume ls -q --filter label=olympos.run | xargs -r sudo docker volume rm
+# 3. Remove the runs' directories (or the dataDir of runner.yaml): each test server's password and settings.
+sudo find /var/lib/olympos-runner/runs -mindepth 1 -delete
+```
+
+Better: delete the VM and its disk. That is the only way to be sure of what was on the disk.
 
 Then **Delete** removes the revoked runner from the list. Its name can be used again. To replace a runner whose
 certificate expired, revoke and delete it and add it again: a new install command is only for runners that are

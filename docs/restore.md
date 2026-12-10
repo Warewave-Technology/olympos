@@ -435,7 +435,8 @@ the API too ([REST API](openapi.yaml)).
 - **An image for the backup's version line.** The test runs a server of the version line that took the backup
   (the manifest's `server_version`): PostgreSQL 16 and 17, ClickHouse 24.8 and 25.8 have Olympos images; an admin
   can approve others ([Images](install-runner.md#7-images)). A line with no image fails the test with
-  *no image for this version*.
+  *\<engine\> \<line\> has no approved image (Settings › Restore runners)*, for example *PostgreSQL 15 has no
+  approved image …*.
 - **Native ClickHouse jobs** also need the ingest endpoint (`ingest.url`) and `ingest.host` and `ingest.port` in
   the runner's `runner.yaml`: the test server reads the backup from the endpoint through the runner.
 - **Roles.** Turning tests on, changing them and *Run test now* need `operate` on the job's cluster, like any
@@ -456,7 +457,8 @@ not for Vault, OpenBao or `olympos-self`. Tick **Test restores of this job**, th
   databases with one click. Leave out a large database to keep a test short; its backup is then not proven.
 - **Image:** a choice only when an admin approved more than one image for the backup's version line, or the job
   is pinned to one. The default comes first. An image the line no longer approves stays listed, marked *not
-  approved for this line*, until you pick another: such a test would fail with *image not approved*. Otherwise
+  approved for this line*, until you pick another: such a test would fail with *\<image\> is not approved for
+  \<engine\> \<line\>*. Otherwise
   the section says the test runs the default image of the line. The line is that of the job's latest backup,
   as its latest test found it, else the version Olympos detected on the target: a job never tested on a target
   whose version was never detected offers no choice until its first test.
@@ -466,6 +468,8 @@ When you edit a job that has a backup, the section also says whether the latest 
 and how much disk a test needs, or why it does not fit (for example no runner, or none with enough disk). A new
 job is checked after its first backup. The review step shows the option on a *Restore tests* line (*Off* when it
 is off). Unticking the box turns tests off.
+
+![The Test restores section of a PostgreSQL job: weekly on Sunday at 04:00, all of the backup's databases, the default image, as the test user, and the latest backup fits on a restore runner with the disk a test needs](images/restore-tests-01-section.png)
 
 Through the API, send `restore_test` with the job (`PATCH /api/v1/backup/jobs/{id}`, or
 `POST /api/v1/backup/jobs` when you create it). Omitted fields take their defaults:
@@ -479,7 +483,7 @@ Through the API, send `restore_test` with the job (`PATCH /api/v1/backup/jobs/{i
 | `cron`, `timezone` | `0 4 * * 0` (Sunday 04:00), the job's time zone | At most once a day on the zone's wall clock. |
 | `databases` | `[]`: every database of the backup | At most 1000 names. A name the tested backup does not hold fails the test. |
 | `max_duration_seconds` | `21600` (6 hours) | 1800 to 86400. A native ClickHouse job is also capped at `ingest.maxRunDuration`. |
-| `image` | `null`: the line's Olympos image (else the oldest image an admin approved for it) | An approved image by digest (`repo@sha256:…`). A test whose image is no longer approved fails with *image not approved*. |
+| `image` | `null`: the line's Olympos image (else the oldest image an admin approved for it) | An approved image by digest (`repo@sha256:…`). A test whose image is no longer approved fails with *\<image\> is not approved for \<engine\> \<line\>*. |
 | `as_superuser` | `false` | PostgreSQL only; see below. |
 
 `"restore_test": null` turns tests off and cancels a queued test; a running one finishes, with its cleanup.
@@ -501,6 +505,8 @@ functions call. The server has no network, but that code runs.
 and in the header of the job's test history. It is disabled, and its tooltip says why, while a test of the job is
 queued or running and while the job is paused or disabled (its test would not run). When the test cannot be
 queued, the message says why.
+
+![Backups › Jobs: the Restore test column with two passed tests and a failed one that says why, and Run test now next to Run now](images/restore-tests-02-jobs.png)
 
 Through the API, `POST /api/v1/backup/jobs/{id}/restore-test/run` answers `202` with the run (activity
 `restore_test.run_now`), and `409` when:
@@ -551,9 +557,17 @@ version line (`line`), the default first; the wizard's image choice reads it.
 A test that runs longer than `max_duration_seconds` is stopped and fails (*took longer than 6h0m0s*), and so does
 a test whose checks did not get to every table in that time. A test whose runner goes away fails with
 *interrupted: the runner went away*; one whose Olympos server stopped fails with *interrupted*, by that server or,
-after 5 minutes without a heartbeat, by another. A test whose server stops under it fails with *the test server
-stopped: …* and what the runner said, for example that its container exited: it may have run out of memory (a
-test server gets half the runner's memory, at most 8 GiB). The restore's own error is then in `result.notes`.
+after 5 minutes without a heartbeat, by another. A test whose server stops under it fails with what the runner
+found when it stopped, and the restore's own error is then in `result.notes`:
+
+- its volume at its disk quota: *The test server ran out of disk: …* ([Results](#results));
+- the kernel killed it for memory: *The test server ran out of memory: it had 2.0 GiB, half the runner's memory
+  divided by restoreTests.perRunner (at most 8 GiB, within cap_memory_bytes).* Give the runner more memory, or
+  lower `restoreTests.perRunner`;
+- else *the test server stopped: its container exited (container_exited)*, or what else the runner said.
+
+A server that stops while it starts fails the test with the same two sentences for disk and memory; any other code
+then reads *the runner could not start the test server: \<code\>*.
 
 ### Results
 
@@ -575,6 +589,8 @@ the duration. It refreshes while a test is queued or running. Click a test to op
 names the test too (`&run=<id>`), so a link to a result can be shared. Without `job`, the page lists the latest 100
 tests of every job you can see.
 
+![The test history of orders-pg: each test with its trigger, result, the age of the backup it tested, the runner and the duration](images/restore-tests-03-history.png)
+
 | Badge | `status` | Meaning |
 |---|---|---|
 | *Queued* | `queued` | Waiting for a runner, a restore slot or an ingest session. |
@@ -582,7 +598,7 @@ tests of every job you can see.
 | *Running* | `running` | Restoring and checking. |
 | *Passed* | `succeeded` | The restore and the checks passed. |
 | *Partly tested* | `succeeded` | Passed, but part of the backup could not be tested: see *partly tested* below. |
-| *Failed* | `failed` | `error` says why: *no backup to test*, *no image for this version*, *did not start: …*, a corrupted copy, a failed restore or check, *nothing in … could be tested*, *took longer than …*, *the test server stopped: …*, *interrupted: …*. |
+| *Failed* | `failed` | `error` says why: *no backup to test*, *… has no approved image* or *… is not approved for …* (the image), *did not start: …*, a corrupted copy, a failed restore or check, *nothing in … could be tested*, *The test server ran out of disk: …*, *The test server ran out of memory: …*, *took longer than …*, *the test server stopped: …*, *interrupted: …*. |
 | *Missed* | `missed` | A scheduled test that did not run: Olympos was not scheduling at that time, a later one replaced it, or a test of the job was still running. It is not run late and sends nothing. |
 | *Cancelled* | `cancelled` | A queued test that was cancelled: tests were turned off, or the job was deleted, disabled or paused, or its cluster revoked. It sends nothing. |
 
@@ -604,6 +620,10 @@ tests of every job you can see.
   roles, owners and privileges were not tested;
 - what was left out, as a real restore leaves it out, and the removal: when the runner removed the server and its
   data, or that it has not confirmed it yet.
+
+![A passed PostgreSQL test: its five steps done, the table it read with its rows, the notes on what a test as the test user leaves out, and the removal](images/restore-tests-04-result.png)
+
+![A failed test: PostgreSQL 15 has no approved image, so no server was started and there was nothing to remove](images/restore-tests-05-failed.png)
 
 Through the API, `GET /api/v1/restore-test-runs?job_id=<id>` lists a job's tests, newest first (`status` and
 `limit` filter them), and `GET /api/v1/restore-test-runs/{id}` returns one. Each job also shows its latest test in
@@ -635,6 +655,23 @@ Read partly tested as a pass with a warning: it counts as a last success in the 
 is opt-in, like `backup.succeeded`: it is sent only when the job has `notify_on_success` (and a route), and then
 says *passed, partly tested*, with the reason. Without it, neither a success nor a partly tested test sends an
 event.
+
+**A test whose server ran out of disk fails** with an error whose first line says so, for example:
+
+> The test server ran out of disk: it had 1.0 GiB, the backup's size × 4 plus 10% (at least 1 GiB). This backup
+> restores larger than Olympos estimates.
+
+When the server stopped for lack of disk (PostgreSQL usually does: it stops when it cannot write its WAL), the
+runner finds the run's volume at its quota, and the sentence is the whole error; the restore's own error, often
+only *server closed the connection unexpectedly*, is in `result.notes`. When the server kept running, the
+restore's own error follows on the next line (PostgreSQL's *No space left on device*, SQLSTATE 53100;
+ClickHouse's *Code: 243*, `NOT_ENOUGH_SPACE`; the volume's *Disk quota exceeded*). The size is the disk the
+server got ([What a test does](#what-a-test-does), step 3), and the factor is the engine's: × 4 for PostgreSQL,
+× 3 for a logical ClickHouse backup, × 1.5 for a native one. It means that the restored data is larger than the
+estimate, not that the backup is damaged: a dump of data that compresses very well, such as repeated text, restores
+to many times its size. The test cannot pass with that estimate; to test part of the backup, limit `databases` to
+those that fit. When the error names a full disk, Olympos does not add the *as_superuser* hint to it: a full disk
+explains a later permission error, not the reverse.
 
 ### Cleanup
 

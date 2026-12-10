@@ -57,6 +57,25 @@ All notable changes to this project are documented here. The format follows
   tested, in the KPI, the *By engine* column and the untested list. Archived reports keep their numbers; the
   first report after the upgrade works out the previous period again for its trend, restore tests counted
   ([Scheduled reports](docs/reports.md#restore-tests-on-the-backups-page)).
+- A restore test whose server ran out of disk says so on the first line of its error (#182): *The test server ran
+  out of disk: it had 1.0 GiB, the backup's size × 4 plus 10% (at least 1 GiB). This backup restores larger than
+  Olympos estimates.* The size is the disk the server got and the factor the engine's estimate (× 4, × 3 or
+  × 1.5). When the server itself stopped, the runner now says why: `disk_full` (its volume at its quota) or
+  `oom_killed`, new `ServerFailed` codes next to `container_exited`, and the test's error is that sentence alone,
+  or *The test server ran out of memory: it had …*; otherwise the restore's own error follows on the next line
+  ([Results](docs/restore.md#results)).
+- Restore tests read better (#182). A test whose image fails says what to do on its own, *PostgreSQL 15 has no
+  approved image (Settings › Restore runners)*, without a prefix that pushed it out of the one line *Backups › Jobs*
+  shows. A PostgreSQL test as the test user no longer repeats the restore requests' note that the credential is not a
+  superuser: its result says what was not tested. The wizard's fit line shows the disk a test books, as the server
+  books it (the estimate plus 10%, at least 1 GiB), so a small backup says *about 1 GiB*. *Backups › Jobs* has no
+  *Status* column any more: a paused or disabled job says so in *Next run*. *Schedule* shows the cron, its readable
+  form and the time zone, and *Est. monthly* the transfer with its cost under it, for every job at every width.
+- Revoking a restore runner writes `restore_test.cleanup_abandoned` to the activity log for each test whose data
+  stays on its VM, by the admin who revoked it; the event was already sent. The wipe in
+  [Installing a restore runner](docs/install-runner.md#9-revoke-and-wipe-a-runner) is one bash block of `sudo`
+  commands that also removes a disk check left behind, and works for an admin who is not `olympos-runner`.
+  `scripts/package.sh` builds the runner's package alone with `OLYMPOS_PACKAGE_RUNNER=only`.
 
 ### Upgrade notes
 - Migration 00043 adds the restore runner tables; nothing else to do. With no runner added, nothing changes. The
@@ -65,6 +84,9 @@ All notable changes to this project are documented here. The format follows
 - Migration 00044 adds restore test runs and the jobs' `restore_test` option (off for every job). The upgrade
   routes `restore_test.failed`, `restore_test.cleanup_failed` and `restore_test.cleanup_abandoned` to every channel
   that already gets `backup.failed`; `restore_test.cleaned_up` has no route.
+- Upgrade the restore runners with the server ([Upgrade](docs/install-runner.md#8-upgrade)): a runner built before
+  `disk_full` and `oom_killed` reports a test server that ran out of disk or memory as `container_exited`, so its
+  tests say *the test server stopped: its container exited (container_exited)*.
 
 ## [0.6.3] - 2026-12-08
 

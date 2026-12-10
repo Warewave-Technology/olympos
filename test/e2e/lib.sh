@@ -23,7 +23,10 @@ init_vault() { # deploy binary
 # reset_olympos: back to an empty installation — agents (and probes) removed
 # from both lab clusters, synth-web back to ok, Olympos database and local key vault wiped, lab Vault/OpenBao
 # uninitialized again and the restore targets (restore-pg, restore-ch,
-# restore-native-ch, restore-vault) empty again (their data is an emptyDir). Expects $WORK and the lab
+# restore-native-ch, restore-vault) empty again (their data is an emptyDir). With
+# E2E_RUNNER_MACHINE set, that machine's restore runner is wiped and purged
+# (test/e2e/runner.sh down): its identity belonged to the database that goes. legacy-pg, which only
+# TestM14RestoreTests applies, is deleted when it exists. Expects $WORK and the lab
 # kubeconfig in $KUBECONFIG. Safe to run when nothing is installed yet.
 # reset_olympos_db stops the server and drops its database and local key
 # vault: the bundled PostgreSQL and both volumes go, helm upgrade recreates
@@ -50,7 +53,9 @@ reset_olympos() {
     KUBECONFIG=$edge kubectl delete namespace olympos-system olympos-bench --ignore-not-found --wait=true --timeout=180s >/dev/null 2>&1 || true
     for crb in $(KUBECONFIG=$edge kubectl get clusterrolebinding,clusterrole -o name 2>/dev/null | grep olympos-agent- || true); do KUBECONFIG=$edge kubectl delete "$crb" >/dev/null; done
   fi
+  if [ -n "${E2E_RUNNER_MACHINE:-}" ]; then "$(dirname "${BASH_SOURCE[0]}")/runner.sh" down "$E2E_RUNNER_MACHINE"; fi
   reset_olympos_db
+  kubectl delete -f "$(dirname "${BASH_SOURCE[0]}")/manifests/legacy-pg.yaml" --ignore-not-found --wait=true --timeout=120s >/dev/null
   kubectl -n lab rollout restart deploy/vault deploy/openbao >/dev/null 2>&1 || true
   kubectl -n lab rollout restart deploy/restore-pg deploy/restore-ch deploy/restore-native-ch deploy/restore-vault >/dev/null 2>&1 || true
   # synth-web keeps its toggle (ok / 500 / slow) in memory: back to ok.
