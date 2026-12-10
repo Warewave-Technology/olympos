@@ -319,23 +319,21 @@ func (ev *runnerEvents) observe(h *gateway.RunnerHooks) {
 		default:
 		}
 	}
-	h.Ready = func(ctx context.Context, id uuid.UUID, m *pb.ServerReady) {
-		if ready != nil {
-			ready(ctx, id, m)
-		}
+	// Not installed here, the runs are held: the gateway counts none.
+	h.Ready = func(ctx context.Context, id uuid.UUID, m *pb.ServerReady) bool {
+		held := ready == nil || ready(ctx, id, m)
 		put(runnerEvent{"ready", m.GetRunId(), ""})
+		return held
 	}
-	h.Failed = func(ctx context.Context, id uuid.UUID, m *pb.ServerFailed) {
-		if failed != nil {
-			failed(ctx, id, m)
-		}
+	h.Failed = func(ctx context.Context, id uuid.UUID, m *pb.ServerFailed) bool {
+		held := failed == nil || failed(ctx, id, m)
 		put(runnerEvent{"failed", m.GetRunId(), m.GetCode()})
+		return held
 	}
-	h.Removed = func(ctx context.Context, id uuid.UUID, m *pb.ServerRemoved) {
-		if removed != nil {
-			removed(ctx, id, m)
-		}
+	h.Removed = func(ctx context.Context, id uuid.UUID, m *pb.ServerRemoved) bool {
+		held := removed == nil || removed(ctx, id, m)
 		put(runnerEvent{"removed", m.GetRunId(), m.GetErrorCode()})
+		return held
 	}
 }
 

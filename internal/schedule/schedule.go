@@ -136,6 +136,11 @@ const (
 	// LockRunnerAlerts: restore runners going offline, and their
 	// restore_runner.offline messages.
 	LockRunnerAlerts int64 = 0x4f4c59c0
+	// LockRunnerRecords (transaction-scoped): the throttled activity rows
+	// about restore runners that the gateway writes (refusals outside the
+	// source network, streams dropped for their messages), so that rows
+	// written at once are one.
+	LockRunnerRecords int64 = 0x4f4c59c1
 	// LockRestoreTests: the scheduler that queues scheduled restore tests.
 	LockRestoreTests int64 = 0x4f4c59d0
 )
@@ -144,7 +149,7 @@ const (
 // every Lock constant above is in it).
 var AllLocks = []int64{LockBackupScheduler, LockAuditScheduler, LockMaintenance, LockSASExpiry, LockBackupClaim, LockVaults, LockScanner, LockSelfBackup, LockRestores,
 	LockSyntheticScheduler, LockSyntheticAlerts, LockSyntheticMaintenance, LockRuntimeMaintenance, LockLocalUsers, LockReportsRollup,
-	LockReportsScheduler, LockRunnerAlerts, LockRestoreTests}
+	LockReportsScheduler, LockRunnerAlerts, LockRunnerRecords, LockRestoreTests}
 
 // RunLeader runs tick every interval while holding the advisory lock. Only
 // one replica holds it at a time; others retry each interval.

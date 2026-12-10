@@ -126,6 +126,29 @@ type TestWorker struct {
 	// retried is when a pending cleanup was last asked for, by run.
 	backoff map[uuid.UUID]*requeued
 	retried map[uuid.UUID]time.Time
+	// placed orders the runners by when this replica last placed a test on
+	// them (pickRunner): placeSeq at the time, which only grows.
+	placed   map[uuid.UUID]uint64
+	placeSeq uint64
+}
+
+// placedOrder is pickRunner's placed: when this replica last placed a test
+// on the runner, 0 never.
+func (w *TestWorker) placedOrder(runnerID uuid.UUID) uint64 {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.placed[runnerID]
+}
+
+// notePlaced records that a test was placed on the runner, now.
+func (w *TestWorker) notePlaced(runnerID uuid.UUID) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.placed == nil {
+		w.placed = map[uuid.UUID]uint64{}
+	}
+	w.placeSeq++
+	w.placed[runnerID] = w.placeSeq
 }
 
 // requeued is a test put back in the queue, and why.
@@ -394,12 +417,12 @@ func (w *TestWorker) approvedRequestWaiting(ctx context.Context) (bool, error) {
 // test can start now; why each one waits is kept for ExpireNotStarted.
 func (w *TestWorker) ClaimTest(ctx context.Context) (uuid.UUID, error) {
 	now := w.now()
-	var claimed uuid.UUID
+	var claimed, placedOn uuid.UUID
 	var reasons map[uuid.UUID]string
 	var gone []uuid.UUID
 	cancelled := 0
 	err := store.Tx(ctx, w.DB, func(tx pgx.Tx) error {
-		claimed, reasons, cancelled, gone = uuid.Nil, map[uuid.UUID]string{}, 0, nil
+		claimed, placedOn, reasons, cancelled, gone = uuid.Nil, uuid.Nil, map[uuid.UUID]string{}, 0, nil
 		rows, err := tx.Query(ctx, `SELECT x.id, x.estimate_bytes, COALESCE(b.objects IS NOT NULL, false), `+testGoneReason+`
 			FROM restore_test_runs x JOIN backup_jobs j ON j.id = x.job_id JOIN targets t ON t.id = j.target_id JOIN clusters c ON c.id = t.cluster_id
 			LEFT JOIN backup_runs b ON b.id = x.backup_run_id
@@ -442,7 +465,7 @@ func (w *TestWorker) ClaimTest(ctx context.Context) (uuid.UUID, error) {
 				reasons[c.id] = msg
 				continue
 			}
-			r, err := pickRunner(ctx, tx, w.Runners, diskNeed(c.estimate), w.PerRunner)
+			r, err := pickRunner(ctx, tx, w.Runners, diskNeed(c.estimate), w.PerRunner, w.placedOrder)
 			if errors.Is(err, ErrNoRunner) {
 				reasons[c.id] = err.Error()
 				continue
@@ -456,7 +479,7 @@ func (w *TestWorker) ClaimTest(ctx context.Context) (uuid.UUID, error) {
 				return err
 			}
 			if tag.RowsAffected() == 1 {
-				claimed = c.id
+				claimed, placedOn = c.id, r.ID
 				return nil
 			}
 		}
@@ -464,6 +487,9 @@ func (w *TestWorker) ClaimTest(ctx context.Context) (uuid.UUID, error) {
 	})
 	if err != nil {
 		return uuid.Nil, err
+	}
+	if claimed != uuid.Nil {
+		w.notePlaced(placedOn)
 	}
 	for range cancelled {
 		CountTestRun("cancelled")
@@ -1583,7 +1609,7 @@ func (w *TestWorker) notStartedReason(ctx context.Context, tx pgx.Tx, id uuid.UU
 	if msg := w.nativeHeadroom(native); msg != "" {
 		return msg, nil
 	}
-	_, err := pickRunner(ctx, tx, w.Runners, diskNeed(estimate), w.PerRunner)
+	_, err := pickRunner(ctx, tx, w.Runners, diskNeed(estimate), w.PerRunner, w.placedOrder)
 	switch {
 	case errors.Is(err, ErrNoRunner):
 		// This replica never tried the test: its runners may be connected to

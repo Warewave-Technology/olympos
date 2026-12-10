@@ -533,7 +533,10 @@ version line (`line`), the default first; the wizard's image choice reads it.
 2. **It waits for room.** Restore requests come first: a test takes one of the server's two restore slots, and
    only while both are free. A native test also needs two free ingest sessions and the native check slot. It
    needs a runner connected to the same Olympos server, with no pending cleanup, fewer than
-   `restoreTests.perRunner` tests (default 1), and room for the test's disk. A test still queued after `restoreTests.startWindow` (default 2
+   `restoreTests.perRunner` tests (default 1), and room for the test's disk. Of those runners, the test goes to
+   the one with the fewest tests running, then to the one that got a test least recently (each Olympos server
+   keeps its own turn); the free disk a runner reports only rules it out, so a runner never draws tests by
+   reporting more. A test still queued after `restoreTests.startWindow` (default 2
    hours) fails with *did not start* and the reason.
 3. **The runner starts a server** of the backup's engine and version line, with no network. The server gets the
    disk estimate + 10%, at least 1 GiB, within the runner's free disk and `cap_disk_bytes`; half the runner's

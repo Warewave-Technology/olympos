@@ -321,11 +321,12 @@ var refusedText = map[gateway.RunnerRefusal]string{
 // certificate (why). A second Connect from the host of the stream that
 // holds the claim is a runner reconnecting before its old stream ended (a
 // network change): it is only logged, and the runner retries. Every other
-// refusal is recorded in the activity log, and sends
-// restore_runner.duplicate_connection at most once per DuplicateAlertEvery:
-// the runner's identity file may have been copied. In normal operation the
-// runner does not renew while its stream holds it (it closes the stream
-// first) and does not hold a superseded certificate.
+// refusal sends restore_runner.duplicate_connection at most once per
+// DuplicateAlertEvery, and is recorded in the activity log at most once per
+// gateway.RunnerRecordEvery and kind of refusal, and with every event (the
+// gateway logs each one): the runner's identity file may have been copied.
+// In normal operation the runner does not renew while its stream holds it
+// (it closes the stream first) and does not hold a superseded certificate.
 func (s *Service) duplicate(ctx context.Context, runnerID uuid.UUID, why gateway.RunnerRefusal, refusedPeer, existingPeer string) {
 	err := store.Tx(ctx, s.DB, func(tx pgx.Tx) error {
 		var name, streamPeer string
@@ -340,14 +341,27 @@ func (s *Service) duplicate(ctx context.Context, runnerID uuid.UUID, why gateway
 				"runner_id", runnerID, "peer", refusedPeer, "existing_peer", existingPeer)
 			return nil
 		}
-		if err := activity.Record(ctx, tx, activity.Entry{Action: "restore_runner.duplicate_connection", ObjectType: "restore_runner",
-			ObjectID: runnerID.String(), Details: map[string]any{"refused": string(why), "refused_peer": refusedPeer, "existing_peer": existingPeer}}); err != nil {
-			return err
-		}
 		tag, err := tx.Exec(ctx, `UPDATE restore_runners SET duplicate_alerted_at = now()
 			WHERE id = $1 AND (duplicate_alerted_at IS NULL OR duplicate_alerted_at < now() - $2::interval)`, runnerID, interval(DuplicateAlertEvery))
-		if err != nil || tag.RowsAffected() == 0 {
+		if err != nil {
 			return err
+		}
+		alert := tag.RowsAffected() == 1
+		// The row lock above serializes this check per runner.
+		var recorded bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM activity_log WHERE at > now() - $3::interval
+				AND action = 'restore_runner.duplicate_connection' AND object_type = 'restore_runner' AND object_id = $1
+				AND details->>'refused' = $2)`, runnerID.String(), string(why), interval(gateway.RunnerRecordEvery)).Scan(&recorded); err != nil {
+			return err
+		}
+		if alert || !recorded {
+			if err := activity.Record(ctx, tx, activity.Entry{Action: "restore_runner.duplicate_connection", ObjectType: "restore_runner",
+				ObjectID: runnerID.String(), Details: map[string]any{"refused": string(why), "refused_peer": refusedPeer, "existing_peer": existingPeer}}); err != nil {
+				return err
+			}
+		}
+		if !alert {
+			return nil
 		}
 		connectedFrom := existingPeer
 		if connectedFrom == "" {

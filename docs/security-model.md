@@ -363,10 +363,13 @@ storage credential, a cluster credential or a Key Vault credential.
   replace. Without the claim (the runner is offline), a renewal is limited only by the source CIDR. A
   certificate that is neither the current one nor the previous one is **superseded**; the runner does not
   hold one in normal operation, so it is refused from any host. A second connection from another host, a
-  renewal while a stream holds the claim, and any use of a superseded certificate are recorded in the activity
-  log and raise `restore_runner.duplicate_connection` (at most once per 30 minutes per runner).
+  renewal while a stream holds the claim, and any use of a superseded certificate raise
+  `restore_runner.duplicate_connection` (at most once per 30 minutes per runner) and are recorded in the
+  activity log, at most once per 30 minutes per runner and kind of refusal (and with every event); the server
+  log has each one.
 - **An optional source CIDR** per runner: its certificate is accepted at enrollment and at connection only from
-  that range. **Revoking** denies the runner's certificates and drops its stream. A revoke or a change of the
+  that range. A refusal is logged, and recorded in the activity log (`restore_runner.refused`) at most once per
+  30 minutes per runner. **Revoking** denies the runner's certificates and drops its stream. A revoke or a change of the
   source CIDR clears the stream's claim, and the server instance that holds the stream drops it at the
   runner's next message: within about one ping (15 seconds) on every instance.
 - **The admin password is sealed per run, per connection.** The runner makes an HPKE key pair (RFC 9180,
@@ -377,6 +380,13 @@ storage credential, a cluster credential or a Key Vault credential.
   with a SHA-256 of it), never in an environment variable or the command line, and the runner clears its copy
   once the files are written. It never appears in a log or a message: `ServerFailed` and `ServerRemoved` carry a
   code from a fixed list, never a container log line.
+- **The server bounds what a runner sends.** A `ServerFailed` code outside the fixed list is recorded as
+  `internal`, and a `ServerRemoved` code other than `remove_failed` as `remove_failed`: what else the runner sent
+  goes to the server log only, at most 128 bytes, never into a test's error, an event or a report. A stream that
+  sends more than 30 messages in a minute about runs or tunnels the server does not hold for that runner
+  (unknown, another runner's, or finished) is dropped, with a warning in the server log and an activity row
+  (`restore_runner.stream_dropped`, at most once per 30 minutes per runner); the runner connects again.
+  `Capacity` is handled at most every 30 seconds per stream.
 - **The admin password is enforced inside the container.** PostgreSQL runs with `scram-sha-256` for every
   connection and no trust or peer rule, and ClickHouse runs with its `default` user removed and only the
   run's admin user. Another process that reaches the database, in or out of the container, needs the password.
@@ -424,7 +434,12 @@ identity alone (a stolen `identity.pem`):
   the runner from then on (finding 1 of the v0.7 security review). A copy can renew only while the runner is
   not connected; the runner's certificate is then superseded, and the runner's next connection or renewal
   is refused and alerted. Revoke the runner, then add it again.
-- It can **lie**: about its capacity, about a server being removed, and about the data in it. A restore test's
+- It can **lie**: about its capacity, about a server being removed, and about the data in it. **It cannot draw
+  tests by lying about its capacity**: Olympos places a test by its own bookings, on the runner with the fewest
+  tests running, then on the one placed least recently, and the free disk a runner reports only rules it out
+  (finding 9 of the v0.7 security review). So a compromised runner can **refuse or slow tests** (fail them,
+  report no room, or hold them until they time out), but cannot draw them: it gets its turn, like any runner.
+  A restore test's
   **result is only as trustworthy as the runner that reports it**. A compromised runner can report a
   restore that never happened, or hide one that failed. Treat a runner as part of the trust zone of your
   backups, not as an independent witness.

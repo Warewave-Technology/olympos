@@ -1,0 +1,143 @@
+package restore
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/google/uuid"
+
+	pb "github.com/Warewave-Technology/olympos/internal/gen/olympos/v1"
+	"github.com/Warewave-Technology/olympos/internal/notify"
+	"github.com/Warewave-Technology/olympos/internal/runnerwire"
+)
+
+// The server does not trust what a runner says (findings 8 and 9 of the
+// v0.7 security review): a code outside the fixed list is internal, and a
+// runner's reported disk does not draw tests.
+
+// A ServerFailed code outside runnerwire.ServerFailedCodes is recorded as
+// internal. What the runner sent reaches neither the test's error nor its
+// event, only the server log, clipped. Every listed code is kept as it is.
+// A ServerRemoved error code other than remove_failed is remove_failed.
+func TestUnknownServerFailedCodeIsInternal(t *testing.T) {
+	f := newTestFixture(t)
+	ctx := context.Background()
+	var logs strings.Builder
+	h, ev := f.hooks(slog.New(slog.NewTextHandler(&logs, nil)))
+	r := f.testRunner("runner-a", 100*gib)
+	run := f.testRun(f.job, "starting", &r, gib)
+	id := run.String()
+	for _, code := range runnerwire.ServerFailedCodes {
+		h.Failed(ctx, r, &pb.ServerFailed{RunId: id, Code: code})
+		if got := waitEvent(t, ev, id, RunnerFailed); got.Code != code {
+			t.Fatalf("listed code %q became %q", code, got.Code)
+		}
+	}
+	const marker = "<b>Call +1 555 0100</b>"
+	raw := marker + strings.Repeat("x", 4096)
+	h.Failed(ctx, r, &pb.ServerFailed{RunId: id, Code: raw})
+	if got := waitEvent(t, ev, id, RunnerFailed); got.Code != "internal" {
+		t.Fatalf("unknown code became %q, want internal", got.Code)
+	}
+	if out := logs.String(); !strings.Contains(out, marker) || strings.Contains(out, strings.Repeat("x", runnerwire.MaxLogString)) {
+		t.Fatalf("the raw code is not logged, clipped to %d bytes:\n%.800s", runnerwire.MaxLogString, out)
+	}
+	h.Removed(ctx, r, &pb.ServerRemoved{RunId: id, ErrorCode: marker})
+	if got := waitEvent(t, ev, id, RunnerRemoved); got.Code != "remove_failed" {
+		t.Fatalf("unknown removal code became %q, want remove_failed", got.Code)
+	}
+	if got := f.str(`SELECT cleanup->>'error_code' FROM restore_test_runs WHERE id = $1`, run); got != "remove_failed" {
+		t.Fatalf("recorded removal code %q", got)
+	}
+
+	// Through the worker: the test's error and its event name internal.
+	e := newWorkerEnv(t)
+	e.backupOf([]byte("pg-dump-bytes"), "", "shop")
+	e.runners.onStart = "failed:" + raw
+	test := e.queue()
+	e.claimAndRun(test)
+	if st, _, msg, _ := e.status(test); st != "failed" || !strings.Contains(msg, "the runner could not start the test server: internal") ||
+		strings.Contains(msg, "Call +1") {
+		t.Fatalf("%s %q", st, msg)
+	}
+	var reason string
+	e.scan(&reason, `SELECT payload::text FROM outbox WHERE idempotency_key = $1`, notify.RestoreTestFailed+":"+test.String())
+	if strings.Contains(reason, "Call +1") || !strings.Contains(reason, "internal") {
+		t.Fatalf("event %s", reason)
+	}
+	if !strings.Contains(e.logs.String(), "Call +1") {
+		t.Fatal("the raw code is not in the server log")
+	}
+}
+
+// placementWorker is a TestWorker that only claims, on the runners given.
+func (f *testFixture) placementWorker(perRunner int, runners ...uuid.UUID) *TestWorker {
+	connected := map[uuid.UUID]bool{}
+	for _, r := range runners {
+		connected[r] = true
+	}
+	return &TestWorker{DB: f.db, Log: slog.New(slog.DiscardHandler), Runners: &fakeRunners{connected: connected}, PerRunner: perRunner}
+}
+
+// claimOn queues a test of a new job, with the disk estimate given, claims
+// it, and returns it and the runner it was placed on.
+func (f *testFixture) claimOn(w *TestWorker, service string, estimate int64) (run, runner uuid.UUID) {
+	f.t.Helper()
+	run = f.testRun(f.otherJob(service), "queued", nil, estimate)
+	got, err := w.ClaimTest(context.Background())
+	if err != nil || got != run {
+		f.t.Fatalf("claim %s: %v %v, want %v", service, got, err, run)
+	}
+	f.scan(&runner, `SELECT runner_id FROM restore_test_runs WHERE id = $1`, run)
+	return run, runner
+}
+
+// A runner that reports a huge free disk does not draw every test: tests go
+// to the runner with the fewest running, by the server's own bookings. The
+// reported disk only rules a runner out: one without room for the test's
+// disk is skipped even when it is idle.
+func TestPlacementIgnoresAnInflatedDisk(t *testing.T) {
+	f := newTestFixture(t)
+	// Its name sorts first too: it would win a tie by name.
+	inflated := f.testRunner("a-inflated", 1<<60)
+	honest := f.testRunner("b-honest", 200*gib)
+	full := f.testRunner("c-full", 5*gib)
+	w := f.placementWorker(4, inflated, honest, full)
+	got := map[uuid.UUID]int{}
+	for i := range 4 {
+		_, r := f.claimOn(w, fmt.Sprintf("pg-%d", i), 10*gib)
+		got[r]++
+	}
+	if got[inflated] != 2 || got[honest] != 2 || got[full] != 0 {
+		t.Fatalf("placed %d on the inflated runner, %d on the honest one, %d on the full one; want 2, 2 and 0",
+			got[inflated], got[honest], got[full])
+	}
+	// A test the honest runner has no room for (200 GiB less two bookings
+	// of 11 GiB) goes where there is room, busy as it is.
+	if _, r := f.claimOn(w, "pg-big", 170*gib); r != inflated {
+		t.Fatalf("a test without room on the honest runner went to %v", r)
+	}
+}
+
+// Among runners equally busy, the one placed least recently gets the next
+// test, whatever disk each reports.
+func TestPlacementRoundRobin(t *testing.T) {
+	f := newTestFixture(t)
+	a, b, c := f.testRunner("runner-a", 100*gib), f.testRunner("runner-b", 500*gib), f.testRunner("runner-c", 300*gib)
+	w := f.placementWorker(1, a, b, c)
+	var order []uuid.UUID
+	for i := range 6 {
+		run, r := f.claimOn(w, fmt.Sprintf("pg-%d", i), gib)
+		order = append(order, r)
+		f.exec(`UPDATE restore_test_runs SET status = 'succeeded', cleanup_state = 'done', finished_at = now() WHERE id = $1`, run)
+	}
+	first := slices.Clone(order[:3])
+	slices.SortFunc(first, func(x, y uuid.UUID) int { return strings.Compare(x.String(), y.String()) })
+	if len(slices.Compact(first)) != 3 || !slices.Equal(order[3:], order[:3]) {
+		t.Fatalf("placements %v, want each runner once, then the same turn again", order)
+	}
+}

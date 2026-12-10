@@ -1332,7 +1332,7 @@ func TestCleanupRetried(t *testing.T) {
 	ctx := context.Background()
 	run := e.testRun(e.job, "failed", &e.runner, gib)
 	e.exec(`UPDATE restore_test_runs SET cleanup_state = 'pending', finished_at = now() WHERE id = $1`, run)
-	if _, err := pickRunner(ctx, e.db, e.runners, gib, 1); !errors.Is(err, ErrNoRunner) {
+	if _, err := pickRunner(ctx, e.db, e.runners, gib, 1, nil); !errors.Is(err, ErrNoRunner) {
 		t.Fatalf("a runner with a pending cleanup was picked: %v", err)
 	}
 	if err := e.w.RetryCleanups(ctx); err != nil {
@@ -1351,7 +1351,7 @@ func TestCleanupRetried(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if r, err := pickRunner(ctx, e.db, e.runners, gib, 1); err != nil || r.ID != e.runner {
+	if r, err := pickRunner(ctx, e.db, e.runners, gib, 1, nil); err != nil || r.ID != e.runner {
 		t.Fatalf("not picked again: %v %v", r, err)
 	}
 	// Throttled: another pending cleanup on the same run is not sent again

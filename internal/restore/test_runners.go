@@ -60,7 +60,7 @@ const (
 type RunnerEvent struct {
 	Kind string
 	// Code is ServerFailed's code or ServerRemoved's error_code (empty:
-	// removed), clipped to runnerwire.MaxLogString.
+	// removed), one of a fixed list (InstallTestHooks).
 	Code string
 }
 
@@ -181,9 +181,14 @@ type testHooks struct {
 //
 // The run id of Ready, Failed and Removed comes from the runner: a hook
 // acts only on a run whose id is a canonical UUID and whose runner_id is
-// the runner that reports it. Anything else is logged, clipped, and
-// ignored. Ready and Failed reach the worker that waits for them (it owns
-// the run's status); Removed also records the cleanup.
+// the runner that reports it. Anything else is logged, clipped, ignored,
+// and reported to the gateway, which drops a stream that sends too many
+// (gateway.UnknownRunLimit). Ready and Failed reach the worker that waits
+// for them (it owns the run's status); Removed also records the cleanup.
+// A code is one of a fixed list: ServerFailed's runnerwire.ServerFailedCodes,
+// else internal, and ServerRemoved's remove_failed. What else the runner
+// sent goes to the server log only, clipped, never into a test's error, an
+// event or a report.
 func InstallTestHooks(h *gateway.RunnerHooks, db *store.DB, ev *RunEvents, log *slog.Logger) {
 	t := &testHooks{db: db, ev: ev, log: log}
 	h.Ready = t.ready
@@ -204,13 +209,16 @@ func canonicalRunID(s string) (uuid.UUID, bool) {
 
 // active reports whether the runner holds the run, starting or running:
 // the server placed it there (restore_test_runs.runner_id). Otherwise it
-// logs why it is ignored, with attrs (already clipped).
-func (t *testHooks) active(ctx context.Context, what string, runnerID uuid.UUID, raw string, attrs ...any) (uuid.UUID, bool) {
-	id, ok := canonicalRunID(raw)
+// logs why it is ignored, with attrs (already clipped), and held says
+// whether the server holds the run for the runner after all: false for an
+// id that is not one, another runner's run, an unknown one or a finished
+// one; true when the lookup failed.
+func (t *testHooks) active(ctx context.Context, what string, runnerID uuid.UUID, raw string, attrs ...any) (id uuid.UUID, ok, held bool) {
+	id, ok = canonicalRunID(raw)
 	if !ok {
 		t.log.Warn("restore runner reported a run id that is not one, ignored",
 			append([]any{"message", what, "runner_id", runnerID, "run_id", runnerwire.Clip(raw)}, attrs...)...)
-		return uuid.Nil, false
+		return uuid.Nil, false, false
 	}
 	var st string
 	err := t.db.QueryRow(ctx, `SELECT status FROM restore_test_runs WHERE id = $1 AND runner_id = $2`, id, runnerID).Scan(&st)
@@ -221,32 +229,62 @@ func (t *testHooks) active(ctx context.Context, what string, runnerID uuid.UUID,
 		if ctx.Err() == nil {
 			t.log.Warn("check a restore runner's run", append([]any{"message", what, "runner_id", runnerID, "run_id", id, "err", err}, attrs...)...)
 		}
+		return uuid.Nil, false, true
 	case st != "starting" && st != "running":
 		t.log.Info("restore runner reported a run that is no longer active, ignored",
 			append([]any{"message", what, "runner_id", runnerID, "run_id", id, "status", st}, attrs...)...)
 	default:
-		return id, true
+		return id, true, true
 	}
-	return uuid.Nil, false
+	return uuid.Nil, false, false
 }
 
-func (t *testHooks) ready(ctx context.Context, runnerID uuid.UUID, m *pb.ServerReady) {
-	id, ok := t.active(ctx, "ready", runnerID, m.GetRunId())
+func (t *testHooks) ready(ctx context.Context, runnerID uuid.UUID, m *pb.ServerReady) bool {
+	id, ok, held := t.active(ctx, "ready", runnerID, m.GetRunId())
 	if !ok {
-		return
+		return held
 	}
 	t.log.Info("restore test server ready", "runner_id", runnerID, "run_id", id)
 	t.ev.deliver(id.String(), RunnerEvent{Kind: RunnerReady})
+	return true
 }
 
-func (t *testHooks) failed(ctx context.Context, runnerID uuid.UUID, m *pb.ServerFailed) {
-	code := runnerwire.Clip(m.GetCode())
-	id, ok := t.active(ctx, "failed", runnerID, m.GetRunId(), "code", code)
+// failedCode is ServerFailed's code: one of runnerwire.ServerFailedCodes,
+// else internal; known is false for the latter.
+func failedCode(raw string) (code string, known bool) {
+	if slices.Contains(runnerwire.ServerFailedCodes, raw) {
+		return raw, true
+	}
+	return "internal", false
+}
+
+// removedCode is ServerRemoved's error code: "" (removed) or
+// remove_failed, which any other code becomes; known is false for the
+// latter.
+func removedCode(raw string) (code string, known bool) {
+	if raw == "" || raw == "remove_failed" {
+		return raw, true
+	}
+	return "remove_failed", false
+}
+
+func (t *testHooks) failed(ctx context.Context, runnerID uuid.UUID, m *pb.ServerFailed) bool {
+	raw := runnerwire.Clip(m.GetCode())
+	code, known := failedCode(raw)
+	attrs := []any{"code", code}
+	if !known {
+		attrs = append(attrs, "raw_code", raw)
+	}
+	id, ok, held := t.active(ctx, "failed", runnerID, m.GetRunId(), attrs...)
 	if !ok {
-		return
+		return held
+	}
+	if !known {
+		t.log.Warn("restore runner sent a code that is not one, recorded as internal", "runner_id", runnerID, "run_id", id, "raw_code", raw)
 	}
 	t.log.Warn("restore test server failed", "runner_id", runnerID, "run_id", id, "code", code)
 	t.ev.deliver(id.String(), RunnerEvent{Kind: RunnerFailed, Code: code})
+	return true
 }
 
 // removed records the runner's answer to a StopServer or a reconcile: the
@@ -254,14 +292,19 @@ func (t *testHooks) failed(ctx context.Context, runnerID uuid.UUID, m *pb.Server
 // (error_code). A done cleanup stays done, and an abandoned one (its
 // runner was revoked) abandoned. A removal confirmed after a
 // restore_test.cleanup_failed sends restore_test.cleaned_up, once.
-func (t *testHooks) removed(ctx context.Context, runnerID uuid.UUID, m *pb.ServerRemoved) {
-	code := runnerwire.Clip(m.GetErrorCode())
+func (t *testHooks) removed(ctx context.Context, runnerID uuid.UUID, m *pb.ServerRemoved) bool {
+	rawCode := runnerwire.Clip(m.GetErrorCode())
+	code, known := removedCode(rawCode)
+	if !known {
+		t.log.Warn("restore runner sent a removal code that is not one, recorded as remove_failed", "runner_id", runnerID,
+			"run_id", runnerwire.Clip(m.GetRunId()), "raw_code", rawCode)
+	}
 	raw := m.GetRunId()
 	id, ok := canonicalRunID(raw)
 	if !ok {
 		t.log.Warn("restore runner reported a run id that is not one, ignored", "message", "removed", "runner_id", runnerID,
 			"run_id", runnerwire.Clip(raw), "error_code", code)
-		return
+		return false
 	}
 	var owned bool
 	err := store.Tx(ctx, t.db, func(tx pgx.Tx) error {
@@ -309,12 +352,12 @@ func (t *testHooks) removed(ctx context.Context, runnerID uuid.UUID, m *pb.Serve
 		if ctx.Err() == nil {
 			t.log.Warn("record a restore test removal", "runner_id", runnerID, "run_id", id, "err", err)
 		}
-		return
+		return true
 	}
 	if !owned {
 		t.log.Warn("restore runner reported a run it does not hold, ignored", "message", "removed", "runner_id", runnerID, "run_id", id,
 			"error_code", code)
-		return
+		return false
 	}
 	if code != "" {
 		t.log.Warn("restore runner could not remove a test server", "runner_id", runnerID, "run_id", id, "error_code", code)
@@ -322,6 +365,7 @@ func (t *testHooks) removed(ctx context.Context, runnerID uuid.UUID, m *pb.Serve
 		t.log.Info("restore test server removed", "runner_id", runnerID, "run_id", id)
 	}
 	t.ev.deliver(id.String(), RunnerEvent{Kind: RunnerRemoved, Code: code})
+	return true
 }
 
 // runningRuns is each ReconcileList: the runner's runs that are starting
@@ -382,6 +426,20 @@ func engineLabel(engine string) string {
 
 // ---------------------------------------------------------------- placement
 
+// placesBefore reports whether a test goes to a rather than b: fewer tests
+// starting or running, then placed less recently, then by name and id.
+func placesBefore(a, b *runnerRow) bool {
+	switch {
+	case a.Running != b.Running:
+		return a.Running < b.Running
+	case a.Placed != b.Placed:
+		return a.Placed < b.Placed
+	case a.Name != b.Name:
+		return a.Name < b.Name
+	}
+	return a.ID.String() < b.ID.String()
+}
+
 // ErrNoRunner: no runner on this replica can take the test now; the error
 // says why. The run stays queued.
 var ErrNoRunner = errors.New("no runner has room")
@@ -391,7 +449,8 @@ var ErrNoRunner = errors.New("no runner has room")
 type runnerRow struct {
 	ID   uuid.UUID
 	Name string
-	// What the runner last reported (hello and capacity): hints only.
+	// What the runner last reported (hello and capacity): hints only. The
+	// free disk is an upper bound on its room, never a reason to prefer it.
 	CPUs          int32
 	MemoryBytes   int64
 	FreeDiskBytes int64
@@ -402,6 +461,9 @@ type runnerRow struct {
 	// (each one's diskNeed, the quota it got).
 	Running int
 	Booked  int64
+	// Placed orders the runners by when this server instance last placed a
+	// test on them: 0 never, larger later.
+	Placed uint64
 }
 
 // room is the disk the server has not booked on the runner: its free disk,
@@ -420,8 +482,12 @@ func (r *runnerRow) room() int64 {
 // cleanup, fewer than perRunner tests starting or running, and room for
 // need: its last reported free disk, and the admin cap when set, less the
 // disk of its starting and running tests (the server's own bookings, not
-// what the runner says it has left). Ties go to the most room. With none,
-// ErrNoRunner says why.
+// what the runner says it has left). Among those it places by the server's
+// own bookings: the fewest tests starting or running, then the runner
+// placed least recently (placed, by this server instance; nil: none), then
+// the name. What a runner reports only rules it out: a runner that reports
+// a huge disk does not draw tests (finding 9 of the v0.7 security review).
+// With none, ErrNoRunner says why.
 //
 // Call it in the transaction that books the run (writes runner_id and
 // starting): it locks the runners it considers, so that two placements on
@@ -431,7 +497,7 @@ func (r *runnerRow) room() int64 {
 // removes the live server (RunningRuns cannot see the uncommitted row), its
 // ServerReady is dropped by the hooks' ownership check, and the runner
 // rows stay locked.
-func pickRunner(ctx context.Context, q store.Querier, r Runners, need int64, perRunner int) (*runnerRow, error) {
+func pickRunner(ctx context.Context, q store.Querier, r Runners, need int64, perRunner int, placed func(uuid.UUID) uint64) (*runnerRow, error) {
 	if perRunner < 1 {
 		perRunner = 1
 	}
@@ -473,6 +539,9 @@ func pickRunner(ctx context.Context, q store.Querier, r Runners, need int64, per
 	for _, c := range cands {
 		byID[c.ID] = c
 		ids = append(ids, c.ID)
+		if placed != nil {
+			c.Placed = placed(c.ID)
+		}
 	}
 	rows, err = q.Query(ctx, `SELECT runner_id, count(*) FILTER (WHERE status IN ('starting', 'running')),
 			COALESCE(sum(GREATEST(estimate_bytes + estimate_bytes / 10, $2)) FILTER (WHERE status IN ('starting', 'running')), 0)::bigint,
@@ -514,7 +583,7 @@ func pickRunner(ctx context.Context, q store.Querier, r Runners, need int64, per
 		if room < need {
 			continue
 		}
-		if best == nil || room > best.room() || room == best.room() && c.Name < best.Name {
+		if best == nil || placesBefore(c, best) {
 			best = c
 		}
 	}

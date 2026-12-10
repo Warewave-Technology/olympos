@@ -5,7 +5,9 @@ import (
 	"context"
 	"crypto/ecdh"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/netip"
@@ -20,6 +22,7 @@ import (
 	pb "github.com/Warewave-Technology/olympos/internal/gen/olympos/v1"
 	"github.com/Warewave-Technology/olympos/internal/pki"
 	"github.com/Warewave-Technology/olympos/internal/runnerwire"
+	"github.com/Warewave-Technology/olympos/internal/schedule"
 	"github.com/Warewave-Technology/olympos/internal/store"
 )
 
@@ -31,6 +34,25 @@ const ReconcileInterval = 15 * time.Minute
 // gateway handles on one runner stream; it drops those that come sooner.
 // The runner reports every minute, and once when its quota self-test ends.
 const CapacityEvery = 30 * time.Second
+
+// What a runner sends is bounded per stream: it cannot make the server
+// query its database, and log, without limit.
+const (
+	// UnknownRunLimit is how many messages about runs or tunnels the server
+	// does not hold for the runner (Ready, Failed, Removed, TunnelRejected:
+	// unknown, another runner's, or finished) one stream may send within
+	// UnknownRunWindow. Past it the stream is dropped; the runner connects
+	// again and starts afresh. A runner in normal operation sends a few,
+	// about runs that ended while their message was on its way.
+	UnknownRunLimit  = 30
+	UnknownRunWindow = time.Minute
+	// RunnerRecordEvery throttles the activity rows of what a runner, or a
+	// copy of its identity, may do over and over: a refused use of its
+	// identity (per kind of refusal, restorerunner.Service's Duplicate hook
+	// too) and a stream dropped for its messages. The server log has every
+	// one.
+	RunnerRecordEvery = 30 * time.Minute
+)
 
 // ErrRunnerOffline is returned when the runner has no ready stream on this
 // replica.
@@ -77,11 +99,15 @@ type RunnerHooks struct {
 	Seen func(ctx context.Context, runnerID uuid.UUID, certSerial string)
 	// Capacity, Ready, Failed and Removed receive what a runner reports.
 	// The run id comes from the runner, so the hook checks that the run
-	// belongs to runnerID.
+	// belongs to runnerID. Ready, Failed and Removed return false for a run
+	// the server does not hold for the runner (unknown, another runner's,
+	// or finished): the gateway counts those (UnknownRunLimit). A lookup that
+	// failed returns true: only what the server knows counts against the
+	// runner.
 	Capacity func(ctx context.Context, runnerID uuid.UUID, c *pb.RunnerCapacity)
-	Ready    func(ctx context.Context, runnerID uuid.UUID, m *pb.ServerReady)
-	Failed   func(ctx context.Context, runnerID uuid.UUID, m *pb.ServerFailed)
-	Removed  func(ctx context.Context, runnerID uuid.UUID, m *pb.ServerRemoved)
+	Ready    func(ctx context.Context, runnerID uuid.UUID, m *pb.ServerReady) bool
+	Failed   func(ctx context.Context, runnerID uuid.UUID, m *pb.ServerFailed) bool
+	Removed  func(ctx context.Context, runnerID uuid.UUID, m *pb.ServerRemoved) bool
 	// Renewing is called for each RenewCert after the identity check,
 	// before a certificate is signed. While a stream of the runner (on any
 	// replica) holds the runner, nobody renews: the runner closes its
@@ -152,9 +178,25 @@ type runnerSession struct {
 	pending map[string]*pendingTunnel
 	open    int
 
-	// lastCapacity is when the stream's last Capacity was handled (the
-	// receive loop only).
+	// lastCapacity is when the stream's last Capacity was handled, and
+	// unknownRuns when its messages about runs the server does not hold
+	// arrived, within UnknownRunWindow (the receive loop only).
 	lastCapacity time.Time
+	unknownRuns  []time.Time
+}
+
+// unknownRun counts a message about a run or tunnel the server does not
+// hold for the runner, at now, and reports whether the stream went past
+// UnknownRunLimit within UnknownRunWindow.
+func (s *runnerSession) unknownRun(now time.Time) bool {
+	keep := s.unknownRuns[:0]
+	for _, at := range s.unknownRuns {
+		if now.Sub(at) < UnknownRunWindow {
+			keep = append(keep, at)
+		}
+	}
+	s.unknownRuns = append(keep, now)
+	return len(s.unknownRuns) > UnknownRunLimit
 }
 
 func (s *runnerSession) send(m *pb.ServerRunnerMessage) error {
@@ -252,12 +294,35 @@ func (g *Gateway) checkRunnerSource(ctx context.Context, runnerID uuid.UUID, cid
 		return nil
 	}
 	g.Log.Warn("runner refused: outside its allowed network", "runner_id", runnerID, "peer", peer, "source_cidr", cidr)
-	if _, err := g.DB.Exec(ctx, `INSERT INTO activity_log (actor_kind, action, object_type, object_id, details)
-		VALUES ('system', 'restore_runner.refused', 'restore_runner', $1, jsonb_build_object('peer', $2::text, 'source_cidr', $3::text))`,
-		runnerID.String(), peer, cidr); err != nil {
-		g.Log.Error("record runner refusal", "runner_id", runnerID, "err", err)
-	}
+	g.recordRunner(ctx, runnerID, "restore_runner.refused", map[string]any{"peer": peer, "source_cidr": cidr})
 	return status.Error(codes.PermissionDenied, "runner connected from outside its allowed network")
+}
+
+// recordRunner writes the activity row action about the runner, with
+// details, unless a row of that action about it was written within
+// RunnerRecordEvery: a refusal or a dropped stream that a runner, or a copy
+// of its identity, repeats is recorded once per that time (the caller logs
+// every one). A transaction lock (schedule.LockRunnerRecords) makes rows
+// written at once one; it is not the runner's row, which Enroll holds when
+// it calls checkRunnerSource. A failure is logged.
+func (g *Gateway) recordRunner(ctx context.Context, runnerID uuid.UUID, action string, details map[string]any) {
+	d, err := json.Marshal(details)
+	if err == nil {
+		err = store.Tx(ctx, g.DB, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, schedule.LockRunnerRecords); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `INSERT INTO activity_log (actor_kind, action, object_type, object_id, details)
+				SELECT 'system', $2, 'restore_runner', $1, $3::jsonb
+				WHERE NOT EXISTS (SELECT 1 FROM activity_log WHERE at > now() - $4::interval
+					AND action = $2 AND object_type = 'restore_runner' AND object_id = $1)`,
+				runnerID.String(), action, string(d), fmt.Sprintf("%d seconds", int(RunnerRecordEvery.Seconds())))
+			return err
+		})
+	}
+	if err != nil && ctx.Err() == nil {
+		g.Log.Error("record runner activity", "runner_id", runnerID, "action", action, "err", err)
+	}
 }
 
 // peerInCIDR reports whether the host of peer ("host:port") is in cidr.
@@ -675,44 +740,58 @@ func (g *Gateway) runnerReceive(s *runnerSession) error {
 				lastSeenWrite = time.Now()
 				g.RunnerHooks.Seen(ctx, s.runnerID, s.serial)
 			}
-			g.runnerDispatch(ctx, s, m)
+			if held := g.runnerDispatch(ctx, s, m); !held && s.unknownRun(time.Now()) {
+				g.Log.Warn("runner sent too many messages about runs it does not hold, dropping stream", "runner_id", s.runnerID,
+					"peer", s.peer, "limit", UnknownRunLimit, "window", UnknownRunWindow)
+				rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				g.recordRunner(rctx, s.runnerID, "restore_runner.stream_dropped",
+					map[string]any{"reason": "unknown_runs", "peer": s.peer, "limit": UnknownRunLimit})
+				cancel()
+				return status.Error(codes.ResourceExhausted, "too many messages about runs this server does not hold for the runner")
+			}
 		}
 	}
 }
 
-func (g *Gateway) runnerDispatch(ctx context.Context, s *runnerSession, m *pb.RunnerMessage) {
+// runnerDispatch hands a runner's message to its hook. It returns false
+// for a message about a run or tunnel the server does not hold for the
+// runner (UnknownRunLimit).
+func (g *Gateway) runnerDispatch(ctx context.Context, s *runnerSession, m *pb.RunnerMessage) bool {
 	id := s.runnerID
 	h := g.RunnerHooks
 	switch v := m.Msg.(type) {
 	case *pb.RunnerMessage_Capacity:
 		// A runner cannot make the server write its row more often.
 		if v.Capacity == nil || !s.lastCapacity.IsZero() && time.Since(s.lastCapacity) < CapacityEvery {
-			return
+			return true
 		}
 		s.lastCapacity = time.Now()
 		if h.Capacity != nil {
 			h.Capacity(ctx, id, v.Capacity)
 		}
 	case *pb.RunnerMessage_Ready:
-		if h.Ready != nil && v.Ready != nil {
-			h.Ready(ctx, id, v.Ready)
+		if h.Ready != nil {
+			return v.Ready != nil && h.Ready(ctx, id, v.Ready)
 		}
 	case *pb.RunnerMessage_Failed:
-		if h.Failed != nil && v.Failed != nil {
-			h.Failed(ctx, id, v.Failed)
+		if h.Failed != nil {
+			return v.Failed != nil && h.Failed(ctx, id, v.Failed)
 		}
 	case *pb.RunnerMessage_Removed:
-		if h.Removed != nil && v.Removed != nil {
-			h.Removed(ctx, id, v.Removed)
+		if h.Removed != nil {
+			return v.Removed != nil && h.Removed(ctx, id, v.Removed)
 		}
 	case *pb.RunnerMessage_TunnelRejected:
 		if v.TunnelRejected == nil {
-			return
+			return false
 		}
 		reason := runnerwire.Clip(v.TunnelRejected.Reason)
-		s.rejectTunnel(v.TunnelRejected.TunnelId, reason)
-		g.Log.Warn("tunnel rejected by runner", "runner_id", id, "tunnel_id", runnerwire.Clip(v.TunnelRejected.TunnelId), "reason", reason)
+		pending := s.rejectTunnel(v.TunnelRejected.TunnelId, reason)
+		g.Log.Warn("tunnel rejected by runner", "runner_id", id, "tunnel_id", runnerwire.Clip(v.TunnelRejected.TunnelId), "reason", reason,
+			"pending", pending)
+		return pending
 	case *pb.RunnerMessage_TunnelAccepted, *pb.RunnerMessage_Pong, *pb.RunnerMessage_Hello:
 		// The Tunnel RPC attaches a tunnel; a later hello changes nothing.
 	}
+	return true
 }

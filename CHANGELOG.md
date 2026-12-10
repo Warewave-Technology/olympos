@@ -101,6 +101,17 @@ All notable changes to this project are documented here. The format follows
   `core_dump.size_limit` is 0, so a server that crashes writes no core dump with restored rows to the VM.
   [Revoke and wipe](docs/install-runner.md#9-revoke-and-wipe-a-runner) also empties `/var/lib/systemd/coredump`
   and `/var/crash`.
+- The server bounds what a restore runner sends, and no longer places tests by its word (#182, findings 8 and 9
+  of the v0.7 security review). A `ServerFailed` code outside the fixed list is recorded as `internal` (a
+  `ServerRemoved` code as `remove_failed`), so a runner's text no longer reaches a test's error, its event or the
+  backups report; the server log has it, clipped to 128 bytes. A runner stream that sends more than 30 messages in
+  a minute about runs or tunnels the server does not hold for it is dropped, with a warning and the new activity
+  row `restore_runner.stream_dropped`; the runner connects again. A refused use of a runner's identity, and a
+  refusal from outside its source CIDR, write their activity row at most once per 30 minutes per runner and kind
+  of refusal, like the event; the server log has each one. A test now goes to the runner with the fewest tests
+  running, then to the one placed least recently; the free disk a runner reports only rules it out. Before, a
+  runner that reported a huge disk got every test
+  ([Security model](docs/security-model.md#what-a-stolen-or-compromised-runner-can-do)).
 
 ### Upgrade notes
 - Migration 00043 adds the restore runner tables; nothing else to do. With no runner added, nothing changes. The

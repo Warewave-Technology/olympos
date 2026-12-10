@@ -575,11 +575,18 @@ func TestRunnerMessagesReachHooks(t *testing.T) {
 	h := &e.gw.RunnerHooks
 	h.Seen = func(_ context.Context, _ uuid.UUID, serial string) { calls <- call{"seen", serial} }
 	h.Capacity = func(_ context.Context, _ uuid.UUID, c *pb.RunnerCapacity) { calls <- call{"capacity", ""} }
-	h.Ready = func(_ context.Context, _ uuid.UUID, m *pb.ServerReady) { calls <- call{"ready", m.RunId} }
-	h.Failed = func(_ context.Context, _ uuid.UUID, m *pb.ServerFailed) {
-		calls <- call{"failed", m.RunId + ":" + m.Code}
+	h.Ready = func(_ context.Context, _ uuid.UUID, m *pb.ServerReady) bool {
+		calls <- call{"ready", m.RunId}
+		return true
 	}
-	h.Removed = func(_ context.Context, _ uuid.UUID, m *pb.ServerRemoved) { calls <- call{"removed", m.RunId} }
+	h.Failed = func(_ context.Context, _ uuid.UUID, m *pb.ServerFailed) bool {
+		calls <- call{"failed", m.RunId + ":" + m.Code}
+		return true
+	}
+	h.Removed = func(_ context.Context, _ uuid.UUID, m *pb.ServerRemoved) bool {
+		calls <- call{"removed", m.RunId}
+		return true
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	id, cert := e.enrolledRunner(t)
@@ -736,8 +743,8 @@ func TestRunnerSourceCIDR(t *testing.T) {
 	}
 	_, err = e.renewRunner(t, cert)
 	wantCode(t, "RenewCert from outside the network", err, codes.PermissionDenied)
-	if n := e.runnerActivity(t, id, "restore_runner.refused"); n < 2 {
-		t.Fatalf("restore_runner.refused rows: %d, want one per refusal", n)
+	if n := e.runnerActivity(t, id, "restore_runner.refused"); n != 1 {
+		t.Fatalf("restore_runner.refused rows: %d, want one per 30 minutes", n)
 	}
 
 	// An install token used from outside the network enrolls nothing, and
@@ -1183,11 +1190,11 @@ func TestRunnerRenewFromAnotherHostWhileOnline(t *testing.T) {
 		t.Fatalf("activity rows %v, want one renewal refused from ::1 with the stream at 127.0.0.1", rows)
 	}
 
-	// Again: another row, and the event is throttled.
+	// Again: the row and the event are throttled.
 	_, err = e.renewRunnerAt(t, other, cert)
 	wantCode(t, "second RenewCert from another host", err, codes.PermissionDenied)
-	if n, rows := e.duplicateEvents(t), e.duplicateRows(t, id); n != 1 || len(rows) != 2 {
-		t.Fatalf("%d events and %d rows, want 1 and 2", n, len(rows))
+	if n, rows := e.duplicateEvents(t), e.duplicateRows(t, id); n != 1 || len(rows) != 1 {
+		t.Fatalf("%d events and %d rows, want 1 and 1", n, len(rows))
 	}
 	e.stillServed(t, r, id)
 }
@@ -1326,8 +1333,8 @@ func TestRunnerSupersededCertAlerts(t *testing.T) {
 	}
 	_, err = e.renewRunner(t, first)
 	wantCode(t, "RenewCert with a superseded certificate", err, codes.PermissionDenied)
-	if n, rows := e.duplicateEvents(t), e.duplicateRows(t, id); n != 1 || len(rows) != 2 {
-		t.Fatalf("%d events and %d rows, want 1 and 2", n, len(rows))
+	if n, rows := e.duplicateEvents(t), e.duplicateRows(t, id); n != 1 || len(rows) != 1 {
+		t.Fatalf("%d events and %d rows, want 1 and 1 (the same refusal within 30 minutes)", n, len(rows))
 	}
 	// The refusals change nothing: the connected copy is what the alert
 	// asks an admin to revoke.

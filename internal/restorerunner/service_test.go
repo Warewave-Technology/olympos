@@ -285,9 +285,10 @@ func TestCheckOfflineWaitsAfterStart(t *testing.T) {
 	}
 }
 
-// Two duplicates from another host within 30 minutes give one event; a
-// refusal from the host of the stream that holds the claim (a runner
-// reconnecting after a renewal) gives none; after 30 minutes another.
+// Two duplicates from another host within 30 minutes give one event and
+// one activity row; a refusal from the host of the stream that holds the
+// claim (a runner reconnecting after a renewal) gives none; after 30
+// minutes another.
 func TestDuplicateConnectionEventThrottled(t *testing.T) {
 	e := newSvcEnv(t)
 	ctx := context.Background()
@@ -325,8 +326,10 @@ func TestDuplicateConnectionEventThrottled(t *testing.T) {
 	if n := e.events(notify.RestoreRunnerDuplicate); n != 2 {
 		t.Fatalf("after 30 minutes: %d duplicate events, want 2", n)
 	}
-	if n := e.str(`SELECT count(*)::text FROM activity_log WHERE action = 'restore_runner.duplicate_connection' AND object_id = $1`, id.String()); n != "3" {
-		t.Fatalf("duplicate activity %s, want 3 (one per refusal from another host)", n)
+	// The second refusal within 30 minutes wrote no row; the event after
+	// 30 minutes brought its own.
+	if n := e.str(`SELECT count(*)::text FROM activity_log WHERE action = 'restore_runner.duplicate_connection' AND object_id = $1`, id.String()); n != "2" {
+		t.Fatalf("duplicate activity %s, want 2 (one per kind and 30 minutes, and one with each event)", n)
 	}
 }
 
