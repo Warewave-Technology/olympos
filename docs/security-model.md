@@ -380,13 +380,17 @@ storage credential, a cluster credential or a Key Vault credential.
   with a SHA-256 of it), never in an environment variable or the command line, and the runner clears its copy
   once the files are written. It never appears in a log or a message: `ServerFailed` and `ServerRemoved` carry a
   code from a fixed list, never a container log line.
-- **The server bounds what a runner sends.** A `ServerFailed` code outside the fixed list is recorded as
-  `internal`, and a `ServerRemoved` code other than `remove_failed` as `remove_failed`: what else the runner sent
-  goes to the server log only, at most 128 bytes, never into a test's error, an event or a report. A stream that
-  sends more than 30 messages in a minute about runs or tunnels the server does not hold for that runner
-  (unknown, another runner's, or finished) is dropped, with a warning in the server log and an activity row
-  (`restore_runner.stream_dropped`, at most once per 30 minutes per runner); the runner connects again.
-  `Capacity` is handled at most every 30 seconds per stream.
+- **A runner's codes come from a fixed list, and its run messages have two limits.** A `ServerFailed` code
+  outside the list is recorded as `internal`, and a `ServerRemoved` code other than `remove_failed` as
+  `remove_failed`: what else the runner sent goes to the server log only, at most 128 bytes, never into a test's
+  error, an event or a report. Per stream and minute, the run messages (`Ready`, `Failed`, `Removed`,
+  `TunnelRejected`) have two limits: **30 unexpected ones**, about runs or tunnels the server does not hold for
+  that runner (unknown, another runner's, or finished) or repeating what the runner already reported (a `Ready`
+  past starting, a `Removed` of a run whose cleanup is done), and **300 in all**. A successful `Removed` of a run
+  the server does not attribute to the runner, which a runner's sweep of leftovers sends after it connects,
+  counts only toward the 300. Past either limit the stream is dropped, with a warning in the server log and an
+  activity row (`restore_runner.stream_dropped`, at most once per 30 minutes per runner and limit); the runner
+  connects again. Within the limits, each run message may still cost the server a query and a log line.
 - **The admin password is enforced inside the container.** PostgreSQL runs with `scram-sha-256` for every
   connection and no trust or peer rule, and ClickHouse runs with its `default` user removed and only the
   run's admin user. Another process that reaches the database, in or out of the container, needs the password.
@@ -435,7 +439,7 @@ identity alone (a stolen `identity.pem`):
   not connected; the runner's certificate is then superseded, and the runner's next connection or renewal
   is refused and alerted. Revoke the runner, then add it again.
 - It can **lie**: about its capacity, about a server being removed, and about the data in it. **It cannot draw
-  tests by lying about its capacity**: Olympos places a test by its own bookings, on the runner with the fewest
+  tests by what it reports**: Olympos places a test by its own bookings, on the runner with the fewest
   tests running, then on the one placed least recently, and the free disk a runner reports only rules it out
   (finding 9 of the v0.7 security review). So a compromised runner can **refuse or slow tests** (fail them,
   report no room, or hold them until they time out), but cannot draw them: it gets its turn, like any runner.

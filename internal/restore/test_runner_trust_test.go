@@ -141,3 +141,63 @@ func TestPlacementRoundRobin(t *testing.T) {
 		t.Fatalf("placements %v, want each runner once, then the same turn again", order)
 	}
 }
+
+// A runner's repeat of what it already reported is not expected, and so
+// counts toward gateway.UnknownRunLimit: a Ready for a run past starting, a
+// Failed for a finished run, a Removed for a run whose cleanup is done or
+// abandoned. The first report of each is expected, and so is a removal
+// that failed and is tried again. A successful removal of a run the server
+// does not attribute to the runner (a reconnect's sweep of leftovers) is
+// expected; a failed one, or one with an id that is not one, is not.
+func TestRepeatedReportsCount(t *testing.T) {
+	f := newTestFixture(t)
+	ctx := context.Background()
+	h, _ := f.hooks(nil)
+	r := f.testRunner("runner-a", 100*gib)
+	run := f.testRun(f.job, "starting", &r, gib)
+	id := run.String()
+	if !h.Ready(ctx, r, &pb.ServerReady{RunId: id}) {
+		t.Fatal("the first Ready is not expected")
+	}
+	f.exec(`UPDATE restore_test_runs SET status = 'running' WHERE id = $1`, run)
+	if h.Ready(ctx, r, &pb.ServerReady{RunId: id}) {
+		t.Fatal("a Ready for a running run is expected")
+	}
+	if !h.Failed(ctx, r, &pb.ServerFailed{RunId: id, Code: "disk_full"}) {
+		t.Fatal("a Failed for a running run is not expected")
+	}
+	f.exec(`UPDATE restore_test_runs SET status = 'failed', finished_at = now() WHERE id = $1`, run)
+	if h.Failed(ctx, r, &pb.ServerFailed{RunId: id, Code: "disk_full"}) {
+		t.Fatal("a Failed for a finished run is expected")
+	}
+	if !h.Removed(ctx, r, &pb.ServerRemoved{RunId: id}) {
+		t.Fatal("the first removal is not expected")
+	}
+	if h.Removed(ctx, r, &pb.ServerRemoved{RunId: id}) {
+		t.Fatal("a removal of a run whose cleanup is done is expected")
+	}
+
+	abandoned := f.testRun(f.otherJob("pg-2"), "failed", &r, gib)
+	f.exec(`UPDATE restore_test_runs SET cleanup_state = 'abandoned' WHERE id = $1`, abandoned)
+	if h.Removed(ctx, r, &pb.ServerRemoved{RunId: abandoned.String()}) {
+		t.Fatal("a removal of a run whose cleanup is abandoned is expected")
+	}
+
+	retried := f.testRun(f.otherJob("pg-3"), "failed", &r, gib).String()
+	for i, code := range []string{"remove_failed", "remove_failed", ""} {
+		if !h.Removed(ctx, r, &pb.ServerRemoved{RunId: retried, ErrorCode: code}) {
+			t.Fatalf("removal %d of a pending cleanup is not expected", i+1)
+		}
+	}
+
+	unknown := uuid.NewString()
+	if !h.Removed(ctx, r, &pb.ServerRemoved{RunId: unknown}) {
+		t.Fatal("a successful removal of an unknown run is not expected")
+	}
+	if h.Removed(ctx, r, &pb.ServerRemoved{RunId: unknown, ErrorCode: "remove_failed"}) {
+		t.Fatal("a failed removal of an unknown run is expected")
+	}
+	if h.Removed(ctx, r, &pb.ServerRemoved{RunId: strings.ToUpper(unknown)}) {
+		t.Fatal("a removal with an id that is not one is expected")
+	}
+}

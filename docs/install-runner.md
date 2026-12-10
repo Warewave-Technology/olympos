@@ -399,7 +399,8 @@ Better: delete the VM and its disk. That is the only way to be sure of what was 
 
 Then **Delete** removes the revoked runner from the list. Its name can be used again. To replace a runner whose
 certificate expired, revoke and delete it and add it again: a new install command is only for runners that are
-still pending.
+still pending. Wipe the VM (above) before you add a deleted runner again: the new runner removes what the old
+one left, but Olympos no longer knows those runs, and nothing records that they are gone.
 
 A revoke reaches every server instance within about one ping (15 seconds): the instance that holds the runner's
 stream drops it at the runner's next message, and the revoked certificate can neither open a new stream nor be

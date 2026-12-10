@@ -207,13 +207,17 @@ func canonicalRunID(s string) (uuid.UUID, bool) {
 	return id, true
 }
 
-// active reports whether the runner holds the run, starting or running:
-// the server placed it there (restore_test_runs.runner_id). Otherwise it
-// logs why it is ignored, with attrs (already clipped), and held says
-// whether the server holds the run for the runner after all: false for an
-// id that is not one, another runner's run, an unknown one or a finished
-// one; true when the lookup failed.
-func (t *testHooks) active(ctx context.Context, what string, runnerID uuid.UUID, raw string, attrs ...any) (id uuid.UUID, ok, held bool) {
+// active reports whether the runner holds the run in one of the statuses
+// in (starting and running when none is given): the server placed it there
+// (restore_test_runs.runner_id). Otherwise it logs why it is ignored, with
+// attrs (already clipped), and held says whether the message was expected
+// after all: false for an id that is not one, another runner's run, an
+// unknown one, a finished one, or one past the statuses (a repeat); true
+// when the lookup failed.
+func (t *testHooks) active(ctx context.Context, what string, runnerID uuid.UUID, raw string, in []string, attrs ...any) (id uuid.UUID, ok, held bool) {
+	if len(in) == 0 {
+		in = []string{"starting", "running"}
+	}
 	id, ok = canonicalRunID(raw)
 	if !ok {
 		t.log.Warn("restore runner reported a run id that is not one, ignored",
@@ -230,8 +234,8 @@ func (t *testHooks) active(ctx context.Context, what string, runnerID uuid.UUID,
 			t.log.Warn("check a restore runner's run", append([]any{"message", what, "runner_id", runnerID, "run_id", id, "err", err}, attrs...)...)
 		}
 		return uuid.Nil, false, true
-	case st != "starting" && st != "running":
-		t.log.Info("restore runner reported a run that is no longer active, ignored",
+	case !slices.Contains(in, st):
+		t.log.Info("restore runner reported a run that is past that, ignored",
 			append([]any{"message", what, "runner_id", runnerID, "run_id", id, "status", st}, attrs...)...)
 	default:
 		return id, true, true
@@ -239,8 +243,10 @@ func (t *testHooks) active(ctx context.Context, what string, runnerID uuid.UUID,
 	return uuid.Nil, false, false
 }
 
+// ready is expected only while the run starts: the worker marks it running
+// once it is ready, so a Ready after that is a repeat.
 func (t *testHooks) ready(ctx context.Context, runnerID uuid.UUID, m *pb.ServerReady) bool {
-	id, ok, held := t.active(ctx, "ready", runnerID, m.GetRunId())
+	id, ok, held := t.active(ctx, "ready", runnerID, m.GetRunId(), []string{"starting"})
 	if !ok {
 		return held
 	}
@@ -275,7 +281,7 @@ func (t *testHooks) failed(ctx context.Context, runnerID uuid.UUID, m *pb.Server
 	if !known {
 		attrs = append(attrs, "raw_code", raw)
 	}
-	id, ok, held := t.active(ctx, "failed", runnerID, m.GetRunId(), attrs...)
+	id, ok, held := t.active(ctx, "failed", runnerID, m.GetRunId(), nil, attrs...)
 	if !ok {
 		return held
 	}
@@ -292,6 +298,14 @@ func (t *testHooks) failed(ctx context.Context, runnerID uuid.UUID, m *pb.Server
 // (error_code). A done cleanup stays done, and an abandoned one (its
 // runner was revoked) abandoned. A removal confirmed after a
 // restore_test.cleanup_failed sends restore_test.cleaned_up, once.
+//
+// It is not expected (false) for an id that is not one, a failed removal
+// of a run the server does not attribute to the runner, or a removal of a
+// run whose cleanup is already done or abandoned (a repeat: the runner
+// sends one or two per run, when a stop and a reconcile, or two stops,
+// meet). A successful removal of a run the server does not attribute to
+// the runner is expected: a runner's sweep of leftovers after it connects
+// may report many, and only gateway.RunMessageCeiling bounds them.
 func (t *testHooks) removed(ctx context.Context, runnerID uuid.UUID, m *pb.ServerRemoved) bool {
 	rawCode := runnerwire.Clip(m.GetErrorCode())
 	code, known := removedCode(rawCode)
@@ -307,8 +321,9 @@ func (t *testHooks) removed(ctx context.Context, runnerID uuid.UUID, m *pb.Serve
 		return false
 	}
 	var owned bool
+	var prev string
 	err := store.Tx(ctx, t.db, func(tx pgx.Tx) error {
-		var prev, ns, svc, cluster, runner string
+		var ns, svc, cluster, runner string
 		var job uuid.UUID
 		var channel *uuid.UUID
 		err := tx.QueryRow(ctx, `SELECT x.cleanup_state, x.job_id, j.notify_channel_id, t.namespace, t.service, c.name,
@@ -355,8 +370,19 @@ func (t *testHooks) removed(ctx context.Context, runnerID uuid.UUID, m *pb.Serve
 		return true
 	}
 	if !owned {
+		if code == "" {
+			t.log.Info("restore runner removed a run it does not hold (a leftover)", "runner_id", runnerID, "run_id", id)
+			return true
+		}
 		t.log.Warn("restore runner reported a run it does not hold, ignored", "message", "removed", "runner_id", runnerID, "run_id", id,
 			"error_code", code)
+		return false
+	}
+	if prev == "done" || prev == "abandoned" {
+		// Still handed to the worker, as before: a removal it waits for
+		// may be this one.
+		t.log.Info("restore runner reported a removal again", "runner_id", runnerID, "run_id", id, "cleanup", prev, "error_code", code)
+		t.ev.deliver(id.String(), RunnerEvent{Kind: RunnerRemoved, Code: code})
 		return false
 	}
 	if code != "" {

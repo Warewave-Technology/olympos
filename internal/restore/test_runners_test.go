@@ -131,12 +131,14 @@ func TestHooksCheckOwnership(t *testing.T) {
 	run := f.testRun(f.job, "starting", &b, gib)
 	id := run.String()
 
-	// Another runner's run: the hooks tell the gateway it is not held
-	// (gateway.UnknownRunLimit).
+	// Another runner's run: the hooks tell the gateway it is not expected
+	// (gateway.UnknownRunLimit), except a successful removal, which a
+	// runner's sweep of leftovers sends (TestRepeatedReportsCount).
 	if h.Ready(ctx, a, &pb.ServerReady{RunId: id}) || h.Failed(ctx, a, &pb.ServerFailed{RunId: id, Code: "image_pull"}) ||
-		h.Removed(ctx, a, &pb.ServerRemoved{RunId: id}) {
+		h.Removed(ctx, a, &pb.ServerRemoved{RunId: id, ErrorCode: "remove_failed"}) {
 		t.Fatal("another runner's run reported as held")
 	}
+	h.Removed(ctx, a, &pb.ServerRemoved{RunId: id})
 	noEvent(t, ev, id)
 	if got := f.str(`SELECT status || '|' || cleanup_state FROM restore_test_runs WHERE id = $1`, run); got != "starting|none" {
 		t.Fatalf("another runner changed the run: %s", got)

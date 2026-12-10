@@ -14,6 +14,7 @@ import (
 	"github.com/Warewave-Technology/olympos/internal/gateway"
 	pb "github.com/Warewave-Technology/olympos/internal/gen/olympos/v1"
 	"github.com/Warewave-Technology/olympos/internal/notify"
+	"github.com/Warewave-Technology/olympos/internal/restore"
 )
 
 // What the server takes from a runner is bounded (findings 8 and 9 of the
@@ -260,4 +261,96 @@ func TestStreamDroppedOnMessageFlood(t *testing.T) {
 			t.Fatalf("round %d: %d warnings, want %d:\n%s", round, n, round+1, logBuf.String())
 		}
 	}
+}
+
+// Every message about a run or a tunnel counts toward a ceiling of 300 a
+// minute per stream, expected or not; past it the stream is dropped, with a
+// reason that names the ceiling.
+func TestStreamDroppedAtRunMessageCeiling(t *testing.T) {
+	e := start(t)
+	var logBuf syncBuffer
+	e.gw.Log = slog.New(slog.NewTextHandler(&logBuf, nil))
+	u := &unknownRunner{sentinel: make(chan struct{}, 1)}
+	u.install(&e.gw.RunnerHooks)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	id, cert := e.enrolledRunner(t)
+	r, err := connectRunner(t, ctx, e.dialRunner(t, cert))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitRunner(t, e.gw, id)
+	// The sentinel is expected: each sendAll is one message.
+	for range gateway.RunMessageCeiling {
+		u.sendAll(t, r)
+	}
+	if !e.gw.RunnerConnected(id) {
+		t.Fatal("stream dropped at the ceiling")
+	}
+	if err := r.st.Send(&pb.RunnerMessage{Msg: &pb.RunnerMessage_Ready{Ready: &pb.ServerReady{RunId: "sentinel"}}}); err != nil {
+		t.Fatal(err)
+	}
+	err = r.ended(t)
+	wantCode(t, "stream past the ceiling", err, codes.ResourceExhausted)
+	if !strings.Contains(err.Error(), "300") {
+		t.Fatalf("the reason does not name the ceiling: %v", err)
+	}
+	var reason string
+	if err := e.gw.DB.QueryRow(ctx, `SELECT details->>'reason' FROM activity_log WHERE object_id = $1 AND action = 'restore_runner.stream_dropped'`,
+		id.String()).Scan(&reason); err != nil || reason != "run_message_ceiling" {
+		t.Fatalf("row reason %q %v", reason, err)
+	}
+	if !strings.Contains(logBuf.String(), "more than 300 messages about runs in a minute") {
+		t.Fatalf("no warning:\n%s", logBuf.String())
+	}
+}
+
+// Through the restore tests' own hooks: a runner that reconnects and sweeps
+// 40 leftovers the server does not attribute to it, removed, keeps its
+// stream; 31 removals of such runs that failed drop it.
+func TestReconnectSweepNotDropped(t *testing.T) {
+	e := start(t)
+	restore.InstallTestHooks(&e.gw.RunnerHooks, e.gw.DB, &restore.RunEvents{}, slog.New(slog.DiscardHandler))
+	handled := make(chan bool, 128)
+	removed := e.gw.RunnerHooks.Removed
+	e.gw.RunnerHooks.Removed = func(ctx context.Context, id uuid.UUID, m *pb.ServerRemoved) bool {
+		ok := removed(ctx, id, m)
+		handled <- ok
+		return ok
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	id, cert := e.enrolledRunner(t)
+	r, err := connectRunner(t, ctx, e.dialRunner(t, cert))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitRunner(t, e.gw, id)
+	send := func(n int, code string) {
+		t.Helper()
+		for range n {
+			if err := r.st.Send(&pb.RunnerMessage{Msg: &pb.RunnerMessage_Removed{Removed: &pb.ServerRemoved{RunId: uuid.NewString(),
+				ErrorCode: code}}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	send(40, "")
+	for i := range 40 {
+		select {
+		case ok := <-handled:
+			if !ok {
+				t.Fatalf("removal %d not expected", i+1)
+			}
+		case err := <-r.done:
+			t.Fatalf("stream ended during the sweep: %v", err)
+		case <-time.After(10 * time.Second):
+			t.Fatal("the sweep was not handled")
+		}
+	}
+	if !e.gw.RunnerConnected(id) {
+		t.Fatal("stream dropped by the sweep")
+	}
+	send(gateway.UnknownRunLimit+1, "remove_failed")
+	wantCode(t, "31 failed removals of unknown runs", r.ended(t), codes.ResourceExhausted)
 }

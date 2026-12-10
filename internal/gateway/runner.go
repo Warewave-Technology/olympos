@@ -35,17 +35,23 @@ const ReconcileInterval = 15 * time.Minute
 // The runner reports every minute, and once when its quota self-test ends.
 const CapacityEvery = 30 * time.Second
 
-// What a runner sends is bounded per stream: it cannot make the server
-// query its database, and log, without limit.
+// What a runner sends about runs is bounded per stream, so that it cannot
+// make the server query its database, and log, without limit. Two limits
+// apply to the run messages (Ready, Failed, Removed, TunnelRejected), each
+// within UnknownRunWindow; past either the stream is dropped, and the
+// runner connects again and starts afresh.
 const (
-	// UnknownRunLimit is how many messages about runs or tunnels the server
-	// does not hold for the runner (Ready, Failed, Removed, TunnelRejected:
-	// unknown, another runner's, or finished) one stream may send within
-	// UnknownRunWindow. Past it the stream is dropped; the runner connects
-	// again and starts afresh. A runner in normal operation sends a few,
-	// about runs that ended while their message was on its way.
+	// UnknownRunLimit is how many unexpected run messages one stream may
+	// send: about runs or tunnels the server does not hold for the runner
+	// (unknown, another runner's, or finished), or repeating what the
+	// runner already reported (the hooks decide). A runner in normal
+	// operation sends a few, about runs that ended while their message was
+	// on its way, and one or two repeats per run.
 	UnknownRunLimit  = 30
 	UnknownRunWindow = time.Minute
+	// RunMessageCeiling is how many run messages one stream may send,
+	// expected or not.
+	RunMessageCeiling = 300
 	// RunnerRecordEvery throttles the activity rows of what a runner, or a
 	// copy of its identity, may do over and over: a refused use of its
 	// identity (per kind of refusal, restorerunner.Service's Duplicate hook
@@ -99,11 +105,12 @@ type RunnerHooks struct {
 	Seen func(ctx context.Context, runnerID uuid.UUID, certSerial string)
 	// Capacity, Ready, Failed and Removed receive what a runner reports.
 	// The run id comes from the runner, so the hook checks that the run
-	// belongs to runnerID. Ready, Failed and Removed return false for a run
-	// the server does not hold for the runner (unknown, another runner's,
-	// or finished): the gateway counts those (UnknownRunLimit). A lookup that
-	// failed returns true: only what the server knows counts against the
-	// runner.
+	// belongs to runnerID. Ready, Failed and Removed return false for a
+	// message the server did not expect: about a run it does not hold for
+	// the runner (unknown, another runner's, or finished), or a repeat of
+	// what the runner already reported. The gateway counts those
+	// (UnknownRunLimit). A lookup that failed returns true: only what the
+	// server knows counts against the runner.
 	Capacity func(ctx context.Context, runnerID uuid.UUID, c *pb.RunnerCapacity)
 	Ready    func(ctx context.Context, runnerID uuid.UUID, m *pb.ServerReady) bool
 	Failed   func(ctx context.Context, runnerID uuid.UUID, m *pb.ServerFailed) bool
@@ -178,25 +185,35 @@ type runnerSession struct {
 	pending map[string]*pendingTunnel
 	open    int
 
-	// lastCapacity is when the stream's last Capacity was handled, and
-	// unknownRuns when its messages about runs the server does not hold
-	// arrived, within UnknownRunWindow (the receive loop only).
+	// lastCapacity is when the stream's last Capacity was handled;
+	// runMessages and unexpected count its run messages, all and the
+	// unexpected ones (the receive loop only).
 	lastCapacity time.Time
-	unknownRuns  []time.Time
+	runMessages  window
+	unexpected   window
 }
 
-// unknownRun counts a message about a run or tunnel the server does not
-// hold for the runner, at now, and reports whether the stream went past
-// UnknownRunLimit within UnknownRunWindow.
-func (s *runnerSession) unknownRun(now time.Time) bool {
-	keep := s.unknownRuns[:0]
-	for _, at := range s.unknownRuns {
-		if now.Sub(at) < UnknownRunWindow {
-			keep = append(keep, at)
-		}
+// window counts events within UnknownRunWindow.
+type window struct{ at []time.Time }
+
+// add counts an event at now (times only grow) and reports whether more
+// than limit are within the window.
+func (w *window) add(now time.Time, limit int) bool {
+	i := 0
+	for i < len(w.at) && now.Sub(w.at[i]) >= UnknownRunWindow {
+		i++
 	}
-	s.unknownRuns = append(keep, now)
-	return len(s.unknownRuns) > UnknownRunLimit
+	w.at = append(w.at[i:], now)
+	return len(w.at) > limit
+}
+
+// isRunMessage reports whether m is about a run or a tunnel.
+func isRunMessage(m *pb.RunnerMessage) bool {
+	switch m.Msg.(type) {
+	case *pb.RunnerMessage_Ready, *pb.RunnerMessage_Failed, *pb.RunnerMessage_Removed, *pb.RunnerMessage_TunnelRejected:
+		return true
+	}
+	return false
 }
 
 func (s *runnerSession) send(m *pb.ServerRunnerMessage) error {
@@ -294,18 +311,19 @@ func (g *Gateway) checkRunnerSource(ctx context.Context, runnerID uuid.UUID, cid
 		return nil
 	}
 	g.Log.Warn("runner refused: outside its allowed network", "runner_id", runnerID, "peer", peer, "source_cidr", cidr)
-	g.recordRunner(ctx, runnerID, "restore_runner.refused", map[string]any{"peer": peer, "source_cidr": cidr})
+	g.recordRunner(ctx, runnerID, "restore_runner.refused", "outside_source_cidr", map[string]any{"peer": peer, "source_cidr": cidr})
 	return status.Error(codes.PermissionDenied, "runner connected from outside its allowed network")
 }
 
 // recordRunner writes the activity row action about the runner, with
-// details, unless a row of that action about it was written within
-// RunnerRecordEvery: a refusal or a dropped stream that a runner, or a copy
-// of its identity, repeats is recorded once per that time (the caller logs
-// every one). A transaction lock (schedule.LockRunnerRecords) makes rows
+// details and reason (details' "reason"), unless a row of that action and
+// reason about it was written within RunnerRecordEvery: a refusal or a
+// dropped stream that a runner, or a copy of its identity, repeats is
+// recorded once per that time (the caller logs every one). A transaction lock (schedule.LockRunnerRecords) makes rows
 // written at once one; it is not the runner's row, which Enroll holds when
 // it calls checkRunnerSource. A failure is logged.
-func (g *Gateway) recordRunner(ctx context.Context, runnerID uuid.UUID, action string, details map[string]any) {
+func (g *Gateway) recordRunner(ctx context.Context, runnerID uuid.UUID, action, reason string, details map[string]any) {
+	details["reason"] = reason
 	d, err := json.Marshal(details)
 	if err == nil {
 		err = store.Tx(ctx, g.DB, func(tx pgx.Tx) error {
@@ -315,8 +333,8 @@ func (g *Gateway) recordRunner(ctx context.Context, runnerID uuid.UUID, action s
 			_, err := tx.Exec(ctx, `INSERT INTO activity_log (actor_kind, action, object_type, object_id, details)
 				SELECT 'system', $2, 'restore_runner', $1, $3::jsonb
 				WHERE NOT EXISTS (SELECT 1 FROM activity_log WHERE at > now() - $4::interval
-					AND action = $2 AND object_type = 'restore_runner' AND object_id = $1)`,
-				runnerID.String(), action, string(d), fmt.Sprintf("%d seconds", int(RunnerRecordEvery.Seconds())))
+					AND action = $2 AND object_type = 'restore_runner' AND object_id = $1 AND details->>'reason' = $5)`,
+				runnerID.String(), action, string(d), fmt.Sprintf("%d seconds", int(RunnerRecordEvery.Seconds())), reason)
 			return err
 		})
 	}
@@ -740,22 +758,35 @@ func (g *Gateway) runnerReceive(s *runnerSession) error {
 				lastSeenWrite = time.Now()
 				g.RunnerHooks.Seen(ctx, s.runnerID, s.serial)
 			}
-			if held := g.runnerDispatch(ctx, s, m); !held && s.unknownRun(time.Now()) {
-				g.Log.Warn("runner sent too many messages about runs it does not hold, dropping stream", "runner_id", s.runnerID,
-					"peer", s.peer, "limit", UnknownRunLimit, "window", UnknownRunWindow)
-				rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-				g.recordRunner(rctx, s.runnerID, "restore_runner.stream_dropped",
-					map[string]any{"reason": "unknown_runs", "peer": s.peer, "limit": UnknownRunLimit})
-				cancel()
-				return status.Error(codes.ResourceExhausted, "too many messages about runs this server does not hold for the runner")
+			// The ceiling is checked before the message costs anything.
+			if isRunMessage(m) && s.runMessages.add(time.Now(), RunMessageCeiling) {
+				return g.dropRunner(ctx, s, "run_message_ceiling", RunMessageCeiling,
+					"runner sent more than 300 messages about runs in a minute, dropping stream",
+					"more than 300 messages about runs in a minute")
+			}
+			if expected := g.runnerDispatch(ctx, s, m); !expected && s.unexpected.add(time.Now(), UnknownRunLimit) {
+				return g.dropRunner(ctx, s, "unknown_runs", UnknownRunLimit,
+					"runner sent too many messages about runs it does not hold, dropping stream",
+					"too many messages about runs this server does not hold for the runner, or repeats")
 			}
 		}
 	}
 }
 
+// dropRunner ends a stream that went past a limit on its run messages
+// (reason, limit): a warning (msg), the throttled activity row
+// restore_runner.stream_dropped, and ResourceExhausted with why.
+func (g *Gateway) dropRunner(ctx context.Context, s *runnerSession, reason string, limit int, msg, why string) error {
+	g.Log.Warn(msg, "runner_id", s.runnerID, "peer", s.peer, "reason", reason, "limit", limit, "window", UnknownRunWindow)
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	g.recordRunner(rctx, s.runnerID, "restore_runner.stream_dropped", reason, map[string]any{"peer": s.peer, "limit": limit})
+	cancel()
+	return status.Error(codes.ResourceExhausted, why)
+}
+
 // runnerDispatch hands a runner's message to its hook. It returns false
-// for a message about a run or tunnel the server does not hold for the
-// runner (UnknownRunLimit).
+// for a message the server did not expect (UnknownRunLimit): about a run
+// or tunnel it does not hold for the runner, or a repeat.
 func (g *Gateway) runnerDispatch(ctx context.Context, s *runnerSession, m *pb.RunnerMessage) bool {
 	id := s.runnerID
 	h := g.RunnerHooks
