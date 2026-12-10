@@ -130,7 +130,11 @@ the owner's scope before each run; `internal/store/migrations/00040_report_admin
 and a notification reach people outside Olympos (`internal/reports/deliver.go`, `delivery_api.go`, `email.go` and
 `slack.go`; `internal/email/`; the Slack sink, `internal/notify/slack.go`, which holds the bot token and redacts
 what it posts, `handler.go` and `dispatcher.go`; migrations `00041_report_delivery.sql` and
-`00042_report_slack_channels.sql`).
+`00042_report_slack_channels.sql`), and the restore runner, a VM that holds restored production data and the
+admin password of each throwaway server (`cmd/olympos-runner/`, `internal/runner/`, `internal/runnerwire/`, which
+seals the password and carries the tunnel, `deploy/runner/`, its package and systemd unit, and on the server
+`internal/restorerunner/`, enrollment, images and the dialer, and `internal/gateway/runner.go` and
+`runner_tunnel.go`, its stream).
 CI labels such pull requests `security-model`. Such a release:
 
 1. ships at least one release candidate, and its latest RC contains every one of those commits. `release.yml`
