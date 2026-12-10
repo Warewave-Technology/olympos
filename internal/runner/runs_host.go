@@ -350,19 +350,19 @@ func (r *Runs) exitCode(ctx context.Context, rn *run, name string, st docker.Sta
 	return "container_exited"
 }
 
-// latestVolume is the volume of the run's latest start on the daemon: for
-// a run an earlier process started, which did not say its volume.
+// latestVolume is the volume of a run whose dir records none (an earlier
+// build started it): its only volume on the daemon.
 func (r *Runs) latestVolume(ctx context.Context, runID string) (string, error) {
 	lctx, cancel := r.dockerCtx(ctx)
 	defer cancel()
 	vols, err := r.runVolumes(lctx, runID)
-	if err != nil {
+	switch {
+	case err != nil:
 		return "", err
+	case len(vols) != 1:
+		return "", fmt.Errorf("the run has %d volumes and records none", len(vols))
 	}
-	if len(vols) == 0 {
-		return "", errors.New("the run has no volume")
-	}
-	return vols[len(vols)-1], nil
+	return vols[0], nil
 }
 
 // free is the free space for runs: the least of the data dir's and the

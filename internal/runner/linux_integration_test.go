@@ -325,7 +325,11 @@ func TestRunnerOnLinux(t *testing.T) {
 			}
 			// The data is on the run's volume, the only volume the database
 			// mounts: no anonymous volume of the image's.
-			want := fmt.Sprintf("volume %s %s", docker.VolumeName(id, 1), data)
+			vol, err := os.ReadFile(filepath.Join(cfg.DataDir, id, "volume"))
+			if err != nil || !docker.IsRunVolume(string(vol), id) {
+				t.Errorf("the run dir records volume %q (%v)", vol, err)
+			}
+			want := fmt.Sprintf("volume %s %s", vol, data)
 			if out := dockerCLI(t, "inspect", "-f", "{{range .Mounts}}{{if eq .Type \"volume\"}}{{.Type}} {{.Name}} {{.Destination}};{{end}}{{end}}", db); out != want+";" {
 				t.Errorf("volume mounts: %s, want %s", out, want)
 			}
@@ -347,9 +351,9 @@ func TestRunnerOnLinux(t *testing.T) {
 }
 
 // requeuedOnLinux: a test that goes back to the queue after its server
-// started starts again under the same run id with a new seq. Its volume
-// has a new name, so Docker gives it its quota (a name it had before gets
-// none). A seq whose volume was made before is refused.
+// started starts again under the same run id, here on a new stream whose
+// seqs started again, so with the same seq. Its volume has a new random
+// name, so Docker gives it its quota (a name it had before gets none).
 func requeuedOnLinux(t *testing.T, tr *testRuns, image, dataDir string) {
 	id := uuid.NewString()
 	answer := func(what string, d time.Duration) *pb.RunnerMessage {
@@ -362,9 +366,12 @@ func requeuedOnLinux(t *testing.T, tr *testRuns, image, dataDir string) {
 			return nil
 		}
 	}
-	start := func(seq uint64) *pb.RunnerMessage {
+	start := func() *pb.RunnerMessage {
 		t.Helper()
-		m := tr.start(t, id, seq, "postgresql", "pw-"+uuid.NewString())
+		if _, err := tr.Hello(context.Background()); err != nil { // a new stream
+			t.Fatal(err)
+		}
+		m := tr.start(t, id, 1, "postgresql", "pw-"+uuid.NewString())
 		st := m.GetStart()
 		st.Image = image
 		st.Limits = &pb.ServerLimits{MemoryBytes: 1 << 30, NanoCpus: 1e9, DiskBytes: 512 << 20}
@@ -387,24 +394,28 @@ func requeuedOnLinux(t *testing.T, tr *testRuns, image, dataDir string) {
 			t.Error("run dir left")
 		}
 	}()
-	wantReady(t, start(1), id)
-	stop()
-	wantReady(t, start(2), id)
-	out, err := dockerExec("olympos-db-"+id, "bash", "-c", "dd if=/dev/zero of=/var/lib/postgresql/data/fill bs=1M count=768 2>&1; rc=$?; rm -f /var/lib/postgresql/data/fill; exit $rc")
-	vols := dockerCLI(t, "volume", "ls", "-q", "--filter", "label=olympos.run="+id)
-	stop()
-	switch {
-	case err == nil:
-		t.Errorf("the second start wrote 768 MiB into a 512 MiB volume: %s", out)
-	case !strings.Contains(out, "No space left"):
-		t.Errorf("the second start's write beyond the bound failed otherwise: %s", out)
-	default:
-		t.Logf("the second start's write of 768 MiB: %s", out)
+	var vols []string
+	for attempt := 1; attempt <= 2; attempt++ {
+		wantReady(t, start(), id)
+		out, err := dockerExec("olympos-db-"+id, "bash", "-c", "dd if=/dev/zero of=/var/lib/postgresql/data/fill bs=1M count=768 2>&1; rc=$?; rm -f /var/lib/postgresql/data/fill; exit $rc")
+		vol := dockerCLI(t, "volume", "ls", "-q", "--filter", "label=olympos.run="+id)
+		vols = append(vols, vol)
+		stop()
+		switch {
+		case err == nil:
+			t.Errorf("attempt %d wrote 768 MiB into a 512 MiB volume: %s", attempt, out)
+		case !strings.Contains(out, "No space left"):
+			t.Errorf("attempt %d: the write beyond the bound failed otherwise: %s", attempt, out)
+		default:
+			t.Logf("attempt %d, volume %s: write of 768 MiB: %s", attempt, vol, out)
+		}
+		if !docker.IsRunVolume(vol, id) {
+			t.Errorf("attempt %d: volumes %q", attempt, vol)
+		}
 	}
-	if vols != docker.VolumeName(id, 2) {
-		t.Errorf("the second start's volumes: %q", vols)
+	if vols[0] == vols[1] {
+		t.Errorf("both attempts used %s", vols[0])
 	}
-	wantFailed(t, start(2), id, "invalid_request")
 }
 
 // testLog writes the runner's log into the test's output.

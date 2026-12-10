@@ -1,7 +1,6 @@
 package runner
 
 import (
-	"cmp"
 	"context"
 	"crypto/hpke"
 	"errors"
@@ -34,9 +33,9 @@ const (
 	diskReserve = 1 << 30
 	labelRun    = "olympos.run"
 	labelRunner = "olympos.runner"
-	// volumeRecord is the directory under the data dir that keeps the
-	// name of every volume the runner made (recordVolume).
-	volumeRecord = "volumes"
+	// volumeFile is the file in a run's dir that records the name of its
+	// start's volume: a later process finds the volume by it.
+	volumeFile = "volume"
 )
 
 // dockerAPI is what Runs needs of the Docker Engine (docker.Client).
@@ -45,6 +44,7 @@ type dockerAPI interface {
 	Pull(ctx context.Context, image string) error
 	ImageExists(ctx context.Context, image string) (bool, error)
 	ImageVolumes(ctx context.Context, image string) ([]string, error)
+	VolumeExists(ctx context.Context, name string) (bool, error)
 	VolumeCreate(ctx context.Context, name string, sizeBytes int64, labels map[string]string) error
 	VolumeRemove(ctx context.Context, name string) error
 	ListVolumesByLabel(ctx context.Context, key string) ([]docker.Volume, error)
@@ -88,8 +88,8 @@ type run struct {
 	// stopSends are the streams that asked to remove the run: each gets a
 	// ServerRemoved once it is gone.
 	stopSends []func(*pb.RunnerMessage) error
-	// volume is the start's volume (docker.VolumeName); "" for a run an
-	// earlier process started, whose volume is found by its label.
+	// volume is the start's volume (docker.NewVolumeName), as its run dir
+	// records it; "" when nothing records it.
 	volume string
 }
 
@@ -137,6 +137,7 @@ type Runs struct {
 	volumeFull                func(ctx context.Context, runID, volume string) (bool, error) // nil: volumeAtQuotaCheck
 	quotaRetry                time.Duration
 	relayBinary               string
+	newVolume                 func(runID string) (string, error)
 }
 
 // NewRuns returns the runs of the runner runnerID on the Docker daemon d.
@@ -151,6 +152,7 @@ func NewRuns(cfg Config, d dockerAPI, runnerID string, log *slog.Logger) *Runs {
 		runs: map[string]*run{}, capacityDue: make(chan struct{}, 1),
 		pullTimeout: pullTimeout, readyTimeout: readyTimeout, pollEvery: pollEvery, readyEvery: readyEvery,
 		freeDisk: statfsFree, grant: setfacl, probe: probeEngine, quotaRetry: quotaRetryEvery,
+		newVolume: docker.NewVolumeName,
 	}
 	if exe, err := os.Executable(); err == nil {
 		r.relayBinary = exe
@@ -395,11 +397,22 @@ func (r *Runs) startRun(ctx context.Context, rn *run, priv hpke.PrivateKey, st *
 		return fail("image_unsupported", fmt.Sprintf("the image declares a volume outside the test's disk, where data would have no quota: %s; "+
 			"an approved image must keep its data at %s", strings.Join(bad, ", "), runnerwire.DataPath(st.Engine)), nil)
 	}
-	vol := docker.VolumeName(id, st.Seq)
-	switch err := r.recordVolume(vol); {
-	case errors.Is(err, fs.ErrExist):
-		return fail("invalid_request", "volume "+vol+" was made before, and a volume name is never used twice", nil)
+	// The runner names the volume, at random: a name Docker had before
+	// would have no quota, and the server's seq repeats across streams.
+	vol, err := r.newVolume(id)
+	if err != nil {
+		return fail("internal", "volume name", err)
+	}
+	ictx, cancel = r.dockerCtx(ctx)
+	taken, err := r.docker.VolumeExists(ictx, vol)
+	cancel()
+	switch {
 	case err != nil:
+		return fail("internal", "look up the volume's name", err)
+	case taken:
+		return fail("internal", "volume "+vol+" exists already, and a volume name is never used twice", nil)
+	}
+	if err := writeExclusive(filepath.Join(rn.paths.Dir, volumeFile), []byte(vol), 0o600); err != nil {
 		return fail("internal", "record the volume's name", err)
 	}
 	rn.volume, rn.made = vol, madeVolume
@@ -527,10 +540,10 @@ func (r *Runs) finish(rn *run, code string, send func(*pb.RunnerMessage) error) 
 
 // removeRun removes the relay, the database, the volumes and the run dir,
 // as far as made says they were made. The volumes are the run's on the
-// daemon (runVolumes), from every start and from before volumes were named
-// per start, and volume, the start's own, if it is set. The dir goes only
-// when everything else did: it is the sweep's marker of a run that is not
-// fully removed.
+// daemon by label and name (runVolumes: every start's, and the name from
+// before volumes were named per start), volume, the start's own, if it is
+// set, and the one its run dir records. The dir goes only when everything
+// else did: it is the sweep's marker of a run that is not fully removed.
 func (r *Runs) removeRun(runID string, ingest net.Listener, made stage, volume string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), removeTimeout)
 	defer cancel()
@@ -550,8 +563,10 @@ func (r *Runs) removeRun(runID string, ingest net.Listener, made stage, volume s
 		errs = append(errs, r.docker.Remove(ctx, diskCheckName(runID)))
 		vols, err := r.runVolumes(ctx, runID)
 		errs = append(errs, err)
-		if volume != "" && !slices.Contains(vols, volume) {
-			vols = append(vols, volume)
+		for _, v := range []string{volume, r.recordedVolume(runID)} {
+			if v != "" && !slices.Contains(vols, v) {
+				vols = append(vols, v)
+			}
 		}
 		for _, v := range vols {
 			errs = append(errs, r.docker.VolumeRemove(ctx, v))
@@ -695,7 +710,8 @@ func (r *Runs) sweep(gen uint64, keep map[string]bool, send func(*pb.RunnerMessa
 // is watched again and its tunnels work. r.mu is held.
 func (r *Runs) adoptLocked(id string, send func(*pb.RunnerMessage) error) {
 	ctx, cancel := context.WithCancel(r.ctx)
-	rn := &run{id: id, gen: r.gen, engine: "postgresql", paths: r.paths(id), state: stateReady, made: madeRelay, cancel: cancel}
+	rn := &run{id: id, gen: r.gen, engine: "postgresql", paths: r.paths(id), state: stateReady, made: madeRelay, cancel: cancel,
+		volume: r.recordedVolume(id)}
 	if exists(filepath.Join(rn.paths.Dir, "config.d")) {
 		rn.engine = "clickhouse"
 	}
@@ -710,40 +726,30 @@ func (r *Runs) adoptLocked(id string, send func(*pb.RunnerMessage) error) {
 }
 
 // runVolumes are the run's volumes on the daemon: those with its label
-// and one of its names (docker.VolumeSeq), oldest start first.
+// and one of its names (docker.IsRunVolume), sorted.
 func (r *Runs) runVolumes(ctx context.Context, runID string) ([]string, error) {
 	vols, err := r.docker.ListVolumesByLabel(ctx, labelRun)
 	if err != nil {
 		return nil, err
 	}
-	type seqVol struct {
-		seq  uint64
-		name string
-	}
-	var mine []seqVol
+	var out []string
 	for _, v := range vols {
-		if seq, ok := docker.VolumeSeq(v.Name, runID); ok && v.Labels[labelRun] == runID {
-			mine = append(mine, seqVol{seq, v.Name})
+		if v.Labels[labelRun] == runID && docker.IsRunVolume(v.Name, runID) {
+			out = append(out, v.Name)
 		}
 	}
-	slices.SortFunc(mine, func(a, b seqVol) int { return cmp.Compare(a.seq, b.seq) })
-	out := make([]string, len(mine))
-	for i, v := range mine {
-		out[i] = v.name
-	}
+	slices.Sort(out)
 	return out, nil
 }
 
-// recordVolume records a volume's name before the runner makes it, in
-// the data dir's volume record. A name already there is fs.ErrExist and
-// is never made again, whatever the server asks: Docker gives a volume
-// name it had before no quota. The record outlives runs and restarts.
-func (r *Runs) recordVolume(name string) error {
-	dir := filepath.Join(r.cfg.DataDir, volumeRecord)
-	if err := os.MkdirAll(dir, 0o750); err != nil {
-		return err
+// recordedVolume is the volume name the run's dir records, "" when there
+// is none, or what it holds is not a volume name of the run.
+func (r *Runs) recordedVolume(runID string) string {
+	b, err := os.ReadFile(filepath.Join(r.paths(runID).Dir, volumeFile))
+	if err != nil || !docker.IsRunVolume(string(b), runID) {
+		return ""
 	}
-	return writeExclusive(filepath.Join(dir, name), nil, 0o600)
+	return string(b)
 }
 
 func exists(p string) bool {

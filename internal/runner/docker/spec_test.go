@@ -11,7 +11,7 @@ import (
 const testImage = "postgres@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a"
 
 func req(engine string) StartRequest {
-	return StartRequest{RunID: "run-1", RunnerID: "runner-1", Volume: "olympos-test-run-1-1", Engine: engine, Image: testImage,
+	return StartRequest{RunID: "run-1", RunnerID: "runner-1", Volume: "olympos-test-run-1-0123456789abcdef", Engine: engine, Image: testImage,
 		MemoryBytes: 1 << 30, NanoCPUs: 2e9, DiskBytes: 5 << 30, RootfsBytes: 2 << 30, IngestPort: 5432}
 }
 
@@ -62,7 +62,7 @@ func TestDatabaseSpecIsolation(t *testing.T) {
 			if s.Labels["olympos.run"] != "run-1" || s.Labels["olympos.runner"] != "runner-1" || len(s.Labels) != 2 {
 				t.Errorf("labels %v", s.Labels)
 			}
-			want := []Mount{{Type: "volume", Source: "olympos-test-run-1-1"}, {Type: "bind", Source: paths().SecretsDir, Target: "/run/olympos-secrets", ReadOnly: true}}
+			want := []Mount{{Type: "volume", Source: "olympos-test-run-1-0123456789abcdef"}, {Type: "bind", Source: paths().SecretsDir, Target: "/run/olympos-secrets", ReadOnly: true}}
 			if engine == "postgres" {
 				want[0].Target = "/var/lib/postgresql/data"
 			} else {
@@ -124,34 +124,43 @@ func TestDatabaseSpecRejects(t *testing.T) {
 	}
 }
 
-// A run's volume is named per start: a run that goes back to the queue
-// starts again under the same run id, and Docker gives a name it had
+// A run's volume is named per start by the runner, with 16 random hex
+// digits: a test that goes back to the queue starts again under the same
+// run id, maybe with a seq it had before, and Docker gives a name it had
 // before no quota. A run's volumes are its starts' and the one name of a
 // run from before (olympos-test-<run id>), and no other run's.
 func TestVolumeName(t *testing.T) {
 	const id = "0b6c1f43-3f8e-4c38-9a0e-1d2c3b4a5f60"
-	a, b := VolumeName(id, 1), VolumeName(id, 2)
-	if a != "olympos-test-"+id+"-1" || b != "olympos-test-"+id+"-2" {
-		t.Fatalf("names %q %q", a, b)
+	seen := map[string]bool{}
+	for range 100 {
+		v, err := NewVolumeName(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		suffix, ok := strings.CutPrefix(v, "olympos-test-"+id+"-")
+		if !ok || len(suffix) != 16 || strings.Trim(suffix, "0123456789abcdef") != "" || seen[v] || !IsRunVolume(v, id) {
+			t.Fatalf("name %q (seen %v)", v, seen[v])
+		}
+		seen[v] = true
 	}
 	for _, tc := range []struct {
 		name string
-		seq  uint64
 		ok   bool
 	}{
-		{a, 1, true}, {b, 2, true}, {VolumeName(id, 18446744073709551615), 18446744073709551615, true},
-		{"olympos-test-" + id, 0, true},
-		{"olympos-test-" + id + "-", 0, false},
-		{"olympos-test-" + id + "-x", 0, false},
-		{"olympos-test-" + id + "-1-2", 0, false},
-		{"olympos-test-" + id + "-+1", 0, false},
-		{"olympos-test-" + id + "1", 0, false},
-		{"olympos-test-1b6c1f43-3f8e-4c38-9a0e-1d2c3b4a5f60-1", 0, false},
-		{"other", 0, false},
+		{"olympos-test-" + id, true},
+		{"olympos-test-" + id + "-0123456789abcdef", true},
+		{"olympos-test-" + id + "-7", true}, // a development build's seq
+		{"olympos-test-" + id + "-", false},
+		{"olympos-test-" + id + "-x", false},
+		{"olympos-test-" + id + "-ABCDEF", false},
+		{"olympos-test-" + id + "-1-2", false},
+		{"olympos-test-" + id + "-" + strings.Repeat("a", 21), false},
+		{"olympos-test-" + id + "1", false},
+		{"olympos-test-1b6c1f43-3f8e-4c38-9a0e-1d2c3b4a5f60-1", false},
+		{"other", false},
 	} {
-		seq, ok := VolumeSeq(tc.name, id)
-		if ok != tc.ok || seq != tc.seq || IsRunVolume(tc.name, id) != tc.ok {
-			t.Errorf("%q: seq %d %v, want %d %v", tc.name, seq, ok, tc.seq, tc.ok)
+		if IsRunVolume(tc.name, id) != tc.ok {
+			t.Errorf("%q: %v, want %v", tc.name, !tc.ok, tc.ok)
 		}
 	}
 }
@@ -173,7 +182,7 @@ func TestPostgresPGDATAInsideVolume(t *testing.T) {
 			}
 		}
 		vol := s.Mounts[0]
-		if vol.Type != "volume" || vol.Source != "olympos-test-run-1-1" || vol.Target != runnerwire.DataPath(engine) {
+		if vol.Type != "volume" || vol.Source != "olympos-test-run-1-0123456789abcdef" || vol.Target != runnerwire.DataPath(engine) {
 			t.Fatalf("%s: volume mount %+v", engine, vol)
 		}
 		if len(pgdata) != 1 || pgdata[0] != vol.Target && !strings.HasPrefix(pgdata[0], vol.Target+"/") {

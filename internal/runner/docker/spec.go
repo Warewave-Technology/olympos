@@ -3,6 +3,8 @@
 package docker
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"path"
@@ -92,44 +94,40 @@ type StartRequest struct {
 	// listens on IngestPort.
 	IngestHost string
 	IngestPort int
-	// Volume is the start's volume (VolumeName), which the runner made.
+	// Volume is the start's volume (NewVolumeName), which the runner made.
 	Volume string
 }
 
 // volumePrefix starts the name of every run's volume.
 const volumePrefix = "olympos-test-"
 
-// VolumeName is the volume of one start of a run: the run id and the
-// StartServer's seq. A name is never used twice: Docker silently drops
-// the size quota of a re-created volume name, and a test that goes back to
-// the queue starts again under the same run id, with a new seq.
-func VolumeName(runID string, seq uint64) string {
-	return volumePrefix + runID + "-" + strconv.FormatUint(seq, 10)
+// volumeSuffixBytes is the random part of a start's volume name.
+const volumeSuffixBytes = 8
+
+// NewVolumeName is a new volume name for one start of a run:
+// olympos-test-<run id>-<16 hex digits from crypto/rand>. The runner picks
+// it, never the server: Docker silently drops the size quota of a volume
+// name it had before, and a test that goes back to the queue starts again
+// under the same run id, maybe on a new stream whose seqs started again.
+func NewVolumeName(runID string) (string, error) {
+	b := make([]byte, volumeSuffixBytes)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return volumePrefix + runID + "-" + hex.EncodeToString(b), nil
 }
 
-// VolumeSeq reports whether name is a volume of the run runID and of which
-// seq: a start's (VolumeName), or 0 for the one name of a run from before
-// volumes were named per start (olympos-test-<run id>).
-func VolumeSeq(name, runID string) (uint64, bool) {
-	rest, ok := strings.CutPrefix(name, volumePrefix+runID)
-	if !ok {
-		return 0, false
-	}
-	if rest == "" {
-		return 0, true
-	}
-	digits, ok := strings.CutPrefix(rest, "-")
-	if !ok || digits == "" || strings.Trim(digits, "0123456789") != "" {
-		return 0, false
-	}
-	seq, err := strconv.ParseUint(digits, 10, 64)
-	return seq, err == nil
-}
-
-// IsRunVolume reports whether name is a volume of the run runID.
+// IsRunVolume reports whether name is a volume of the run runID: a
+// start's (olympos-test-<run id>-<lowercase hex>, NewVolumeName's or a
+// development build's seq), or the one name of a run from before volumes
+// were named per start (olympos-test-<run id>).
 func IsRunVolume(name, runID string) bool {
-	_, ok := VolumeSeq(name, runID)
-	return ok
+	rest, ok := strings.CutPrefix(name, volumePrefix+runID)
+	if !ok || rest == "" {
+		return ok
+	}
+	suffix, ok := strings.CutPrefix(rest, "-")
+	return ok && suffix != "" && len(suffix) <= 2*volumeSuffixBytes+4 && strings.Trim(suffix, "0123456789abcdef") == ""
 }
 
 // ForeignVolumes are the volumes an image declares (its VOLUME lines) that

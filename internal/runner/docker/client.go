@@ -238,6 +238,18 @@ func (c *Client) ImageVolumes(ctx context.Context, image string) ([]string, erro
 	return vols, nil
 }
 
+// VolumeExists reports whether the daemon has a volume of that name.
+func (c *Client) VolumeExists(ctx context.Context, name string) (bool, error) {
+	if name == "" {
+		return false, errors.New("volume name is required")
+	}
+	err := c.call(ctx, "GET", "/volumes/"+url.PathEscape(name), nil, nil, nil)
+	if notFound(err) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 // VolumeCreate creates a local-driver volume capped at sizeBytes, with
 // labels. The size option needs the Docker data root on XFS with project
 // quotas, and takes effect only for a name that never existed before.

@@ -381,3 +381,28 @@ func TestImageVolumes(t *testing.T) {
 		t.Errorf("a path accepted: %v %v", err, *recs)
 	}
 }
+
+// VolumeExists asks the daemon for the volume by name; a 404 is no volume.
+func TestVolumeExists(t *testing.T) {
+	c, recs := fake(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1.44/volumes/olympos-test-a" {
+			io.WriteString(w, `{"Name":"olympos-test-a"}`)
+			return
+		}
+		w.WriteHeader(404)
+		io.WriteString(w, `{"message":"get olympos-test-b: no such volume"}`)
+	})
+	ctx := context.Background()
+	if ok, err := c.VolumeExists(ctx, "olympos-test-a"); err != nil || !ok {
+		t.Fatalf("existing volume: %v %v", ok, err)
+	}
+	if ok, err := c.VolumeExists(ctx, "olympos-test-b"); err != nil || ok {
+		t.Fatalf("missing volume: %v %v", ok, err)
+	}
+	if _, err := c.VolumeExists(ctx, ""); err == nil || len(*recs) != 2 {
+		t.Fatalf("empty name: %v %v", err, *recs)
+	}
+	if r := (*recs)[0]; r.Method != "GET" {
+		t.Fatalf("request %+v", r)
+	}
+}

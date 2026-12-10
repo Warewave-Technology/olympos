@@ -464,9 +464,10 @@ identity alone (a stolen `identity.pem`):
   Olympos's own list is pinned in the repository; the image is not scanned.
 - **The disk quota depends on Docker's behaviour.** The runner's self-test checks it on each start of the
   process, not on each run, and a Docker daemon that was changed afterwards is not noticed until the next start;
-  a volume is never created under a name that was used before, which would silently have no quota: a run's
-  volume is named per start (its run id and the start's seq, so a test that goes back to the queue gets a new
-  one), and the runner records every name it made under its data dir and refuses to make one again.
+  a volume is never created under a name that was used before, which would silently have no quota: the runner
+  names each start's volume itself, with its run id and 64 random bits, so a test that goes back to the queue
+  gets a new one, and it refuses a name the Docker daemon already has. A name removed long ago cannot be
+  checked, so the random part is what makes a reuse impossible in practice.
 - **A restore test runs what the backup contains**: its DDL and functions, and for PostgreSQL the code those
   functions call. A database that an attacker controls in a customer cluster can plant code that runs on the
   next test. It runs in a container with no network, no capabilities beyond the entrypoint's, a remapped user

@@ -141,11 +141,11 @@ test that could not finish (no image and no registry, no Docker) is tried again 
 passes, the runner refuses to start a server (`docker_no_quota`).
 
 **A volume name is never reused.** Docker applies a project quota when a volume is first mounted and keeps
-track of it by name, so a name that was used before silently gets no quota. The runner names a run's volume per
-start, `olympos-test-<run id>-<seq>` (run ids are UUIDs, and a test that goes back to the queue starts again under
-the same run id with a new seq), and records every name it made in `volumes` under its `dataDir`. It refuses to make
-a name of that record again (`invalid_request`), whatever Olympos asks. Do not create volumes by those names
-yourself.
+track of it by name, so a name that was used before silently gets no quota. The runner names each start's volume
+itself, `olympos-test-<run id>-<16 random hex digits>` (run ids are UUIDs; a test that goes back to the queue starts
+again under the same run id and gets a new name), and records the name in the run's directory, so that a restarted
+runner still finds the volume to remove it. It never makes a volume whose name Docker already has: that start fails
+(`internal`). Do not create volumes by those names yourself.
 
 ## 3. Add the runner in Olympos
 

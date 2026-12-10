@@ -91,8 +91,9 @@ All notable changes to this project are documented here. The format follows
 - Every restore test server's disk is bounded, and nothing of it outlives the test (#182, findings 2, 3 and 4 of
   the v0.7 security review). A test that went back to the queue after its server started (a native ClickHouse
   test whose ingest sessions were taken) started again with a volume of the same name, which Docker gives no
-  quota. A run's volume is now named per start (`olympos-test-<run id>-<seq>`), and the runner records every
-  name it made and refuses one again (`invalid_request`). PostgreSQL's `PGDATA` is set to the run's volume, and
+  quota. The runner now names each start's volume itself,
+  `olympos-test-<run id>-<16 random hex digits>`, records the name in the run's directory and refuses a name
+  Docker already has. PostgreSQL's `PGDATA` is set to the run's volume, and
   the runner refuses an image that declares a volume outside it with the new code `image_unsupported`: Docker
   would give that volume no quota, and PostgreSQL 18's official image keeps its data there. The test then says
   where an image must keep its data. Every container the runner starts has a core limit of 0, and ClickHouse's
