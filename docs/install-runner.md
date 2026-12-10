@@ -343,15 +343,20 @@ abandoned**, each with `restore_test.cleanup_abandoned`: Olympos can no longer r
 lists them first, by job and time, each linked to the test's result. Use it when the VM is lost, copied,
 compromised or retired.
 
-Revoking does not reach into the VM. To make sure no data stays on it:
+Revoking does not reach into the VM. To make sure no data stays on it, run this on the VM as an admin who may use
+`sudo` (the runs' directories belong to `olympos-runner`, so every step runs as root):
 
-1. Stop the service: `sudo systemctl disable --now olympos-runner`.
-2. Remove the restore servers and their volumes, if any are left:
-   `docker ps -aq --filter label=olympos.run | xargs -r docker rm -f` and
-   `docker volume ls -q --filter label=olympos.run | xargs -r docker volume rm`.
-3. Remove the runs' directories (each test server's password and settings):
-   `sudo rm -rf /var/lib/olympos-runner/runs/*`.
-4. Better: delete the VM and its disk. That is the only way to be sure of what was on the disk.
+```bash
+# 1. Stop the service.
+sudo systemctl disable --now olympos-runner
+# 2. Remove what is left of the restore servers (with their disk checks) and their volumes.
+sudo docker ps -aq --filter label=olympos.run | xargs -r sudo docker rm -f -v
+sudo docker volume ls -q --filter label=olympos.run | xargs -r sudo docker volume rm
+# 3. Remove the runs' directories: each test server's password and settings.
+sudo find /var/lib/olympos-runner/runs -mindepth 1 -delete
+```
+
+Better: delete the VM and its disk. That is the only way to be sure of what was on the disk.
 
 Then **Delete** removes the revoked runner from the list. Its name can be used again. To replace a runner whose
 certificate expired, revoke and delete it and add it again: a new install command is only for runners that are

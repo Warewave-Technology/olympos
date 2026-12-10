@@ -54,6 +54,12 @@ type fakeDocker struct {
 	// volumeRemoveFails fails that many VolumeRemove calls of the runs.
 	volumeRemoveFails int
 	probeExit         int
+	// probeRemoveErr fails the Remove of the probes (the quota self-test,
+	// the disk check): one left behind.
+	probeRemoveErr error
+	// mounts are the volumes each container mounts: Docker refuses to
+	// remove a volume that a container mounts.
+	mounts map[string][]string
 }
 
 func newFakeDocker() *fakeDocker {
@@ -61,7 +67,7 @@ func newFakeDocker() *fakeDocker {
 		info: docker.Info{ServerVersion: "29.1.3", UsernsRemap: true, MemTotal: 16 << 30, NCPU: 8,
 			BackingFS: "xfs", RootDir: "/var/lib/docker/100000.100000"},
 		containers: map[string]docker.Listed{}, state: map[string]docker.State{}, volumes: map[string]int64{},
-		volLabels: map[string]map[string]string{}, images: map[string]bool{}, probeExit: 42,
+		volLabels: map[string]map[string]string{}, images: map[string]bool{}, probeExit: 42, mounts: map[string][]string{},
 	}
 }
 
@@ -121,6 +127,11 @@ func (f *fakeDocker) VolumeRemove(_ context.Context, name string) error {
 		f.volumeRemoveFails--
 		return errors.New("volume is in use")
 	}
+	for c, vols := range f.mounts {
+		if _, ok := f.containers[c]; ok && slices.Contains(vols, name) {
+			return fmt.Errorf("remove %s: volume is in use - [%s]", name, c)
+		}
+	}
 	delete(f.volumes, name)
 	delete(f.volLabels, name)
 	return nil
@@ -156,6 +167,11 @@ func (f *fakeDocker) Create(_ context.Context, name string, s docker.ContainerSp
 	}
 	f.specs = append(f.specs, s)
 	f.containers[name] = docker.Listed{ID: "id-" + name, Name: name, Labels: s.Labels}
+	for _, m := range s.Mounts {
+		if m.Type == "volume" {
+			f.mounts[name] = append(f.mounts[name], m.Source)
+		}
+	}
 	return "id-" + name, nil
 }
 
@@ -190,8 +206,12 @@ func (f *fakeDocker) Remove(_ context.Context, id string) error {
 	if f.removeErr != nil && !isProbe(name) {
 		return f.removeErr
 	}
+	if f.probeRemoveErr != nil && isProbe(name) {
+		return f.probeRemoveErr
+	}
 	delete(f.containers, name)
 	delete(f.state, name)
+	delete(f.mounts, name)
 	return nil
 }
 
@@ -836,6 +856,69 @@ func TestVolumeAtQuotaCheck(t *testing.T) {
 			t.Errorf("spec %+v", s)
 		}
 	}
+}
+
+// A disk check left behind (the runner killed during it, or its removal
+// failed) mounts the run's volume, which Docker then refuses to remove.
+// It carries the run's labels, so the sweep finds the run, and the run's
+// removal removes it before the volume.
+func TestLeftoverDiskCheckDoesNotPinTheVolume(t *testing.T) {
+	leave := func(t *testing.T, tr *testRuns, id string) {
+		t.Helper()
+		tr.fd.mu.Lock()
+		tr.fd.images[pgImage] = true
+		tr.fd.probeRemoveErr = errors.New("the runner was killed")
+		tr.fd.mu.Unlock()
+		if _, err := tr.volumeAtQuotaCheck(context.Background(), id); err != nil {
+			t.Error(err) // not Fatal: the run's goroutine may call it
+			return
+		}
+		tr.fd.mu.Lock()
+		l, ok := tr.fd.containers[diskCheckName(id)]
+		tr.fd.probeRemoveErr = nil
+		tr.fd.mu.Unlock()
+		if !ok || l.Labels["olympos.run"] != id || l.Labels["olympos.runner"] != tr.runnerID {
+			t.Errorf("the disk check left behind: %v %+v", ok, l)
+		}
+	}
+	gone := func(t *testing.T, tr *testRuns, id string) {
+		t.Helper()
+		if tr.fd.hasVolume(docker.VolumeName(id)) {
+			t.Error("the run's volume is left")
+		}
+		tr.fd.mu.Lock()
+		_, left := tr.fd.containers[diskCheckName(id)]
+		tr.fd.mu.Unlock()
+		if left {
+			t.Error("the disk check is left")
+		}
+	}
+	t.Run("swept after a restart", func(t *testing.T) {
+		tr := newTestRuns(t, newFakeDocker(), nil)
+		id := uuid.NewString()
+		tr.fd.addLeftover(t, tr.Runs, id)
+		leave(t, tr, id)
+		if h := tr.hello(t); !slices.Contains(h.RunIds, id) {
+			t.Fatalf("run_ids %v", h.RunIds)
+		}
+		tr.handle(listMsg(1))
+		wantRemoved(t, tr.next(t), id, "")
+		gone(t, tr, id)
+	})
+	t.Run("a run that stopped", func(t *testing.T) {
+		tr := newTestRuns(t, newFakeDocker(), nil)
+		id := uuid.NewString()
+		tr.volumeFull = func(_ context.Context, runID string) (bool, error) {
+			leave(t, tr, runID)
+			return true, nil
+		}
+		tr.hello(t)
+		tr.handle(tr.start(t, id, 1, "postgresql", "pw"))
+		wantReady(t, tr.next(t), id)
+		tr.fd.setState("olympos-db-"+id, docker.State{ExitCode: 1})
+		wantFailed(t, tr.next(t), id, "disk_full")
+		gone(t, tr, id)
+	})
 }
 
 func TestStopServerRemovesAll(t *testing.T) {

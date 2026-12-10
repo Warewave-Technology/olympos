@@ -515,6 +515,9 @@ func (r *Runs) removeRun(runID string, ingest net.Listener, made stage) error {
 		errs = append(errs, r.docker.Remove(ctx, dbName(runID)))
 	}
 	if made >= madeVolume {
+		// A disk check left behind (the runner was killed during it) mounts
+		// the volume, which Docker would not remove while it is there.
+		errs = append(errs, r.docker.Remove(ctx, diskCheckName(runID)))
 		errs = append(errs, r.docker.VolumeRemove(ctx, docker.VolumeName(runID)))
 	}
 	if err := errors.Join(errs...); err != nil {

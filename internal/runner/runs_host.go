@@ -242,6 +242,9 @@ var volumeScript = fmt.Sprintf(`set -- $(stat -f -c '%%b %%f' /q) || exit 1
 [ $(( ($1 - $2) * 100 )) -ge $(( $1 * %d )) ] && exit %d
 exit %d`, volumeFullPercent, volumeAtQuota, volumeBelowQuota)
 
+// diskCheckName is the container of volumeAtQuotaCheck for a run.
+func diskCheckName(runID string) string { return "olympos-quota-disk-" + runID }
+
 // volumeAtQuotaCheck reports whether the run's volume is at its quota (at
 // least volumeFullPercent of it used), as the quota self-test reads a
 // volume: a short-lived container of its image that mounts the volume,
@@ -258,7 +261,7 @@ func (r *Runs) volumeAtQuotaCheck(ctx context.Context, runID string) (bool, erro
 	if !local {
 		return false, errors.New("the quota self-test's image is not on the VM")
 	}
-	name := "olympos-quota-disk-" + runID
+	name := diskCheckName(runID)
 	defer func() {
 		cctx, cancel := context.WithTimeout(context.Background(), removeTimeout)
 		defer cancel()
@@ -268,8 +271,11 @@ func (r *Runs) volumeAtQuotaCheck(ctx context.Context, runID string) (bool, erro
 	}()
 	id, err := r.docker.Create(ctx, name, docker.ContainerSpec{
 		Image: quotaProbeImage, Entrypoint: []string{"/bin/sh", "-c", volumeScript}, User: "0:0",
-		Labels: map[string]string{labelProbe: r.runnerID}, NetworkMode: "none",
-		CapDrop: []string{"ALL"}, SecurityOpt: []string{"no-new-privileges"}, PidsLimit: 64, Memory: 64 << 20,
+		// The run's labels too: it mounts the run's volume, so a check left
+		// behind (a killed runner) is the run's, for the sweep and the wipe.
+		Labels:      map[string]string{labelProbe: r.runnerID, labelRun: runID, labelRunner: r.runnerID},
+		NetworkMode: "none",
+		CapDrop:     []string{"ALL"}, SecurityOpt: []string{"no-new-privileges"}, PidsLimit: 64, Memory: 64 << 20,
 		Mounts: []docker.Mount{{Type: "volume", Source: docker.VolumeName(runID), Target: "/q", ReadOnly: true}},
 	})
 	if err == nil {

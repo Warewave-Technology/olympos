@@ -586,13 +586,13 @@ CREATE TABLE public.kept (id int); INSERT INTO public.kept SELECT generate_serie
 			t.Fatalf("the revoked runner's server is gone before the wipe")
 		}
 
-		// The wipe, as docs/install-runner.md section 9 says it (the
-		// runner's process is stopped already; the data dir is this test's).
-		for _, c := range []string{
-			"docker ps -aq --filter label=olympos.run | xargs -r docker rm -f",
-			"docker volume ls -q --filter label=olympos.run | xargs -r docker volume rm",
-			"rm -rf " + filepath.Join(l.dir, "runs") + "/*",
-		} {
+		// The wipe, as docs/install-runner.md section 9 says it: its
+		// commands, read from the guide. The runner's process is stopped
+		// already (step 1); the data dir is this test's, and this test's
+		// user owns it and may use Docker, so it runs them without sudo.
+		// (The documented form, with sudo, as an admin who does not own
+		// the directory, was checked by hand: see wipeCommands.)
+		for _, c := range wipeCommands(t, filepath.Join(l.dir, "runs")) {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 			out, err := exec.CommandContext(ctx, "sh", "-c", c).CombinedOutput()
 			cancel()
@@ -687,6 +687,44 @@ CREATE TABLE nat.ext (x UInt8) ENGINE = URL('http://example.invalid/x', 'CSV');
 CREATE VIEW nat.v AS SELECT id FROM nat.r;
 `
 )
+
+// wipeCommands are the commands of the wipe in docs/install-runner.md
+// section 9 (its bash block, but the service's stop), for the data dir
+// dataDir and without sudo. The guide's own form was checked by hand on the
+// lab VM, as an admin that is not the runner's user and has no Docker
+// access of its own, on a runs directory of mode 0750.
+func wipeCommands(t *testing.T, dataDir string) []string {
+	t.Helper()
+	b, err := os.ReadFile("../../docs/install-runner.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := string(b)
+	start := strings.Index(doc, "## 9. Revoke and wipe a runner")
+	end := strings.Index(doc, "## 10. Uninstall")
+	if start < 0 || end < start {
+		t.Fatal("no section 9 in docs/install-runner.md")
+	}
+	sec := doc[start:end]
+	i := strings.Index(sec, "```bash\n")
+	if i < 0 {
+		t.Fatal("no bash block in section 9")
+	}
+	block, _, _ := strings.Cut(sec[i+len("```bash\n"):], "```")
+	var out []string
+	for _, line := range strings.Split(block, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") || strings.Contains(line, "systemctl") {
+			continue
+		}
+		line = strings.ReplaceAll(line, "sudo ", "")
+		out = append(out, strings.ReplaceAll(line, "/var/lib/olympos-runner/runs", dataDir))
+	}
+	if len(out) != 3 || !strings.Contains(out[2], dataDir) {
+		t.Fatalf("section 9's commands: %q", out)
+	}
+	return out
+}
 
 // chDictionarySchema: a MergeTree table and a dictionary whose source is a
 // URL. The source server loads a dictionary only when it is used.
