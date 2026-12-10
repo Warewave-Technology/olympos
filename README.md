@@ -21,7 +21,8 @@ stolen agent token could read values ([trade-offs](docs/security-review-v0.1.md#
 > security), made by fixed rules, signed, archived and sent by email and to Slack. They come on top of v0.5's local
 > accounts and runtime detection with Falco, v0.4's native ClickHouse backups, v0.3's synthetic monitoring and
 > v0.2's restore from the UI, on one server instance with Azure Key Vault. v0.6.1 to v0.6.3 fix what the first
-> real installations found.
+> real installations found. v0.7.0-rc.1 is the release candidate for v0.7.0: restore tests, which restore a
+> job's latest backup on a schedule into a throwaway server on a restore runner and check what came back.
 > Changes are in [CHANGELOG.md](CHANGELOG.md), what comes next under [Roadmap](#roadmap).
 
 ## Is it for you?
@@ -99,6 +100,11 @@ scans, with a screenshot for every step. `./test/e2e/env.sh down` removes the la
 - Verify release signatures before installing: [docs/install.md#verifying-releases](docs/install.md#verifying-releases).
 
 ## Roadmap
+
+Planned for v0.7 (release candidate v0.7.0-rc.1):
+
+- Restore tests: the latest backup restored on a schedule into a throwaway server on a restore runner, and checked
+  ([#182](https://github.com/Warewave-Technology/olympos/issues/182), [Restore tests](docs/restore.md#restore-tests))
 
 Released in v0.6 ([all roadmap issues](https://github.com/Warewave-Technology/olympos/issues?q=is%3Aissue+label%3Aroadmap)):
 
