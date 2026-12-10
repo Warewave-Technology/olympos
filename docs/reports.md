@@ -226,6 +226,8 @@ on, or had a test that finished in the period:
   database or a table;
 - the age of the backup that test proved, when the test started (a test that never started has none).
 
+![The Restore tests section of an archived backups report: three jobs with tests on, none of which had a test finish before the period's end, so each is Not tested yet](images/restore-tests-07-report.png)
+
 The worst come first: failed, missed, partly tested, not tested yet, cancelled, passed. The page shows four, and
 counts the rest under the table; `report.json` lists up to 25, with the total. A failed test and a pending cleanup
 also add a row to *Needs attention*.

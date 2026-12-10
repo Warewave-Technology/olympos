@@ -467,6 +467,8 @@ and how much disk a test needs, or why it does not fit (for example no runner, o
 job is checked after its first backup. The review step shows the option on a *Restore tests* line (*Off* when it
 is off). Unticking the box turns tests off.
 
+![The Test restores section of a PostgreSQL job: weekly on Sunday at 04:00, all of the backup's databases, the default image, as the test user, and the latest backup fits on a restore runner with the disk a test needs](images/restore-tests-01-section.png)
+
 Through the API, send `restore_test` with the job (`PATCH /api/v1/backup/jobs/{id}`, or
 `POST /api/v1/backup/jobs` when you create it). Omitted fields take their defaults:
 
@@ -501,6 +503,8 @@ functions call. The server has no network, but that code runs.
 and in the header of the job's test history. It is disabled, and its tooltip says why, while a test of the job is
 queued or running and while the job is paused or disabled (its test would not run). When the test cannot be
 queued, the message says why.
+
+![Backups › Jobs: the Restore test column with two passed tests and a failed one that says why, and Run test now next to Run now](images/restore-tests-02-jobs.png)
 
 Through the API, `POST /api/v1/backup/jobs/{id}/restore-test/run` answers `202` with the run (activity
 `restore_test.run_now`), and `409` when:
@@ -580,6 +584,8 @@ the duration. It refreshes while a test is queued or running. Click a test to op
 names the test too (`&run=<id>`), so a link to a result can be shared. Without `job`, the page lists the latest 100
 tests of every job you can see.
 
+![The test history of orders-pg: each test with its trigger, result, the age of the backup it tested, the runner and the duration](images/restore-tests-03-history.png)
+
 | Badge | `status` | Meaning |
 |---|---|---|
 | *Queued* | `queued` | Waiting for a runner, a restore slot or an ingest session. |
@@ -609,6 +615,10 @@ tests of every job you can see.
   roles, owners and privileges were not tested;
 - what was left out, as a real restore leaves it out, and the removal: when the runner removed the server and its
   data, or that it has not confirmed it yet.
+
+![A passed PostgreSQL test: its five steps done, the table it read with its rows, the notes on what a test as the test user leaves out, and the removal](images/restore-tests-04-result.png)
+
+![A failed test: PostgreSQL 15 has no approved image, so no server was started and there was nothing to remove](images/restore-tests-05-failed.png)
 
 Through the API, `GET /api/v1/restore-test-runs?job_id=<id>` lists a job's tests, newest first (`status` and
 `limit` filter them), and `GET /api/v1/restore-test-runs/{id}` returns one. Each job also shows its latest test in

@@ -278,6 +278,11 @@ was offline longer than its certificate lives (30 days) and could not renew it. 
 (`RestartPreventExitStatus=78`); enroll the runner again. Logs: `journalctl -u olympos-runner`
 (JSON lines: `connected to olympos`, `restore server ready`, `restore server failed` with a `code`).
 
+In Olympos, *Settings › Restore runners* shows the runner **Online**, when it was last seen and from where, its
+version and Docker version, its CPUs, memory and free disk, and the tests it is running:
+
+![Settings › Restore runners: lab-runner online, seen seconds ago, with its version, resources and free disk, and no test running; under it the approved images](images/restore-tests-06-runner.png)
+
 | Symptom | Cause and fix |
 |---|---|
 | Stays **Pending** | The command did not run, the token expired (use **New install command**), or the VM cannot reach `server` on 8443. |

@@ -5,7 +5,7 @@ import { useQuery } from '@tanstack/react-query';
 import { api, errorMessage } from '../api/client';
 import type { RestoreTestFit, RestoreTestImages, Target } from '../api/types';
 import { describeCron, normalize, validateCron } from '../lib/cron';
-import { bytes, ENGINE_LABEL, shortDigest } from '../lib/format';
+import { ENGINE_LABEL, ibytes, shortDigest } from '../lib/format';
 import { Field, aria, sentence } from './kit';
 import { Select, type SelectOption } from './Select';
 import { TagInput, validateDatabaseName } from './TagInput';
@@ -33,6 +33,15 @@ export const TEST_PRESETS = [
 export const testPresetFor = (cron: string) => TEST_PRESETS.find((p) => p.cron === normalize(cron));
 /** The maximum durations offered, in hours (the server takes 30 minutes to 24 hours). */
 export const TEST_HOURS = ['0.5', '1', '2', '3', '6', '12', '24'];
+
+/** The smallest disk a test server gets (internal/restore minTestDisk). */
+export const MIN_TEST_DISK = 2 ** 30;
+/**
+ * The disk a test of a backup with this estimate gets on a runner, as the server books it (internal/restore diskNeed):
+ * the estimate plus 10%, at least MIN_TEST_DISK. The fit line says this, not the estimate: a small backup's test still
+ * needs a gibibyte, and a fit that does not fit names the same figure.
+ */
+export const testDiskBytes = (estimate: number) => Math.max(estimate + Math.floor(estimate / 10), MIN_TEST_DISK);
 const hoursLabel = (h: string) => (h === '0.5' ? '30 minutes' : h === '1' ? '1 hour' : `${h} hours`);
 
 /** Restore tests are for PostgreSQL and ClickHouse jobs, never Olympos's own backup. */
@@ -275,7 +284,7 @@ export function RestoreTestSection({
               Whether the latest backup fits on a restore runner could not be checked: {sentence(errorMessage(fitQ.error))}
             </p>
           ) : fitQ.data.fits ? (
-            <div className="note">The latest backup fits on a restore runner: a test needs about {bytes(fitQ.data.estimate_bytes)} of disk.</div>
+            <div className="note">The latest backup fits on a restore runner: a test needs about {ibytes(testDiskBytes(fitQ.data.estimate_bytes))} of disk.</div>
           ) : (
             <div className="note warn">{sentence(fitQ.data.reason)}</div>
           )}

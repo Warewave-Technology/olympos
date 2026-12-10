@@ -164,3 +164,48 @@ describe('Backups › Jobs: Restore test column', () => {
     expect(within(cellOf(table, 'billing-pg')).getByRole('link', { name: /Failed/ })).toHaveAttribute('href', expect.stringMatching(/^\/backups\/restore-tests\?job=/));
   });
 });
+
+describe('Backups › Jobs: a table that fits a laptop', () => {
+  const cell = (table: HTMLElement, service: string, header: string) => {
+    const col = within(table).getAllByRole('columnheader').findIndex((h) => h.textContent === header);
+    return within(rowOf(table, service)).getAllByRole('cell')[col];
+  };
+
+  it('has no Status column: a paused or disabled job says so in Next run', async () => {
+    const j = db.jobs.find((x) => x.target.service === 'events-ch')!;
+    try {
+      let table = await jobsTable();
+      expect(within(table).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['Target', 'Schedule', 'Destination', 'Next run', 'Last run', 'Restore test', 'Est. monthly', 'Actions']);
+      expect(cell(table, 'events-ch', 'Next run').textContent).not.toMatch(/Paused|Disabled/);
+      cleanup();
+      j.enabled = false;
+      table = await jobsTable();
+      expect(within(cell(table, 'events-ch', 'Next run')).getByText('Disabled')).toHaveClass('badge');
+      cleanup();
+      j.enabled = true;
+      j.paused_reason = 'target_gone';
+      table = await jobsTable();
+      expect(within(cell(table, 'events-ch', 'Next run')).getByText('Paused · target gone')).toHaveClass('warn');
+    } finally {
+      j.enabled = true;
+      j.paused_reason = '';
+    }
+  });
+
+  it('puts the time zone under the cron, the cost under the transfer, and the runs over the settings', async () => {
+    const table = await jobsTable();
+    const j = db.jobs.find((x) => x.target.service === 'events-ch')!;
+    const schedule = cell(table, 'events-ch', 'Schedule');
+    expect(schedule.children[0]).toHaveTextContent(j.cron);
+    expect(schedule.children[1]).toHaveTextContent(j.timezone);
+    const est = cell(table, 'events-ch', 'Est. monthly');
+    // a laptop's width leaves the column out (CSS); the card's head keeps the total
+    expect(est).toHaveClass('col-wide');
+    expect(est.children[1]).toHaveTextContent(j.estimated_monthly_cost != null ? /^≈ / : /^no rate$/);
+    const rows = rowOf(table, 'events-ch').querySelector('.actions-rows')!.children;
+    expect([...rows].map((r) => [...r.children].map((b) => b.textContent))).toEqual([
+      ['Run now', 'Run test now'],
+      ['Pause', 'Edit'],
+    ]);
+  });
+});

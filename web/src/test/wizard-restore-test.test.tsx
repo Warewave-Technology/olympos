@@ -6,6 +6,10 @@ import userEvent from '@testing-library/user-event';
 import * as db from '../mocks/db';
 import '../mocks/restoreTests'; // adds the restore test jobs (events-ch, orders-pg, …) to db.jobs
 import { renderApp } from './renderApp';
+import { MIN_TEST_DISK, testDiskBytes } from '../ui/RestoreTestSection';
+import { ibytes } from '../lib/format';
+import { api } from '../api/client';
+import type { RestoreTestFit } from '../api/types';
 
 afterEach(cleanup);
 
@@ -101,8 +105,10 @@ describe('Backup wizard · Test restores', () => {
     expect(within(s).getByLabelText('Maximum duration')).toHaveTextContent('6 hours');
     // ClickHouse: no superuser switch
     expect(within(s).queryByRole('checkbox', { name: /Restore as a superuser/ })).toBeNull();
-    // the estimate is the disk a test needs, not the backup's size (R11)
-    expect(await within(s).findByText(/^The latest backup fits on a restore runner: a test needs about \d[\d.]* [KMGT]?B of disk\.$/, {}, T)).toBeInTheDocument();
+    // the disk a test gets (the estimate + 10%, at least 1 GiB), not the backup's size (R11), as a fit that does not fit says it
+    const fit = await api.get<RestoreTestFit>(`/backup/jobs/${j.id}/restore-test/fit`);
+    expect(fit.fits).toBe(true);
+    expect(await within(s).findByText(`The latest backup fits on a restore runner: a test needs about ${ibytes(testDiskBytes(fit.estimate_bytes))} of disk.`, {}, T)).toBeInTheDocument();
 
     await user.click(on);
     expect(within(s).queryByLabelText('Maximum duration')).toBeNull();
@@ -281,4 +287,17 @@ describe('Backup wizard · Test restores', () => {
     await screen.findByRole('heading', { name: 'Review & test run' }, T);
     expect(screen.queryByText('Restore tests', { selector: 'dt' })).toBeNull();
   }, 15_000);
+});
+
+describe('Test restores · the disk a test needs', () => {
+  it('is the estimate plus 10%, at least 1 GiB, as the server books it', () => {
+    // a small backup's test still gets a gibibyte: the lab's 36.9 KB estimate is not what a runner must have free
+    expect(testDiskBytes(36_900)).toBe(MIN_TEST_DISK);
+    expect(ibytes(testDiskBytes(36_900))).toBe('1 GiB');
+    expect(testDiskBytes(0)).toBe(MIN_TEST_DISK);
+    expect(testDiskBytes(10 * 2 ** 30)).toBe(11 * 2 ** 30);
+    expect(ibytes(testDiskBytes(10 * 2 ** 30))).toBe('11 GiB');
+    // integer division, as Go's estimate/10
+    expect(testDiskBytes(2 ** 30 + 9)).toBe(2 ** 30 + 9 + Math.floor((2 ** 30 + 9) / 10));
+  });
 });
