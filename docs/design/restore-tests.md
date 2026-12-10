@@ -479,7 +479,9 @@ Each test runs two containers from the same pinned image:
     run's volume: `PGDATA` is set to it, and an image that declares any volume but exactly that path (one under it included) is refused
     (`image_unsupported`), since Docker would give that one an anonymous volume with no quota.
   - **The admin password** is given as a file (`POSTGRES_PASSWORD_FILE`, ClickHouse's users file), never
-    in the environment, where `docker inspect` would show it.
+    in Docker's container configuration, where `docker inspect` would show it. Inside a PostgreSQL container
+    the server's own environment holds it: the image's entrypoint exports it from the file (finding 7 of the
+    v0.7 security review, accepted; [security model](../security-model.md#restore-runners-production-data-on-a-vm-with-docker)).
   - **Server configuration** comes from a template that Olympos ships:
     - ClickHouse: the admin user, an embedded Keeper and `{replica}` macros, so that Replicated tables
       restore; `max_server_memory_usage` fitted to the container; and **merges stopped** for the test

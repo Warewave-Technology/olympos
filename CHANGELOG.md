@@ -149,7 +149,9 @@ All notable changes to this project are documented here. The format follows
   tests say *the test server stopped: its container exited (container_exited)*.
 - The server chart has a new value, `gatewayService.externalTrafficPolicy`, whose default `Cluster` renders what
   Kubernetes already did. To give a restore runner a source CIDR behind the chart's gateway `LoadBalancer`, set it
-  to `Local` first ([Installing a restore runner › Network](docs/install-runner.md#network)).
+  to `Local` first ([Installing a restore runner › Network](docs/install-runner.md#network)). The chart now
+  renders the field: an `externalTrafficPolicy` set on the gateway Service outside Helm must now be set in
+  `gatewayService.externalTrafficPolicy`, or the upgrade reverts it to `Cluster`.
 
 ## [0.6.3] - 2026-12-08
 

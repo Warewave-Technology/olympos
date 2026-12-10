@@ -54,7 +54,7 @@ would assume but the model does not state. Each finding was verified in one of t
 The tests ran in a copy of the commit made with `git archive`, not in the checkout. `go vet` on the runner packages
 (for the host and for `GOOS=linux`) was clean. Nothing ran in the lab or on a runner VM. No sub-agent was used. The
 throwaway test and the copy are gone, and nothing was committed with this review. No product code was changed. Every
-finding is **open**: the owner decides to fix or accept each one before the final tag.
+finding was open when the review was written; the owner decides to fix or accept each one before the final tag.
 
 ## Findings
 
@@ -104,7 +104,7 @@ document:
   own renewal, at two thirds of the certificate's life, silently supersedes the copy's, whose next use is then
   alerted. If the runner stays out, `restore_runner.offline` is sent. Both documents say so now.
 - `docs/reports.md` and the comment on the report's restore test reason (`internal/reports/snapshot.go`) say
-  that the reason can name a database or a table but never quotes the test server's message or a value.
+  that the reason can name a database, but never quotes a table, a value or the test server's message.
 
 **Residual risks found while fixing**, open for a later release and stated in the model's *Residual risks*:
 
