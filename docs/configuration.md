@@ -481,6 +481,7 @@ YAML errors appear as `parse <file>: ...`. Errors the server reports only at sta
 | `resources` | requests `200m`/`256Mi`, limit `1Gi` memory | Server container. |
 | `nodeSelector` / `tolerations` / `affinity` | `{}` / `[]` / `{}` | Server pod. |
 | `podAnnotations` | `{}` | Server pod. |
+| `terminationGracePeriodSeconds` | `60` | Server pod. A stop takes up to about 45 seconds (HTTP shutdown, the workers, the runner streams, the gateway); Kubernetes' own default of 30 would kill it first. Do not lower it below 50. |
 | `nfsMounts` | `[]` | Volumes for NFS destinations: each entry is `name` plus any Kubernetes volume source, mounted at `/var/lib/olympos/nfs/<name>`. |
 | `extraEnv` | `[]` | Extra container environment variables. |
 | `extraVolumes` / `extraVolumeMounts` | `[]` / `[]` | Extra volumes and mounts for the server container. |

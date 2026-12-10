@@ -92,7 +92,7 @@ func errorLine(s string) string {
 
 var (
 	pgRestoreContext = regexp.MustCompile(`^pg_restore: (?:while [A-Z]+(?: TOC)?:|from TOC entry )`)
-	pgRestoreError   = regexp.MustCompile(`pg_restore: (?:error|fatal): `)
+	pgRestoreError   = regexp.MustCompile(`^pg_restore: (?:error|fatal): `)
 )
 
 // notTestableSentence is Olympos's own sentence for what a test server

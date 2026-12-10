@@ -99,6 +99,11 @@ type Gateway struct {
 	runners map[uuid.UUID]*runnerSession
 	// runnersClosed: EndRunnerStreams ran, new runner streams are refused.
 	runnersClosed bool
+	// stopping: the server is stopping (set with runnersClosed, before the
+	// gRPC server stops). The streams that end from now on end with the
+	// server, not on their own, so the agent and probe Disconnected hooks,
+	// which count a flapping agent, do not run.
+	stopping bool
 	// runnerPing and runnerReconcile pace each runner stream (tests
 	// shorten them).
 	runnerPing, runnerReconcile time.Duration

@@ -288,3 +288,28 @@ func TestPartlyTestedReasonIsOwnSentence(t *testing.T) {
 		t.Fatalf("%s partly=%v %q", st, partly, reason)
 	}
 }
+
+// A TOC entry names a table and its owner unquoted: a name that holds
+// "pg_restore: error: " does not make its line the error line, and neither
+// the name nor the owner is kept.
+func TestSafeReasonIgnoresErrorWordsInTOCEntry(t *testing.T) {
+	const head = "the restore failed for shop: pg_restore failed: exit status 1: "
+	for name, in := range map[string]string{
+		"only the entry": head + "pg_restore: while PROCESSING TOC:\n" +
+			"pg_restore: from TOC entry 3411; 0 16388 TABLE DATA pg_restore: error: secrettable secretowner\n",
+		"the entry first": head + "pg_restore: from TOC entry 3411; 0 16388 TABLE DATA pg_restore: error: secrettable secretowner",
+	} {
+		got := SafeReason(in)
+		if got != "the restore failed for shop" {
+			t.Errorf("%s: SafeReason = %q", name, got)
+		}
+		if line := errorLine(strings.TrimPrefix(in, head)); strings.Contains(line, "secret") {
+			t.Errorf("%s: errorLine = %q", name, line)
+		}
+	}
+	// The real error line after a context line is still chosen.
+	got := SafeReason(head + "pg_restore: while PROCESSING TOC:\npg_restore: from TOC entry 1; 0 1 TABLE DATA pg_restore: error: secrettable secretowner\npg_restore: error: COPY failed for table")
+	if got != "the restore failed for shop: pg_restore: error: COPY failed for table" {
+		t.Errorf("SafeReason = %q", got)
+	}
+}

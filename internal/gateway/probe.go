@@ -228,8 +228,11 @@ func (g *Gateway) probeConnect(stream pb.ProbeGateway_ConnectServer) error {
 		if len(g.probes[clusterID]) == 0 {
 			delete(g.probes, clusterID)
 		}
+		stopping := g.stopping
 		g.mu.Unlock()
-		if last && g.ProbeHooks.Disconnected != nil {
+		if last && stopping {
+			g.Log.Debug("probe session ended with the server", "cluster_id", clusterID, "session", s.id)
+		} else if last && g.ProbeHooks.Disconnected != nil {
 			g.ProbeHooks.Disconnected(clusterID)
 		}
 		g.Log.Info("probe disconnected", "cluster_id", clusterID, "session", s.id)

@@ -669,3 +669,26 @@ func TestServerGatewayExternalTrafficPolicy(t *testing.T) {
 		t.Errorf("an unknown policy must fail: %v", err)
 	}
 }
+
+// A stop takes up to about 45 seconds (20 s of HTTP shutdown, then 15 + 6 +
+// 4 s): the pod gets 60 s, like the systemd unit's TimeoutStopSec, not
+// Kubernetes' default of 30.
+func TestServerTerminationGracePeriod(t *testing.T) {
+	grace := func(extra ...string) any {
+		t.Helper()
+		docs, err := renderServer(t, extra...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		spec, _ := find(docs, "Deployment", "o")["spec"].(map[string]any)
+		tpl, _ := spec["template"].(map[string]any)
+		pod, _ := tpl["spec"].(map[string]any)
+		return pod["terminationGracePeriodSeconds"]
+	}
+	if g := grace(); g != float64(60) && g != int64(60) && g != 60 {
+		t.Fatalf("terminationGracePeriodSeconds: %v, want 60", g)
+	}
+	if g := grace("--set", "terminationGracePeriodSeconds=90"); g != float64(90) && g != int64(90) && g != 90 {
+		t.Fatalf("terminationGracePeriodSeconds with a value: %v, want 90", g)
+	}
+}

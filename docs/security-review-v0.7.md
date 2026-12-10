@@ -113,6 +113,9 @@ document:
   claims while the database is still open, and refuses new ones; it stops the gateway, gracefully for up to 4
   seconds (an agent's or probe's stream does not end on its own either), then at once; it closes the database.
   Tests: `TestEndRunnerStreamsReleasesClaims`, `TestStopServingOrder`, `TestStopServingBounded`.
+  The agent and probe sessions the stop ends record no disconnect (no `agent_disconnects` row, so no false
+  `agent.flapping` after repeated rollouts); the server chart sets `terminationGracePeriodSeconds: 60` for a
+  stop of up to about 45 seconds. Tests: `TestStopDoesNotRunDisconnectedHook`, `TestServerTerminationGracePeriod`.
 - The safe reason and the test's own error took the first line of pg_restore's output, which with `-v`, or
   when its 8 KiB tail is cut, is its context (*while PROCESSING TOC*, *from TOC entry*), not its error. They now
   take its error line (row 5); the fixtures are pg_restore 16.16's real output. A partly tested reason is now

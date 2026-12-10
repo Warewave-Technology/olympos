@@ -513,11 +513,14 @@ func (g *Gateway) DisconnectRunner(runnerID uuid.UUID) {
 // process is killed. Each stream's end runs the Disconnected hook, which
 // releases the runner's claim while the database is still open, so that
 // the runner may connect to another replica, or renew, at once rather than
-// after the claim lapses. It returns once every stream has ended, or with
-// ctx's error.
+// after the claim lapses. It also marks the gateway as stopping: an agent's
+// or a probe's session that ends from then on is ended by the stop, and
+// does not run its Disconnected hook. It returns once every stream has
+// ended, or with ctx's error.
 func (g *Gateway) EndRunnerStreams(ctx context.Context) error {
 	g.mu.Lock()
 	g.runnersClosed = true
+	g.stopping = true
 	ss := make([]*runnerSession, 0, len(g.runners))
 	for _, s := range g.runners {
 		ss = append(ss, s)

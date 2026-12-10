@@ -615,7 +615,9 @@ var defaultShutdownWaits = shutdownWaits{workers: 15 * time.Second, runners: 6 *
 //  2. The runner streams end (Gateway.EndRunnerStreams), for up to
 //     w.runners: each stream's end releases the runner's claim while the
 //     database is still open, so the runner connects to another server, or
-//     renews, at once. New runner streams are refused from then on.
+//     renews, at once. New runner streams are refused from then on, and the
+//     agent and probe sessions that end after this record no disconnect:
+//     the stop ends them, not the agent.
 //  3. The gRPC server stops gracefully, for up to w.grpc, then at once: an
 //     agent's or a probe's stream never ends on its own either.
 //

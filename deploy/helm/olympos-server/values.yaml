@@ -146,6 +146,9 @@ nodeSelector: {}
 tolerations: []
 affinity: {}
 podAnnotations: {}
+# Seconds Kubernetes waits for the server to stop before it kills it. A stop
+# takes up to about 45 s (the systemd unit's TimeoutStopSec is 60 s too).
+terminationGracePeriodSeconds: 60
 # Volumes for NFS backup destinations, mounted at /var/lib/olympos/nfs/<name>.
 # Any Kubernetes volume source works, e.g.
 #   - name: backup-nas
