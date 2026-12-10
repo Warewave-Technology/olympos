@@ -39,7 +39,7 @@ func TestSealPasswordRoundTrip(t *testing.T) {
 }
 
 func TestServerFailedCodes(t *testing.T) {
-	want := []string{"docker_not_isolated", "docker_no_quota", "image_pull", "no_space", "container_exited", "disk_full", "oom_killed", "not_ready", "invalid_request", "internal"}
+	want := []string{"docker_not_isolated", "docker_no_quota", "image_pull", "no_space", "container_exited", "disk_full", "oom_killed", "not_ready", "invalid_request", "internal", "image_unsupported"}
 	if len(ServerFailedCodes) != len(want) {
 		t.Fatalf("%v", ServerFailedCodes)
 	}

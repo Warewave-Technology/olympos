@@ -155,7 +155,7 @@ func TestRunnerEndToEnd(t *testing.T) {
 	if err != nil || ident.RunnerID() != runnerID.String() {
 		t.Fatalf("identity: %v", err)
 	}
-	defer cleanupRuns(runnerID.String(), filepath.Join(dir, "runs"))
+	defer cleanupRuns(runnerID.String())
 	logw := &lockedLog{t: t}
 	t.Cleanup(logw.stop)
 	rlog := slog.New(slog.NewTextHandler(logw, &slog.HandlerOptions{Level: slog.LevelDebug}))
@@ -240,8 +240,8 @@ func TestRunnerEndToEnd(t *testing.T) {
 	if out := dockerOut(t, "ps", "-aq", "--filter", "label=olympos.run="+runID); out != "" {
 		t.Errorf("containers left: %s", out)
 	}
-	if err := exec.Command("docker", "volume", "inspect", docker.VolumeName(runID)).Run(); err == nil {
-		t.Error("volume left")
+	if out := dockerOut(t, "volume", "ls", "-q", "--filter", "label=olympos.run="+runID); out != "" {
+		t.Errorf("volumes left: %s", out)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "runs", runID)); err == nil {
 		t.Error("run dir left")
@@ -395,16 +395,14 @@ func shortDir(t *testing.T) string {
 }
 
 // cleanupRuns removes whatever a failed test left of the runner's runs.
-func cleanupRuns(runnerID, dataDir string) {
+func cleanupRuns(runnerID string) {
 	out, _ := exec.Command("docker", "ps", "-aq", "--filter", "label=olympos.runner="+runnerID).Output()
 	for _, id := range strings.Fields(string(out)) {
 		_ = exec.Command("docker", "rm", "-f", "-v", id).Run()
 	}
-	entries, _ := os.ReadDir(dataDir)
-	for _, d := range entries {
-		if _, err := uuid.Parse(d.Name()); err == nil {
-			_ = exec.Command("docker", "volume", "rm", "-f", docker.VolumeName(d.Name())).Run()
-		}
+	out, _ = exec.Command("docker", "volume", "ls", "-q", "--filter", "label=olympos.runner="+runnerID).Output()
+	for _, v := range strings.Fields(string(out)) {
+		_ = exec.Command("docker", "volume", "rm", "-f", v).Run()
 	}
 }
 

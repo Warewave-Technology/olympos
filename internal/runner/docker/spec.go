@@ -5,8 +5,13 @@ package docker
 import (
 	"errors"
 	"fmt"
+	"path"
 	"regexp"
+	"slices"
 	"strconv"
+	"strings"
+
+	"github.com/Warewave-Technology/olympos/internal/runnerwire"
 )
 
 // Fixed paths inside the containers.
@@ -14,8 +19,6 @@ const (
 	SecretsMount     = "/run/olympos-secrets"
 	SocketMount      = "/run/olympos"
 	RelayPath        = "/olympos-relay"
-	postgresData     = "/var/lib/postgresql/data"
-	clickhouseData   = "/var/lib/clickhouse"
 	clickhouseConfig = "/etc/clickhouse-server/config.d"
 	clickhouseUsers  = "/etc/clickhouse-server/users.d"
 	adminUser        = "olympos_admin"
@@ -89,11 +92,63 @@ type StartRequest struct {
 	// listens on IngestPort.
 	IngestHost string
 	IngestPort int
+	// Volume is the start's volume (VolumeName), which the runner made.
+	Volume string
 }
 
-// VolumeName is the run's volume. It is unique per run and never reused:
-// Docker silently drops the size quota of a re-created volume name.
-func VolumeName(runID string) string { return "olympos-test-" + runID }
+// volumePrefix starts the name of every run's volume.
+const volumePrefix = "olympos-test-"
+
+// VolumeName is the volume of one start of a run: the run id and the
+// StartServer's seq. A name is never used twice: Docker silently drops
+// the size quota of a re-created volume name, and a test that goes back to
+// the queue starts again under the same run id, with a new seq.
+func VolumeName(runID string, seq uint64) string {
+	return volumePrefix + runID + "-" + strconv.FormatUint(seq, 10)
+}
+
+// VolumeSeq reports whether name is a volume of the run runID and of which
+// seq: a start's (VolumeName), or 0 for the one name of a run from before
+// volumes were named per start (olympos-test-<run id>).
+func VolumeSeq(name, runID string) (uint64, bool) {
+	rest, ok := strings.CutPrefix(name, volumePrefix+runID)
+	if !ok {
+		return 0, false
+	}
+	if rest == "" {
+		return 0, true
+	}
+	digits, ok := strings.CutPrefix(rest, "-")
+	if !ok || digits == "" || strings.Trim(digits, "0123456789") != "" {
+		return 0, false
+	}
+	seq, err := strconv.ParseUint(digits, 10, 64)
+	return seq, err == nil
+}
+
+// IsRunVolume reports whether name is a volume of the run runID.
+func IsRunVolume(name, runID string) bool {
+	_, ok := VolumeSeq(name, runID)
+	return ok
+}
+
+// ForeignVolumes are the volumes an image declares (its VOLUME lines) that
+// the run's volume, mounted at the engine's data path, does not cover,
+// sorted. Docker gives each of them an anonymous volume, which has no
+// quota: an image with one would keep data there unbounded.
+func ForeignVolumes(engine string, declared []string) []string {
+	data := runnerwire.DataPath(engine)
+	var out []string
+	for _, v := range declared {
+		v = path.Clean("/" + v)
+		if data != "" && (v == data || strings.HasPrefix(v, data+"/")) {
+			continue
+		}
+		out = append(out, v)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
 
 func labels(r StartRequest) map[string]string {
 	return map[string]string{"olympos.run": r.RunID, "olympos.runner": r.RunnerID}
@@ -116,6 +171,9 @@ func DatabaseSpec(r StartRequest, p RunPaths) (ContainerSpec, error) {
 	if r.RootfsBytes <= 0 {
 		return ContainerSpec{}, errors.New("the writable layer's bound must be positive")
 	}
+	if !IsRunVolume(r.Volume, r.RunID) {
+		return ContainerSpec{}, fmt.Errorf("volume %q is not the run's", r.Volume)
+	}
 	s := ContainerSpec{
 		Image:       r.Image,
 		Labels:      labels(r),
@@ -130,23 +188,23 @@ func DatabaseSpec(r StartRequest, p RunPaths) (ContainerSpec, error) {
 		StorageOpt:  map[string]string{"size": strconv.FormatInt(r.RootfsBytes, 10)},
 		LogConfig:   boundedLogs(),
 	}
-	vol := Mount{Type: "volume", Source: VolumeName(r.RunID)}
+	vol := Mount{Type: "volume", Source: r.Volume, Target: runnerwire.DataPath(r.Engine)}
 	secrets := Mount{Type: "bind", Source: p.SecretsDir, Target: SecretsMount, ReadOnly: true}
 	switch r.Engine {
 	case "postgres", "postgresql":
 		// The relay connects from 127.0.0.1, which the image's initdb
 		// trusts by default: every line of pg_hba.conf asks for the
-		// password instead.
+		// password instead. PGDATA is the run's volume whatever the
+		// image's own (PostgreSQL 18's official image moved it): a cluster
+		// anywhere else would have no quota.
 		s.Env = []string{"POSTGRES_USER=" + adminUser, "POSTGRES_PASSWORD_FILE=" + SecretsMount + "/password",
 			"POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 --auth-local=scram-sha-256",
-			"POSTGRES_HOST_AUTH_METHOD=scram-sha-256"}
-		vol.Target = postgresData
+			"POSTGRES_HOST_AUTH_METHOD=scram-sha-256", "PGDATA=" + vol.Target}
 		s.Mounts = []Mount{vol, secrets}
 	case "clickhouse":
 		// ClickHouse starts about 700 threads with its own pool sizes,
 		// which a restore test keeps (ruling T9d).
 		s.PidsLimit = 4096
-		vol.Target = clickhouseData
 		s.Mounts = []Mount{vol, secrets,
 			{Type: "bind", Source: p.Dir + "/config.d", Target: clickhouseConfig, ReadOnly: true},
 			{Type: "bind", Source: p.Dir + "/users.d", Target: clickhouseUsers, ReadOnly: true},

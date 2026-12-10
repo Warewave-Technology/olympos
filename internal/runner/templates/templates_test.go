@@ -36,6 +36,20 @@ func TestRenderClickHouseConfig(t *testing.T) {
 	}
 }
 
+// ClickHouse raises its own core limit to core_dump.size_limit (1 GiB by
+// default) at start: 0 leaves the container's limit of 0, so a server that
+// crashes writes no memory to the VM's disk.
+func TestClickHouseConfigNoCoreDump(t *testing.T) {
+	b, err := RenderClickHouseConfig(1 << 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(b)
+	if !strings.Contains(s, "<core_dump>\n        <size_limit>0</size_limit>\n    </core_dump>") || strings.Count(s, "<size_limit>") != 1 {
+		t.Errorf("no core_dump size_limit of 0 in\n%s", s)
+	}
+}
+
 func TestRenderClickHouseUsers(t *testing.T) {
 	h := strings.Repeat("ab", 32)
 	b, err := RenderClickHouseUsers(h)

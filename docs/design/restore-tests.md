@@ -25,8 +25,9 @@ decided while building it and tested in a lab VM:
 2. **The disk bound is an XFS project quota on Docker's data root, not a loop-file volume.** Docker's local
    driver refuses `o=loop` (`loop: invalid argument`), so the runner cannot mount a file per run. Docker's data
    root must be on XFS mounted with `pquota`, and a run's volume is made with `--opt size=<bytes>`. Every
-   volume name is unique and never reused (`olympos-test-<run id>`): Docker silently applies no quota to a name
-   it has seen. The runner self-tests the quota (a 64 MiB volume, 128 MiB written, expecting a failure) in the
+   volume name is unique and never reused (`olympos-test-<run id>-<seq>`, per start: a test that goes back to
+   the queue starts again under the same run id; the runner records the names it made under its data dir and
+   refuses one again): Docker silently applies no quota to a name it has seen. The runner self-tests the quota (a 64 MiB volume, 128 MiB written, expecting a failure) in the
    background from its start, so that a reconnect never waits for it: the hello says `quota_ok` false until the
    test passed, and a capacity report carries the result when it ends and every minute. A test that could not
    finish is tried again every 15 minutes. The runner refuses a start without it (`docker_no_quota`). The same quotas bound the
@@ -472,8 +473,11 @@ Each test runs two containers from the same pinned image:
   - **Privileges:** `--cap-drop ALL`, plus only the capabilities the image's entrypoint needs (`CHOWN`,
     `SETUID`, `SETGID`, `DAC_OVERRIDE`, `FOWNER`); `--security-opt no-new-privileges`; the default seccomp
     profile; `--pids-limit`.
-  - **Limits:** memory and CPU limits.
-  - **Filesystem:** a tmpfs `/tmp`; no Docker socket, no host paths but its run directory.
+  - **Limits:** memory and CPU limits, and a core limit of 0 on every container the runner starts (ClickHouse's
+    `core_dump.size_limit` is 0 too): a core dump would put restored rows on the VM's disk.
+  - **Filesystem:** a tmpfs `/tmp`; no Docker socket, no host paths but its run directory. The data is on the
+    run's volume: `PGDATA` is set to it, and an image that declares a volume outside it is refused
+    (`image_unsupported`), since Docker would give that one an anonymous volume with no quota.
   - **The admin password** is given as a file (`POSTGRES_PASSWORD_FILE`, ClickHouse's users file), never
     in the environment, where `docker inspect` would show it.
   - **Server configuration** comes from a template that Olympos ships:

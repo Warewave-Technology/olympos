@@ -683,9 +683,10 @@ func TestServerFailedCode(t *testing.T) {
 
 // A server that stops while it starts, out of disk or memory, fails the
 // test with the same sentences as one that stops after it was ready, not
-// the runner's code.
+// the runner's code. An image the runner refuses because it declares a
+// volume outside the test's disk says what to approve instead.
 func TestServerFailedWhileStarting(t *testing.T) {
-	for _, code := range []string{"disk_full", "oom_killed"} {
+	for _, code := range []string{"disk_full", "oom_killed", "image_unsupported"} {
 		t.Run(code, func(t *testing.T) {
 			e := newWorkerEnv(t)
 			e.backupOf([]byte("pg-dump-bytes"), "", "shop")
@@ -696,9 +697,13 @@ func TestServerFailedWhileStarting(t *testing.T) {
 			}
 			want := "The test server ran out of disk: it had " + backup.HumanBytes(l.GetDiskBytes()) +
 				", the backup's size × 4 plus 10% (at least 1 GiB). This backup restores larger than Olympos estimates."
-			if code == "oom_killed" {
+			switch code {
+			case "oom_killed":
 				want = fmt.Sprintf("The test server ran out of memory: it had %s, half the runner's memory divided by restoreTests.perRunner "+
 					"(at most 8 GiB, within cap_memory_bytes).", backup.HumanBytes(l.GetMemoryBytes()))
+			case "image_unsupported":
+				want = "The image declares a volume outside the test's disk, where the restore would have no disk limit (the runner's log " +
+					"names it): approve an image that keeps its data at /var/lib/postgresql/data (Settings › Restore runners)."
 			}
 			run := e.queue()
 			e.claimAndRun(run)
@@ -709,6 +714,21 @@ func TestServerFailedWhileStarting(t *testing.T) {
 				t.Fatal("restored after the server failed")
 			}
 		})
+	}
+}
+
+// image_unsupported names where the engine's data must be: the path the
+// runner mounts the test's disk at.
+func TestImageUnsupportedSentence(t *testing.T) {
+	for engine, path := range map[string]string{"postgresql": "/var/lib/postgresql/data", "clickhouse": "/var/lib/clickhouse"} {
+		want := "The image declares a volume outside the test's disk, where the restore would have no disk limit (the runner's log " +
+			"names it): approve an image that keeps its data at " + path + " (Settings › Restore runners)."
+		if got := stoppedSentence("image_unsupported", &testRun{engine: engine}); got != want {
+			t.Errorf("%s: %q, want %q", engine, got, want)
+		}
+	}
+	if got := stoppedSentence("image_pull", &testRun{engine: "postgresql"}); got != "" {
+		t.Errorf("image_pull: %q", got)
 	}
 }
 

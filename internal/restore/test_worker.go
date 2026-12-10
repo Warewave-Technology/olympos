@@ -793,10 +793,15 @@ func (w *TestWorker) serverStopped(ctx context.Context, r *testRun, o *testOutco
 
 // stoppedSentence is what a test fails with when its server stopped, ready
 // or not, of a cause the runner names (ServerFailed{code}): disk_full, the
-// run's volume at its quota, and oom_killed, with what the server had; ""
-// for any other code.
+// run's volume at its quota, and oom_killed, with what the server had;
+// image_unsupported, an image the runner refused because it declares a
+// volume outside the test's disk, with where the data must be; "" for any
+// other code.
 func stoppedSentence(code string, r *testRun) string {
 	switch code {
+	case "image_unsupported":
+		return "The image declares a volume outside the test's disk, where the restore would have no disk limit (the runner's log " +
+			"names it): approve an image that keeps its data at " + runnerwire.DataPath(r.engine) + " (Settings › Restore runners)."
 	case "disk_full":
 		return diskFullSentence(r.diskBytes, r.engine, r.native)
 	case "oom_killed":

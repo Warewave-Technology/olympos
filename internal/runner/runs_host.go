@@ -252,13 +252,16 @@ exit %d`, volumeFullPercent, volumeFullBytes, volumeFullBytes, volumeAtQuota, vo
 // diskCheckName is the container of volumeAtQuotaCheck for a run.
 func diskCheckName(runID string) string { return "olympos-quota-disk-" + runID }
 
-// volumeAtQuotaCheck reports whether the run's volume is at its quota
+// volumeAtQuotaCheck reports whether a volume of the run is at its quota
 // (less than volumeFullPercent of it, or volumeFullBytes, left), as the
 // quota self-test reads a volume: a short-lived container of its image
 // that mounts the volume, read-only here, and answers with its exit code.
 // The runner's own user cannot read the Docker data root. The image is not
 // pulled: the self-test put it on the VM before any run started.
-func (r *Runs) volumeAtQuotaCheck(ctx context.Context, runID string) (bool, error) {
+func (r *Runs) volumeAtQuotaCheck(ctx context.Context, runID, volume string) (bool, error) {
+	if !docker.IsRunVolume(volume, runID) {
+		return false, fmt.Errorf("volume %q is not the run's", volume)
+	}
 	ictx, cancel := r.dockerCtx(ctx)
 	local, err := r.docker.ImageExists(ictx, quotaProbeImage)
 	cancel()
@@ -283,7 +286,7 @@ func (r *Runs) volumeAtQuotaCheck(ctx context.Context, runID string) (bool, erro
 		Labels:      map[string]string{labelProbe: r.runnerID, labelRun: runID, labelRunner: r.runnerID},
 		NetworkMode: "none",
 		CapDrop:     []string{"ALL"}, SecurityOpt: []string{"no-new-privileges"}, PidsLimit: 64, Memory: 64 << 20,
-		Mounts: []docker.Mount{{Type: "volume", Source: docker.VolumeName(runID), Target: "/q", ReadOnly: true}},
+		Mounts: []docker.Mount{{Type: "volume", Source: volume, Target: "/q", ReadOnly: true}},
 	})
 	if err == nil {
 		err = r.docker.Start(ctx, id)
@@ -327,7 +330,14 @@ func (r *Runs) exitCode(ctx context.Context, rn *run, name string, st docker.Sta
 	if check == nil {
 		check = r.volumeAtQuotaCheck
 	}
-	full, err := check(ctx, rn.id)
+	full, err := false, error(nil)
+	vol := rn.volume
+	if vol == "" {
+		vol, err = r.latestVolume(ctx, rn.id)
+	}
+	if err == nil {
+		full, err = check(ctx, rn.id, vol)
+	}
 	switch {
 	case err != nil:
 		r.log.Warn("cannot check the disk of a stopped restore server", "run_id", rn.id, "err", err)
@@ -338,6 +348,21 @@ func (r *Runs) exitCode(ctx context.Context, rn *run, name string, st docker.Sta
 		return "oom_killed"
 	}
 	return "container_exited"
+}
+
+// latestVolume is the volume of the run's latest start on the daemon: for
+// a run an earlier process started, which did not say its volume.
+func (r *Runs) latestVolume(ctx context.Context, runID string) (string, error) {
+	lctx, cancel := r.dockerCtx(ctx)
+	defer cancel()
+	vols, err := r.runVolumes(lctx, runID)
+	if err != nil {
+		return "", err
+	}
+	if len(vols) == 0 {
+		return "", errors.New("the run has no volume")
+	}
+	return vols[len(vols)-1], nil
 }
 
 // free is the free space for runs: the least of the data dir's and the

@@ -61,6 +61,8 @@ type fakeDocker struct {
 	// mounts are the volumes each container mounts: Docker refuses to
 	// remove a volume that a container mounts.
 	mounts map[string][]string
+	// imageVolumes are the volumes an image declares (VOLUME).
+	imageVolumes map[string][]string
 }
 
 func newFakeDocker() *fakeDocker {
@@ -109,6 +111,12 @@ func (f *fakeDocker) ImageExists(_ context.Context, image string) (bool, error) 
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.images[image], nil
+}
+
+func (f *fakeDocker) ImageVolumes(_ context.Context, image string) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.imageVolumes[image]), nil
 }
 
 func (f *fakeDocker) VolumeCreate(_ context.Context, name string, size int64, labels map[string]string) error {
@@ -249,8 +257,8 @@ func (f *fakeDocker) addLeftover(t *testing.T, r *Runs, runID string) {
 		f.containers[n] = docker.Listed{ID: "id-" + n, Name: n, Labels: map[string]string{"olympos.run": runID, "olympos.runner": r.runnerID}}
 		f.state[n] = docker.State{Running: true}
 	}
-	f.volumes[docker.VolumeName(runID)] = 1 << 30
-	f.volLabels[docker.VolumeName(runID)] = map[string]string{"olympos.run": runID, "olympos.runner": r.runnerID}
+	f.volumes[docker.VolumeName(runID, 1)] = 1 << 30
+	f.volLabels[docker.VolumeName(runID, 1)] = map[string]string{"olympos.run": runID, "olympos.runner": r.runnerID}
 	f.mu.Unlock()
 	if err := os.MkdirAll(filepath.Join(r.cfg.DataDir, runID, "sock"), 0o750); err != nil {
 		t.Fatal(err)
@@ -306,7 +314,7 @@ func newTestRuns(t *testing.T, fd *fakeDocker, log *slog.Logger) *testRuns {
 	}
 	r.probe = func(context.Context, string, string) error { return nil }
 	r.quotaTest = func(context.Context) (bool, error) { return true, nil }
-	r.volumeFull = func(context.Context, string) (bool, error) { return false, nil }
+	r.volumeFull = func(context.Context, string, string) (bool, error) { return false, nil }
 	r.relayBinary = "/usr/bin/olympos-runner"
 	r.pollEvery = 20 * time.Millisecond
 	r.readyEvery = 5 * time.Millisecond
@@ -438,7 +446,7 @@ func TestStartServerHappyPath(t *testing.T) {
 
 	want := []string{
 		"pull " + pgImage,
-		fmt.Sprintf("volume-create olympos-test-%s %d", id, int64(5<<30)),
+		fmt.Sprintf("volume-create olympos-test-%s-1 %d", id, int64(5<<30)),
 		"create olympos-db-" + id, "start olympos-db-" + id,
 		"create olympos-relay-" + id, "start olympos-relay-" + id,
 	}
@@ -486,7 +494,7 @@ func TestStartServerHappyPath(t *testing.T) {
 	// The volume carries the run's labels: a sweep finds it without its
 	// container or its dir.
 	tr.fd.mu.Lock()
-	vl := tr.fd.volLabels[docker.VolumeName(id)]
+	vl := tr.fd.volLabels[docker.VolumeName(id, 1)]
 	tr.fd.mu.Unlock()
 	if len(vl) != 2 || vl["olympos.run"] != id || vl["olympos.runner"] != tr.runnerID {
 		t.Errorf("volume labels %v", vl)
@@ -744,7 +752,7 @@ func TestStartServerContainerExits(t *testing.T) {
 		t.Errorf("container_exited after %v (poll is 50 ms)", d)
 	}
 	ops := tr.fd.opsSnapshot()
-	for _, want := range []string{"remove olympos-relay-" + id, "remove olympos-db-" + id, "volume-remove olympos-test-" + id} {
+	for _, want := range []string{"remove olympos-relay-" + id, "remove olympos-db-" + id, "volume-remove olympos-test-" + id + "-1"} {
 		if !slices.Contains(ops, want) {
 			t.Errorf("no %q in %q", want, ops)
 		}
@@ -791,9 +799,9 @@ func TestStoppedServerCode(t *testing.T) {
 			}
 			var checked []string
 			var volumeThere bool
-			tr.volumeFull = func(_ context.Context, runID string) (bool, error) {
-				checked = append(checked, runID)
-				volumeThere = tr.fd.hasVolume("olympos-test-" + runID)
+			tr.volumeFull = func(_ context.Context, runID, vol string) (bool, error) {
+				checked = append(checked, runID+" "+vol)
+				volumeThere = tr.fd.hasVolume(vol)
 				return tc.full, tc.checkErr
 			}
 			id := uuid.NewString()
@@ -810,10 +818,10 @@ func TestStoppedServerCode(t *testing.T) {
 				tr.fd.setState(stopped+id, docker.State{ExitCode: 1, OOMKilled: tc.oom})
 			}
 			wantFailed(t, tr.next(t), id, tc.want)
-			if len(checked) != 1 || checked[0] != id || !volumeThere {
+			if len(checked) != 1 || checked[0] != id+" "+docker.VolumeName(id, 1) || !volumeThere {
 				t.Errorf("volume checked for %v (the volume there: %v), want %s once before its removal", checked, volumeThere, id)
 			}
-			if tr.fd.hasVolume("olympos-test-" + id) {
+			if tr.fd.hasVolume(docker.VolumeName(id, 1)) {
 				t.Error("volume left")
 			}
 		})
@@ -836,7 +844,7 @@ func TestVolumeAtQuotaCheck(t *testing.T) {
 		fd.images[pgImage] = tc.local
 		tr := newTestRuns(t, fd, nil)
 		id := uuid.NewString()
-		full, err := tr.volumeAtQuotaCheck(context.Background(), id)
+		full, err := tr.volumeAtQuotaCheck(context.Background(), id, docker.VolumeName(id, 3))
 		if full != tc.full || (err != nil) != tc.wantErr {
 			t.Errorf("exit %d, image local %v: full %v, err %v", tc.exit, tc.local, full, err)
 			continue
@@ -858,7 +866,7 @@ func TestVolumeAtQuotaCheck(t *testing.T) {
 			t.Errorf("probe ops %q", probe)
 		}
 		s := specs[len(specs)-1]
-		want := []docker.Mount{{Type: "volume", Source: "olympos-test-" + id, Target: "/q", ReadOnly: true}}
+		want := []docker.Mount{{Type: "volume", Source: "olympos-test-" + id + "-3", Target: "/q", ReadOnly: true}}
 		if s.Image != pgImage || s.NetworkMode != "none" || !slices.Equal(s.CapDrop, []string{"ALL"}) || !slices.Equal(s.Mounts, want) ||
 			s.Labels[labelProbe] == "" || !slices.Equal(s.SecurityOpt, []string{"no-new-privileges"}) || s.PidsLimit != 64 ||
 			s.Memory != 64<<20 || s.User != "0:0" || !slices.Equal(s.Entrypoint, []string{"/bin/sh", "-c", volumeScript}) {
@@ -929,7 +937,7 @@ func TestLeftoverDiskCheckDoesNotPinTheVolume(t *testing.T) {
 		tr.fd.images[pgImage] = true
 		tr.fd.probeRemoveErr = errors.New("the runner was killed")
 		tr.fd.mu.Unlock()
-		if _, err := tr.volumeAtQuotaCheck(context.Background(), id); err != nil {
+		if _, err := tr.volumeAtQuotaCheck(context.Background(), id, docker.VolumeName(id, 1)); err != nil {
 			t.Error(err) // not Fatal: the run's goroutine may call it
 			return
 		}
@@ -943,7 +951,7 @@ func TestLeftoverDiskCheckDoesNotPinTheVolume(t *testing.T) {
 	}
 	gone := func(t *testing.T, tr *testRuns, id string) {
 		t.Helper()
-		if tr.fd.hasVolume(docker.VolumeName(id)) {
+		if tr.fd.hasVolume(docker.VolumeName(id, 1)) {
 			t.Error("the run's volume is left")
 		}
 		tr.fd.mu.Lock()
@@ -968,7 +976,7 @@ func TestLeftoverDiskCheckDoesNotPinTheVolume(t *testing.T) {
 	t.Run("a run that stopped", func(t *testing.T) {
 		tr := newTestRuns(t, newFakeDocker(), nil)
 		id := uuid.NewString()
-		tr.volumeFull = func(_ context.Context, runID string) (bool, error) {
+		tr.volumeFull = func(_ context.Context, runID, _ string) (bool, error) {
 			leave(t, tr, runID)
 			return true, nil
 		}
@@ -990,7 +998,7 @@ func TestStopServerRemovesAll(t *testing.T) {
 	n := len(tr.fd.opsSnapshot())
 	tr.handle(stopMsg(id))
 	wantRemoved(t, tr.next(t), id, "")
-	want := []string{"remove olympos-relay-" + id, "remove olympos-db-" + id, "volume-remove olympos-test-" + id}
+	want := []string{"remove olympos-relay-" + id, "remove olympos-db-" + id, "volume-remove olympos-test-" + id + "-1"}
 	if got := tr.fd.opsSnapshot()[n:]; !slices.Equal(got, want) {
 		t.Fatalf("calls\n got %q\nwant %q", got, want)
 	}
@@ -1032,8 +1040,8 @@ func TestVolumeRemoveFailsKeepsDir(t *testing.T) {
 			tr.fd.mu.Unlock()
 			tr.handle(stopMsg(id))
 			wantRemoved(t, tr.next(t), id, "remove_failed")
-			if !exists(dir) || !tr.fd.hasVolume(docker.VolumeName(id)) {
-				t.Fatalf("after the failed removal: dir %v, volume %v", exists(dir), tr.fd.hasVolume(docker.VolumeName(id)))
+			if !exists(dir) || !tr.fd.hasVolume(docker.VolumeName(id, 1)) {
+				t.Fatalf("after the failed removal: dir %v, volume %v", exists(dir), tr.fd.hasVolume(docker.VolumeName(id, 1)))
 			}
 			if later == "sweep" {
 				tr.handle(listMsg(2))
@@ -1041,10 +1049,10 @@ func TestVolumeRemoveFailsKeepsDir(t *testing.T) {
 				tr.handle(stopMsg(id))
 			}
 			wantRemoved(t, tr.next(t), id, "")
-			if exists(dir) || tr.fd.hasVolume(docker.VolumeName(id)) {
-				t.Fatalf("after the %s: dir %v, volume %v", later, exists(dir), tr.fd.hasVolume(docker.VolumeName(id)))
+			if exists(dir) || tr.fd.hasVolume(docker.VolumeName(id, 1)) {
+				t.Fatalf("after the %s: dir %v, volume %v", later, exists(dir), tr.fd.hasVolume(docker.VolumeName(id, 1)))
 			}
-			if ops := tr.fd.opsSnapshot(); countPrefix(ops, "volume-remove olympos-test-"+id) != 2 {
+			if ops := tr.fd.opsSnapshot(); countPrefix(ops, "volume-remove olympos-test-"+id+"-1") != 2 {
 				t.Fatalf("calls %q", ops)
 			}
 		})
@@ -1057,7 +1065,7 @@ func TestSweepRemovesOrphanVolume(t *testing.T) {
 	fd := newFakeDocker()
 	tr := newTestRuns(t, fd, nil)
 	id := uuid.NewString()
-	vol := docker.VolumeName(id)
+	vol := docker.VolumeName(id, 4)
 	fd.mu.Lock()
 	fd.volumes[vol] = 1 << 30
 	fd.volLabels[vol] = map[string]string{"olympos.run": id, "olympos.runner": tr.runnerID}
@@ -1119,7 +1127,7 @@ func TestReconcileWaitsForList(t *testing.T) {
 	tr.handle(listMsg(3, a))
 	wantRemoved(t, tr.next(t), b, "")
 	ops := tr.fd.opsSnapshot()
-	wantOps := []string{"remove olympos-relay-" + b, "remove olympos-db-" + b, "volume-remove olympos-test-" + b}
+	wantOps := []string{"remove olympos-relay-" + b, "remove olympos-db-" + b, "volume-remove olympos-test-" + b + "-1"}
 	if !slices.Equal(ops, wantOps) {
 		t.Fatalf("calls\n got %q\nwant %q", ops, wantOps)
 	}
@@ -1470,4 +1478,182 @@ func TestTunnelBridgesToRun(t *testing.T) {
 		t.Fatal("no echo")
 	}
 	close(ps.in)
+}
+
+// A test that goes back to the queue after its server started (a native
+// ClickHouse test whose ingest sessions were taken) starts again under the
+// same run id with a new seq. Each start gets a volume of its own name,
+// which Docker gives a quota, and each removal removes its start's volume.
+func TestRequeuedRunGetsANewVolume(t *testing.T) {
+	tr := newTestRuns(t, newFakeDocker(), nil)
+	tr.hello(t)
+	id := uuid.NewString()
+	for _, seq := range []uint64{1, 2} {
+		vol := docker.VolumeName(id, seq)
+		tr.handle(tr.start(t, id, seq, "clickhouse", "pw"))
+		wantReady(t, tr.next(t), id)
+		tr.fd.mu.Lock()
+		db := tr.fd.specs[len(tr.fd.specs)-2]
+		size, labels := tr.fd.volumes[vol], tr.fd.volLabels[vol]
+		tr.fd.mu.Unlock()
+		if db.Mounts[0].Source != vol || db.Mounts[0].Target != "/var/lib/clickhouse" {
+			t.Fatalf("seq %d: the database mounts %+v, want %s", seq, db.Mounts[0], vol)
+		}
+		if size != 5<<30 || labels["olympos.run"] != id || labels["olympos.runner"] != tr.runnerID {
+			t.Fatalf("seq %d: volume %s: size %d, labels %v", seq, vol, size, labels)
+		}
+		tr.handle(stopMsg(id))
+		wantRemoved(t, tr.next(t), id, "")
+		if tr.fd.hasVolume(vol) {
+			t.Fatalf("seq %d: volume %s left", seq, vol)
+		}
+	}
+	ops := tr.fd.opsSnapshot()
+	for _, seq := range []uint64{1, 2} {
+		vol := docker.VolumeName(id, seq)
+		if countPrefix(ops, "volume-create "+vol+" ") != 1 || countPrefix(ops, "volume-remove "+vol) != 1 {
+			t.Errorf("seq %d: calls %q", seq, ops)
+		}
+	}
+	if countPrefix(ops, "volume-create ") != 2 {
+		t.Errorf("calls %q", ops)
+	}
+}
+
+// The runner keeps a record of the volume names it made (dataDir/volumes)
+// and refuses to make one again, whatever the server sends: a seq that
+// repeats (a buggy server, or a stream whose seqs started again) fails the
+// start (invalid_request) before anything is made, here and in a new
+// process. Another run, or another seq, is not refused.
+func TestRunnerRefusesAVolumeNameItMadeBefore(t *testing.T) {
+	tr := newTestRuns(t, newFakeDocker(), nil)
+	tr.hello(t)
+	id := uuid.NewString()
+	tr.handle(tr.start(t, id, 7, "postgresql", "pw"))
+	wantReady(t, tr.next(t), id)
+	tr.handle(stopMsg(id))
+	wantRemoved(t, tr.next(t), id, "")
+	vol := docker.VolumeName(id, 7)
+	if fi, err := os.Stat(filepath.Join(tr.cfg.DataDir, "volumes", vol)); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("no record of %s: %v", vol, err)
+	}
+
+	again := func(t *testing.T, tr *testRuns) {
+		t.Helper()
+		n := len(tr.fd.opsSnapshot())
+		tr.handle(tr.start(t, id, 7, "postgresql", "pw"))
+		wantFailed(t, tr.next(t), id, "invalid_request")
+		if ops := tr.fd.opsSnapshot()[n:]; countPrefix(ops, "volume-create ") != 0 || countPrefix(ops, "create ") != 0 {
+			t.Fatalf("made after the refusal: %q", ops)
+		}
+		if exists(filepath.Join(tr.cfg.DataDir, id)) {
+			t.Error("run dir left")
+		}
+	}
+	again(t, tr)
+	// A new process on the same data dir keeps the record.
+	tr2 := newTestRuns(t, tr.fd, nil)
+	tr2.cfg.DataDir = tr.cfg.DataDir
+	tr2.hello(t)
+	again(t, tr2)
+	// Another seq of the run, and the same seq of another run, are new names.
+	tr2.handle(tr2.start(t, id, 8, "postgresql", "pw"))
+	wantReady(t, tr2.next(t), id)
+	other := uuid.NewString()
+	tr2.handle(tr2.start(t, other, 7, "postgresql", "pw"))
+	wantReady(t, tr2.next(t), other)
+	if !tr2.fd.hasVolume(docker.VolumeName(id, 8)) || !tr2.fd.hasVolume(docker.VolumeName(other, 7)) {
+		t.Fatal("volumes of new names were not made")
+	}
+	// The record is not a run: a sweep leaves it alone.
+	tr2.handle(listMsg(1, id, other))
+	tr2.quiet(t, 100*time.Millisecond)
+	if !exists(filepath.Join(tr.cfg.DataDir, "volumes", vol)) {
+		t.Error("the sweep removed the record")
+	}
+}
+
+// A run's volume from before volumes were named per start
+// (olympos-test-<run id>) is still the run's: the sweep finds it by its
+// label and its name and removes it with the run, as it removes a start's
+// volume. A labelled volume whose name is not one of its run's is left
+// alone.
+func TestOldVolumeNameStillSwept(t *testing.T) {
+	fd := newFakeDocker()
+	tr := newTestRuns(t, fd, nil)
+	a, b := uuid.NewString(), uuid.NewString()
+	if a > b {
+		a, b = b, a // the sweep goes in run id order
+	}
+	old, cur := "olympos-test-"+a, docker.VolumeName(b, 3)
+	notA := []string{"olympos-test-" + a + "-x", "olympos-test-" + b, "olympos-test-" + a + "1"}
+	fd.mu.Lock()
+	for _, v := range []string{old, cur} {
+		run := a
+		if v == cur {
+			run = b
+		}
+		fd.volumes[v] = 1 << 30
+		fd.volLabels[v] = map[string]string{"olympos.run": run, "olympos.runner": tr.runnerID}
+	}
+	for _, v := range notA {
+		fd.volumes[v] = 1 << 30
+		fd.volLabels[v] = map[string]string{"olympos.run": a, "olympos.runner": tr.runnerID}
+	}
+	fd.mu.Unlock()
+	tr.hello(t)
+	tr.handle(listMsg(1))
+	wantRemoved(t, tr.next(t), a, "")
+	wantRemoved(t, tr.next(t), b, "")
+	tr.quiet(t, 100*time.Millisecond)
+	if fd.hasVolume(old) || fd.hasVolume(cur) {
+		t.Errorf("left: old name %v, per-start name %v", fd.hasVolume(old), fd.hasVolume(cur))
+	}
+	for _, v := range notA {
+		if !fd.hasVolume(v) {
+			t.Errorf("%s removed", v)
+		}
+	}
+	// A stop of a run that is not in memory (an earlier process started
+	// it) removes its old volume too.
+	c := uuid.NewString()
+	fd.addLeftover(t, tr.Runs, c)
+	fd.mu.Lock()
+	delete(fd.volumes, docker.VolumeName(c, 1))
+	fd.volumes["olympos-test-"+c] = 1 << 30
+	fd.volLabels["olympos-test-"+c] = map[string]string{"olympos.run": c, "olympos.runner": tr.runnerID}
+	fd.mu.Unlock()
+	tr.handle(stopMsg(c))
+	wantRemoved(t, tr.next(t), c, "")
+	if fd.hasVolume("olympos-test-" + c) {
+		t.Error("the old volume of a stopped run is left")
+	}
+}
+
+// An image that declares a volume the run's volume does not cover would
+// put the data in an anonymous volume with no quota: the start is refused
+// (image_unsupported) before a volume or a container is made, and the log
+// names the path. A volume at or under the mounted path is fine.
+func TestImageWithForeignVolumeRefused(t *testing.T) {
+	var logs bytes.Buffer
+	fd := newFakeDocker()
+	fd.imageVolumes = map[string][]string{pgImage: {"/var/lib/postgresql"}, chImage: {"/var/lib/clickhouse"}}
+	tr := newTestRuns(t, fd, slog.New(slog.NewTextHandler(&logs, nil)))
+	tr.hello(t)
+	id := uuid.NewString()
+	tr.handle(tr.start(t, id, 1, "postgresql", "pw"))
+	wantFailed(t, tr.next(t), id, "image_unsupported")
+	ops := fd.opsSnapshot()
+	if countPrefix(ops, "volume-create ") != 0 || countPrefix(ops, "create ") != 0 {
+		t.Fatalf("made for a refused image: %q", ops)
+	}
+	if exists(filepath.Join(tr.cfg.DataDir, id)) {
+		t.Error("run dir left")
+	}
+	if !strings.Contains(logs.String(), "/var/lib/postgresql") || !strings.Contains(logs.String(), "image_unsupported") {
+		t.Errorf("the log does not name the path:\n%s", logs.String())
+	}
+	ch := uuid.NewString()
+	tr.handle(tr.start(t, ch, 2, "clickhouse", "pw"))
+	wantReady(t, tr.next(t), ch)
 }

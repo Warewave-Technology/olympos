@@ -21,7 +21,20 @@ const (
 )
 
 // ServerFailedCodes are the codes of ServerFailed.code.
-var ServerFailedCodes = []string{"docker_not_isolated", "docker_no_quota", "image_pull", "no_space", "container_exited", "disk_full", "oom_killed", "not_ready", "invalid_request", "internal"}
+var ServerFailedCodes = []string{"docker_not_isolated", "docker_no_quota", "image_pull", "no_space", "container_exited", "disk_full", "oom_killed", "not_ready", "invalid_request", "internal", "image_unsupported"}
+
+// DataPath is where a test server of engine keeps its data: the runner
+// mounts the run's volume, the test's bounded disk, there. An image must
+// keep its data there (image_unsupported). "" for an unknown engine.
+func DataPath(engine string) string {
+	switch engine {
+	case "postgresql", "postgres":
+		return "/var/lib/postgresql/data"
+	case "clickhouse":
+		return "/var/lib/clickhouse"
+	}
+	return ""
+}
 
 func sealAAD(runID, runnerID string) ([]byte, error) {
 	// A ":" in either id would make two pairs of ids give the same AAD.

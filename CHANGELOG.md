@@ -88,6 +88,17 @@ All notable changes to this project are documented here. The format follows
   `restore_runner.duplicate_connection`, throttled with the second connections, whose title is now
   *Restore runner identity used elsewhere* and which says what was refused
   ([Security model](docs/security-model.md#restore-runners-production-data-on-a-vm-with-docker)).
+- Every restore test server's disk is bounded, and nothing of it outlives the test (#182, findings 2, 3 and 4 of
+  the v0.7 security review). A test that went back to the queue after its server started (a native ClickHouse
+  test whose ingest sessions were taken) started again with a volume of the same name, which Docker gives no
+  quota. A run's volume is now named per start (`olympos-test-<run id>-<seq>`), and the runner records every
+  name it made and refuses one again (`invalid_request`). PostgreSQL's `PGDATA` is set to the run's volume, and
+  the runner refuses an image that declares a volume outside it with the new code `image_unsupported`: Docker
+  would give that volume no quota, and PostgreSQL 18's official image keeps its data there. The test then says
+  where an image must keep its data. Every container the runner starts has a core limit of 0, and ClickHouse's
+  `core_dump.size_limit` is 0, so a server that crashes writes no core dump with restored rows to the VM.
+  [Revoke and wipe](docs/install-runner.md#9-revoke-and-wipe-a-runner) also empties `/var/lib/systemd/coredump`
+  and `/var/crash`.
 
 ### Upgrade notes
 - Migration 00043 adds the restore runner tables; nothing else to do. With no runner added, nothing changes. The

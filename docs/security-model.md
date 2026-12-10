@@ -391,7 +391,12 @@ storage credential, a cluster credential or a Key Vault credential.
   run's disk limit, the database container's writable layer (what it writes outside the volume) has
   `limits.rootfsBytes` of `runner.yaml` (2 GiB by default), and both containers log through Docker's `local`
   driver, at most 3 files of 10 MB each (ClickHouse logs to the console only). The runner proves the volume
-  quota with a self-test before it takes a run (`docker_no_quota`). The only way into the database is the **relay**, a
+  quota with a self-test before it takes a run (`docker_no_quota`). **The data stays on the bounded volume**:
+  PostgreSQL's `PGDATA` is set to the volume, and the runner refuses an image that declares a volume (`VOLUME`)
+  outside it (`image_unsupported`), which Docker would give an anonymous volume with no quota. **No core
+  dumps**: every container the runner starts has a core limit of 0 (ClickHouse's own `core_dump.size_limit` is
+  0 too), so a server that crashes does not write its memory, restored rows and the password, to the VM's disk,
+  where the host's `core_pattern` (`systemd-coredump` on Rocky and Alma) would keep it outside the run's cleanup. The only way into the database is the **relay**, a
   second container in the same network namespace with no capabilities, a read-only root and no mount but the
   runner binary (read-only) and the run's socket directory: it passes the bytes of Olympos's tunnel to the database over a Unix socket whose directory only
   the runner and the remapped container root can enter. Images are pulled **by digest**.
@@ -459,7 +464,9 @@ identity alone (a stolen `identity.pem`):
   Olympos's own list is pinned in the repository; the image is not scanned.
 - **The disk quota depends on Docker's behaviour.** The runner's self-test checks it on each start of the
   process, not on each run, and a Docker daemon that was changed afterwards is not noticed until the next start;
-  a volume is never created under a name that was used before, which would silently have no quota.
+  a volume is never created under a name that was used before, which would silently have no quota: a run's
+  volume is named per start (its run id and the start's seq, so a test that goes back to the queue gets a new
+  one), and the runner records every name it made under its data dir and refuses to make one again.
 - **A restore test runs what the backup contains**: its DDL and functions, and for PostgreSQL the code those
   functions call. A database that an attacker controls in a customer cluster can plant code that runs on the
   next test. It runs in a container with no network, no capabilities beyond the entrypoint's, a remapped user

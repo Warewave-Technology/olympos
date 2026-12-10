@@ -8,6 +8,11 @@
         <log remove="remove"/>
         <errorlog remove="remove"/>
     </logger>
+    <!-- No core dumps: ClickHouse raises its core limit to this at start
+         (1 GiB by default), and a core holds restored rows. -->
+    <core_dump>
+        <size_limit>0</size_limit>
+    </core_dump>
     <max_server_memory_usage>{{.MaxServerMemoryUsage}}</max_server_memory_usage>
     <macros>
         <shard>s1</shard>

@@ -4,12 +4,14 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/Warewave-Technology/olympos/internal/runnerwire"
 )
 
 const testImage = "postgres@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a"
 
 func req(engine string) StartRequest {
-	return StartRequest{RunID: "run-1", RunnerID: "runner-1", Engine: engine, Image: testImage,
+	return StartRequest{RunID: "run-1", RunnerID: "runner-1", Volume: "olympos-test-run-1-1", Engine: engine, Image: testImage,
 		MemoryBytes: 1 << 30, NanoCPUs: 2e9, DiskBytes: 5 << 30, RootfsBytes: 2 << 30, IngestPort: 5432}
 }
 
@@ -60,7 +62,7 @@ func TestDatabaseSpecIsolation(t *testing.T) {
 			if s.Labels["olympos.run"] != "run-1" || s.Labels["olympos.runner"] != "runner-1" || len(s.Labels) != 2 {
 				t.Errorf("labels %v", s.Labels)
 			}
-			want := []Mount{{Type: "volume", Source: "olympos-test-run-1"}, {Type: "bind", Source: paths().SecretsDir, Target: "/run/olympos-secrets", ReadOnly: true}}
+			want := []Mount{{Type: "volume", Source: "olympos-test-run-1-1"}, {Type: "bind", Source: paths().SecretsDir, Target: "/run/olympos-secrets", ReadOnly: true}}
 			if engine == "postgres" {
 				want[0].Target = "/var/lib/postgresql/data"
 			} else {
@@ -114,6 +116,104 @@ func TestDatabaseSpecRejects(t *testing.T) {
 	r.RootfsBytes = 0
 	if _, err := DatabaseSpec(r, paths()); err == nil {
 		t.Error("an unbounded writable layer accepted")
+	}
+	r = req("postgres")
+	r.Volume = ""
+	if _, err := DatabaseSpec(r, paths()); err == nil {
+		t.Error("no volume accepted")
+	}
+}
+
+// A run's volume is named per start: a run that goes back to the queue
+// starts again under the same run id, and Docker gives a name it had
+// before no quota. A run's volumes are its starts' and the one name of a
+// run from before (olympos-test-<run id>), and no other run's.
+func TestVolumeName(t *testing.T) {
+	const id = "0b6c1f43-3f8e-4c38-9a0e-1d2c3b4a5f60"
+	a, b := VolumeName(id, 1), VolumeName(id, 2)
+	if a != "olympos-test-"+id+"-1" || b != "olympos-test-"+id+"-2" {
+		t.Fatalf("names %q %q", a, b)
+	}
+	for _, tc := range []struct {
+		name string
+		seq  uint64
+		ok   bool
+	}{
+		{a, 1, true}, {b, 2, true}, {VolumeName(id, 18446744073709551615), 18446744073709551615, true},
+		{"olympos-test-" + id, 0, true},
+		{"olympos-test-" + id + "-", 0, false},
+		{"olympos-test-" + id + "-x", 0, false},
+		{"olympos-test-" + id + "-1-2", 0, false},
+		{"olympos-test-" + id + "-+1", 0, false},
+		{"olympos-test-" + id + "1", 0, false},
+		{"olympos-test-1b6c1f43-3f8e-4c38-9a0e-1d2c3b4a5f60-1", 0, false},
+		{"other", 0, false},
+	} {
+		seq, ok := VolumeSeq(tc.name, id)
+		if ok != tc.ok || seq != tc.seq || IsRunVolume(tc.name, id) != tc.ok {
+			t.Errorf("%q: seq %d %v, want %d %v", tc.name, seq, ok, tc.seq, tc.ok)
+		}
+	}
+}
+
+// PostgreSQL keeps its cluster where the run's volume is mounted, whatever
+// the image's own PGDATA: PostgreSQL 18's official image moved it out of
+// /var/lib/postgresql/data, where a cluster would go to a volume with no
+// quota.
+func TestPostgresPGDATAInsideVolume(t *testing.T) {
+	for _, engine := range []string{"postgres", "postgresql"} {
+		s, err := DatabaseSpec(req(engine), paths())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var pgdata []string
+		for _, e := range s.Env {
+			if v, ok := strings.CutPrefix(e, "PGDATA="); ok {
+				pgdata = append(pgdata, v)
+			}
+		}
+		vol := s.Mounts[0]
+		if vol.Type != "volume" || vol.Source != "olympos-test-run-1-1" || vol.Target != runnerwire.DataPath(engine) {
+			t.Fatalf("%s: volume mount %+v", engine, vol)
+		}
+		if len(pgdata) != 1 || pgdata[0] != vol.Target && !strings.HasPrefix(pgdata[0], vol.Target+"/") {
+			t.Errorf("%s: PGDATA %v, want inside %s", engine, pgdata, vol.Target)
+		}
+	}
+	s, err := DatabaseSpec(req("clickhouse"), paths())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Mounts[0].Target != runnerwire.DataPath("clickhouse") || runnerwire.DataPath("clickhouse") != "/var/lib/clickhouse" ||
+		runnerwire.DataPath("postgresql") != "/var/lib/postgresql/data" || runnerwire.DataPath("mysql") != "" {
+		t.Errorf("data paths: %s %s %s", s.Mounts[0].Target, runnerwire.DataPath("postgresql"), runnerwire.DataPath("mysql"))
+	}
+}
+
+// An image's declared volume (VOLUME) that the run's volume does not
+// cover gets an anonymous volume with no quota: ForeignVolumes names it.
+func TestForeignVolumes(t *testing.T) {
+	for _, tc := range []struct {
+		engine string
+		vols   []string
+		want   []string
+	}{
+		{"postgresql", nil, nil},
+		{"postgresql", []string{"/var/lib/postgresql/data"}, nil},
+		{"postgresql", []string{"/var/lib/postgresql/data/"}, nil},
+		{"postgresql", []string{"/var/lib/postgresql/data/pg_wal"}, nil},
+		// PostgreSQL 18's official image.
+		{"postgresql", []string{"/var/lib/postgresql"}, []string{"/var/lib/postgresql"}},
+		{"postgres", []string{"/var/lib/postgresql/data", "/backup", "/var/lib/postgresql/database"},
+			[]string{"/backup", "/var/lib/postgresql/database"}},
+		{"postgresql", []string{"/var/lib/postgresql/data/../x"}, []string{"/var/lib/postgresql/x"}},
+		{"clickhouse", []string{"/var/lib/clickhouse"}, nil},
+		{"clickhouse", []string{"/var/lib/clickhouse", "/var/log/clickhouse-server"}, []string{"/var/log/clickhouse-server"}},
+		{"mysql", []string{"/var/lib/mysql"}, []string{"/var/lib/mysql"}},
+	} {
+		if got := ForeignVolumes(tc.engine, tc.vols); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s %v: %v, want %v", tc.engine, tc.vols, got, tc.want)
+		}
 	}
 }
 
