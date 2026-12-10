@@ -79,7 +79,9 @@ func TestRestoreRunnersMigration(t *testing.T) {
 	requireSQLState(t, exec(`INSERT INTO restore_runner_images (engine, line, image) VALUES ('postgresql', '16', 'registry.example/pg:16')`), "23514")
 	requireSQLState(t, exec(`INSERT INTO restore_runner_images (engine, line, image) VALUES ('mysql', '8', $1)`, img), "23514")
 
-	// Down drops it all; up again works.
+	// Down drops it all once every runner is revoked (a runner that is not
+	// is refused: TestRunnerDownMigrationsKeepTheRecord); up again works.
+	mustExec(`UPDATE restore_runners SET status = 'revoked' WHERE id = $1`, id)
 	if err := goose.DownToContext(ctx, sqlDB, "migrations", 42); err != nil {
 		t.Fatal(err)
 	}

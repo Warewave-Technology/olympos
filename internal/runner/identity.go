@@ -22,9 +22,12 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/status"
 
 	pb "github.com/Warewave-Technology/olympos/internal/gen/olympos/v1"
+	"github.com/Warewave-Technology/olympos/internal/runnerwire"
 )
 
 const (
@@ -70,6 +73,95 @@ type Identity struct {
 
 	// store writes a new identity to dir (a seam for tests).
 	store func(dir string, certDER []byte, key *ecdsa.PrivateKey) error
+
+	// The stream gate. The server refuses a renewal while a stream of the
+	// runner holds it, so RenewLoop ends the client's stream first and
+	// holds new ones until the renewal is done (closeStreams,
+	// openStreams); the client enters and leaves the gate around each
+	// stream (enterStream, leaveStream).
+	gmu      sync.Mutex
+	streams  int
+	renewing bool
+	stop     chan struct{} // closed when a renewal wants the open streams ended
+	idle     chan struct{} // closed when the last stream ended during a renewal
+	resumed  chan struct{} // closed when the renewal is done
+}
+
+// enterStream is called before a stream is dialed. It waits while a
+// renewal runs, and returns a channel that is closed when a renewal wants
+// the stream ended. The caller calls leaveStream once the stream ended.
+func (i *Identity) enterStream(ctx context.Context) (<-chan struct{}, error) {
+	for {
+		i.gmu.Lock()
+		if !i.renewing {
+			if i.stop == nil {
+				i.stop = make(chan struct{})
+			}
+			i.streams++
+			stop := i.stop
+			i.gmu.Unlock()
+			return stop, nil
+		}
+		resumed := i.resumed
+		i.gmu.Unlock()
+		select {
+		case <-resumed:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
+// leaveStream says that a stream entered with enterStream has ended.
+func (i *Identity) leaveStream() {
+	i.gmu.Lock()
+	defer i.gmu.Unlock()
+	i.streams--
+	if i.streams == 0 && i.idle != nil {
+		close(i.idle)
+		i.idle = nil
+	}
+}
+
+// closeStreams ends the open stream, if any, waits until it has ended, and
+// holds new ones until openStreams. It returns ctx's error, the gate open
+// again, when ctx ends first.
+func (i *Identity) closeStreams(ctx context.Context) error {
+	i.gmu.Lock()
+	i.renewing = true
+	i.resumed = make(chan struct{})
+	if i.stop != nil {
+		close(i.stop)
+	}
+	i.stop = make(chan struct{})
+	var idle chan struct{}
+	if i.streams > 0 {
+		idle = make(chan struct{})
+		i.idle = idle
+	}
+	i.gmu.Unlock()
+	if idle == nil {
+		return nil
+	}
+	select {
+	case <-idle:
+		return nil
+	case <-ctx.Done():
+		i.openStreams()
+		return ctx.Err()
+	}
+}
+
+// openStreams lets the client connect again after closeStreams.
+func (i *Identity) openStreams() {
+	i.gmu.Lock()
+	defer i.gmu.Unlock()
+	if !i.renewing {
+		return
+	}
+	i.renewing = false
+	i.idle = nil
+	close(i.resumed)
 }
 
 // LoadIdentity reads identity.pem (the key and the certificate) from dir.
@@ -313,48 +405,95 @@ func normalizePEM(b []byte) []byte {
 var (
 	renewMinRetry = 10 * time.Second
 	renewMaxRetry = 10 * time.Minute
+	// renewClaimWait is the least wait after a renewal refused because the
+	// server still counts a stream of the runner.
+	renewClaimWait = runnerwire.ClaimLapse + 5*time.Second
+	// renewStartWait is how long after its start RenewLoop renews at the
+	// earliest: a stream of a process that crashed holds the runner on the
+	// server until it lapses, and a renewal meanwhile is refused.
+	renewStartWait = runnerwire.ClaimLapse + 5*time.Second
 )
 
 // RenewLoop renews the certificate at 2/3 of its life, through
-// RunnerGateway.RenewCert, until ctx ends (it then returns nil). A failed
-// renewal is tried again with backoff; once the certificate has expired it
-// cannot be renewed, and RenewLoop returns an error that says to enroll
-// again. The new certificate is the identity from then on and the stream
-// that used the old one is ended (Changed).
+// RunnerGateway.RenewCert, until ctx ends (it then returns nil). The
+// server refuses a renewal while a stream of the runner holds it, so each
+// attempt closes the client's stream first (the server releases the runner
+// when the stream ends), renews over a connection of its own, stores the
+// new identity, and then lets the client connect again with it. A failed
+// renewal is tried again with backoff; one refused because the server
+// still counts a stream (one that ended without closing, as after a crash)
+// waits at least until that stream's hold lapses. RenewLoop does not renew
+// in its first renewStartWait, so that a stream of a process that crashed
+// has lapsed. Once the certificate has expired it cannot be renewed, and
+// RenewLoop returns an error that says to enroll again.
 func (i *Identity) RenewLoop(ctx context.Context, cfg Config, log *slog.Logger) error {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
+	notBefore := time.Now().Add(renewStartWait)
 	retry := renewMinRetry
+	toldCounted := false
 	for {
+		if i.Expired() {
+			return fmt.Errorf("%w (expired %s)", ErrCertExpired, i.NotAfter().UTC().Format(time.RFC3339))
+		}
 		due := renewDue(i.Leaf())
+		if due.Before(notBefore) {
+			due = notBefore
+		}
 		if !sleep(ctx, time.Until(due)) {
 			return nil
 		}
 		if i.Expired() {
 			return fmt.Errorf("%w (expired %s)", ErrCertExpired, i.NotAfter().UTC().Format(time.RFC3339))
 		}
+		if i.closeStreams(ctx) != nil {
+			return nil
+		}
 		certDER, key, err := i.renew(ctx, cfg)
 		if err == nil {
 			log.Info("certificate renewed", "expires", i.NotAfter())
-			retry = renewMinRetry
+			retry, toldCounted = renewMinRetry, false
 			// The live identity is new and the server accepts only it:
 			// from here on only the storing is retried, never the renewal.
-			if !i.storeUntilDone(ctx, certDER, key, log) {
-				return nil
+			serr := i.store(i.dir, certDER, key)
+			i.openStreams()
+			if serr != nil {
+				log.Error("the renewed certificate is in use but could not be stored; a restart would need a new install command",
+					"err", serr)
+				if !i.storeUntilDone(ctx, certDER, key, log) {
+					return nil
+				}
 			}
 			continue
 		}
+		i.openStreams()
 		if ctx.Err() != nil {
 			return nil
 		}
 		wait := retry + time.Duration(mrand.Int64N(int64(retry/2)+1))
-		log.Error("certificate renewal failed", "err", err, "retry_in", wait.Round(time.Second))
+		if streamCounted(err) {
+			wait = max(wait, renewClaimWait)
+			if !toldCounted {
+				toldCounted = true
+				log.Warn("certificate renewal refused: the server still counts a stream of this runner that ended without closing (as after a crash); trying again once it lapses",
+					"retry_in", wait.Round(time.Second))
+			}
+		} else {
+			log.Error("certificate renewal failed", "err", err, "retry_in", wait.Round(time.Second))
+		}
 		retry = min(retry*2, renewMaxRetry)
 		if !sleep(ctx, wait) {
 			return nil
 		}
 	}
+}
+
+// streamCounted reports whether a renewal was refused because a stream of
+// the runner still holds it on the server.
+func streamCounted(err error) bool {
+	st, ok := status.FromError(err)
+	return ok && st.Code() == codes.PermissionDenied && strings.Contains(st.Message(), runnerwire.RenewRefusedStreamOpen)
 }
 
 // storeUntilDone writes the renewed identity to disk, trying again with

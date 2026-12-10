@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -196,12 +197,76 @@ func (c *Client) Pull(ctx context.Context, image string) error {
 // keeps its slashes.
 var imageName = regexp.MustCompile(`^[a-z0-9./:_@-]+$`)
 
+func imagePath(image string) (string, error) {
+	if !imageName.MatchString(image) || strings.Contains(image, "..") {
+		return "", fmt.Errorf("image %q is not a plain reference", image)
+	}
+	return "/images/" + image + "/json", nil
+}
+
 // ImageExists reports whether the daemon has the image.
 func (c *Client) ImageExists(ctx context.Context, image string) (bool, error) {
-	if !imageName.MatchString(image) || strings.Contains(image, "..") {
-		return false, fmt.Errorf("image %q is not a plain reference", image)
+	p, err := imagePath(image)
+	if err != nil {
+		return false, err
 	}
-	err := c.call(ctx, "GET", "/images/"+image+"/json", nil, nil, nil)
+	err = c.call(ctx, "GET", p, nil, nil, nil)
+	if notFound(err) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// ImageVolumes are the volumes the image declares (its VOLUME lines),
+// sorted. A missing image is an error.
+func (c *Client) ImageVolumes(ctx context.Context, image string) ([]string, error) {
+	p, err := imagePath(image)
+	if err != nil {
+		return nil, err
+	}
+	var out struct {
+		Config struct{ Volumes map[string]struct{} }
+	}
+	if err := c.call(ctx, "GET", p, nil, nil, &out); err != nil {
+		return nil, err
+	}
+	vols := make([]string, 0, len(out.Config.Volumes))
+	for v := range out.Config.Volumes {
+		vols = append(vols, v)
+	}
+	slices.Sort(vols)
+	return vols, nil
+}
+
+// ContainerMounts are a container's mounts as Docker made them: a volume
+// by its name (an anonymous one included), a bind by its host path.
+func (c *Client) ContainerMounts(ctx context.Context, id string) ([]Mount, error) {
+	var out struct {
+		Mounts []struct {
+			Type, Name, Source, Destination string
+			RW                              bool
+		}
+	}
+	if err := c.call(ctx, "GET", "/containers/"+url.PathEscape(id)+"/json", nil, nil, &out); err != nil {
+		return nil, err
+	}
+	mounts := make([]Mount, 0, len(out.Mounts))
+	for _, m := range out.Mounts {
+		src := m.Source
+		if m.Type == "volume" {
+			src = m.Name
+		}
+		mounts = append(mounts, Mount{Type: m.Type, Source: src, Target: m.Destination, ReadOnly: !m.RW})
+	}
+	return mounts, nil
+}
+
+// VolumeExists reports whether the daemon has a volume of that name.
+func (c *Client) VolumeExists(ctx context.Context, name string) (bool, error) {
+	if name == "" {
+		return false, errors.New("volume name is required")
+	}
+	err := c.call(ctx, "GET", "/volumes/"+url.PathEscape(name), nil, nil, nil)
 	if notFound(err) {
 		return false, nil
 	}
@@ -250,7 +315,14 @@ func (c *Client) VolumeRemove(ctx context.Context, name string) error {
 	return err
 }
 
-// Create creates (does not start) a container and returns its id.
+// noCoreDumps is every container's core limit: 0, so a process that
+// crashes writes no memory (restored rows, a password) to the VM's disk.
+// The host's core_pattern applies in containers too; systemd-coredump
+// honours the limit.
+var noCoreDumps = []map[string]any{{"Name": "core", "Soft": 0, "Hard": 0}}
+
+// Create creates (does not start) a container and returns its id. Every
+// container gets a core limit of 0 (noCoreDumps), whatever s says.
 func (c *Client) Create(ctx context.Context, name string, s ContainerSpec) (string, error) {
 	mounts := make([]map[string]any, 0, len(s.Mounts))
 	for _, m := range s.Mounts {
@@ -260,7 +332,7 @@ func (c *Client) Create(ctx context.Context, name string, s ContainerSpec) (stri
 		"NetworkMode": s.NetworkMode, "CapDrop": s.CapDrop, "CapAdd": s.CapAdd,
 		"SecurityOpt": s.SecurityOpt, "PidsLimit": s.PidsLimit, "Tmpfs": s.Tmpfs,
 		"Memory": s.Memory, "NanoCpus": s.NanoCPUs, "Mounts": mounts,
-		"ReadonlyRootfs": s.ReadOnlyFS,
+		"ReadonlyRootfs": s.ReadOnlyFS, "Ulimits": noCoreDumps,
 	}
 	if s.Memory > 0 {
 		hc["MemorySwap"] = s.Memory // no swap beyond the memory limit

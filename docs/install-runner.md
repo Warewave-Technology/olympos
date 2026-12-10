@@ -43,6 +43,7 @@ Because of this, give the runner **a VM of its own that runs nothing else**, wit
 | **XFS data root** | **Docker's data root (`/var/lib/docker`) on an XFS filesystem mounted with `pquota`.** The disk bound of a run is XFS project quotas that Docker applies: to the run's volume (the run's disk limit) and to the database container's writable layer (`limits.rootfsBytes`, 2 GiB by default). The containers' logs are bounded too (Docker's `local` driver, 3 files of 10 MB). Any other filesystem gives no bound, and the runner refuses to start a server (`docker_no_quota`). [Set it up once](#the-docker-data-root-on-xfs-with-pquota) before you start the runner. |
 | **`overlay2` storage driver** | Docker must use the `overlay2` graph driver on that XFS data root. The containerd image store (the `containerd-snapshotter` feature, on by default in some new installs) does not support `StorageOpt size`, so every database start fails there; turn it off with `"features": {"containerd-snapshotter": false}` in `/etc/docker/daemon.json` before Docker has data. Check it with `docker info --format '{{.Driver}}'`: it must print `overlay2` ([see below](#check-the-data-root)). |
 | **Data disk** | A disk of its own for the data root, **encrypted at rest** (Azure disk encryption, LUKS or what your platform offers), with room for your largest test's disk (its estimate + 10%, at least 1 GiB; see [§1](#1-what-a-runner-is-and-what-it-holds)), plus the images, `limits.rootfsBytes` and 1 GiB. A start fails with `no_space` when the free space is less than the run's disk limit plus 1 GiB. |
+| **Core dumps** | Nothing to set: the runner starts every container with a core limit of 0, and its ClickHouse config sets ClickHouse's own `core_dump.size_limit` to 0 (ClickHouse otherwise raises its limit to 1 GiB). A core dump holds a process's memory: restored rows and the test server's admin password. The kernel's `core_pattern` applies to containers too, and on Rocky and Alma 9 it hands cores to `systemd-coredump`, which keeps them under `/var/lib/systemd/coredump` on the VM, outside any run's cleanup; it honours the limit of 0. Do not raise the limit in Docker's or the containers' settings. [Revoke and wipe](#9-revoke-and-wipe-a-runner) removes what `systemd-coredump` or `apport` (`/var/crash`) kept anyway. |
 | **`acl` package** | The runner runs `setfacl` on its run directories. The package depends on it. |
 | **`jq`** | For the setup below only: it merges the `userns-remap` setting into `/etc/docker/daemon.json` (`apt install jq`, `dnf install jq`). |
 | **Network** | Outbound only, see the table below. No inbound port. |
@@ -65,6 +66,23 @@ the runner process and the Docker daemon.
 
 On the Olympos side nothing opens for the runner: it uses the port agents already use. If you set a **source
 CIDR** for the runner (below), the gateway accepts its certificate only from that range.
+
+The source CIDR and the alert for a second connection from another host use **the address the gateway sees**,
+which is not always the VM's. The server chart's gateway Service is a `LoadBalancer` with
+`gatewayService.externalTrafficPolicy: Cluster` by default, and Kubernetes then usually replaces the runner's
+address with a node's: a source CIDR of the VM's subnet refuses the runner, one of the nodes admits any host,
+and a copy of the runner's identity that comes in through the same node as the runner counts as the runner's
+own host (refused, but only logged). With a source CIDR, set the gateway Service to keep the client's address:
+
+```yaml
+gatewayService:
+  externalTrafficPolicy: Local
+```
+
+With `Local` a node forwards only to a server pod on that node, and the load balancer's health check leaves out
+the nodes without one. Before you set the range, check what the gateway sees: an online runner's status on
+*Settings › Restore runners* says *from* that address. A proxy or load balancer outside Kubernetes that ends the
+TCP connection replaces the address too: the gateway then sees the proxy's.
 
 ### The Docker data root on XFS with `pquota`
 
@@ -140,8 +158,11 @@ test that could not finish (no image and no registry, no Docker) is tried again 
 passes, the runner refuses to start a server (`docker_no_quota`).
 
 **A volume name is never reused.** Docker applies a project quota when a volume is first mounted and keeps
-track of it by name, so a name that was used before silently gets no quota. The runner names each run's volume
-`olympos-test-<run id>` (run ids are UUIDs), and you should not create volumes by that name yourself.
+track of it by name, so a name that was used before silently gets no quota. The runner names each start's volume
+itself, `olympos-test-<run id>-<16 random hex digits>` (run ids are UUIDs; a test that goes back to the queue starts
+again under the same run id and gets a new name), and records the name in the run's directory, so that a restarted
+runner still finds the volume to remove it. It never makes a volume whose name Docker already has: that start fails
+(`internal`). Do not create volumes by those names yourself.
 
 ## 3. Add the runner in Olympos
 
@@ -174,7 +195,7 @@ later; [the API description](openapi.yaml) lists the fields):
 
 | Field | Meaning |
 |---|---|
-| `source_cidr` | The runner's certificate is accepted only from this network (for example the VM's subnet). Enrolling from elsewhere is refused. Changing it drops the runner's stream within about one ping (15 seconds), and the runner reconnects through the new check. |
+| `source_cidr` | The runner's certificate is accepted only from this network (for example the VM's subnet), matched against the address the gateway sees: behind the server chart's `LoadBalancer`, set `gatewayService.externalTrafficPolicy: Local` first ([Network](#network)). Enrolling from elsewhere is refused. Changing it drops the runner's stream within about one ping (15 seconds), and the runner reconnects through the new check. |
 | `cap_disk_bytes` | The most disk Olympos books on this runner for its tests, below what the VM has free. A test whose disk does not fit waits for another runner, or fails as *did not start* after `restoreTests.startWindow`. |
 | `cap_memory_bytes` | The most memory one test server gets on this runner, below half the VM's. |
 
@@ -294,10 +315,23 @@ version and Docker version, its CPUs, memory and free disk, and the tests it is 
 | `oom_killed` | The kernel killed a restore server for memory. A server gets half the VM's memory divided by `restoreTests.perRunner`, at most 8 GiB and within the runner's memory cap. |
 | `container_exited` | A restore server's container stopped for another reason. |
 | `image_pull` | The VM cannot pull the image within 10 minutes: check the network rules for the registry. |
+| `image_unsupported` | The image declares a volume (`VOLUME`) other than exactly the path where the runner mounts the test's disk (one under it counts too), so its data would go to a volume with no size limit. The log line names the volume. Approve an image that keeps its data at that path ([Images](#7-images)). |
 | **Offline** | No traffic for 60 seconds. `restore_runner.offline` is sent when it lasts `restoreRunners.offlineAlertAfter`. |
-| A warning that the runner *connected twice* | A second connection with the runner's identity came from another host. See [Security model](security-model.md#restore-runners-production-data-on-a-vm-with-docker); if you did not start a second copy, revoke the runner. |
+| A warning that the runner's *identity was used elsewhere* (`restore_runner.duplicate_connection`) | A connection or renewal with the runner's identity was refused: a second connection from another host, a renewal while the runner was connected, or a superseded certificate (a copy renewed while the runner was offline and then connected, or the runner renewed before the copy did; or the VM was restored from a snapshot older than its last renewal). See [Security model](security-model.md#restore-runners-production-data-on-a-vm-with-docker). If you did not start a second copy, revoke the runner and add it again. |
 
-The runner's certificate renews itself at two thirds of its life, with the next one taking over at once.
+The runner's certificate renews itself at two thirds of its life, with the next one taking over at once. Olympos
+refuses a renewal while a connection of the runner is open, so the runner closes its connection, renews, stores
+the new certificate and connects again: it is offline for a moment, which sends nothing. A copy of its identity
+file therefore can renew only while the runner is not connected. The runner's certificate is then the previous
+one, which may only renew: Olympos refuses its connections and logs them, without an alert. The alert,
+`restore_runner.duplicate_connection`, follows once the copy connects: the runner's certificate is then
+superseded, and its next connection or renewal is refused and alerted. If the runner's own renewal comes first
+(at two thirds of its certificate's life), it silently supersedes the copy's certificate instead, and the copy's
+next use is refused and alerted. Until then the runner stays out, and `restore_runner.offline` is sent after
+`restoreRunners.offlineAlertAfter`. The runner does not renew in the first 40 seconds
+after it starts: a connection of a runner that crashed counts until then. Do not restore the VM from a snapshot
+older than its last renewal: its certificate is then superseded, refused and alerted, and the runner must be
+added again.
 
 ## 7. Images
 
@@ -317,6 +351,17 @@ For another version, or your own build (PostGIS, a locale, a private mirror), an
 version, for ClickHouse the release line such as `25.8`), the image by digest and a label. A test of that line
 may then use it. Approving an image lets the runner pull and run it with production data, so approve only
 images you built or reviewed. Remove an approval with **Remove**.
+
+**Where an image keeps its data.** The runner mounts the test's disk, the volume with its size limit, at
+`/var/lib/postgresql/data` for PostgreSQL (and sets `PGDATA` to it) and at `/var/lib/clickhouse` for ClickHouse.
+An approved image must keep its data there and declare no volume (`VOLUME` in its Dockerfile) other than exactly
+that path. Docker skips a declared volume only when a mount has that very path, and gives every other one, one
+under the path too (`/var/lib/postgresql/data/pg_wal`), an anonymous volume with no size limit. Before it makes the
+volume, the runner reads the volumes the image declares and refuses such an image with `image_unsupported`; after
+it creates the database container, it checks that the container mounts no volume but the test's, and refuses the
+start the same way if it does. Its log names the volume. Olympos's own images declare exactly that path. PostgreSQL 18's official image declares `/var/lib/postgresql` and is refused,
+and so is an image built `FROM` it, which inherits the declaration: for PostgreSQL 18, build an image that does
+not declare it.
 
 The first pull of an image takes time; a pull that does not finish in 10 minutes fails the start with
 `image_pull`. Pull the images on the VM beforehand to avoid it
@@ -364,13 +409,20 @@ sudo docker ps -aq --filter label=olympos.run | xargs -r sudo docker rm -f -v
 sudo docker volume ls -q --filter label=olympos.run | xargs -r sudo docker volume rm
 # 3. Remove the runs' directories (or the dataDir of runner.yaml): each test server's password and settings.
 sudo find /var/lib/olympos-runner/runs -mindepth 1 -delete
+# 4. Remove the host's core dumps and crash reports, which hold the memory of a process that crashed.
+for d in /var/lib/systemd/coredump /var/crash; do if [ -d "$d" ]; then sudo find "$d" -mindepth 1 -delete; fi; done
 ```
+
+Step 4 empties the two directories and keeps them; a directory that does not exist is skipped. The runner gives
+its containers no core dumps ([Prerequisites](#2-prerequisites)), so they should hold nothing of a test; the step
+is there in case something raised that limit. It also removes the core dumps of the VM's other processes.
 
 Better: delete the VM and its disk. That is the only way to be sure of what was on the disk.
 
 Then **Delete** removes the revoked runner from the list. Its name can be used again. To replace a runner whose
 certificate expired, revoke and delete it and add it again: a new install command is only for runners that are
-still pending.
+still pending. Wipe the VM (above) before you add a deleted runner again: the new runner removes what the old
+one left, but Olympos no longer knows those runs, and nothing records that they are gone.
 
 A revoke reaches every server instance within about one ping (15 seconds): the instance that holds the runner's
 stream drops it at the runner's next message, and the revoked certificate can neither open a new stream nor be

@@ -622,3 +622,73 @@ func TestServerAuthMode(t *testing.T) {
 		t.Fatalf("unknown mode must fail: %v", err)
 	}
 }
+
+// Finding 6 of the v0.7 security review: a restore runner's source CIDR and
+// the duplicate-connection alert match the address the gateway sees. Behind
+// a LoadBalancer with externalTrafficPolicy Cluster that is a node's address,
+// so the policy is a value: Cluster by default (unchanged), Local to keep the
+// client's address. Kubernetes accepts the field only on LoadBalancer and
+// NodePort Services.
+func TestServerGatewayExternalTrafficPolicy(t *testing.T) {
+	policy := func(docs []map[string]any) any {
+		svc := find(docs, "Service", "o-gateway")
+		if svc == nil {
+			t.Fatal("no Service o-gateway")
+		}
+		return svc["spec"].(map[string]any)["externalTrafficPolicy"]
+	}
+	docs, err := renderServer(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := policy(docs); p != "Cluster" {
+		t.Errorf("default: want externalTrafficPolicy Cluster, got %v", p)
+	}
+	for _, typ := range []string{"LoadBalancer", "NodePort"} {
+		docs, err = renderServer(t, "--set", "gatewayService.type="+typ, "--set", "gatewayService.externalTrafficPolicy=Local")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p := policy(docs); p != "Local" {
+			t.Errorf("%s with Local: got %v", typ, p)
+		}
+	}
+	docs, err = renderServer(t, "--set", "gatewayService.type=ClusterIP")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := policy(docs); p != nil {
+		t.Errorf("ClusterIP: the field must not be rendered, got %v", p)
+	}
+	if _, err := renderServer(t, "--set", "gatewayService.type=ClusterIP", "--set", "gatewayService.externalTrafficPolicy=Local"); err == nil ||
+		!strings.Contains(err.Error(), "needs gatewayService.type LoadBalancer or NodePort") {
+		t.Errorf("Local on ClusterIP must fail: %v", err)
+	}
+	if _, err := renderServer(t, "--set", "gatewayService.externalTrafficPolicy=local"); err == nil ||
+		!strings.Contains(err.Error(), "must be Cluster or Local") {
+		t.Errorf("an unknown policy must fail: %v", err)
+	}
+}
+
+// A stop takes up to about 45 seconds (20 s of HTTP shutdown, then 15 + 6 +
+// 4 s): the pod gets 60 s, like the systemd unit's TimeoutStopSec, not
+// Kubernetes' default of 30.
+func TestServerTerminationGracePeriod(t *testing.T) {
+	grace := func(extra ...string) any {
+		t.Helper()
+		docs, err := renderServer(t, extra...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		spec, _ := find(docs, "Deployment", "o")["spec"].(map[string]any)
+		tpl, _ := spec["template"].(map[string]any)
+		pod, _ := tpl["spec"].(map[string]any)
+		return pod["terminationGracePeriodSeconds"]
+	}
+	if g := grace(); g != float64(60) && g != int64(60) && g != 60 {
+		t.Fatalf("terminationGracePeriodSeconds: %v, want 60", g)
+	}
+	if g := grace("--set", "terminationGracePeriodSeconds=90"); g != float64(90) && g != int64(90) && g != 90 {
+		t.Fatalf("terminationGracePeriodSeconds with a value: %v, want 90", g)
+	}
+}

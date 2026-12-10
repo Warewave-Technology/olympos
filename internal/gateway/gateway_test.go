@@ -35,6 +35,7 @@ type env struct {
 	gw   *gateway.Gateway
 	addr string
 	ca   *pki.CA
+	srv  *grpc.Server
 }
 
 func start(t *testing.T) *env {
@@ -53,7 +54,7 @@ func start(t *testing.T) *env {
 	}
 	go func() { _ = srv.Serve(l) }()
 	t.Cleanup(srv.Stop)
-	return &env{gw: gw, addr: l.Addr().String(), ca: ca}
+	return &env{gw: gw, addr: l.Addr().String(), ca: ca, srv: srv}
 }
 
 func (e *env) newCluster(t *testing.T) (uuid.UUID, string) {
@@ -493,5 +494,55 @@ func TestInventoryGenerations(t *testing.T) {
 	}
 	if n := len(resyncs); n != 2 {
 		t.Fatalf("resync requests: %d, want 2 (before the first snapshot, then the gap)", n)
+	}
+}
+
+// A stop ends every agent stream; that is not the agent's disconnect, so
+// its Disconnected hook (a flapping count, an event) does not run. An agent
+// that disconnects while the server is not stopping still gets the hook.
+func TestStopDoesNotRunDisconnectedHook(t *testing.T) {
+	e := start(t)
+	disconnected := make(chan uuid.UUID, 4)
+	e.gw.Hooks.Disconnected = func(id uuid.UUID) { disconnected <- id }
+	connect := func() (uuid.UUID, context.CancelFunc) {
+		id, token := e.newCluster(t)
+		cert, _, err := enroll(t, e.dial(t, nil), token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		fakeAgent(t, ctx, e.dial(t, cert), id.String(), "x")
+		waitConnected(t, e.gw, id)
+		return id, cancel
+	}
+
+	id1, cancel1 := connect()
+	cancel1()
+	select {
+	case got := <-disconnected:
+		if got != id1 {
+			t.Fatalf("hook for %s, want %s", got, id1)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("an agent that disconnected did not get its Disconnected hook")
+	}
+
+	id2, cancel2 := connect()
+	defer cancel2()
+	if err := e.gw.EndRunnerStreams(context.Background()); err != nil { // the first step of a stop
+		t.Fatal(err)
+	}
+	e.srv.Stop()
+	deadline := time.Now().Add(3 * time.Second)
+	for e.gw.Connected(id2) && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if e.gw.Connected(id2) {
+		t.Fatal("the agent's session did not end with the server")
+	}
+	select {
+	case got := <-disconnected:
+		t.Fatalf("Disconnected ran for %s during a stop", got)
+	case <-time.After(300 * time.Millisecond):
 	}
 }

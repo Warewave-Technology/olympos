@@ -683,9 +683,10 @@ func TestServerFailedCode(t *testing.T) {
 
 // A server that stops while it starts, out of disk or memory, fails the
 // test with the same sentences as one that stops after it was ready, not
-// the runner's code.
+// the runner's code. An image the runner refuses because it declares a
+// volume outside the test's disk says what to approve instead.
 func TestServerFailedWhileStarting(t *testing.T) {
-	for _, code := range []string{"disk_full", "oom_killed"} {
+	for _, code := range []string{"disk_full", "oom_killed", "image_unsupported"} {
 		t.Run(code, func(t *testing.T) {
 			e := newWorkerEnv(t)
 			e.backupOf([]byte("pg-dump-bytes"), "", "shop")
@@ -696,9 +697,13 @@ func TestServerFailedWhileStarting(t *testing.T) {
 			}
 			want := "The test server ran out of disk: it had " + backup.HumanBytes(l.GetDiskBytes()) +
 				", the backup's size × 4 plus 10% (at least 1 GiB). This backup restores larger than Olympos estimates."
-			if code == "oom_killed" {
+			switch code {
+			case "oom_killed":
 				want = fmt.Sprintf("The test server ran out of memory: it had %s, half the runner's memory divided by restoreTests.perRunner "+
 					"(at most 8 GiB, within cap_memory_bytes).", backup.HumanBytes(l.GetMemoryBytes()))
+			case "image_unsupported":
+				want = "The image declares a volume outside the test's disk, where the restore would have no disk limit (the runner's log " +
+					"names it): approve an image that keeps its data at /var/lib/postgresql/data (Settings › Restore runners)."
 			}
 			run := e.queue()
 			e.claimAndRun(run)
@@ -709,6 +714,21 @@ func TestServerFailedWhileStarting(t *testing.T) {
 				t.Fatal("restored after the server failed")
 			}
 		})
+	}
+}
+
+// image_unsupported names where the engine's data must be: the path the
+// runner mounts the test's disk at.
+func TestImageUnsupportedSentence(t *testing.T) {
+	for engine, path := range map[string]string{"postgresql": "/var/lib/postgresql/data", "clickhouse": "/var/lib/clickhouse"} {
+		want := "The image declares a volume outside the test's disk, where the restore would have no disk limit (the runner's log " +
+			"names it): approve an image that keeps its data at " + path + " (Settings › Restore runners)."
+		if got := stoppedSentence("image_unsupported", &testRun{engine: engine}); got != want {
+			t.Errorf("%s: %q, want %q", engine, got, want)
+		}
+	}
+	if got := stoppedSentence("image_pull", &testRun{engine: "postgresql"}); got != "" {
+		t.Errorf("image_pull: %q", got)
 	}
 }
 
@@ -734,8 +754,12 @@ func TestPartlyTested(t *testing.T) {
 	run := e.queue()
 	e.claimAndRun(run)
 	st, _, msg, partly := e.status(run)
-	if st != "succeeded" || !partly || !strings.Contains(msg, "postgis.control") {
+	if st != "succeeded" || !partly || !strings.Contains(msg, "the image lacks") {
 		t.Fatalf("%s partly=%v %q", st, partly, msg)
+	}
+	// The reason is Olympos's sentence; the control file is in the result.
+	if res := e.resultOf(run); len(res.Items) != 1 || !strings.Contains(res.Items[0].Error, "postgis.control") {
+		t.Fatalf("items %+v", res.Items)
 	}
 	if len(e.engine.checks) != 1 {
 		t.Fatalf("the checks did not run on what was restored: %v", e.engine.checks)
@@ -1312,7 +1336,7 @@ func TestCleanupRetried(t *testing.T) {
 	ctx := context.Background()
 	run := e.testRun(e.job, "failed", &e.runner, gib)
 	e.exec(`UPDATE restore_test_runs SET cleanup_state = 'pending', finished_at = now() WHERE id = $1`, run)
-	if _, err := pickRunner(ctx, e.db, e.runners, gib, 1); !errors.Is(err, ErrNoRunner) {
+	if _, err := pickRunner(ctx, e.db, e.runners, gib, 1, nil); !errors.Is(err, ErrNoRunner) {
 		t.Fatalf("a runner with a pending cleanup was picked: %v", err)
 	}
 	if err := e.w.RetryCleanups(ctx); err != nil {
@@ -1331,7 +1355,7 @@ func TestCleanupRetried(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if r, err := pickRunner(ctx, e.db, e.runners, gib, 1); err != nil || r.ID != e.runner {
+	if r, err := pickRunner(ctx, e.db, e.runners, gib, 1, nil); err != nil || r.ID != e.runner {
 		t.Fatalf("not picked again: %v %v", r, err)
 	}
 	// Throttled: another pending cleanup on the same run is not sent again
@@ -1592,7 +1616,7 @@ func TestNotTestableAsSuperuser(t *testing.T) {
 	run := e.queue()
 	e.claimAndRun(run)
 	st, _, reason, partly := e.status(run)
-	if st != "succeeded" || !partly || !strings.Contains(reason, "postgis") {
+	if st != "succeeded" || !partly || !strings.Contains(reason, "as_superuser") {
 		t.Fatalf("%s %v %q", st, partly, reason)
 	}
 	var res backup.RestoreResult
@@ -1601,6 +1625,10 @@ func TestNotTestableAsSuperuser(t *testing.T) {
 	_ = json.Unmarshal(raw, &res)
 	if !strings.Contains(strings.Join(res.Notes, " "), "as_superuser") {
 		t.Fatalf("notes %v", res.Notes)
+	}
+	// The reason is Olympos's sentence; the extension is in the result.
+	if len(res.Items) != 1 || !strings.Contains(res.Items[0].Error, "postgis") {
+		t.Fatalf("items %+v", res.Items)
 	}
 }
 

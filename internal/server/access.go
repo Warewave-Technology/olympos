@@ -357,6 +357,9 @@ func (s *Server) handleActivity(w http.ResponseWriter, r *http.Request) {
 		}
 		f.ClusterIDs = ids
 	}
+	// The runners' rows are for those who may see the runners: admins of
+	// scope all, as Settings › Restore runners (restorerunner.admin).
+	f.NoRunners = !subj.CanGlobal(authz.PermAdmin)
 	es, err := activity.List(r.Context(), s.DB, f)
 	if err != nil {
 		httpx.Internal(w, r, s.Log, err)

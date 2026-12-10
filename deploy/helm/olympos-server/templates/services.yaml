@@ -24,6 +24,15 @@ metadata:
   {{- end }}
 spec:
   type: {{ .Values.gatewayService.type }}
+  {{- $policy := .Values.gatewayService.externalTrafficPolicy | default "Cluster" }}
+  {{- if not (has $policy (list "Cluster" "Local")) }}
+  {{- fail (printf "gatewayService.externalTrafficPolicy must be Cluster or Local, not %q" $policy) }}
+  {{- end }}
+  {{- if has .Values.gatewayService.type (list "LoadBalancer" "NodePort") }}
+  externalTrafficPolicy: {{ $policy }}
+  {{- else if eq $policy "Local" }}
+  {{- fail "gatewayService.externalTrafficPolicy Local needs gatewayService.type LoadBalancer or NodePort" }}
+  {{- end }}
   selector: {{- include "olympos-server.selector" . | nindent 4 }}
   ports:
   - name: gateway

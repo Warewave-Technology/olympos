@@ -54,6 +54,22 @@ INSERT INTO notification_routes (event_type, channel_id)
   ON CONFLICT (event_type, channel_id) DO NOTHING;
 
 -- +goose Down
+-- A run whose test server may still hold production data on a runner (a
+-- cleanup pending or abandoned, a test starting or running) is the only
+-- record of that data: down is refused while one exists (security review
+-- v0.7, finding 12).
+-- +goose StatementBegin
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM restore_test_runs
+             WHERE cleanup_state IN ('pending', 'abandoned') OR status IN ('starting', 'running')) THEN
+    RAISE EXCEPTION 'cannot migrate down: restore test servers may still hold production data on a runner, and down would drop '
+      'that record. First let running tests end and pending cleanups finish, wipe or destroy the VM of each abandoned cleanup '
+      '(docs/install-runner.md, Revoke and wipe a runner), then delete those restore_test_runs rows';
+  END IF;
+END
+$$;
+-- +goose StatementEnd
 DELETE FROM notification_routes WHERE event_type LIKE 'restore_test.%';
 DROP INDEX restore_test_runs_job;
 DROP TABLE restore_test_runs;

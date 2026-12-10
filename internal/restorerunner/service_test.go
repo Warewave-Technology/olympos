@@ -16,6 +16,7 @@ import (
 	"github.com/Warewave-Technology/olympos/internal/notify"
 	"github.com/Warewave-Technology/olympos/internal/pki"
 	"github.com/Warewave-Technology/olympos/internal/restorerunner"
+	"github.com/Warewave-Technology/olympos/internal/runnerwire"
 	"github.com/Warewave-Technology/olympos/internal/store"
 	"github.com/Warewave-Technology/olympos/internal/testutil"
 )
@@ -284,9 +285,10 @@ func TestCheckOfflineWaitsAfterStart(t *testing.T) {
 	}
 }
 
-// Two duplicates from another host within 30 minutes give one event; a
-// refusal from the host of the stream that holds the claim (a runner
-// reconnecting after a renewal) gives none; after 30 minutes another.
+// Two duplicates from another host within 30 minutes give one event and
+// one activity row; a refusal from the host of the stream that holds the
+// claim (a runner reconnecting after a renewal) gives none; after 30
+// minutes another.
 func TestDuplicateConnectionEventThrottled(t *testing.T) {
 	e := newSvcEnv(t)
 	ctx := context.Background()
@@ -296,8 +298,8 @@ func TestDuplicateConnectionEventThrottled(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	h.Duplicate(ctx, id, "203.0.113.9:5000", "10.0.0.5:40000")
-	h.Duplicate(ctx, id, "203.0.113.9:5001", "")
+	h.Duplicate(ctx, id, gateway.RefusedSecondStream, "203.0.113.9:5000", "10.0.0.5:40000")
+	h.Duplicate(ctx, id, gateway.RefusedSecondStream, "203.0.113.9:5001", "")
 	if n := e.events(notify.RestoreRunnerDuplicate); n != 1 {
 		t.Fatalf("%d duplicate events, want 1", n)
 	}
@@ -313,18 +315,123 @@ func TestDuplicateConnectionEventThrottled(t *testing.T) {
 
 	e.exec(`UPDATE restore_runners SET duplicate_alerted_at = NULL WHERE id = $1`, id)
 	// The same host as the stream's (existingPeer "" reads it from the row).
-	h.Duplicate(ctx, id, "10.0.0.5:40100", "")
-	h.Duplicate(ctx, id, "10.0.0.5:40101", "10.0.0.5:40000")
+	h.Duplicate(ctx, id, gateway.RefusedSecondStream, "10.0.0.5:40100", "")
+	h.Duplicate(ctx, id, gateway.RefusedSecondStream, "10.0.0.5:40101", "10.0.0.5:40000")
 	if n := e.events(notify.RestoreRunnerDuplicate); n != 1 {
 		t.Fatalf("same host: %d duplicate events, want 1", n)
 	}
 
 	e.exec(`UPDATE restore_runners SET duplicate_alerted_at = now() - interval '31 minutes' WHERE id = $1`, id)
-	h.Duplicate(ctx, id, "203.0.113.9:5002", "")
+	h.Duplicate(ctx, id, gateway.RefusedSecondStream, "203.0.113.9:5002", "")
 	if n := e.events(notify.RestoreRunnerDuplicate); n != 2 {
 		t.Fatalf("after 30 minutes: %d duplicate events, want 2", n)
 	}
-	if n := e.str(`SELECT count(*)::text FROM activity_log WHERE action = 'restore_runner.duplicate_connection' AND object_id = $1`, id.String()); n != "3" {
-		t.Fatalf("duplicate activity %s, want 3 (one per refusal from another host)", n)
+	// The second refusal within 30 minutes wrote no row; the event after
+	// 30 minutes brought its own.
+	if n := e.str(`SELECT count(*)::text FROM activity_log WHERE action = 'restore_runner.duplicate_connection' AND object_id = $1`, id.String()); n != "2" {
+		t.Fatalf("duplicate activity %s, want 2 (one per kind and 30 minutes, and one with each event)", n)
+	}
+}
+
+// While a stream holds the runner's claim, on any replica, no renewal is
+// accepted; without a fresh claim, one is.
+func TestRenewingRefusedWhileTheClaimIsHeld(t *testing.T) {
+	e := newSvcEnv(t)
+	ctx := context.Background()
+	_, a := e.service("replica-a")
+	_, b := e.service("replica-b")
+	id := e.runner("r1", "pending")
+	if err := a.Connected(ctx, id, hello(), "10.0.0.5:40000"); err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []*gateway.RunnerHooks{a, b} {
+		if err := h.Renewing(ctx, id); !errors.Is(err, gateway.ErrRunnerAlreadyConnected) {
+			t.Fatalf("renewal while the stream holds the runner: %v", err)
+		}
+	}
+	e.exec(`UPDATE restore_runners SET stream_seen_at = now() - interval '40 seconds' WHERE id = $1`, id)
+	if err := b.Renewing(ctx, id); err != nil {
+		t.Fatalf("renewal with a stale claim: %v", err)
+	}
+	e.exec(`UPDATE restore_runners SET stream_replica = NULL, stream_seen_at = NULL WHERE id = $1`, id)
+	if err := b.Renewing(ctx, id); err != nil {
+		t.Fatalf("renewal with the claim released: %v", err)
+	}
+	if err := b.Renewing(ctx, uuid.New()); err != nil {
+		t.Fatalf("renewal of a deleted runner (refused by the gateway's update): %v", err)
+	}
+}
+
+// A stream's end releases its own claim only: this replica's, with its
+// peer.
+func TestDisconnectedReleasesOnlyItsOwnClaim(t *testing.T) {
+	e := newSvcEnv(t)
+	ctx := context.Background()
+	_, a := e.service("replica-a")
+	_, b := e.service("replica-b")
+	id := e.runner("r1", "pending")
+	if err := a.Connected(ctx, id, hello(), "10.0.0.5:40000"); err != nil {
+		t.Fatal(err)
+	}
+	claim := func() string {
+		return e.str(`SELECT COALESCE(stream_replica || '|' || stream_peer || '|' || (stream_seen_at IS NOT NULL)::text, '') FROM restore_runners WHERE id = $1`, id)
+	}
+	b.Disconnected(ctx, id, "10.0.0.5:40000")
+	a.Disconnected(ctx, id, "10.0.0.5:40001")
+	if c := claim(); c != "replica-a|10.0.0.5:40000|true" {
+		t.Fatalf("claim %q after another replica's and another stream's end, want it kept", c)
+	}
+	a.Disconnected(ctx, id, "10.0.0.5:40000")
+	if c := claim(); c != "" {
+		t.Fatalf("claim %q after its stream's end, want none", c)
+	}
+	if got := e.str(`SELECT status FROM restore_runners WHERE id = $1`, id); got != "online" {
+		t.Fatalf("status %s: the offline check decides, after OfflineAfter", got)
+	}
+	if err := a.Renewing(ctx, id); err != nil {
+		t.Fatalf("renewal after the stream's end: %v", err)
+	}
+}
+
+// The runner waits as long as the server's claim lasts.
+func TestClaimLapseMatchesTheRunner(t *testing.T) {
+	if restorerunner.ClaimStaleAfter != runnerwire.ClaimLapse {
+		t.Fatalf("ClaimStaleAfter %v, the runner waits %v", restorerunner.ClaimStaleAfter, runnerwire.ClaimLapse)
+	}
+}
+
+// A refused renewal and a superseded certificate are recorded and alerted
+// even from the stream's host: the runner does neither in normal
+// operation. They share the second stream's throttle.
+func TestDuplicateRenewalAndSupersededAlert(t *testing.T) {
+	e := newSvcEnv(t)
+	ctx := context.Background()
+	_, h := e.service("replica-a")
+	id := e.runner("r1", "pending")
+	if err := h.Connected(ctx, id, hello(), "10.0.0.5:40000"); err != nil {
+		t.Fatal(err)
+	}
+	h.Duplicate(ctx, id, gateway.RefusedSuperseded, "10.0.0.5:40100", "")
+	if n := e.events(notify.RestoreRunnerDuplicate); n != 1 {
+		t.Fatalf("%d duplicate events, want 1", n)
+	}
+	var payload string
+	if err := e.db.QueryRow(ctx, `SELECT payload::text FROM outbox WHERE event_type = $1`, notify.RestoreRunnerDuplicate).Scan(&payload); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"r1", "a superseded certificate", "10.0.0.5:40100", "10.0.0.5:40000"} {
+		if !strings.Contains(payload, want) {
+			t.Errorf("payload %s lacks %q", payload, want)
+		}
+	}
+	h.Duplicate(ctx, id, gateway.RefusedRenewal, "203.0.113.9:5000", "")
+	h.Duplicate(ctx, id, gateway.RefusedSecondStream, "203.0.113.9:5001", "")
+	if n := e.events(notify.RestoreRunnerDuplicate); n != 1 {
+		t.Fatalf("throttled: %d duplicate events, want 1", n)
+	}
+	got := e.str(`SELECT string_agg(details->>'refused', ',' ORDER BY at) FROM activity_log
+		WHERE action = 'restore_runner.duplicate_connection' AND object_id = $1`, id.String())
+	if got != "superseded_certificate,renewal,second_stream" {
+		t.Fatalf("activity rows %q", got)
 	}
 }

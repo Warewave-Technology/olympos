@@ -591,8 +591,21 @@ CREATE TABLE public.kept (id int); INSERT INTO public.kept SELECT generate_serie
 		// already (step 1); the data dir is this test's, and this test's
 		// user owns it and may use Docker, so it runs them without sudo.
 		// (The documented form, with sudo, as an admin who does not own
-		// the directory, was checked by hand: see wipeCommands.)
-		for _, c := range wipeCommands(t, filepath.Join(l.dir, "runs")) {
+		// the directory, was checked by hand: see wipeCommands.) The host's
+		// crash directories are this test's too: one holds a core dump
+		// and a crash report, the other does not exist, which the wipe
+		// must not fail on.
+		coredump, crash := filepath.Join(l.dir, "coredump"), filepath.Join(l.dir, "crash")
+		if err := os.MkdirAll(filepath.Join(coredump, "sub"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range []string{"core.postgres.999.zst", "sub/report.crash"} {
+			if err := os.WriteFile(filepath.Join(coredump, f), []byte("memory"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, c := range wipeCommands(t, map[string]string{"/var/lib/olympos-runner/runs": filepath.Join(l.dir, "runs"),
+			"/var/lib/systemd/coredump": coredump, "/var/crash": crash}) {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 			out, err := exec.CommandContext(ctx, "sh", "-c", c).CombinedOutput()
 			cancel()
@@ -608,6 +621,12 @@ CREATE TABLE public.kept (id int); INSERT INTO public.kept SELECT generate_serie
 		}
 		if _, err := os.Stat(filepath.Join(l.dir, "runs", id.String())); err == nil {
 			t.Errorf("run directory of %s left after the wipe", id)
+		}
+		if left, err := os.ReadDir(coredump); err != nil || len(left) != 0 {
+			t.Errorf("core dumps left after the wipe (%v): %v", err, left)
+		}
+		if _, err := os.Stat(crash); err == nil {
+			t.Error("the wipe made a crash directory")
 		}
 
 		// A new runner, for what follows: the revoked one is deleted, so
@@ -689,11 +708,12 @@ CREATE VIEW nat.v AS SELECT id FROM nat.r;
 )
 
 // wipeCommands are the commands of the wipe in docs/install-runner.md
-// section 9 (its bash block, but the service's stop), for the data dir
-// dataDir and without sudo. The guide's own form was checked by hand on the
-// lab VM, as an admin that is not the runner's user and has no Docker
-// access of its own, on a runs directory of mode 0750.
-func wipeCommands(t *testing.T, dataDir string) []string {
+// section 9 (its bash block, but the service's stop), with the paths of
+// paths (the data dir and the host's crash directories) replaced and
+// without sudo. The guide's own form was checked by hand on the lab VM, as
+// an admin that is not the runner's user and has no Docker access of its
+// own, on a runs directory of mode 0750.
+func wipeCommands(t *testing.T, paths map[string]string) []string {
 	t.Helper()
 	b, err := os.ReadFile("../../docs/install-runner.md")
 	if err != nil {
@@ -718,10 +738,18 @@ func wipeCommands(t *testing.T, dataDir string) []string {
 			continue
 		}
 		line = strings.ReplaceAll(line, "sudo ", "")
-		out = append(out, strings.ReplaceAll(line, "/var/lib/olympos-runner/runs", dataDir))
+		for from, to := range paths {
+			line = strings.ReplaceAll(line, from, to)
+		}
+		out = append(out, line)
 	}
-	if len(out) != 3 || !strings.Contains(out[2], dataDir) {
+	if len(out) != 4 {
 		t.Fatalf("section 9's commands: %q", out)
+	}
+	for from, to := range paths {
+		if !slices.ContainsFunc(out, func(c string) bool { return strings.Contains(c, to) }) || strings.Contains(strings.Join(out, "\n"), from) {
+			t.Fatalf("section 9's commands do not use %s: %q", from, out)
+		}
 	}
 	return out
 }
@@ -909,7 +937,7 @@ func newLab(t *testing.T) *lab {
 	l.enroll(l.gatewayAddr, l.ingestPort)
 	t.Cleanup(func() {
 		l.stopRunner()
-		cleanupRuns(l.runnerID.String(), filepath.Join(l.dir, "runs"))
+		cleanupRuns(l.runnerID.String())
 	})
 	l.startRunner()
 	r := waitRunnerView(t, l.admin, l.runnerID, 10*time.Minute, func(r restorerunner.Runner) bool { return r.Status == "online" && r.QuotaOK })
@@ -1265,8 +1293,8 @@ func (l *lab) wantRemoved(t *testing.T, run restore.TestRun) {
 	if out := dockerOut(t, "ps", "-aq", "--filter", "label=olympos.run="+run.ID.String()); out != "" {
 		t.Errorf("containers of run %s left: %s", run.ID, out)
 	}
-	if err := exec.Command("docker", "volume", "inspect", docker.VolumeName(run.ID.String())).Run(); err == nil {
-		t.Errorf("volume of run %s left", run.ID)
+	if out := dockerOut(t, "volume", "ls", "-q", "--filter", "label=olympos.run="+run.ID.String()); out != "" {
+		t.Errorf("volumes of run %s left: %s", run.ID, out)
 	}
 	if _, err := os.Stat(filepath.Join(l.dir, "runs", run.ID.String())); err == nil {
 		t.Errorf("run directory of %s left", run.ID)
@@ -1966,16 +1994,14 @@ func shortDir(t *testing.T) string {
 }
 
 // cleanupRuns removes whatever a failed test left of the runner's runs.
-func cleanupRuns(runnerID, dataDir string) {
+func cleanupRuns(runnerID string) {
 	out, _ := exec.Command("docker", "ps", "-aq", "--filter", "label=olympos.runner="+runnerID).Output()
 	for _, id := range strings.Fields(string(out)) {
 		_ = exec.Command("docker", "rm", "-f", "-v", id).Run()
 	}
-	entries, _ := os.ReadDir(dataDir)
-	for _, d := range entries {
-		if _, err := uuid.Parse(d.Name()); err == nil {
-			_ = exec.Command("docker", "volume", "rm", "-f", docker.VolumeName(d.Name())).Run()
-		}
+	out, _ = exec.Command("docker", "volume", "ls", "-q", "--filter", "label=olympos.runner="+runnerID).Output()
+	for _, v := range strings.Fields(string(out)) {
+		_ = exec.Command("docker", "volume", "rm", "-f", v).Run()
 	}
 }
 

@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/Warewave-Technology/olympos/internal/authz"
+	"github.com/Warewave-Technology/olympos/internal/restore"
 	"github.com/Warewave-Technology/olympos/internal/store"
 )
 
@@ -556,7 +557,9 @@ const maxReasonRunes = 72
 // scope with the option on (enabled and not deleted, as the scheduler
 // tests them) and those with it off that had a test end in p, each with
 // its latest test finished before p's end. Pending cleanups are as they
-// are when the report is made.
+// are when the report is made. A reason is the test's restore.SafeReason,
+// never its full error: a test server's error can quote a row of the
+// backup, and a report reaches recipients with no Olympos login.
 func (c *collector) restoreTests(p Period) ([]RestoreTestFact, error) {
 	rows, err := c.q.Query(c.ctx, `SELECT t.service, t.namespace, t.cluster_id, t.engine,
 		  x.status, x.partly_tested, x.error, COALESCE(x.started_at, x.scheduled_for, x.created_at),
@@ -599,11 +602,11 @@ func (c *collector) restoreTests(p Period) ([]RestoreTestFact, error) {
 			switch {
 			case f.Status == "succeeded" && *partly:
 				f.Status = "partly"
-				f.Reason = shortReason(strings.TrimPrefix(*errText, "partly tested: "))
+				f.Reason = shortReason(strings.TrimPrefix(restore.SafeReason(*errText), "partly tested: "))
 			case f.Status == "succeeded":
 				f.Status = "passed"
 			case f.Status == "failed" || f.Status == "missed":
-				f.Reason = shortReason(*errText)
+				f.Reason = shortReason(restore.SafeReason(*errText))
 			}
 			t := at.In(loc).Truncate(time.Second)
 			f.TestedAt = &t

@@ -39,6 +39,9 @@ spec:
         runAsGroup: 65532
         fsGroup: 65532
         seccompProfile: {type: RuntimeDefault}
+      # A stop takes up to about 45 s: 20 s of HTTP shutdown, then up to 15 s
+      # for the workers, 6 s for the runner streams and 4 s for the gateway.
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
       containers:
       - name: server
         image: {{ include "olympos-server.image" . }}

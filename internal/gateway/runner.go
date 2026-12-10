@@ -5,7 +5,9 @@ import (
 	"context"
 	"crypto/ecdh"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/netip"
@@ -20,6 +22,7 @@ import (
 	pb "github.com/Warewave-Technology/olympos/internal/gen/olympos/v1"
 	"github.com/Warewave-Technology/olympos/internal/pki"
 	"github.com/Warewave-Technology/olympos/internal/runnerwire"
+	"github.com/Warewave-Technology/olympos/internal/schedule"
 	"github.com/Warewave-Technology/olympos/internal/store"
 )
 
@@ -32,6 +35,31 @@ const ReconcileInterval = 15 * time.Minute
 // The runner reports every minute, and once when its quota self-test ends.
 const CapacityEvery = 30 * time.Second
 
+// What a runner sends about runs is bounded per stream, so that it cannot
+// make the server query its database, and log, without limit. Two limits
+// apply to the run messages (Ready, Failed, Removed, TunnelRejected), each
+// within UnknownRunWindow; past either the stream is dropped, and the
+// runner connects again and starts afresh.
+const (
+	// UnknownRunLimit is how many unexpected run messages one stream may
+	// send: about runs or tunnels the server does not hold for the runner
+	// (unknown, another runner's, or finished), or repeating what the
+	// runner already reported (the hooks decide). A runner in normal
+	// operation sends a few, about runs that ended while their message was
+	// on its way, and one or two repeats per run.
+	UnknownRunLimit  = 30
+	UnknownRunWindow = time.Minute
+	// RunMessageCeiling is how many run messages one stream may send,
+	// expected or not.
+	RunMessageCeiling = 300
+	// RunnerRecordEvery throttles the activity rows of what a runner, or a
+	// copy of its identity, may do over and over: a refused use of its
+	// identity (per kind of refusal, restorerunner.Service's Duplicate hook
+	// too) and a stream dropped for its messages. The server log has every
+	// one.
+	RunnerRecordEvery = 30 * time.Minute
+)
+
 // ErrRunnerOffline is returned when the runner has no ready stream on this
 // replica.
 var ErrRunnerOffline = errors.New("runner_offline")
@@ -42,6 +70,23 @@ var ErrRunnerOffline = errors.New("runner_offline")
 // for a second stream on this replica. The one-stream rule holds across
 // replicas only through it.
 var ErrRunnerAlreadyConnected = errors.New("runner already connected")
+
+// RunnerRefusal says why the Duplicate hook is called: the runner's
+// identity was used where only the runner itself may use it.
+type RunnerRefusal string
+
+const (
+	// RefusedSecondStream is a Connect while the runner has a stream.
+	RefusedSecondStream RunnerRefusal = "second_stream"
+	// RefusedRenewal is a RenewCert while a stream of the runner holds it
+	// (the Renewing hook), from whatever host.
+	RefusedRenewal RunnerRefusal = "renewal"
+	// RefusedSuperseded is a certificate of a runner that is not revoked,
+	// but that is neither the runner's current certificate nor the one
+	// it replaced and may still renew: it was replaced by a renewal that
+	// its holder did not make, or by one it made before a copy was taken.
+	RefusedSuperseded RunnerRefusal = "superseded_certificate"
+)
 
 // RunnerHooks connect RunnerGateway to the restore runner module. Any hook
 // may be nil. Every hook must honour ctx and return promptly: while a hook
@@ -60,17 +105,42 @@ type RunnerHooks struct {
 	Seen func(ctx context.Context, runnerID uuid.UUID, certSerial string)
 	// Capacity, Ready, Failed and Removed receive what a runner reports.
 	// The run id comes from the runner, so the hook checks that the run
-	// belongs to runnerID.
+	// belongs to runnerID. Ready, Failed and Removed return false for a
+	// message the server did not expect: about a run it does not hold for
+	// the runner (unknown, another runner's, or finished), or a repeat of
+	// what the runner already reported. The gateway counts those
+	// (UnknownRunLimit). A lookup that failed returns true: only what the
+	// server knows counts against the runner.
 	Capacity func(ctx context.Context, runnerID uuid.UUID, c *pb.RunnerCapacity)
-	Ready    func(ctx context.Context, runnerID uuid.UUID, m *pb.ServerReady)
-	Failed   func(ctx context.Context, runnerID uuid.UUID, m *pb.ServerFailed)
-	Removed  func(ctx context.Context, runnerID uuid.UUID, m *pb.ServerRemoved)
-	// Duplicate is called for every Connect refused because the runner
-	// already has a stream, with the refused stream's peer address and
-	// the existing stream's. existingPeer is "" when the existing stream
-	// is on another replica (Connected returned ErrRunnerAlreadyConnected):
-	// the database knows it. The hook throttles the event it sends.
-	Duplicate func(ctx context.Context, runnerID uuid.UUID, refusedPeer, existingPeer string)
+	Ready    func(ctx context.Context, runnerID uuid.UUID, m *pb.ServerReady) bool
+	Failed   func(ctx context.Context, runnerID uuid.UUID, m *pb.ServerFailed) bool
+	Removed  func(ctx context.Context, runnerID uuid.UUID, m *pb.ServerRemoved) bool
+	// Renewing is called for each RenewCert after the identity check,
+	// before a certificate is signed. While a stream of the runner (on any
+	// replica) holds the runner, nobody renews: the runner closes its
+	// stream first, so a renewal then can only be a copy of its identity
+	// file, which would make its own certificate the current one and push
+	// the runner out. It returns ErrRunnerAlreadyConnected (or wraps it)
+	// to refuse the renewal with PermissionDenied
+	// (runnerwire.RenewRefusedStreamOpen) and a call of Duplicate
+	// (RefusedRenewal); any other error refuses it with Unavailable.
+	Renewing func(ctx context.Context, runnerID uuid.UUID) error
+	// Disconnected is called when a stream whose Connected hook succeeded
+	// ends, for whatever reason, with the stream's peer address, before
+	// the stream is unregistered and before the runner sees the end: the
+	// hook releases the stream's hold on the runner, so that the runner
+	// may renew at once. ctx is not the stream's (which has ended) and is
+	// bounded.
+	Disconnected func(ctx context.Context, runnerID uuid.UUID, peer string)
+	// Duplicate is called for every use of a runner's identity refused
+	// because the runner does not make it in normal operation (why): a
+	// second Connect while the runner has a stream, a renewal while a
+	// stream holds the runner, or a superseded certificate. refusedPeer
+	// is the refused call's peer address, existingPeer the stream's, or ""
+	// when this replica does not know it (the stream is on another
+	// replica, or there is none): the database knows it. The hook
+	// throttles the event it sends.
+	Duplicate func(ctx context.Context, runnerID uuid.UUID, why RunnerRefusal, refusedPeer, existingPeer string)
 	// RunningRuns lists the runs the runner should keep: the run ids of
 	// each ReconcileList. Nil means none.
 	RunningRuns func(ctx context.Context, runnerID uuid.UUID) ([]string, error)
@@ -96,6 +166,9 @@ type runnerSession struct {
 	publicKey []byte
 	ctx       context.Context
 	cancel    context.CancelFunc
+	// ended is closed once the stream is unregistered, after the
+	// Disconnected hook released its claim (EndRunnerStreams waits for it).
+	ended chan struct{}
 
 	sendMu sync.Mutex
 	stream pb.RunnerGateway_ConnectServer
@@ -115,9 +188,35 @@ type runnerSession struct {
 	pending map[string]*pendingTunnel
 	open    int
 
-	// lastCapacity is when the stream's last Capacity was handled (the
-	// receive loop only).
+	// lastCapacity is when the stream's last Capacity was handled;
+	// runMessages and unexpected count its run messages, all and the
+	// unexpected ones (the receive loop only).
 	lastCapacity time.Time
+	runMessages  window
+	unexpected   window
+}
+
+// window counts events within UnknownRunWindow.
+type window struct{ at []time.Time }
+
+// add counts an event at now (times only grow) and reports whether more
+// than limit are within the window.
+func (w *window) add(now time.Time, limit int) bool {
+	i := 0
+	for i < len(w.at) && now.Sub(w.at[i]) >= UnknownRunWindow {
+		i++
+	}
+	w.at = append(w.at[i:], now)
+	return len(w.at) > limit
+}
+
+// isRunMessage reports whether m is about a run or a tunnel.
+func isRunMessage(m *pb.RunnerMessage) bool {
+	switch m.Msg.(type) {
+	case *pb.RunnerMessage_Ready, *pb.RunnerMessage_Failed, *pb.RunnerMessage_Removed, *pb.RunnerMessage_TunnelRejected:
+		return true
+	}
+	return false
 }
 
 func (s *runnerSession) send(m *pb.ServerRunnerMessage) error {
@@ -162,8 +261,11 @@ type runnerServer struct {
 // with PermissionDenied. The runner must not be revoked, and the
 // certificate must be its current one (restore_runners.cert_serial), or,
 // with allowPrev (RenewCert only), the one the current one replaced. A
-// runner with a source network is refused from anywhere else, and the
-// refusal is recorded.
+// certificate that is neither (nor the replaced one, which may only
+// renew) is a superseded one: refused, and handed to the Duplicate hook,
+// since the runner does not hold one in normal operation. A runner with a
+// source network is refused from anywhere else, and the refusal is
+// recorded.
 func (g *Gateway) checkRunnerIdentity(ctx context.Context, allowPrev bool) (uuid.UUID, *x509.Certificate, error) {
 	id, role, cert, err := clientIdentity(ctx)
 	if err != nil {
@@ -185,9 +287,15 @@ func (g *Gateway) checkRunnerIdentity(ctx context.Context, allowPrev bool) (uuid
 	if revoked || st == "revoked" || st == "" {
 		return uuid.Nil, nil, status.Error(codes.PermissionDenied, "runner revoked")
 	}
-	if serial != cur && (!allowPrev || prev == "" || serial != prev) {
-		g.Log.Warn("runner certificate is not the current one", "runner_id", id, "serial", serial, "peer", peerAddr(ctx))
-		return uuid.Nil, nil, status.Error(codes.PermissionDenied, "runner certificate superseded")
+	if serial != cur {
+		isPrev := prev != "" && serial == prev
+		if !isPrev {
+			return uuid.Nil, nil, g.refuseRunner(ctx, id, RefusedSuperseded, peerAddr(ctx), "")
+		}
+		if !allowPrev {
+			g.Log.Warn("runner certificate is the previous one, which may only renew", "runner_id", id, "serial", serial, "peer", peerAddr(ctx))
+			return uuid.Nil, nil, status.Error(codes.PermissionDenied, "runner certificate superseded")
+		}
 	}
 	if err := g.checkRunnerSource(ctx, id, cidr); err != nil {
 		return uuid.Nil, nil, err
@@ -206,12 +314,36 @@ func (g *Gateway) checkRunnerSource(ctx context.Context, runnerID uuid.UUID, cid
 		return nil
 	}
 	g.Log.Warn("runner refused: outside its allowed network", "runner_id", runnerID, "peer", peer, "source_cidr", cidr)
-	if _, err := g.DB.Exec(ctx, `INSERT INTO activity_log (actor_kind, action, object_type, object_id, details)
-		VALUES ('system', 'restore_runner.refused', 'restore_runner', $1, jsonb_build_object('peer', $2::text, 'source_cidr', $3::text))`,
-		runnerID.String(), peer, cidr); err != nil {
-		g.Log.Error("record runner refusal", "runner_id", runnerID, "err", err)
-	}
+	g.recordRunner(ctx, runnerID, "restore_runner.refused", "outside_source_cidr", map[string]any{"peer": peer, "source_cidr": cidr})
 	return status.Error(codes.PermissionDenied, "runner connected from outside its allowed network")
+}
+
+// recordRunner writes the activity row action about the runner, with
+// details and reason (details' "reason"), unless a row of that action and
+// reason about it was written within RunnerRecordEvery: a refusal or a
+// dropped stream that a runner, or a copy of its identity, repeats is
+// recorded once per that time (the caller logs every one). A transaction lock (schedule.LockRunnerRecords) makes rows
+// written at once one; it is not the runner's row, which Enroll holds when
+// it calls checkRunnerSource. A failure is logged.
+func (g *Gateway) recordRunner(ctx context.Context, runnerID uuid.UUID, action, reason string, details map[string]any) {
+	details["reason"] = reason
+	d, err := json.Marshal(details)
+	if err == nil {
+		err = store.Tx(ctx, g.DB, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, schedule.LockRunnerRecords); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `INSERT INTO activity_log (actor_kind, action, object_type, object_id, details)
+				SELECT 'system', $2, 'restore_runner', $1, $3::jsonb
+				WHERE NOT EXISTS (SELECT 1 FROM activity_log WHERE at > now() - $4::interval
+					AND action = $2 AND object_type = 'restore_runner' AND object_id = $1 AND details->>'reason' = $5)`,
+				runnerID.String(), action, string(d), fmt.Sprintf("%d seconds", int(RunnerRecordEvery.Seconds())), reason)
+			return err
+		})
+	}
+	if err != nil && ctx.Err() == nil {
+		g.Log.Error("record runner activity", "runner_id", runnerID, "action", action, "err", err)
+	}
 }
 
 // peerInCIDR reports whether the host of peer ("host:port") is in cidr.
@@ -301,12 +433,23 @@ func (r *runnerServer) Enroll(ctx context.Context, req *pb.RunnerEnrollRequest) 
 // RenewCert issues a new certificate for the authenticated runner. As for
 // the probe, only the new certificate may connect from then on, and the
 // one it replaced may retry the renewal until the runner connects with the
-// new one (a renewal whose answer was lost).
+// new one (a renewal whose answer was lost). Unlike the probe, a runner
+// renews only while no stream of it holds it (the Renewing hook): it closes
+// its stream first.
 func (r *runnerServer) RenewCert(ctx context.Context, req *pb.RenewCertRequest) (*pb.RenewCertResponse, error) {
 	g := r.g
 	runnerID, presented, err := g.checkRunnerIdentity(ctx, true)
 	if err != nil {
 		return nil, err
+	}
+	if h := g.RunnerHooks.Renewing; h != nil {
+		if err := h(ctx, runnerID); err != nil {
+			if errors.Is(err, ErrRunnerAlreadyConnected) {
+				return nil, g.refuseRunner(ctx, runnerID, RefusedRenewal, peerAddr(ctx), "")
+			}
+			g.Log.Error("runner renewing hook", "runner_id", runnerID, "err", err)
+			return nil, status.Error(codes.Unavailable, "server error")
+		}
 	}
 	cert, err := g.CA.SignRunnerCSR(req.CsrDer, runnerID.String(), pki.AgentCertValidity)
 	if err != nil {
@@ -364,6 +507,38 @@ func (g *Gateway) DisconnectRunner(runnerID uuid.UUID) {
 	}
 }
 
+// EndRunnerStreams ends every runner stream on this replica, for a server
+// that stops, and refuses new ones from then on (Unavailable): a runner
+// stream never ends on its own, so GracefulStop would wait for it until the
+// process is killed. Each stream's end runs the Disconnected hook, which
+// releases the runner's claim while the database is still open, so that
+// the runner may connect to another replica, or renew, at once rather than
+// after the claim lapses. It also marks the gateway as stopping: an agent's
+// or a probe's session that ends from then on is ended by the stop, and
+// does not run its Disconnected hook. It returns once every stream has
+// ended, or with ctx's error.
+func (g *Gateway) EndRunnerStreams(ctx context.Context) error {
+	g.mu.Lock()
+	g.runnersClosed = true
+	g.stopping = true
+	ss := make([]*runnerSession, 0, len(g.runners))
+	for _, s := range g.runners {
+		ss = append(ss, s)
+	}
+	g.mu.Unlock()
+	for _, s := range ss {
+		s.cancel()
+	}
+	for _, s := range ss {
+		select {
+		case <-s.ended:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
 // RunnerConnected reports whether the runner has a ready stream on this
 // replica: StartRunnerServer, StopRunnerServer and DialRunner work here
 // only when true.
@@ -411,7 +586,7 @@ func (g *Gateway) runnerConnect(stream pb.RunnerGateway_ConnectServer) error {
 	ctx, cancel := context.WithCancel(stream.Context())
 	defer cancel()
 	s := &runnerSession{runnerID: runnerID, serial: pki.SerialHex(cert.SerialNumber), peer: peer, publicKey: bytes.Clone(hello.HpkePublicKey),
-		ctx: ctx, cancel: cancel, stream: stream, seqLock: make(chan struct{}, 1), pending: map[string]*pendingTunnel{}}
+		ctx: ctx, cancel: cancel, ended: make(chan struct{}), stream: stream, seqLock: make(chan struct{}, 1), pending: map[string]*pendingTunnel{}}
 
 	// The stream attaches as a probe stream does: register it, not ready
 	// (DisconnectRunner sees it, StartRunnerServer and DialRunner do not);
@@ -420,13 +595,30 @@ func (g *Gateway) runnerConnect(stream pb.RunnerGateway_ConnectServer) error {
 	// second stream is refused and the first one kept: a copied
 	// certificate cannot take over a runner that is online.
 	g.mu.Lock()
+	if g.runnersClosed {
+		g.mu.Unlock()
+		return status.Error(codes.Unavailable, "the server is stopping")
+	}
 	if old := g.runners[runnerID]; old != nil {
 		g.mu.Unlock()
-		return g.refuseDuplicate(stream.Context(), runnerID, peer, old.peer)
+		return g.refuseRunner(stream.Context(), runnerID, RefusedSecondStream, peer, old.peer)
 	}
 	g.runners[runnerID] = s
 	g.mu.Unlock()
+	// Closed last, after the deferred release below.
+	defer close(s.ended)
+	// claimed: the Connected hook succeeded, and the stream holds the
+	// runner until Disconnected releases it.
+	claimed := false
 	defer func() {
+		// Released while the stream is still registered: no other stream
+		// of the runner can claim it on this replica meanwhile. The runner
+		// sees the stream's end only after this.
+		if claimed && g.RunnerHooks.Disconnected != nil {
+			dctx, dcancel := context.WithTimeout(context.WithoutCancel(stream.Context()), 5*time.Second)
+			g.RunnerHooks.Disconnected(dctx, runnerID, peer)
+			dcancel()
+		}
 		g.mu.Lock()
 		if g.runners[runnerID] == s {
 			delete(g.runners, runnerID)
@@ -468,11 +660,12 @@ func (g *Gateway) runnerConnect(stream pb.RunnerGateway_ConnectServer) error {
 					delete(g.runners, runnerID)
 				}
 				g.mu.Unlock()
-				return g.refuseDuplicate(stream.Context(), runnerID, peer, "")
+				return g.refuseRunner(stream.Context(), runnerID, RefusedSecondStream, peer, "")
 			}
 			g.Log.Error("runner connect hook", "runner_id", runnerID, "err", err)
 			return status.Error(codes.Unavailable, "server error")
 		}
+		claimed = true
 	}
 
 	// Ready, with the first ReconcileList sent before any StartServer.
@@ -499,15 +692,24 @@ func (g *Gateway) runnerConnect(stream pb.RunnerGateway_ConnectServer) error {
 	return g.runnerReceive(s)
 }
 
-// refuseDuplicate refuses a second stream of a runner, whose first stream
-// (at existingPeer, "" when on another replica) is kept. The caller does
-// not hold g.mu.
-func (g *Gateway) refuseDuplicate(ctx context.Context, runnerID uuid.UUID, refusedPeer, existingPeer string) error {
-	g.Log.Warn("runner refused: already connected", "runner_id", runnerID, "peer", refusedPeer, "existing_peer", existingPeer)
+// refuseRunner refuses a use of the runner's identity that the runner does
+// not make in normal operation (why), hands it to the Duplicate hook, and
+// returns the refusal for the caller to return. The runner's stream, if
+// any (at existingPeer, "" when this replica does not know it), is kept.
+// Every such refusal goes through here. The caller does not hold g.mu.
+func (g *Gateway) refuseRunner(ctx context.Context, runnerID uuid.UUID, why RunnerRefusal, refusedPeer, existingPeer string) error {
+	g.Log.Warn("runner identity refused", "runner_id", runnerID, "refused", why, "peer", refusedPeer, "existing_peer", existingPeer)
 	if g.RunnerHooks.Duplicate != nil {
-		g.RunnerHooks.Duplicate(ctx, runnerID, refusedPeer, existingPeer)
+		g.RunnerHooks.Duplicate(ctx, runnerID, why, refusedPeer, existingPeer)
 	}
-	return status.Error(codes.AlreadyExists, "this runner is already connected")
+	switch why {
+	case RefusedSecondStream:
+		return status.Error(codes.AlreadyExists, "this runner is already connected")
+	case RefusedRenewal:
+		return status.Error(codes.PermissionDenied, runnerwire.RenewRefusedStreamOpen+": close it before renewing")
+	default:
+		return status.Error(codes.PermissionDenied, "runner certificate superseded")
+	}
 }
 
 // reconcileLocked sends the runner the list of runs to keep. The caller
@@ -597,44 +799,71 @@ func (g *Gateway) runnerReceive(s *runnerSession) error {
 				lastSeenWrite = time.Now()
 				g.RunnerHooks.Seen(ctx, s.runnerID, s.serial)
 			}
-			g.runnerDispatch(ctx, s, m)
+			// The ceiling is checked before the message costs anything.
+			if isRunMessage(m) && s.runMessages.add(time.Now(), RunMessageCeiling) {
+				return g.dropRunner(ctx, s, "run_message_ceiling", RunMessageCeiling,
+					"runner sent more than 300 messages about runs in a minute, dropping stream",
+					"more than 300 messages about runs in a minute")
+			}
+			if expected := g.runnerDispatch(ctx, s, m); !expected && s.unexpected.add(time.Now(), UnknownRunLimit) {
+				return g.dropRunner(ctx, s, "unknown_runs", UnknownRunLimit,
+					"runner sent too many messages about runs it does not hold, dropping stream",
+					"too many messages about runs this server does not hold for the runner, or repeats")
+			}
 		}
 	}
 }
 
-func (g *Gateway) runnerDispatch(ctx context.Context, s *runnerSession, m *pb.RunnerMessage) {
+// dropRunner ends a stream that went past a limit on its run messages
+// (reason, limit): a warning (msg), the throttled activity row
+// restore_runner.stream_dropped, and ResourceExhausted with why.
+func (g *Gateway) dropRunner(ctx context.Context, s *runnerSession, reason string, limit int, msg, why string) error {
+	g.Log.Warn(msg, "runner_id", s.runnerID, "peer", s.peer, "reason", reason, "limit", limit, "window", UnknownRunWindow)
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	g.recordRunner(rctx, s.runnerID, "restore_runner.stream_dropped", reason, map[string]any{"peer": s.peer, "limit": limit})
+	cancel()
+	return status.Error(codes.ResourceExhausted, why)
+}
+
+// runnerDispatch hands a runner's message to its hook. It returns false
+// for a message the server did not expect (UnknownRunLimit): about a run
+// or tunnel it does not hold for the runner, or a repeat.
+func (g *Gateway) runnerDispatch(ctx context.Context, s *runnerSession, m *pb.RunnerMessage) bool {
 	id := s.runnerID
 	h := g.RunnerHooks
 	switch v := m.Msg.(type) {
 	case *pb.RunnerMessage_Capacity:
 		// A runner cannot make the server write its row more often.
 		if v.Capacity == nil || !s.lastCapacity.IsZero() && time.Since(s.lastCapacity) < CapacityEvery {
-			return
+			return true
 		}
 		s.lastCapacity = time.Now()
 		if h.Capacity != nil {
 			h.Capacity(ctx, id, v.Capacity)
 		}
 	case *pb.RunnerMessage_Ready:
-		if h.Ready != nil && v.Ready != nil {
-			h.Ready(ctx, id, v.Ready)
+		if h.Ready != nil {
+			return v.Ready != nil && h.Ready(ctx, id, v.Ready)
 		}
 	case *pb.RunnerMessage_Failed:
-		if h.Failed != nil && v.Failed != nil {
-			h.Failed(ctx, id, v.Failed)
+		if h.Failed != nil {
+			return v.Failed != nil && h.Failed(ctx, id, v.Failed)
 		}
 	case *pb.RunnerMessage_Removed:
-		if h.Removed != nil && v.Removed != nil {
-			h.Removed(ctx, id, v.Removed)
+		if h.Removed != nil {
+			return v.Removed != nil && h.Removed(ctx, id, v.Removed)
 		}
 	case *pb.RunnerMessage_TunnelRejected:
 		if v.TunnelRejected == nil {
-			return
+			return false
 		}
 		reason := runnerwire.Clip(v.TunnelRejected.Reason)
-		s.rejectTunnel(v.TunnelRejected.TunnelId, reason)
-		g.Log.Warn("tunnel rejected by runner", "runner_id", id, "tunnel_id", runnerwire.Clip(v.TunnelRejected.TunnelId), "reason", reason)
+		pending := s.rejectTunnel(v.TunnelRejected.TunnelId, reason)
+		g.Log.Warn("tunnel rejected by runner", "runner_id", id, "tunnel_id", runnerwire.Clip(v.TunnelRejected.TunnelId), "reason", reason,
+			"pending", pending)
+		return pending
 	case *pb.RunnerMessage_TunnelAccepted, *pb.RunnerMessage_Pong, *pb.RunnerMessage_Hello:
 		// The Tunnel RPC attaches a tunnel; a later hello changes nothing.
 	}
+	return true
 }

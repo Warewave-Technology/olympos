@@ -15,7 +15,7 @@ sign-in mode* until revoked, so nothing is deleted.
 
 | Role | Can |
 |---|---|
-| `viewer` | Read everything except secret values: inventory, backups, runs, audits, findings, security, the activity log |
+| `viewer` | Read everything except secret values: inventory, backups, runs, audits, findings, security, the activity log (its restore runner rows only with `admin` of scope `all`, like *Settings › Restore runners*) |
 | `operator` | Everything a viewer can, plus configure and run backups, audits and image scans, route notifications, open and approve restores ([maker and checker](#maker-and-checker)), and acknowledge and resolve runtime incidents |
 | `vault-maker` | Read, and open Vault change requests |
 | `vault-approver` | Read, and approve or reject change requests **opened by someone else** |
