@@ -97,6 +97,12 @@ gatewayService:
   annotations:
     service.beta.kubernetes.io/azure-load-balancer-internal: "true"
   nodePort: null
+  # Cluster or Local; rendered for LoadBalancer and NodePort only. With
+  # Cluster, Kubernetes may replace a client's address with a node's, and the
+  # gateway sees that address: a restore runner's source CIDR and the alert
+  # for its identity used from another host need Local
+  # (docs/install-runner.md, Network).
+  externalTrafficPolicy: Cluster
 ingestService:
   # ClickHouse pods dial this endpoint (HTTPS, SigV4 per run). In-cluster by
   # default; use an internal LoadBalancer for ClickHouse outside the cluster.

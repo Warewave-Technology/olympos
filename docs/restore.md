@@ -497,7 +497,10 @@ data and the schema, and the dump's code runs without superuser. It also leaves 
 needs a superuser and would fail a backup that is fine. A restore that fails on anything else only a superuser may
 do says to turn on `as_superuser`. With `as_superuser: true` the test restores as the server's superuser, which
 also restores and tests roles, owners, privileges and publications, but runs as superuser any code the dump's
-functions call. The server has no network, but that code runs.
+functions call. The server has no network, but that code runs. It also restores the roles **with their password
+hashes**, when the backup has them (its credential could read them): the SCRAM or md5 hashes of the production
+roles then pass through the runner into the test server. An md5 hash works as a password against a server that
+still accepts md5 authentication ([Security model](security-model.md#restore-runners-production-data-on-a-vm-with-docker)).
 
 ### Run test now
 

@@ -78,6 +78,15 @@ All notable changes to this project are documented here. The format follows
   `scripts/package.sh` builds the runner's package alone with `OLYMPOS_PACKAGE_RUNNER=only`.
 
 ### Security
+- The independent v0.7 security review and the resolution of each of its 12 findings:
+  [docs/security-review-v0.7.md](docs/security-review-v0.7.md). Nine are fixed (the entries below), and three are
+  accepted and documented. Behind the server chart's gateway `LoadBalancer`, a restore runner's source CIDR and
+  the alert for its identity used from another host see a node's address: the new chart value
+  `gatewayService.externalTrafficPolicy` (default `Cluster`, unchanged) can be set to `Local`, which a source CIDR
+  needs ([Installing a restore runner › Network](docs/install-runner.md#network)). Inside a PostgreSQL test
+  container the admin password is in the server's environment, readable only by code with the admin's power. A
+  test with `as_superuser` restores the production roles' password hashes, which then reach the runner
+  ([Security model](docs/security-model.md#restore-runners-production-data-on-a-vm-with-docker)).
 - A copy of a restore runner's identity file cannot take the runner over while it is online (#182, finding 1 of
   the v0.7 security review). Before, the copy could renew the certificate from another host, which ended the
   runner's stream and refused the runner from then on, without an alert. While a stream of the runner holds it,
@@ -138,6 +147,9 @@ All notable changes to this project are documented here. The format follows
 - Upgrade the restore runners with the server ([Upgrade](docs/install-runner.md#8-upgrade)): a runner built before
   `disk_full` and `oom_killed` reports a test server that ran out of disk or memory as `container_exited`, so its
   tests say *the test server stopped: its container exited (container_exited)*.
+- The server chart has a new value, `gatewayService.externalTrafficPolicy`, whose default `Cluster` renders what
+  Kubernetes already did. To give a restore runner a source CIDR behind the chart's gateway `LoadBalancer`, set it
+  to `Local` first ([Installing a restore runner › Network](docs/install-runner.md#network)).
 
 ## [0.6.3] - 2026-12-08
 

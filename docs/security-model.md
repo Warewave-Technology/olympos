@@ -344,7 +344,12 @@ SPEC §0 principle 1 gets one more documented exception (the fourth in the list 
 throwaway server it starts, sealed per run, and, for a native ClickHouse restore, the CA of the ingest endpoint.
 The container of a native ClickHouse restore holds that run's short-lived ingest credential (the second
 exception's credential, minted per run, scoped to the run and revoked when it ends). A runner never holds a
-storage credential, a cluster credential or a Key Vault credential.
+storage credential, a cluster credential or a Key Vault credential. It does hold what the backup holds: with
+`as_superuser`, a PostgreSQL test restores the backup's roles **with their password hashes** (`ALTER ROLE …
+PASSWORD 'SCRAM-SHA-256$…'` or `'md5…'`, when the backup's credential could read them), so these reach the
+runner and its test server. An md5 hash works as a password against a server that still accepts md5
+authentication. A test as the test user restores no roles (finding 10 of the v0.7 security review, accepted:
+the runner already holds the backup that carries them).
 
 - **Only an admin adds a runner** (global scope), revokes it, deletes it or approves an image. Adding one
   creates a one-time install token (`olyr_` and 32 random bytes; only its hash is stored; it works once and
@@ -369,7 +374,16 @@ storage credential, a cluster credential or a Key Vault credential.
   log has each one.
 - **An optional source CIDR** per runner: its certificate is accepted at enrollment and at connection only from
   that range. A refusal is logged, and recorded in the activity log (`restore_runner.refused`) at most once per
-  30 minutes per runner. **Revoking** denies the runner's certificates and drops its stream. A revoke or a change of the
+  30 minutes per runner. The range, and the *other host* of the duplicate alert above, are matched against **the
+  address the gateway sees**. Behind a load balancer that replaces the client's address, that is the load
+  balancer's or a node's: the server chart's gateway Service is a `LoadBalancer` with
+  `gatewayService.externalTrafficPolicy: Cluster` by default, and Kubernetes then usually translates the
+  client's address to a node's. A range of the VM's network then refuses the runner, a range of the nodes admits
+  any host, and a copy's second connection through the node of the runner's stream counts as the stream's host:
+  it is refused but only logged. Set the value to `Local` to keep the client's address
+  ([Installing a restore runner › Network](install-runner.md#network)). The renewal rule above does not depend
+  on the address (finding 6 of the v0.7 security review, accepted with the chart value, whose default is
+  unchanged). **Revoking** denies the runner's certificates and drops its stream. A revoke or a change of the
   source CIDR clears the stream's claim, and the server instance that holds the stream drops it at the
   runner's next message: within about one ping (15 seconds) on every instance.
 - **The admin password is sealed per run, per connection.** The runner makes an HPKE key pair (RFC 9180,
@@ -377,9 +391,14 @@ storage credential, a cluster credential or a Key Vault credential.
   hello. The server seals each run's password to that key with the run and the runner as associated data. A
   password cannot be opened by another runner, by the same runner on another stream, or replayed for another
   run. The password reaches the container only as a file (`POSTGRES_PASSWORD_FILE`, or the ClickHouse users file
-  with a SHA-256 of it), never in an environment variable or the command line, and the runner clears its copy
-  once the files are written. It never appears in a log or a message: `ServerFailed` and `ServerRemoved` carry a
-  code from a fixed list, never a container log line.
+  with a SHA-256 of it), never in an environment variable or the command line that Docker keeps (`docker
+  inspect` does not show it), and the runner clears its copy once the files are written. **Inside a PostgreSQL
+  container the password is in the server's environment**: the image's entrypoint reads the file into
+  `POSTGRES_PASSWORD` and starts PostgreSQL with it, so every PostgreSQL process's `/proc/<pid>/environ` holds
+  it. Only the container's `postgres` user can read that: code that runs as that user got there as the server's
+  superuser (as a dump's functions may with `as_superuser`) and already has the admin's power (finding 7 of the
+  v0.7 security review, accepted). It never appears in a log or a message: `ServerFailed` and `ServerRemoved`
+  carry a code from a fixed list, never a container log line.
 - **A runner's codes come from a fixed list, and its run messages have two limits.** A `ServerFailed` code
   outside the list is recorded as `internal`, and a `ServerRemoved` code other than `remove_failed` as
   `remove_failed`: what else the runner sent goes to the server log only, at most 128 bytes, never into a test's
@@ -436,8 +455,14 @@ identity alone (a stolen `identity.pem`):
   its stream, so a copy is refused and alerted. A copy cannot renew while the runner is connected either:
   that renewal would have made the copy's certificate the current one, ended the runner's stream and refused
   the runner from then on (finding 1 of the v0.7 security review). A copy can renew only while the runner is
-  not connected; the runner's certificate is then superseded, and the runner's next connection or renewal
-  is refused and alerted. Revoke the runner, then add it again.
+  not connected. The runner's certificate is then the previous one, which may only renew: its connections are
+  refused and logged, without an alert. **The alert follows once the copy connects**: that clears the
+  previous certificate, so the runner's is superseded and its next connection or renewal is refused and
+  raises `restore_runner.duplicate_connection`. Before the copy connects, the runner's own renewal, at two
+  thirds of its certificate's life, makes a new current certificate and silently supersedes the copy's, whose
+  next use is then refused and alerted. Until either happens the runner stays out, and
+  `restore_runner.offline` is sent after `restoreRunners.offlineAlertAfter`. Revoke the runner, then add it
+  again.
 - It can **lie**: about its capacity, about a server being removed, and about the data in it. **It cannot draw
   tests by what it reports**: Olympos places a test by its own bookings, on the runner with the fewest
   tests running, then on the one placed least recently, and the free disk a runner reports only rules it out
@@ -506,8 +531,18 @@ identity alone (a stolen `identity.pem`):
   next test. It runs in a container with no network, no capabilities beyond the entrypoint's, a remapped user
   and a disk quota. PostgreSQL tests restore as a test user without superuser by default (`CREATEDB`,
   `--no-owner --no-privileges`, no roles); a job that turns on `as_superuser` runs that code as the test
-  server's superuser ([Restore tests](restore.md#restore-tests)). Olympos keeps the test user's password, like the
+  server's superuser ([Restore tests](restore.md#restore-tests)), and restores the roles with their password
+  hashes, which then reach the runner. Olympos keeps the test user's password, like the
   admin's, in its memory for the test only; neither reaches a log, an event or a test's result.
+- **A runner can reconnect as often as it likes.** The limits on run messages are per stream, and there is no
+  per-runner limit on `Connect`: a runner, or a copy of its identity within the source CIDR, that connects
+  again and again costs the server an identity check, a claim and a reconcile list each time. Every connection
+  needs the runner's current certificate, and a second one while a stream holds the runner is refused. Open
+  for a later release.
+- **The relay container gets an anonymous volume** when the image declares one: the relay runs the database's
+  image without mounting the run's volume, so Docker gives it a volume for the image's `VOLUME`, with no quota.
+  The relay writes nothing there (it runs only the runner's relay binary, with a read-only root), and the
+  volume is removed with the container. Open for a later release.
 
 ## Runtime detection: a privileged sensor per node (v0.5)
 

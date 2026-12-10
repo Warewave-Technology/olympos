@@ -183,7 +183,9 @@ type RestoreTestFact struct {
 	// cancelled, or none (never tested).
 	Status string `json:"status"`
 	// Reason is why a test failed, was missed or is only partly tested:
-	// the first line of its error, shortened.
+	// its error's safe reason (restore.SafeReason), shortened. It can name
+	// a database or a table, but never quotes the test server's message or
+	// a value.
 	Reason string `json:"reason,omitempty"`
 	// TestedAt is when the test started (a missed one: its slot), in the
 	// definition's time zone.

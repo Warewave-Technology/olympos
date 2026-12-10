@@ -465,6 +465,7 @@ YAML errors appear as `parse <file>: ...`. Errors the server reports only at sta
 | `service.type` / `service.port` / `service.nodePort` | `ClusterIP` / `80` / `null` | UI Service `<release>` (targets container port 8080). |
 | `gatewayService.type` / `port` / `nodePort` | `LoadBalancer` / `8443` / `null` | Gateway Service `<release>-gateway` (targets container port 8443). |
 | `gatewayService.annotations` | `service.beta.kubernetes.io/azure-load-balancer-internal: "true"` | Gateway Service annotations. |
+| `gatewayService.externalTrafficPolicy` | `Cluster` | `Cluster` or `Local`, rendered for a `LoadBalancer` or `NodePort` type only (`Local` with another type fails the render). With `Cluster`, Kubernetes usually replaces a client's address with a node's, and the gateway sees that address. A restore runner's `source_cidr` and the alert for its identity used from another host need the runner's own address: set `Local` ([Installing a restore runner › Network](install-runner.md#network)). |
 | `ingress.enabled` | `false` | Render an Ingress to the UI Service. |
 | `ingress.className` | `""` | `ingressClassName`. |
 | `ingress.host` | `olympos.contoso.internal` | Ingress host. |

@@ -67,6 +67,23 @@ the runner process and the Docker daemon.
 On the Olympos side nothing opens for the runner: it uses the port agents already use. If you set a **source
 CIDR** for the runner (below), the gateway accepts its certificate only from that range.
 
+The source CIDR and the alert for a second connection from another host use **the address the gateway sees**,
+which is not always the VM's. The server chart's gateway Service is a `LoadBalancer` with
+`gatewayService.externalTrafficPolicy: Cluster` by default, and Kubernetes then usually replaces the runner's
+address with a node's: a source CIDR of the VM's subnet refuses the runner, one of the nodes admits any host,
+and a copy of the runner's identity that comes in through the same node as the runner counts as the runner's
+own host (refused, but only logged). With a source CIDR, set the gateway Service to keep the client's address:
+
+```yaml
+gatewayService:
+  externalTrafficPolicy: Local
+```
+
+With `Local` a node forwards only to a server pod on that node, and the load balancer's health check leaves out
+the nodes without one. Before you set the range, check what the gateway sees: an online runner's status on
+*Settings › Restore runners* says *from* that address. A proxy or load balancer outside Kubernetes that ends the
+TCP connection replaces the address too: the gateway then sees the proxy's.
+
 ### The Docker data root on XFS with `pquota`
 
 Do this once, as root, before the first start of the runner. A dedicated disk is the supported way: a new,
@@ -178,7 +195,7 @@ later; [the API description](openapi.yaml) lists the fields):
 
 | Field | Meaning |
 |---|---|
-| `source_cidr` | The runner's certificate is accepted only from this network (for example the VM's subnet). Enrolling from elsewhere is refused. Changing it drops the runner's stream within about one ping (15 seconds), and the runner reconnects through the new check. |
+| `source_cidr` | The runner's certificate is accepted only from this network (for example the VM's subnet), matched against the address the gateway sees: behind the server chart's `LoadBalancer`, set `gatewayService.externalTrafficPolicy: Local` first ([Network](#network)). Enrolling from elsewhere is refused. Changing it drops the runner's stream within about one ping (15 seconds), and the runner reconnects through the new check. |
 | `cap_disk_bytes` | The most disk Olympos books on this runner for its tests, below what the VM has free. A test whose disk does not fit waits for another runner, or fails as *did not start* after `restoreTests.startWindow`. |
 | `cap_memory_bytes` | The most memory one test server gets on this runner, below half the VM's. |
 
@@ -300,13 +317,18 @@ version and Docker version, its CPUs, memory and free disk, and the tests it is 
 | `image_pull` | The VM cannot pull the image within 10 minutes: check the network rules for the registry. |
 | `image_unsupported` | The image declares a volume (`VOLUME`) other than exactly the path where the runner mounts the test's disk (one under it counts too), so its data would go to a volume with no size limit. The log line names the volume. Approve an image that keeps its data at that path ([Images](#7-images)). |
 | **Offline** | No traffic for 60 seconds. `restore_runner.offline` is sent when it lasts `restoreRunners.offlineAlertAfter`. |
-| A warning that the runner's *identity was used elsewhere* (`restore_runner.duplicate_connection`) | A connection or renewal with the runner's identity was refused: a second connection from another host, a renewal while the runner was connected, or a superseded certificate (a copy renewed while the runner was offline, or the VM was restored from a snapshot older than its last renewal). See [Security model](security-model.md#restore-runners-production-data-on-a-vm-with-docker). If you did not start a second copy, revoke the runner and add it again. |
+| A warning that the runner's *identity was used elsewhere* (`restore_runner.duplicate_connection`) | A connection or renewal with the runner's identity was refused: a second connection from another host, a renewal while the runner was connected, or a superseded certificate (a copy renewed while the runner was offline and then connected, or the runner renewed before the copy did; or the VM was restored from a snapshot older than its last renewal). See [Security model](security-model.md#restore-runners-production-data-on-a-vm-with-docker). If you did not start a second copy, revoke the runner and add it again. |
 
 The runner's certificate renews itself at two thirds of its life, with the next one taking over at once. Olympos
 refuses a renewal while a connection of the runner is open, so the runner closes its connection, renews, stores
 the new certificate and connects again: it is offline for a moment, which sends nothing. A copy of its identity
-file therefore can renew only while the runner is not connected, and the runner's next connection or renewal is
-then refused and raises `restore_runner.duplicate_connection`. The runner does not renew in the first 40 seconds
+file therefore can renew only while the runner is not connected. The runner's certificate is then the previous
+one, which may only renew: Olympos refuses its connections and logs them, without an alert. The alert,
+`restore_runner.duplicate_connection`, follows once the copy connects: the runner's certificate is then
+superseded, and its next connection or renewal is refused and alerted. If the runner's own renewal comes first
+(at two thirds of its certificate's life), it silently supersedes the copy's certificate instead, and the copy's
+next use is refused and alerted. Until then the runner stays out, and `restore_runner.offline` is sent after
+`restoreRunners.offlineAlertAfter`. The runner does not renew in the first 40 seconds
 after it starts: a connection of a runner that crashed counts until then. Do not restore the VM from a snapshot
 older than its last renewal: its certificate is then superseded, refused and alerted, and the runner must be
 added again.

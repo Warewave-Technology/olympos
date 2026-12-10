@@ -223,8 +223,8 @@ on, or had a test that finished in the period:
 - its last test that finished before the period's end, and its result: *Passed*, *Partly tested*, *Failed*,
   *Missed*, *Cancelled*, or *Not tested yet*, with *Cleanup pending* when a test's data is still on a runner. A
   partly tested, failed or missed test says why in one line: its error's
-  [safe reason](restore.md#events), which can name a database but never quotes the test server's message, a
-  value or a table. The whole error is in the test's result, in Olympos;
+  [safe reason](restore.md#events), which can name a database or a table but never quotes the test server's
+  message or a value. The whole error is in the test's result, in Olympos;
 - the age of the backup that test proved, when the test started (a test that never started has none).
 
 The worst come first: failed, missed, partly tested, not tested yet, cancelled, passed. The page shows four, and
