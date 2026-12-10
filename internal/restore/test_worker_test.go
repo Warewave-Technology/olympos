@@ -236,8 +236,10 @@ type fakeTestEngine struct {
 	// others are skipped, as pg_restore's first failure ends a restore.
 	stopFirst bool
 	// prepErr makes PrepareTestServer fail with it; earlyErr makes Restore
-	// fail with it before any database.
-	prepErr, earlyErr string
+	// fail with it before any database; globalsErr makes it fail with it
+	// on globals.sql, before any database, as the PostgreSQL restorer
+	// does. phase is reported when Restore starts ("globals").
+	prepErr, earlyErr, globalsErr, phase string
 }
 
 func (e *fakeTestEngine) InspectRestoreTarget(ctx context.Context, ec backup.EngineContext, databases []string) (*TargetReport, error) {
@@ -265,9 +267,17 @@ func (e *fakeTestEngine) Restore(ctx context.Context, rc backup.RestoreContext) 
 	e.restoreCred = append(e.restoreCred, c)
 	block, started, during := e.block, e.started, e.during
 	itemErr, restoreErr, leak, earlyErr := e.itemError, e.restoreErr, e.leak, e.earlyErr
+	globalsErr, phase := e.globalsErr, e.phase
 	e.mu.Unlock()
+	if phase != "" {
+		rc.Progress(backup.Progress{Phase: phase})
+	}
 	if earlyErr != "" {
 		return &backup.RestoreResult{Items: []backup.RestoreItem{}, Notes: []string{}, Created: []string{}}, errors.New(earlyErr)
+	}
+	if globalsErr != "" {
+		return &backup.RestoreResult{Items: []backup.RestoreItem{{Name: "globals.sql", Status: "failed", Error: globalsErr}}, Notes: []string{},
+			Created: []string{}}, errors.New("globals.sql: " + globalsErr)
 	}
 	if started != nil {
 		close(started)
@@ -1401,6 +1411,10 @@ func TestRequeueBacksOff(t *testing.T) {
 		run); got != "queued|true|true|none" {
 		t.Fatalf("requeued: %s", got)
 	}
+	// A requeued run did not fail: it has no failed_phase.
+	if got := e.str(`SELECT coalesce(progress->>'failed_phase', '-') FROM restore_test_runs WHERE id = $1`, run); got != "-" {
+		t.Fatalf("requeued run's failed_phase %q", got)
+	}
 	if stops := e.runners.stopCalls(); len(stops) != 1 || stops[0] != run.String() {
 		t.Fatalf("the server was not removed first: %v", stops)
 	}
@@ -1456,6 +1470,11 @@ func TestRequeueWithoutRemovalFails(t *testing.T) {
 	st, cleanup, msg, _ := e.status(run)
 	if st != "failed" || cleanup != "pending" || msg == "" {
 		t.Fatalf("%s %s %q", st, cleanup, msg)
+	}
+	// It failed in the restore (the ingest session), not in the removal.
+	if got := e.str(`SELECT coalesce(progress->>'failed_phase', '') || '|' || coalesce(progress->>'phase', '') FROM restore_test_runs WHERE id = $1`,
+		run); got != "restore|remove" {
+		t.Fatalf("failed_phase|phase %q", got)
 	}
 	// Final review: the removal is asked for and awaited once, not again
 	// when the test is recorded failed.
@@ -2019,8 +2038,10 @@ func TestWithoutSentinel(t *testing.T) {
 // every phase the worker fails in, and survives the server's removal,
 // which overwrites the phase itself with "remove" (found in the
 // v0.7.0-rc.1 lab: a damaged copy showed Backup verified as passed). A
-// restore that failed before any database is the restore's failure,
-// though the worker reports it in the checks; a passed test has none.
+// restore that failed before any database (a failed globals.sql is not
+// one) is the restore's failure, though the worker reports it in the
+// checks, and so is one stopped in PostgreSQL's roles ("globals"); a
+// passed test has none.
 func TestFailedPhaseRecorded(t *testing.T) {
 	cases := []struct {
 		name, want, phase string
@@ -2038,6 +2059,19 @@ func TestFailedPhaseRecorded(t *testing.T) {
 			o := defaultOption()
 			o["max_duration_seconds"] = 1
 			e.setOption(o)
+			e.engine.block, e.engine.started = make(chan struct{}), make(chan struct{})
+		}},
+		{"restore, globals.sql failed before any database", "restore", "remove", func(e *workerEnv) {
+			o := defaultOption()
+			o["as_superuser"] = true
+			e.setOption(o)
+			e.engine.globalsErr = `ERROR:  role "app" already exists`
+		}},
+		{"restore, stopped in globals", "restore", "remove", func(e *workerEnv) {
+			o := defaultOption()
+			o["max_duration_seconds"] = 1
+			e.setOption(o)
+			e.engine.phase = "globals"
 			e.engine.block, e.engine.started = make(chan struct{}), make(chan struct{})
 		}},
 		{"checks", "checks", "remove", func(e *workerEnv) { e.engine.check = "missing" }},

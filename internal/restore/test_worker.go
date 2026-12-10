@@ -604,6 +604,10 @@ func (w *TestWorker) loadRun(ctx context.Context, id uuid.UUID) (*testRun, error
 	return r, nil
 }
 
+// globalsItem is the result item of PostgreSQL's roles (globals.sql),
+// which the restorer lists before the databases.
+const globalsItem = "globals.sql"
+
 // testOutcome is what perform did.
 type testOutcome struct {
 	res *backup.RestoreResult
@@ -663,6 +667,10 @@ func (w *TestWorker) execute(ctx context.Context, id uuid.UUID) (requeued bool) 
 	o := w.perform(timed, r, pw)
 	if o.failedIn == "" {
 		o.failedIn = pw.currentPhase()
+	}
+	if o.failedIn == "globals" {
+		// PostgreSQL's roles are part of the restore step.
+		o.failedIn = "restore"
 	}
 	lost := errors.Is(context.Cause(work), errLostOwnership)
 	cause := context.Cause(timed)
@@ -1179,9 +1187,10 @@ func (w *TestWorker) perform(ctx context.Context, r *testRun, pw *progressWriter
 	case err != nil:
 		restoreErr = "the restore failed: " + err.Error()
 	}
-	if restoreErr != "" && len(o.res.Items) == 0 {
-		// Nothing was restored: the failure is the restore's, not the
-		// checks' (docs/restore.md, a test's result).
+	if restoreErr != "" && !slices.ContainsFunc(o.res.Items, func(it backup.RestoreItem) bool { return it.Name != globalsItem }) {
+		// No database was restored (globals.sql at most): the failure is
+		// the restore's, not the checks' (docs/restore.md, a test's
+		// result).
 		o.failedIn = "restore"
 	}
 	o.msg, o.partly = w.checkRestored(ctx, r, restorer, ec, o.res, tr.Scrub(restoreErr), tr)
