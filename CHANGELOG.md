@@ -93,8 +93,8 @@ v0.7.0-rc.1's lab test.
   skipped. A restore that failed before any database is the *Restored* step. Tests recorded by v0.7.0-rc.1 show
   their steps as before.
 - Found in the lab test of v0.7.0-rc.1: on a release candidate, the runner's install command named
-  `olympos-runner_0.7.0~rc.1-1_<arch>.deb`, which the release does not have. GitHub turns `~` in asset names into
-  `.`, so the release publishes `olympos-runner_0.7.0.rc.1-1_<arch>.deb`, and the command now names that file.
+  `olympos-runner_0.7.0~rc.1-1_<arch>.deb`, which the release does not have. The release workflow renames `~` in asset
+  names to `.`, so the release publishes `olympos-runner_0.7.0.rc.1-1_<arch>.deb`, and the command now names that file.
   Final releases were not affected.
   [Installing a restore runner](docs/install-runner.md#4-install-the-package-and-enroll) and
   [Verifying releases](docs/install.md#verifying-releases) say how a release candidate's packages are named.
