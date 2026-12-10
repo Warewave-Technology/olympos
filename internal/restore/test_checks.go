@@ -266,6 +266,12 @@ func diskFullHint(msg string, diskBytes int64, engine string, native bool) strin
 	if !diskFull.MatchString(msg) {
 		return ""
 	}
+	return diskFullSentence(diskBytes, engine, native)
+}
+
+// diskFullSentence says that the test server ran out of disk, with the
+// quota it had and how Olympos estimated it.
+func diskFullSentence(diskBytes int64, engine string, native bool) string {
 	factor := strconv.FormatFloat(float64(estimateBytes(engine, native, 1000))/1000, 'f', -1, 64)
 	return fmt.Sprintf("The test server ran out of disk: it had %s, the backup's size × %s plus 10%% (at least 1 GiB). "+
 		"This backup restores larger than Olympos estimates.", backup.HumanBytes(diskBytes), factor)

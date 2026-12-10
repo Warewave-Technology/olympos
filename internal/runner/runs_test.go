@@ -285,6 +285,7 @@ func newTestRuns(t *testing.T, fd *fakeDocker, log *slog.Logger) *testRuns {
 	}
 	r.probe = func(context.Context, string, string) error { return nil }
 	r.quotaTest = func(context.Context) (bool, error) { return true, nil }
+	r.volumeFull = func(context.Context, string) (bool, error) { return false, nil }
 	r.relayBinary = "/usr/bin/olympos-runner"
 	r.pollEvery = 20 * time.Millisecond
 	r.readyEvery = 5 * time.Millisecond
@@ -715,7 +716,7 @@ func TestStartServerContainerExits(t *testing.T) {
 	id := uuid.NewString()
 	tr.handle(tr.start(t, id, 1, "postgresql", "pw"))
 	wantReady(t, tr.next(t), id)
-	tr.fd.setState("olympos-db-"+id, docker.State{Running: false, ExitCode: 137, OOMKilled: true})
+	tr.fd.setState("olympos-db-"+id, docker.State{Running: false, ExitCode: 1})
 	begin := time.Now()
 	wantFailed(t, tr.next(t), id, "container_exited")
 	if d := time.Since(begin); d > time.Second {
@@ -732,6 +733,108 @@ func TestStartServerContainerExits(t *testing.T) {
 	}
 	if _, err := tr.DialRun(id); err == nil {
 		t.Error("DialRun of a removed run")
+	}
+}
+
+// The code of a stopped server says why, as far as the runner can see: a
+// volume at its quota (checked before the volume is removed) is
+// disk_full, even when the kernel also killed something for memory; then
+// OOMKilled is oom_killed; else container_exited. A check that fails says
+// nothing about the disk. While starting, the same.
+func TestStoppedServerCode(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		full     bool
+		checkErr error
+		oom      bool
+		starting bool
+		want     string
+	}{
+		{"disk full", true, nil, false, false, "disk_full"},
+		{"disk full and oom", true, nil, true, false, "disk_full"},
+		{"oom", false, nil, true, false, "oom_killed"},
+		{"exited", false, nil, false, false, "container_exited"},
+		{"check failed, oom", false, errors.New("no image"), true, false, "oom_killed"},
+		{"check failed", false, errors.New("no image"), false, false, "container_exited"},
+		{"disk full while starting", true, nil, false, true, "disk_full"},
+		{"oom while starting", false, nil, true, true, "oom_killed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := newTestRuns(t, newFakeDocker(), nil)
+			var checked []string
+			var volumeThere bool
+			tr.volumeFull = func(_ context.Context, runID string) (bool, error) {
+				checked = append(checked, runID)
+				volumeThere = tr.fd.hasVolume("olympos-test-" + runID)
+				return tc.full, tc.checkErr
+			}
+			id := uuid.NewString()
+			if tc.starting {
+				tr.probe = func(context.Context, string, string) error {
+					tr.fd.setState("olympos-db-"+id, docker.State{ExitCode: 1, OOMKilled: tc.oom})
+					return errors.New("not yet")
+				}
+			}
+			tr.hello(t)
+			tr.handle(tr.start(t, id, 1, "postgresql", "pw"))
+			if !tc.starting {
+				wantReady(t, tr.next(t), id)
+				tr.fd.setState("olympos-db-"+id, docker.State{ExitCode: 1, OOMKilled: tc.oom})
+			}
+			wantFailed(t, tr.next(t), id, tc.want)
+			if len(checked) != 1 || checked[0] != id || !volumeThere {
+				t.Errorf("volume checked for %v (the volume there: %v), want %s once before its removal", checked, volumeThere, id)
+			}
+			if tr.fd.hasVolume("olympos-test-" + id) {
+				t.Error("volume left")
+			}
+		})
+	}
+}
+
+// The disk check reads the run's volume as the quota self-test reads one:
+// a container of its image, without network or capabilities, that mounts
+// the volume read-only and answers with its exit code; it is removed
+// after. The image is never pulled for it.
+func TestVolumeAtQuotaCheck(t *testing.T) {
+	for _, tc := range []struct {
+		exit    int
+		local   bool
+		full    bool
+		wantErr bool
+	}{{42, true, true, false}, {43, true, false, false}, {1, true, false, true}, {42, false, false, true}} {
+		fd := newFakeDocker()
+		fd.probeExit = tc.exit
+		fd.images[pgImage] = tc.local
+		tr := newTestRuns(t, fd, nil)
+		id := uuid.NewString()
+		full, err := tr.volumeAtQuotaCheck(context.Background(), id)
+		if full != tc.full || (err != nil) != tc.wantErr {
+			t.Errorf("exit %d, image local %v: full %v, err %v", tc.exit, tc.local, full, err)
+			continue
+		}
+		fd.mu.Lock()
+		probe, specs := slices.Clone(fd.probeOps), slices.Clone(fd.specs)
+		fd.mu.Unlock()
+		if slices.Contains(fd.opsSnapshot(), "pull "+pgImage) || slices.Contains(probe, "pull "+pgImage) {
+			t.Errorf("the image was pulled for the disk check")
+		}
+		if !tc.local {
+			if len(specs) != 0 {
+				t.Errorf("a container without its image: %+v", specs)
+			}
+			continue
+		}
+		name := "olympos-quota-disk-" + id
+		if !slices.Contains(probe, "create "+name) || !slices.Contains(probe, "remove "+name) {
+			t.Errorf("probe ops %q", probe)
+		}
+		s := specs[len(specs)-1]
+		want := []docker.Mount{{Type: "volume", Source: "olympos-test-" + id, Target: "/q", ReadOnly: true}}
+		if s.Image != pgImage || s.NetworkMode != "none" || !slices.Equal(s.CapDrop, []string{"ALL"}) || !slices.Equal(s.Mounts, want) ||
+			s.Labels[labelProbe] == "" {
+			t.Errorf("spec %+v", s)
+		}
 	}
 }
 

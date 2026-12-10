@@ -225,6 +225,106 @@ func (r *Runs) quotaSelfTest(ctx context.Context) (bool, error) {
 	}
 }
 
+// Exit codes of volumeScript.
+const (
+	volumeAtQuota    = 42
+	volumeBelowQuota = 43
+	// volumeFullPercent is how full a run's volume is, of its quota, when
+	// its server is said to have run out of disk.
+	volumeFullPercent = 99
+)
+
+// volumeScript reads the volume's quota as statfs reports an XFS project
+// quota inside a container that mounts it: the blocks are the quota, the
+// free blocks what is left of it.
+var volumeScript = fmt.Sprintf(`set -- $(stat -f -c '%%b %%f' /q) || exit 1
+[ "$1" -gt 0 ] || exit 1
+[ $(( ($1 - $2) * 100 )) -ge $(( $1 * %d )) ] && exit %d
+exit %d`, volumeFullPercent, volumeAtQuota, volumeBelowQuota)
+
+// volumeAtQuotaCheck reports whether the run's volume is at its quota (at
+// least volumeFullPercent of it used), as the quota self-test reads a
+// volume: a short-lived container of its image that mounts the volume,
+// read-only here, and answers with its exit code. The runner's own user
+// cannot read the Docker data root. The image is not pulled: the
+// self-test put it on the VM before any run started.
+func (r *Runs) volumeAtQuotaCheck(ctx context.Context, runID string) (bool, error) {
+	ictx, cancel := r.dockerCtx(ctx)
+	local, err := r.docker.ImageExists(ictx, quotaProbeImage)
+	cancel()
+	if err != nil {
+		return false, err
+	}
+	if !local {
+		return false, errors.New("the quota self-test's image is not on the VM")
+	}
+	name := "olympos-quota-disk-" + runID
+	defer func() {
+		cctx, cancel := context.WithTimeout(context.Background(), removeTimeout)
+		defer cancel()
+		if err := r.docker.Remove(cctx, name); err != nil && !docker.IsNotFound(err) {
+			r.log.Warn("cannot remove the disk check of a run", "run_id", runID, "err", err)
+		}
+	}()
+	id, err := r.docker.Create(ctx, name, docker.ContainerSpec{
+		Image: quotaProbeImage, Entrypoint: []string{"/bin/sh", "-c", volumeScript}, User: "0:0",
+		Labels: map[string]string{labelProbe: r.runnerID}, NetworkMode: "none",
+		CapDrop: []string{"ALL"}, SecurityOpt: []string{"no-new-privileges"}, PidsLimit: 64, Memory: 64 << 20,
+		Mounts: []docker.Mount{{Type: "volume", Source: docker.VolumeName(runID), Target: "/q", ReadOnly: true}},
+	})
+	if err == nil {
+		err = r.docker.Start(ctx, id)
+	}
+	if err != nil {
+		return false, err
+	}
+	wctx, cancel := context.WithTimeout(ctx, quotaTimeout)
+	defer cancel()
+	for {
+		st, err := r.docker.Inspect(wctx, id)
+		if err != nil {
+			return false, err
+		}
+		if !st.Running {
+			switch st.ExitCode {
+			case volumeAtQuota:
+				return true, nil
+			case volumeBelowQuota:
+				return false, nil
+			}
+			return false, fmt.Errorf("the disk check exited with %d", st.ExitCode)
+		}
+		select {
+		case <-wctx.Done():
+			return false, wctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}
+
+// exitCode names why a run's container stopped (st, its last state):
+// disk_full when the run's volume is at its quota, else oom_killed when
+// Docker says the kernel killed it for memory, else container_exited. A
+// database that fills its disk often dies of it (PostgreSQL panics when it
+// cannot write its WAL), and only the runner can still see the volume.
+func (r *Runs) exitCode(ctx context.Context, rn *run, st docker.State) string {
+	check := r.volumeFull
+	if check == nil {
+		check = r.volumeAtQuotaCheck
+	}
+	full, err := check(ctx, rn.id)
+	switch {
+	case err != nil:
+		r.log.Warn("cannot check the disk of a stopped restore server", "run_id", rn.id, "err", err)
+	case full:
+		return "disk_full"
+	}
+	if st.OOMKilled {
+		return "oom_killed"
+	}
+	return "container_exited"
+}
+
 // free is the free space for runs: the least of the data dir's and the
 // Docker data root's, where the volumes live.
 func (r *Runs) free(info docker.Info) int64 {

@@ -284,6 +284,9 @@ was offline longer than its certificate lives (30 days) and could not renew it. 
 | `docker_not_isolated` when a server starts | Docker runs without `userns-remap`. Set it in `/etc/docker/daemon.json`, restart Docker. Existing images and volumes move to a new data root directory, so do this before the runner has data. |
 | `docker_no_quota` | The data root is not XFS with `pquota` ([set it up](#the-docker-data-root-on-xfs-with-pquota)); `findmnt` shows what is mounted. The same symptom appears when the quota self-test could not pull its PostgreSQL 16 image (the log says *the disk quota self-test did not finish*): allow the registry or pull the image on the VM. The runner tries again every 15 minutes; `sudo systemctl restart olympos-runner` tries at once. |
 | `no_space` | Less free space than the run's disk limit plus 1 GiB. |
+| `disk_full` | A restore server stopped with its volume at its disk quota: the backup restores larger than Olympos estimates ([Results](restore.md#results)). The runner checks the volume with a short-lived container of the quota self-test's image that mounts it read-only. |
+| `oom_killed` | The kernel killed a restore server for memory. A server gets half the VM's memory divided by `restoreTests.perRunner`, at most 8 GiB and within the runner's memory cap. |
+| `container_exited` | A restore server's container stopped for another reason. |
 | `image_pull` | The VM cannot pull the image within 10 minutes: check the network rules for the registry. |
 | **Offline** | No traffic for 60 seconds. `restore_runner.offline` is sent when it lasts `restoreRunners.offlineAlertAfter`. |
 | A warning that the runner *connected twice* | A second connection with the runner's identity came from another host. See [Security model](security-model.md#restore-runners-production-data-on-a-vm-with-docker); if you did not start a second copy, revoke the runner. |

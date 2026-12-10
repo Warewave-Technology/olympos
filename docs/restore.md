@@ -551,9 +551,14 @@ version line (`line`), the default first; the wizard's image choice reads it.
 A test that runs longer than `max_duration_seconds` is stopped and fails (*took longer than 6h0m0s*), and so does
 a test whose checks did not get to every table in that time. A test whose runner goes away fails with
 *interrupted: the runner went away*; one whose Olympos server stopped fails with *interrupted*, by that server or,
-after 5 minutes without a heartbeat, by another. A test whose server stops under it fails with *the test server
-stopped: …* and what the runner said, for example that its container exited: it may have run out of memory (a
-test server gets half the runner's memory, at most 8 GiB). The restore's own error is then in `result.notes`.
+after 5 minutes without a heartbeat, by another. A test whose server stops under it fails with what the runner
+found when it stopped, and the restore's own error is then in `result.notes`:
+
+- its volume at its disk quota: *The test server ran out of disk: …* ([Results](#results));
+- the kernel killed it for memory: *The test server ran out of memory: it had 2.0 GiB, half the runner's memory
+  divided by restoreTests.perRunner (at most 8 GiB, within cap_memory_bytes).* Give the runner more memory, or
+  lower `restoreTests.perRunner`;
+- else *the test server stopped: its container exited (container_exited)*, or what else the runner said.
 
 ### Results
 
@@ -641,7 +646,10 @@ event.
 > The test server ran out of disk: it had 1.0 GiB, the backup's size × 4 plus 10% (at least 1 GiB). This backup
 > restores larger than Olympos estimates.
 
-The restore's own error follows on the next line (PostgreSQL's *No space left on device*, SQLSTATE 53100;
+When the server stopped for lack of disk (PostgreSQL usually does: it stops when it cannot write its WAL), the
+runner finds the run's volume at its quota, and the sentence is the whole error; the restore's own error, often
+only *server closed the connection unexpectedly*, is in `result.notes`. When the server kept running, the
+restore's own error follows on the next line (PostgreSQL's *No space left on device*, SQLSTATE 53100;
 ClickHouse's *Code: 243*, `NOT_ENOUGH_SPACE`; the volume's *Disk quota exceeded*). The size is the disk the
 server got ([What a test does](#what-a-test-does), step 3), and the factor is the engine's: × 4 for PostgreSQL,
 × 3 for a logical ClickHouse backup, × 1.5 for a native one. It means that the restored data is larger than the

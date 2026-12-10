@@ -513,9 +513,10 @@ type testRun struct {
 	opt                                backup.RestoreTestOption
 	optErr                             string
 	native                             bool
-	// diskBytes is the disk quota limits() asked the runner for: what a
-	// server that ran out of disk had (diskFullHint).
-	diskBytes int64
+	// diskBytes and memoryBytes are the disk quota and the memory limits()
+	// asked the runner for: what a server that ran out of them had
+	// (diskFullHint, serverStopped).
+	diskBytes, memoryBytes int64
 }
 
 // maxDuration is the option's maximum duration (default 6 h).
@@ -731,14 +732,16 @@ func classifyOutcome(msg string, started bool, cause error, connected, shuttingD
 
 // serverStopped looks, for a test that failed after its server was ready,
 // for what the runner said of the server meanwhile (ruling P25): a
-// ServerFailed (its container exited, as when it runs out of memory) or a
+// ServerFailed (disk_full: its volume is at its quota; oom_killed: the
+// kernel killed it for memory; container_exited: it exited) or a
 // ServerRemoved of the run, taken without waiting. When the test's error
 // says that its connection to the server ended (lostConnection), the word
 // may still be coming (the runner looks at its containers every 15 s and
 // removes them first), so it waits up to settleTimeout (default 30 s) for
 // it, or for the runner to go away (classifyOutcome then says so). With
-// the word, the test failed because its server stopped: o.msg says so, and
-// the test's own error goes to the notes.
+// the word, the test failed because its server stopped: o.msg says so (a
+// full disk or memory in a sentence of its own), and the test's own error
+// goes to the notes.
 func (w *TestWorker) serverStopped(ctx context.Context, r *testRun, o *testOutcome) {
 	runID := r.id.String()
 	take := func(d time.Duration) (RunnerEvent, bool) {
@@ -757,17 +760,24 @@ func (w *TestWorker) serverStopped(ctx context.Context, r *testRun, o *testOutco
 	if !ok {
 		return
 	}
+	o.res.Notes = append(o.res.Notes, "The test's own error, after its server stopped: "+o.msg)
 	why := "the runner reported " + ev.Code
 	switch {
 	case ev.Kind == RunnerRemoved && ev.Code == "":
 		why, o.removed = "the runner removed it", true
 	case ev.Kind == RunnerRemoved:
 		why = "the runner removed it (" + ev.Code + ")"
+	case ev.Code == "disk_full":
+		// The runner found the run's volume at its quota.
+		o.msg = diskFullSentence(r.diskBytes, r.engine, r.native)
+		return
+	case ev.Code == "oom_killed":
+		o.msg = fmt.Sprintf("The test server ran out of memory: it had %s, half the runner's memory divided by restoreTests.perRunner "+
+			"(at most 8 GiB, within cap_memory_bytes).", backup.HumanBytes(r.memoryBytes))
+		return
 	case ev.Code == "container_exited":
-		why = "its container exited (container_exited); it may have run out of memory: a test server gets half the runner's memory, " +
-			"at most 8 GiB, shared by restoreTests.perRunner tests"
+		why = "its container exited (container_exited)"
 	}
-	o.res.Notes = append(o.res.Notes, "The test's own error, after its server stopped: "+o.msg)
 	o.msg = "the test server stopped: " + why
 }
 
@@ -1108,7 +1118,7 @@ func (w *TestWorker) startServer(ctx context.Context, r *testRun, image string, 
 	if err != nil {
 		return false, false, "read the runner's capacity: " + err.Error()
 	}
-	r.diskBytes = limits.GetDiskBytes()
+	r.diskBytes, r.memoryBytes = limits.GetDiskBytes(), limits.GetMemoryBytes()
 	runID, runnerID := r.id.String(), r.runnerID.String()
 	err = w.Runners.Start(ctx, r.runnerID, func(pub []byte) (*pb.StartServer, error) {
 		enc, ct, err := runnerwire.SealPassword(pub, runID, runnerID, password)

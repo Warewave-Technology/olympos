@@ -60,7 +60,10 @@ All notable changes to this project are documented here. The format follows
 - A restore test whose server ran out of disk says so on the first line of its error (#182): *The test server ran
   out of disk: it had 1.0 GiB, the backup's size × 4 plus 10% (at least 1 GiB). This backup restores larger than
   Olympos estimates.* The size is the disk the server got and the factor the engine's estimate (× 4, × 3 or
-  × 1.5); the restore's own error follows on the next line ([Results](docs/restore.md#results)).
+  × 1.5). When the server itself stopped, the runner now says why: `disk_full` (its volume at its quota) or
+  `oom_killed`, new `ServerFailed` codes next to `container_exited`, and the test's error is that sentence alone,
+  or *The test server ran out of memory: it had …*; otherwise the restore's own error follows on the next line
+  ([Results](docs/restore.md#results)).
 
 ### Upgrade notes
 - Migration 00043 adds the restore runner tables; nothing else to do. With no runner added, nothing changes. The
