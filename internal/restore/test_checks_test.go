@@ -30,6 +30,12 @@ func TestDiskFullHint(t *testing.T) {
 		{"a permission", "permission denied for schema public", "postgresql", false, gib, ""},
 		{"cannot reserve alone", "Cannot reserve a slot", "clickhouse", false, gib, ""},
 		{"a longer code", "Code: 2430. DB::Exception: other", "clickhouse", false, gib, ""},
+		{"pgx 53100", "ERROR: could not extend file (SQLSTATE 53100)", "postgresql", false, gib, "The test server ran out of disk"},
+		{"53100 in the data", `pg_restore: error: COPY failed for table "t": ERROR:  duplicate key value violates unique constraint "t_pkey"
+DETAIL:  Key (id)=(53100) already exists.`, "postgresql", false, gib, ""},
+		{"53100 in the data, pgx", `ERROR: duplicate key value violates unique constraint "t_pkey" (SQLSTATE 23505): Key (id)=(53100) already exists`,
+			"postgresql", false, gib, ""},
+		{"53100 in a check's value", "ERROR:  value 53100: out of range for column n", "postgresql", false, gib, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			got := diskFullHint(c.msg, c.disk, c.engine, c.native)

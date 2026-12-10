@@ -782,18 +782,28 @@ func (w *TestWorker) serverStopped(ctx context.Context, r *testRun, o *testOutco
 		why, o.removed = "the runner removed it", true
 	case ev.Kind == RunnerRemoved:
 		why = "the runner removed it (" + ev.Code + ")"
-	case ev.Code == "disk_full":
-		// The runner found the run's volume at its quota.
-		o.msg = diskFullSentence(r.diskBytes, r.engine, r.native)
-		return
-	case ev.Code == "oom_killed":
-		o.msg = fmt.Sprintf("The test server ran out of memory: it had %s, half the runner's memory divided by restoreTests.perRunner "+
-			"(at most 8 GiB, within cap_memory_bytes).", backup.HumanBytes(r.memoryBytes))
+	case stoppedSentence(ev.Code, r) != "":
+		o.msg = stoppedSentence(ev.Code, r)
 		return
 	case ev.Code == "container_exited":
 		why = "its container exited (container_exited)"
 	}
 	o.msg = "the test server stopped: " + why
+}
+
+// stoppedSentence is what a test fails with when its server stopped, ready
+// or not, of a cause the runner names (ServerFailed{code}): disk_full, the
+// run's volume at its quota, and oom_killed, with what the server had; ""
+// for any other code.
+func stoppedSentence(code string, r *testRun) string {
+	switch code {
+	case "disk_full":
+		return diskFullSentence(r.diskBytes, r.engine, r.native)
+	case "oom_killed":
+		return fmt.Sprintf("The test server ran out of memory: it had %s, half the runner's memory divided by restoreTests.perRunner "+
+			"(at most 8 GiB, within cap_memory_bytes).", backup.HumanBytes(r.memoryBytes))
+	}
+	return ""
 }
 
 // connectionLost are what a restore or a check says when its tunnel ended
@@ -1166,6 +1176,8 @@ func (w *TestWorker) startServer(ctx context.Context, r *testRun, image string, 
 		return true, false, fmt.Sprintf("the test server was not ready within %s", wait)
 	case err != nil:
 		return true, false, "the test server did not start: " + ctx.Err().Error()
+	case ev.Kind == RunnerFailed && stoppedSentence(ev.Code, r) != "":
+		return true, false, stoppedSentence(ev.Code, r)
 	case ev.Kind == RunnerFailed:
 		return true, false, "the runner could not start the test server: " + ev.Code
 	case ev.Kind == RunnerRemoved:

@@ -253,10 +253,13 @@ func superuserHint(msg string, r *testRun) string {
 }
 
 // diskFull matches the errors of a server that ran out of disk: PostgreSQL's
-// SQLSTATE 53100, the operating system's ENOSPC and EDQUOT (the volume's
-// quota), ClickHouse's NOT_ENOUGH_SPACE (Code: 243) and its "Cannot reserve
-// …, not enough space".
-var diskFull = regexp.MustCompile(`(?is)\b53100\b|no space left on device|disk quota exceeded|not_enough_space|\bcode: 243\b|cannot reserve.*not enough space`)
+// SQLSTATE 53100 where an error names its SQLSTATE (pgx's "(SQLSTATE
+// 53100)", libpq's verbose "ERROR:  53100: …"), never a 53100 in the data,
+// the operating system's ENOSPC and EDQUOT (the volume's quota),
+// ClickHouse's NOT_ENOUGH_SPACE (Code: 243) and its "Cannot reserve …, not
+// enough space".
+var diskFull = regexp.MustCompile(`(?is)sqlstate[^0-9a-z]{0,3}53100\b|\b(?:error|fatal|panic):\s*53100:|no space left on device|` +
+	`disk quota exceeded|not_enough_space|\bcode: 243\b|cannot reserve.*not enough space`)
 
 // diskFullHint is the sentence that replaces the first line of the error
 // of a test whose server ran out of disk ("" when msg is not about a full

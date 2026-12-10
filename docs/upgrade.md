@@ -50,6 +50,13 @@ its client certificate (in the `olympos-agent-identity` Secret), so it does not 
 *Settings › Clusters & agents* shows each cluster's agent version. Olympos does not check agent and server
 versions against each other; the upgrade notes say when a release needs agents upgraded with it.
 
+## Restore runners
+
+Upgrade the server first, then each [restore runner](install-runner.md#8-upgrade) to the same release. An older
+runner keeps working but says less: one built before `disk_full` and `oom_killed` reports a test server that ran
+out of disk or memory as `container_exited`, so the test fails with *the test server stopped: its container exited
+(container_exited)*.
+
 ## Downgrades
 
 Not supported. A server older than the database schema refuses to start:

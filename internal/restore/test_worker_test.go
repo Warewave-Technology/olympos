@@ -681,6 +681,37 @@ func TestServerFailedCode(t *testing.T) {
 	}
 }
 
+// A server that stops while it starts, out of disk or memory, fails the
+// test with the same sentences as one that stops after it was ready, not
+// the runner's code.
+func TestServerFailedWhileStarting(t *testing.T) {
+	for _, code := range []string{"disk_full", "oom_killed"} {
+		t.Run(code, func(t *testing.T) {
+			e := newWorkerEnv(t)
+			e.backupOf([]byte("pg-dump-bytes"), "", "shop")
+			e.runners.onStart = "failed:" + code
+			l, err := e.w.limits(context.Background(), &testRun{runnerID: e.runner, estimate: 13 * 4})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := "The test server ran out of disk: it had " + backup.HumanBytes(l.GetDiskBytes()) +
+				", the backup's size × 4 plus 10% (at least 1 GiB). This backup restores larger than Olympos estimates."
+			if code == "oom_killed" {
+				want = fmt.Sprintf("The test server ran out of memory: it had %s, half the runner's memory divided by restoreTests.perRunner "+
+					"(at most 8 GiB, within cap_memory_bytes).", backup.HumanBytes(l.GetMemoryBytes()))
+			}
+			run := e.queue()
+			e.claimAndRun(run)
+			if st, _, msg, _ := e.status(run); st != "failed" || msg != want {
+				t.Fatalf("%s %q, want %q", st, msg, want)
+			}
+			if e.engine.restoreCount() != 0 {
+				t.Fatal("restored after the server failed")
+			}
+		})
+	}
+}
+
 func TestDamagedCopyFails(t *testing.T) {
 	e := newWorkerEnv(t)
 	e.backupOf([]byte("pg-dump-bytes"), strings.Repeat("ab", 32), "shop")

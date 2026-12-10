@@ -398,7 +398,7 @@ service RunnerGateway {                   // runner identity only (CN = runner/<
 //                   StartServer { run_id, seq, engine, image (by digest), limits, SealedCredentials, ingest_ca_pem } |
 //                   StopServer | RunnerOpenTunnel { tunnel_id, run_id } | Ping
 ```
-`ServerFailed` and `ServerRemoved` carry a code from a fixed list, never a container log line (`ServerFailed`: `docker_not_isolated`, `docker_no_quota`, `image_pull`, `no_space`, `container_exited`, `disk_full`, `oom_killed`, `not_ready`, `invalid_request`, `internal`; the runner names a server that stopped under a test `disk_full` when its volume is at 99 % of its quota or more, else `oom_killed` when Docker says the kernel killed it for memory, else `container_exited`); the only secret on the wire is the admin password, in `SealedCredentials` (HPKE, `info` `olympos-restore-runner-v1`, AAD = run id and runner id).
+`ServerFailed` and `ServerRemoved` carry a code from a fixed list, never a container log line (`ServerFailed`: `docker_not_isolated`, `docker_no_quota`, `image_pull`, `no_space`, `container_exited`, `disk_full`, `oom_killed`, `not_ready`, `invalid_request`, `internal`; the runner names a server that stopped under a test `disk_full` when less than 1 % of its volume's quota or 64 MiB, whichever is more, is left, else `oom_killed` when Docker says the kernel killed it for memory, else `container_exited`); the only secret on the wire is the admin password, in `SealedCredentials` (HPKE, `info` `olympos-restore-runner-v1`, AAD = run id and runner id).
 
 `AgentGateway.Enroll` takes a role (`agent` or `probe`); a bootstrap token enrolls each role it lists at most once. Heartbeat and the offline rule are the agent's (15 s, 60 s).
 

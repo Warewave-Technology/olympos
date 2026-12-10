@@ -193,22 +193,24 @@ RT4 of #182 wrote the docs, the lab test and the screenshots, and fixed what the
 design, decided while building it:
 
 1. **A test server that ran out of disk or memory is named.** The runner gives two new `ServerFailed` codes next to
-   `container_exited`: `disk_full`, when the run's volume is at 99 % of its quota or more (a short-lived container of the
-   quota self-test's image mounts it read-only, because only the runner can see the volume, and PostgreSQL often dies
-   of a full disk before it can say so), and `oom_killed`, when Docker says the kernel killed the container. The disk
-   check comes first. A test then fails with *The test server ran out of disk: it had 1.0 GiB, the backup's size × 4
+   `container_exited`: `disk_full`, when less than 1 % of the run's volume's quota or 64 MiB, whichever is more, is
+   left (a short-lived container of the quota self-test's image mounts it read-only, because only the runner can see
+   the volume, and PostgreSQL often dies of a full disk before it can say so: it panics when it cannot write a 16 MiB
+   WAL segment and removes the part it wrote, which leaves a 1 GiB volume about 98 % used), and `oom_killed`, when
+   Docker says the kernel killed the database's container (not the relay's: it is Olympos's own). The disk check
+   comes first. A test then fails with *The test server ran out of disk: it had 1.0 GiB, the backup's size × 4
    plus 10% (at least 1 GiB). This backup restores larger than Olympos estimates.* or *The test server ran out of
    memory: it had 2.0 GiB, half the runner's memory divided by restoreTests.perRunner (at most 8 GiB, within
    cap_memory_bytes).* The size is the disk or memory the server got, the factor the engine's estimate. When the
-   restore's own error is a full disk (PostgreSQL's 53100 or *No space left on device*, ClickHouse's
+   restore's own error is a full disk (PostgreSQL's SQLSTATE 53100 or *No space left on device*, ClickHouse's
    `NOT_ENOUGH_SPACE`, the volume's *Disk quota exceeded*) but the server kept running, the sentence is the first line
    of the error and the restore's error follows; no *as_superuser* hint is added to a full disk. The restore's own
    error is kept in the result's notes when the runner's word replaces it.
 2. **Revoking a runner writes `restore_test.cleanup_abandoned` to the activity log**, one row per abandoned
    cleanup, by the admin who revoked it, as the worker records an abandonment it finds. The event had been sent and
-   the state set, but the log had no row. *Revoke and wipe* in the install guide is one `sudo bash` block that also
-   removes a disk check left behind; a wipe by an admin who is not `olympos-runner` failed on the runs' directories
-   before.
+   the state set, but the log had no row. *Revoke and wipe* in the install guide is one bash block of `sudo`
+   commands that also removes a disk check left behind; a wipe by an admin who is not `olympos-runner` failed on the
+   runs' directories before.
 3. **A failed image choice is recorded without its sentinel's prefix:** *PostgreSQL 15 has no approved image (Settings
    › Restore runners)*, not *no image for this version: PostgreSQL 15 has …*. The jobs table shows a failed test's
    reason cut to one line, and the prefix pushed the useful part out of it. A test as the test user no longer repeats

@@ -229,28 +229,35 @@ func (r *Runs) quotaSelfTest(ctx context.Context) (bool, error) {
 const (
 	volumeAtQuota    = 42
 	volumeBelowQuota = 43
-	// volumeFullPercent is how full a run's volume is, of its quota, when
-	// its server is said to have run out of disk.
-	volumeFullPercent = 99
+	// A run's volume is full, its server said to have run out of disk,
+	// when what is left of its quota is under volumeFullPercent of it or
+	// volumeFullBytes, whichever is more. PostgreSQL panics when it cannot
+	// write a 16 MiB WAL segment and removes the part it wrote, which
+	// leaves a 1 GiB volume it filled about 98 % used: the bytes cover a
+	// few segments; the percent, a large quota.
+	volumeFullPercent = 1
+	volumeFullBytes   = 64 << 20
 )
 
 // volumeScript reads the volume's quota as statfs reports an XFS project
 // quota inside a container that mounts it: the blocks are the quota, the
-// free blocks what is left of it.
-var volumeScript = fmt.Sprintf(`set -- $(stat -f -c '%%b %%f' /q) || exit 1
-[ "$1" -gt 0 ] || exit 1
-[ $(( ($1 - $2) * 100 )) -ge $(( $1 * %d )) ] && exit %d
-exit %d`, volumeFullPercent, volumeAtQuota, volumeBelowQuota)
+// free blocks what is left of it, in blocks of the fundamental size.
+var volumeScript = fmt.Sprintf(`set -- $(stat -f -c '%%b %%f %%S' /q) || exit 1
+[ "$1" -gt 0 ] && [ "$3" -gt 0 ] || exit 1
+m=$(( $1 * $3 * %d / 100 ))
+[ "$m" -ge %d ] || m=%d
+[ $(( $2 * $3 )) -lt "$m" ] && exit %d
+exit %d`, volumeFullPercent, volumeFullBytes, volumeFullBytes, volumeAtQuota, volumeBelowQuota)
 
 // diskCheckName is the container of volumeAtQuotaCheck for a run.
 func diskCheckName(runID string) string { return "olympos-quota-disk-" + runID }
 
-// volumeAtQuotaCheck reports whether the run's volume is at its quota (at
-// least volumeFullPercent of it used), as the quota self-test reads a
-// volume: a short-lived container of its image that mounts the volume,
-// read-only here, and answers with its exit code. The runner's own user
-// cannot read the Docker data root. The image is not pulled: the
-// self-test put it on the VM before any run started.
+// volumeAtQuotaCheck reports whether the run's volume is at its quota
+// (less than volumeFullPercent of it, or volumeFullBytes, left), as the
+// quota self-test reads a volume: a short-lived container of its image
+// that mounts the volume, read-only here, and answers with its exit code.
+// The runner's own user cannot read the Docker data root. The image is not
+// pulled: the self-test put it on the VM before any run started.
 func (r *Runs) volumeAtQuotaCheck(ctx context.Context, runID string) (bool, error) {
 	ictx, cancel := r.dockerCtx(ctx)
 	local, err := r.docker.ImageExists(ictx, quotaProbeImage)
@@ -308,12 +315,14 @@ func (r *Runs) volumeAtQuotaCheck(ctx context.Context, runID string) (bool, erro
 	}
 }
 
-// exitCode names why a run's container stopped (st, its last state):
-// disk_full when the run's volume is at its quota, else oom_killed when
-// Docker says the kernel killed it for memory, else container_exited. A
-// database that fills its disk often dies of it (PostgreSQL panics when it
-// cannot write its WAL), and only the runner can still see the volume.
-func (r *Runs) exitCode(ctx context.Context, rn *run, st docker.State) string {
+// exitCode names why a run's container stopped (name, and st its last
+// state): disk_full when the run's volume is at its quota, else oom_killed
+// when Docker says the kernel killed the database for memory, else
+// container_exited. A database that fills its disk often dies of it
+// (PostgreSQL panics when it cannot write its WAL), and only the runner
+// can still see the volume. The relay is Olympos's own: its memory says
+// nothing about the database's.
+func (r *Runs) exitCode(ctx context.Context, rn *run, name string, st docker.State) string {
 	check := r.volumeFull
 	if check == nil {
 		check = r.volumeAtQuotaCheck
@@ -325,7 +334,7 @@ func (r *Runs) exitCode(ctx context.Context, rn *run, st docker.State) string {
 	case full:
 		return "disk_full"
 	}
-	if st.OOMKilled {
+	if st.OOMKilled && name == dbName(rn.id) {
 		return "oom_killed"
 	}
 	return "container_exited"

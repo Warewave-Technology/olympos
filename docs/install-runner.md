@@ -290,7 +290,7 @@ version and Docker version, its CPUs, memory and free disk, and the tests it is 
 | `docker_not_isolated` when a server starts | Docker runs without `userns-remap`. Set it in `/etc/docker/daemon.json`, restart Docker. Existing images and volumes move to a new data root directory, so do this before the runner has data. |
 | `docker_no_quota` | The data root is not XFS with `pquota` ([set it up](#the-docker-data-root-on-xfs-with-pquota)); `findmnt` shows what is mounted. The same symptom appears when the quota self-test could not pull its PostgreSQL 16 image (the log says *the disk quota self-test did not finish*): allow the registry or pull the image on the VM. The runner tries again every 15 minutes; `sudo systemctl restart olympos-runner` tries at once. |
 | `no_space` | Less free space than the run's disk limit plus 1 GiB. |
-| `disk_full` | A restore server stopped with its volume at its disk quota: the backup restores larger than Olympos estimates ([Results](restore.md#results)). The runner checks the volume with a short-lived container of the quota self-test's image that mounts it read-only. |
+| `disk_full` | A restore server stopped with its volume at its disk quota (less than 1 % of the quota, or 64 MiB, left): the backup restores larger than Olympos estimates ([Results](restore.md#results)). The runner checks the volume with a short-lived container of the quota self-test's image that mounts it read-only. |
 | `oom_killed` | The kernel killed a restore server for memory. A server gets half the VM's memory divided by `restoreTests.perRunner`, at most 8 GiB and within the runner's memory cap. |
 | `container_exited` | A restore server's container stopped for another reason. |
 | `image_pull` | The VM cannot pull the image within 10 minutes: check the network rules for the registry. |
@@ -340,6 +340,10 @@ The package restarts the service and keeps `runner.yaml` and the identity. The r
 running while the process restarts; the new process adopts them or, when Olympos's list says they are gone,
 removes them (it removes **nothing** before that list arrives).
 
+Upgrade the runners with the server. An older runner keeps working but says less: one built before `disk_full` and
+`oom_killed` reports a test server that ran out of disk or memory as `container_exited`, so the test fails with
+*the test server stopped: its container exited (container_exited)* instead of naming the disk or the memory it had.
+
 ## 9. Revoke and wipe a runner
 
 *Settings › Restore runners › Revoke* is irreversible. Olympos denies the runner's certificates, drops its stream
@@ -358,7 +362,7 @@ sudo systemctl disable --now olympos-runner
 # 2. Remove what is left of the restore servers (with their disk checks) and their volumes.
 sudo docker ps -aq --filter label=olympos.run | xargs -r sudo docker rm -f -v
 sudo docker volume ls -q --filter label=olympos.run | xargs -r sudo docker volume rm
-# 3. Remove the runs' directories: each test server's password and settings.
+# 3. Remove the runs' directories (or the dataDir of runner.yaml): each test server's password and settings.
 sudo find /var/lib/olympos-runner/runs -mindepth 1 -delete
 ```
 

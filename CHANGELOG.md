@@ -73,9 +73,9 @@ All notable changes to this project are documented here. The format follows
   form and the time zone, and *Est. monthly* the transfer with its cost under it, for every job at every width.
 - Revoking a restore runner writes `restore_test.cleanup_abandoned` to the activity log for each test whose data
   stays on its VM, by the admin who revoked it; the event was already sent. The wipe in
-  [Installing a restore runner](docs/install-runner.md#9-revoke-and-wipe-a-runner) is one `sudo` block that also
-  removes a disk check left behind, and works for an admin who is not `olympos-runner`. `scripts/package.sh` builds
-  the runner's package alone with `OLYMPOS_PACKAGE_RUNNER=only`.
+  [Installing a restore runner](docs/install-runner.md#9-revoke-and-wipe-a-runner) is one bash block of `sudo`
+  commands that also removes a disk check left behind, and works for an admin who is not `olympos-runner`.
+  `scripts/package.sh` builds the runner's package alone with `OLYMPOS_PACKAGE_RUNNER=only`.
 
 ### Upgrade notes
 - Migration 00043 adds the restore runner tables; nothing else to do. With no runner added, nothing changes. The
@@ -84,6 +84,9 @@ All notable changes to this project are documented here. The format follows
 - Migration 00044 adds restore test runs and the jobs' `restore_test` option (off for every job). The upgrade
   routes `restore_test.failed`, `restore_test.cleanup_failed` and `restore_test.cleanup_abandoned` to every channel
   that already gets `backup.failed`; `restore_test.cleaned_up` has no route.
+- Upgrade the restore runners with the server ([Upgrade](docs/install-runner.md#8-upgrade)): a runner built before
+  `disk_full` and `oom_killed` reports a test server that ran out of disk or memory as `container_exited`, so its
+  tests say *the test server stopped: its container exited (container_exited)*.
 
 ## [0.6.3] - 2026-12-08
 

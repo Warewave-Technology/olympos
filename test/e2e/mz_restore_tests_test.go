@@ -33,7 +33,7 @@ const (
 	// before it backs it up, and the rows a restore test must count.
 	rtFixtureTable = "restore_test_fixture"
 	rtFixtureRows  = 1500
-	// legacy-pg (PostgreSQL 15, test/e2e/manifests/targets.yaml): no
+	// legacy-pg (PostgreSQL 15, test/e2e/manifests/legacy-pg.yaml): no
 	// restore runner image serves its version line.
 	legacyPG       = "legacy-pg"
 	legacyPassword = "CANARY-lab-legacy-pg-password"
@@ -126,7 +126,7 @@ func TestM14RestoreTests(t *testing.T) {
 			"which run.sh creates): %v\n%s", legacyPG, legacyPG, err, out)
 	}
 	var legacy inventory.Target
-	eventually(t, 2*time.Minute, legacyPG+" discovered (test/e2e/manifests/targets.yaml)", func() (bool, string) {
+	eventually(t, 2*time.Minute, legacyPG+" discovered (test/e2e/manifests/legacy-pg.yaml)", func() (bool, string) {
 		var ts struct{ Items []inventory.Target }
 		admin.must("GET", "/targets", nil, &ts, 200)
 		for _, tg := range ts.Items {

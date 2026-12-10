@@ -422,7 +422,7 @@ func (r *Runs) waitReady(ctx context.Context, rn *run) string {
 	for {
 		if st, err := r.docker.Inspect(tctx, dbName(rn.id)); err == nil && !st.Running {
 			r.log.Warn("restore server exited while starting", "run_id", rn.id, "exit_code", st.ExitCode, "oom_killed", st.OOMKilled)
-			return r.exitCode(ctx, rn, st)
+			return r.exitCode(ctx, rn, dbName(rn.id), st)
 		}
 		if last = r.probe(tctx, rn.engine, sock); last == nil {
 			return ""
@@ -463,7 +463,7 @@ func (r *Runs) watch(ctx context.Context, rn *run) string {
 			}
 			if err != nil || !st.Running {
 				r.log.Warn("restore container exited", "run_id", rn.id, "container", name, "exit_code", st.ExitCode, "oom_killed", st.OOMKilled)
-				return r.exitCode(ctx, rn, st)
+				return r.exitCode(ctx, rn, name, st)
 			}
 		}
 	}

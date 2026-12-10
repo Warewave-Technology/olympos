@@ -566,6 +566,9 @@ found when it stopped, and the restore's own error is then in `result.notes`:
   lower `restoreTests.perRunner`;
 - else *the test server stopped: its container exited (container_exited)*, or what else the runner said.
 
+A server that stops while it starts fails the test with the same two sentences for disk and memory; any other code
+then reads *the runner could not start the test server: \<code\>*.
+
 ### Results
 
 **The *Restore test* column** of *Backups › Jobs* shows each job's latest test:
@@ -595,7 +598,7 @@ tests of every job you can see.
 | *Running* | `running` | Restoring and checking. |
 | *Passed* | `succeeded` | The restore and the checks passed. |
 | *Partly tested* | `succeeded` | Passed, but part of the backup could not be tested: see *partly tested* below. |
-| *Failed* | `failed` | `error` says why: *no backup to test*, *… has no approved image* or *… is not approved for …* (the image), *did not start: …*, a corrupted copy, a failed restore or check, *nothing in … could be tested*, *the test server ran out of disk: …*, *took longer than …*, *the test server stopped: …*, *interrupted: …*. |
+| *Failed* | `failed` | `error` says why: *no backup to test*, *… has no approved image* or *… is not approved for …* (the image), *did not start: …*, a corrupted copy, a failed restore or check, *nothing in … could be tested*, *The test server ran out of disk: …*, *The test server ran out of memory: …*, *took longer than …*, *the test server stopped: …*, *interrupted: …*. |
 | *Missed* | `missed` | A scheduled test that did not run: Olympos was not scheduling at that time, a later one replaced it, or a test of the job was still running. It is not run late and sends nothing. |
 | *Cancelled* | `cancelled` | A queued test that was cancelled: tests were turned off, or the job was deleted, disabled or paused, or its cluster revoked. It sends nothing. |
 

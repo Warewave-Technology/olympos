@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -778,9 +779,16 @@ func TestStoppedServerCode(t *testing.T) {
 		{"check failed", false, errors.New("no image"), false, false, "container_exited"},
 		{"disk full while starting", true, nil, false, true, "disk_full"},
 		{"oom while starting", false, nil, true, true, "oom_killed"},
+		// OOMKilled of the relay, Olympos's own process, says nothing about
+		// the database's memory.
+		{"the relay oom killed", false, nil, true, false, "container_exited"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tr := newTestRuns(t, newFakeDocker(), nil)
+			stopped := "olympos-db-"
+			if strings.HasPrefix(tc.name, "the relay") {
+				stopped = "olympos-relay-"
+			}
 			var checked []string
 			var volumeThere bool
 			tr.volumeFull = func(_ context.Context, runID string) (bool, error) {
@@ -799,7 +807,7 @@ func TestStoppedServerCode(t *testing.T) {
 			tr.handle(tr.start(t, id, 1, "postgresql", "pw"))
 			if !tc.starting {
 				wantReady(t, tr.next(t), id)
-				tr.fd.setState("olympos-db-"+id, docker.State{ExitCode: 1, OOMKilled: tc.oom})
+				tr.fd.setState(stopped+id, docker.State{ExitCode: 1, OOMKilled: tc.oom})
 			}
 			wantFailed(t, tr.next(t), id, tc.want)
 			if len(checked) != 1 || checked[0] != id || !volumeThere {
@@ -852,9 +860,61 @@ func TestVolumeAtQuotaCheck(t *testing.T) {
 		s := specs[len(specs)-1]
 		want := []docker.Mount{{Type: "volume", Source: "olympos-test-" + id, Target: "/q", ReadOnly: true}}
 		if s.Image != pgImage || s.NetworkMode != "none" || !slices.Equal(s.CapDrop, []string{"ALL"}) || !slices.Equal(s.Mounts, want) ||
-			s.Labels[labelProbe] == "" {
+			s.Labels[labelProbe] == "" || !slices.Equal(s.SecurityOpt, []string{"no-new-privileges"}) || s.PidsLimit != 64 ||
+			s.Memory != 64<<20 || s.User != "0:0" || !slices.Equal(s.Entrypoint, []string{"/bin/sh", "-c", volumeScript}) {
 			t.Errorf("spec %+v", s)
 		}
+	}
+}
+
+// The disk check's script calls a volume full when what is left of its
+// quota is under 1 % of it or 64 MiB, whichever is more: PostgreSQL
+// panics when it cannot write a 16 MiB WAL segment and removes the part it
+// wrote, so a 1 GiB volume it filled is left about 98 % used. It counts in
+// bytes, whatever the block size. Run with a stat that answers for /q.
+func TestVolumeScript(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no sh")
+	}
+	const mib, gib = 1 << 20, 1 << 30
+	for _, tc := range []struct {
+		name               string
+		quota, free, block int64
+		want               int
+	}{
+		{"1 GiB, full", gib, 0, 4096, volumeAtQuota},
+		{"1 GiB, a WAL segment left after a panic", gib, 25 * mib, 4096, volumeAtQuota},
+		{"1 GiB, under 64 MiB left", gib, 63 * mib, 4096, volumeAtQuota},
+		{"1 GiB, 65 MiB left", gib, 65 * mib, 4096, volumeBelowQuota},
+		{"1 GiB, half used", gib, gib / 2, 4096, volumeBelowQuota},
+		{"1 GiB, 1 KiB blocks", gib, 30 * mib, 1024, volumeAtQuota},
+		{"1 GiB, 64 KiB blocks", gib, 100 * mib, 65536, volumeBelowQuota},
+		{"100 GiB, under 1 % left", 100 * gib, gib / 2, 4096, volumeAtQuota},
+		{"100 GiB, 2 GiB left", 100 * gib, 2 * gib, 4096, volumeBelowQuota},
+		{"no blocks", 0, 0, 4096, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			stat := fmt.Sprintf("#!/bin/sh\n[ \"$1 $2 $3 $4\" = \"-f -c %%b %%f %%S /q\" ] || exit 9\necho %d %d %d\n",
+				tc.quota/tc.block, tc.free/tc.block, tc.block)
+			if err := os.WriteFile(filepath.Join(dir, "stat"), []byte(stat), 0o755); err != nil { //nolint:gosec // a test's script
+				t.Fatal(err)
+			}
+			cmd := exec.Command(sh, "-c", volumeScript)
+			cmd.Env = []string{"PATH=" + dir + ":/usr/bin:/bin"}
+			err := cmd.Run()
+			got := 0
+			var ee *exec.ExitError
+			if errors.As(err, &ee) {
+				got = ee.ExitCode()
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.want {
+				t.Fatalf("exit %d, want %d", got, tc.want)
+			}
+		})
 	}
 }
 
