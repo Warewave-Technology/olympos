@@ -435,7 +435,8 @@ the API too ([REST API](openapi.yaml)).
 - **An image for the backup's version line.** The test runs a server of the version line that took the backup
   (the manifest's `server_version`): PostgreSQL 16 and 17, ClickHouse 24.8 and 25.8 have Olympos images; an admin
   can approve others ([Images](install-runner.md#7-images)). A line with no image fails the test with
-  *no image for this version*.
+  *\<engine\> \<line\> has no approved image (Settings › Restore runners)*, for example *PostgreSQL 15 has no
+  approved image …*.
 - **Native ClickHouse jobs** also need the ingest endpoint (`ingest.url`) and `ingest.host` and `ingest.port` in
   the runner's `runner.yaml`: the test server reads the backup from the endpoint through the runner.
 - **Roles.** Turning tests on, changing them and *Run test now* need `operate` on the job's cluster, like any
@@ -456,7 +457,8 @@ not for Vault, OpenBao or `olympos-self`. Tick **Test restores of this job**, th
   databases with one click. Leave out a large database to keep a test short; its backup is then not proven.
 - **Image:** a choice only when an admin approved more than one image for the backup's version line, or the job
   is pinned to one. The default comes first. An image the line no longer approves stays listed, marked *not
-  approved for this line*, until you pick another: such a test would fail with *image not approved*. Otherwise
+  approved for this line*, until you pick another: such a test would fail with *\<image\> is not approved for
+  \<engine\> \<line\>*. Otherwise
   the section says the test runs the default image of the line. The line is that of the job's latest backup,
   as its latest test found it, else the version Olympos detected on the target: a job never tested on a target
   whose version was never detected offers no choice until its first test.
@@ -481,7 +483,7 @@ Through the API, send `restore_test` with the job (`PATCH /api/v1/backup/jobs/{i
 | `cron`, `timezone` | `0 4 * * 0` (Sunday 04:00), the job's time zone | At most once a day on the zone's wall clock. |
 | `databases` | `[]`: every database of the backup | At most 1000 names. A name the tested backup does not hold fails the test. |
 | `max_duration_seconds` | `21600` (6 hours) | 1800 to 86400. A native ClickHouse job is also capped at `ingest.maxRunDuration`. |
-| `image` | `null`: the line's Olympos image (else the oldest image an admin approved for it) | An approved image by digest (`repo@sha256:…`). A test whose image is no longer approved fails with *image not approved*. |
+| `image` | `null`: the line's Olympos image (else the oldest image an admin approved for it) | An approved image by digest (`repo@sha256:…`). A test whose image is no longer approved fails with *\<image\> is not approved for \<engine\> \<line\>*. |
 | `as_superuser` | `false` | PostgreSQL only; see below. |
 
 `"restore_test": null` turns tests off and cancels a queued test; a running one finishes, with its cleanup.
@@ -593,7 +595,7 @@ tests of every job you can see.
 | *Running* | `running` | Restoring and checking. |
 | *Passed* | `succeeded` | The restore and the checks passed. |
 | *Partly tested* | `succeeded` | Passed, but part of the backup could not be tested: see *partly tested* below. |
-| *Failed* | `failed` | `error` says why: *no backup to test*, *no image for this version*, *did not start: …*, a corrupted copy, a failed restore or check, *nothing in … could be tested*, *the test server ran out of disk: …*, *took longer than …*, *the test server stopped: …*, *interrupted: …*. |
+| *Failed* | `failed` | `error` says why: *no backup to test*, *… has no approved image* or *… is not approved for …* (the image), *did not start: …*, a corrupted copy, a failed restore or check, *nothing in … could be tested*, *the test server ran out of disk: …*, *took longer than …*, *the test server stopped: …*, *interrupted: …*. |
 | *Missed* | `missed` | A scheduled test that did not run: Olympos was not scheduling at that time, a later one replaced it, or a test of the job was still running. It is not run late and sends nothing. |
 | *Cancelled* | `cancelled` | A queued test that was cancelled: tests were turned off, or the job was deleted, disabled or paused, or its cluster revoked. It sends nothing. |
 

@@ -138,6 +138,20 @@ type requeued struct {
 // maxRequeueBackoff bounds the wait before a requeued test is claimed again.
 const maxRequeueBackoff = 5 * time.Minute
 
+// withoutSentinel is the message of ChooseImage's err without the
+// sentinel's prefix (*no image for this version: *, *image not approved: *):
+// the rest names the version line and what to do, and the jobs table shows a
+// failed test's reason cut to one line.
+func withoutSentinel(err error) string {
+	msg := err.Error()
+	for _, s := range []error{ErrNoImage, ErrImageNotApproved} {
+		if rest, ok := strings.CutPrefix(msg, s.Error()+": "); ok {
+			return rest
+		}
+	}
+	return msg
+}
+
 // nonSuperuserNote is in the result of a PostgreSQL test that restored as the
 // test user (the web shows it as it is; keep web/src/mocks/restoreTests.ts equal).
 const nonSuperuserNote = "Restored as a non-superuser test user: roles, owners and privileges not tested."
@@ -917,7 +931,7 @@ func (w *TestWorker) perform(ctx context.Context, r *testRun, pw *progressWriter
 	}
 	image, err := ChooseImage(ctx, w.DB, r.engine, side.ServerVersion, r.opt.Image)
 	if errors.Is(err, ErrNoImage) || errors.Is(err, ErrImageNotApproved) {
-		return fail(err.Error())
+		return fail(withoutSentinel(err))
 	}
 	if err != nil {
 		return internal("choose the image", err)

@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import * as db from '../mocks/db';
+import { describeCron } from '../lib/cron';
 import { testRuns } from '../mocks/restoreTests';
 import { renderApp } from './renderApp';
 
@@ -192,15 +193,16 @@ describe('Backups › Jobs: a table that fits a laptop', () => {
     }
   });
 
-  it('puts the time zone under the cron, the cost under the transfer, and the runs over the settings', async () => {
+  it('puts what the cron means and the zone under the cron, the cost under the transfer, and the runs over the settings', async () => {
     const table = await jobsTable();
     const j = db.jobs.find((x) => x.target.service === 'events-ch')!;
     const schedule = cell(table, 'events-ch', 'Schedule');
-    expect(schedule.children[0]).toHaveTextContent(j.cron);
-    expect(schedule.children[1]).toHaveTextContent(j.timezone);
+    expect([...schedule.children].map((c) => c.textContent)).toEqual([j.cron, describeCron(j.cron), j.timezone]);
+    expect(describeCron(j.cron)).toMatch(/^Daily \d\d:\d\d$/);
+    // every job's transfer and cost, on every width (no class that hides the column)
     const est = cell(table, 'events-ch', 'Est. monthly');
-    // a laptop's width leaves the column out (CSS); the card's head keeps the total
-    expect(est).toHaveClass('col-wide');
+    expect(est.className).not.toMatch(/col-wide/);
+    expect(est.children[0]).toHaveTextContent(/^\d[\d.]* [KMGT]?B$/);
     expect(est.children[1]).toHaveTextContent(j.estimated_monthly_cost != null ? /^≈ / : /^no rate$/);
     const rows = rowOf(table, 'events-ch').querySelector('.actions-rows')!.children;
     expect([...rows].map((r) => [...r.children].map((b) => b.textContent))).toEqual([

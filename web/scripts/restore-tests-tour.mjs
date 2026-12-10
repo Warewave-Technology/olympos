@@ -40,6 +40,9 @@ const REPORT = process.env.RESTORE_TESTS_REPORT === '1';
 const FORWARD_WAIT_MS = 30_000;
 const ONLINE_WAIT_MS = 90_000;
 
+/** The dialog focuses its close button when it opens; its focus ring is not part of what a page shows. */
+const blur = (page) => page.evaluate(() => document.activeElement instanceof HTMLElement && document.activeElement.blur());
+
 async function shot(page, name, target, clip) {
   await page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {});
   await page.waitForTimeout(500);
@@ -181,11 +184,13 @@ try {
   await page.goto(`${history}&run=${pgRun.id}`);
   const dialog = page.getByRole('dialog');
   await dialog.getByText('public.restore_test_fixture').waitFor();
+  await blur(page);
   await shot(page, 'restore-tests-04-result');
 
   // --- 05: legacy-pg's failed test. ---
   await page.goto(`${URL}/backups/restore-tests?job=${jobs['legacy-pg'].id}&run=${legacyRun.id}`);
   await page.getByRole('dialog').getByText(/has no approved image/).first().waitFor();
+  await blur(page);
   await shot(page, 'restore-tests-05-failed');
 
   // --- 06: Settings › Restore runners. ---

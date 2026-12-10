@@ -1911,3 +1911,38 @@ func TestTestEventLinks(t *testing.T) {
 		t.Fatalf("cleanup_abandoned: link %q, want %q", got, want(run))
 	}
 }
+
+// A test whose image cannot be chosen records the reason without the
+// sentinel's prefix: the one line the jobs table shows is cut, and the rest
+// names the line and what to do.
+func TestImageFailureWithoutSentinel(t *testing.T) {
+	e := newWorkerEnv(t)
+	e.backupOf([]byte("pg-dump-bytes"), "", "shop")
+	run := e.queue()
+	const pinned = "postgres@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+	e.exec(`UPDATE backup_jobs SET restore_test = jsonb_set(restore_test, '{image}', to_jsonb($2::text)) WHERE id = $1`, e.job, pinned)
+	e.claimAndRun(run)
+	st, _, msg, _ := e.status(run)
+	if want := pinned + " is not approved for PostgreSQL 16"; st != "failed" || msg != want {
+		t.Fatalf("%s %q, want failed %q", st, msg, want)
+	}
+	if len(e.runners.startCalls()) != 0 {
+		t.Fatal("a server was started without an image")
+	}
+}
+
+func TestWithoutSentinel(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{fmt.Errorf("%w: PostgreSQL 15 has no approved image (Settings › Restore runners)", ErrNoImage), "PostgreSQL 15 has no approved image (Settings › Restore runners)"},
+		{fmt.Errorf("%w: x is not approved for ClickHouse 24.8", ErrImageNotApproved), "x is not approved for ClickHouse 24.8"},
+		{ErrNoImage, "no image for this version"},
+		{errors.New("something else: no image for this version"), "something else: no image for this version"},
+	} {
+		if got := withoutSentinel(c.err); got != c.want {
+			t.Errorf("withoutSentinel(%q) = %q, want %q", c.err, got, c.want)
+		}
+	}
+}

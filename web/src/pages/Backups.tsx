@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, errorMessage } from '../api/client';
 import type { BackupClusterSummary, BackupJob, BackupRun, ItemList, RestoreTestRun, Target } from '../api/types';
 import { useCan } from '../auth/me';
-import { describeCron, formatInZone } from '../lib/cron';
+import { describeCron, formatInZone, normalize } from '../lib/cron';
 import { age, between, bytes, dateTime, duration, engineLabel, money, plural, relDateTime, shortText } from '../lib/format';
 import { backupsRoute } from '../router';
 import { Badge, EmptyState, QueryView, Tabs, useToast } from '../ui/kit';
@@ -360,6 +360,19 @@ function RestoreTestCell({ job: j }: { job: BackupJob }) {
   );
 }
 
+/** A job's cron, and under it what it means (Daily 02:00) and its time zone, each on its line (a cron with no shorter
+ * wording has none): narrow, so the jobs table fits a laptop's width. */
+function ScheduleCell({ job: j }: { job: BackupJob }) {
+  const said = describeCron(j.cron);
+  return (
+    <>
+      <div className="mono">{j.cron}</div>
+      {said !== j.cron && said !== normalize(j.cron) && <div className="muted small">{said}</div>}
+      <div className="muted small">{j.timezone}</div>
+    </>
+  );
+}
+
 /** Why Run test now is off for a job: a paused or disabled job's test would not run; one test at a time. */
 function runTestBlocked(j: BackupJob): string | undefined {
   if (j.paused_reason) return 'This job is paused';
@@ -417,13 +430,8 @@ function JobsTab({ jobsQ, canOperate, inCluster }: { jobsQ: Q<ItemList<BackupJob
       id: 'cron',
       header: 'Schedule',
       sortValue: (j) => j.cron,
-      // the zone under the cron, as the target's cluster is under its name: the table fits a laptop's width
-      cell: (j) => (
-        <>
-          <div className="mono">{j.cron}</div>
-          <div className="muted small">{j.timezone}</div>
-        </>
-      ),
+      // the cron, and under it what it means and in which zone, as the target's cluster is under its name
+      cell: (j) => <ScheduleCell job={j} />,
     },
     {
       id: 'dest',
@@ -453,13 +461,12 @@ function JobsTab({ jobsQ, canOperate, inCluster }: { jobsQ: Q<ItemList<BackupJob
       cell: (j) => <RestoreTestCell job={j} />,
     },
     {
-      // the transfer, and under it what it costs at the cluster's egress rate; left out on a laptop's width, where
-      // the card's head still gives the total
+      // the transfer, and under it what it costs at the cluster's egress rate; the header on two lines, as narrow as
+      // the figures
       id: 'bytes',
-      header: 'Est. monthly',
+      header: <span className="th-2l">Est. monthly</span>,
+      headerText: 'Est. monthly',
       align: 'num',
-      className: 'col-wide',
-      thClassName: 'col-wide',
       sortValue: (j) => j.estimated_monthly_bytes || null,
       defaultDir: 'desc',
       cell: (j) => (
@@ -531,6 +538,7 @@ function JobsTab({ jobsQ, canOperate, inCluster }: { jobsQ: Q<ItemList<BackupJob
       <DataTable
         label="Backup jobs"
         what="backup jobs"
+        className="dt-dense"
         rows={jobs}
         loading={jobsQ.isPending}
         error={jobsQ.isError ? jobsQ.error : undefined}

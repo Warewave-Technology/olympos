@@ -170,14 +170,16 @@ and the backups report's *Restore tests* section. What changed from this design,
    that roles, owners and privileges were not tested to its result, and the UI shows the notes as they are. The
    UI does not guess it from the job's current option, which may have changed since the test.
 6. **The fit line speaks of disk, not of the backup's size**: *The latest backup fits on a restore runner: a test
-   needs about 3.6 GB of disk.* The fit route returns the disk estimate (the copy's size times the engine's
-   factor), not the backup's size that the mockup showed. Without a runner the line is the route's reason
+   needs about 3.9 GiB of disk.* The fit route returns the disk estimate (the copy's size times the engine's
+   factor), not the backup's size that the mockup showed, and the line shows the disk a test books from it, as the
+   server books it and as a fit that does not fit names it: the estimate plus 10%, at least 1 GiB (a small
+   backup's test says *about 1 GiB*). Without a runner the line is the route's reason
    (*no restore runner: tests fail until an admin adds one*). A new job has no backup to fit yet, so the section
    says that this is checked after the first backup, and does not say whether a runner exists.
 7. **A job pinned to an image keeps a way back.** The image is a select whenever the job is pinned to one, even
    when the line has one image. An image the line no longer approves stays in the list, marked *not approved for
    this line*, until someone picks the default or another approved one, rather than being hidden behind *the
-   default image* while every test fails with *image not approved*.
+   default image* while every test fails with *\<image\> is not approved for \<engine\> \<line\>*.
 8. **The schedule is chosen with buttons**, *Weekly, Sunday 04:00*, *Daily 04:00* and *Custom*, like the job's own
    schedule, not a select. The time zone is a select of its own, the job's when a job is edited.
 9. **The steps of a result follow what the worker records.** After a failure the worker removes the server and
@@ -454,7 +456,7 @@ database's user, so they are removed with a one-off container from the same imag
   PostGIS or a Turkish locale. This is audited.
 - A job chooses one of the approved images of its line. The default is the Olympos one.
 - A test uses the line of the server that took the backup (the manifest's `server_version`). A line with no
-  approved image fails the test with *no image for this version*.
+  approved image fails the test with *\<engine\> \<line\> has no approved image*.
 - The runner pulls only by digest, from Docker Hub or from the registry mirror it is configured with.
 
 ### The job option
