@@ -97,19 +97,23 @@ kubectl get --raw /api/v1/namespaces/olympos/services/mailpit:8025/proxy/api/v1/
 kubectl get --raw /api/v1/namespaces/olympos/services/fake-slack:8080/proxy/posts
 ```
 
-`TestM14RestoreTests` leaves `lab-runner` and the tests of `orders-pg`, `metrics-ch` and `legacy-pg` in the lab,
-and `TestM13ScheduledReports`, run in the same `go test` after it, an archived backups report. `cd web && pnpm
-restore-tests-tour` then takes the screenshots of the restore tests in [docs/restore.md](../../docs/restore.md),
-[docs/install-runner.md](../../docs/install-runner.md) §6 and [docs/reports.md](../../docs/reports.md):
+`TestM14RestoreTests` leaves `lab-runner` and the tests of `orders-pg`, `metrics-ch` and `legacy-pg` in the lab:
+`cd web && pnpm restore-tests-tour` then takes the screenshots of the restore tests in
+[docs/restore.md](../../docs/restore.md) and [docs/install-runner.md](../../docs/install-runner.md) §6:
 
 ```bash
-E2E_RUNNER_MACHINE=olympos-runner-lab E2E_RUN='^(TestM1EnrollInventoryDiscovery|TestM2BackupsPostgresAndClickHouse|TestM14RestoreTests|TestM13ScheduledReports)$' ./test/e2e/run.sh
+E2E_RUNNER_MACHINE=olympos-runner-lab E2E_RUN='^(TestM1EnrollInventoryDiscovery|TestM2BackupsPostgresAndClickHouse|TestM14RestoreTests)$' ./test/e2e/run.sh
 cd web && pnpm restore-tests-tour
 ```
 
 The tour starts the gateway port-forward that the test stopped (`E2E_GATEWAY_PORT`, 28443 by default, with
 `KUBECONFIG` or else the lab's), waits up to 90 seconds for `lab-runner` to come back online, and stops the forward
-when it ends. It first checks through the API that the runner, the three jobs' tests and an archived backups
-report are there, and says which test to run when one is missing. It is also the restore tests UI's end-to-end
-check: a console error, an uncaught exception or a 5xx response on any of its pages fails it (exit 1, with the
-list).
+when it ends. It first checks through the API that the runner and the three jobs' tests are there, and says which
+test to run when one is missing. It is also the restore tests UI's end-to-end check: a console error, an uncaught
+exception or a 5xx response on any of its pages fails it (exit 1, with the list).
+
+`RESTORE_TESTS_REPORT=1` adds a screenshot of the *Restore tests* section of the newest archived backups report,
+which `TestM13ScheduledReports` makes (the tour then fails without one). It is off by default: M13's reports end on
+the last day rolled up (yesterday, UTC) and list only the tests that finished before that, so they show M14's tests
+only in a lab where M14 ran a day or more before M13. In a lab built in one day, every job in the section is *Not
+tested yet*.

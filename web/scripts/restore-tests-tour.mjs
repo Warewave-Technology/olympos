@@ -1,11 +1,16 @@
-// Restore tests tour: saves the screenshots of docs/restore.md (Restore tests), docs/install-runner.md §6 and
-// docs/reports.md (the backups report's Restore tests section) from what TestM14RestoreTests and
-// TestM13ScheduledReports leave in the lab: lab-runner, the tests of orders-pg, metrics-ch and legacy-pg, and an
-// archived backups report made after them. It is also the restore tests UI's end-to-end check: a console error, an
-// uncaught exception or a 5xx response on any page fails it (exit 1), after the screenshots.
+// Restore tests tour: saves the screenshots of docs/restore.md (Restore tests) and docs/install-runner.md §6 from
+// what TestM14RestoreTests leaves in the lab: lab-runner and the tests of orders-pg, metrics-ch and legacy-pg. It is
+// also the restore tests UI's end-to-end check: a console error, an uncaught exception or a 5xx response on any page
+// fails it (exit 1), after the screenshots.
 //
-//   E2E_RUNNER_MACHINE=olympos-runner-lab E2E_RUN='^(TestM1EnrollInventoryDiscovery|TestM2BackupsPostgresAndClickHouse|TestM14RestoreTests|TestM13ScheduledReports)$' ./test/e2e/run.sh
-//   cd web && pnpm restore-tests-tour   # writes ../docs/images/restore-tests-*.png
+//   E2E_RUNNER_MACHINE=olympos-runner-lab E2E_RUN='^(TestM1EnrollInventoryDiscovery|TestM2BackupsPostgresAndClickHouse|TestM14RestoreTests)$' ./test/e2e/run.sh
+//   cd web && pnpm restore-tests-tour   # writes ../docs/images/restore-tests-0[1-6]-*.png
+//
+// RESTORE_TESTS_REPORT=1 adds restore-tests-07-report.png: the Restore tests section of the newest archived backups
+// report, which TestM13ScheduledReports makes. It is off by default because M13's reports end on the last day rolled
+// up (yesterday, UTC) and list only the tests that finished before that: they show M14's tests only in a lab where
+// M14 ran a day or more before M13. In a lab built in one day every job is "Not tested yet", which misleads a reader
+// of docs/reports.md.
 //
 // TestM14 stops its gateway port-forward when it ends, so lab-runner goes offline. The tour starts
 // `kubectl port-forward svc/olympos-gateway <E2E_GATEWAY_PORT>:8443` again (KUBECONFIG, by default the lab's
@@ -29,6 +34,7 @@ const RUNNER = process.env.RESTORE_RUNNER ?? 'lab-runner';
 const JOBS = ['orders-pg', 'metrics-ch', 'legacy-pg'];
 const DEV_LOGIN = `${URL}/auth/dev-login?oid=00000000-0000-0000-0000-00000000ad01&name=Lab%20Admin`;
 const NO_RUNNER = `no online runner "${RUNNER}": run TestM14RestoreTests`;
+const REPORT = process.env.RESTORE_TESTS_REPORT === '1';
 // The forward's readiness and the runner's reconnection: the runner retries with a backoff, and goes offline 60 s
 // after its last traffic, so 90 s covers one retry after a forward that came back.
 const FORWARD_WAIT_MS = 30_000;
@@ -139,14 +145,16 @@ try {
     if (run.status !== want) throw new Error(`${name}'s latest restore test is ${run.status}, not ${want}: run TestM14RestoreTests`);
   }
 
-  // An archived backups report, the newest.
-  const { items: defs } = await api('/reports/definitions');
+  // With RESTORE_TESTS_REPORT=1: an archived backups report, the newest.
   let archived;
-  for (const d of defs.filter((d) => d.type === 'backups').sort((a, b) => b.created_at.localeCompare(a.created_at))) {
-    archived = (await api(`/reports/runs?definition=${d.id}`)).items.find((r) => r.archive_status === 'archived');
-    if (archived) break;
+  if (REPORT) {
+    const { items: defs } = await api('/reports/definitions');
+    for (const d of defs.filter((d) => d.type === 'backups').sort((a, b) => b.created_at.localeCompare(a.created_at))) {
+      archived = (await api(`/reports/runs?definition=${d.id}`)).items.find((r) => r.archive_status === 'archived');
+      if (archived) break;
+    }
+    if (!archived) throw new Error('no archived backups report: run TestM13ScheduledReports after TestM14RestoreTests');
   }
-  if (!archived) throw new Error('no archived backups report: run TestM13ScheduledReports after TestM14RestoreTests');
 
   // --- 01: Test restores in the wizard, as Edit opens orders-pg's job. ---
   await page.goto(`${URL}/backups/new?job=${jobs['orders-pg'].id}`);
@@ -185,17 +193,19 @@ try {
   await page.getByRole('row').filter({ hasText: RUNNER }).getByText('Online').waitFor();
   await shot(page, 'restore-tests-06-runner');
 
-  // --- 07: the archived backups report, at its Restore tests section. ---
-  await page.goto(`${URL}/reports/runs/${archived.id}`);
-  await page.getByText('Signature verified').waitFor();
-  const report = page.frameLocator('iframe.report-frame');
-  const heading = report.getByText('Restore tests', { exact: true });
-  await heading.waitFor();
-  // the frame scrolls to the section; scrollIntoView scrolls the page too, so the page goes back to its top
-  await heading.evaluate((el) => el.scrollIntoView({ block: 'start' }));
-  await report.locator('body').evaluate(() => window.scrollBy(0, -24));
-  await page.evaluate(() => window.scrollTo(0, 0));
-  await shot(page, 'restore-tests-07-report');
+  // --- 07 (RESTORE_TESTS_REPORT=1): the archived backups report, at its Restore tests section. ---
+  if (REPORT) {
+    await page.goto(`${URL}/reports/runs/${archived.id}`);
+    await page.getByText('Signature verified').waitFor();
+    const report = page.frameLocator('iframe.report-frame');
+    const heading = report.getByText('Restore tests', { exact: true });
+    await heading.waitFor();
+    // the frame scrolls to the section; scrollIntoView scrolls the page too, so the page goes back to its top
+    await heading.evaluate((el) => el.scrollIntoView({ block: 'start' }));
+    await report.locator('body').evaluate(() => window.scrollBy(0, -24));
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await shot(page, 'restore-tests-07-report');
+  }
 } catch (e) {
   failures.unshift(e instanceof Error ? e.message : String(e));
 } finally {
