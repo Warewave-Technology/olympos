@@ -16,6 +16,7 @@ import (
 	"github.com/Warewave-Technology/olympos/internal/notify"
 	"github.com/Warewave-Technology/olympos/internal/pki"
 	"github.com/Warewave-Technology/olympos/internal/restorerunner"
+	"github.com/Warewave-Technology/olympos/internal/runnerwire"
 	"github.com/Warewave-Technology/olympos/internal/store"
 	"github.com/Warewave-Technology/olympos/internal/testutil"
 )
@@ -329,10 +330,9 @@ func TestDuplicateConnectionEventThrottled(t *testing.T) {
 	}
 }
 
-// While a stream holds the runner's claim, on any replica, only the
-// stream's host renews (whatever the port, an IPv4-mapped address being its
-// IPv4 address); without a fresh claim, any host does.
-func TestRenewingOnlyFromTheStreamHost(t *testing.T) {
+// While a stream holds the runner's claim, on any replica, no renewal is
+// accepted; without a fresh claim, one is.
+func TestRenewingRefusedWhileTheClaimIsHeld(t *testing.T) {
 	e := newSvcEnv(t)
 	ctx := context.Background()
 	_, a := e.service("replica-a")
@@ -342,33 +342,64 @@ func TestRenewingOnlyFromTheStreamHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, h := range []*gateway.RunnerHooks{a, b} {
-		for _, peer := range []string{"10.0.0.5:40000", "10.0.0.5:51000", "[::ffff:10.0.0.5]:51001"} {
-			if err := h.Renewing(ctx, id, peer); err != nil {
-				t.Fatalf("renewal from the stream's host %s: %v", peer, err)
-			}
-		}
-		for _, peer := range []string{"10.0.0.6:40000", "[::1]:40000", ""} {
-			if err := h.Renewing(ctx, id, peer); !errors.Is(err, gateway.ErrRunnerAlreadyConnected) {
-				t.Fatalf("renewal from %q while the stream holds the runner: %v", peer, err)
-			}
+		if err := h.Renewing(ctx, id); !errors.Is(err, gateway.ErrRunnerAlreadyConnected) {
+			t.Fatalf("renewal while the stream holds the runner: %v", err)
 		}
 	}
 	e.exec(`UPDATE restore_runners SET stream_seen_at = now() - interval '40 seconds' WHERE id = $1`, id)
-	if err := b.Renewing(ctx, id, "10.0.0.6:40000"); err != nil {
+	if err := b.Renewing(ctx, id); err != nil {
 		t.Fatalf("renewal with a stale claim: %v", err)
 	}
 	e.exec(`UPDATE restore_runners SET stream_replica = NULL, stream_seen_at = NULL WHERE id = $1`, id)
-	if err := b.Renewing(ctx, id, "10.0.0.6:40000"); err != nil {
-		t.Fatalf("renewal with the claim cleared: %v", err)
+	if err := b.Renewing(ctx, id); err != nil {
+		t.Fatalf("renewal with the claim released: %v", err)
 	}
-	if err := b.Renewing(ctx, uuid.New(), "10.0.0.6:40000"); err != nil {
+	if err := b.Renewing(ctx, uuid.New()); err != nil {
 		t.Fatalf("renewal of a deleted runner (refused by the gateway's update): %v", err)
 	}
 }
 
+// A stream's end releases its own claim only: this replica's, with its
+// peer.
+func TestDisconnectedReleasesOnlyItsOwnClaim(t *testing.T) {
+	e := newSvcEnv(t)
+	ctx := context.Background()
+	_, a := e.service("replica-a")
+	_, b := e.service("replica-b")
+	id := e.runner("r1", "pending")
+	if err := a.Connected(ctx, id, hello(), "10.0.0.5:40000"); err != nil {
+		t.Fatal(err)
+	}
+	claim := func() string {
+		return e.str(`SELECT COALESCE(stream_replica || '|' || stream_peer || '|' || (stream_seen_at IS NOT NULL)::text, '') FROM restore_runners WHERE id = $1`, id)
+	}
+	b.Disconnected(ctx, id, "10.0.0.5:40000")
+	a.Disconnected(ctx, id, "10.0.0.5:40001")
+	if c := claim(); c != "replica-a|10.0.0.5:40000|true" {
+		t.Fatalf("claim %q after another replica's and another stream's end, want it kept", c)
+	}
+	a.Disconnected(ctx, id, "10.0.0.5:40000")
+	if c := claim(); c != "" {
+		t.Fatalf("claim %q after its stream's end, want none", c)
+	}
+	if got := e.str(`SELECT status FROM restore_runners WHERE id = $1`, id); got != "online" {
+		t.Fatalf("status %s: the offline check decides, after OfflineAfter", got)
+	}
+	if err := a.Renewing(ctx, id); err != nil {
+		t.Fatalf("renewal after the stream's end: %v", err)
+	}
+}
+
+// The runner waits as long as the server's claim lasts.
+func TestClaimLapseMatchesTheRunner(t *testing.T) {
+	if restorerunner.ClaimStaleAfter != runnerwire.ClaimLapse {
+		t.Fatalf("ClaimStaleAfter %v, the runner waits %v", restorerunner.ClaimStaleAfter, runnerwire.ClaimLapse)
+	}
+}
+
 // A refused renewal and a superseded certificate are recorded and alerted
-// even from the stream's host: the runner itself does neither. They share
-// the second stream's throttle.
+// even from the stream's host: the runner does neither in normal
+// operation. They share the second stream's throttle.
 func TestDuplicateRenewalAndSupersededAlert(t *testing.T) {
 	e := newSvcEnv(t)
 	ctx := context.Background()

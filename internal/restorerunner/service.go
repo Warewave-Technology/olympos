@@ -101,14 +101,15 @@ func claimHeld(param string) string {
 }
 
 // InstallHooks connects the service to the gateway's RunnerGateway: the
-// runner's state (Connected, Seen, Capacity), the renewal rule (Renewing)
-// and the duplicate connection alert. The hooks about runs (Ready, Failed,
+// runner's state (Connected, Seen, Disconnected, Capacity), the renewal
+// rule (Renewing) and the duplicate connection alert. The hooks about runs (Ready, Failed,
 // Removed, RunningRuns) are the restore tests' (restore.InstallTestHooks),
 // installed after these.
 func (s *Service) InstallHooks(h *gateway.RunnerHooks) {
 	h.Connected = s.connected
 	h.Seen = s.seen
 	h.Capacity = s.capacity
+	h.Disconnected = s.disconnected
 	h.Renewing = s.renewing
 	h.Duplicate = s.duplicate
 }
@@ -245,9 +246,8 @@ func (s *Service) capacity(ctx context.Context, runnerID uuid.UUID, c *pb.Runner
 }
 
 // sameHost reports whether two peer addresses ("host:port") are of the
-// same host: the same IP, whatever the port (a NAT may give the runner's
-// stream and its renewal different ones). IPv4-mapped IPv6 addresses are
-// their IPv4 address. An address without an IP is compared as text.
+// same host: the same IP, whatever the port. IPv4-mapped IPv6 addresses
+// are their IPv4 address. An address without an IP is compared as text.
 func sameHost(a, b string) bool {
 	if a == "" || b == "" {
 		return false
@@ -267,20 +267,33 @@ func sameHost(a, b string) bool {
 	return ia.WithZone("").Unmap() == ib.WithZone("").Unmap()
 }
 
+// disconnected is the gateway's Disconnected hook: a stream that held the
+// claim ended, and releases it, so that the runner may renew at once. Only
+// the stream's own claim is cleared: this replica's, with the stream's
+// peer. A newer stream's claim (another replica's, or another connection's)
+// stays. A replica that stops without this (a crash) leaves its claim to
+// lapse after ClaimStaleAfter.
+func (s *Service) disconnected(ctx context.Context, runnerID uuid.UUID, peer string) {
+	if _, err := s.DB.Exec(ctx, `UPDATE restore_runners SET stream_replica = NULL, stream_seen_at = NULL
+		WHERE id = $1 AND stream_replica = $2 AND stream_peer = $3`, runnerID, s.replicaID(), peer); err != nil {
+		s.Log.Warn("release restore runner stream claim; it lapses on its own", "runner_id", runnerID, "err", err)
+	}
+}
+
 // renewing is the gateway's Renewing hook. While a stream holds the
-// runner's claim (claimHeld, the one-stream rule's freshness), a renewal
-// is accepted only from the host of that stream (stream_peer): the runner
-// renews while its stream is open, from where the stream comes. A renewal
-// from anywhere else would make a copy's certificate the current one; the
-// runner's stream would then be dropped and the runner refused. It is
-// refused with ErrRunnerAlreadyConnected, which the gateway records
-// through the Duplicate hook. Without a fresh claim (the runner is
-// offline), only the gateway's checks apply.
-func (s *Service) renewing(ctx context.Context, runnerID uuid.UUID, peer string) error {
-	var streamPeer string
+// runner's claim (claimHeld, the one-stream rule's freshness), no renewal
+// is accepted, from any host: the runner closes its stream before it
+// renews, and the stream's end releases the claim (disconnected). A
+// renewal while the claim is held would make a copy's certificate the
+// current one; the runner's stream would then be dropped and the runner
+// refused. It is refused with ErrRunnerAlreadyConnected, which the gateway
+// records through the Duplicate hook. The rule does not look at addresses:
+// behind a load balancer the gateway may see a node's address for every
+// peer.
+func (s *Service) renewing(ctx context.Context, runnerID uuid.UUID) error {
 	var held bool
-	err := s.DB.QueryRow(ctx, `SELECT stream_peer, `+claimHeld("$2")+` FROM restore_runners WHERE id = $1`,
-		runnerID, interval(ClaimStaleAfter)).Scan(&streamPeer, &held)
+	err := s.DB.QueryRow(ctx, `SELECT `+claimHeld("$2")+` FROM restore_runners WHERE id = $1`,
+		runnerID, interval(ClaimStaleAfter)).Scan(&held)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// Deleted since the identity check: the renewal finds nothing to
 		// replace and is refused there.
@@ -289,30 +302,30 @@ func (s *Service) renewing(ctx context.Context, runnerID uuid.UUID, peer string)
 	if err != nil {
 		return err
 	}
-	if !held || sameHost(streamPeer, peer) {
+	if !held {
 		return nil
 	}
-	return fmt.Errorf("runner %s has a stream from %s: %w", runnerID, streamPeer, gateway.ErrRunnerAlreadyConnected)
+	return fmt.Errorf("a stream of runner %s holds it: %w", runnerID, gateway.ErrRunnerAlreadyConnected)
 }
 
 // refusedText says, in the event, what was refused.
 var refusedText = map[gateway.RunnerRefusal]string{
 	gateway.RefusedSecondStream: "a second connection",
-	gateway.RefusedRenewal:      "a certificate renewal from another host than the runner's connection",
+	gateway.RefusedRenewal:      "a certificate renewal while the runner was connected",
 	gateway.RefusedSuperseded:   "a superseded certificate",
 }
 
 // duplicate is the gateway's Duplicate hook, and the one place a refused
 // use of a runner's identity is recorded: a second Connect while the runner
-// has a stream, a renewal from another host than the stream's, or a
-// superseded certificate (why). A second Connect from the host of the
-// stream that holds the claim is a runner reconnecting before its old
-// stream ended (after a renewal, or a network change): it is only logged,
-// and the runner retries. Every other refusal is recorded in the activity
-// log, and sends restore_runner.duplicate_connection at most once per
-// DuplicateAlertEvery: the runner's identity file may have been copied. The
-// runner itself never renews from another host while its stream is open,
-// and never holds a superseded certificate, whatever host it is on.
+// has a stream, a renewal while a stream holds the runner, or a superseded
+// certificate (why). A second Connect from the host of the stream that
+// holds the claim is a runner reconnecting before its old stream ended (a
+// network change): it is only logged, and the runner retries. Every other
+// refusal is recorded in the activity log, and sends
+// restore_runner.duplicate_connection at most once per DuplicateAlertEvery:
+// the runner's identity file may have been copied. In normal operation the
+// runner does not renew while its stream holds it (it closes the stream
+// first) and does not hold a superseded certificate.
 func (s *Service) duplicate(ctx context.Context, runnerID uuid.UUID, why gateway.RunnerRefusal, refusedPeer, existingPeer string) {
 	err := store.Tx(ctx, s.DB, func(tx pgx.Tx) error {
 		var name, streamPeer string

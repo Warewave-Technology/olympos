@@ -80,7 +80,7 @@ var descriptions = map[string]string{
 
 	RestoreRunnerOffline:   "A restore runner has been offline for 5 minutes (configurable: restoreRunners.offlineAlertAfter).",
 	RestoreRunnerOnline:    "A restore runner is back online after a restore_runner.offline alert.",
-	RestoreRunnerDuplicate: "A connection or renewal with a restore runner's identity was refused: a second connection from another host while the runner was connected, a certificate renewal from another host than the runner's connection, or a superseded certificate. Its identity file may have been copied (at most one message per runner and 30 minutes).",
+	RestoreRunnerDuplicate: "A connection or renewal with a restore runner's identity was refused: a second connection from another host while the runner was connected, a certificate renewal while the runner was connected, or a superseded certificate. Its identity file may have been copied (at most one message per runner and 30 minutes).",
 
 	RestoreTestSucceeded:        "A restore test of a backup job succeeded: its latest backup restored into a throwaway server on a restore runner and the checks passed. Opt-in: sent for jobs with notify on success, off unless routed explicitly.",
 	RestoreTestCleanupFailed:    "A restore runner did not confirm the removal of a restore test's server and data within 10 minutes, or went away: the data stays on the runner until it reconnects and removes it (restore_test.cleaned_up then), and the runner takes no test meanwhile.",

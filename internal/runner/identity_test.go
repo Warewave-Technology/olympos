@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdsa"
-	"crypto/x509"
 	"errors"
 	"os"
 	"path/filepath"
@@ -160,14 +159,7 @@ func TestRenewLoopRenewsAndReconnects(t *testing.T) {
 	waitFor(t, "first connection", 5*time.Second, func() bool { return e.gw.RunnerConnected(id) })
 
 	// The certificate is due now, once.
-	oldDue := renewDue
-	renewDue = func(leaf *x509.Certificate) time.Time {
-		if leaf.SerialNumber.Text(16) == old {
-			return time.Now()
-		}
-		return time.Now().Add(time.Hour)
-	}
-	t.Cleanup(func() { renewDue = oldDue })
+	dueOnce(t, old)
 	renewDone := make(chan error, 1)
 	go func() { renewDone <- ident.RenewLoop(ctx, cfg, discardLog()) }()
 
@@ -254,14 +246,8 @@ func TestRenewStoreFailureDoesNotRerenew(t *testing.T) {
 
 	oldMin, oldMax := renewMinRetry, renewMaxRetry
 	renewMinRetry, renewMaxRetry = 10*time.Millisecond, 20*time.Millisecond
-	oldDue := renewDue
-	renewDue = func(leaf *x509.Certificate) time.Time {
-		if leaf.SerialNumber.Text(16) == old {
-			return time.Now()
-		}
-		return time.Now().Add(time.Hour)
-	}
-	t.Cleanup(func() { renewMinRetry, renewMaxRetry, renewDue = oldMin, oldMax, oldDue })
+	t.Cleanup(func() { renewMinRetry, renewMaxRetry = oldMin, oldMax })
+	dueOnce(t, old)
 
 	var stores atomic.Int32
 	var stored atomic.Value

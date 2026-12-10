@@ -80,11 +80,12 @@ All notable changes to this project are documented here. The format follows
 ### Security
 - A copy of a restore runner's identity file cannot take the runner over while it is online (#182, finding 1 of
   the v0.7 security review). Before, the copy could renew the certificate from another host, which ended the
-  runner's stream and refused the runner from then on, without an alert. While the runner's stream holds it,
-  `RenewCert` is now accepted only from the stream's IP address; a renewal from another host is refused. A
-  certificate that is neither the runner's current one nor its previous one (what the real runner holds after a
-  copy renewed while it was offline) is refused from any host. Both refusals are recorded in the activity log and
-  send `restore_runner.duplicate_connection`, throttled with the second connections, whose title is now
+  runner's stream and refused the runner from then on, without an alert. While a stream of the runner holds it,
+  `RenewCert` is now refused from every host: the runner closes its stream before it renews and connects again
+  with the new certificate, and a stream's end releases the runner. A certificate that is neither the runner's
+  current one nor its previous one (what the real runner holds after a copy renewed while it was offline) is
+  refused from any host. Both refusals are recorded in the activity log and send
+  `restore_runner.duplicate_connection`, throttled with the second connections, whose title is now
   *Restore runner identity used elsewhere* and which says what was refused
   ([Security model](docs/security-model.md#restore-runners-production-data-on-a-vm-with-docker)).
 

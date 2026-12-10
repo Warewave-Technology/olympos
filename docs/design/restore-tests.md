@@ -414,13 +414,14 @@ keeping that host safe from a hostile backup, and keeping tests from getting in 
      `/var/lib/olympos-runner/identity` (0600).
   5. **Renewal** (`RunnerGateway.RenewCert`) happens at two thirds of the certificate's life. As for the
      probe, only the **current** serial may connect, and the previous one may only retry a renewal. Unlike
-     the probe's, while the runner's stream holds its claim, only the stream's host (its IP) may renew. Any
-     other serial of a runner that is not revoked is superseded: refused, recorded and alerted.
+     the probe, the runner renews only while no stream of it holds its claim, from any host: it closes its
+     stream first (a stream's end releases its claim), renews, and connects again. Any other serial of a
+     runner that is not revoked is superseded: refused, recorded and alerted.
   6. Optional: an admin sets a source CIDR per runner. A connection from elsewhere is refused and recorded.
      The UI shows each connection's peer address.
 - **One stream per runner.** A second `Connect` while one is open is refused, and sends
   `restore_runner.duplicate_connection`. The first stream is not replaced: a thief with a copied certificate
-  cannot take over a runner that is online, neither by connecting nor by renewing from another host.
+  cannot take over a runner that is online, neither by connecting nor by renewing.
 - **Revocation** adds the serial to the deny list and drops the stream. Revoking a runner with pending
   cleanups lists them and says that their data stays on the VM until someone wipes or destroys it. Those
   runs become *cleanup abandoned*, which sends `restore_test.cleanup_abandoned`.

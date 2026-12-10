@@ -295,14 +295,16 @@ version and Docker version, its CPUs, memory and free disk, and the tests it is 
 | `container_exited` | A restore server's container stopped for another reason. |
 | `image_pull` | The VM cannot pull the image within 10 minutes: check the network rules for the registry. |
 | **Offline** | No traffic for 60 seconds. `restore_runner.offline` is sent when it lasts `restoreRunners.offlineAlertAfter`. |
-| A warning that the runner's *identity was used elsewhere* (`restore_runner.duplicate_connection`) | A connection or renewal with the runner's identity was refused: a second connection from another host, a renewal from another host than the runner's connection, or a superseded certificate (a copy renewed while the runner was offline, or the VM was restored from a snapshot older than its last renewal). See [Security model](security-model.md#restore-runners-production-data-on-a-vm-with-docker). If you did not start a second copy, revoke the runner and add it again. |
+| A warning that the runner's *identity was used elsewhere* (`restore_runner.duplicate_connection`) | A connection or renewal with the runner's identity was refused: a second connection from another host, a renewal while the runner was connected, or a superseded certificate (a copy renewed while the runner was offline, or the VM was restored from a snapshot older than its last renewal). See [Security model](security-model.md#restore-runners-production-data-on-a-vm-with-docker). If you did not start a second copy, revoke the runner and add it again. |
 
-The runner's certificate renews itself at two thirds of its life, with the next one taking over at once. While
-the runner is connected, Olympos accepts its renewal only from the IP address its connection comes from, so the
-VM must reach the gateway from one address (a NAT with several outbound addresses for one VM can make the
-renewal fail and raise `restore_runner.duplicate_connection`; the runner retries with backoff, up to every 10
-minutes). Do not restore the VM from a snapshot older than its last renewal: its certificate is then
-superseded, refused and alerted, and the runner must be added again.
+The runner's certificate renews itself at two thirds of its life, with the next one taking over at once. Olympos
+refuses a renewal while a connection of the runner is open, so the runner closes its connection, renews, stores
+the new certificate and connects again: it is offline for a moment, which sends nothing. A copy of its identity
+file therefore can renew only while the runner is not connected, and the runner's next connection or renewal is
+then refused and raises `restore_runner.duplicate_connection`. The runner does not renew in the first 40 seconds
+after it starts: a connection of a runner that crashed counts until then. Do not restore the VM from a snapshot
+older than its last renewal: its certificate is then superseded, refused and alerted, and the runner must be
+added again.
 
 ## 7. Images
 
