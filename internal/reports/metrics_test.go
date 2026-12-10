@@ -317,7 +317,7 @@ func TestRPOMet(t *testing.T) {
 	}
 }
 
-func restore(day string, c *uuid.UUID, target, outcome string) Row {
+func restoreRow(day string, c *uuid.UUID, target, outcome string) Row {
 	return row(day, c, MetricRestores, 1, "target_id", target, "outcome", outcome, "break_glass", "false")
 }
 
@@ -331,18 +331,18 @@ func TestRestoreTested(t *testing.T) {
 		num, den int64
 		cov      Coverage
 	}{
-		{name: "restored in the 90 days", data: fixture(whole, cat(covered, []Row{restore("2026-10-15", &c1, "a", "succeeded")})...),
+		{name: "restored in the 90 days", data: fixture(whole, cat(covered, []Row{restoreRow("2026-10-15", &c1, "a", "succeeded")})...),
 			scope: AllClusters, num: 1, den: 3, cov: CoverageFull},
-		{name: "a failed restore is not a test", data: fixture(whole, cat(covered, []Row{restore("2026-11-15", &c1, "b", "failed")})...),
+		{name: "a failed restore is not a test", data: fixture(whole, cat(covered, []Row{restoreRow("2026-11-15", &c1, "b", "failed")})...),
 			scope: AllClusters, den: 3, cov: CoverageFull},
-		{name: "a restore before the 90 days", data: fixture(whole, cat(covered, []Row{restore("2026-08-15", &c1, "a", "succeeded")})...),
+		{name: "a restore before the 90 days", data: fixture(whole, cat(covered, []Row{restoreRow("2026-08-15", &c1, "a", "succeeded")})...),
 			scope: AllClusters, den: 3, cov: CoverageFull},
-		{name: "a target without a job is not counted", data: fixture(whole, cat(covered, []Row{restore("2026-11-15", &c2, "u", "succeeded")})...),
+		{name: "a target without a job is not counted", data: fixture(whole, cat(covered, []Row{restoreRow("2026-11-15", &c2, "u", "succeeded")})...),
 			scope: AllClusters, den: 3, cov: CoverageFull},
-		{name: "scoped", data: fixture(whole, cat(covered, []Row{restore("2026-11-15", &c2, "c", "succeeded")})...),
+		{name: "scoped", data: fixture(whole, cat(covered, []Row{restoreRow("2026-11-15", &c2, "c", "succeeded")})...),
 			scope: ClusterScope(c2), num: 1, den: 1, cov: CoverageFull},
 		{name: "restores rolled for part of the window",
-			data:  fixture(only(map[string][]string{SourceRestores: {"2026-11-01..2026-11-30"}}), cat(covered, []Row{restore("2026-11-15", &c1, "a", "succeeded")})...),
+			data:  fixture(only(map[string][]string{SourceRestores: {"2026-11-01..2026-11-30"}}), cat(covered, []Row{restoreRow("2026-11-15", &c1, "a", "succeeded")})...),
 			scope: AllClusters, num: 1, den: 3, cov: CoveragePartial},
 		{name: "no target snapshot", data: fixture(only(map[string][]string{SourceBackupTargets: nil})), scope: AllClusters, cov: CoverageNone},
 	} {

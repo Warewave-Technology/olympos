@@ -707,7 +707,8 @@ func (w *TestWorker) execute(ctx context.Context, id uuid.UUID) (requeued bool) 
 	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 	if lost || pw.flush(fctx) == writeLost {
-		w.Log.Warn("restore test ended elsewhere while it ran; its outcome is not recorded", "restore_test_run_id", id, "outcome", o.msg)
+		w.Log.Warn("restore test ended elsewhere while it ran; its outcome is not recorded", "restore_test_run_id", id,
+			"outcome", SafeReason(o.msg))
 		return false
 	}
 	st := "succeeded"
@@ -721,12 +722,12 @@ func (w *TestWorker) execute(ctx context.Context, id uuid.UUID) (requeued bool) 
 		return err
 	})
 	if err != nil {
-		w.Log.Error("finish restore test", "restore_test_run_id", id, "err", err.Error(), "status", st, "outcome", o.msg)
+		w.Log.Error("finish restore test", "restore_test_run_id", id, "err", err.Error(), "status", st, "outcome", SafeReason(o.msg))
 		return false
 	}
 	if !finished {
 		w.Log.Warn("restore test ended elsewhere while it ran (reaped); its outcome is not recorded", "restore_test_run_id", id,
-			"status", st, "outcome", o.msg)
+			"status", st, "outcome", SafeReason(o.msg))
 		return false
 	}
 	CountTestRun(testResult(st, o.partly != ""))
@@ -734,8 +735,10 @@ func (w *TestWorker) execute(ctx context.Context, id uuid.UUID) (requeued bool) 
 	if st == "failed" {
 		lvl = slog.LevelWarn
 	}
+	// The log has the safe reason only (finding 5 of the v0.7 security
+	// review): the full error is in the test's result.
 	w.Log.Log(fctx, lvl, "restore test finished", "restore_test_run_id", id, "job_id", r.jobID, "status", st,
-		"partly_tested", o.partly != "", "cleanup_confirmed", removed || !o.started, "error", o.msg)
+		"partly_tested", o.partly != "", "cleanup_confirmed", removed || !o.started, "error", SafeReason(o.msg))
 	return false
 }
 

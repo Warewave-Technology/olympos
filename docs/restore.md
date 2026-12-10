@@ -614,7 +614,9 @@ tests of every job you can see.
   match* (ClickHouse) or *Tables readable* (PostgreSQL), and *Server removed*. The failed step is the one the
   test records it stopped in; once a database is restored, a later failure of the restore shows on the checks'
   step. The error says what failed;
-- the error, as a restore shows it, or for a partly tested test the reason, as a warning;
+- the error, as a restore shows it, or for a partly tested test the reason, as a warning. This is the only place
+  with the whole error: the events, the backups report and the server log carry its safe reason
+  ([Events](#events));
 - per database: whether it restored, the count of its tables (ClickHouse: restored of all objects), its size and
   how long it took, then its tables: failures first, then what was left out or not read, then the tables read,
   of which the first 10 are shown and the rest open with one click. ClickHouse tables show the rows in the
@@ -702,6 +704,16 @@ events to every channel that gets `backup.failed`. `restore_test.cleaned_up` has
 channel when the job has one; route it to the channel that gets `restore_test.cleanup_failed` to see the
 all-clear there. Each event links to the test's result in the job's history
 (`/backups/restore-tests?job=<id>&run=<id>`).
+
+The reason that `restore_test.failed` and a partly tested `restore_test.succeeded` carry is the error's **safe
+reason**, as in the backups report and the server log. A test server's message can quote a row of the backup: a
+value that a `COPY` could not parse, or the text that a function called by a `CHECK` constraint or an index
+raised. So the safe reason keeps Olympos's own sentences as they are (*took longer than …*, *The test server ran
+out of disk: …*, *nothing in shop could be tested: none of its 4 tables was read*). Of another system's error it
+keeps only pg_restore's own words before the server's message, a ClickHouse client's code, and the SQLSTATE when
+the error names one, never quoted text. For example, *the restore failed for shop: pg_restore: error: COPY failed
+for table*. An error with nothing of these is *the restore failed; the full error is in the test's result*. The
+whole error stays in the test's result, which readers of the job's cluster see.
 
 The activity log records *Run test now* (`restore_test.run_now`), every change of a job's option
 (`backup.job.updated`), and every removal that failed or was abandoned (`restore_test.cleanup_failed`,

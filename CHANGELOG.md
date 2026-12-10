@@ -113,6 +113,20 @@ All notable changes to this project are documented here. The format follows
   running, then to the one placed least recently; the free disk a runner reports only rules it out. Before, a
   runner that reported a huge disk got every test
   ([Security model](docs/security-model.md#what-a-stolen-or-compromised-runner-can-do)).
+- No value of a restored row leaves a restore test's result (#182, finding 5 of the v0.7 security review). A test
+  server's message can quote a row of the backup, such as a value a `COPY` could not parse or the text a function
+  called by a `CHECK` constraint raised, and it reached `restore_test.failed`, the backups report and the server
+  log. These now carry the error's safe reason: Olympos's own sentences as they are, and of another system's
+  error only pg_restore's own words before the server's message, a ClickHouse client's code and the SQLSTATE,
+  never quoted text; anything else is *the restore failed; the full error is in the test's result*. The whole
+  error stays in the test's result, for readers of the job's cluster
+  ([Restore tests › Events](docs/restore.md#events)). A restore request's own error is unchanged.
+- The restore runners' activity rows (`restore_runner.*`, `restore_runner_image.*`) are shown only to admins of
+  scope `all`, like *Settings › Restore runners* (#182, finding 11 of the v0.7 security review). Before, every
+  reader saw them, with runner names, certificate serials, peer addresses and source CIDRs.
+- The down migrations of restore tests and runners keep the record of data left on a runner (#182, finding 12 of
+  the v0.7 security review): 00044's is refused while a test is starting or running or a cleanup is pending or
+  abandoned, 00043's while a runner is not revoked, and each says what to do first.
 
 ### Upgrade notes
 - Migration 00043 adds the restore runner tables; nothing else to do. With no runner added, nothing changes. The

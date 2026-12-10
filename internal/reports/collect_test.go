@@ -894,14 +894,15 @@ func TestCollectRestoreTests(t *testing.T) {
 	test("pg-pass", "failed", false, "the test ended elsewhere", "done", nov(13, "04:00"), at(nov(13, "05:00")))
 	test("pg-pass", "succeeded", false, "", "done", nov(20, "04:00"), at(nov(20, "05:00")))
 	// pg-partly was partly tested; its next test still runs at collection.
-	test("pg-partly", "succeeded", true, "partly tested: extension postgis is not on the image", "done", nov(20, "04:00"), at(nov(20, "05:00")))
+	test("pg-partly", "succeeded", true, "partly tested: shop: 2 tables not read (their names are ambiguous in the dump's table of contents)",
+		"done", nov(20, "04:00"), at(nov(20, "05:00")))
 	test("pg-partly", "running", false, "", "none", nov(30, "23:00"), nil)
 	// pg-fail failed, its test server not removed yet; the reason's first line only.
 	test("pg-fail", "failed", false, "the restore left out every table\nsecond line", "pending", nov(20, "04:00"), at(nov(20, "05:00")))
 	// pg-missed never started: no backup age (the run's created_at is not
 	// when a test restored it).
 	r.exec(`INSERT INTO restore_test_runs (job_id, backup_run_id, scheduled_for, trigger, status, error, created_at, finished_at)
-		VALUES ($1, $2, $3, 'schedule', 'missed', 'no runner was free', $3, $4)`, jobs["pg-missed"], backups["pg-missed"], nov(27, "04:00"), nov(27, "10:00"))
+		VALUES ($1, $2, $3, 'schedule', 'missed', 'missed: superseded by a later activation', $3, $4)`, jobs["pg-missed"], backups["pg-missed"], nov(27, "04:00"), nov(27, "10:00"))
 	// pg-off has the option off: a test in October makes its database
 	// restore-tested, but the job is not listed (no test in the period).
 	test("pg-off", "succeeded", false, "", "done", ts("2026-10-15T04:00:00Z"), at(ts("2026-10-15T05:00:00Z")))
@@ -935,8 +936,8 @@ func TestCollectRestoreTests(t *testing.T) {
 	}
 	want := []string{
 		`pg-fail · data|prod-1|postgresql|failed|2026-11-20T04:00:00Z|"the restore left out every table"|26h0m0s|true`,
-		`pg-missed · data|prod-1|postgresql|missed|2026-11-27T04:00:00Z|"no runner was free"|0s|false`,
-		`pg-partly · data|prod-1|postgresql|partly|2026-11-20T04:00:00Z|"extension postgis is not on the image"|26h0m0s|false`,
+		`pg-missed · data|prod-1|postgresql|missed|2026-11-27T04:00:00Z|"missed: superseded by a later activation"|0s|false`,
+		`pg-partly · data|prod-1|postgresql|partly|2026-11-20T04:00:00Z|"shop: 2 tables not read (their names are ambiguous in the dump's table…"|26h0m0s|false`,
 		`pg-never · data|prod-1|postgresql|none|-|""|0s|false`,
 		`pg-pass · data|prod-1|postgresql|passed|2026-11-20T04:00:00Z|""|26h0m0s|false`,
 	}
@@ -963,7 +964,7 @@ func TestCollectRestoreTests(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"Restore tests", "Restore test failed; cleanup pending", "extension postgis is not on the image"} {
+	for _, want := range []string{"Restore tests", "Restore test failed; cleanup pending", "shop: 2 tables not read"} {
 		if !strings.Contains(string(html), want) {
 			t.Errorf("HTML lacks %q", want)
 		}

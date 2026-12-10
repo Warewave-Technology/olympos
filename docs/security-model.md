@@ -464,7 +464,19 @@ identity alone (a stolen `identity.pem`):
 - **Alerts**: `restore_runner.offline`, `restore_runner.online` and `restore_runner.duplicate_connection` go to
   the channels that get `backup.failed` ([Findings and events](findings-and-events.md)).
 - **Every change is audited**: adding, changing, revoking and deleting a runner, new install tokens, and image
-  approvals and removals are in the activity log (`restore_runner.*`, `restore_runner_image.*`).
+  approvals and removals are in the activity log (`restore_runner.*`, `restore_runner_image.*`). Those rows
+  belong to no cluster, and the activity list shows them only to admins of scope `all`, who alone see
+  *Settings › Restore runners* (finding 11 of the v0.7 security review): they name runners, certificate serials,
+  peer addresses and source CIDRs.
+- **A test's error stays with the test.** A test server's message can quote restored rows (a value a `COPY`
+  could not parse, the text a function raised). `restore_test.failed`, a partly tested `restore_test.succeeded`,
+  the backups report and the server log carry only the error's safe reason: Olympos's own sentences,
+  pg_restore's own words before the server's message, a ClickHouse client's code and the SQLSTATE, never quoted
+  text ([Restore tests › Events](restore.md#events), finding 5 of the v0.7 security review). The whole error is
+  in the test's result, for readers of the job's cluster, who may read its backups anyway.
+- **The record of data on a runner is kept.** The down migration of `restore_test_runs` (00044) is refused while a
+  test is starting or running or a cleanup is pending or abandoned, and that of the runners (00043) while a
+  runner is not revoked (finding 12 of the v0.7 security review).
 
 ### Residual risks
 

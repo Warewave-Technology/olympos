@@ -430,7 +430,8 @@ func humanAge(d time.Duration) string {
 // emitTestResult sends restore_test.failed (with reason, wide), or
 // restore_test.succeeded when the job notifies on success (opt-in, as
 // backup.succeeded), to the job's channel when it has one. now is the
-// worker's clock (the backup's age).
+// worker's clock (the backup's age). The reason is the error's SafeReason:
+// the full error stays in the test's result.
 func emitTestResult(ctx context.Context, tx pgx.Tx, id uuid.UUID, st, msg, partly string, now time.Time) error {
 	i, err := loadTestInfo(ctx, tx, id)
 	if err != nil {
@@ -441,12 +442,14 @@ func emitTestResult(ctx context.Context, tx pgx.Tx, id uuid.UUID, st, msg, partl
 	switch {
 	case st == "failed":
 		ev.Type, ev.Title = notify.RestoreTestFailed, "Restore test failed: "+subject
-		ev.Fields["reason"], ev.Payload["reason"] = shortError(msg), shortError(msg)
+		reason := shortError(SafeReason(msg))
+		ev.Fields["reason"], ev.Payload["reason"] = reason, reason
 	case !i.notifySuccess:
 		return nil
 	case partly != "":
 		ev.Type, ev.Title = notify.RestoreTestSucceeded, "Restore test passed, partly tested: "+subject
-		ev.Fields["reason"], ev.Payload["reason"] = shortError(partly), shortError(partly)
+		reason := shortError(SafeReason(partly))
+		ev.Fields["reason"], ev.Payload["reason"] = reason, reason
 		ev.Payload["partly_tested"] = true
 	default:
 		ev.Type, ev.Title = notify.RestoreTestSucceeded, "Restore test succeeded: "+subject
