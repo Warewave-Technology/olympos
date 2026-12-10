@@ -137,16 +137,20 @@ func (s *runnerSession) attach(id string) *pendingTunnel {
 	return p
 }
 
-func (s *runnerSession) rejectTunnel(id, reason string) {
+// rejectTunnel hands the runner's refusal to the pending DialRunner of id.
+// It reports whether the tunnel was pending on this stream.
+func (s *runnerSession) rejectTunnel(id, reason string) bool {
 	s.mu.Lock()
 	p := s.pending[id]
 	s.mu.Unlock()
-	if p != nil {
-		select {
-		case p.rejected <- reason:
-		default:
-		}
+	if p == nil {
+		return false
 	}
+	select {
+	case p.rejected <- reason:
+	default:
+	}
+	return true
 }
 
 // runnerTunnelLimits are RunnerTunnelLimits, or runnerwire's when unset:

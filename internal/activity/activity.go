@@ -58,6 +58,11 @@ type Filter struct {
 	Before     *time.Time // cursor
 	Limit      int
 	Query      string
+
+	// NoRunners leaves out the restore runners' rows (restore_runner.*,
+	// restore_runner_image.*): they have no cluster, and only an admin of
+	// scope all may see the runners (caller's check).
+	NoRunners bool
 }
 
 // List returns entries newest first.
@@ -84,6 +89,9 @@ func List(ctx context.Context, q store.Querier, f Filter) ([]Entry, error) {
 	}
 	if f.ClusterIDs != nil {
 		add("(a.cluster_id IS NULL OR a.cluster_id = ANY($?))", f.ClusterIDs)
+	}
+	if f.NoRunners {
+		add("NOT starts_with(a.action, $?)", "restore_runner")
 	}
 	if f.Since != nil {
 		add("a.at >= $?", *f.Since)

@@ -37,6 +37,7 @@ screenshot, no Azure account needed.
 |---|---|
 | [Security model](security-model.md) | Trust boundaries and how each property is enforced |
 | [Security review v0.1](security-review-v0.1.md) | Findings of the independent review and the accepted trade-offs |
+| [Security review v0.7](security-review-v0.7.md) | The review of restore runners and restore tests, and how each finding was resolved |
 | [SPEC.md](../SPEC.md) | The specification: what Olympos must do, and why |
 | [Changes to the specification](spec-changes.md) | Decisions that changed or extended a requirement |
 | [REST API](openapi.yaml) | OpenAPI description of `/api/v1` |

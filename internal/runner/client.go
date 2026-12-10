@@ -35,11 +35,16 @@ const (
 	lastConnectedEvery = time.Minute
 	// capacityEvery is how often the runner reports its free capacity.
 	capacityEvery = time.Minute
+	// streamCloseWait bounds how long the runner waits for the server to
+	// end a stream it closed before a renewal.
+	streamCloseWait = 10 * time.Second
 )
 
 var (
 	errSilent          = errors.New("no traffic from the server")
 	errIdentityChanged = errors.New("runner certificate renewed")
+	errRenewing        = errors.New("stream closed for a certificate renewal")
+	errStreamClosed    = errors.New("stream closed")
 )
 
 // RunHandler does the work the server asks for: it starts and removes the
@@ -126,11 +131,27 @@ func (c *Client) Run(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		// A renewal closes the stream first and holds the next one until
+		// the new certificate is in use.
+		stop, err := c.ident.enterStream(ctx)
+		if err != nil {
+			return nil
+		}
+		if c.ident.Expired() {
+			c.ident.leaveStream()
+			continue
+		}
 		changed := c.ident.Changed()
 		start := time.Now()
-		err = c.stream(ctx, pool, changed)
+		err = c.stream(ctx, pool, changed, stop)
+		c.ident.leaveStream()
 		if ctx.Err() != nil {
 			return nil
+		}
+		if errors.Is(err, errRenewing) {
+			c.log.Info("stream closed for the certificate renewal")
+			backoff = c.minBackoff
+			continue
 		}
 		if errors.Is(err, errIdentityChanged) {
 			// The server accepts only the newest certificate, and the
@@ -162,22 +183,58 @@ type runnerStream struct {
 	ctx    context.Context
 	mu     sync.Mutex
 	stream pb.RunnerGateway_ConnectClient
+	closed bool // guarded by mu: the runner half-closed the stream
 }
 
-// send sends m unless the stream has ended: a result goes out on the
-// stream its run came on, or not at all.
+// send sends m unless the stream has ended or is closing: a result goes
+// out on the stream its run came on, or not at all.
 func (s *runnerStream) send(m *pb.RunnerMessage) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.ctx.Err(); err != nil {
 		return err
 	}
+	if s.closed {
+		return errStreamClosed
+	}
 	return s.stream.Send(m)
 }
 
-// stream runs one Connect stream until it fails, ctx ends or the
-// certificate is renewed.
-func (c *Client) stream(ctx context.Context, pool *x509.CertPool, changed <-chan struct{}) error {
+// closeSend half-closes the stream: the server sees its end.
+func (s *runnerStream) closeSend() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.closed {
+		s.closed = true
+		_ = s.stream.CloseSend()
+	}
+}
+
+// end closes the stream and waits until the server has ended it, at most
+// streamCloseWait, then cancels it. The server releases its hold on the
+// runner before it ends the stream, so a renewal after end is not refused
+// for this stream. Messages that arrive meanwhile are dropped.
+func (s *runnerStream) end(cancel context.CancelFunc, msgs <-chan *pb.ServerRunnerMessage, recvDone <-chan struct{}) {
+	s.closeSend()
+	t := time.NewTimer(streamCloseWait)
+	defer t.Stop()
+	for {
+		select {
+		case <-msgs:
+		case <-recvDone:
+			cancel()
+			return
+		case <-t.C:
+			cancel()
+			<-recvDone
+			return
+		}
+	}
+}
+
+// stream runs one Connect stream until it fails, ctx ends, a renewal wants
+// it closed (stop) or the certificate is renewed.
+func (c *Client) stream(ctx context.Context, pool *x509.CertPool, changed, stop <-chan struct{}) error {
 	// The stream's key: made for this stream only, kept in memory only and
 	// dropped when the stream ends, so a password sealed to it cannot be
 	// opened after a reconnect.
@@ -199,6 +256,11 @@ func (c *Client) stream(ctx context.Context, pool *x509.CertPool, changed <-chan
 		hello.Version = Version
 	}
 	hello.HpkePublicKey = priv.PublicKey().Bytes()
+	select {
+	case <-stop:
+		return errRenewing
+	default:
+	}
 
 	tlsCfg := &tls.Config{
 		MinVersion:           tls.VersionTLS13,
@@ -265,11 +327,15 @@ func (c *Client) stream(ctx context.Context, pool *x509.CertPool, changed <-chan
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-stop:
+			// A renewal: the server refuses it while this stream holds
+			// the runner.
+			s.end(cancel, msgs, recvDone)
+			return errRenewing
 		case <-changed:
 			// Ending the stream and waiting for it to close: the gateway
 			// refuses a second stream while it counts the first.
-			cancel()
-			<-recvDone
+			s.end(cancel, msgs, recvDone)
 			return errIdentityChanged
 		case err := <-recvErr:
 			return err

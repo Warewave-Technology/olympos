@@ -497,7 +497,10 @@ data and the schema, and the dump's code runs without superuser. It also leaves 
 needs a superuser and would fail a backup that is fine. A restore that fails on anything else only a superuser may
 do says to turn on `as_superuser`. With `as_superuser: true` the test restores as the server's superuser, which
 also restores and tests roles, owners, privileges and publications, but runs as superuser any code the dump's
-functions call. The server has no network, but that code runs.
+functions call. The server has no network, but that code runs. It also restores the roles **with their password
+hashes**, when the backup has them (its credential could read them): the SCRAM or md5 hashes of the production
+roles then pass through the runner into the test server. An md5 hash works as a password against a server that
+still accepts md5 authentication ([Security model](security-model.md#restore-runners-production-data-on-a-vm-with-docker)).
 
 ### Run test now
 
@@ -533,7 +536,10 @@ version line (`line`), the default first; the wizard's image choice reads it.
 2. **It waits for room.** Restore requests come first: a test takes one of the server's two restore slots, and
    only while both are free. A native test also needs two free ingest sessions and the native check slot. It
    needs a runner connected to the same Olympos server, with no pending cleanup, fewer than
-   `restoreTests.perRunner` tests (default 1), and room for the test's disk. A test still queued after `restoreTests.startWindow` (default 2
+   `restoreTests.perRunner` tests (default 1), and room for the test's disk. Of those runners, the test goes to
+   the one with the fewest tests running, then to the one that got a test least recently (each Olympos server
+   keeps its own turn); the free disk a runner reports only rules it out, so a runner cannot draw tests by what
+   it reports; one that ends tests sooner is free sooner. A test still queued after `restoreTests.startWindow` (default 2
    hours) fails with *did not start* and the reason.
 3. **The runner starts a server** of the backup's engine and version line, with no network. The server gets the
    disk estimate + 10%, at least 1 GiB, within the runner's free disk and `cap_disk_bytes`; half the runner's
@@ -611,7 +617,9 @@ tests of every job you can see.
   match* (ClickHouse) or *Tables readable* (PostgreSQL), and *Server removed*. The failed step is the one the
   test records it stopped in; once a database is restored, a later failure of the restore shows on the checks'
   step. The error says what failed;
-- the error, as a restore shows it, or for a partly tested test the reason, as a warning;
+- the error, as a restore shows it, or for a partly tested test the reason, as a warning. This is the only place
+  with the whole error: the events, the backups report and the server log carry its safe reason
+  ([Events](#events));
 - per database: whether it restored, the count of its tables (ClickHouse: restored of all objects), its size and
   how long it took, then its tables: failures first, then what was left out or not read, then the tables read,
   of which the first 10 are shown and the rest open with one click. ClickHouse tables show the rows in the
@@ -699,6 +707,18 @@ events to every channel that gets `backup.failed`. `restore_test.cleaned_up` has
 channel when the job has one; route it to the channel that gets `restore_test.cleanup_failed` to see the
 all-clear there. Each event links to the test's result in the job's history
 (`/backups/restore-tests?job=<id>&run=<id>`).
+
+The reason that `restore_test.failed` and a partly tested `restore_test.succeeded` carry is the error's **safe
+reason**, as in the backups report and the server log. A test server's message can quote a row of the backup: a
+value that a `COPY` could not parse, or the text that a function called by a `CHECK` constraint or an index
+raised. So the safe reason keeps Olympos's own sentences as they are (*took longer than …*, *The test server ran
+out of disk: …*, *nothing in shop could be tested: none of its 4 tables was read*). Of another system's error it
+keeps only pg_restore's own words before the server's message, a ClickHouse client's code, and the SQLSTATE when
+the error names one, never quoted text. For example, *the restore failed for shop: pg_restore: error: COPY failed
+for table*. A partly tested reason is Olympos's own sentence, such as *partly tested: shop: an extension or locale
+the image lacks; approve an image that has it (Settings › Restore runners)*: the extension's or locale's name is
+in the result, not in the reason. An error with nothing of these is *the restore failed; the full error is in the
+test's result*. The whole error stays in the test's result, which readers of the job's cluster see.
 
 The activity log records *Run test now* (`restore_test.run_now`), every change of a job's option
 (`backup.job.updated`), and every removal that failed or was abandoned (`restore_test.cleanup_failed`,

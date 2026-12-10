@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -296,5 +297,135 @@ func TestImageExists(t *testing.T) {
 	}
 	if len(*recs) != 2 {
 		t.Errorf("requests %v", *recs)
+	}
+}
+
+// Every container the runner makes goes through Create, which gives it a
+// core limit of 0: a server that crashes writes no memory (restored rows,
+// its password) to the VM's disk, whatever the spec says.
+func TestEveryContainerHasNoCoreDumps(t *testing.T) {
+	c, recs := fake(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(201)
+		_, _ = io.WriteString(w, `{"Id":"abc123"}`)
+	})
+	ctx := context.Background()
+	db, err := DatabaseSpec(req("postgresql"), paths())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, err := DatabaseSpec(req("clickhouse"), paths())
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay, err := RelaySpec(req("postgresql"), paths(), "abc123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The quota self-test and the disk check are bare specs.
+	probe := ContainerSpec{Image: testImage, Entrypoint: []string{"/bin/sh", "-c", "true"}, NetworkMode: "none"}
+	for _, s := range []ContainerSpec{db, ch, relay, probe, {}} {
+		if _, err := c.Create(ctx, "n", s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(*recs) != 5 {
+		t.Fatalf("requests %v", *recs)
+	}
+	for _, r := range *recs {
+		var body struct {
+			HostConfig struct {
+				Ulimits []struct {
+					Name       string
+					Soft, Hard int64
+				}
+			}
+		}
+		if err := json.Unmarshal([]byte(r.Body), &body); err != nil {
+			t.Fatal(err)
+		}
+		u := body.HostConfig.Ulimits
+		if len(u) != 1 || u[0].Name != "core" || u[0].Soft != 0 || u[0].Hard != 0 || !strings.Contains(r.Body, `"Ulimits":[{"Hard":0,"Name":"core","Soft":0}]`) {
+			t.Errorf("ulimits %+v in %s", u, r.Body)
+		}
+	}
+}
+
+// ImageVolumes reads the volumes an image declares (its VOLUME lines).
+func TestImageVolumes(t *testing.T) {
+	c, recs := fake(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "/images/postgres@sha256:"):
+			_, _ = io.WriteString(w, `{"Id":"sha256:abc","Config":{"Volumes":{"/var/lib/postgresql":{},"/b":{}}}}`)
+		case strings.Contains(r.URL.Path, "/images/clickhouse@sha256:"):
+			_, _ = io.WriteString(w, `{"Id":"sha256:abc","Config":{"Volumes":null}}`)
+		default:
+			w.WriteHeader(404)
+			_, _ = io.WriteString(w, `{"message":"No such image"}`)
+		}
+	})
+	ctx := context.Background()
+	vols, err := c.ImageVolumes(ctx, testImage)
+	if err != nil || !reflect.DeepEqual(vols, []string{"/b", "/var/lib/postgresql"}) {
+		t.Fatalf("volumes %v %v", vols, err)
+	}
+	if r := (*recs)[0]; r.Method != "GET" || r.Path != "/v1.44/images/"+testImage+"/json" {
+		t.Fatalf("request %+v", r)
+	}
+	if vols, err := c.ImageVolumes(ctx, "clickhouse@sha256:"+strings.Repeat("ab", 32)); err != nil || len(vols) != 0 {
+		t.Fatalf("no volumes: %v %v", vols, err)
+	}
+	if _, err := c.ImageVolumes(ctx, "other@sha256:"+strings.Repeat("ab", 32)); err == nil {
+		t.Error("a missing image has volumes")
+	}
+	if _, err := c.ImageVolumes(ctx, "../containers/x"); err == nil || len(*recs) != 3 {
+		t.Errorf("a path accepted: %v %v", err, *recs)
+	}
+}
+
+// VolumeExists asks the daemon for the volume by name; a 404 is no volume.
+func TestVolumeExists(t *testing.T) {
+	c, recs := fake(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1.44/volumes/olympos-test-a" {
+			_, _ = io.WriteString(w, `{"Name":"olympos-test-a"}`)
+			return
+		}
+		w.WriteHeader(404)
+		_, _ = io.WriteString(w, `{"message":"get olympos-test-b: no such volume"}`)
+	})
+	ctx := context.Background()
+	if ok, err := c.VolumeExists(ctx, "olympos-test-a"); err != nil || !ok {
+		t.Fatalf("existing volume: %v %v", ok, err)
+	}
+	if ok, err := c.VolumeExists(ctx, "olympos-test-b"); err != nil || ok {
+		t.Fatalf("missing volume: %v %v", ok, err)
+	}
+	if _, err := c.VolumeExists(ctx, ""); err == nil || len(*recs) != 2 {
+		t.Fatalf("empty name: %v %v", err, *recs)
+	}
+	if r := (*recs)[0]; r.Method != "GET" {
+		t.Fatalf("request %+v", r)
+	}
+}
+
+// ContainerMounts reads what a container mounts, as Docker made it: a
+// volume by its name (an anonymous one included), a bind by its host path.
+func TestContainerMounts(t *testing.T) {
+	c, recs := fake(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"State":{"Running":false},"Mounts":[`+
+			`{"Type":"volume","Name":"olympos-test-run-1-0123456789abcdef","Source":"/var/lib/docker/volumes/x/_data","Destination":"/var/lib/postgresql/data","RW":true},`+
+			`{"Type":"volume","Name":"84e04241e18d","Source":"/var/lib/docker/volumes/84e04241e18d/_data","Destination":"/var/lib/postgresql/data/sub","RW":true},`+
+			`{"Type":"bind","Source":"/var/lib/olympos-runner/runs/run-1/secrets","Destination":"/run/olympos-secrets","RW":false}]}`)
+	})
+	got, err := c.ContainerMounts(context.Background(), "abc123")
+	want := []Mount{
+		{Type: "volume", Source: "olympos-test-run-1-0123456789abcdef", Target: "/var/lib/postgresql/data"},
+		{Type: "volume", Source: "84e04241e18d", Target: "/var/lib/postgresql/data/sub"},
+		{Type: "bind", Source: "/var/lib/olympos-runner/runs/run-1/secrets", Target: "/run/olympos-secrets", ReadOnly: true},
+	}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("mounts %+v %v", got, err)
+	}
+	if r := (*recs)[0]; r.Method != "GET" || r.Path != "/v1.44/containers/abc123/json" {
+		t.Fatalf("request %+v", r)
 	}
 }

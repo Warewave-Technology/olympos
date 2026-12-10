@@ -116,9 +116,13 @@ func (g *Gateway) Control(stream pb.AgentGateway_ControlServer) error {
 		if g.sessions[clusterID] == s {
 			delete(g.sessions, clusterID)
 		}
+		stopping := g.stopping
 		g.mu.Unlock()
-		// A session refused by the second check never attached.
-		if attached && g.Hooks.Disconnected != nil {
+		// A session refused by the second check never attached. A stop
+		// ends every session: that is not the agent disconnecting.
+		if attached && stopping {
+			g.Log.Debug("agent session ended with the server", "cluster_id", clusterID)
+		} else if attached && g.Hooks.Disconnected != nil {
 			g.Hooks.Disconnected(clusterID)
 		}
 		g.Log.Info("agent disconnected", "cluster_id", clusterID)

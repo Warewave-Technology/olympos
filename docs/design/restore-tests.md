@@ -25,8 +25,9 @@ decided while building it and tested in a lab VM:
 2. **The disk bound is an XFS project quota on Docker's data root, not a loop-file volume.** Docker's local
    driver refuses `o=loop` (`loop: invalid argument`), so the runner cannot mount a file per run. Docker's data
    root must be on XFS mounted with `pquota`, and a run's volume is made with `--opt size=<bytes>`. Every
-   volume name is unique and never reused (`olympos-test-<run id>`): Docker silently applies no quota to a name
-   it has seen. The runner self-tests the quota (a 64 MiB volume, 128 MiB written, expecting a failure) in the
+   volume name is unique and never reused (`olympos-test-<run id>-<16 random hex digits>`, picked by the runner
+   per start: a test that goes back to the queue starts again under the same run id, maybe with a seq it had
+   before; the name is recorded in the run's directory, and a name Docker already has is refused): Docker silently applies no quota to a name it has seen. The runner self-tests the quota (a 64 MiB volume, 128 MiB written, expecting a failure) in the
    background from its start, so that a reconnect never waits for it: the hello says `quota_ok` false until the
    test passed, and a capacity report carries the result when it ends and every minute. A test that could not
    finish is tried again every 15 minutes. The runner refuses a start without it (`docker_no_quota`). The same quotas bound the
@@ -413,12 +414,15 @@ keeping that host safe from a hostile backup, and keeping tests from getting in 
      certificate with CN `runner/<runner id>`, valid 30 days. The key and certificate are kept in
      `/var/lib/olympos-runner/identity` (0600).
   5. **Renewal** (`RunnerGateway.RenewCert`) happens at two thirds of the certificate's life. As for the
-     probe, only the **current** serial may connect, and the previous one may only retry a renewal.
+     probe, only the **current** serial may connect, and the previous one may only retry a renewal. Unlike
+     the probe, the runner renews only while no stream of it holds its claim, from any host: it closes its
+     stream first (a stream's end releases its claim), renews, and connects again. Any other serial of a
+     runner that is not revoked is superseded: refused, recorded and alerted.
   6. Optional: an admin sets a source CIDR per runner. A connection from elsewhere is refused and recorded.
      The UI shows each connection's peer address.
 - **One stream per runner.** A second `Connect` while one is open is refused, and sends
   `restore_runner.duplicate_connection`. The first stream is not replaced: a thief with a copied certificate
-  cannot take over a runner that is online.
+  cannot take over a runner that is online, neither by connecting nor by renewing.
 - **Revocation** adds the serial to the deny list and drops the stream. Revoking a runner with pending
   cleanups lists them and says that their data stays on the VM until someone wipes or destroys it. Those
   runs become *cleanup abandoned*, which sends `restore_test.cleanup_abandoned`.
@@ -469,10 +473,15 @@ Each test runs two containers from the same pinned image:
   - **Privileges:** `--cap-drop ALL`, plus only the capabilities the image's entrypoint needs (`CHOWN`,
     `SETUID`, `SETGID`, `DAC_OVERRIDE`, `FOWNER`); `--security-opt no-new-privileges`; the default seccomp
     profile; `--pids-limit`.
-  - **Limits:** memory and CPU limits.
-  - **Filesystem:** a tmpfs `/tmp`; no Docker socket, no host paths but its run directory.
+  - **Limits:** memory and CPU limits, and a core limit of 0 on every container the runner starts (ClickHouse's
+    `core_dump.size_limit` is 0 too): a core dump would put restored rows on the VM's disk.
+  - **Filesystem:** a tmpfs `/tmp`; no Docker socket, no host paths but its run directory. The data is on the
+    run's volume: `PGDATA` is set to it, and an image that declares any volume but exactly that path (one under it included) is refused
+    (`image_unsupported`), since Docker would give that one an anonymous volume with no quota.
   - **The admin password** is given as a file (`POSTGRES_PASSWORD_FILE`, ClickHouse's users file), never
-    in the environment, where `docker inspect` would show it.
+    in Docker's container configuration, where `docker inspect` would show it. Inside a PostgreSQL container
+    the server's own environment holds it: the image's entrypoint exports it from the file (finding 7 of the
+    v0.7 security review, accepted; [security model](../security-model.md#restore-runners-production-data-on-a-vm-with-docker)).
   - **Server configuration** comes from a template that Olympos ships:
     - ClickHouse: the admin user, an embedded Keeper and `{replica}` macros, so that Replicated tables
       restore; `max_server_memory_usage` fitted to the container; and **merges stopped** for the test
@@ -589,7 +598,8 @@ database's user, so they are removed with a one-off container from the same imag
      - a table that cannot be read fails the test.
    - **Not testable on this image.** A missing extension or locale is a warning, not a failure, for example
      `CREATE EXTENSION postgis` or `LC_COLLATE 'tr_TR.UTF-8'` on the official image. The test is marked
-     *partly tested*, names what was missing, and suggests approving an image that has it.
+     *partly tested*, says that the image lacks an extension or a locale, and suggests approving an image that
+     has it; the result names what was missing.
    - **What was left out** is listed and does not fail the test: views of a logical ClickHouse backup, and
      objects outside the native allowlist. A test whose restore left out every table fails.
 6. **Remove.** `StopServer` goes out, and the run waits up to 10 minutes for `ServerRemoved`.

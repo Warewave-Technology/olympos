@@ -344,7 +344,12 @@ SPEC §0 principle 1 gets one more documented exception (the fourth in the list 
 throwaway server it starts, sealed per run, and, for a native ClickHouse restore, the CA of the ingest endpoint.
 The container of a native ClickHouse restore holds that run's short-lived ingest credential (the second
 exception's credential, minted per run, scoped to the run and revoked when it ends). A runner never holds a
-storage credential, a cluster credential or a Key Vault credential.
+storage credential, a cluster credential or a Key Vault credential. It does hold what the backup holds: with
+`as_superuser`, a PostgreSQL test restores the backup's roles **with their password hashes** (`ALTER ROLE …
+PASSWORD 'SCRAM-SHA-256$…'` or `'md5…'`, when the backup's credential could read them), so these reach the
+runner and its test server. An md5 hash works as a password against a server that still accepts md5
+authentication. A test as the test user restores no roles (finding 10 of the v0.7 security review, accepted:
+the runner already holds the backup that carries them).
 
 - **Only an admin adds a runner** (global scope), revokes it, deletes it or approves an image. Adding one
   creates a one-time install token (`olyr_` and 32 random bytes; only its hash is stored; it works once and
@@ -356,10 +361,31 @@ storage credential, a cluster credential or a Key Vault credential.
   probes. A runner has **one stream**: a second `Connect` is refused and the first kept, so a copied
   certificate cannot take over a runner that is online. This holds across server instances, through the
   database: a stream claims its runner's row and refreshes it with its traffic, and a claim that nobody
-  refreshed for 35 seconds can be taken over. A second connection from another host raises
-  `restore_runner.duplicate_connection` (at most once per 30 minutes per runner).
+  refreshed for 35 seconds can be taken over; a stream that ends releases its claim, and a server instance
+  that stops ends its runner streams before it closes its database, so only one that is killed or crashes
+  leaves a claim to lapse. **While a stream holds
+  the claim, the certificate is not renewed**, from any host: the runner closes its stream before it renews
+  and connects again with the new certificate, so a copy cannot make its own certificate the current one and
+  push an online runner out. The rule does not depend on the peer's address, which a load balancer may
+  replace. Without the claim (the runner is offline), a renewal is limited only by the source CIDR. A
+  certificate that is neither the current one nor the previous one is **superseded**; the runner does not
+  hold one in normal operation, so it is refused from any host. A second connection from another host, a
+  renewal while a stream holds the claim, and any use of a superseded certificate raise
+  `restore_runner.duplicate_connection` (at most once per 30 minutes per runner) and are recorded in the
+  activity log, at most once per 30 minutes per runner and kind of refusal (and with every event); the server
+  log has each one.
 - **An optional source CIDR** per runner: its certificate is accepted at enrollment and at connection only from
-  that range. **Revoking** denies the runner's certificates and drops its stream. A revoke or a change of the
+  that range. A refusal is logged, and recorded in the activity log (`restore_runner.refused`) at most once per
+  30 minutes per runner. The range, and the *other host* of the duplicate alert above, are matched against **the
+  address the gateway sees**. Behind a load balancer that replaces the client's address, that is the load
+  balancer's or a node's: the server chart's gateway Service is a `LoadBalancer` with
+  `gatewayService.externalTrafficPolicy: Cluster` by default, and Kubernetes then usually translates the
+  client's address to a node's. A range of the VM's network then refuses the runner, a range of the nodes admits
+  any host, and a copy's second connection through the node of the runner's stream counts as the stream's host:
+  it is refused but only logged. Set the value to `Local` to keep the client's address
+  ([Installing a restore runner › Network](install-runner.md#network)). The renewal rule above does not depend
+  on the address (finding 6 of the v0.7 security review, accepted with the chart value, whose default is
+  unchanged). **Revoking** denies the runner's certificates and drops its stream. A revoke or a change of the
   source CIDR clears the stream's claim, and the server instance that holds the stream drops it at the
   runner's next message: within about one ping (15 seconds) on every instance.
 - **The admin password is sealed per run, per connection.** The runner makes an HPKE key pair (RFC 9180,
@@ -367,9 +393,25 @@ storage credential, a cluster credential or a Key Vault credential.
   hello. The server seals each run's password to that key with the run and the runner as associated data. A
   password cannot be opened by another runner, by the same runner on another stream, or replayed for another
   run. The password reaches the container only as a file (`POSTGRES_PASSWORD_FILE`, or the ClickHouse users file
-  with a SHA-256 of it), never in an environment variable or the command line, and the runner clears its copy
-  once the files are written. It never appears in a log or a message: `ServerFailed` and `ServerRemoved` carry a
-  code from a fixed list, never a container log line.
+  with a SHA-256 of it), never in an environment variable or the command line that Docker keeps (`docker
+  inspect` does not show it), and the runner clears its copy once the files are written. **Inside a PostgreSQL
+  container the password is in the server's environment**: the image's entrypoint reads the file into
+  `POSTGRES_PASSWORD` and starts PostgreSQL with it, so every PostgreSQL process's `/proc/<pid>/environ` holds
+  it. Only the container's `postgres` user can read that: code that runs as that user got there as the server's
+  superuser (as a dump's functions may with `as_superuser`) and already has the admin's power (finding 7 of the
+  v0.7 security review, accepted). It never appears in a log or a message: `ServerFailed` and `ServerRemoved`
+  carry a code from a fixed list, never a container log line.
+- **A runner's codes come from a fixed list, and its run messages have two limits.** A `ServerFailed` code
+  outside the list is recorded as `internal`, and a `ServerRemoved` code other than `remove_failed` as
+  `remove_failed`: what else the runner sent goes to the server log only, at most 128 bytes, never into a test's
+  error, an event or a report. Per stream and minute, the run messages (`Ready`, `Failed`, `Removed`,
+  `TunnelRejected`) have two limits: **30 unexpected ones**, about runs or tunnels the server does not hold for
+  that runner (unknown, another runner's, or finished) or repeating what the runner already reported (a `Ready`
+  past starting, a `Removed` of a run whose cleanup is done), and **300 in all**. A successful `Removed` of a run
+  the server does not attribute to the runner, which a runner's sweep of leftovers sends after it connects,
+  counts only toward the 300. Past either limit the stream is dropped, with a warning in the server log and an
+  activity row (`restore_runner.stream_dropped`, at most once per 30 minutes per runner and limit); the runner
+  connects again. Within the limits, each run message may still cost the server a query and a log line.
 - **The admin password is enforced inside the container.** PostgreSQL runs with `scram-sha-256` for every
   connection and no trust or peer rule, and ClickHouse runs with its `default` user removed and only the
   run's admin user. Another process that reaches the database, in or out of the container, needs the password.
@@ -384,7 +426,14 @@ storage credential, a cluster credential or a Key Vault credential.
   run's disk limit, the database container's writable layer (what it writes outside the volume) has
   `limits.rootfsBytes` of `runner.yaml` (2 GiB by default), and both containers log through Docker's `local`
   driver, at most 3 files of 10 MB each (ClickHouse logs to the console only). The runner proves the volume
-  quota with a self-test before it takes a run (`docker_no_quota`). The only way into the database is the **relay**, a
+  quota with a self-test before it takes a run (`docker_no_quota`). **The data stays on the bounded volume**:
+  PostgreSQL's `PGDATA` is set to the volume, and the runner refuses an image that declares a volume (`VOLUME`)
+  other than exactly that path, one under it included (`image_unsupported`): Docker would give it an anonymous
+  volume with no quota. After creating the database container, the runner also checks that it mounts no volume
+  but the run's. **No core
+  dumps**: every container the runner starts has a core limit of 0 (ClickHouse's own `core_dump.size_limit` is
+  0 too), so a server that crashes does not write its memory, restored rows and the password, to the VM's disk,
+  where the host's `core_pattern` (`systemd-coredump` on Rocky and Alma) would keep it outside the run's cleanup. The only way into the database is the **relay**, a
   second container in the same network namespace with no capabilities, a read-only root and no mount but the
   runner binary (read-only) and the run's socket directory: it passes the bytes of Olympos's tunnel to the database over a Unix socket whose directory only
   the runner and the remapped container root can enter. Images are pulled **by digest**.
@@ -405,8 +454,24 @@ identity alone (a stolen `identity.pem`):
 
 - It can **connect as that runner** while the real one is offline, and then **receive tests**: the sealed
   passwords and the data Olympos restores into the throwaway servers it reports. A runner that is online keeps
-  its stream, so a copy is refused and alerted.
-- It can **lie**: about its capacity, about a server being removed, and about the data in it. A restore test's
+  its stream, so a copy is refused and alerted. A copy cannot renew while the runner is connected either:
+  that renewal would have made the copy's certificate the current one, ended the runner's stream and refused
+  the runner from then on (finding 1 of the v0.7 security review). A copy can renew only while the runner is
+  not connected. The runner's certificate is then the previous one, which may only renew: its connections are
+  refused and logged, without an alert. **The alert follows once the copy connects**: that clears the
+  previous certificate, so the runner's is superseded and its next connection or renewal is refused and
+  raises `restore_runner.duplicate_connection`. Before the copy connects, the runner's own renewal, at two
+  thirds of its certificate's life, makes a new current certificate and silently supersedes the copy's, whose
+  next use is then refused and alerted. Until either happens the runner stays out, and
+  `restore_runner.offline` is sent after `restoreRunners.offlineAlertAfter`. Revoke the runner, then add it
+  again.
+- It can **lie**: about its capacity, about a server being removed, and about the data in it. **It cannot draw
+  tests by what it reports**: Olympos places a test by its own bookings, on the runner with the fewest
+  tests running, then on the one placed least recently, and the free disk a runner reports only rules it out
+  (finding 9 of the v0.7 security review). So a compromised runner can **refuse or slow tests** (fail them,
+  report no room, or hold them until they time out). It cannot draw tests by what it reports; one that ends
+  tests sooner is free sooner, so it gets the next one sooner, as any fast runner does.
+  A restore test's
   **result is only as trustworthy as the runner that reports it**. A compromised runner can report a
   restore that never happened, or hide one that failed. Treat a runner as part of the trust zone of your
   backups, not as an independent witness.
@@ -427,7 +492,19 @@ identity alone (a stolen `identity.pem`):
 - **Alerts**: `restore_runner.offline`, `restore_runner.online` and `restore_runner.duplicate_connection` go to
   the channels that get `backup.failed` ([Findings and events](findings-and-events.md)).
 - **Every change is audited**: adding, changing, revoking and deleting a runner, new install tokens, and image
-  approvals and removals are in the activity log (`restore_runner.*`, `restore_runner_image.*`).
+  approvals and removals are in the activity log (`restore_runner.*`, `restore_runner_image.*`). Those rows
+  belong to no cluster, and the activity list shows them only to admins of scope `all`, who alone see
+  *Settings › Restore runners* (finding 11 of the v0.7 security review): they name runners, certificate serials,
+  peer addresses and source CIDRs.
+- **A test's error stays with the test.** A test server's message can quote restored rows (a value a `COPY`
+  could not parse, the text a function raised). `restore_test.failed`, a partly tested `restore_test.succeeded`,
+  the backups report and the server log carry only the error's safe reason: Olympos's own sentences,
+  pg_restore's own words before the server's message, a ClickHouse client's code and the SQLSTATE when there is
+  one, never quoted text ([Restore tests › Events](restore.md#events), finding 5 of the v0.7 security review). The whole error is
+  in the test's result, for readers of the job's cluster, who may read its backups anyway.
+- **The record of data on a runner is kept.** The down migration of `restore_test_runs` (00044) is refused while a
+  test is starting or running or a cleanup is pending or abandoned, and that of the runners (00043) while a
+  runner is not revoked (finding 12 of the v0.7 security review).
 
 ### Residual risks
 
@@ -448,14 +525,27 @@ identity alone (a stolen `identity.pem`):
   Olympos's own list is pinned in the repository; the image is not scanned.
 - **The disk quota depends on Docker's behaviour.** The runner's self-test checks it on each start of the
   process, not on each run, and a Docker daemon that was changed afterwards is not noticed until the next start;
-  a volume is never created under a name that was used before, which would silently have no quota.
+  a volume is never created under a name that was used before, which would silently have no quota: the runner
+  names each start's volume itself, with its run id and 64 random bits, so a test that goes back to the queue
+  gets a new one, and it refuses a name the Docker daemon already has. A name removed long ago cannot be
+  checked, so the random part is what makes a reuse impossible in practice.
 - **A restore test runs what the backup contains**: its DDL and functions, and for PostgreSQL the code those
   functions call. A database that an attacker controls in a customer cluster can plant code that runs on the
   next test. It runs in a container with no network, no capabilities beyond the entrypoint's, a remapped user
   and a disk quota. PostgreSQL tests restore as a test user without superuser by default (`CREATEDB`,
   `--no-owner --no-privileges`, no roles); a job that turns on `as_superuser` runs that code as the test
-  server's superuser ([Restore tests](restore.md#restore-tests)). Olympos keeps the test user's password, like the
+  server's superuser ([Restore tests](restore.md#restore-tests)), and restores the roles with their password
+  hashes, which then reach the runner. Olympos keeps the test user's password, like the
   admin's, in its memory for the test only; neither reaches a log, an event or a test's result.
+- **A runner can reconnect as often as it likes.** The limits on run messages are per stream, and there is no
+  per-runner limit on `Connect`: a runner, or a copy of its identity within the source CIDR, that connects
+  again and again costs the server an identity check, a claim and a reconcile list each time. Every connection
+  needs the runner's current certificate, and a second one while a stream holds the runner is refused. Open
+  for a later release.
+- **The relay container gets an anonymous volume** when the image declares one: the relay runs the database's
+  image without mounting the run's volume, so Docker gives it a volume for the image's `VOLUME`, with no quota.
+  The relay writes nothing there (it runs only the runner's relay binary, with a read-only root), and the
+  volume is removed with the container. Open for a later release.
 
 ## Runtime detection: a privileged sensor per node (v0.5)
 

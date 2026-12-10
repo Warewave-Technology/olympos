@@ -3,10 +3,17 @@
 package docker
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"path"
 	"regexp"
+	"slices"
 	"strconv"
+	"strings"
+
+	"github.com/Warewave-Technology/olympos/internal/runnerwire"
 )
 
 // Fixed paths inside the containers.
@@ -14,8 +21,6 @@ const (
 	SecretsMount     = "/run/olympos-secrets"
 	SocketMount      = "/run/olympos"
 	RelayPath        = "/olympos-relay"
-	postgresData     = "/var/lib/postgresql/data"
-	clickhouseData   = "/var/lib/clickhouse"
 	clickhouseConfig = "/etc/clickhouse-server/config.d"
 	clickhouseUsers  = "/etc/clickhouse-server/users.d"
 	adminUser        = "olympos_admin"
@@ -89,11 +94,61 @@ type StartRequest struct {
 	// listens on IngestPort.
 	IngestHost string
 	IngestPort int
+	// Volume is the start's volume (NewVolumeName), which the runner made.
+	Volume string
 }
 
-// VolumeName is the run's volume. It is unique per run and never reused:
-// Docker silently drops the size quota of a re-created volume name.
-func VolumeName(runID string) string { return "olympos-test-" + runID }
+// volumePrefix starts the name of every run's volume.
+const volumePrefix = "olympos-test-"
+
+// volumeSuffixBytes is the random part of a start's volume name.
+const volumeSuffixBytes = 8
+
+// NewVolumeName is a new volume name for one start of a run:
+// olympos-test-<run id>-<16 hex digits from crypto/rand>. The runner picks
+// it, never the server: Docker silently drops the size quota of a volume
+// name it had before, and a test that goes back to the queue starts again
+// under the same run id, maybe on a new stream whose seqs started again.
+func NewVolumeName(runID string) (string, error) {
+	b := make([]byte, volumeSuffixBytes)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return volumePrefix + runID + "-" + hex.EncodeToString(b), nil
+}
+
+// IsStartVolume reports whether name is the volume of a start of the run
+// runID, as NewVolumeName makes one: only such a volume is mounted.
+func IsStartVolume(name, runID string) bool {
+	suffix, ok := strings.CutPrefix(name, volumePrefix+runID+"-")
+	return ok && len(suffix) == 2*volumeSuffixBytes && strings.Trim(suffix, "0123456789abcdef") == ""
+}
+
+// IsRunVolume reports whether name is a volume of the run runID, to
+// remove or sweep: a start's (IsStartVolume), or the one name of a run
+// from before volumes were named per start (olympos-test-<run id>).
+func IsRunVolume(name, runID string) bool {
+	return name == volumePrefix+runID || IsStartVolume(name, runID)
+}
+
+// ForeignVolumes are the volumes an image declares (its VOLUME lines)
+// other than exactly the engine's data path, where the run's volume is
+// mounted, sorted. Docker skips an image's VOLUME only for a mount at that
+// very path, and gives every other one, one under the data path too, an
+// anonymous volume, which has no quota.
+func ForeignVolumes(engine string, declared []string) []string {
+	data := runnerwire.DataPath(engine)
+	var out []string
+	for _, v := range declared {
+		v = path.Clean("/" + v)
+		if data != "" && v == data {
+			continue
+		}
+		out = append(out, v)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
 
 func labels(r StartRequest) map[string]string {
 	return map[string]string{"olympos.run": r.RunID, "olympos.runner": r.RunnerID}
@@ -116,6 +171,9 @@ func DatabaseSpec(r StartRequest, p RunPaths) (ContainerSpec, error) {
 	if r.RootfsBytes <= 0 {
 		return ContainerSpec{}, errors.New("the writable layer's bound must be positive")
 	}
+	if !IsStartVolume(r.Volume, r.RunID) {
+		return ContainerSpec{}, fmt.Errorf("volume %q is not the run's", r.Volume)
+	}
 	s := ContainerSpec{
 		Image:       r.Image,
 		Labels:      labels(r),
@@ -130,23 +188,23 @@ func DatabaseSpec(r StartRequest, p RunPaths) (ContainerSpec, error) {
 		StorageOpt:  map[string]string{"size": strconv.FormatInt(r.RootfsBytes, 10)},
 		LogConfig:   boundedLogs(),
 	}
-	vol := Mount{Type: "volume", Source: VolumeName(r.RunID)}
+	vol := Mount{Type: "volume", Source: r.Volume, Target: runnerwire.DataPath(r.Engine)}
 	secrets := Mount{Type: "bind", Source: p.SecretsDir, Target: SecretsMount, ReadOnly: true}
 	switch r.Engine {
 	case "postgres", "postgresql":
 		// The relay connects from 127.0.0.1, which the image's initdb
 		// trusts by default: every line of pg_hba.conf asks for the
-		// password instead.
+		// password instead. PGDATA is the run's volume whatever the
+		// image's own (PostgreSQL 18's official image moved it): a cluster
+		// anywhere else would have no quota.
 		s.Env = []string{"POSTGRES_USER=" + adminUser, "POSTGRES_PASSWORD_FILE=" + SecretsMount + "/password",
 			"POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 --auth-local=scram-sha-256",
-			"POSTGRES_HOST_AUTH_METHOD=scram-sha-256"}
-		vol.Target = postgresData
+			"POSTGRES_HOST_AUTH_METHOD=scram-sha-256", "PGDATA=" + vol.Target}
 		s.Mounts = []Mount{vol, secrets}
 	case "clickhouse":
 		// ClickHouse starts about 700 threads with its own pool sizes,
 		// which a restore test keeps (ruling T9d).
 		s.PidsLimit = 4096
-		vol.Target = clickhouseData
 		s.Mounts = []Mount{vol, secrets,
 			{Type: "bind", Source: p.Dir + "/config.d", Target: clickhouseConfig, ReadOnly: true},
 			{Type: "bind", Source: p.Dir + "/users.d", Target: clickhouseUsers, ReadOnly: true},

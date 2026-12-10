@@ -63,6 +63,19 @@ INSERT INTO notification_routes (event_type, channel_id)
   ON CONFLICT (event_type, channel_id) DO NOTHING;
 
 -- +goose Down
+-- A runner that is not revoked still connects, and may hold the data of
+-- its tests: down is refused while one exists (security review v0.7,
+-- finding 12).
+-- +goose StatementBegin
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM restore_runners WHERE status <> 'revoked') THEN
+    RAISE EXCEPTION 'cannot migrate down: a restore runner is not revoked, and down would drop the record of it. First revoke '
+      'every runner (Settings › Restore runners, Revoke) and wipe or destroy its VM (docs/install-runner.md, Revoke and wipe a runner)';
+  END IF;
+END
+$$;
+-- +goose StatementEnd
 DELETE FROM notification_routes WHERE event_type IN ('restore_runner.offline', 'restore_runner.duplicate_connection');
 ALTER TABLE revoked_certs DROP COLUMN runner_id;
 DROP TABLE restore_runner_images;

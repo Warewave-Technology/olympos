@@ -83,6 +83,73 @@ removed. Release candidate: v0.7.0-rc.1 (the restore runner is on the security-m
   commands that also removes a disk check left behind, and works for an admin who is not `olympos-runner`.
   `scripts/package.sh` builds the runner's package alone with `OLYMPOS_PACKAGE_RUNNER=only`.
 
+### Security
+- The independent v0.7 security review and the resolution of each of its 12 findings:
+  [docs/security-review-v0.7.md](docs/security-review-v0.7.md). Nine are fixed (the entries below), and three are
+  accepted and documented. Behind the server chart's gateway `LoadBalancer`, a restore runner's source CIDR and
+  the alert for its identity used from another host see a node's address: the new chart value
+  `gatewayService.externalTrafficPolicy` (default `Cluster`, unchanged) can be set to `Local`, which a source CIDR
+  needs ([Installing a restore runner › Network](docs/install-runner.md#network)). Inside a PostgreSQL test
+  container the admin password is in the server's environment, readable only by code with the admin's power. A
+  test with `as_superuser` restores the production roles' password hashes, which then reach the runner
+  ([Security model](docs/security-model.md#restore-runners-production-data-on-a-vm-with-docker)).
+- A copy of a restore runner's identity file cannot take the runner over while it is online (#182, finding 1 of
+  the v0.7 security review). Before, the copy could renew the certificate from another host, which ended the
+  runner's stream and refused the runner from then on, without an alert. While a stream of the runner holds it,
+  `RenewCert` is now refused from every host: the runner closes its stream before it renews and connects again
+  with the new certificate, and a stream's end releases the runner. A server that stops ends its runner streams,
+  after its restore tests removed their servers and before it closes its database, so their runners connect
+  elsewhere, or renew, at once, and closes the gateway's other streams (agents, probes) after 4 seconds. Before,
+  a stop waited for the gateway's streams until the server was killed, and the runners for their claims to
+  lapse. A certificate that is neither the runner's
+  current one nor its previous one (what the real runner holds after a copy renewed while it was offline) is
+  refused from any host. Both refusals are recorded in the activity log and send
+  `restore_runner.duplicate_connection`, throttled with the second connections, whose title is now
+  *Restore runner identity used elsewhere* and which says what was refused
+  ([Security model](docs/security-model.md#restore-runners-production-data-on-a-vm-with-docker)).
+- Every restore test server's disk is bounded, and nothing of it outlives the test (#182, findings 2, 3 and 4 of
+  the v0.7 security review). A test that went back to the queue after its server started (a native ClickHouse
+  test whose ingest sessions were taken) started again with a volume of the same name, which Docker gives no
+  quota. The runner now names each start's volume itself,
+  `olympos-test-<run id>-<16 random hex digits>`, records the name in the run's directory and refuses a name
+  Docker already has. PostgreSQL's `PGDATA` is set to the run's volume, and
+  the runner refuses, with the new code `image_unsupported`, an image that declares any other volume, one
+  under that path too, and a database container that mounts any other volume: Docker
+  would give that volume no quota, and PostgreSQL 18's official image keeps its data there. The test then says
+  where an image must keep its data. Every container the runner starts has a core limit of 0, and ClickHouse's
+  `core_dump.size_limit` is 0, so a server that crashes writes no core dump with restored rows to the VM.
+  [Revoke and wipe](docs/install-runner.md#9-revoke-and-wipe-a-runner) also empties `/var/lib/systemd/coredump`
+  and `/var/crash`.
+- The server bounds what a restore runner sends, and no longer places tests by its word (#182, findings 8 and 9
+  of the v0.7 security review). A `ServerFailed` code outside the fixed list is recorded as `internal` (a
+  `ServerRemoved` code as `remove_failed`), so a runner's text no longer reaches a test's error, its event or the
+  backups report; the server log has it, clipped to 128 bytes. A runner stream that sends, in a minute, more than 30
+  messages about runs or tunnels the server does not hold for it or that repeat what it already reported, or more
+  than 300 run messages in all, is dropped, with a warning and the new activity row
+  `restore_runner.stream_dropped`; the runner connects again. A refused use of a runner's identity, and a
+  refusal from outside its source CIDR, write their activity row at most once per 30 minutes per runner and kind
+  of refusal, like the event; the server log has each one. A test now goes to the runner with the fewest tests
+  running, then to the one placed least recently; the free disk a runner reports only rules it out. Before, a
+  runner that reported a huge disk got every test
+  ([Security model](docs/security-model.md#what-a-stolen-or-compromised-runner-can-do)).
+- No value of a restored row leaves a restore test's result (#182, finding 5 of the v0.7 security review). A test
+  server's message can quote a row of the backup, such as a value a `COPY` could not parse or the text a function
+  called by a `CHECK` constraint raised, and it reached `restore_test.failed`, the backups report and the server
+  log. These now carry the error's safe reason: Olympos's own sentences as they are, and of another system's
+  error only pg_restore's own words before the server's message (from its error line, never the context it prints
+  before it), a ClickHouse client's code and the SQLSTATE when there is one, never quoted text; anything else is
+  *the restore failed; the full error is in the test's result*. A partly tested reason is Olympos's own sentence,
+  such as *shop: an extension or locale the image lacks; approve an image that has it (Settings › Restore
+  runners)*; the extension's name is in the result. The whole error stays in the test's result, for readers of
+  the job's cluster
+  ([Restore tests › Events](docs/restore.md#events)). A restore request's own error is unchanged.
+- The restore runners' activity rows (`restore_runner.*`, `restore_runner_image.*`) are shown only to admins of
+  scope `all`, like *Settings › Restore runners* (#182, finding 11 of the v0.7 security review). Before, every
+  reader saw them, with runner names, certificate serials, peer addresses and source CIDRs.
+- The down migrations of restore tests and runners keep the record of data left on a runner (#182, finding 12 of
+  the v0.7 security review): 00044's is refused while a test is starting or running or a cleanup is pending or
+  abandoned, 00043's while a runner is not revoked, and each says what to do first.
+
 ### Upgrade notes
 - Migration 00043 adds the restore runner tables; nothing else to do. With no runner added, nothing changes. The
   upgrade routes `restore_runner.offline` and `restore_runner.duplicate_connection` to every channel that
@@ -93,6 +160,11 @@ removed. Release candidate: v0.7.0-rc.1 (the restore runner is on the security-m
 - Upgrade the restore runners with the server ([Upgrade](docs/install-runner.md#8-upgrade)): a runner built before
   `disk_full` and `oom_killed` reports a test server that ran out of disk or memory as `container_exited`, so its
   tests say *the test server stopped: its container exited (container_exited)*.
+- The server chart has a new value, `gatewayService.externalTrafficPolicy`, whose default `Cluster` renders what
+  Kubernetes already did. To give a restore runner a source CIDR behind the chart's gateway `LoadBalancer`, set it
+  to `Local` first ([Installing a restore runner › Network](docs/install-runner.md#network)). The chart now
+  renders the field: an `externalTrafficPolicy` set on the gateway Service outside Helm must now be set in
+  `gatewayService.externalTrafficPolicy`, or the upgrade reverts it to `Cluster`.
 
 ## [0.6.3] - 2026-12-08
 

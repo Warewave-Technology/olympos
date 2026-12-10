@@ -168,8 +168,8 @@ func TestRunnerOnLinux(t *testing.T) {
 				if out := dockerCLI(t, "ps", "-aq", "--filter", "label=olympos.run="+id); out != "" {
 					t.Errorf("containers left: %s", out)
 				}
-				if err := exec.Command("docker", "volume", "inspect", docker.VolumeName(id)).Run(); err == nil {
-					t.Error("volume left")
+				if out := dockerCLI(t, "volume", "ls", "-q", "--filter", "label=olympos.run="+id); out != "" {
+					t.Errorf("volumes left: %s", out)
 				}
 				if exists(filepath.Join(cfg.DataDir, id)) {
 					t.Error("run dir left")
@@ -309,6 +309,35 @@ func TestRunnerOnLinux(t *testing.T) {
 			if out := dockerCLI(t, "inspect", "-f", "{{.HostConfig.LogConfig.Type}} {{.HostConfig.LogConfig.Config}}", "olympos-relay-"+id); out != "local map[max-file:3 max-size:10m]" {
 				t.Errorf("relay log config: %s", out)
 			}
+			// No core dumps: both containers have a core limit of 0, and the
+			// server keeps it (ClickHouse raises its own unless
+			// core_dump.size_limit is 0).
+			for _, c := range []string{db, "olympos-relay-" + id} {
+				if out := dockerCLI(t, "inspect", "-f", "{{json .HostConfig.Ulimits}}", c); out != `[{"Name":"core","Hard":0,"Soft":0}]` {
+					t.Errorf("%s ulimits: %s", c, out)
+				}
+			}
+			if out, err := dockerExec(db, "bash", "-c", "grep '^Max core file size' /proc/1/limits"); err != nil || len(strings.Fields(out)) < 6 ||
+				strings.Fields(out)[4] != "0" || strings.Fields(out)[5] != "0" {
+				t.Errorf("the server's core limit (%v): %s", err, out)
+			} else {
+				t.Logf("the server's core limit: %s", out)
+			}
+			// The data is on the run's volume, the only volume the database
+			// mounts: no anonymous volume of the image's.
+			vol, err := os.ReadFile(filepath.Join(cfg.DataDir, id, "volume"))
+			if err != nil || !docker.IsRunVolume(string(vol), id) {
+				t.Errorf("the run dir records volume %q (%v)", vol, err)
+			}
+			want := fmt.Sprintf("volume %s %s", vol, data)
+			if out := dockerCLI(t, "inspect", "-f", "{{range .Mounts}}{{if eq .Type \"volume\"}}{{.Type}} {{.Name}} {{.Destination}};{{end}}{{end}}", db); out != want+";" {
+				t.Errorf("volume mounts: %s, want %s", out, want)
+			}
+			if tc.engine == "postgresql" {
+				if out, err := dockerExec(db, "bash", "-c", "echo $PGDATA; test -f $PGDATA/PG_VERSION && echo ok"); err != nil || out != data+"\nok" {
+					t.Errorf("PGDATA (%v): %q", err, out)
+				}
+			}
 			if tc.engine == "clickhouse" {
 				// The server logs to the console only: no log files in the
 				// writable layer.
@@ -317,6 +346,75 @@ func TestRunnerOnLinux(t *testing.T) {
 				}
 			}
 		})
+	}
+	t.Run("requeued", func(t *testing.T) { requeuedOnLinux(t, tr, images["RUNNER_IMAGE_POSTGRESQL_16"], cfg.DataDir) })
+}
+
+// requeuedOnLinux: a test that goes back to the queue after its server
+// started starts again under the same run id, here on a new stream whose
+// seqs started again, so with the same seq. Its volume has a new random
+// name, so Docker gives it its quota (a name it had before gets none).
+func requeuedOnLinux(t *testing.T, tr *testRuns, image, dataDir string) {
+	id := uuid.NewString()
+	answer := func(what string, d time.Duration) *pb.RunnerMessage {
+		t.Helper()
+		select {
+		case got := <-tr.out:
+			return got
+		case <-time.After(d):
+			t.Fatalf("no answer to %s", what)
+			return nil
+		}
+	}
+	start := func() *pb.RunnerMessage {
+		t.Helper()
+		if _, err := tr.Hello(context.Background()); err != nil { // a new stream
+			t.Fatal(err)
+		}
+		m := tr.start(t, id, 1, "postgresql", "pw-"+uuid.NewString())
+		st := m.GetStart()
+		st.Image = image
+		st.Limits = &pb.ServerLimits{MemoryBytes: 1 << 30, NanoCpus: 1e9, DiskBytes: 512 << 20}
+		tr.handle(m)
+		return answer("StartServer", 10*time.Minute)
+	}
+	stop := func() {
+		t.Helper()
+		tr.handle(stopMsg(id))
+		wantRemoved(t, answer("StopServer", 2*time.Minute), id, "")
+	}
+	defer func() {
+		if out := dockerCLI(t, "ps", "-aq", "--filter", "label=olympos.run="+id); out != "" {
+			t.Errorf("containers left: %s", out)
+		}
+		if out := dockerCLI(t, "volume", "ls", "-q", "--filter", "label=olympos.run="+id); out != "" {
+			t.Errorf("volumes left: %s", out)
+		}
+		if exists(filepath.Join(dataDir, id)) {
+			t.Error("run dir left")
+		}
+	}()
+	var vols []string
+	for attempt := 1; attempt <= 2; attempt++ {
+		wantReady(t, start(), id)
+		out, err := dockerExec("olympos-db-"+id, "bash", "-c", "dd if=/dev/zero of=/var/lib/postgresql/data/fill bs=1M count=768 2>&1; rc=$?; rm -f /var/lib/postgresql/data/fill; exit $rc")
+		vol := dockerCLI(t, "volume", "ls", "-q", "--filter", "label=olympos.run="+id)
+		vols = append(vols, vol)
+		stop()
+		switch {
+		case err == nil:
+			t.Errorf("attempt %d wrote 768 MiB into a 512 MiB volume: %s", attempt, out)
+		case !strings.Contains(out, "No space left"):
+			t.Errorf("attempt %d: the write beyond the bound failed otherwise: %s", attempt, out)
+		default:
+			t.Logf("attempt %d, volume %s: write of 768 MiB: %s", attempt, vol, out)
+		}
+		if !docker.IsRunVolume(vol, id) {
+			t.Errorf("attempt %d: volumes %q", attempt, vol)
+		}
+	}
+	if vols[0] == vols[1] {
+		t.Errorf("both attempts used %s", vols[0])
 	}
 }
 

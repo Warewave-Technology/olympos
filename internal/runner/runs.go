@@ -33,6 +33,9 @@ const (
 	diskReserve = 1 << 30
 	labelRun    = "olympos.run"
 	labelRunner = "olympos.runner"
+	// volumeFile is the file in a run's dir that records the name of its
+	// start's volume: a later process finds the volume by it.
+	volumeFile = "volume"
 )
 
 // dockerAPI is what Runs needs of the Docker Engine (docker.Client).
@@ -40,6 +43,9 @@ type dockerAPI interface {
 	Info(ctx context.Context) (docker.Info, error)
 	Pull(ctx context.Context, image string) error
 	ImageExists(ctx context.Context, image string) (bool, error)
+	ImageVolumes(ctx context.Context, image string) ([]string, error)
+	VolumeExists(ctx context.Context, name string) (bool, error)
+	ContainerMounts(ctx context.Context, id string) ([]docker.Mount, error)
 	VolumeCreate(ctx context.Context, name string, sizeBytes int64, labels map[string]string) error
 	VolumeRemove(ctx context.Context, name string) error
 	ListVolumesByLabel(ctx context.Context, key string) ([]docker.Volume, error)
@@ -83,6 +89,9 @@ type run struct {
 	// stopSends are the streams that asked to remove the run: each gets a
 	// ServerRemoved once it is gone.
 	stopSends []func(*pb.RunnerMessage) error
+	// volume is the start's volume (docker.NewVolumeName), as its run dir
+	// records it; "" when nothing records it.
+	volume string
 }
 
 func dbName(runID string) string    { return "olympos-db-" + runID }
@@ -125,10 +134,11 @@ type Runs struct {
 	freeDisk                  func(path string) (int64, error)
 	grant                     func(ctx context.Context, path string, uids []int, perm string) error
 	probe                     func(ctx context.Context, engine, sock string) error
-	quotaTest                 func(ctx context.Context) (bool, error)               // nil: quotaSelfTest
-	volumeFull                func(ctx context.Context, runID string) (bool, error) // nil: volumeAtQuotaCheck
+	quotaTest                 func(ctx context.Context) (bool, error)                       // nil: quotaSelfTest
+	volumeFull                func(ctx context.Context, runID, volume string) (bool, error) // nil: volumeAtQuotaCheck
 	quotaRetry                time.Duration
 	relayBinary               string
+	newVolume                 func(runID string) (string, error)
 }
 
 // NewRuns returns the runs of the runner runnerID on the Docker daemon d.
@@ -143,6 +153,7 @@ func NewRuns(cfg Config, d dockerAPI, runnerID string, log *slog.Logger) *Runs {
 		runs: map[string]*run{}, capacityDue: make(chan struct{}, 1),
 		pullTimeout: pullTimeout, readyTimeout: readyTimeout, pollEvery: pollEvery, readyEvery: readyEvery,
 		freeDisk: statfsFree, grant: setfacl, probe: probeEngine, quotaRetry: quotaRetryEvery,
+		newVolume: docker.NewVolumeName,
 	}
 	if exe, err := os.Executable(); err == nil {
 		r.relayBinary = exe
@@ -375,12 +386,42 @@ func (r *Runs) startRun(ctx context.Context, rn *run, priv hpke.PrivateKey, st *
 	if err != nil {
 		return fail("image_pull", "pull", err)
 	}
-	rn.made = madeVolume
-	if err := r.docker.VolumeCreate(ctx, docker.VolumeName(id), lim.DiskBytes,
+	// A volume the image declares outside the run's volume would be an
+	// anonymous one, with no quota.
+	ictx, cancel = r.dockerCtx(ctx)
+	declared, err := r.docker.ImageVolumes(ictx, st.Image)
+	cancel()
+	if err != nil {
+		return fail("internal", "inspect the image", err)
+	}
+	if bad := docker.ForeignVolumes(st.Engine, declared); len(bad) > 0 {
+		return fail("image_unsupported", fmt.Sprintf("the image declares a volume other than the test's disk, where data would have no quota: %s; "+
+			"an approved image must declare no volume but %s", strings.Join(bad, ", "), runnerwire.DataPath(st.Engine)), nil)
+	}
+	// The runner names the volume, at random: a name Docker had before
+	// would have no quota, and the server's seq repeats across streams.
+	vol, err := r.newVolume(id)
+	if err != nil {
+		return fail("internal", "volume name", err)
+	}
+	ictx, cancel = r.dockerCtx(ctx)
+	taken, err := r.docker.VolumeExists(ictx, vol)
+	cancel()
+	switch {
+	case err != nil:
+		return fail("internal", "look up the volume's name", err)
+	case taken:
+		return fail("internal", "volume "+vol+" exists already, and a volume name is never used twice", nil)
+	}
+	if err := writeExclusive(filepath.Join(rn.paths.Dir, volumeFile), []byte(vol), 0o600); err != nil {
+		return fail("internal", "record the volume's name", err)
+	}
+	rn.volume, rn.made = vol, madeVolume
+	if err := r.docker.VolumeCreate(ctx, vol, lim.DiskBytes,
 		map[string]string{labelRun: id, labelRunner: r.runnerID}); err != nil {
 		return fail("internal", "volume", err)
 	}
-	req := docker.StartRequest{RunID: id, RunnerID: r.runnerID, Engine: st.Engine, Image: st.Image,
+	req := docker.StartRequest{RunID: id, RunnerID: r.runnerID, Volume: vol, Engine: st.Engine, Image: st.Image,
 		MemoryBytes: lim.MemoryBytes, NanoCPUs: lim.NanoCpus, DiskBytes: lim.DiskBytes, RootfsBytes: r.cfg.RootfsBytes}
 	if len(st.IngestCaPem) > 0 {
 		req.IngestHost, req.IngestPort = r.cfg.Ingest.Host, r.cfg.Ingest.Port
@@ -391,10 +432,22 @@ func (r *Runs) startRun(ctx context.Context, rn *run, priv hpke.PrivateKey, st *
 	}
 	rn.made = madeDB
 	dbID, err := r.docker.Create(ctx, dbName(id), dbSpec)
-	if err == nil {
-		err = r.docker.Start(ctx, dbID)
-	}
 	if err != nil {
+		return fail("internal", "database container", err)
+	}
+	// Whatever the image said: a volume Docker added (an image's VOLUME
+	// that no mount covers) is anonymous, with no quota.
+	ictx, cancel = r.dockerCtx(ctx)
+	mounts, err := r.docker.ContainerMounts(ictx, dbID)
+	cancel()
+	if err != nil {
+		return fail("internal", "inspect the database container", err)
+	}
+	if extra := foreignMounts(mounts, vol); len(extra) > 0 {
+		return fail("image_unsupported", "the database container mounts a volume that is not the test's disk, where data would have no quota: "+
+			strings.Join(extra, ", ")+"; an approved image must declare no volume other than "+runnerwire.DataPath(st.Engine), nil)
+	}
+	if err := r.docker.Start(ctx, dbID); err != nil {
 		return fail("internal", "database container", err)
 	}
 	relaySpec, err := docker.RelaySpec(req, rn.paths, dbID)
@@ -480,7 +533,7 @@ func (r *Runs) finish(rn *run, code string, send func(*pb.RunnerMessage) error) 
 		}
 		return
 	}
-	err := r.removeRun(rn.id, rn.ingest, rn.made)
+	err := r.removeRun(rn.id, rn.ingest, rn.made, rn.volume)
 	if err != nil {
 		r.log.Warn("cannot remove a restore server", "run_id", rn.id, "err", err)
 	}
@@ -498,10 +551,13 @@ func (r *Runs) finish(rn *run, code string, send func(*pb.RunnerMessage) error) 
 	}
 }
 
-// removeRun removes the relay, the database, the volume and the run dir,
-// as far as made says they were made. The dir goes only when everything
+// removeRun removes the relay, the database, the volumes and the run dir,
+// as far as made says they were made. The volumes are the run's on the
+// daemon by label and name (runVolumes: every start's, and the name from
+// before volumes were named per start), volume, the start's own, if it is
+// set, and the one its run dir records. The dir goes only when everything
 // else did: it is the sweep's marker of a run that is not fully removed.
-func (r *Runs) removeRun(runID string, ingest net.Listener, made stage) error {
+func (r *Runs) removeRun(runID string, ingest net.Listener, made stage, volume string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), removeTimeout)
 	defer cancel()
 	if ingest != nil {
@@ -518,7 +574,16 @@ func (r *Runs) removeRun(runID string, ingest net.Listener, made stage) error {
 		// A disk check left behind (the runner was killed during it) mounts
 		// the volume, which Docker would not remove while it is there.
 		errs = append(errs, r.docker.Remove(ctx, diskCheckName(runID)))
-		errs = append(errs, r.docker.VolumeRemove(ctx, docker.VolumeName(runID)))
+		vols, err := r.runVolumes(ctx, runID)
+		errs = append(errs, err)
+		for _, v := range []string{volume, r.recordedVolume(runID)} {
+			if v != "" && !slices.Contains(vols, v) {
+				vols = append(vols, v)
+			}
+		}
+		for _, v := range vols {
+			errs = append(errs, r.docker.VolumeRemove(ctx, v))
+		}
 	}
 	if err := errors.Join(errs...); err != nil {
 		return err
@@ -552,7 +617,7 @@ func (r *Runs) stopServer(runID string, send func(*pb.RunnerMessage) error) {
 	}
 	r.mu.Unlock()
 	// Not ours in memory: remove whatever is left of it.
-	r.wg.Go(func() { r.emit(send, removed(runID, r.removeRun(runID, nil, madeRelay))) })
+	r.wg.Go(func() { r.emit(send, removed(runID, r.removeRun(runID, nil, madeRelay, ""))) })
 }
 
 // reconcile applies a ReconcileList: a run the server no longer has goes,
@@ -607,8 +672,8 @@ func (r *Runs) sweep(gen uint64, keep map[string]bool, send func(*pb.RunnerMessa
 		return
 	}
 	for _, v := range vols {
-		// Only a run's own volume name: removeRun removes that one.
-		if id := v.Labels[labelRun]; validRunID(id) && v.Name == docker.VolumeName(id) {
+		// Only a run's own volume names: removeRun removes those.
+		if id := v.Labels[labelRun]; validRunID(id) && docker.IsRunVolume(v.Name, id) {
 			if _, ok := found[id]; !ok {
 				found[id] = false
 			}
@@ -640,7 +705,7 @@ func (r *Runs) sweep(gen uint64, keep map[string]bool, send func(*pb.RunnerMessa
 		if known || stale || adopt {
 			continue
 		}
-		err := r.removeRun(id, nil, madeRelay)
+		err := r.removeRun(id, nil, madeRelay, "")
 		if err != nil {
 			r.log.Warn("cannot remove a leftover run", "run_id", id, "err", err)
 		}
@@ -658,7 +723,8 @@ func (r *Runs) sweep(gen uint64, keep map[string]bool, send func(*pb.RunnerMessa
 // is watched again and its tunnels work. r.mu is held.
 func (r *Runs) adoptLocked(id string, send func(*pb.RunnerMessage) error) {
 	ctx, cancel := context.WithCancel(r.ctx)
-	rn := &run{id: id, gen: r.gen, engine: "postgresql", paths: r.paths(id), state: stateReady, made: madeRelay, cancel: cancel}
+	rn := &run{id: id, gen: r.gen, engine: "postgresql", paths: r.paths(id), state: stateReady, made: madeRelay, cancel: cancel,
+		volume: r.recordedVolume(id)}
 	if exists(filepath.Join(rn.paths.Dir, "config.d")) {
 		rn.engine = "clickhouse"
 	}
@@ -670,6 +736,44 @@ func (r *Runs) adoptLocked(id string, send func(*pb.RunnerMessage) error) {
 	r.runs[id] = rn
 	r.log.Info("took over a restore server", "run_id", id)
 	r.wg.Go(func() { r.finish(rn, r.watch(ctx, rn), send) })
+}
+
+// runVolumes are the run's volumes on the daemon: those with its label
+// and one of its names (docker.IsRunVolume), sorted.
+func (r *Runs) runVolumes(ctx context.Context, runID string) ([]string, error) {
+	vols, err := r.docker.ListVolumesByLabel(ctx, labelRun)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, v := range vols {
+		if v.Labels[labelRun] == runID && docker.IsRunVolume(v.Name, runID) {
+			out = append(out, v.Name)
+		}
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+// foreignMounts are the volume mounts other than vol, as "<name> at <path>".
+func foreignMounts(mounts []docker.Mount, vol string) []string {
+	var out []string
+	for _, m := range mounts {
+		if m.Type == "volume" && m.Source != vol {
+			out = append(out, m.Source+" at "+m.Target)
+		}
+	}
+	return out
+}
+
+// recordedVolume is the volume name the run's dir records, "" when there
+// is none, or what it holds is not a volume name of the run.
+func (r *Runs) recordedVolume(runID string) string {
+	b, err := os.ReadFile(filepath.Join(r.paths(runID).Dir, volumeFile))
+	if err != nil || !docker.IsRunVolume(string(b), runID) {
+		return ""
+	}
+	return string(b)
 }
 
 func exists(p string) bool {

@@ -92,8 +92,9 @@ first release); renumbering is not needed. Rules:
   script allows a change that leaves the `Up` section byte-identical.
 - Every file has `-- +goose Up` and `-- +goose Down`. `Down` exists for development; production never
   migrates down. A `Down` that would drop audit data refuses while that data exists (`RAISE EXCEPTION` in a
-  `DO` block, as 00038–00041 do for report runs, deliveries and `report-admin` grants), and deletes what goes
-  with what it drops, such as a sealed credential.
+  `DO` block, as 00038–00041 do for report runs, deliveries and `report-admin` grants, 00043 for a runner that
+  is not revoked, and 00044 for a test whose data may still be on a runner), says what to do first, and deletes
+  what goes with what it drops, such as a sealed credential.
 - The server refuses to start on a schema newer than the binary (no downgrades); restore the dump taken
   before the upgrade instead.
 - Upgrade test (`e2e.yml`, job `upgrade`): install the latest `v*` release, create data, upgrade to `HEAD`,
