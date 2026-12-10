@@ -6,12 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-## [0.7.0] - unreleased
+## [0.7.0] - 2026-12-11
 
 Restore tests: a backup job can restore its latest backup on a schedule into a throwaway PostgreSQL or ClickHouse
 server on a restore runner, a VM with Docker next to the server, check what was restored, and have the server
-removed. Release candidate: v0.7.0-rc.2 (the restore runner is on the security-model list), with the fixes of
-v0.7.0-rc.1's lab test.
+removed. The restore runner is on the security-model list, so the release went through an independent security
+review ([docs/security-review-v0.7.md](docs/security-review-v0.7.md)) and two release candidates tested in the lab:
+v0.7.0-rc.1, and v0.7.0-rc.2 with the fixes of rc.1's lab test.
 
 ### Added
 - Restore runners, the foundation of [restore tests](docs/design/restore-tests.md) (#182): *Settings › Restore
@@ -98,6 +99,9 @@ v0.7.0-rc.1's lab test.
   Final releases were not affected.
   [Installing a restore runner](docs/install-runner.md#4-install-the-package-and-enroll) and
   [Verifying releases](docs/install.md#verifying-releases) say how a release candidate's packages are named.
+- Found in the lab test of v0.7.0-rc.2: the footer of the sign-in page said *Olympos 0.1.0* on every build,
+  release images included, because the UI took its version from `web/package.json`. It now shows the version the
+  server was built with (`v0.7.0`); local and CI builds say `dev`. Since v0.1.0.
 
 ### Security
 - The independent v0.7 security review and the resolution of each of its 12 findings:
@@ -1100,7 +1104,8 @@ For anyone testing the release candidates. Nothing here needs action when upgrad
   referenceable.
 - Findings of the independent review fixed or accepted: [docs/security-review-v0.1.md](docs/security-review-v0.1.md).
 
-[Unreleased]: https://github.com/Warewave-Technology/olympos/compare/v0.6.3...HEAD
+[Unreleased]: https://github.com/Warewave-Technology/olympos/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.7.0
 [0.6.3]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.6.3
 [0.6.2]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.6.2
 [0.6.1]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.6.1

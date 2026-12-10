@@ -231,6 +231,8 @@ The worst come first: failed, missed, partly tested, not tested yet, cancelled, 
 counts the rest under the table; `report.json` lists up to 25, with the total. A failed test and a pending cleanup
 also add a row to *Needs attention*.
 
+![The Restore tests section of an archived backups report: two failed tests with their safe reasons, two passed](images/restore-tests-07-report.png)
+
 **Restore-tested (90 d)** counts a database as restore-tested when, in the 90 days before the period's end, a
 restore of its backups succeeded or a restore test of its job passed or was partly tested. The *By engine* column
 and the untested databases count the same way. Before template 4 only restores counted. A report made by an
