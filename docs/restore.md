@@ -582,7 +582,7 @@ tests of every job you can see.
 | *Running* | `running` | Restoring and checking. |
 | *Passed* | `succeeded` | The restore and the checks passed. |
 | *Partly tested* | `succeeded` | Passed, but part of the backup could not be tested: see *partly tested* below. |
-| *Failed* | `failed` | `error` says why: *no backup to test*, *no image for this version*, *did not start: …*, a corrupted copy, a failed restore or check, *nothing in … could be tested*, *took longer than …*, *the test server stopped: …*, *interrupted: …*. |
+| *Failed* | `failed` | `error` says why: *no backup to test*, *no image for this version*, *did not start: …*, a corrupted copy, a failed restore or check, *nothing in … could be tested*, *the test server ran out of disk: …*, *took longer than …*, *the test server stopped: …*, *interrupted: …*. |
 | *Missed* | `missed` | A scheduled test that did not run: Olympos was not scheduling at that time, a later one replaced it, or a test of the job was still running. It is not run late and sends nothing. |
 | *Cancelled* | `cancelled` | A queued test that was cancelled: tests were turned off, or the job was deleted, disabled or paused, or its cluster revoked. It sends nothing. |
 
@@ -635,6 +635,20 @@ Read partly tested as a pass with a warning: it counts as a last success in the 
 is opt-in, like `backup.succeeded`: it is sent only when the job has `notify_on_success` (and a route), and then
 says *passed, partly tested*, with the reason. Without it, neither a success nor a partly tested test sends an
 event.
+
+**A test whose server ran out of disk fails** with an error whose first line says so, for example:
+
+> The test server ran out of disk: it had 1.0 GiB, the backup's size × 4 plus 10% (at least 1 GiB). This backup
+> restores larger than Olympos estimates.
+
+The restore's own error follows on the next line (PostgreSQL's *No space left on device*, SQLSTATE 53100;
+ClickHouse's *Code: 243*, `NOT_ENOUGH_SPACE`; the volume's *Disk quota exceeded*). The size is the disk the
+server got ([What a test does](#what-a-test-does), step 3), and the factor is the engine's: × 4 for PostgreSQL,
+× 3 for a logical ClickHouse backup, × 1.5 for a native one. It means that the restored data is larger than the
+estimate, not that the backup is damaged: a dump of data that compresses very well, such as repeated text, restores
+to many times its size. The test cannot pass with that estimate; to test part of the backup, limit `databases` to
+those that fit. When the error names a full disk, Olympos does not add the *as_superuser* hint to it: a full disk
+explains a later permission error, not the reverse.
 
 ### Cleanup
 

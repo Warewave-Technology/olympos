@@ -702,6 +702,15 @@ func TestRevokeAbandonsCleanups(t *testing.T) {
 	if got := x.str(`SELECT jsonb_array_length(details->'abandoned_cleanups')::text FROM activity_log WHERE action = 'restore_runner.revoked' AND object_id = $1`, a); got != "2" {
 		t.Fatalf("activity abandoned_cleanups %s", got)
 	}
+	// Every abandoned removal is audited (as the worker audits one that it
+	// finds abandoned), by the admin who revoked.
+	got = x.str(`SELECT COALESCE(string_agg(object_id || '>' || (actor_principal_id IS NOT NULL)::text, ',' ORDER BY object_id), '') FROM activity_log
+		WHERE action = $1 AND object_type = 'restore_test_run'`, notify.RestoreTestCleanupAbandoned)
+	want = []string{p1 + ">true", p2 + ">true"}
+	slices.Sort(want)
+	if got != strings.Join(want, ",") {
+		t.Fatalf("activity %s: %s, want %s", notify.RestoreTestCleanupAbandoned, got, strings.Join(want, ","))
+	}
 	if got := x.runner(a); len(got.PendingCleanups) != 0 {
 		t.Fatalf("pending after revoke %v", got.PendingCleanups)
 	}

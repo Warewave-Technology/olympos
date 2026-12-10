@@ -57,6 +57,10 @@ All notable changes to this project are documented here. The format follows
   tested, in the KPI, the *By engine* column and the untested list. Archived reports keep their numbers; the
   first report after the upgrade works out the previous period again for its trend, restore tests counted
   ([Scheduled reports](docs/reports.md#restore-tests-on-the-backups-page)).
+- A restore test whose server ran out of disk says so on the first line of its error (#182): *The test server ran
+  out of disk: it had 1.0 GiB, the backup's size × 4 plus 10% (at least 1 GiB). This backup restores larger than
+  Olympos estimates.* The size is the disk the server got and the factor the engine's estimate (× 4, × 3 or
+  × 1.5); the restore's own error follows on the next line ([Results](docs/restore.md#results)).
 
 ### Upgrade notes
 - Migration 00043 adds the restore runner tables; nothing else to do. With no runner added, nothing changes. The

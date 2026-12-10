@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -86,6 +87,8 @@ func firstLine(s string) string {
 //     duration (ruling P23).
 //   - ClickHouse: the restore compared the rows; a mismatch fails the test.
 //   - A restore that left out every table fails the test.
+//   - A server that ran out of disk (diskFullHint) says so on the error's
+//     first line; what failed follows on the next.
 func (w *TestWorker) checkRestored(ctx context.Context, r *testRun, restorer backup.Restorer, ec backup.EngineContext, res *backup.RestoreResult,
 	restoreErr string, tr *backup.SecretScrubber) (msg, partly string) {
 	var failures, partial, untested []string
@@ -94,12 +97,27 @@ func (w *TestWorker) checkRestored(ctx context.Context, r *testRun, restorer bac
 	stopMsg := map[string]string{}      // and what stopped it (the check adds to the item's error)
 	failed := map[string]bool{}
 	hard := false
+	// A server that ran out of disk: its sentence comes first in the
+	// error, and no superuser hint follows, since a full disk explains a
+	// later permission error, not the reverse.
+	disk := diskFullHint(restoreErr, r.diskBytes, r.engine, r.native)
+	for _, it := range res.Items {
+		if disk == "" && it.Status == "failed" {
+			disk = diskFullHint(it.Error, r.diskBytes, r.engine, r.native)
+		}
+	}
+	hint := func(msg string) string {
+		if disk != "" {
+			return msg
+		}
+		return superuserHint(msg, r)
+	}
 	if restoreErr != "" {
 		if k := notTestableKind(restoreErr); k != testable {
 			kinds[k] = true
 			partial = append(partial, firstLine(restoreErr))
 		} else {
-			failures = append(failures, superuserHint(restoreErr, r))
+			failures = append(failures, hint(restoreErr))
 			hard = true
 		}
 	}
@@ -113,7 +131,7 @@ func (w *TestWorker) checkRestored(ctx context.Context, r *testRun, restorer bac
 			partial = append(partial, it.Name+": "+firstLine(it.Error))
 		} else {
 			failed[it.Name] = true
-			failures = append(failures, superuserHint("the restore failed for "+it.Name+": "+firstLine(it.Error), r))
+			failures = append(failures, hint("the restore failed for "+it.Name+": "+firstLine(it.Error)))
 		}
 	}
 
@@ -207,6 +225,9 @@ func (w *TestWorker) checkRestored(ctx context.Context, r *testRun, restorer bac
 		res.Notes = append(res.Notes, "The test user is not a superuser and may not create that extension; "+notTestableHint(notTestableSuperuser)+".")
 	}
 	if failures = append(untested, failures...); len(failures) > 0 {
+		if disk != "" {
+			return disk + "\n" + strings.Join(failures, "; "), ""
+		}
 		return strings.Join(failures, "; "), ""
 	}
 	if len(partial) > 0 {
@@ -229,6 +250,25 @@ func superuserHint(msg string, r *testRun) string {
 		return msg + " (the test user is not a superuser: " + notTestableHint(notTestableSuperuser) + ")"
 	}
 	return msg
+}
+
+// diskFull matches the errors of a server that ran out of disk: PostgreSQL's
+// SQLSTATE 53100, the operating system's ENOSPC and EDQUOT (the volume's
+// quota), ClickHouse's NOT_ENOUGH_SPACE (Code: 243) and its "Cannot reserve
+// …, not enough space".
+var diskFull = regexp.MustCompile(`(?is)\b53100\b|no space left on device|disk quota exceeded|not_enough_space|\bcode: 243\b|cannot reserve.*not enough space`)
+
+// diskFullHint is the sentence that replaces the first line of the error
+// of a test whose server ran out of disk ("" when msg is not about a full
+// disk): the quota the server had (diskBytes, what limits() asked the
+// runner for) and how Olympos estimated it (estimateBytes and diskNeed).
+func diskFullHint(msg string, diskBytes int64, engine string, native bool) string {
+	if !diskFull.MatchString(msg) {
+		return ""
+	}
+	factor := strconv.FormatFloat(float64(estimateBytes(engine, native, 1000))/1000, 'f', -1, 64)
+	return fmt.Sprintf("The test server ran out of disk: it had %s, the backup's size × %s plus 10%% (at least 1 GiB). "+
+		"This backup restores larger than Olympos estimates.", backup.HumanBytes(diskBytes), factor)
 }
 
 // notTestableHint is what to do to test what a test server could not.

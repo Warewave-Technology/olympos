@@ -346,7 +346,9 @@ Revoking does not reach into the VM. To make sure no data stays on it:
 2. Remove the restore servers and their volumes, if any are left:
    `docker ps -aq --filter label=olympos.run | xargs -r docker rm -f` and
    `docker volume ls -q --filter label=olympos.run | xargs -r docker volume rm`.
-3. Better: delete the VM and its disk. That is the only way to be sure of what was on the disk.
+3. Remove the runs' directories (each test server's password and settings):
+   `sudo rm -rf /var/lib/olympos-runner/runs/*`.
+4. Better: delete the VM and its disk. That is the only way to be sure of what was on the disk.
 
 Then **Delete** removes the revoked runner from the list. Its name can be used again. To replace a runner whose
 certificate expired, revoke and delete it and add it again: a new install command is only for runners that are

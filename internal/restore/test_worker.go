@@ -513,6 +513,9 @@ type testRun struct {
 	opt                                backup.RestoreTestOption
 	optErr                             string
 	native                             bool
+	// diskBytes is the disk quota limits() asked the runner for: what a
+	// server that ran out of disk had (diskFullHint).
+	diskBytes int64
 }
 
 // maxDuration is the option's maximum duration (default 6 h).
@@ -1105,6 +1108,7 @@ func (w *TestWorker) startServer(ctx context.Context, r *testRun, image string, 
 	if err != nil {
 		return false, false, "read the runner's capacity: " + err.Error()
 	}
+	r.diskBytes = limits.GetDiskBytes()
 	runID, runnerID := r.id.String(), r.runnerID.String()
 	err = w.Runners.Start(ctx, r.runnerID, func(pub []byte) (*pb.StartServer, error) {
 		enc, ct, err := runnerwire.SealPassword(pub, runID, runnerID, password)
