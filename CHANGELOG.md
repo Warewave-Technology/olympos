@@ -10,7 +10,8 @@ All notable changes to this project are documented here. The format follows
 
 Restore tests: a backup job can restore its latest backup on a schedule into a throwaway PostgreSQL or ClickHouse
 server on a restore runner, a VM with Docker next to the server, check what was restored, and have the server
-removed. Release candidate: v0.7.0-rc.1 (the restore runner is on the security-model list).
+removed. Release candidate: v0.7.0-rc.2 (the restore runner is on the security-model list), with the fixes of
+v0.7.0-rc.1's lab test.
 
 ### Added
 - Restore runners, the foundation of [restore tests](docs/design/restore-tests.md) (#182): *Settings › Restore
