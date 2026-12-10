@@ -94,7 +94,8 @@ All notable changes to this project are documented here. The format follows
   quota. The runner now names each start's volume itself,
   `olympos-test-<run id>-<16 random hex digits>`, records the name in the run's directory and refuses a name
   Docker already has. PostgreSQL's `PGDATA` is set to the run's volume, and
-  the runner refuses an image that declares a volume outside it with the new code `image_unsupported`: Docker
+  the runner refuses, with the new code `image_unsupported`, an image that declares any other volume, one
+  under that path too, and a database container that mounts any other volume: Docker
   would give that volume no quota, and PostgreSQL 18's official image keeps its data there. The test then says
   where an image must keep its data. Every container the runner starts has a core limit of 0, and ClickHouse's
   `core_dump.size_limit` is 0, so a server that crashes writes no core dump with restored rows to the VM.

@@ -298,7 +298,7 @@ version and Docker version, its CPUs, memory and free disk, and the tests it is 
 | `oom_killed` | The kernel killed a restore server for memory. A server gets half the VM's memory divided by `restoreTests.perRunner`, at most 8 GiB and within the runner's memory cap. |
 | `container_exited` | A restore server's container stopped for another reason. |
 | `image_pull` | The VM cannot pull the image within 10 minutes: check the network rules for the registry. |
-| `image_unsupported` | The image declares a volume (`VOLUME`) outside the path where the runner mounts the test's disk, so its data would go to a volume with no size limit. The log line names the volume. Approve an image that keeps its data at that path ([Images](#7-images)). |
+| `image_unsupported` | The image declares a volume (`VOLUME`) other than exactly the path where the runner mounts the test's disk (one under it counts too), so its data would go to a volume with no size limit. The log line names the volume. Approve an image that keeps its data at that path ([Images](#7-images)). |
 | **Offline** | No traffic for 60 seconds. `restore_runner.offline` is sent when it lasts `restoreRunners.offlineAlertAfter`. |
 | A warning that the runner's *identity was used elsewhere* (`restore_runner.duplicate_connection`) | A connection or renewal with the runner's identity was refused: a second connection from another host, a renewal while the runner was connected, or a superseded certificate (a copy renewed while the runner was offline, or the VM was restored from a snapshot older than its last renewal). See [Security model](security-model.md#restore-runners-production-data-on-a-vm-with-docker). If you did not start a second copy, revoke the runner and add it again. |
 
@@ -332,10 +332,12 @@ images you built or reviewed. Remove an approval with **Remove**.
 
 **Where an image keeps its data.** The runner mounts the test's disk, the volume with its size limit, at
 `/var/lib/postgresql/data` for PostgreSQL (and sets `PGDATA` to it) and at `/var/lib/clickhouse` for ClickHouse.
-An approved image must keep its data there. Before it makes the volume, the runner reads the volumes the image
-declares (`VOLUME` in its Dockerfile): Docker would give each one outside that path an anonymous volume with no
-size limit, so the runner refuses such an image with `image_unsupported`, and its log names the volume. Olympos's
-own images declare only that path. PostgreSQL 18's official image declares `/var/lib/postgresql` and is refused,
+An approved image must keep its data there and declare no volume (`VOLUME` in its Dockerfile) other than exactly
+that path. Docker skips a declared volume only when a mount has that very path, and gives every other one, one
+under the path too (`/var/lib/postgresql/data/pg_wal`), an anonymous volume with no size limit. Before it makes the
+volume, the runner reads the volumes the image declares and refuses such an image with `image_unsupported`; after
+it creates the database container, it checks that the container mounts no volume but the test's, and refuses the
+start the same way if it does. Its log names the volume. Olympos's own images declare exactly that path. PostgreSQL 18's official image declares `/var/lib/postgresql` and is refused,
 and so is an image built `FROM` it, which inherits the declaration: for PostgreSQL 18, build an image that does
 not declare it.
 

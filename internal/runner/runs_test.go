@@ -63,6 +63,21 @@ type fakeDocker struct {
 	mounts map[string][]string
 	// imageVolumes are the volumes an image declares (VOLUME).
 	imageVolumes map[string][]string
+	// extraMounts are what the daemon adds to every database container
+	// (an image's VOLUME that no mount covers).
+	extraMounts []docker.Mount
+	// mountsOf are each container's mounts, as ContainerMounts reports.
+	mountsOf map[string][]docker.Mount
+}
+
+func (f *fakeDocker) ContainerMounts(_ context.Context, id string) ([]docker.Mount, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	m, ok := f.mountsOf[nameOf(id)]
+	if !ok {
+		return nil, errors.New("docker GET /containers/x/json: 404: No such container")
+	}
+	return slices.Clone(m), nil
 }
 
 func newFakeDocker() *fakeDocker {
@@ -197,6 +212,13 @@ func (f *fakeDocker) Create(_ context.Context, name string, s docker.ContainerSp
 	}
 	f.specs = append(f.specs, s)
 	f.containers[name] = docker.Listed{ID: "id-" + name, Name: name, Labels: s.Labels}
+	if f.mountsOf == nil {
+		f.mountsOf = map[string][]docker.Mount{}
+	}
+	f.mountsOf[name] = slices.Clone(s.Mounts)
+	if strings.HasPrefix(name, "olympos-db-") {
+		f.mountsOf[name] = append(f.mountsOf[name], f.extraMounts...)
+	}
 	for _, m := range s.Mounts {
 		if m.Type == "volume" {
 			f.mounts[name] = append(f.mounts[name], m.Source)
@@ -1702,14 +1724,32 @@ func TestAdoptedRunChecksTheRecordedVolume(t *testing.T) {
 	}
 }
 
-// An image that declares a volume the run's volume does not cover would
-// put the data in an anonymous volume with no quota: the start is refused
-// (image_unsupported) before a volume or a container is made, and the log
-// names the path. A volume at or under the mounted path is fine.
+// An image that declares a volume other than exactly the path where the
+// run's volume is mounted would put data in an anonymous volume with no
+// quota: Docker skips an image's VOLUME only for a mount at that very path,
+// so one under it counts too. The start is refused (image_unsupported)
+// before a volume or a container is made, and the log names the path. A
+// volume at exactly the mounted path is fine.
 func TestImageWithForeignVolumeRefused(t *testing.T) {
+	t.Run("under the mounted path", func(t *testing.T) {
+		var logs bytes.Buffer
+		fd := newFakeDocker()
+		fd.imageVolumes = map[string][]string{pgImage: {"/var/lib/postgresql/data", "/var/lib/postgresql/data/sub"}}
+		tr := newTestRuns(t, fd, slog.New(slog.NewTextHandler(&logs, nil)))
+		tr.hello(t)
+		id := uuid.NewString()
+		tr.handle(tr.start(t, id, 1, "postgresql", "pw"))
+		wantFailed(t, tr.next(t), id, "image_unsupported")
+		if ops := fd.opsSnapshot(); countPrefix(ops, "volume-create ") != 0 || countPrefix(ops, "create ") != 0 {
+			t.Fatalf("made for a refused image: %q", ops)
+		}
+		if !strings.Contains(logs.String(), "/var/lib/postgresql/data/sub") {
+			t.Errorf("the log does not name the path:\n%s", logs.String())
+		}
+	})
 	var logs bytes.Buffer
 	fd := newFakeDocker()
-	fd.imageVolumes = map[string][]string{pgImage: {"/var/lib/postgresql"}, chImage: {"/var/lib/clickhouse"}}
+	fd.imageVolumes = map[string][]string{pgImage: {"/var/lib/postgresql"}, chImage: {"/var/lib/clickhouse/"}}
 	tr := newTestRuns(t, fd, slog.New(slog.NewTextHandler(&logs, nil)))
 	tr.hello(t)
 	id := uuid.NewString()
@@ -1728,4 +1768,60 @@ func TestImageWithForeignVolumeRefused(t *testing.T) {
 	ch := uuid.NewString()
 	tr.handle(tr.start(t, ch, 2, "clickhouse", "pw"))
 	wantReady(t, tr.next(t), ch)
+}
+
+// Defense in depth: whatever the image said, the database container must
+// mount no volume but the run's. One Docker added anyway (an anonymous
+// volume, which has no quota) fails the start with image_unsupported
+// before the container starts; the container goes, and the log says what
+// was found.
+func TestDatabaseWithAnExtraVolumeRefused(t *testing.T) {
+	var logs bytes.Buffer
+	fd := newFakeDocker()
+	fd.extraMounts = []docker.Mount{{Type: "volume", Source: "84e04241e18d", Target: "/var/lib/postgresql/data/sub"}}
+	tr := newTestRuns(t, fd, slog.New(slog.NewTextHandler(&logs, nil)))
+	tr.hello(t)
+	id := uuid.NewString()
+	tr.handle(tr.start(t, id, 1, "postgresql", "pw"))
+	wantFailed(t, tr.next(t), id, "image_unsupported")
+	ops := fd.opsSnapshot()
+	if countPrefix(ops, "start ") != 0 || countPrefix(ops, "create olympos-relay-") != 0 {
+		t.Fatalf("started with a foreign volume: %q", ops)
+	}
+	fd.mu.Lock()
+	_, left := fd.containers["olympos-db-"+id]
+	fd.mu.Unlock()
+	if left || tr.fd.hasVolume(tr.vol(id)) || exists(filepath.Join(tr.cfg.DataDir, id)) {
+		t.Errorf("left: container %v, volume %v, dir %v", left, tr.fd.hasVolume(tr.vol(id)), exists(filepath.Join(tr.cfg.DataDir, id)))
+	}
+	if l := logs.String(); !strings.Contains(l, "84e04241e18d") || !strings.Contains(l, "/var/lib/postgresql/data/sub") {
+		t.Errorf("the log does not say what was found:\n%s", l)
+	}
+	// Binds (the secrets, ClickHouse's config) are the runner's own.
+	fd.mu.Lock()
+	fd.extraMounts = nil
+	fd.mu.Unlock()
+	ch := uuid.NewString()
+	tr.handle(tr.start(t, ch, 2, "clickhouse", "pw"))
+	wantReady(t, tr.next(t), ch)
+}
+
+// The disk check mounts only a start's volume, never the bare name of a
+// run from before volumes were named per start.
+func TestVolumeAtQuotaCheckRefusesABareName(t *testing.T) {
+	fd := newFakeDocker()
+	fd.images[pgImage] = true
+	tr := newTestRuns(t, fd, nil)
+	id := uuid.NewString()
+	for _, v := range []string{"olympos-test-" + id, "olympos-test-" + uuid.NewString() + "-0123456789abcdef", "olympos-test-" + id + "-7"} {
+		if _, err := tr.volumeAtQuotaCheck(context.Background(), id, v); err == nil {
+			t.Errorf("%s checked", v)
+		}
+	}
+	fd.mu.Lock()
+	n := len(fd.specs)
+	fd.mu.Unlock()
+	if n != 0 {
+		t.Errorf("%d containers made", n)
+	}
 }

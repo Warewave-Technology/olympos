@@ -117,10 +117,12 @@ func TestDatabaseSpecRejects(t *testing.T) {
 	if _, err := DatabaseSpec(r, paths()); err == nil {
 		t.Error("an unbounded writable layer accepted")
 	}
-	r = req("postgres")
-	r.Volume = ""
-	if _, err := DatabaseSpec(r, paths()); err == nil {
-		t.Error("no volume accepted")
+	for _, v := range []string{"", "olympos-test-run-1", "olympos-test-run-2-0123456789abcdef"} {
+		r = req("postgres")
+		r.Volume = v
+		if _, err := DatabaseSpec(r, paths()); err == nil {
+			t.Errorf("volume %q accepted", v)
+		}
 	}
 }
 
@@ -143,13 +145,20 @@ func TestVolumeName(t *testing.T) {
 		}
 		seen[v] = true
 	}
+	// The bare name of a run from before is the run's, to remove and
+	// sweep, but never one a container mounts.
+	if !IsRunVolume("olympos-test-"+id, id) || IsStartVolume("olympos-test-"+id, id) || !IsStartVolume("olympos-test-"+id+"-0123456789abcdef", id) {
+		t.Error("the bare name is a start's volume, or a start's is not")
+	}
 	for _, tc := range []struct {
 		name string
 		ok   bool
 	}{
 		{"olympos-test-" + id, true},
 		{"olympos-test-" + id + "-0123456789abcdef", true},
-		{"olympos-test-" + id + "-7", true}, // a development build's seq
+		{"olympos-test-" + id + "-7", false}, // only lab builds made a seq name
+		{"olympos-test-" + id + "-0123456789abcde", false},
+		{"olympos-test-" + id + "-0123456789abcdef0", false},
 		{"olympos-test-" + id + "-", false},
 		{"olympos-test-" + id + "-x", false},
 		{"olympos-test-" + id + "-ABCDEF", false},
@@ -159,7 +168,7 @@ func TestVolumeName(t *testing.T) {
 		{"olympos-test-1b6c1f43-3f8e-4c38-9a0e-1d2c3b4a5f60-1", false},
 		{"other", false},
 	} {
-		if IsRunVolume(tc.name, id) != tc.ok {
+		if IsRunVolume(tc.name, id) != tc.ok || tc.name != "olympos-test-"+id && IsStartVolume(tc.name, id) != tc.ok {
 			t.Errorf("%q: %v, want %v", tc.name, !tc.ok, tc.ok)
 		}
 	}
@@ -210,7 +219,10 @@ func TestForeignVolumes(t *testing.T) {
 		{"postgresql", nil, nil},
 		{"postgresql", []string{"/var/lib/postgresql/data"}, nil},
 		{"postgresql", []string{"/var/lib/postgresql/data/"}, nil},
-		{"postgresql", []string{"/var/lib/postgresql/data/pg_wal"}, nil},
+		// Docker skips an image's VOLUME only for a mount at exactly that
+		// path: one under the run's volume gets an anonymous volume.
+		{"postgresql", []string{"/var/lib/postgresql/data/pg_wal"}, []string{"/var/lib/postgresql/data/pg_wal"}},
+		{"clickhouse", []string{"/var/lib/clickhouse/store"}, []string{"/var/lib/clickhouse/store"}},
 		// PostgreSQL 18's official image.
 		{"postgresql", []string{"/var/lib/postgresql"}, []string{"/var/lib/postgresql"}},
 		{"postgres", []string{"/var/lib/postgresql/data", "/backup", "/var/lib/postgresql/database"},

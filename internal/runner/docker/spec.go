@@ -117,29 +117,31 @@ func NewVolumeName(runID string) (string, error) {
 	return volumePrefix + runID + "-" + hex.EncodeToString(b), nil
 }
 
-// IsRunVolume reports whether name is a volume of the run runID: a
-// start's (olympos-test-<run id>-<lowercase hex>, NewVolumeName's or a
-// development build's seq), or the one name of a run from before volumes
-// were named per start (olympos-test-<run id>).
-func IsRunVolume(name, runID string) bool {
-	rest, ok := strings.CutPrefix(name, volumePrefix+runID)
-	if !ok || rest == "" {
-		return ok
-	}
-	suffix, ok := strings.CutPrefix(rest, "-")
-	return ok && suffix != "" && len(suffix) <= 2*volumeSuffixBytes+4 && strings.Trim(suffix, "0123456789abcdef") == ""
+// IsStartVolume reports whether name is the volume of a start of the run
+// runID, as NewVolumeName makes one: only such a volume is mounted.
+func IsStartVolume(name, runID string) bool {
+	suffix, ok := strings.CutPrefix(name, volumePrefix+runID+"-")
+	return ok && len(suffix) == 2*volumeSuffixBytes && strings.Trim(suffix, "0123456789abcdef") == ""
 }
 
-// ForeignVolumes are the volumes an image declares (its VOLUME lines) that
-// the run's volume, mounted at the engine's data path, does not cover,
-// sorted. Docker gives each of them an anonymous volume, which has no
-// quota: an image with one would keep data there unbounded.
+// IsRunVolume reports whether name is a volume of the run runID, to
+// remove or sweep: a start's (IsStartVolume), or the one name of a run
+// from before volumes were named per start (olympos-test-<run id>).
+func IsRunVolume(name, runID string) bool {
+	return name == volumePrefix+runID || IsStartVolume(name, runID)
+}
+
+// ForeignVolumes are the volumes an image declares (its VOLUME lines)
+// other than exactly the engine's data path, where the run's volume is
+// mounted, sorted. Docker skips an image's VOLUME only for a mount at that
+// very path, and gives every other one, one under the data path too, an
+// anonymous volume, which has no quota.
 func ForeignVolumes(engine string, declared []string) []string {
 	data := runnerwire.DataPath(engine)
 	var out []string
 	for _, v := range declared {
 		v = path.Clean("/" + v)
-		if data != "" && (v == data || strings.HasPrefix(v, data+"/")) {
+		if data != "" && v == data {
 			continue
 		}
 		out = append(out, v)
@@ -169,7 +171,7 @@ func DatabaseSpec(r StartRequest, p RunPaths) (ContainerSpec, error) {
 	if r.RootfsBytes <= 0 {
 		return ContainerSpec{}, errors.New("the writable layer's bound must be positive")
 	}
-	if !IsRunVolume(r.Volume, r.RunID) {
+	if !IsStartVolume(r.Volume, r.RunID) {
 		return ContainerSpec{}, fmt.Errorf("volume %q is not the run's", r.Volume)
 	}
 	s := ContainerSpec{

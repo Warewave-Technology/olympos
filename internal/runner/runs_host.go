@@ -259,7 +259,7 @@ func diskCheckName(runID string) string { return "olympos-quota-disk-" + runID }
 // The runner's own user cannot read the Docker data root. The image is not
 // pulled: the self-test put it on the VM before any run started.
 func (r *Runs) volumeAtQuotaCheck(ctx context.Context, runID, volume string) (bool, error) {
-	if !docker.IsRunVolume(volume, runID) {
+	if !docker.IsStartVolume(volume, runID) {
 		return false, fmt.Errorf("volume %q is not the run's", volume)
 	}
 	ictx, cancel := r.dockerCtx(ctx)

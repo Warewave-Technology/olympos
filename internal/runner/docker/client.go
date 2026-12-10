@@ -238,6 +238,29 @@ func (c *Client) ImageVolumes(ctx context.Context, image string) ([]string, erro
 	return vols, nil
 }
 
+// ContainerMounts are a container's mounts as Docker made them: a volume
+// by its name (an anonymous one included), a bind by its host path.
+func (c *Client) ContainerMounts(ctx context.Context, id string) ([]Mount, error) {
+	var out struct {
+		Mounts []struct {
+			Type, Name, Source, Destination string
+			RW                              bool
+		}
+	}
+	if err := c.call(ctx, "GET", "/containers/"+url.PathEscape(id)+"/json", nil, nil, &out); err != nil {
+		return nil, err
+	}
+	mounts := make([]Mount, 0, len(out.Mounts))
+	for _, m := range out.Mounts {
+		src := m.Source
+		if m.Type == "volume" {
+			src = m.Name
+		}
+		mounts = append(mounts, Mount{Type: m.Type, Source: src, Target: m.Destination, ReadOnly: !m.RW})
+	}
+	return mounts, nil
+}
+
 // VolumeExists reports whether the daemon has a volume of that name.
 func (c *Client) VolumeExists(ctx context.Context, name string) (bool, error) {
 	if name == "" {

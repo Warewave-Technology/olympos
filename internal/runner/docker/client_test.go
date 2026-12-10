@@ -406,3 +406,26 @@ func TestVolumeExists(t *testing.T) {
 		t.Fatalf("request %+v", r)
 	}
 }
+
+// ContainerMounts reads what a container mounts, as Docker made it: a
+// volume by its name (an anonymous one included), a bind by its host path.
+func TestContainerMounts(t *testing.T) {
+	c, recs := fake(t, func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"State":{"Running":false},"Mounts":[`+
+			`{"Type":"volume","Name":"olympos-test-run-1-0123456789abcdef","Source":"/var/lib/docker/volumes/x/_data","Destination":"/var/lib/postgresql/data","RW":true},`+
+			`{"Type":"volume","Name":"84e04241e18d","Source":"/var/lib/docker/volumes/84e04241e18d/_data","Destination":"/var/lib/postgresql/data/sub","RW":true},`+
+			`{"Type":"bind","Source":"/var/lib/olympos-runner/runs/run-1/secrets","Destination":"/run/olympos-secrets","RW":false}]}`)
+	})
+	got, err := c.ContainerMounts(context.Background(), "abc123")
+	want := []Mount{
+		{Type: "volume", Source: "olympos-test-run-1-0123456789abcdef", Target: "/var/lib/postgresql/data"},
+		{Type: "volume", Source: "84e04241e18d", Target: "/var/lib/postgresql/data/sub"},
+		{Type: "bind", Source: "/var/lib/olympos-runner/runs/run-1/secrets", Target: "/run/olympos-secrets", ReadOnly: true},
+	}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("mounts %+v %v", got, err)
+	}
+	if r := (*recs)[0]; r.Method != "GET" || r.Path != "/v1.44/containers/abc123/json" {
+		t.Fatalf("request %+v", r)
+	}
+}

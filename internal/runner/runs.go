@@ -45,6 +45,7 @@ type dockerAPI interface {
 	ImageExists(ctx context.Context, image string) (bool, error)
 	ImageVolumes(ctx context.Context, image string) ([]string, error)
 	VolumeExists(ctx context.Context, name string) (bool, error)
+	ContainerMounts(ctx context.Context, id string) ([]docker.Mount, error)
 	VolumeCreate(ctx context.Context, name string, sizeBytes int64, labels map[string]string) error
 	VolumeRemove(ctx context.Context, name string) error
 	ListVolumesByLabel(ctx context.Context, key string) ([]docker.Volume, error)
@@ -394,8 +395,8 @@ func (r *Runs) startRun(ctx context.Context, rn *run, priv hpke.PrivateKey, st *
 		return fail("internal", "inspect the image", err)
 	}
 	if bad := docker.ForeignVolumes(st.Engine, declared); len(bad) > 0 {
-		return fail("image_unsupported", fmt.Sprintf("the image declares a volume outside the test's disk, where data would have no quota: %s; "+
-			"an approved image must keep its data at %s", strings.Join(bad, ", "), runnerwire.DataPath(st.Engine)), nil)
+		return fail("image_unsupported", fmt.Sprintf("the image declares a volume other than the test's disk, where data would have no quota: %s; "+
+			"an approved image must declare no volume but %s", strings.Join(bad, ", "), runnerwire.DataPath(st.Engine)), nil)
 	}
 	// The runner names the volume, at random: a name Docker had before
 	// would have no quota, and the server's seq repeats across streams.
@@ -431,10 +432,22 @@ func (r *Runs) startRun(ctx context.Context, rn *run, priv hpke.PrivateKey, st *
 	}
 	rn.made = madeDB
 	dbID, err := r.docker.Create(ctx, dbName(id), dbSpec)
-	if err == nil {
-		err = r.docker.Start(ctx, dbID)
-	}
 	if err != nil {
+		return fail("internal", "database container", err)
+	}
+	// Whatever the image said: a volume Docker added (an image's VOLUME
+	// that no mount covers) is anonymous, with no quota.
+	ictx, cancel = r.dockerCtx(ctx)
+	mounts, err := r.docker.ContainerMounts(ictx, dbID)
+	cancel()
+	if err != nil {
+		return fail("internal", "inspect the database container", err)
+	}
+	if extra := foreignMounts(mounts, vol); len(extra) > 0 {
+		return fail("image_unsupported", "the database container mounts a volume that is not the test's disk, where data would have no quota: "+
+			strings.Join(extra, ", ")+"; an approved image must declare no volume other than "+runnerwire.DataPath(st.Engine), nil)
+	}
+	if err := r.docker.Start(ctx, dbID); err != nil {
 		return fail("internal", "database container", err)
 	}
 	relaySpec, err := docker.RelaySpec(req, rn.paths, dbID)
@@ -740,6 +753,17 @@ func (r *Runs) runVolumes(ctx context.Context, runID string) ([]string, error) {
 	}
 	slices.Sort(out)
 	return out, nil
+}
+
+// foreignMounts are the volume mounts other than vol, as "<name> at <path>".
+func foreignMounts(mounts []docker.Mount, vol string) []string {
+	var out []string
+	for _, m := range mounts {
+		if m.Type == "volume" && m.Source != vol {
+			out = append(out, m.Source+" at "+m.Target)
+		}
+	}
+	return out
 }
 
 // recordedVolume is the volume name the run's dir records, "" when there

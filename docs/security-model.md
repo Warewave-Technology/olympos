@@ -393,7 +393,9 @@ storage credential, a cluster credential or a Key Vault credential.
   driver, at most 3 files of 10 MB each (ClickHouse logs to the console only). The runner proves the volume
   quota with a self-test before it takes a run (`docker_no_quota`). **The data stays on the bounded volume**:
   PostgreSQL's `PGDATA` is set to the volume, and the runner refuses an image that declares a volume (`VOLUME`)
-  outside it (`image_unsupported`), which Docker would give an anonymous volume with no quota. **No core
+  other than exactly that path, one under it included (`image_unsupported`): Docker would give it an anonymous
+  volume with no quota. After creating the database container, the runner also checks that it mounts no volume
+  but the run's. **No core
   dumps**: every container the runner starts has a core limit of 0 (ClickHouse's own `core_dump.size_limit` is
   0 too), so a server that crashes does not write its memory, restored rows and the password, to the VM's disk,
   where the host's `core_pattern` (`systemd-coredump` on Rocky and Alma) would keep it outside the run's cleanup. The only way into the database is the **relay**, a

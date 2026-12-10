@@ -476,7 +476,7 @@ Each test runs two containers from the same pinned image:
   - **Limits:** memory and CPU limits, and a core limit of 0 on every container the runner starts (ClickHouse's
     `core_dump.size_limit` is 0 too): a core dump would put restored rows on the VM's disk.
   - **Filesystem:** a tmpfs `/tmp`; no Docker socket, no host paths but its run directory. The data is on the
-    run's volume: `PGDATA` is set to it, and an image that declares a volume outside it is refused
+    run's volume: `PGDATA` is set to it, and an image that declares any volume but exactly that path (one under it included) is refused
     (`image_unsupported`), since Docker would give that one an anonymous volume with no quota.
   - **The admin password** is given as a file (`POSTGRES_PASSWORD_FILE`, ClickHouse's users file), never
     in the environment, where `docker inspect` would show it.
