@@ -604,6 +604,10 @@ func (w *TestWorker) loadRun(ctx context.Context, id uuid.UUID) (*testRun, error
 	return r, nil
 }
 
+// globalsItem is the result item of PostgreSQL's roles (globals.sql),
+// which the restorer lists before the databases.
+const globalsItem = "globals.sql"
+
 // testOutcome is what perform did.
 type testOutcome struct {
 	res *backup.RestoreResult
@@ -617,6 +621,10 @@ type testOutcome struct {
 	// goes back to queued.
 	requeue       bool
 	requeueReason string
+	// failedIn is the phase a failure belongs to when it is not the one
+	// perform stopped in: a restore that failed before any database is
+	// reported in the checks but is the restore's failure.
+	failedIn string
 }
 
 // Execute runs one claimed (starting) test to its end; a test that is not
@@ -657,6 +665,13 @@ func (w *TestWorker) execute(ctx context.Context, id uuid.UUID) (requeued bool) 
 	hb.Go(func() { w.watchRunner(hbCtx, r.runnerID, stopWork) })
 
 	o := w.perform(timed, r, pw)
+	if o.failedIn == "" {
+		o.failedIn = pw.currentPhase()
+	}
+	if o.failedIn == "globals" {
+		// PostgreSQL's roles are part of the restore step.
+		o.failedIn = "restore"
+	}
 	lost := errors.Is(context.Cause(work), errLostOwnership)
 	cause := context.Cause(timed)
 	if o.msg != "" && o.ready && !o.removed && cause == nil && ctx.Err() == nil {
@@ -693,6 +708,13 @@ func (w *TestWorker) execute(ctx context.Context, id uuid.UUID) (requeued bool) 
 		o.msg = "interrupted: " + o.requeueReason + ", and the test server's removal was not confirmed"
 	}
 	w.forgetRequeue(id)
+
+	// A failed test keeps the phase it failed in (progress.failed_phase):
+	// the removal below replaces the phase, and the result's steps show
+	// the failed one.
+	if o.msg != "" {
+		pw.failedPhase(o.failedIn)
+	}
 
 	// The server goes whatever happened; the heartbeat runs on while the
 	// removal is awaited, so no reaper takes the run meanwhile.
@@ -1164,6 +1186,12 @@ func (w *TestWorker) perform(ctx context.Context, r *testRun, pw *progressWriter
 		restoreErr = failed
 	case err != nil:
 		restoreErr = "the restore failed: " + err.Error()
+	}
+	if restoreErr != "" && !slices.ContainsFunc(o.res.Items, func(it backup.RestoreItem) bool { return it.Name != globalsItem }) {
+		// No database was restored (globals.sql at most): the failure is
+		// the restore's, not the checks' (docs/restore.md, a test's
+		// result).
+		o.failedIn = "restore"
 	}
 	o.msg, o.partly = w.checkRestored(ctx, r, restorer, ec, o.res, tr.Scrub(restoreErr), tr)
 	if ctx.Err() != nil && o.msg == "" {

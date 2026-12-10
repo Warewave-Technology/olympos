@@ -183,7 +183,7 @@ const tBillingFailed = testRun(byJob('billing-pg'), {
   created_at: iso(5 * H + 5_000),
   finished_at: ended(billingStart, 22 * MIN + 41_000),
   estimate_bytes: Math.round(3.1 * db.GB * 4),
-  progress: { phase: 'remove', bytes: 0 },
+  progress: { phase: 'remove', bytes: 0, failed_phase: 'checks' },
   error: invoiceLines,
   result: {
     items: [

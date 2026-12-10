@@ -839,6 +839,8 @@ export interface RestoreProgress {
   done?: string[];
   /** Databases created on the target so far: they stay after a failure. */
   created?: string[];
+  /** A restore test that failed: the phase it failed in (start, verify, check, restore or checks), kept when the server's removal replaces phase. Since v0.7.0-rc.2. */
+  failed_phase?: string;
 }
 /** One database (or the Vault snapshot) of a restore result. */
 export interface RestoreItem {

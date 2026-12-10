@@ -615,8 +615,9 @@ tests of every job you can see.
   version and the start of its digest;
 - five steps, each done, failed, skipped or still to come: *Server started*, *Backup verified*, *Restored*, *Rows
   match* (ClickHouse) or *Tables readable* (PostgreSQL), and *Server removed*. The failed step is the one the
-  test records it stopped in; once a database is restored, a later failure of the restore shows on the checks'
-  step. The error says what failed;
+  test records it failed in, kept when its server is removed afterwards: a damaged copy fails *Backup verified*.
+  Once a database is restored, a later failure of the restore shows on the checks' step. The error says what
+  failed;
 - the error, as a restore shows it, or for a partly tested test the reason, as a warning. This is the only place
   with the whole error: the events, the backups report and the server log carry its safe reason
   ([Events](#events));
@@ -642,7 +643,10 @@ A run also names the backup it tested and when that backup was taken (`backup_ru
 server version. `result.items` has one item per database, with `table_results`: per table its `kind`,
 `rows_backup` (ClickHouse), `rows_restored`, `status` (`match`, `mismatch`, `read`, `not_read`, `unreadable`,
 `left_out`, `created`) and `reason`. At most 500 tables per database are listed, failures first;
-`table_results_truncated` counts the rest. `result.notes` says what to do about what was not tested.
+`table_results_truncated` counts the rest. `result.notes` says what to do about what was not tested. A failed
+test's `progress.failed_phase` is the phase it failed in: `start` (the image or the server), `verify` (the copy's
+checksum), `check` (the test user and the empty server, before the restore), `restore` or `checks`;
+`progress.phase` then says `remove` once the server's removal started.
 
 **Partly tested is a success, not a failure.** A test is `succeeded` with `partly_tested: true` when part of the
 backup could not be tested but at least one table of every database was read. `error` then starts with *partly

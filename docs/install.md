@@ -371,6 +371,11 @@ grep " $f\$" SHA256SUMS-amd64 > check.sha256 && sha256sum -c --strict check.sha2
 gh attestation verify olympos-server_0.1.0-1_amd64.deb --repo Warewave-Technology/olympos
 ```
 
+A release candidate's packages have a dot where its tag has a hyphen (v0.7.0-rc.2:
+`olympos-server_0.7.0.rc.2-1_amd64.deb`, `olympos-server-0.7.0.rc.2-1.x86_64.rpm`); its tarballs keep the tag's
+version (`olympos-server_0.7.0-rc.2_linux_amd64.tar.gz`). The version inside the package is `0.7.0~rc.2-1`, which
+sorts before the final `0.7.0-1`.
+
 The checksum step must print `<file>: OK`. Anything else, or no output at all, means the file was not verified:
 do not install it. Checking the whole `SHA256SUMS` file while skipping missing files is not enough: that
 succeeds when none of the listed files is present (with a renamed download, for example). On macOS,

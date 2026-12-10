@@ -773,8 +773,19 @@ type progressWriter struct {
 	// updated_at is no older than that.
 	lastOK time.Time
 	seen   coverage
+	// failedIn is the phase a restore test failed in (failedPhase), kept
+	// when a later phase replaces cur.
+	failedIn string
 
 	writeMu sync.Mutex
+}
+
+// progressRecord is what a progressWriter writes: the progress, and for a
+// restore test that failed, failed_phase, the phase it failed in. The
+// worker removes the server after a failure, so phase then says "remove".
+type progressRecord struct {
+	backup.Progress
+	FailedPhase string `json:"failed_phase,omitempty"`
 }
 
 func newProgressWriter(c progressConf, id uuid.UUID, stop context.CancelCauseFunc) *progressWriter {
@@ -796,6 +807,24 @@ func (p *progressWriter) phase(name string) {
 	p.read.Store(0)
 	p.mu.Unlock()
 	p.poke()
+}
+
+// failedPhase records the phase the test failed in, once: a later phase
+// (the server's removal) does not replace it.
+func (p *progressWriter) failedPhase(name string) {
+	p.mu.Lock()
+	if p.failedIn == "" {
+		p.failedIn = name
+	}
+	p.mu.Unlock()
+	p.poke()
+}
+
+// currentPhase is the phase in progress.
+func (p *progressWriter) currentPhase() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.cur.Phase
 }
 
 func (p *progressWriter) setTotal(n int64) {
@@ -865,9 +894,10 @@ func (p *progressWriter) flush(ctx context.Context) writeResult {
 	snap := p.cur
 	snap.Bytes, snap.Total = p.read.Load(), p.size
 	snap.Created = append([]string{}, p.created...)
+	failedIn := p.failedIn
 	p.last = time.Now()
 	p.mu.Unlock()
-	b, err := json.Marshal(snap)
+	b, err := json.Marshal(progressRecord{Progress: snap, FailedPhase: failedIn})
 	if err != nil {
 		return writeFail
 	}

@@ -10,7 +10,8 @@ All notable changes to this project are documented here. The format follows
 
 Restore tests: a backup job can restore its latest backup on a schedule into a throwaway PostgreSQL or ClickHouse
 server on a restore runner, a VM with Docker next to the server, check what was restored, and have the server
-removed. Release candidate: v0.7.0-rc.1 (the restore runner is on the security-model list).
+removed. Release candidate: v0.7.0-rc.2 (the restore runner is on the security-model list), with the fixes of
+v0.7.0-rc.1's lab test.
 
 ### Added
 - Restore runners, the foundation of [restore tests](docs/design/restore-tests.md) (#182): *Settings › Restore
@@ -82,6 +83,21 @@ removed. Release candidate: v0.7.0-rc.1 (the restore runner is on the security-m
   [Installing a restore runner](docs/install-runner.md#9-revoke-and-wipe-a-runner) is one bash block of `sudo`
   commands that also removes a disk check left behind, and works for an admin who is not `olympos-runner`.
   `scripts/package.sh` builds the runner's package alone with `OLYMPOS_PACKAGE_RUNNER=only`.
+
+### Fixed
+- Found in the lab test of v0.7.0-rc.1: a failed restore test's result marked the wrong step. A damaged backup
+  copy failed with the right error (*the backup copy is corrupted: its SHA-256 …*), but the result showed *Backup
+  verified* as passed and *Restored* as failed, because the server's removal after the failure replaced the
+  phase the test stopped in. The worker now records that phase as `progress.failed_phase` (`start`, `verify`,
+  `check`, `restore` or `checks`), and the result marks it failed, the steps before it done and the ones after it
+  skipped. A restore that failed before any database is the *Restored* step. Tests recorded by v0.7.0-rc.1 show
+  their steps as before.
+- Found in the lab test of v0.7.0-rc.1: on a release candidate, the runner's install command named
+  `olympos-runner_0.7.0~rc.1-1_<arch>.deb`, which the release does not have. The release workflow renames `~` in asset
+  names to `.`, so the release publishes `olympos-runner_0.7.0.rc.1-1_<arch>.deb`, and the command now names that file.
+  Final releases were not affected.
+  [Installing a restore runner](docs/install-runner.md#4-install-the-package-and-enroll) and
+  [Verifying releases](docs/install.md#verifying-releases) say how a release candidate's packages are named.
 
 ### Security
 - The independent v0.7 security review and the resolution of each of its 12 findings:
