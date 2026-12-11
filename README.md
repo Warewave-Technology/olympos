@@ -17,12 +17,11 @@ stolen agent token could read values ([trade-offs](docs/security-review-v0.1.md#
 
 ![Fleet overview](docs/images/dashboard.png)
 
-> **Status:** v0.6.3 is the latest release: v0.6.0's scheduled reports for leadership (an executive summary, backups and
-> security), made by fixed rules, signed, archived and sent by email and to Slack. They come on top of v0.5's local
-> accounts and runtime detection with Falco, v0.4's native ClickHouse backups, v0.3's synthetic monitoring and
-> v0.2's restore from the UI, on one server instance with Azure Key Vault. v0.6.1 to v0.6.3 fix what the first
-> real installations found. v0.7.0-rc.2 is the release candidate for v0.7.0: restore tests, which restore a
-> job's latest backup on a schedule into a throwaway server on a restore runner and check what came back.
+> **Status:** v0.7.0 is the latest release: restore tests, which restore a job's latest backup on a schedule into
+> a throwaway PostgreSQL or ClickHouse server on a restore runner and check what came back. They come on top of
+> v0.6's scheduled reports for leadership, v0.5's local accounts and runtime detection with Falco, v0.4's native
+> ClickHouse backups, v0.3's synthetic monitoring and v0.2's restore from the UI, on one server instance with
+> Azure Key Vault.
 > Changes are in [CHANGELOG.md](CHANGELOG.md), what comes next under [Roadmap](#roadmap).
 
 ## Is it for you?
@@ -101,12 +100,12 @@ scans, with a screenshot for every step. `./test/e2e/env.sh down` removes the la
 
 ## Roadmap
 
-Planned for v0.7 (release candidate v0.7.0-rc.2):
+Released in v0.7 ([all roadmap issues](https://github.com/Warewave-Technology/olympos/issues?q=is%3Aissue+label%3Aroadmap)):
 
 - Restore tests: the latest backup restored on a schedule into a throwaway server on a restore runner, and checked
   ([#182](https://github.com/Warewave-Technology/olympos/issues/182), [Restore tests](docs/restore.md#restore-tests))
 
-Released in v0.6 ([all roadmap issues](https://github.com/Warewave-Technology/olympos/issues?q=is%3Aissue+label%3Aroadmap)):
+Released in v0.6:
 
 - Scheduled reports for leadership: executive, backup and security summaries as signed, archived snapshots,
   sent to Slack and by email ([#105](https://github.com/Warewave-Technology/olympos/issues/105), [Scheduled reports](docs/reports.md))
