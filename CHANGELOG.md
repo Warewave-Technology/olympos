@@ -163,6 +163,10 @@ v0.7.0-rc.1, and v0.7.0-rc.2 with the fixes of rc.1's lab test.
   runners)*; the extension's name is in the result. The whole error stays in the test's result, for readers of
   the job's cluster
   ([Restore tests › Events](docs/restore.md#events)). A restore request's own error is unchanged.
+- Built with Go 1.27.5 and `golang.org/x/net` 0.64.0 (`golang.org/x/crypto` 0.60.0 with it), for six fixes
+  `govulncheck` reports in Go 1.27.4 and `golang.org/x/net` 0.63.0, all of them excessive CPU or memory use or
+  an HTTP/2 proxy issue: GO-2026-7037 and GO-2026-7049 (`net/http`), GO-2026-7038 (`encoding/json`),
+  GO-2026-7039 (`mime/multipart`), GO-2026-7051 (IDNA) and GO-2026-7052 (`ReverseProxy` trailers).
 - The restore runners' activity rows (`restore_runner.*`, `restore_runner_image.*`) are shown only to admins of
   scope `all`, like *Settings › Restore runners* (#182, finding 11 of the v0.7 security review). Before, every
   reader saw them, with runner names, certificate serials, peer addresses and source CIDRs.
