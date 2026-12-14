@@ -1898,7 +1898,7 @@ function draftOf(b: ChangeRequestInput, create: boolean): { res: MockRes } | { v
     return { key: i.key ?? '', op: i.op, fingerprint: fp, reused };
   });
   const reusedKeys = items.filter((i) => i.reused).map((i) => i.key);
-  checks.push(reusedKeys.length ? { id: 'reuse', ok: false, blocking: false, message: `The new value of ${reusedKeys.join(', ')} is a value you wrote here before` } : { id: 'reuse', ok: true, blocking: false, message: 'New values are not old ones' });
+  checks.push(reusedKeys.length ? { id: 'reuse', ok: false, blocking: false, message: `The new value of ${reusedKeys.join(', ')} is a value you wrote here before` } : { id: 'reuse', ok: true, blocking: false, message: 'Not values you wrote before' });
 
   const expiresAt = new Date(Date.now() + 72 * 3600_000);
   checks.push({ id: 'expiry', ok: true, blocking: false, message: `Expires at ${expiresAt.toISOString().slice(0, 16).replace('T', ' ')} UTC if nobody decides` });

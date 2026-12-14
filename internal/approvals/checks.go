@@ -120,7 +120,7 @@ func reuseCheck(keys []string) Check {
 	c := Check{ID: CheckReuse}
 	if len(keys) == 0 {
 		c.OK = true
-		c.Message = "New values are not old ones"
+		c.Message = "Not values you wrote before"
 		return c
 	}
 	c.Message = fmt.Sprintf("The new value of %s is a value you wrote here before", strings.Join(keys, ", "))

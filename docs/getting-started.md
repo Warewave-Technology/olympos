@@ -384,7 +384,8 @@ written over their change:
   and start again. The page has already asked Olympos to read the vault again, so the new draft starts from vN.
   If someone writes between the checks and **Send for approval**, sending returns you to the draft with the same
   message.
-- **After you send**, the approver's *Checked now* shows *Secret is now at vN*. Approving writes nothing: the
+- **After you send**, the approver's *Checked now* shows *Secret is now at vN* once Olympos has read the vault
+  again (the check reads Olympos's index, not Vault). Either way, approving reads Vault first and writes nothing: the
   request closes as *Apply failed* with *The secret changed to vN since this request was opened; nothing was
   written*. Start a new request from the current version.
 

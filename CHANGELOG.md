@@ -124,6 +124,10 @@ release goes through an independent security review and v0.8.0-rc.1 is tested in
   the last `DATABASE` of a statement only. The restore now runs the databases that leave nothing out with the
   first one that does, and each other such database in a `RESTORE` of its own (ids `<request id>-2`, …, in
   `system.backups`). Since v0.4.0.
+- Found in the v0.8.0-rc.1 lab test: the maker's reuse check said *No fingerprint matches a value Olympos wrote
+  on these keys before* while it compares only the maker's own values; it now says so. The approve page's *Secret
+  is still at vN* says it is Olympos's last read of the vault (approving reads Vault itself). The vault and secret
+  pages wrote `page` and `per_page` to the URL quoted (`page=%222%22`); they are numbers now.
 
 ### Security
 - The independent v0.8 security review and the resolution of each of its 8 findings:

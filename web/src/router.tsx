@@ -37,6 +37,11 @@ import { EmailSettingsPage } from './pages/settings/Email';
 import { RestoreRunnersPage } from './pages/settings/RestoreRunners';
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v !== '' ? v : typeof v === 'number' ? String(v) : undefined);
+/** A positive integer, kept a number: as a string the router writes it to the URL quoted (page="2"). */
+const int = (v: unknown): number | undefined => {
+  const n = typeof v === 'number' ? v : typeof v === 'string' && v !== '' ? Number(v) : NaN;
+  return Number.isInteger(n) && n > 0 ? n : undefined;
+};
 /** Search params are always optional, so links never need to pass them. */
 function opt<T extends Record<string, unknown>>(fn: (s: Record<string, unknown>) => T): (s: Record<string, unknown>) => Partial<T> {
   return fn;
@@ -130,8 +135,8 @@ export const vaultRoute = createRoute({
     changed_before: str(s.changed_before),
     sort: pick(s.sort, SECRET_SORTS),
     order: pick(s.order, ['asc', 'desc'] as const),
-    page: str(s.page),
-    per_page: str(s.per_page),
+    page: int(s.page),
+    per_page: int(s.per_page),
   })),
   component: VaultPage,
 });
@@ -156,15 +161,15 @@ export const secretRoute = createRoute({
     k_by: str(s.k_by),
     k_sort: pick(s.k_sort, ['key', 'version', 'changed', 'request'] as const),
     k_order: pick(s.k_order, ['asc', 'desc'] as const),
-    k_page: str(s.k_page),
-    k_per_page: str(s.k_per_page),
+    k_page: int(s.k_page),
+    k_per_page: int(s.k_per_page),
     v_q: str(s.v_q),
     v_by: str(s.v_by),
     v_state: pick(s.v_state, VERSION_STATES),
     v_sort: pick(s.v_sort, ['version', 'written', 'request', 'writer', 'keys_changed', 'state'] as const),
     v_order: pick(s.v_order, ['asc', 'desc'] as const),
-    v_page: str(s.v_page),
-    v_per_page: str(s.v_per_page),
+    v_page: int(s.v_page),
+    v_per_page: int(s.v_per_page),
   })),
   component: SecretPage,
 });
