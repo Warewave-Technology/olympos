@@ -27,6 +27,7 @@ paths=(
   internal/backup/engines/clickhouse/native_verify.go
   internal/backup/engines/clickhouse/native_served.go
   internal/backup/engines/clickhouse/restore_shared.go
+  internal/backup/engines/clickhouse/keeper.go
   internal/backup/native.go
   internal/backup/native_chain.go
   internal/backup/native_restore.go

@@ -52,6 +52,17 @@ type fakeInspector struct {
 	// hold, when set, runs after the target was reached (the credential
 	// resolved), before the report is returned.
 	hold func(ctx context.Context)
+	// keeperMsg is what CheckNativeKeeperPaths returns; keeperPaths the
+	// paths it was asked about.
+	keeperMsg   string
+	keeperPaths [][]backup.NativeKeeperPath
+}
+
+func (f *fakeInspector) CheckNativeKeeperPaths(ctx context.Context, ec backup.EngineContext, paths []backup.NativeKeeperPath) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.keeperPaths = append(f.keeperPaths, paths)
+	return f.keeperMsg, nil
 }
 
 func (f *fakeInspector) CheckBackup(details map[string]any, r *restore.TargetReport) string {
@@ -96,6 +107,7 @@ func (f *fakeInspector) set(r restore.TargetReport, err error, leak bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.report, f.err, f.leak = r, err, leak
+	f.keeperMsg, f.keeperPaths = "", nil
 }
 
 var (

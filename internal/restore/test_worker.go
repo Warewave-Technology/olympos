@@ -1385,7 +1385,12 @@ func (w *TestWorker) checkNative(ctx context.Context, r *testRun, rd blob.Reader
 	}
 	out := &testNative{}
 	refused := ""
-	ran, err := backup.TryWithNativeRestore(ctx, w.DB, rd, checker, *w.Native, src, r.opt.Databases, w.Log, func(n *backup.NativeRestore) error {
+	// A restore test rebuilds the system from its backup, as a disaster
+	// recovery does: as in the backup, onto a test server with its own
+	// Keeper (docs/design/clickhouse-replicated-databases.md).
+	cfg := *w.Native
+	cfg.Form = backup.NativeAsInBackup
+	ran, err := backup.TryWithNativeRestore(ctx, w.DB, rd, checker, cfg, src, r.opt.Databases, w.Log, func(n *backup.NativeRestore) error {
 		if n.Source() == nil {
 			return nil
 		}
@@ -1402,7 +1407,7 @@ func (w *TestWorker) checkNative(ctx context.Context, r *testRun, rd blob.Reader
 		if len(out.databases) == 0 {
 			out.databases = append([]string{}, n.Databases...)
 		}
-		out.run.Decisions, out.run.DDL, out.run.Rows, out.run.Definitions = n.Objects, n.DDL, n.Rows, n.Definitions
+		out.run.Decisions, out.run.DDL, out.run.Rows, out.run.Definitions, out.run.Layout = n.Objects, n.DDL, n.Rows, n.Definitions, n.Layout
 		for _, d := range n.Objects {
 			if !d.Allowed {
 				out.excluded = append(out.excluded, d)
