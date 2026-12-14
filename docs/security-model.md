@@ -993,8 +993,8 @@ The files that decide this are on `scripts/security-model-paths.sh`.
   detection only catches writes that bypass Olympos, so the change-request trail is the control here.
 - In `compressed` transfer mode the agent can observe backup data in cleartext (visible finding).
 - **Fingerprints can confirm a guess.** Someone who may decide a pending change request sees its fingerprints
-  and can compare them with preflight fingerprints of guesses, within preflight's per-process rate limit and
-  the activity log ([Vault change requests](#vault-change-requests-fingerprints-and-the-reuse-check)).
+  and can compare them with preflight fingerprints of guesses: 30 a minute per principal and server process,
+  each an activity row, and beyond that one visible change request per guess ([Vault change requests](#vault-change-requests-fingerprints-and-the-reuse-check)).
 - **Backups without storage immutability** can be destroyed by a compromised server through a re-tag or an
   overwrite and the lifecycle rules, though it cannot delete them ([Backups](#backups)). Immutability is the
   storage owner's choice in v0.4, and a default keeps every object at least its period; per-tier locks are

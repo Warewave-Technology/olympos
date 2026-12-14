@@ -37,7 +37,7 @@ All notable changes to this project are documented here. The format follows
   with the version that held it, never a fingerprint.
 - A change item's fingerprint is shown only to the request's maker and to whoever may decide it, and only while
   the request is open; the `cr.opened` activity entry no longer records fingerprints, and `GET /activity` neither
-  returns nor searches those that entries of earlier versions recorded ([Security model](docs/security-model.md#vault-change-requests-fingerprints-and-the-reuse-check)).
+  returns nor searches the fingerprints that entries of earlier versions recorded ([Security model](docs/security-model.md#vault-change-requests-fingerprints-and-the-reuse-check)).
 - Slack: `cr.opened` lists the change, key names and operations only, never values: the fields *Vault*,
   *Cluster*, *Environment*, *Secret* and *Changes*, one line per key (`~ db_password`, `+ webhook_secret`,
   `− webhook_url`). Before, it carried a link only. The new event `cr.expiring` (warning tone) fires once, 12 hours

@@ -1259,3 +1259,23 @@ func TestExpiringSkipsRevokedCluster(t *testing.T) {
 		t.Fatalf("not marked: %v %v", notified, err)
 	}
 }
+
+// A pending request already past its expiry (ExpireDue failed this tick) is
+// never announced as expiring.
+func TestExpiringSkipsExpired(t *testing.T) {
+	e := newEnv(t)
+	maker := e.Login(e.Principal("ada", "Member", "vault-maker"))
+	cr := e.open(maker, e.prod)
+	ctx := context.Background()
+	var expires time.Time
+	if err := e.DB.QueryRow(ctx, `SELECT expires_at FROM change_requests WHERE id = $1`, cr.ID).Scan(&expires); err != nil {
+		t.Fatal(err)
+	}
+	e.now = expires.Add(time.Minute)
+	if n, err := e.api.NotifyExpiring(ctx); err != nil || n != 0 {
+		t.Fatalf("past expiry: %d %v", n, err)
+	}
+	if e.outboxCount("cr.expiring") != 0 {
+		t.Fatal("cr.expiring emitted for an expired request")
+	}
+}

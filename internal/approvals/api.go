@@ -1217,7 +1217,7 @@ func expiringTitle(left time.Duration) string {
 }
 
 // NotifyExpiring emits cr.expiring once for each pending request that expires
-// within 12 hours (job, every minute on the leader); a request whose vault's
+// within 12 hours and has not expired yet (job, every minute on the leader); a request whose vault's
 // cluster was revoked is marked without an event. Returns how many it
 // emitted.
 func (a *API) NotifyExpiring(ctx context.Context) (int, error) {
@@ -1231,7 +1231,7 @@ func (a *API) NotifyExpiring(ctx context.Context) (int, error) {
 			expires time.Time
 		}
 		rows, err := tx.Query(ctx, `SELECT id, vault_id, COALESCE(mount, ''), COALESCE(path, ''), expires_at FROM change_requests
-			WHERE status = 'pending' AND expiring_notified_at IS NULL AND expires_at - make_interval(secs => $2) <= $1
+			WHERE status = 'pending' AND expiring_notified_at IS NULL AND expires_at > $1 AND expires_at - make_interval(secs => $2) <= $1
 			ORDER BY expires_at LIMIT 200 FOR UPDATE SKIP LOCKED`, a.now(), expiringLead.Seconds())
 		if err != nil {
 			return err
@@ -1252,16 +1252,17 @@ func (a *API) NotifyExpiring(ctx context.Context) (int, error) {
 		now := a.now()
 		for _, d := range list {
 			v, err := LoadVault(ctx, tx, d.vaultID)
-			if err != nil && !errors.Is(err, store.ErrNotFound) {
+			// The vault's cluster was revoked: there is no vault to name and
+			// nobody can act on the request.
+			revoked := errors.Is(err, store.ErrNotFound)
+			if err != nil && !revoked {
 				return err
 			}
 			// Marked either way, so a request is picked up once.
 			if _, err := tx.Exec(ctx, `UPDATE change_requests SET expiring_notified_at = $2 WHERE id = $1`, d.id, now); err != nil {
 				return err
 			}
-			if err != nil {
-				// The vault's cluster was revoked: there is no vault to name
-				// and nobody can act on the request.
+			if revoked {
 				continue
 			}
 			if err := notify.Emit(ctx, tx, notify.Event{Type: notify.CRExpiring, Key: notify.CRExpiring + ":" + d.id.String(),
