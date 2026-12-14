@@ -103,6 +103,9 @@ describe('vault key table', () => {
     );
     await waitFor(() => expect(screen.getByText(first.keys[0], { selector: 'td, td *' })).toBeInTheDocument(), { timeout: 5000 });
     expect(document.body.innerHTML).not.toContain(canary);
+    // every key shows the mask instead
+    const keys = screen.getByRole('table', { name: 'Keys' });
+    expect(within(keys).getAllByRole('img', { name: 'Value hidden' })).toHaveLength(within(keys).getAllByRole('row').length - 1);
     fireEvent.keyDown(document, { key: 'Escape' });
   });
 });
