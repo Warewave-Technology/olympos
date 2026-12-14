@@ -1,7 +1,8 @@
 # Rebuilding ClickHouse from a native backup, Replicated databases included
 
-Status: **approved** by the owner on 2026-12-14, with the three decisions at the end. It was revised after
-the owner set the goal. Nothing is built yet.
+Status: **approved** by the owner on 2026-12-14, with the three decisions at the end, and **built** for v0.7.2
+on `release/v0.7.x`. It was revised after the owner set the goal. One part is not built: a materialized view
+whose inner table is Replicated stays left out in both forms (the allowlist's rule), so its path needs no check.
 
 ## The goal
 
@@ -102,9 +103,8 @@ there is one:
 What a refusal tells the user: the target shares a Keeper with a system that still uses this path. Restore with
 form B, or onto a target with its own Keeper.
 
-The native allowlist and its leave-outs apply as today. A materialized view's inner table with a Replicated
-engine is no longer left out for its path in form A: its explicit path is among the paths checked, and a default
-`{uuid}` path is new.
+The native allowlist and its leave-outs apply as today. A materialized view whose inner table is Replicated
+stays left out in both forms (not built for form A: its inner path would need checking too).
 
 **How the restore works does not change.** ClickHouse runs the `RESTORE` and reads the backup with S3 calls
 from Olympos's ingest endpoint, with a read-only session. The endpoint serves only the objects the verified
