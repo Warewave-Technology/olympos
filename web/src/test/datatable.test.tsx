@@ -151,3 +151,22 @@ describe('DataTable server mode', () => {
     expect(onSizeChange).toHaveBeenCalledWith(50);
   });
 });
+
+describe('DataTable server mode, empty and stale pages', () => {
+  it('shows the empty state for total 0 and the table with noMatch when filtered', () => {
+    const { rerender } = render(<DataTable label="Things" rows={[]} columns={columns} rowKey={(r) => r.id} total={0} empty={<p>No things yet</p>} noMatch={<p>No thing matches</p>} />);
+    expect(screen.getByText('No things yet')).toBeInTheDocument();
+    expect(screen.queryByRole('table')).toBeNull();
+    rerender(<DataTable label="Things" rows={[]} columns={columns} rowKey={(r) => r.id} total={0} filtered empty={<p>No things yet</p>} noMatch={<p>No thing matches</p>} />);
+    expect(screen.queryByText('No things yet')).toBeNull();
+    expect(screen.getByRole('table')).toBeInTheDocument();
+    expect(screen.getByText('No thing matches')).toBeInTheDocument();
+  });
+
+  it('asks for the last page once when the controlled page is past the end', () => {
+    const onPageChange = vi.fn();
+    render(<DataTable label="Things" rows={[]} columns={columns} rowKey={(r) => r.id} total={142} size={25} page={99} onPageChange={onPageChange} />);
+    expect(onPageChange).toHaveBeenCalledTimes(1);
+    expect(onPageChange).toHaveBeenCalledWith(5);
+  });
+});

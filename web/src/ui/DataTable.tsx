@@ -59,8 +59,11 @@ export interface DataTableProps<T> {
   /**
    * Total number of rows on the server. Switches to server mode: `rows` is the current page only,
    * the table neither sorts nor filters nor slices it, and the pager follows `total`.
+   * With `onSortChange` it needs a controlled `sort`, or the header state will not follow the server.
    */
   total?: number;
+  /** Server mode: the server filters are active. With `total` 0 the table then shows `noMatch` instead of `empty`. */
+  filtered?: boolean;
   /** Rows per page (default 25). `false` turns paging off (short, fixed lists). */
   pageSize?: number | false;
   pageSizes?: number[];
@@ -173,6 +176,13 @@ export function DataTable<T>(props: DataTableProps<T>) {
   const count = server ? props.total! : sorted.length;
   const pages = paged ? Math.max(1, Math.ceil(count / size)) : 1;
   const cur = Math.min(page, pages - 1);
+  // A controlled page past the end (a stale URL) corrects itself once.
+  const lastPage = pages - 1;
+  const stale = server && props.page !== undefined && count > 0 && props.page > lastPage;
+  useEffect(() => {
+    if (stale) props.onPageChange?.(lastPage);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stale, lastPage]);
   const visible = paged && !server ? sorted.slice(cur * size, cur * size + size) : sorted;
 
   const toggleSort = (c: Column<T>) => {
@@ -184,7 +194,7 @@ export function DataTable<T>(props: DataTableProps<T>) {
 
   if (loading) return <Loading label={`Loading ${what}…`} />;
   if (error) return <ErrorState what={what} error={error} onRetry={onRetry} />;
-  if (server ? props.total === 0 : (rows ?? []).length === 0) return <>{empty ?? <EmptyState title={`No ${what} yet`} />}</>;
+  if (server ? props.total === 0 && !props.filtered : (rows ?? []).length === 0) return <>{empty ?? <EmptyState title={`No ${what} yet`} />}</>;
 
   const activate = (r: T) => onRowClick?.(r);
   const from = count === 0 ? 0 : cur * size + 1;
