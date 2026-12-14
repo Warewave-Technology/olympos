@@ -21,7 +21,7 @@ All notable changes to this project are documented here. The format follows
   came from (`olympos`, `imported`, or `unknown` when a version written outside Olympos may have set it). The
   secret also carries its environment and the open change request on it (`open_request_id`).
 - Vaults carry their environment, from the cluster label `env`, and the number of open change requests on them
-  (`waiting`); vault search hits carry the environment too.
+  (`waiting`); vault search also finds a secret by a key name, and its hits carry the environment too.
 
 ### Changed
 - Vault change requests: one request changes one secret (#203, [design](docs/design/vaults-v2.md)). A request

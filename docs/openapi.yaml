@@ -859,8 +859,8 @@ paths:
   /vaults/search:
     get:
       tags: [vaults]
-      summary: Find vaults and secret paths across every vault the caller can read (name, cluster, namespace, provider, indexed paths).
-      parameters: [{name: q, in: query, required: true, schema: {type: string, minLength: 2}}]
+      summary: Find vaults and secrets across every vault the caller can read (name, cluster, namespace, provider, cluster labels; indexed mount + path or key name).
+      parameters: [{name: q, in: query, required: true, schema: {type: string, minLength: 2}, description: "Case-insensitive substring. A path hit matches the secret's mount + path or any of its key names (% and _ are literal)."}]
       responses:
         "200":
           description: Matches, vault matches first, max 50
@@ -874,7 +874,7 @@ paths:
                     items:
                       type: object
                       properties:
-                        match: {type: string, enum: [vault, path]}
+                        match: {type: string, enum: [vault, path], description: "vault: the vault matched; path: a secret matched by its mount + path or a key name"}
                         vault_id: {type: string}
                         vault_name: {type: string}
                         provider: {type: string}

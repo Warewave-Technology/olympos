@@ -453,7 +453,8 @@ type SearchHit struct {
 }
 
 // search finds vaults (name, cluster, namespace, provider, cluster labels)
-// and indexed secret paths across every vault the caller can read.
+// and indexed secrets, by mount + path or by a key name, across every vault
+// the caller can read.
 func (a *API) search(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
@@ -498,7 +499,8 @@ func (a *API) search(w http.ResponseWriter, r *http.Request) {
 	rows.Close()
 	if len(ids) > 0 && len(out) < 50 {
 		prow, err := a.Svc.DB.Query(ctx, `SELECT vault_id, mount, path, cardinality(keys) FROM vault_secret_index
-			WHERE vault_id = ANY($1) AND (mount || path) ILIKE '%' || $2 || '%'
+			WHERE vault_id = ANY($1) AND ((mount || path) ILIKE '%' || $2 || '%' ESCAPE '\'
+			   OR EXISTS (SELECT 1 FROM unnest(keys) k WHERE k ILIKE '%' || $2 || '%' ESCAPE '\'))
 			ORDER BY mount, path LIMIT $3`, ids, likeEscape(q), 50-len(out))
 		if err != nil {
 			httpx.Internal(w, r, a.Log, err)

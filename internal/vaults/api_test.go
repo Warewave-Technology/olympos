@@ -260,3 +260,30 @@ func TestSearchHitsCarryEnvironment(t *testing.T) {
 		t.Fatalf("hits: %+v", res.Items)
 	}
 }
+
+// TestSearchMatchesKeyNames: a secret whose path does not match is found by
+// a key name, only in vaults the caller can read; _ in the query is literal.
+func TestSearchMatchesKeyNames(t *testing.T) {
+	e := listEnv(t)
+	prod := seed(t, e.DB, "prod-k", map[string]string{"env": "prod"}, "e2e-tls")
+	dev := seed(t, e.DB, "dev-k", map[string]string{"env": "dev"}, "e2e-tls")
+	for _, s := range []struct {
+		v          uuid.UUID
+		path, keys string
+	}{
+		{prod.vaultID, "shop/payments", "{STRIPE_KEY,USER}"},
+		{prod.vaultID, "shop/decoy", "{STRIPEXKEY}"},
+		{dev.vaultID, "shop/dev-payments", "{STRIPE_KEY}"},
+	} {
+		mustExec(t, e, `INSERT INTO vault_secret_index (vault_id, mount, path, keys, current_version) VALUES ($1, 'secret/', $2, $3, 1)`, s.v, s.path, s.keys)
+	}
+	c := e.Login(e.Principal("vic", "Member", "viewer@env=prod"))
+	var res struct{ Items []vaults.SearchHit }
+	if code := c.Do("GET", "/api/v1/vaults/search?q=stripe_key", nil, &res); code != 200 {
+		t.Fatalf("search: %d", code)
+	}
+	if len(res.Items) != 1 || res.Items[0].Match != "path" || res.Items[0].VaultID != prod.vaultID ||
+		res.Items[0].Path != "shop/payments" || res.Items[0].Keys != 2 {
+		t.Fatalf("hits: %+v", res.Items)
+	}
+}
