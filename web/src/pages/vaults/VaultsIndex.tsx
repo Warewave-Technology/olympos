@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, useRouter } from '@tanstack/react-router';
+import { Link, useNavigate } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../../api/client';
 import type { ItemList, Vault, VaultSearchHit } from '../../api/types';
@@ -34,7 +34,6 @@ function secretLink(h: VaultSearchHit): string {
 }
 
 export function VaultsIndex() {
-  const router = useRouter();
   const navigate = useNavigate();
   const [env] = useUrlParam('env');
   const [attention] = useUrlParam('attention');
@@ -93,9 +92,9 @@ export function VaultsIndex() {
       sortValue: (v) => v.target.service,
       cell: (v) => (
         <>
-          <SpaLink href={`/vaults/${encodeURIComponent(v.id)}`} className="mono" style={{ textDecoration: 'none' }}>
+          <Link to="/vaults/$vaultId" params={{ vaultId: v.id }} className="mono" style={{ textDecoration: 'none' }}>
             {v.target.service}
-          </SpaLink>{' '}
+          </Link>{' '}
           <Badge tone="mute">{providerLabel(v.provider)}</Badge>
         </>
       ),
@@ -207,7 +206,7 @@ export function VaultsIndex() {
           columns={columns}
           rowKey={(v) => v.id}
           initialSort={{ id: 'vault', dir: 'asc' }}
-          onRowClick={(v) => router.history.push(`/vaults/${encodeURIComponent(v.id)}`)}
+          onRowClick={(v) => void navigate({ to: '/vaults/$vaultId', params: { vaultId: v.id } })}
           rowLabel={(v) => `Open ${v.target.service} on ${v.target.cluster_name}`}
           empty={<EmptyState title="No vaults yet">Olympos finds Vault and OpenBao services in your clusters. They appear here once an agent has seen one.</EmptyState>}
           noMatch={<EmptyState title="No vault matches this filter">Choose All to see every vault.</EmptyState>}

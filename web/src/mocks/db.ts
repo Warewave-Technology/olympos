@@ -1143,6 +1143,8 @@ for (const [vid, list] of Object.entries(generatedSecrets)) {
   noEnv.secrets = secrets[noEnv.id].length;
 }
 for (const v of vaults) for (const s of secrets[v.id] ?? []) s.environment = v.environment;
+// the indexed count of a vault is the number of its secrets (the index and the vault page agree)
+for (const v of vaults) if (secrets[v.id]) v.secrets = secrets[v.id].length;
 
 // Mock only: the values the signed-in maker already wrote on a key, as fingerprints (the server keeps those of applied
 // requests). Typing REUSED_VALUE on kv/platform/ci GHCR_TOKEN of the first vault fails the reuse check.

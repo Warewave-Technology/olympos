@@ -13,7 +13,7 @@ function useRouteSearch(): Search {
 }
 
 /** Writes one or more search params of the current route (undefined removes them), replacing the history entry. */
-function useSetSearch() {
+export function useSetSearch() {
   const navigate = useNavigate();
   return useCallback(
     (patch: Search) => {

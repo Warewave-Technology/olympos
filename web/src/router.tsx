@@ -12,6 +12,7 @@ import type { RestoreTestStatus } from './api/types';
 import { BackupWizardPage } from './pages/BackupWizard';
 import { VaultsPage } from './pages/Vaults';
 import { VaultsIndex } from './pages/vaults/VaultsIndex';
+import { VaultPage } from './pages/vaults/VaultPage';
 import { ApprovalsPage } from './pages/Approvals';
 import { AuditPage } from './pages/Audit';
 import { ActivityPage } from './pages/Activity';
@@ -100,6 +101,31 @@ export const vaultsRoute = createRoute({
   path: '/vaults',
   validateSearch: opt((s) => ({ vault: str(s.vault), mount: str(s.mount), path: str(s.path), cluster: str(s.cluster), q: str(s.q), env: pick(s.env, ['production'] as const), attention: pick(s.attention, VAULT_ATTENTION) })),
   component: VaultsIndex,
+});
+
+/** The sections of one vault; without tab a configured vault opens on secrets, any other on connection. */
+export const VAULT_TABS = ['secrets', 'requests', 'connection'] as const;
+/** GET /vaults/{id}/secrets: status filter and sort columns (docs/openapi.yaml). */
+export const SECRET_STATUSES = ['waiting', 'drift', 'never_changed'] as const;
+export const SECRET_SORTS = ['path', 'keys', 'version', 'changed', 'written_by', 'status'] as const;
+/** One vault (docs/design/vaults-v2-browse.html): tab, plus the secrets list params, named as the API names them. */
+export const vaultRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/vaults/$vaultId',
+  validateSearch: opt((s) => ({
+    tab: pick(s.tab, VAULT_TABS),
+    q: str(s.q),
+    mount: str(s.mount),
+    folder: str(s.folder),
+    status: pick(s.status, SECRET_STATUSES),
+    changed_after: str(s.changed_after),
+    changed_before: str(s.changed_before),
+    sort: pick(s.sort, SECRET_SORTS),
+    order: pick(s.order, ['asc', 'desc'] as const),
+    page: str(s.page),
+    per_page: str(s.per_page),
+  })),
+  component: VaultPage,
 });
 
 /** The old two-pane Vaults page, until Task 9 removes it: no menu entry, kept so its tests and screens keep working. */
@@ -242,6 +268,7 @@ export const routeTree = rootRoute.addChildren([
     restoreTestsRoute,
     backupWizardRoute,
     vaultsRoute,
+    vaultRoute,
     legacyVaultsRoute,
     approvalsRoute,
     auditRoute,
