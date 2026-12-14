@@ -13,6 +13,7 @@ import { Badge, EmptyState, ErrorState, Loading, QueryView, SecretValue, Spinner
 import { PageHead } from '../ui/status';
 import { Select } from '../ui/Select';
 import { VaultIdentity, VaultStatusBadge, providerName, vaultIdentityProps } from '../ui/vault';
+import { writerLabel } from '../ui/writer';
 import { ChangeRequestDrawer, DeleteDestroyDialog, VaultConfigureDialog } from './VaultDialogs';
 
 interface TreeNode {
@@ -510,7 +511,7 @@ function SecretPanel({
             {s && (
               <div className="desc">
                 Secret version {s.current_version} · updated {ago(s.updated_time)}
-                {s.updated_by_name ? ` by ${s.updated_by_name}` : ''}
+                {` by ${writerLabel(s.written_by)}`}
               </div>
             )}
           </div>

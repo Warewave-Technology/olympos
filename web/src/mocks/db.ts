@@ -15,6 +15,7 @@ import type {
   Destination,
   DestinationGroup,
   DestinationMount,
+  Environment,
   Finding,
   Grant,
   Image,
@@ -29,9 +30,11 @@ import type {
   Routes,
   SecretDetail,
   SecretSummary,
+  SecretVersion,
   Target,
   UnmatchedRegistry,
   Vault,
+  Writer,
 } from '../api/types';
 
 const NOW = Date.now();
@@ -352,7 +355,8 @@ export const clusters: Cluster[] = [
   }),
   cluster({
     name: 'onprem-factory-01',
-    labels: { env: 'prod', site: 'factory' },
+    // no env label on purpose: its vaults show the No env badge (treated as production)
+    labels: { site: 'factory' },
     provider: 'onprem',
     provider_label: 'On-prem',
     provider_override: 'onprem',
@@ -869,8 +873,38 @@ for (let i = 0; i < 84; i++) {
   );
 }
 
+/** Fake, NOT a real HMAC: the mock never keeps a value, only this derived string. */
+export function fingerprint(value: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < value.length; i++) h = Math.imul(h ^ value.charCodeAt(i), 0x01000193) >>> 0;
+  const hex = (h.toString(16).padStart(8, '0') + ((h * 2654435761) >>> 0).toString(16).padStart(8, '0')).slice(0, 12);
+  return `hm:${hex.slice(0, 4)}·${hex.slice(4, 8)}·${hex.slice(8, 12)}`;
+}
+
 // ------------------------------------------------------------ vaults
-export const vaults: Vault[] = [
+/** The environment the server derives from the cluster label env (internal/environment). */
+export function classifyEnv(labels: Record<string, string> | undefined): Environment {
+  const value = (labels?.env ?? '').trim();
+  switch (value.toLowerCase()) {
+    case '':
+      return { label: 'No env', tone: 'production', treated_as_production: true };
+    case 'prod':
+    case 'production':
+      return { label: 'Production', tone: 'production', treated_as_production: true };
+    case 'staging':
+    case 'stg':
+      return { label: 'Staging', tone: 'staging', treated_as_production: false };
+    default:
+      return { label: value[0].toUpperCase() + value.slice(1), tone: 'other', treated_as_production: false };
+  }
+}
+/** A vault as the fixtures list it; the environment comes from its cluster's labels, waiting from the open requests (handlers). */
+type VaultSeed = Omit<Vault, 'environment' | 'waiting' | 'cluster_labels'>;
+function vaultOf(v: VaultSeed): Vault {
+  const labels = { ...(clusters.find((c) => c.id === v.target.cluster_id)?.labels ?? {}) };
+  return { ...v, waiting: 0, cluster_labels: labels, environment: classifyEnv(labels) };
+}
+export const vaults: Vault[] = ([
   {
     id: uuid(),
     target: tByService('vault'),
@@ -919,7 +953,7 @@ export const vaults: Vault[] = [
     drift: 0,
     last_error: '',
   },
-];
+] as VaultSeed[]).map(vaultOf);
 
 // 12 clusters × 1–3 vaults: generated, so the Vaults list can be tried at fleet size.
 const VAULT_NAMES: [string, 'hashicorp' | 'openbao', string][] = [
@@ -962,7 +996,7 @@ clusters.forEach((c, ci) => {
     targets.push(t);
     const offline = c.status === 'offline';
     const status: Vault['status'] = offline ? 'error' : (ci + made) % 5 === 3 ? 'discovered' : 'configured';
-    const v: Vault = {
+    const v: Vault = vaultOf({
       id: uuid(),
       target: t,
       provider,
@@ -976,7 +1010,7 @@ clusters.forEach((c, ci) => {
       secrets: 0,
       drift: ci % 6 === 1 ? 1 : 0,
       last_error: status === 'error' ? 'index refresh failed: agent onprem-ist-lab is offline (no heartbeat for 2 h)' : '',
-    };
+    });
     vaults.push(v);
     if (status !== 'discovered') {
       const n = 3 + Math.floor(rnd() * 6);
@@ -994,58 +1028,77 @@ clusters.forEach((c, ci) => {
   }
 });
 // the backup candidate bao-retail is a discovered (not yet configured) OpenBao
-vaults.push({
-  id: uuid(),
-  target: tByService('bao-retail'),
-  provider: 'openbao',
-  version: '2.2.0',
-  status: 'discovered',
-  kv_mounts: [],
-  configured_by_name: '',
-  configured_at: null,
-  secret_id_rotated_at: null,
-  last_index_at: null,
-  secrets: 0,
-  drift: 0,
-  last_error: '',
-});
-for (const v of vaults) v.cluster_labels = { ...(clusters.find((c) => c.id === v.target.cluster_id)?.labels ?? {}) };
+vaults.push(
+  vaultOf({
+    id: uuid(),
+    target: tByService('bao-retail'),
+    provider: 'openbao',
+    version: '2.2.0',
+    status: 'discovered',
+    kv_mounts: [],
+    configured_by_name: '',
+    configured_at: null,
+    secret_id_rotated_at: null,
+    last_index_at: null,
+    secrets: 0,
+    drift: 0,
+    last_error: '',
+  }),
+);
 
-function sec(mount: string, path: string, keys: string[], version: number, updatedAgo: number, managed = true): SecretDetail {
+/** The versions Olympos wrote after the mount's first index are by this maker and approver. */
+const WRITER = { maker: 'Selin A.', approver: 'Mert K.' };
+/** Stable request id per secret version, so links to a version's request survive a reload of the mock. */
+const versionRequestId = (path: string, version: number) => stableId(`cr:${path}:v${version}`);
+
+/** A KV v2 secret: versions up to the baseline were imported, later ones written through Olympos (the last, outside it when !managed). */
+function sec(mount: string, path: string, keys: string[], version: number, updatedAgo: number, managed = true, baseline = Math.min(version, Math.ceil(version / 2))): SecretDetail {
+  const writerOf = (v: number): Writer => (v <= baseline ? { kind: 'imported' } : !managed && v === version ? { kind: 'outside' } : { kind: 'olympos', request_id: versionRequestId(path, v), ...WRITER });
+  const sorted = [...keys].sort();
+  const versions: SecretVersion[] = Array.from({ length: version }, (_, i) => {
+    const w = writerOf(i + 1);
+    return {
+      version: i + 1,
+      created_time: iso(updatedAgo + (version - i - 1) * 21 * D),
+      deletion_time: '',
+      destroyed: false,
+      by_olympos: w.kind === 'olympos',
+      state: 'kept' as const,
+      written_by: w,
+      keys_changed: w.kind === 'olympos' ? [{ op: 'replace' as const, key: sorted[(i + 1) % sorted.length] }] : null,
+    };
+  });
   return {
     mount,
     path,
     keys,
     current_version: version,
+    baseline_version: baseline,
     updated_time: iso(updatedAgo),
     managed,
+    // overwritten with the vault's environment once the secrets are attached to their vaults
+    environment: classifyEnv({}),
+    written_by: versions[version - 1].written_by,
     pending_change_requests: 0,
-    updated_by_name: managed ? 'selin@contoso.com' : 'outside Olympos',
-    versions: Array.from({ length: version }, (_, i) => ({
-      version: i + 1,
-      created_time: iso(updatedAgo + (version - i - 1) * 21 * D),
-      deletion_time: '',
-      destroyed: false,
-      by_olympos: managed || i < version - 1,
-      keys: Math.max(1, keys.length - (i < 2 ? 1 : 0)),
-    })),
+    open_request_id: null,
+    versions,
     key_info: keys.map((k, i) => ({ key: k, version: Math.max(1, version - (i % 3)), changed_at: iso(updatedAgo + (i % 3) * 14 * D), request_id: null, source: 'olympos' as const })),
   };
 }
 
 export const secrets: Record<string, SecretDetail[]> = {
   [vaults[0].id]: [
-    sec('kv/', 'erp/payments', ['DB_HOST', 'DB_PASSWORD', 'PSP_API_KEY', 'PSP_WEBHOOK_SECRET', 'PSP_LEGACY_TOKEN', 'SFTP_PRIVATE_KEY'], 7, 3 * D),
+    sec('kv/', 'erp/payments', ['DB_HOST', 'DB_PASSWORD', 'PSP_API_KEY', 'PSP_WEBHOOK_SECRET', 'PSP_LEGACY_TOKEN', 'SFTP_PRIVATE_KEY'], 7, 3 * D, true, 3),
     sec('kv/', 'erp/integrations', ['SAP_USER', 'SAP_PASSWORD', 'EDI_TOKEN'], 4, 20 * D),
     sec('kv/', 'platform/ci', ['GHCR_TOKEN', 'COSIGN_KEY'], 3, 9 * D),
-    sec('kv/', 'shared/smtp', ['SMTP_HOST', 'SMTP_PASSWORD'], 2, 60 * D),
+    sec('kv/', 'shared/smtp', ['SMTP_HOST', 'SMTP_PASSWORD'], 2, 60 * D, true, 2),
   ],
   [vaults[1].id]: [sec('kv/', 'platform/ci', ['RUNNER_TOKEN', 'NPM_TOKEN'], 12, 1 * D, false), sec('kv/', 'platform/ingress', ['TLS_KEY', 'TLS_CERT'], 5, 30 * D)],
 };
 // key metadata to match the mockup
 {
   const p = secrets[vaults[0].id][0];
-  const ki = p.key_info!;
+  const ki = p.key_info;
   ki[0].version = 5;
   ki[0].changed_at = iso(47 * D);
   ki[1].version = 7;
@@ -1058,12 +1111,44 @@ export const secrets: Record<string, SecretDetail[]> = {
   ki[4].changed_at = iso(220 * D);
   ki[5].version = 3;
   ki[5].changed_at = iso(89 * D);
+  // v7 is the applied DB_PASSWORD request (CR-0139, below)
+  p.versions[6].keys_changed = [{ op: 'replace', key: 'DB_PASSWORD' }];
 }
 
 for (const [vid, list] of Object.entries(generatedSecrets)) {
   const v = vaults.find((x) => x.id === vid)!;
   secrets[vid] = list.map((g) => sec(v.kv_mounts[0].path, g.path, g.keys, g.version, g.ago, g.managed));
 }
+
+// One configured vault per environment with fixed secrets, so the screens and their tests do not depend on the generator:
+// staging (cluster label env=staging) and a vault whose cluster has no env label (No env, nobody to approve there).
+{
+  const configuredOn = (cluster: string) => vaults.find((x) => x.target.cluster_name === cluster && x.status === 'configured' && x.target.service === 'vault')!;
+  const stg = configuredOn('aks-weu-staging');
+  const m = stg.kv_mounts[0].path;
+  secrets[stg.id] = [
+    sec(m, 'shop/api', ['API_KEY', 'API_SECRET'], 4, 2 * D),
+    sec(m, 'shop/db', ['DB_HOST', 'DB_USER', 'DB_PASSWORD'], 3, 11 * D),
+    sec(m, 'platform/ingress', ['TLS_CERT', 'TLS_KEY'], 2, 40 * D),
+  ];
+  stg.secrets = secrets[stg.id].length;
+  const noEnv = configuredOn('onprem-factory-01');
+  const nm = noEnv.kv_mounts[0].path;
+  secrets[noEnv.id] = [
+    sec(nm, 'plant/scada', ['HISTORIAN_DSN', 'OPC_PASSWORD', 'API_KEY'], 5, 6 * D),
+    sec(nm, 'plant/mes', ['MES_TOKEN'], 1, 90 * D),
+    sec(nm, 'shared/smtp', ['SMTP_HOST', 'SMTP_PASSWORD'], 2, 25 * D),
+  ];
+  noEnv.secrets = secrets[noEnv.id].length;
+}
+for (const v of vaults) for (const s of secrets[v.id] ?? []) s.environment = v.environment;
+
+// Mock only: the values the signed-in maker already wrote on a key, as fingerprints (the server keeps those of applied
+// requests). Typing REUSED_VALUE on kv/platform/ci GHCR_TOKEN of the first vault fails the reuse check.
+export const REUSED_VALUE = 'old-ghcr-token-2025';
+export const ownFingerprints: Record<string, string[]> = {
+  [`${vaults[0].id}|kv/|platform/ci|GHCR_TOKEN`]: [fingerprint(REUSED_VALUE)],
+};
 
 export function summaries(vaultId: string): SecretSummary[] {
   return (secrets[vaultId] ?? []).map((s) => ({ mount: s.mount, path: s.path, keys: s.keys.length, current_version: s.current_version, updated_time: s.updated_time, managed: s.managed }));
@@ -1090,6 +1175,10 @@ function cr(p: Partial<ChangeRequest> & Pick<ChangeRequest, 'maker' | 'items'>, 
     can_cancel: false,
     events: [],
     eligible_approvers: 3,
+    mount: p.items[0]?.mount ?? '',
+    path: p.items[0]?.path ?? '',
+    environment: v.environment,
+    production_confirmed: v.environment.treated_as_production,
     ...p,
   };
 }
@@ -1102,6 +1191,8 @@ export const changeRequests: ChangeRequest[] = [
       justification: 'PSP provider rotated API keys after their incident notice. Old key is revoked on Nov 20 (ticket OPS-2207).',
       created_at: iso(4 * H),
       expires_at: isoIn(68 * H),
+      // the new PSP_API_KEY equals the value of v4 (shown to deciders on GET /change-requests/:id)
+      reuse_warnings: [{ key: 'PSP_API_KEY', version: 4 }],
       items: [{ id: uuid(), mount: 'kv/', path: 'erp/payments', key: 'PSP_API_KEY', op: 'replace', base_version: 7, versions: [], fingerprint: 'hm:51d0·8a2e·c7f9' }],
       events: [
         { at: iso(4 * H), kind: 'opened', actor_name: 'selin@contoso.com', details: { sealed_with: 'kv-platform-weu/cr-key' } },
@@ -1130,13 +1221,13 @@ export const changeRequests: ChangeRequest[] = [
     {
       number: 'CR-0140',
       maker: people.yigit,
-      justification: 'Rotate ERP database password after DBA handover.',
+      justification: 'Rotate the SAP integration password after the vendor handover.',
       created_at: iso(26 * H),
       expires_at: isoIn(46 * H),
       can_approve: false,
       approve_disabled_reason: 'You opened this request. Another approver must decide.',
       can_cancel: true,
-      items: [{ id: uuid(), mount: 'kv/', path: 'erp/payments', key: 'DB_PASSWORD', op: 'replace', base_version: 7, versions: [], fingerprint: 'hm:9f3a·71c2·e04b' }],
+      items: [{ id: uuid(), mount: 'kv/', path: 'erp/integrations', key: 'SAP_PASSWORD', op: 'replace', base_version: 4, versions: [], fingerprint: 'hm:9f3a·71c2·e04b' }],
       events: [{ at: iso(26 * H), kind: 'opened', actor_name: 'yigit@contoso.com', details: {} }],
     },
     vaults[0],
@@ -1164,9 +1255,13 @@ export const changeRequests: ChangeRequest[] = [
   ),
 ];
 {
-  const ki = secrets[vaults[0].id][0].key_info!;
-  ki[1].request_id = changeRequests[3].id;
-  secrets[vaults[0].id][0].pending_change_requests = 2;
+  const p = secrets[vaults[0].id][0];
+  p.key_info[1].request_id = changeRequests[3].id;
+  // v7 was written by CR-0139: link the version to it
+  const w = p.versions[6].written_by;
+  w.request_id = changeRequests[3].id;
+  w.approver = changeRequests[3].checker?.display_name;
+  p.written_by = w;
 }
 
 // ------------------------------------------------------------ restores

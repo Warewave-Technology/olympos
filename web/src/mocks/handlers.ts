@@ -1,5 +1,5 @@
 // DEV-ONLY request handlers for the VITE_MOCK fixture layer.
-import type { BackupJob, BackupJobInput, BackupRun, BackupRunCopy, DestinationGroup, DestinationGroupInput, RestoreCheck, RestoreGuide, RestoreInput, RestoreRequest, RestoreTargetReport, SelfBackup, ChangeRequestInput, Cluster, Dashboard, Destination, DestinationInput, DestinationTest, Grant, RegistryInput, Role, Vault } from '../api/types';
+import type { BackupJob, BackupJobInput, BackupRun, BackupRunCopy, DestinationGroup, DestinationGroupInput, RestoreCheck, RestoreGuide, RestoreInput, RestoreRequest, RestoreTargetReport, SelfBackup, ChangeRequestInput, ChangeRequest, ChangeRequestRefusal, Cluster, Dashboard, Destination, DestinationInput, DestinationTest, Grant, Preflight, PreflightCheck, RegistryInput, Role, SecretDetail, SecretRow, SecretsPage, Vault, Writer } from '../api/types';
 import { describeCron, nextRuns, runsPerMonth } from '../lib/cron';
 import { parseSas } from '../lib/sas';
 import * as db from './db';
@@ -30,13 +30,7 @@ const reportsForbidden: MockRes = { status: 403, body: { error: 'which channels 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const perms = () => db.me().permissions;
 
-function fingerprint(value: string): string {
-  // Fake, NOT a real HMAC: the mock never keeps the value, only this derived string.
-  let h = 0x811c9dc5;
-  for (let i = 0; i < value.length; i++) h = Math.imul(h ^ value.charCodeAt(i), 0x01000193) >>> 0;
-  const hex = (h.toString(16).padStart(8, '0') + ((h * 2654435761) >>> 0).toString(16).padStart(8, '0')).slice(0, 12);
-  return `hm:${hex.slice(0, 4)}·${hex.slice(4, 8)}·${hex.slice(8, 12)}`;
-}
+const fingerprint = db.fingerprint;
 
 function minor(v: string) {
   const m = /^v?1\.(\d+)/.exec(v);
@@ -1240,7 +1234,7 @@ const routes: [string, string, Handler][] = [
   ],
 
   // -------------------------------------------------------- vaults
-  ['GET', '/vaults', () => items(db.vaults)],
+  ['GET', '/vaults', () => items(db.vaults.map(vaultView))],
   [
     'GET',
     '/vaults/search',
@@ -1249,7 +1243,7 @@ const routes: [string, string, Handler][] = [
       const q = (r.query.get('q') ?? '').trim().toLowerCase();
       if (q.length < 2) return invalid('invalid query', { q: 'Type at least 2 characters.' });
       const hits: unknown[] = [];
-      const base = (v: Vault) => ({ vault_id: v.id, vault_name: v.target.service, provider: v.provider, cluster_id: v.target.cluster_id, cluster_name: v.target.cluster_name, namespace: v.target.namespace });
+      const base = (v: Vault) => ({ vault_id: v.id, vault_name: v.target.service, provider: v.provider, cluster_id: v.target.cluster_id, cluster_name: v.target.cluster_name, namespace: v.target.namespace, environment: v.environment });
       for (const v of db.vaults) {
         const labels = Object.entries(v.cluster_labels ?? {})
           .map(([k, x]) => `${k}=${x}`)
@@ -1270,7 +1264,7 @@ const routes: [string, string, Handler][] = [
     '/vaults/:id',
     (_r, p) => {
       const v = db.vaults.find((x) => x.id === p.id);
-      return v ? ok(v) : notFound();
+      return v ? ok(vaultView(v)) : notFound();
     },
   ],
   [
@@ -1331,12 +1325,13 @@ const routes: [string, string, Handler][] = [
       return items(db.summaries(p.id).filter((s) => !m || s.mount === m));
     },
   ],
+  ['GET', '/vaults/:id/secrets', (r, p) => secretsPage(p.id, r.query)],
   [
     'GET',
     '/vaults/:id/secrets/*',
     (r, p) => {
       const s = (db.secrets[p.id] ?? []).find((x) => x.path === p['*'] && x.mount === r.query.get('mount'));
-      return s ? ok(s) : notFound();
+      return s ? ok(secretView(p.id, s)) : notFound();
     },
   ],
   [
@@ -1351,7 +1346,7 @@ const routes: [string, string, Handler][] = [
       if (status) list = list.filter((c) => c.status === status);
       const vid = r.query.get('vault_id');
       if (vid) list = list.filter((c) => c.vault.id === vid);
-      return items(list.map(withPerms));
+      return items(list.map((c) => withPerms(c)));
     },
   ],
   [
@@ -1359,28 +1354,47 @@ const routes: [string, string, Handler][] = [
     '/change-requests/:id',
     (_r, p) => {
       const c = db.changeRequests.find((x) => x.id === p.id);
-      return c ? ok(withPerms(c)) : notFound();
+      return c ? ok(withPerms(c, true)) : notFound();
+    },
+  ],
+  [
+    'POST',
+    '/change-requests/preflight',
+    (r) => {
+      const d = draftOf(r.body as ChangeRequestInput, false);
+      if ('res' in d) return d.res;
+      return ok(d.pre);
     },
   ],
   [
     'POST',
     '/change-requests',
     (r) => {
-      if (!perms().vault_make) return forbidden();
       const b = r.body as ChangeRequestInput;
-      if (!b.justification || b.justification.trim().length < 10) return invalid('invalid change request', { justification: 'Explain why in at least 10 characters (ticket numbers help the approver).' });
-      const v = db.vaults.find((x) => x.id === b.vault_id);
-      if (!v) return notFound();
-      const c = {
+      const d = draftOf(b, true);
+      if ('res' in d) return d.res;
+      const { v, pre } = d;
+      // the refusals of the server, in its order
+      const open = pre.checks.find((c) => c.id === 'open_request')!;
+      if (!open.ok) return refusal(409, 'path_locked', 'Another change request is open on this secret', { open_request_id: open.open_request_id });
+      const base = pre.checks.find((c) => c.id === 'base_version')!;
+      if (!base.ok) return refusal(409, 'base_version_moved', base.message, { current_version: base.current_version, changed_by: base.changed_by });
+      const approvers = pre.checks.find((c) => c.id === 'eligible_approvers')!;
+      if (!approvers.ok) return refusal(422, 'no_eligible_approvers', approvers.message);
+      if (pre.environment.treated_as_production && b.production_confirmed !== true) return refusal(422, 'production_confirmation_required', 'Confirm that you are changing a production secret');
+      const reuse = pre.checks.find((c) => c.id === 'reuse')!;
+      if (!reuse.ok && b.reuse_acknowledged !== true) return refusal(422, 'reuse_not_acknowledged', reuse.message, { keys: pre.items.filter((i) => i.reused).map((i) => i.key) });
+      const first = b.items[0];
+      const c: ChangeRequest = {
         id: db.uuid(),
         number: db.nextCrNumber(),
         vault: { id: v.id, name: `${v.target.namespace}/${v.target.service}`, cluster_name: v.target.cluster_name, provider: v.provider, version: v.version },
         maker: db.people.yigit,
         checker: null,
         justification: b.justification,
-        status: 'pending' as const,
+        status: 'pending',
         created_at: new Date().toISOString(),
-        expires_at: new Date(Date.now() + 72 * 3600_000).toISOString(),
+        expires_at: pre.expires_at,
         decided_at: null,
         decision_comment: '',
         applied_at: null,
@@ -1388,6 +1402,12 @@ const routes: [string, string, Handler][] = [
         can_approve: false,
         approve_disabled_reason: 'You opened this request. Another approver must decide.',
         can_cancel: true,
+        mount: first.mount,
+        path: first.path,
+        environment: pre.environment,
+        production_confirmed: pre.environment.treated_as_production,
+        // for the deciders: new values equal to a value applied on the same key before
+        reuse_warnings: pre.items.filter((i) => i.reused).map((i) => ({ key: i.key, version: base.current_version ?? 0 })),
         // Values are reduced to a fingerprint immediately and never stored by the mock.
         items: b.items.map((it) => ({
           id: db.uuid(),
@@ -1400,13 +1420,11 @@ const routes: [string, string, Handler][] = [
           fingerprint: it.value ? fingerprint(it.value) : '',
         })),
         events: [{ at: new Date().toISOString(), kind: 'opened', actor_name: 'yigit@contoso.com', details: {} }],
-        eligible_approvers: 2,
+        eligible_approvers: pre.eligible_approvers.length,
       };
       db.changeRequests.unshift(c);
-      const sd = (db.secrets[v.id] ?? []).find((s) => s.path === b.items[0]?.path);
-      if (sd) sd.pending_change_requests++;
-      db.record('cr.opened', 'change_request', c.number, b.items.map((i) => `${i.op} ${i.key ?? i.path}`).join(', '));
-      return ok(c, 201);
+      db.record('cr.opened', 'change_request', c.number ?? c.id, b.items.map((i) => `${i.op} ${i.key ?? i.path}`).join(', '));
+      return ok(withPerms(c), 201);
     },
   ],
   ['POST', '/change-requests/:id/approve', (r, p) => decide(p.id, 'approve', r.body?.comment ?? '')],
@@ -1686,15 +1704,216 @@ const routes: [string, string, Handler][] = [
   ],
 ];
 
-function withPerms(c: (typeof db.changeRequests)[number]) {
+// ------------------------------------------------------------ Vaults v2 helpers
+/** The vault with its open requests counted (pending, approved or applying). */
+function vaultView(v: Vault): Vault {
+  return { ...v, waiting: db.changeRequests.filter((c) => c.vault.id === v.id && isOpen(c)).length };
+}
+const isOpen = (c: ChangeRequest) => c.status === 'pending' || c.status === 'approved' || c.status === 'applying';
+const openRequestOn = (vaultId: string, mount: string, path: string) => db.changeRequests.find((c) => c.vault.id === vaultId && c.mount === mount && c.path === path && isOpen(c));
+
+/** The secret detail with the open request of its path. */
+function secretView(vaultId: string, s: SecretDetail): SecretDetail {
+  const open = openRequestOn(vaultId, s.mount, s.path);
+  return { ...s, pending_change_requests: open ? 1 : 0, open_request_id: open?.id ?? null };
+}
+
+const SECRET_STATUSES = ['waiting', 'drift', 'never_changed'];
+const WRITER_KINDS: Writer['kind'][] = ['imported', 'olympos', 'outside'];
+const STATUS_RANK = ['waiting', 'drift', 'never_changed', ''];
+const rfc3339 = /^\d{4}-\d{2}-\d{2}([T ].*)?$/;
+
+/** GET /vaults/{id}/secrets: filter, sort and page the vault's secrets as the server does (docs/openapi.yaml). */
+function secretsPage(vaultId: string, q: URLSearchParams): MockRes {
+  const v = db.vaults.find((x) => x.id === vaultId);
+  if (!v) return notFound();
+  const f: Record<string, string> = {};
+  const num = (name: string, dflt: number) => (q.has(name) ? Number(q.get(name)) : dflt);
+  const mountParam = q.get('mount')?.trim() ?? '';
+  if (mountParam && !/^[A-Za-z0-9_.\-/]+$/.test(mountParam)) f.mount = 'not a valid mount name';
+  const status = q.get('status') ?? '';
+  if (status && !SECRET_STATUSES.includes(status)) f.status = 'must be one of waiting, drift, never_changed';
+  const sort = q.get('sort') || 'changed';
+  if (!['path', 'keys', 'version', 'changed', 'written_by', 'status'].includes(sort)) f.sort = 'must be one of path, keys, version, changed, written_by, status';
+  const order = q.get('order') || 'desc';
+  if (order !== 'asc' && order !== 'desc') f.order = 'must be asc or desc';
+  const page = num('page', 1);
+  if (!Number.isInteger(page) || page < 1 || page > 100000) f.page = 'must be a whole number from 1 to 100000';
+  const perPage = num('per_page', 25);
+  if (![10, 25, 50, 100].includes(perPage)) f.per_page = 'must be 10, 25, 50 or 100';
+  const time = (name: string) => {
+    const raw = q.get(name);
+    if (!raw) return null;
+    const t = rfc3339.test(raw) ? Date.parse(raw) : NaN;
+    if (Number.isNaN(t)) f[name] = 'must be an RFC 3339 time or YYYY-MM-DD';
+    return t;
+  };
+  const after = time('changed_after');
+  const before = time('changed_before');
+  if (Object.keys(f).length) return invalid('invalid parameters', f);
+
+  type Row = { row: SecretRow; keyNames: string[]; waiting: boolean; drift: boolean; never: boolean; at: number | null };
+  const all: Row[] = (db.secrets[vaultId] ?? []).map((s) => {
+    const open = openRequestOn(vaultId, s.mount, s.path);
+    const waiting = !!open;
+    const drift = !s.managed;
+    const never = s.current_version <= s.baseline_version;
+    const row: SecretRow = {
+      mount: s.mount,
+      path: s.path,
+      keys: s.keys.length,
+      version: s.current_version,
+      changed_at: s.updated_time,
+      written_by: s.written_by,
+      status: waiting ? 'waiting' : drift ? 'drift' : never ? 'never_changed' : '',
+      open_request_id: open?.id ?? null,
+    };
+    return { row, keyNames: s.keys, waiting, drift, never, at: s.updated_time ? Date.parse(s.updated_time) : null };
+  });
+
+  // counts and folders: the whole vault, or the chosen mount; no other filter
+  const mount = mountParam ? (mountParam.endsWith('/') ? mountParam : mountParam + '/') : '';
+  const scope = mount ? all.filter((x) => x.row.mount === mount) : all;
+  const cutoff = Date.now() - 180 * 86400_000;
+  const counts = { waiting: scope.filter((x) => x.waiting).length, drift: scope.filter((x) => x.drift).length, not_changed_180d: scope.filter((x) => x.at !== null && x.at < cutoff).length };
+  const folderSet = new Set<string>();
+  for (const x of scope) {
+    const parts = x.row.path.split('/');
+    for (let i = 1; i < parts.length; i++) folderSet.add(parts.slice(0, i).join('/') + '/');
+  }
+  const allFolders = [...folderSet].sort();
+
+  const needle = (q.get('q') ?? '').trim().toLowerCase();
+  const folder = (q.get('folder') ?? '').replace(/^\/+|\/+$/g, '');
+  let list = scope.filter((x) => {
+    if (needle && !`${x.row.mount}${x.row.path}`.toLowerCase().includes(needle) && !x.keyNames.some((k) => k.toLowerCase().includes(needle))) return false;
+    if (folder && !x.row.path.startsWith(folder + '/')) return false;
+    if (status === 'waiting' && !x.waiting) return false;
+    if (status === 'drift' && !x.drift) return false;
+    if (status === 'never_changed' && !x.never) return false;
+    if (after !== null && (x.at === null || x.at < after)) return false;
+    if (before !== null && (x.at === null || x.at >= before)) return false;
+    return true;
+  });
+
+  const dir = order === 'asc' ? 1 : -1;
+  const tie = (a: Row, b: Row) => (a.row.mount < b.row.mount ? -1 : a.row.mount > b.row.mount ? 1 : a.row.path < b.row.path ? -1 : a.row.path > b.row.path ? 1 : 0);
+  const cmp = (a: Row, b: Row): number => {
+    switch (sort) {
+      case 'keys':
+        return (a.row.keys - b.row.keys) * dir;
+      case 'version':
+        return (a.row.version - b.row.version) * dir;
+      case 'changed':
+        // secrets without an updated time are last in both orders
+        if (a.at === null || b.at === null) return a.at === b.at ? 0 : a.at === null ? 1 : -1;
+        return (a.at - b.at) * dir;
+      case 'written_by': {
+        const k = WRITER_KINDS.indexOf(a.row.written_by.kind) - WRITER_KINDS.indexOf(b.row.written_by.kind);
+        if (k) return k * dir;
+        const an = (a.row.written_by.maker ?? '').toLowerCase();
+        const bn = (b.row.written_by.maker ?? '').toLowerCase();
+        return (an < bn ? -1 : an > bn ? 1 : 0) * dir;
+      }
+      case 'status':
+        return (STATUS_RANK.indexOf(a.row.status) - STATUS_RANK.indexOf(b.row.status)) * dir;
+      default:
+        return (tie(a, b)) * dir;
+    }
+  };
+  list = [...list].sort((a, b) => cmp(a, b) || tie(a, b));
+
+  const body: SecretsPage = {
+    items: list.slice((page - 1) * perPage, page * perPage).map((x) => x.row),
+    total: list.length,
+    page,
+    per_page: perPage,
+    counts,
+    folders: allFolders.slice(0, 500),
+    folders_truncated: allFolders.length > 500,
+  };
+  return ok(body);
+}
+
+const APPROVER_PEOPLE = [db.people.mert, db.people.selin];
+/** Who could approve a request on this vault: nobody where the cluster has no env label (to try no_eligible_approvers). */
+function eligibleApprovers(v: Vault) {
+  if (v.environment.label === 'No env') return [];
+  return APPROVER_PEOPLE.map((p) => ({ id: p.id, name: p.display_name })).sort((a, b) => a.name.localeCompare(b.name));
+}
+const refusal = (status: number, code: ChangeRequestRefusal['code'], error: string, extra: Partial<ChangeRequestRefusal> = {}): MockRes => ({
+  status,
+  body: { error, code, ...Object.fromEntries(Object.entries(extra).filter(([, x]) => x !== undefined)) },
+});
+
+/** Validates a create or preflight body, then runs the checks (the same ones, nothing stored). */
+function draftOf(b: ChangeRequestInput, create: boolean): { res: MockRes } | { v: Vault; pre: Preflight } {
+  if (!perms().vault_make) return { res: forbidden() };
+  const v = db.vaults.find((x) => x.id === b?.vault_id);
+  if (!v) return { res: notFound() };
+  if (create && (!b.justification || b.justification.trim().length < 10)) return { res: invalid('invalid change request', { justification: 'Explain why in at least 10 characters (ticket numbers help the approver).' }) };
+  const its = b.items ?? [];
+  if (!its.length) return { res: invalid('invalid change request', { items: 'Add at least one change.' }) };
+  if (its.some((i) => i.mount !== its[0].mount || i.path !== its[0].path)) return { res: invalid('invalid change request', { items: 'a change request changes one secret path' }) };
+  if (its.some((i) => i.op === 'destroy_history') && its.length > 1) return { res: invalid('invalid change request', { items: 'destroy_history must be the only item of its request' }) };
+  const missing = its.findIndex((i) => (i.op === 'create' || i.op === 'replace') && !i.value);
+  if (missing >= 0) return { res: invalid('invalid change request', { [`items.${missing}.value`]: 'required for create and replace' }) };
+  if (v.status !== 'configured') return { res: { status: 409, body: { error: 'vault not configured' } } };
+
+  const { mount, path } = its[0];
+  const s = (db.secrets[v.id] ?? []).find((x) => x.mount === mount && x.path === path);
+  const current = s?.current_version ?? 0;
+  const base = its[0].base_version ?? 0;
+  const destroy = its[0].op === 'destroy_history';
+
+  const checks: PreflightCheck[] = [];
+  const changedBy = (() => {
+    const w = s?.versions[current - 1]?.written_by;
+    return w?.kind === 'olympos' && w.maker ? (w.approver ? `${w.maker} → ${w.approver}` : w.maker) : 'outside Olympos';
+  })();
+  if (destroy) checks.push({ id: 'base_version', ok: true, blocking: true, message: 'Destroying old versions does not depend on the current version' });
+  else if (current === base) checks.push({ id: 'base_version', ok: true, blocking: true, current_version: current, message: `Secret is still at v${current}` });
+  else if (current === 0) checks.push({ id: 'base_version', ok: false, blocking: true, current_version: 0, message: 'The secret no longer exists; review your draft again' });
+  else checks.push({ id: 'base_version', ok: false, blocking: true, current_version: current, changed_by: changedBy, message: `Changed to v${current} by ${changedBy}, review your draft again` });
+
+  const open = openRequestOn(v.id, mount, path);
+  checks.push(open ? { id: 'open_request', ok: false, blocking: true, open_request_id: open.id, message: `CR-${open.id.slice(0, 8)} is open on this secret` } : { id: 'open_request', ok: true, blocking: true, message: 'No other open request on this secret' });
+
+  const approvers = eligibleApprovers(v);
+  checks.push({
+    id: 'eligible_approvers',
+    ok: approvers.length > 0,
+    blocking: true,
+    message: approvers.length === 0 ? "Nobody else can approve this request. An admin can grant vault-approver on this vault's cluster." : approvers.length === 1 ? '1 person can approve' : `${approvers.length} people can approve`,
+  });
+
+  const items = its.map((i) => {
+    const fp = i.value && (i.op === 'create' || i.op === 'replace') ? fingerprint(i.value) : '';
+    const reused = !!fp && (db.ownFingerprints[`${v.id}|${mount}|${path}|${i.key}`] ?? []).includes(fp);
+    return { key: i.key ?? '', op: i.op, fingerprint: fp, reused };
+  });
+  const reusedKeys = items.filter((i) => i.reused).map((i) => i.key);
+  checks.push(reusedKeys.length ? { id: 'reuse', ok: false, message: `The new value of ${reusedKeys.join(', ')} is a value you wrote here before` } : { id: 'reuse', ok: true, message: 'New values are not old ones' });
+
+  const expiresAt = new Date(Date.now() + 72 * 3600_000);
+  checks.push({ id: 'expiry', ok: true, message: `Expires at ${expiresAt.toISOString().slice(0, 16).replace('T', ' ')} UTC if nobody decides` });
+
+  const pre: Preflight = { ok: checks.every((c) => !c.blocking || c.ok), environment: v.environment, expires_at: expiresAt.toISOString(), checks, items, eligible_approvers: approvers };
+  return { v, pre };
+}
+
+/** detail: GET /change-requests/:id, which alone carries reuse_warnings, and only for someone who may decide the request. */
+function withPerms(c: (typeof db.changeRequests)[number], detail = false) {
   const mine = c.maker.object_id === db.people.yigit.object_id;
   const p = perms();
   const canApprove = c.status === 'pending' && !mine && p.vault_approve;
   // Fingerprints go only to the maker and to whoever may decide, while the request is open.
   const open = c.status === 'pending' || c.status === 'approved' || c.status === 'applying';
   const show = open && (mine || canApprove);
+  const { reuse_warnings, ...rest } = c;
   return {
-    ...c,
+    ...rest,
+    ...(detail && canApprove && reuse_warnings?.length ? { reuse_warnings } : {}),
     items: show ? c.items : c.items.map((it) => ({ ...it, fingerprint: '' })),
     can_approve: canApprove,
     approve_disabled_reason: mine ? 'You opened this request. Another approver must decide.' : '',

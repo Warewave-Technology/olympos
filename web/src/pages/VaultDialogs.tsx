@@ -396,7 +396,7 @@ export function DeleteDestroyDialog({
                             <span className="muted">current, cannot be destroyed here</span>
                           ) : (
                             <>
-                              {v.keys !== undefined ? `${v.keys} keys` : 'all keys'}
+                              all keys
                               {v.version === newest && !selected.has(v.version) && <span className="muted"> · kept for rollback</span>}
                             </>
                           )}

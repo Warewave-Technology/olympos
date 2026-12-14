@@ -23,6 +23,8 @@ function v(id: string, cluster: string, service: string, ns: string, provider: V
     last_index_at: null,
     secrets: 0,
     drift: 0,
+    waiting: 0,
+    environment: { label: 'Production', tone: 'production', treated_as_production: true },
     last_error: '',
   };
 }

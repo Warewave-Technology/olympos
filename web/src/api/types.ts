@@ -634,6 +634,10 @@ export interface Vault {
   last_index_at: string | null;
   secrets: number;
   drift: number;
+  /** Open change requests (pending, approved or applying) on the vault. */
+  waiting: number;
+  /** From the cluster label env; Production and No env are treated as production. */
+  environment: Environment;
   last_error: string;
 }
 /** GET /vaults/search?q= result: a vault, or a secret path inside one. */
@@ -649,6 +653,7 @@ export interface VaultSearchHit {
   mount?: string;
   path?: string;
   keys?: number;
+  environment: Environment;
 }
 export interface VaultInspect {
   version: string;
@@ -663,14 +668,70 @@ export interface SecretSummary {
   updated_time: string | null;
   managed: boolean;
 }
+/** From the cluster label env (case-insensitive): prod/production, staging/stg, any other value, or missing = No env. */
+export interface Environment {
+  /** Production, Staging, the label with its first letter upper-cased, or No env. */
+  label: string;
+  tone: 'production' | 'staging' | 'other';
+  /** Production and No env are treated as production: changing a secret needs the confirmation. */
+  treated_as_production: boolean;
+}
+/** Who wrote a version of a secret. */
+export interface Writer {
+  /** olympos: through a change request; imported: it existed when the mount was first indexed; outside: written without Olympos. */
+  kind: 'olympos' | 'imported' | 'outside';
+  /** olympos only */
+  request_id?: string;
+  /** olympos only: the request's maker (absent when unknown) */
+  maker?: string;
+  /** olympos only: the request's approver (absent when unknown) */
+  approver?: string;
+}
+/** One secret of GET /vaults/{id}/secrets. */
+export interface SecretRow {
+  mount: string;
+  path: string;
+  /** Number of keys; their names are not listed. */
+  keys: number;
+  /** The current version. */
+  version: number;
+  changed_at: string | null;
+  written_by: Writer;
+  /** The first that applies: a request is open (waiting), an open drift finding, no change since the first index; else empty. */
+  status: 'waiting' | 'drift' | 'never_changed' | '';
+  open_request_id: string | null;
+}
+export interface SecretsCounts {
+  waiting: number;
+  drift: number;
+  not_changed_180d: number;
+}
+export interface SecretsPage {
+  items: SecretRow[];
+  /** Secrets that match every filter. */
+  total: number;
+  page: number;
+  per_page: number;
+  /** Over the vault, or the chosen mount; no other filter applies. */
+  counts: SecretsCounts;
+  /** Every folder that holds a secret, at any depth, with a trailing slash, without the mount; at most 500. */
+  folders: string[];
+  folders_truncated: boolean;
+}
+export interface KeyChange {
+  op: 'create' | 'replace' | 'delete';
+  key: string;
+}
 export interface SecretVersion {
   version: number;
   created_time: string;
   deletion_time: string;
   destroyed: boolean;
   by_olympos: boolean;
-  /** Optional (openapi extension): number of keys in that version. */
-  keys?: number;
+  state: 'kept' | 'soft_deleted' | 'destroyed';
+  written_by: Writer;
+  /** The key operations of the request that wrote the version, ordered by key; null when they are unknown. */
+  keys_changed: KeyChange[] | null;
 }
 export interface KeyInfo {
   key: string;
@@ -684,14 +745,20 @@ export interface SecretDetail {
   path: string;
   keys: string[];
   current_version: number;
+  /** Recorded at the mount's first index: the versions up to it were imported. */
+  baseline_version: number;
   updated_time: string | null;
   managed: boolean;
+  environment: Environment;
+  /** Who wrote current_version. */
+  written_by: Writer;
   versions: SecretVersion[];
+  /** Open change requests on this mount and path: 0 or 1. */
   pending_change_requests: number;
-  /** One entry per key, in the order of keys: the last version Olympos wrote the key in (null when none). */
-  key_info?: KeyInfo[];
-  /** Optional (openapi extension): who wrote the current version. */
-  updated_by_name?: string;
+  /** The open change request on the secret. */
+  open_request_id: string | null;
+  /** One entry per key, in the order of keys. Never a value. */
+  key_info: KeyInfo[];
 }
 export type ChangeOp = 'create' | 'replace' | 'delete' | 'destroy_history';
 export interface ChangeItemInput {
@@ -707,6 +774,10 @@ export interface ChangeRequestInput {
   vault_id: string;
   justification: string;
   items: ChangeItemInput[];
+  /** The maker confirms changing a production secret; required (true) when the environment is treated as production. */
+  production_confirmed?: boolean;
+  /** The maker acknowledges that a new value equals one they wrote on the same key before. */
+  reuse_acknowledged?: boolean;
 }
 export type CRStatus = 'pending' | 'approved' | 'applying' | 'applied' | 'rejected' | 'expired' | 'failed' | 'cancelled';
 export interface ChangeRequest {
@@ -725,7 +796,7 @@ export interface ChangeRequest {
   decision_comment: string;
   applied_at: string | null;
   failure: string;
-  /** apply_error | apply_unknown | conflict ('' unless failed). */
+  /** apply_error | apply_unknown | conflict | unverified ('' unless failed). */
   failure_code?: string;
   can_approve: boolean;
   approve_disabled_reason: string;
@@ -748,6 +819,63 @@ export interface ChangeRequest {
   }[];
   /** Optional (openapi extension): eligible approvers excluding the maker. */
   eligible_approvers?: number;
+  /** The request's one secret path. Empty for requests opened before v0.8 on several paths. */
+  mount: string;
+  path: string;
+  environment: Environment;
+  /** The maker confirmed changing a production secret (stored only when the environment is treated as production). */
+  production_confirmed: boolean;
+  /** GET /change-requests/{id} only, and only for a viewer who may decide the request: new values equal to one Olympos applied on the same key before. Never a fingerprint. */
+  reuse_warnings?: { key: string; version: number }[];
+}
+export type PreflightCheckId = 'base_version' | 'open_request' | 'eligible_approvers' | 'reuse' | 'expiry';
+export interface PreflightCheck {
+  id: PreflightCheckId;
+  ok: boolean;
+  /** base_version, open_request and eligible_approvers block; reuse is acknowledged instead; expiry is information. */
+  blocking?: boolean;
+  message: string;
+  /** base_version only */
+  current_version?: number;
+  /** base_version only, when the version moved: "maker → approver" or "outside Olympos". */
+  changed_by?: string;
+  /** open_request only, when another request is open. */
+  open_request_id?: string;
+}
+export interface PreflightItem {
+  key: string;
+  op: ChangeOp;
+  /** Fingerprint of the new value; empty for delete and destroy_history. */
+  fingerprint: string;
+  /** The caller wrote this value on this key before, through a request Olympos applied. */
+  reused: boolean;
+}
+/** POST /change-requests/preflight: the checks of a draft, nothing stored. */
+export interface Preflight {
+  /** Every blocking check passed. */
+  ok: boolean;
+  environment: Environment;
+  /** When the request would expire if nobody decides. */
+  expires_at: string;
+  /** In this order: base_version, open_request, eligible_approvers, reuse, expiry. */
+  checks: PreflightCheck[];
+  items: PreflightItem[];
+  /** Who could approve the request now, the maker excluded, sorted by name. */
+  eligible_approvers: { id: string; name: string }[];
+}
+export type ChangeRequestRefusalCode = 'path_locked' | 'base_version_moved' | 'no_eligible_approvers' | 'production_confirmation_required' | 'reuse_not_acknowledged' | 'rate_limited' | 'vault_unreachable';
+/** A coded refusal of a change request or of its checks (409, 422, 429, 503). */
+export interface ChangeRequestRefusal {
+  error: string;
+  code: ChangeRequestRefusalCode;
+  /** path_locked: the open request on this secret */
+  open_request_id?: string;
+  /** base_version_moved: the secret's current version (0 when it no longer exists) */
+  current_version?: number;
+  /** base_version_moved: who wrote current_version: "maker → approver" or "outside Olympos". */
+  changed_by?: string;
+  /** reuse_not_acknowledged: the keys whose new value is a reused one */
+  keys?: string[];
 }
 
 // ---------------------------------------------------- restores (docs/design/ui-restore.md)
@@ -1130,8 +1258,8 @@ export interface SecurityClusterSummary {
   sensitive_data?: number;
   sensitive_data_high?: number;
 }
-/** GET /security/secrets: opt-in Secret inventory (names and key names only). */
-export interface SecretRow {
+/** GET /security/secrets: one Kubernetes Secret of the opt-in inventory (names and key names only). Not the Vault secret row, see SecretRow. */
+export interface K8sSecretRow {
   cluster_id: string;
   cluster_name: string;
   namespace: string;
@@ -1148,7 +1276,7 @@ export interface SecretRow {
 }
 export interface SecretInventory {
   clusters: { cluster_id: string; cluster_name: string; enabled: boolean }[];
-  items: SecretRow[];
+  items: K8sSecretRow[];
   fix: string;
 }
 export interface AuditClusterRun {
