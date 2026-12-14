@@ -15,6 +15,7 @@ import { VaultsIndex } from './pages/vaults/VaultsIndex';
 import { VaultPage } from './pages/vaults/VaultPage';
 import { SecretPage } from './pages/vaults/SecretPage';
 import { ApprovalsPage } from './pages/Approvals';
+import { ApproveRequestPage } from './pages/ApproveRequest';
 import { AuditPage } from './pages/Audit';
 import { ActivityPage } from './pages/Activity';
 import { SecurityPage } from './pages/Security';
@@ -174,9 +175,13 @@ export const APPROVAL_VIEWS = ['waiting', 'mine', 'all'] as const;
 export const approvalsRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/approvals',
+  // cr: an old link to a change request, which opens /approvals/$crId instead; restore: the restore request shown
   validateSearch: opt((s) => ({ view: pick(s.view, APPROVAL_VIEWS), cr: str(s.cr), restore: str(s.restore) })),
   component: ApprovalsPage,
 });
+
+/** One change request (docs/design/vaults-v2-approve.html), the page notifications link to. */
+export const approveRoute = createRoute({ getParentRoute: () => appRoute, path: '/approvals/$crId', component: ApproveRequestPage });
 
 export const auditRoute = createRoute({
   getParentRoute: () => appRoute,
@@ -306,6 +311,7 @@ export const routeTree = rootRoute.addChildren([
     secretRoute,
     legacyVaultsRoute,
     approvalsRoute,
+    approveRoute,
     auditRoute,
     activityRoute,
     securityRoute,

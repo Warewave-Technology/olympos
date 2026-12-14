@@ -17,7 +17,7 @@ import { SpaLink } from '../../ui/SpaLink';
 import { crLabel } from '../../ui/status';
 import { TABLE_SIZES, useSetSearch, useTableUrlState } from '../../ui/tableState';
 import { writerLabel } from '../../ui/writer';
-import { requestHref, useVaultRequests } from './RequestsTab';
+import { RequestLink, useVaultRequests } from './RequestsTab';
 
 const DEFAULTS = { sort: 'changed', dir: 'desc' as const, size: 25 };
 const DAY = 86_400_000;
@@ -139,9 +139,9 @@ export function SecretsTab({ vault }: { vault: Vault }) {
       sortValue: (r) => r.status,
       cell: (r) =>
         r.status === 'waiting' && r.open_request_id ? (
-          <SpaLink href={requestHref(r.open_request_id)} style={{ textDecoration: 'none' }}>
+          <RequestLink id={r.open_request_id} style={{ textDecoration: 'none' }}>
             <Badge tone="warn">Waiting · {requestName(r.open_request_id)}</Badge>
-          </SpaLink>
+          </RequestLink>
         ) : r.status === 'waiting' ? (
           <Badge tone="warn">Waiting</Badge>
         ) : r.status === 'drift' ? (

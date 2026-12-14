@@ -7,10 +7,9 @@ import { shortDate } from '../lib/format';
 import { CheckIcon } from '../ui/icons';
 import { Badge, Drawer, Field, FormError, Modal, TypeToConfirm, aria, fieldError, useAction } from '../ui/kit';
 import { crLabel } from '../ui/status';
-import { SpaLink } from '../ui/SpaLink';
 import { VaultIdentity, vaultIdentityProps, vaultPath } from '../ui/vault';
 import { refetchesSecret, refusalMessage, refusalOf } from './vaults/refusals';
-import { requestHref } from './vaults/RequestsTab';
+import { RequestLink } from './vaults/RequestsTab';
 
 const KEY_RE = /^[A-Za-z0-9_.-]{1,128}$/;
 
@@ -62,7 +61,7 @@ function Submitted({ cr, vault, onClose }: { cr: ChangeRequest; vault: Vault; on
         </div>
       )}
       <div className="drawer-foot" style={{ marginTop: 0 }}>
-        <Link to="/approvals" search={{ view: 'mine', cr: cr.id }} className="btn">
+        <Link to="/approvals/$crId" params={{ crId: cr.id }} className="btn">
           Open request
         </Link>
         <button type="button" className="btn pri" onClick={onClose}>
@@ -227,7 +226,7 @@ function RequestError({ error }: { error: unknown }) {
       {r.code === 'path_locked' && r.open_request_id && (
         <>
           {' '}
-          <SpaLink href={requestHref(r.open_request_id)}>Open request</SpaLink>
+          <RequestLink id={r.open_request_id}>Open request</RequestLink>
         </>
       )}
     </div>
@@ -242,7 +241,7 @@ function SubmittedModal({ open, onClose, cr, vault }: { open: boolean; onClose: 
         <span className="mono">{crLabel(cr)}</span> for <span className="mono">{vaultPath({ cluster: vault.target.cluster_name, namespace: vault.target.namespace, service: vault.target.service })}</span> waits for a second person with <span className="mono">vault-approver</span>. Nothing changes in Vault until it is approved.
       </div>
       <div className="end">
-        <Link to="/approvals" search={{ view: 'mine', cr: cr.id }} className="btn">
+        <Link to="/approvals/$crId" params={{ crId: cr.id }} className="btn">
           Open request
         </Link>
         <button type="button" className="btn pri" onClick={onClose}>

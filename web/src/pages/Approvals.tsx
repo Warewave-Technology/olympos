@@ -1,17 +1,19 @@
-import { useState } from 'react';
-import { useNavigate } from '@tanstack/react-router';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+// Approvals: the change requests and restore requests that wait for a second person, in one list (waiting for me,
+// opened by me, all). A change request opens on its own page (/approvals/$crId); a restore request opens in the pane
+// beside the list.
+import { Link, Navigate, useNavigate } from '@tanstack/react-router';
+import { useQuery } from '@tanstack/react-query';
 import { api } from '../api/client';
 import type { ChangeRequest, ItemList, RestoreRequest, Vault } from '../api/types';
 import { useMe } from '../auth/me';
-import { approveControl, can, isSelf, rejectControl } from '../auth/permissions';
-import { dateTime, personName, relDateTime, shortId, timeLeft } from '../lib/format';
+import { can, isSelf } from '../auth/permissions';
+import { personName, timeLeft } from '../lib/format';
 import { approvalsRoute } from '../router';
-import { Badge, DetailPlaceholder, EmptyState, ErrorState, Field, FormError, Loading, aria, fieldError, useNow, useToast } from '../ui/kit';
+import { Badge, DetailPlaceholder, EmptyState, ErrorState, Loading, useNow } from '../ui/kit';
 import { RestoreStatusBadge, restoreEngineName } from '../ui/restore';
 import { RestoreDetail } from './RestoreDetail';
-import { CrStatusBadge, OpBadge, PageHead, crLabel, opLabel } from '../ui/status';
-import { VaultIdentity, vaultPath } from '../ui/vault';
+import { CrStatusBadge, PageHead, crLabel, opLabel } from '../ui/status';
+import { vaultPath } from '../ui/vault';
 
 /** The API names a change request's vault "namespace/service". */
 function serviceOf(cr: ChangeRequest): string {
@@ -71,18 +73,16 @@ export function ApprovalsPage() {
     ...(listQ.data?.items ?? []).map((cr) => ({ kind: 'vault' as const, id: cr.id, created_at: cr.created_at, cr })),
     ...(restoresQ.data?.items ?? []).map((rq) => ({ kind: 'restore' as const, id: rq.id, created_at: rq.created_at, rq })),
   ].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
-  const first = entries[0];
-  const selected: { kind: 'vault' | 'restore'; id: string } | undefined = search.restore
-    ? { kind: 'restore', id: search.restore }
-    : search.cr
-      ? { kind: 'vault', id: search.cr }
-      : first && { kind: first.kind, id: first.id };
+  // the pane shows a restore request: the one in the URL, else the newest
+  const selected = search.restore ?? entries.find((e) => e.kind === 'restore')?.id;
   const nsOf = useVaultNamespaces();
   const loading = listQ.isPending || restoresQ.isPending;
   const loaded = !loading && !listQ.isError && !restoresQ.isError;
 
   const views: { id: View; label: string }[] = [...(canApprove ? [{ id: 'waiting' as const, label: 'Waiting for me' }] : []), { id: 'mine', label: 'Opened by me' }, { id: 'all', label: 'All' }];
-  const pick = (e: Entry) => navigate({ search: (s) => ({ ...s, cr: e.kind === 'vault' ? e.id : undefined, restore: e.kind === 'restore' ? e.id : undefined }), replace: true });
+  const pick = (id: string) => navigate({ search: (s) => ({ ...s, cr: undefined, restore: id }), replace: true });
+  // an old link to a change request (?cr=) opens its page
+  if (search.cr) return <Navigate to="/approvals/$crId" params={{ crId: search.cr }} replace />;
 
   return (
     <>
@@ -109,12 +109,11 @@ export function ApprovalsPage() {
             </EmptyState>
           ) : (
             entries.map((e) => {
-              const current = selected?.kind === e.kind && selected.id === e.id;
               if (e.kind === 'restore') {
                 const rq = e.rq;
                 const mine = isSelf(me, rq.maker);
                 return (
-                  <button key={`r-${rq.id}`} type="button" className="li" aria-current={current} onClick={() => pick(e)}>
+                  <button key={`r-${rq.id}`} type="button" className="li" aria-current={selected === rq.id} onClick={() => pick(rq.id)}>
                     <div className="l1">
                       <span className="inline-sm">
                         <Badge tone="info">Restore</Badge>
@@ -138,7 +137,7 @@ export function ApprovalsPage() {
               const cr = e.cr;
               const mine = isSelf(me, cr.maker);
               return (
-                <button key={`v-${cr.id}`} type="button" className="li" aria-current={current} onClick={() => pick(e)}>
+                <Link key={`v-${cr.id}`} to="/approvals/$crId" params={{ crId: cr.id }} className="li">
                   <div className="l1">
                     <span className="inline-sm">
                       <Badge tone="mute">Vault</Badge>
@@ -149,314 +148,21 @@ export function ApprovalsPage() {
                   <div className="l2">{summary(cr)}</div>
                   <div className="l3 mono">{crVaultPath(cr, nsOf(cr))}</div>
                   <div className="l3">{mine && cr.status === 'pending' ? `Approve disabled: you are the maker · ${pathOf(cr)}` : `${personName(cr.maker)} · ${pathOf(cr)}`}</div>
-                </button>
+                </Link>
               );
             })
           )}
         </aside>
         <div className="split-detail">
           {selected ? (
-            selected.kind === 'restore' ? (
-              <RestoreDetail id={selected.id} key={`r-${selected.id}`} />
-            ) : (
-              <CrDetail id={selected.id} key={`v-${selected.id}`} />
-            )
+            <RestoreDetail id={selected} key={`r-${selected}`} />
           ) : (
-            <DetailPlaceholder title={loading ? 'Loading requests…' : view === 'waiting' ? 'Nothing to review right now' : 'No request selected'}>
-              {view === 'waiting'
-                ? 'When a request waits for you, it opens here: a vault change with its keys and value fingerprints, or a restore with its backup, target and databases, with Approve and Reject.'
-                : view === 'mine'
-                  ? 'Requests you open from Vaults or from a backup run show up in the list; pick one to follow it.'
-                  : 'Pick a request from the list to see what it changes and who decided.'}
+            <DetailPlaceholder title={loading ? 'Loading requests…' : view === 'waiting' && entries.length === 0 ? 'Nothing to review right now' : 'No restore request to show'}>
+              A vault change opens on its own page from the list, with its keys and value fingerprints. A restore request opens here, with its backup, target and databases.
             </DetailPlaceholder>
           )}
         </div>
       </div>
     </>
   );
-}
-
-function CrDetail({ id }: { id: string }) {
-  const me = useMe();
-  const qc = useQueryClient();
-  const toast = useToast();
-  const q = useQuery({
-    queryKey: ['change-requests', id],
-    queryFn: () => api.get<ChangeRequest>(`/change-requests/${id}`),
-    // 'applying' is settled within minutes (outcome recorded or reconciled).
-    refetchInterval: (query) => (query.state.data?.status === 'applying' ? 15_000 : false),
-  });
-  const nsOf = useVaultNamespaces();
-  const [comment, setComment] = useState('');
-  const [commentErr, setCommentErr] = useState<string | undefined>();
-  const done = (verb: string) => (cr: ChangeRequest) => {
-    setComment('');
-    qc.setQueryData(['change-requests', id], cr);
-    void qc.invalidateQueries({ queryKey: ['change-requests'] });
-    void qc.invalidateQueries({ queryKey: ['vault-secret'] });
-    if (cr.status === 'applying') {
-      toast(`${crLabel(cr)} approved. Olympos is still confirming the write with the vault; this page updates when it is settled.`, 'warn');
-      return;
-    }
-    toast(cr.status === 'failed' ? `Approved, but applying failed: ${cr.failure}` : `${crLabel(cr)} ${verb}.`, cr.status === 'failed' ? 'crit' : 'ok');
-  };
-  const approve = useMutation({ mutationFn: () => api.post<ChangeRequest>(`/change-requests/${id}/approve`, { comment }), onSuccess: done('approved and applied') });
-  const reject = useMutation({ mutationFn: () => api.post<ChangeRequest>(`/change-requests/${id}/reject`, { comment }), onSuccess: done('rejected') });
-  const cancel = useMutation({ mutationFn: () => api.post<ChangeRequest>(`/change-requests/${id}/cancel`), onSuccess: done('cancelled') });
-
-  if (q.isPending)
-    return (
-      <section className="card">
-        <Loading label="Loading change request…" />
-      </section>
-    );
-  if (q.isError)
-    return (
-      <section className="card">
-        <ErrorState what="this change request" error={q.error} onRetry={() => q.refetch()} />
-      </section>
-    );
-  const cr = q.data;
-  const ap = approveControl(me, cr);
-  const canReject = rejectControl(me, cr);
-  const err = approve.error ?? reject.error ?? cancel.error;
-  const busy = approve.isPending || reject.isPending || cancel.isPending;
-
-  return (
-    <>
-      <section className="card pad-lg" aria-labelledby="cr-t" style={{ gap: 20 }}>
-        <div className="card-title">
-          <div>
-            <div className="eyebrow">Change request</div>
-            <div className="inline">
-              <h2 id="cr-t" className="mono">
-                {crLabel(cr)}
-              </h2>
-              <CrStatusBadge cr={cr} />
-            </div>
-            <div className="muted" style={{ fontSize: 13, marginTop: 6 }}>
-              Opened by {personName(cr.maker)} · {relDateTime(cr.created_at)}
-              {cr.status === 'pending' ? ` · expires ${dateTime(cr.expires_at)}` : ''}
-            </div>
-          </div>
-        </div>
-
-        <dl className="dl narrow">
-          <dt>Vault</dt>
-          <dd>
-            <VaultIdentity cluster={cr.vault.cluster_name} namespace={nsOf(cr)} service={serviceOf(cr)} provider={cr.vault.provider} version={cr.vault.version} compact />
-          </dd>
-          <dt>Maker</dt>
-          <dd>
-            {personName(cr.maker)} <span className="mono muted">oid {shortId(cr.maker.object_id)}</span>
-          </dd>
-          <dt>Justification</dt>
-          <dd>{cr.justification || <span className="muted">—</span>}</dd>
-          {cr.checker && (
-            <>
-              <dt>Checker</dt>
-              <dd>
-                {personName(cr.checker)} <span className="mono muted">oid {shortId(cr.checker.object_id)}</span>
-                {cr.decided_at ? ` · ${dateTime(cr.decided_at)}` : ''}
-              </dd>
-            </>
-          )}
-          {cr.decision_comment && (
-            <>
-              <dt>Comment</dt>
-              <dd>{cr.decision_comment}</dd>
-            </>
-          )}
-          {cr.failure && (
-            <>
-              <dt>Failure</dt>
-              <dd className="ico-crit">{cr.failure}</dd>
-            </>
-          )}
-        </dl>
-
-        <div className="boxed tight table-wrap">
-          <table className="t">
-            <thead>
-              <tr>
-                <th>Path</th>
-                <th>Key</th>
-                <th>Operation</th>
-                <th>New value</th>
-                <th>Base version</th>
-              </tr>
-            </thead>
-            <tbody>
-              {cr.items.map((i) => (
-                <tr key={i.id}>
-                  <td className="mono wrap break">
-                    {i.mount}
-                    {i.path}
-                  </td>
-                  <td className="mono">{i.key ?? <span className="muted">all keys</span>}</td>
-                  <td>
-                    <OpBadge op={i.op} />
-                  </td>
-                  <td className="mono">
-                    {i.op === 'destroy_history' ? (
-                      <span className="ico-crit">versions {i.versions.map((v) => `v${v}`).join(', ')}</span>
-                    ) : i.op === 'delete' ? (
-                      <span className="muted">key removed</span>
-                    ) : i.fingerprint ? (
-                      <span aria-label={`HMAC fingerprint ${i.fingerprint}`}>{i.fingerprint}</span>
-                    ) : (
-                      <span className="muted">—</span>
-                    )}
-                  </td>
-                  <td className="mono">v{i.base_version} (cas check)</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-        <p className="muted small" style={{ margin: '-8px 0 0' }}>
-          Values are never shown. Fingerprints are shown to the maker and the approvers while the request is open; compare them with the maker over a separate channel if needed. If the secret changes before you approve, the apply fails and the request is closed.
-        </p>
-        {cr.items.some((i) => i.op === 'destroy_history') && <div className="note crit">This request permanently destroys whole versions, including every other key stored in them. It cannot be undone.</div>}
-
-        {(ap.visible || canReject || cr.can_cancel) && cr.status === 'pending' && (
-          <>
-            {(canReject || (ap.visible && ap.enabled)) && (
-              <Field label="Comment (required to reject)" htmlFor="cr-comment" error={commentErr ?? fieldError(reject.error, 'comment')}>
-                <textarea
-                  className="in"
-                  rows={2}
-                  {...aria('cr-comment', commentErr ?? fieldError(reject.error, 'comment'))}
-                  value={comment}
-                  onChange={(e) => {
-                    setComment(e.target.value);
-                    setCommentErr(undefined);
-                  }}
-                  placeholder="Optional note for the audit trail"
-                />
-              </Field>
-            )}
-            <FormError error={err && !fieldError(err, 'comment') ? err : null} />
-            <div className="end" style={{ alignItems: 'center' }}>
-              {ap.visible && !ap.enabled && (
-                <span className="muted small" id="approve-why">
-                  {ap.reason}
-                </span>
-              )}
-              {cr.can_cancel && (
-                <button type="button" className="btn" onClick={() => cancel.mutate()} disabled={busy}>
-                  Withdraw request
-                </button>
-              )}
-              {canReject && (
-                <button
-                  type="button"
-                  className="btn rej"
-                  disabled={busy}
-                  onClick={() => {
-                    if (!comment.trim()) {
-                      setCommentErr('Explain why you reject the request.');
-                      return;
-                    }
-                    reject.mutate();
-                  }}
-                >
-                  Reject
-                </button>
-              )}
-              {ap.visible && (
-                <button type="button" className="btn pri" disabled={!ap.enabled || busy} aria-describedby={!ap.enabled ? 'approve-why' : undefined} onClick={() => approve.mutate()}>
-                  {approve.isPending ? 'Applying…' : 'Approve & apply'}
-                </button>
-              )}
-            </div>
-          </>
-        )}
-      </section>
-
-      <section className="card pad" aria-labelledby="trail-t">
-        <h2 id="trail-t" className="title">
-          Trail
-        </h2>
-        {cr.events.length === 0 ? (
-          <p className="muted small">No events recorded.</p>
-        ) : (
-          <ol className="trail">
-            {cr.events.map((e, i) => (
-              <li className="tl" key={i}>
-                <span
-                  className={`dot ${e.kind === 'applied' || e.kind === 'approved' ? 'ok' : e.kind === 'rejected' || e.kind === 'failed' ? 'crit' : e.kind === 'expired' || e.kind === 'cancelled' ? 'muted' : ''}`}
-                  aria-hidden="true"
-                />
-                <div>
-                  <div>{eventText(e)}</div>
-                  <div className="muted mono small" style={{ marginTop: 2 }}>
-                    {dateTime(e.at)}
-                    {eventDetail(e) ? ` · ${eventDetail(e)}` : ''}
-                  </div>
-                </div>
-              </li>
-            ))}
-            {cr.status === 'pending' && (
-              <li className="tl">
-                <span className="dot orange" aria-hidden="true" />
-                <div>
-                  <div>Waiting for an approver other than the maker</div>
-                  <div className="muted mono small" style={{ marginTop: 2 }}>
-                    {cr.eligible_approvers !== undefined ? `eligible: ${cr.eligible_approvers} people with vault-approver` : 'needs vault-approver in scope of the vault’s cluster'}
-                  </div>
-                </div>
-              </li>
-            )}
-          </ol>
-        )}
-      </section>
-    </>
-  );
-}
-
-function eventText(e: ChangeRequest['events'][number]) {
-  const who = <b>{e.actor_name}</b>;
-  switch (e.kind) {
-    case 'opened':
-      return <>Opened by {who}</>;
-    case 'approved':
-      return <>Approved by {who}</>;
-    case 'rejected':
-      return <>Rejected by {who}</>;
-    case 'applying':
-      return <>Writing to the vault</>;
-    case 'applied':
-      return e.details?.reconciled ? <>Applied to Vault (confirmed from the vault metadata)</> : <>Applied to Vault</>;
-    case 'failed':
-      return <>Apply failed</>;
-    case 'expired':
-      return <>Expired without a decision</>;
-    case 'cancelled':
-      return <>Withdrawn by {who}</>;
-    case 'notified':
-      return (
-        <>
-          Slack notice sent to <b>{String(e.details?.channel ?? 'the routed channel')}</b>
-        </>
-      );
-    default:
-      return (
-        <>
-          {e.kind} · {who}
-        </>
-      );
-  }
-}
-
-function eventDetail(e: ChangeRequest['events'][number]): string {
-  const d = e.details ?? {};
-  if (e.kind === 'opened' && d.sealed_with) return `value sealed with ${String(d.sealed_with)}`;
-  if (e.kind === 'opened') return 'value sealed with the Key Vault key';
-  if (e.kind === 'notified') return 'link only, no approve button';
-  if (e.kind === 'applied' && d.version) return `new version v${String(d.version)}`;
-  if ((e.kind === 'approved' || e.kind === 'rejected') && d.comment) return `“${String(d.comment)}”`;
-  if (e.kind === 'failed' && d.failure) return String(d.failure);
-  if (e.kind === 'failed' && d.error) return String(d.error);
-  return '';
 }

@@ -1,17 +1,23 @@
 // The Requests tab of a vault: its change requests (GET /change-requests?vault_id=), newest first, each linking to
 // /approvals/$id. useVaultRequests is shared with the Secrets tab, which names a waiting secret's request by its number.
-import { useRouter } from '@tanstack/react-router';
+import type { CSSProperties, ReactNode } from 'react';
+import { Link, useNavigate } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../../api/client';
 import type { ChangeRequest, ItemList, Vault } from '../../api/types';
 import { dateTime, personName } from '../../lib/format';
 import { DataTable, type Column } from '../../ui/DataTable';
 import { EmptyState } from '../../ui/kit';
-import { SpaLink } from '../../ui/SpaLink';
 import { CrStatusBadge, crLabel } from '../../ui/status';
 
-/** Where a change request is reviewed. */
-export const requestHref = (id: string) => `/approvals/${encodeURIComponent(id)}`;
+/** A link to the page of a change request (/approvals/$crId), where it is reviewed. */
+export function RequestLink({ id, className, style, children }: { id: string; className?: string; style?: CSSProperties; children: ReactNode }) {
+  return (
+    <Link to="/approvals/$crId" params={{ crId: id }} className={className} style={style}>
+      {children}
+    </Link>
+  );
+}
 
 export function useVaultRequests(vaultId: string) {
   return useQuery({
@@ -21,14 +27,14 @@ export function useVaultRequests(vaultId: string) {
 }
 
 /** The request's one secret path; requests from before v0.8 may span several. */
-function secretOf(cr: ChangeRequest): string {
+export function secretOf(cr: ChangeRequest): string {
   if (cr.path) return `${cr.mount}${cr.path}`;
   const paths = [...new Set(cr.items.map((i) => `${i.mount}${i.path}`))];
   return paths.length === 1 ? paths[0] : `${paths.length} paths`;
 }
 
 export function RequestsTab({ vault }: { vault: Vault }) {
-  const router = useRouter();
+  const navigate = useNavigate();
   const q = useVaultRequests(vault.id);
   const columns: Column<ChangeRequest>[] = [
     {
@@ -36,9 +42,9 @@ export function RequestsTab({ vault }: { vault: Vault }) {
       header: 'Request',
       sortValue: (cr) => crLabel(cr),
       cell: (cr) => (
-        <SpaLink href={requestHref(cr.id)} className="mono">
+        <RequestLink id={cr.id} className="mono">
           {crLabel(cr)}
-        </SpaLink>
+        </RequestLink>
       ),
     },
     { id: 'secret', header: 'Secret', className: 'mono', sortValue: secretOf, cell: secretOf },
@@ -58,7 +64,7 @@ export function RequestsTab({ vault }: { vault: Vault }) {
         columns={columns}
         rowKey={(cr) => cr.id}
         initialSort={{ id: 'opened', dir: 'desc' }}
-        onRowClick={(cr) => router.history.push(requestHref(cr.id))}
+        onRowClick={(cr) => void navigate({ to: '/approvals/$crId', params: { crId: cr.id } })}
         rowLabel={(cr) => `Open ${crLabel(cr)}`}
         empty={<EmptyState title="No change requests yet">A request appears here when someone changes a secret of this vault. It waits for a second person to approve it.</EmptyState>}
       />

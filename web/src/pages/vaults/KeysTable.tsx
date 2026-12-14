@@ -8,10 +8,9 @@ import { secretRoute, type KEY_CHANGED } from '../../router';
 import { DataTable, useDebounced, type Column } from '../../ui/DataTable';
 import { EmptyState, SecretValue } from '../../ui/kit';
 import { Select, type SelectOption } from '../../ui/Select';
-import { SpaLink } from '../../ui/SpaLink';
 import { TABLE_SIZES, useSetSearch, useTableUrlState } from '../../ui/tableState';
 import { writerLabel } from '../../ui/writer';
-import { requestHref } from './RequestsTab';
+import { RequestLink } from './RequestsTab';
 import { ColumnChooser, toggled } from './SecretsTab';
 
 const DAY = 86_400_000;
@@ -99,7 +98,7 @@ export function KeysTable({ secret, requestName }: { secret: SecretDetail; reque
       sortValue: requestText,
       cell: (r) =>
         r.request_id ? (
-          <SpaLink href={requestHref(r.request_id)}>{requestName(r.request_id)}</SpaLink>
+          <RequestLink id={r.request_id}>{requestName(r.request_id)}</RequestLink>
         ) : r.source === 'olympos' ? (
           '—'
         ) : (

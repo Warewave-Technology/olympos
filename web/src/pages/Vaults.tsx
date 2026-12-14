@@ -544,7 +544,7 @@ function SecretPanel({
                         <td className="mono">{info?.changed_at ? `v${info.version ?? d.current_version} · ${shortDate(info.changed_at)}` : `v${info?.version ?? d.current_version}`}</td>
                         <td>
                           {info?.request_id ? (
-                            <Link to="/approvals" search={{ view: 'all', cr: info.request_id }} className="mono">
+                            <Link to="/approvals/$crId" params={{ crId: info.request_id }} className="mono">
                               view
                             </Link>
                           ) : (

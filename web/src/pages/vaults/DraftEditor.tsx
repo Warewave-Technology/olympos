@@ -15,6 +15,7 @@ import { TABLE_SIZES, useSetSearch, useTableUrlState } from '../../ui/tableState
 import { blocks, changed, draftChecks, othersOf, sameRow, sentValue, validPath, type Check, type DraftRow } from './draft';
 import { useScrubOnPageHide } from './useDraftGuards';
 import { UrlFilterInput } from './KeysTable';
+import { CHANGE_OPS } from './ReviewStep';
 import { ProviderBadge, vaultWhere } from './VaultPage';
 
 export interface DraftEditorProps {
@@ -39,7 +40,6 @@ export interface DraftEditorProps {
 }
 
 const DEFAULTS = { sort: 'key', dir: 'asc' as const, size: 25 };
-const OP_SIGN = { create: '+', replace: '~', delete: '−' } as const;
 const OP_CLASS = { create: 'add', replace: 'rep', delete: 'del' } as const;
 const OP_NAME = { create: 'Added', replace: 'Replaced', delete: 'Removed' } as const;
 const changes = (n: number) => (n === 1 ? '1 change' : `${n} changes`);
@@ -277,7 +277,7 @@ function ChangeRow({ row, others, focus, onChange, onUndo }: { row: DraftRow; ot
   return (
     <li className={`krow ${OP_CLASS[op]}`}>
       <span className="op" title={OP_NAME[op]}>
-        <span aria-hidden="true">{OP_SIGN[op]}</span>
+        <span aria-hidden="true">{CHANGE_OPS[op]?.sign}</span>
         <span className="sr-only">{OP_NAME[op]}</span>
       </span>
       {op === 'create' ? (

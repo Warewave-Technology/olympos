@@ -12,10 +12,9 @@ import { plural } from '../../lib/format';
 import { EnvBadge, envTone } from '../../ui/EnvBadge';
 import { CheckIcon } from '../../ui/icons';
 import { Badge, FormError, Loading, useAction, type Tone } from '../../ui/kit';
-import { SpaLink } from '../../ui/SpaLink';
 import { changed, toItems, type DraftRow } from './draft';
 import { refetchesSecret, refusalAction, refusalMessage, refusalOf } from './refusals';
-import { requestHref } from './RequestsTab';
+import { RequestLink } from './RequestsTab';
 import { ProviderBadge, vaultKey, vaultWhere } from './VaultPage';
 
 /** What the submitted step shows once the request is open: never a value. */
@@ -203,7 +202,7 @@ function detail(c: PreflightCheck, pre: Preflight, vault: Vault, reuseOk: boolea
       return c.ok ? 'Nobody changed it since you opened the draft.' : null;
     case 'open_request':
       if (c.ok) return 'One request per secret at a time, so approvals never collide.';
-      return c.open_request_id ? <SpaLink href={requestHref(c.open_request_id)}>Open request</SpaLink> : null;
+      return c.open_request_id ? <RequestLink id={c.open_request_id}>Open request</RequestLink> : null;
     case 'eligible_approvers':
       return c.ok ? `${pre.eligible_approvers.map((a) => a.name).join(', ')} · vault-approver on ${vault.target.cluster_name}. You cannot approve your own request.` : null;
     case 'reuse':
@@ -263,7 +262,7 @@ function SendError({ error }: { error: unknown }) {
       {refusalAction(r) === 'open_request' && r.open_request_id && (
         <>
           {' '}
-          <SpaLink href={requestHref(r.open_request_id)}>Open request</SpaLink>
+          <RequestLink id={r.open_request_id}>Open request</RequestLink>
         </>
       )}
     </div>
@@ -277,10 +276,12 @@ export interface DiffItem {
   fingerprint: string | undefined;
 }
 
-const OP: Partial<Record<ChangeOp, { sign: string; tone: Tone; change: string }>> = {
+/** How a key change reads in a diff: its sign, tone and word (the review, the submitted banner and the approve page). */
+export const CHANGE_OPS: Partial<Record<ChangeOp, { sign: string; tone: Tone; change: string }>> = {
   replace: { sign: '~', tone: 'warn', change: 'Replace' },
   create: { sign: '+', tone: 'ok', change: 'Add' },
   delete: { sign: '−', tone: 'crit', change: 'Remove' },
+  destroy_history: { sign: '×', tone: 'crit', change: 'Destroy' },
 };
 
 /** The request's changes: op, key, change, new value fingerprint, then the keys it leaves alone. */
@@ -298,7 +299,7 @@ export function DiffTable({ items, unchanged, label }: { items: DiffItem[]; unch
         </thead>
         <tbody>
           {items.map((it) => {
-            const op = OP[it.op];
+            const op = CHANGE_OPS[it.op];
             return (
               <tr key={`${it.op} ${it.key}`}>
                 <td>

@@ -9,13 +9,10 @@ import type { ChangeRequest, Vault } from '../../api/types';
 import { ago, dateTime } from '../../lib/format';
 import { IconCheck, IconWarn } from '../../ui/icons';
 import { CopyButton, FormError, useAction, useNow } from '../../ui/kit';
-import { SpaLink } from '../../ui/SpaLink';
 import { crLabel } from '../../ui/status';
-import { requestHref } from './RequestsTab';
-import { DiffTable, type Sent } from './ReviewStep';
+import { RequestLink } from './RequestsTab';
+import { CHANGE_OPS, DiffTable, type Sent } from './ReviewStep';
 import { vaultKey } from './VaultPage';
-
-const SIGN = { create: '+', replace: '~', delete: '−' } as Record<string, string>;
 
 /** "A", "A and B", "A, B and C". */
 const names = (xs: string[]) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
@@ -30,7 +27,7 @@ export function SubmittedBanner({ vault, sent, onWithdrawn }: { vault: Vault; se
   const when = now - sent.sentAt < 60_000 ? 'just now' : ago(new Date(sent.sentAt).toISOString(), now);
   const copyText = sent.items
     .filter((i) => i.fingerprint)
-    .map((i) => `${SIGN[i.op] ?? i.op} ${i.key}  ${i.fingerprint}`)
+    .map((i) => `${CHANGE_OPS[i.op]?.sign ?? i.op} ${i.key}  ${i.fingerprint}`)
     .join('\n');
 
   const onWithdraw = async () => {
@@ -69,9 +66,9 @@ export function SubmittedBanner({ vault, sent, onWithdrawn }: { vault: Vault; se
           </div>
         </div>
         <div className="inline">
-          <SpaLink href={requestHref(cr.id)} className="btn">
+          <RequestLink id={cr.id} className="btn">
             Open request
-          </SpaLink>
+          </RequestLink>
           <button type="button" className="btn danger" disabled={withdraw.pending} onClick={() => void onWithdraw()}>
             {withdraw.pending ? 'Withdrawing…' : 'Withdraw'}
           </button>

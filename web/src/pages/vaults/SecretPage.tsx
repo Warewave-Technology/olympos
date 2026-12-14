@@ -14,14 +14,13 @@ import { plural, shortDate } from '../../lib/format';
 import { secretRoute } from '../../router';
 import { EnvBadge } from '../../ui/EnvBadge';
 import { EmptyState, ErrorState, Loading } from '../../ui/kit';
-import { SpaLink } from '../../ui/SpaLink';
 import { crLabel } from '../../ui/status';
 import { writerLabel } from '../../ui/writer';
 import { DestroyVersionsDialog } from '../VaultDialogs';
 import { holdsWork, validPath, type DraftRow } from './draft';
 import { DraftEditor } from './DraftEditor';
 import { KeysTable } from './KeysTable';
-import { requestHref, useVaultRequests } from './RequestsTab';
+import { RequestLink, useVaultRequests } from './RequestsTab';
 import { ReviewStep, type Sent } from './ReviewStep';
 import { SubmittedBanner } from './SubmittedBanner';
 import { useDraftGuards } from './useDraftGuards';
@@ -128,9 +127,9 @@ function Secret({ vault, mount, path }: { vault: Vault; mount: string; path: str
   const locked = s.open_request_id;
   const w = s.written_by;
   const lock = locked ? (
-    <SpaLink href={requestHref(locked)} className="small">
+    <RequestLink id={locked} className="small">
       {`${requestName(locked)} is waiting for approval`}
-    </SpaLink>
+    </RequestLink>
   ) : null;
 
   if (step === 'edit' && base)
@@ -225,9 +224,9 @@ function Secret({ vault, mount, path }: { vault: Vault; mount: string; path: str
           {w.kind === 'olympos' && w.request_id ? (
             <>
               {' by '}
-              <SpaLink href={requestHref(w.request_id)} className="mono">
+              <RequestLink id={w.request_id} className="mono">
                 {requestName(w.request_id)}
-              </SpaLink>
+              </RequestLink>
               {w.maker ? ` (${writerLabel(w)})` : ''}
             </>
           ) : w.kind === 'olympos' ? (

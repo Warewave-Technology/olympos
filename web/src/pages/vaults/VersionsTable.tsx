@@ -8,11 +8,11 @@ import { secretRoute, type VERSION_STATES } from '../../router';
 import { DataTable, type Column } from '../../ui/DataTable';
 import { Badge, EmptyState, type Tone } from '../../ui/kit';
 import { Select, type SelectOption } from '../../ui/Select';
-import { SpaLink } from '../../ui/SpaLink';
 import { TABLE_SIZES, useSetSearch, useTableUrlState } from '../../ui/tableState';
 import { writerLabel } from '../../ui/writer';
 import { UrlFilterInput } from './KeysTable';
-import { requestHref } from './RequestsTab';
+import { RequestLink } from './RequestsTab';
+import { CHANGE_OPS } from './ReviewStep';
 
 const DEFAULTS = { sort: 'version', dir: 'desc' as const, size: 25 };
 type State = (typeof VERSION_STATES)[number];
@@ -23,10 +23,10 @@ const STATE: Record<State, { label: string; tone: Tone }> = {
 };
 // (not VERSION_STATES: the router imports this module, so its values are not ready at load time)
 const STATE_OPTIONS: SelectOption<State | ''>[] = [{ value: '', label: 'any' }, ...(Object.keys(STATE) as State[]).map((s) => ({ value: s, label: STATE[s].label }))];
-const OP: Record<KeyChange['op'], string> = { replace: '~', create: '+', delete: '−' };
+const sign = (op: KeyChange['op']) => CHANGE_OPS[op]?.sign ?? op;
 
 /** "~ db_password", "+ webhook_url  − legacy_token", or unknown when Olympos did not write the version. */
-const keysChangedText = (k: KeyChange[] | null) => (k === null ? 'unknown' : k.map((c) => `${OP[c.op]} ${c.key}`).join('  '));
+const keysChangedText = (k: KeyChange[] | null) => (k === null ? 'unknown' : k.map((c) => `${sign(c.op)} ${c.key}`).join('  '));
 
 export function VersionsTable({ versions, current, requestName, action }: { versions: SecretVersion[]; current: number; requestName: (id: string) => string; action?: ReactNode }) {
   const search = secretRoute.useSearch();
@@ -67,7 +67,7 @@ export function VersionsTable({ versions, current, requestName, action }: { vers
       header: 'Request',
       className: 'mono',
       sortValue: requestOf,
-      cell: (v) => (v.written_by.request_id ? <SpaLink href={requestHref(v.written_by.request_id)}>{requestName(v.written_by.request_id)}</SpaLink> : '—'),
+      cell: (v) => (v.written_by.request_id ? <RequestLink id={v.written_by.request_id}>{requestName(v.written_by.request_id)}</RequestLink> : '—'),
     },
     {
       id: 'writer',
@@ -90,7 +90,7 @@ export function VersionsTable({ versions, current, requestName, action }: { vers
             <span key={`${c.op}${c.key}`}>
               {i > 0 && ' '}
               <span style={i > 0 ? { marginLeft: '1ch' } : undefined}>
-                {OP[c.op]} {c.key}
+                {sign(c.op)} {c.key}
               </span>
             </span>
           ))

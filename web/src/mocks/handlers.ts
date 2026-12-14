@@ -1919,7 +1919,8 @@ function withPerms(c: (typeof db.changeRequests)[number], detail = false) {
     ...(detail && canApprove && reuse_warnings?.length ? { reuse_warnings } : {}),
     items: show ? c.items : c.items.map((it) => ({ ...it, fingerprint: '' })),
     can_approve: canApprove,
-    approve_disabled_reason: mine ? 'You opened this request. Another approver must decide.' : '',
+    // the server's reasons, in its order: the state, then the maker, then the role
+    approve_disabled_reason: canApprove ? '' : c.status !== 'pending' ? `This request is ${c.status}` : mine ? 'You opened this request. Another approver must decide.' : 'Your role does not allow approving change requests on this vault',
     can_cancel: mine && c.status === 'pending',
   };
 }
