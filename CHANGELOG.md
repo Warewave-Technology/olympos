@@ -27,6 +27,12 @@ security-model list).
   ([Restore › A native backup](docs/restore.md#a-native-backup)).
 
 ### Fixed
+- A native ClickHouse backup could fail with *upload data/…: upload …: context canceled* when ClickHouse closed a
+  PUT's connection after sending its whole body and before Olympos answered (its own S3 request timeout, then a
+  retry; its BACKUP ending): the endpoint took the cut upload for a failed destination, detached it and stopped
+  the run. Such an object is now dropped, the run goes on, and the PUT ClickHouse sends again stores it. When a
+  run does stop because no destination took an object, the server log keeps what the target's backup said. Since
+  v0.4.0.
 - A restore test of a native ClickHouse backup that holds a `Replicated` database always failed with *the backup
   cannot be restored on the test server: a native restore cannot create these databases …*. A test now restores
   as in the backup, as a disaster recovery would, onto its server's own Keeper.
