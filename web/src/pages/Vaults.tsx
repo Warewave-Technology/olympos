@@ -7,6 +7,7 @@ import { useCan } from '../auth/me';
 import { ago, age, engineLabel, plural, shortDate } from '../lib/format';
 import { formatLabels } from '../lib/labels';
 import { useSearch } from '@tanstack/react-router';
+import { Highlight } from '../ui/Highlight';
 import { useDebounced } from '../ui/DataTable';
 import { IconChevronDown, IconSearch } from '../ui/icons';
 import { Badge, EmptyState, ErrorState, Loading, QueryView, SecretValue, Spinner, useToast } from '../ui/kit';
@@ -62,20 +63,6 @@ export function groupByCluster(list: Vault[]): VaultGroup[] {
     m.set(v.target.cluster_id, g);
   }
   return [...m.values()].sort((a, b) => a.clusterName.localeCompare(b.clusterName)).map((g) => ({ ...g, vaults: g.vaults.sort((a, b) => a.target.service.localeCompare(b.target.service)) }));
-}
-
-function Highlight({ text, q }: { text: string; q: string }) {
-  const w = q.trim().toLowerCase().split(/\s+/).filter(Boolean)[0];
-  if (!w) return <>{text}</>;
-  const i = text.toLowerCase().indexOf(w);
-  if (i < 0) return <>{text}</>;
-  return (
-    <>
-      {text.slice(0, i)}
-      <mark>{text.slice(i, i + w.length)}</mark>
-      {text.slice(i + w.length)}
-    </>
-  );
 }
 
 export function VaultsPage() {

@@ -6,6 +6,7 @@ import type { ItemList, Vault, VaultSearchHit } from '../../api/types';
 import { age, plural } from '../../lib/format';
 import { DataTable, useDebounced, type Column } from '../../ui/DataTable';
 import { EnvBadge } from '../../ui/EnvBadge';
+import { Highlight } from '../../ui/Highlight';
 import { IconSearch } from '../../ui/icons';
 import { Badge, EmptyState, Loading } from '../../ui/kit';
 import { PageHead } from '../../ui/status';
@@ -144,8 +145,11 @@ export function VaultsIndex() {
               }}
               autoComplete="off"
               spellCheck={false}
-              style={{ paddingLeft: 32 }}
+              style={{ paddingLeft: 32, paddingRight: 40 }}
             />
+            <span className="kbd-hint" aria-hidden="true">
+              /
+            </span>
             <IconSearch className="ico-muted" style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none' }} />
           </div>
         }
@@ -168,11 +172,13 @@ export function VaultsIndex() {
           {searchQ.isError && <p className="muted">The search failed. Try again.</p>}
           {searchQ.data && hits.length === 0 && <p className="muted">No secret path matches {dq}.</p>}
           {hits.length > 0 && (
-            <ul className="stack-xs" aria-label="Search results" style={{ listStyle: 'none', margin: 0, padding: 0 }}>
+            <ul className="stack-xs hit-list" aria-label="Search results" style={{ listStyle: 'none', margin: 0, padding: 0 }}>
               {hits.map((h) => (
                 <li key={`${h.vault_id}${h.mount}${h.path}`}>
-                  <SpaLink href={secretLink(h)} style={{ display: 'flex', justifyContent: 'space-between', gap: 12, padding: '9px 10px', borderRadius: 6, textDecoration: 'none' }}>
-                    <span className="mono">{h.mount}{h.path}</span>
+                  <SpaLink href={secretLink(h)}>
+                    <span className="mono path">
+                      <Highlight text={`${h.mount ?? ''}${h.path ?? ''}`} q={dq} />
+                    </span>
                     <span style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
                       <EnvBadge environment={h.environment} />
                       <span className="mono muted">

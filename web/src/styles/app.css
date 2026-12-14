@@ -1041,6 +1041,42 @@ mark {
   border-radius: 2px;
   padding: 0 1px;
 }
+mark.hl {
+  background: none;
+  color: var(--accent);
+  font-weight: 500;
+  padding: 0;
+}
+/* vaults index: search box key hint and result rows (docs/design/vaults-v2-index.html) */
+.kbd-hint {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-family: var(--mono, 'JetBrains Mono', monospace);
+  font-size: 11px;
+  color: var(--fg-muted);
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  padding: 1px 6px;
+  pointer-events: none;
+}
+.hit-list a {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 10px;
+  border-radius: 6px;
+  text-decoration: none;
+  color: var(--fg);
+}
+.hit-list a:hover,
+.hit-list a:focus-visible {
+  background: var(--bg-hover);
+}
+.hit-list .path {
+  color: var(--fg-strong);
+}
 
 /* ------------------------------------------------------------ badges / chips */
 .badge {

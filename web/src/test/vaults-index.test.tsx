@@ -20,6 +20,11 @@ describe('the vaults index', () => {
     expect(screen.getByRole('button', { name: /^Production · \d+$/ })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /^Needs attention · \d+$/ })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /^Has waiting requests · \d+$/ })).toBeInTheDocument();
+    expect(within(table).getAllByText(/^\d+ waiting$/).length).toBeGreaterThan(0);
+    expect(within(table).getAllByText(/^\d+ outside Olympos$/).length).toBeGreaterThan(0);
+    expect(within(table).getAllByText('Cannot index').length).toBeGreaterThan(0);
+    expect(within(table).getAllByText('Not configured').length).toBeGreaterThan(0);
+    expect(screen.getByText('/')).toBeInTheDocument();
     expect(screen.getByText(/A cluster without the label shows/)).toBeInTheDocument();
   });
 
@@ -54,6 +59,9 @@ describe('the vaults index', () => {
     expect(within(items[0]).getByText('Production')).toBeInTheDocument();
     expect(within(items[1]).getByText('Staging')).toBeInTheDocument();
     expect(items[0]).toHaveTextContent(/payments/);
+    const mark = items[0].querySelector('mark.hl');
+    expect(mark?.textContent).toBe('pay');
+    expect(items[0].querySelector('.path')?.textContent).toMatch(/payments$/);
     expect(items[0]).toHaveTextContent(/ › .* · \d+ keys/);
   });
 
