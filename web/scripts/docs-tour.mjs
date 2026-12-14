@@ -211,19 +211,15 @@ const stages = {
     await page.waitForURL(/\/backups(?!\/new)/, { timeout: 30_000 });
   },
 
-  // Vault: configure with a root token (used once), then a change request.
+  // Vault: configure lab/vault from its Connection tab with a root token (used once), then its Secrets tab.
   async vault() {
     const page = await signIn('admin');
-    await page.goto(`${URL}/vaults`);
-    await page.getByText('vault', { exact: true }).first().waitFor({ timeout: 60_000 });
-    await labVault(page).click(); // not restore-vault, the new Vault in the same namespace
-    await page.getByText('lab/lab/vault').first().waitFor();
-    await shot(page, 'start-13-vaults');
-    await page
-      .locator('main')
-      .getByRole('button', { name: /^Configure/ })
-      .first()
-      .click();
+    await openLabVault(page);
+    // Not configured yet, so the vault opens on its Connection tab. Name the tab in the URL: once the vault is
+    // configured its default tab becomes Secrets, and the dialog would close before it says Configured.
+    await page.goto(`${page.url().split('?')[0]}?tab=connection`);
+    await page.getByRole('heading', { name: 'Not configured yet' }).waitFor();
+    await page.locator('main').getByRole('button', { name: 'Configure', exact: true }).click();
     const dlg = page.getByRole('dialog');
     await dlg.getByLabel(/Root token/).fill(vaultToken('lab/vault'));
     await dlg.getByRole('button', { name: 'List KV mounts' }).click();
@@ -234,11 +230,16 @@ const stages = {
     await dlg.getByRole('button', { name: 'Configure', exact: true }).click();
     await dlg.getByText('Configured', { exact: true }).waitFor({ timeout: 120_000 });
     await shot(page, 'start-15-vault-configured', dlg);
-    await page.keyboard.press('Escape');
-    await page.goto(`${URL}/vaults`);
-    await labVault(page).click();
-    await page.waitForTimeout(2000);
-    await dump(page, 'vault configured');
+    await dlg.getByRole('button', { name: 'Done' }).click();
+    await dlg.waitFor({ state: 'detached' });
+    // The first index runs right after Configure: reload the Secrets tab until it lists the lab's secrets.
+    await waitFor(page, 'the first index of lab/vault', 120_000, async () => {
+      await page.reload();
+      await page.getByRole('link', { name: /^Secrets · / }).click();
+      return page.getByRole('row', { name: 'Open secret/shop/payments', exact: true }).isVisible();
+    });
+    await dump(page, 'secrets tab');
+    await shot(page, 'start-13-vaults');
   },
 
   // A second person who may approve Vault changes on env=lab clusters.
@@ -262,67 +263,78 @@ const stages = {
     await shot(page, 'settings-access');
   },
 
-  // Maker: request a new value for one key. Values never show, only keys.
+  // Maker: one request that replaces db_password and adds a key, reviewed and sent. Values never show, only keys.
   async change() {
     const page = await signIn('admin');
-    await page.goto(`${URL}/vaults`);
-    await labVault(page).click();
-    await page.getByRole('button', { name: 'Replace db_password' }).click();
-    const dlg = page.getByRole('dialog');
-    await dlg.getByLabel('New value', { exact: true }).fill('lab-rotated-value-2026');
-    await dlg.getByLabel('Confirm value', { exact: true }).fill('lab-rotated-value-2026');
-    await dlg.getByLabel('Justification', { exact: true }).fill('Quarterly rotation, OPS-1234');
-    await dump(page, 'change dialog');
-    await shot(page, 'start-17-change-request', dlg);
-    await dlg
-      .getByRole('button', { name: /Submit|Request/ })
-      .last()
-      .click();
-    await page
-      .getByText('Submitted for approval')
-      .or(page.getByText(/waits for a second person/))
-      .first()
-      .waitFor({ timeout: 30_000 })
-      .catch(() => {});
-    await page.waitForTimeout(800);
-    await dump(page, 'after submit');
+    await openPayments(page);
+    await page.getByRole('button', { name: 'Change this secret' }).click();
+    await page.getByRole('button', { name: 'Replace db_password', exact: true }).click();
+    await page.getByLabel('New value of db_password', { exact: true }).fill('lab-rotated-db-password-2026');
+    await page.getByLabel('Confirm db_password', { exact: true }).fill('lab-rotated-db-password-2026');
+    await page.getByRole('button', { name: '+ Add key' }).click();
+    await page.getByLabel('New key name', { exact: true }).fill(NEW_KEY);
+    await page.getByLabel(`New value of ${NEW_KEY}`, { exact: true }).fill('lab-webhook-secret-2026');
+    await page.getByLabel(`Confirm ${NEW_KEY}`, { exact: true }).fill('lab-webhook-secret-2026');
+    await page.getByLabel(`Confirm ${NEW_KEY}`, { exact: true }).blur(); // no focus ring in the image
+    await page.getByText('Both entries match').nth(1).waitFor();
+    await page.getByText('New key, no similar name').waitFor();
+    await dump(page, 'draft');
+    await shot(page, 'start-17-change-request');
+
+    await page.getByRole('button', { name: 'Review 2 changes' }).click();
+    await page.getByRole('heading', { name: 'Checked before sending' }).waitFor();
+    await page.getByRole('textbox', { name: /^Why/ }).fill('Quarterly rotation and the new webhook, OPS-1234');
+    // the preflight (POST /change-requests/preflight) runs on entering the review: Send waits for it
+    const send = page.getByRole('button', { name: 'Send for approval' });
+    const reuse = page.getByLabel('I know, use it anyway'); // a re-run of the tour types the same lab values
+    await waitFor(page, 'the review checks', 60_000, async () => {
+      if (await reuse.isVisible()) await reuse.check();
+      return send.isEnabled();
+    });
+    await dump(page, 'review');
+    await shot(page, 'start-17b-change-review');
+
+    await send.click();
+    await page.getByText(/is waiting for approval · sent/).waitFor({ timeout: 60_000 });
+    await dump(page, 'submitted');
     await shot(page, 'start-18-change-submitted');
-    await page.keyboard.press('Escape');
   },
 
-  // The maker follows the request under "Opened by me" but cannot approve it, admin included.
+  // The maker opens their own request from the locked secret: no approve button, and why.
   async makerView() {
     const page = await signIn('admin');
-    await page.goto(`${URL}/approvals?view=mine`);
-    await page.getByText('Replace db_password').first().click();
-    await page.getByText('Pending approval').first().waitFor();
+    await openPayments(page);
+    await page.getByRole('link', { name: /is waiting for approval$/ }).click();
+    await page.getByText('You opened this request').waitFor();
     await dump(page, 'maker view of request');
     await shot(page, 'start-19-maker-cannot-approve');
   },
 
-  // Checker: a second person reviews the HMAC fingerprint and approves.
+  // Checker: a second person reviews the request and approves it; the maker then sees the new version.
   async approve() {
     const page = await signIn('approver');
     await page.goto(`${URL}/approvals`);
-    await page.getByText('secret/shop/payments').first().click();
-    await page.waitForTimeout(800);
-    await dump(page, 'approver drawer');
+    await page.getByRole('link').filter({ hasText: 'Add 1 key, replace 1 key' }).first().click();
+    const approve = page.getByRole('button', { name: 'Approve and write to lab' });
+    await approve.waitFor();
+    await dump(page, 'approver page');
     await shot(page, 'approvals');
-    await page
-      .getByRole('button', { name: /^Approve/ })
-      .first()
-      .click();
-    const confirm = page.getByRole('dialog').getByRole('button', { name: /^Approve/ });
-    if (await confirm.count()) await confirm.last().click();
-    await page.getByText('Nothing waits for you').waitFor({ timeout: 120_000 });
-    await page.goto(`${URL}/approvals?view=all`);
-    await page.getByText('Replace db_password').first().click();
-    await page
-      .getByText(/^Applied/)
-      .first()
-      .waitFor({ timeout: 120_000 });
-    await dump(page, 'applied');
-    await shot(page, 'start-20-change-applied');
+    await approve.click();
+    await page.getByText('Applied', { exact: true }).first().waitFor({ timeout: 120_000 });
+    await page.context().close();
+
+    const admin = await signIn('admin');
+    await openPayments(admin);
+    // the index learns about the new version at its next refresh: start one, then reload until it is there
+    await admin.getByRole('button', { name: 'Refresh', exact: true }).click();
+    const versions = admin.getByRole('table', { name: 'Versions' });
+    await waitFor(admin, 'the new version in the index', 120_000, async () => {
+      await admin.reload();
+      await admin.getByRole('button', { name: 'Change this secret' }).waitFor();
+      return versions.getByText(NEW_KEY).first().isVisible();
+    });
+    await dump(admin, 'applied');
+    await shot(admin, 'start-20-change-applied');
   },
 
   // Audits: a Kubescape and a kube-bench schedule, each run once now.
@@ -1046,9 +1058,31 @@ async function cellStates(page, scenarioID, pick) {
   return pick(Object.fromEntries((row?.cells ?? []).map((c) => [names[c.cluster_id], c.state])));
 }
 
-/** The lab cluster's vault (lab/vault) in the Vaults list. */
-function labVault(page) {
-  return page.getByRole('button', { name: /^lab \/ lab \/ vault, / });
+/** The key the change stage adds to secret/shop/payments (the lab seeds db_password and api_key). */
+const NEW_KEY = 'webhook_secret';
+
+/** Opens the lab cluster's vault (lab/vault, not restore-vault in the same namespace) from the Vaults list. */
+async function openLabVault(page) {
+  await page.goto(`${URL}/vaults`);
+  await page.getByRole('row', { name: 'Open vault on lab', exact: true }).click({ timeout: 60_000 });
+  await page.getByRole('heading', { name: 'vault', exact: true }).waitFor();
+}
+
+/** Opens secret/shop/payments of lab/vault from its Secrets tab. */
+async function openPayments(page) {
+  await openLabVault(page);
+  await page.getByRole('row', { name: 'Open secret/shop/payments', exact: true }).click();
+  await page.getByRole('heading', { name: 'secret/shop/payments', exact: true }).waitFor();
+}
+
+/** Polls ready() every 2 s until it returns true; gives up after timeout ms, naming what it waited for. */
+async function waitFor(page, what, timeout, ready) {
+  const end = Date.now() + timeout;
+  for (;;) {
+    if (await ready().catch(() => false)) return;
+    if (Date.now() > end) throw new Error(`gave up after ${timeout / 1000} s waiting for ${what}`);
+    await page.waitForTimeout(2000);
+  }
 }
 
 /** A state-changing (or GET) API call with the page's session; expect lists the accepted status codes. */
