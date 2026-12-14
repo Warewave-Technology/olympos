@@ -33,6 +33,18 @@ release goes through an independent security review and v0.8.0-rc.1 is tested in
   secret also carries its environment and the open change request on it (`open_request_id`).
 - Vaults carry their environment, from the cluster label `env`, and the number of open change requests on them
   (`waiting`); vault search also finds a secret by a key name, and its hits carry the environment too.
+- Native ClickHouse restores rebuild `Replicated` databases ([design](docs/design/clickhouse-replicated-databases.md)).
+  A request has two forms, `native_form` in the API and *How the restore lays it out* in the dialog:
+  - **as in the backup** (the default) rebuilds the system the backup was taken from: every database and table as
+    the backup has it, `Replicated` ones on their own Keeper paths. The check refuses it, on that field, when a
+    selected database exists on the target or a Keeper path the restore would use exists on the target's Keeper
+    (a target that shares the live source's Keeper would join its replica sets); the restore checks again right
+    before its `RESTORE` and reads the paths again after it;
+  - **next to the source**, today's layout: `Atomic` databases and every Replicated table on Olympos's own Keeper
+    path. A `Replicated` database of the backup is restored into an `Atomic` one.
+
+  The request page shows the checker the form and the databases that are `Replicated` in the backup
+  ([Restore › A native backup](docs/restore.md#a-native-backup)).
 
 ### Changed
 - The Vaults screens are new (#203, #212, [design](docs/design/vaults-v2.md),
@@ -102,6 +114,11 @@ release goes through an independent security review and v0.8.0-rc.1 is tested in
   API's test run). v0.7.1 already runs a PostgreSQL backup on its `pg_dump`'s line, but records only the backup's
   `server_version`. The result now names the test server's line, and the job's image list
   (`GET …/restore-test/images`) follows the line its latest test ran, not the backup server's.
+- A restore test of a native ClickHouse backup that holds a `Replicated` database always failed with *the backup
+  cannot be restored on the test server: a native restore cannot create these databases …*. A test now restores
+  as in the backup, as a disaster recovery would, onto its server's own Keeper.
+- A logical ClickHouse restore restores a `Replicated` database of the backup into an `Atomic` one, with a note,
+  instead of refusing it. The native refusal no longer advises the logical method, which refused it too.
 
 ### Security
 - The independent v0.8 security review and the resolution of each of its 8 findings:
@@ -141,6 +158,13 @@ release goes through an independent security review and v0.8.0-rc.1 is tested in
   check-and-set of the write still guards it); it is decided or expires within the TTL (72 hours by default).
   Its fingerprints stay in the old form, so during that time a reuse warning between it and a v0.8 request on
   one of its paths can be missed; nothing is disclosed.
+- No migration and no configuration change.
+- A native ClickHouse request without `native_form` is now **as in the backup**. Its check refuses a target where
+  a selected database exists (before, an existing empty database was restored into) or that shares a Keeper path
+  of the backup with another system; send `native_form: next_to_source` for today's layout. A request opened
+  before the upgrade keeps its layout.
+- As in the backup, the request's ClickHouse credential needs `SELECT` on `system.zookeeper`, `system.macros` and
+  `system.server_settings` on the target, and the target the `{shard}` and `{replica}` macros the paths use.
 
 ## [0.7.1] - 2026-12-14
 

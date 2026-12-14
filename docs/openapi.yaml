@@ -3395,6 +3395,16 @@ components:
         vault_token: {type: string, writeOnly: true, description: "Vault/OpenBao: a token of the new Vault that may call sys/storage/raft/snapshot-force; surrounding whitespace is trimmed; sealed until the request ends"}
         justification: {type: string, description: "10–2000 characters, checked before the target is contacted (not checked by /restores/check)"}
         break_glass: {type: boolean, description: Admins on both clusters start the request without a checker}
+        native_form:
+          type: string
+          enum: [as_in_backup, next_to_source]
+          description: >-
+            A native ClickHouse backup only: how the restore lays out what it restores
+            (docs/design/clickhouse-replicated-databases.md). as_in_backup (the default) rebuilds the system: every
+            database and object as the backup has it, Replicated databases and tables on their own Keeper paths; the
+            check refuses it (on this field) when a selected database exists on the target or a Keeper path the
+            restore would use exists on the target's Keeper. next_to_source creates Atomic databases and every
+            Replicated table on a Keeper path of its own, for a target that shares a Keeper with the live source.
     RestoreOptions:
       type: object
       properties:
@@ -3413,6 +3423,8 @@ components:
           type: object
           properties:
             databases: {type: array, items: {type: string}, description: The databases restored}
+            form: {type: string, enum: [as_in_backup, next_to_source], description: "The restore's form; absent for a request opened before forms (next to the source)"}
+            replicated_databases: {type: array, items: {type: string}, description: The restored databases that are Replicated in the backup}
             excluded:
               type: array
               description: Every object of them the restore leaves out (RESTORE … EXCEPT TABLES), with the reason, in the check's order
@@ -3457,6 +3469,8 @@ components:
           oneOf:
             - type: object
               properties:
+                form: {type: string, enum: [as_in_backup, next_to_source], description: The form the check ran with}
+                replicated_databases: {type: array, items: {type: string}, description: The selected databases that are Replicated in the backup}
                 objects:
                   type: array
                   items:
