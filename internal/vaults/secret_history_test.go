@@ -210,3 +210,39 @@ func TestSecretKeyDeletedThenRecreatedOutside(t *testing.T) {
 		t.Fatalf("detail: %+v", d)
 	}
 }
+
+// TestSecretKeysChangedUnknown: a managed version whose request row, or
+// whose request's items on the path, are gone has keys_changed null
+// ("unknown"), not [].
+func TestSecretKeysChangedUnknown(t *testing.T) {
+	e := listEnv(t)
+	f := seedList(t, e)
+	v := f.prod.vaultID
+	maker := e.Principal("max", "Member", "vault-maker@env=prod")
+	const path = "team/gone"
+	mustExec(t, e, `INSERT INTO vault_secret_index (vault_id, mount, path, keys, current_version, baseline_version, versions)
+		VALUES ($1, 'secret/', $2, '{token}', 3, 1, $3)`, v, path,
+		`[{"version":1,"created_time":"2026-01-01T09:00:00Z"},{"version":2,"created_time":"2026-02-01T09:00:00Z"},
+		  {"version":3,"created_time":"2026-03-01T09:00:00Z"}]`)
+	// v2: the request row is gone. v3: the request is there, its items are not.
+	noItems := insertCR(t, e, v, maker.ID, nil, "applied", "secret/", path)
+	for ver, cr := range map[int]uuid.UUID{2: uuid.New(), 3: noItems} {
+		mustExec(t, e, `INSERT INTO vault_managed_versions (vault_id, mount, path, version, cr_id) VALUES ($1, 'secret/', $2, $3, $4)`, v, path, ver, cr)
+	}
+	code, body := f.viewer.Raw("GET", "/api/v1/vaults/"+v.String()+"/secrets/"+path+"?mount=secret/", nil)
+	if code != http.StatusOK {
+		t.Fatalf("GET: %d %s", code, body)
+	}
+	var d vaults.SecretDetail
+	if err := json.Unmarshal([]byte(body), &d); err != nil {
+		t.Fatal(err)
+	}
+	for _, sv := range d.Versions[1:] {
+		if !sv.ByOlympos || sv.KeysChanged != nil {
+			t.Fatalf("v%d: %+v", sv.Version, sv)
+		}
+	}
+	if strings.Contains(body, `"keys_changed":[]`) {
+		t.Fatalf("keys_changed [] for unknown changes: %s", body)
+	}
+}

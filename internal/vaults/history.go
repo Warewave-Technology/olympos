@@ -83,7 +83,8 @@ const openStatusSQL = `('pending', 'approved', 'applying')`
 
 // managedWrite is a version of one secret that Olympos wrote: its writer
 // (request, maker, checker), when the request was applied, and the request's
-// key operations on that secret, ordered by key.
+// key operations on that secret, ordered by key. Changes is nil (unknown)
+// when the request, or its items on the secret, are gone.
 type managedWrite struct {
 	Writer    Writer
 	AppliedAt *time.Time
@@ -95,14 +96,14 @@ type managedWrite struct {
 // checker and its key operations on the same mount and path. It reads key
 // names and ops only: never change_items.sealed_value or hmac_fingerprint.
 // The request is a LEFT JOIN: a managed version whose request is gone still
-// counts as written by Olympos.
+// counts as written by Olympos; its key operations are then NULL (unknown).
 var managedWritesSQL = `SELECT mv.version, mv.cr_id, cr.applied_at,
 		COALESCE(mk.display_name_snapshot, ''), COALESCE(mk.upn_snapshot, ''), COALESCE(mk.subject, ''),
 		COALESCE(ck.display_name_snapshot, ''), COALESCE(ck.upn_snapshot, ''), COALESCE(ck.subject, ''),
-		COALESCE((SELECT json_agg(json_build_object('op', ci.op, 'key', ci.key) ORDER BY ci.key COLLATE "C", ci.op)
+		(SELECT json_agg(json_build_object('op', ci.op, 'key', ci.key) ORDER BY ci.key COLLATE "C", ci.op)
 		            FROM change_items ci
 		           WHERE ci.cr_id = mv.cr_id AND ci.mount = mv.mount AND ci.path = mv.path
-		             AND ci.op <> 'destroy_history' AND ci.key IS NOT NULL), '[]')
+		             AND ci.op <> 'destroy_history' AND ci.key IS NOT NULL)
 	  FROM vault_managed_versions mv
 	  LEFT JOIN change_requests cr ON cr.id = mv.cr_id
 	  LEFT JOIN principals mk ON mk.id = cr.maker_principal_id
@@ -130,8 +131,10 @@ func managedWrites(ctx context.Context, q store.Querier, vaultID uuid.UUID, moun
 			return nil, err
 		}
 		w.Writer = Writer{Kind: WriterOlympos, RequestID: &cr, Maker: writerName(mkD, mkU, mkS), Approver: writerName(ckD, ckU, ckS)}
-		if err := json.Unmarshal(changes, &w.Changes); err != nil {
-			return nil, err
+		if changes != nil {
+			if err := json.Unmarshal(changes, &w.Changes); err != nil {
+				return nil, err
+			}
 		}
 		out[version] = w
 	}
@@ -181,8 +184,10 @@ func secretVersions(vs []VersionInfo, baseline int, writes map[int]managedWrite)
 			State: versionState(v), WrittenBy: writerOf(v.Version, baseline, writes)}
 		if w, ok := writes[v.Version]; ok {
 			sv.ByOlympos = true
-			changes := append([]KeyChange{}, w.Changes...)
-			sv.KeysChanged = &changes
+			if w.Changes != nil {
+				changes := append([]KeyChange{}, w.Changes...)
+				sv.KeysChanged = &changes
+			}
 		}
 		out = append(out, sv)
 	}
@@ -190,8 +195,9 @@ func secretVersions(vs []VersionInfo, baseline int, writes map[int]managedWrite)
 }
 
 // keyInfo is the keys table: for each current key, in order, the last
-// version Olympos wrote it in (create or replace; a later delete by Olympos
-// clears it) and its source:
+// version up to current Olympos wrote it in (create or replace; a later
+// delete by Olympos clears it) and its source. A managed version above
+// current (the index lags an approval) is ignored, as in managedAbove.
 //   - olympos: an applied request wrote the key;
 //   - imported: else, when every version above the baseline is
 //     Olympos-managed, so the key came with the baseline;
@@ -203,8 +209,11 @@ func keyInfo(keys []string, current, baseline int, vs []VersionInfo, writes map[
 	versions := make([]int, 0, len(writes))
 	managedAbove := 0
 	for v := range writes {
+		if v > current {
+			continue
+		}
 		versions = append(versions, v)
-		if v > baseline && v <= current {
+		if v > baseline {
 			managedAbove++
 		}
 	}

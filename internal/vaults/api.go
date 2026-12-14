@@ -369,7 +369,8 @@ type SecretVersion struct {
 	ByOlympos    bool   `json:"by_olympos"`
 	State        string `json:"state"` // kept | soft_deleted | destroyed
 	WrittenBy    Writer `json:"written_by"`
-	// KeysChanged is nil (unknown) for a version not written by Olympos.
+	// KeysChanged is nil (unknown) for a version not written by Olympos, or
+	// whose request, or the request's items on the secret, are gone.
 	KeysChanged *[]KeyChange `json:"keys_changed"`
 }
 

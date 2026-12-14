@@ -3230,7 +3230,7 @@ components:
               written_by: {$ref: "#/components/schemas/Writer"}
               keys_changed:
                 type: [array, "null"]
-                description: "The key operations of the change request that wrote this version, ordered by key (byte order); destroy_history items are left out. null when Olympos did not write the version: its changes are unknown."
+                description: "The key operations of the change request that wrote this version, ordered by key (byte order); destroy_history items are left out. null when Olympos did not write the version, or when its request or the request's items on the secret are gone: its changes are unknown."
                 items:
                   type: object
                   properties:

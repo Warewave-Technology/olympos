@@ -57,3 +57,31 @@ func TestKeyInfoSource(t *testing.T) {
 		t.Fatalf("untouched key: %+v", ki[1])
 	}
 }
+
+// TestKeyInfoIgnoresVersionsAboveCurrent: a managed version above
+// current_version (the index lags an approval) changes no key: a key it
+// replaced keeps its earlier version, a key it deleted keeps its source.
+func TestKeyInfoIgnoresVersionsAboveCurrent(t *testing.T) {
+	r7, r8 := uuid.New(), uuid.New()
+	writes := map[int]managedWrite{
+		7: {Writer: Writer{Kind: WriterOlympos, RequestID: &r7}, Changes: []KeyChange{{Op: "create", Key: "a"}, {Op: "create", Key: "b"}}},
+		8: {Writer: Writer{Kind: WriterOlympos, RequestID: &r8}, Changes: []KeyChange{{Op: "replace", Key: "a"}, {Op: "delete", Key: "b"}}},
+	}
+	ki := keyInfo([]string{"a", "b"}, 7, 6, nil, writes)
+	for i, k := range []string{"a", "b"} {
+		if ki[i].Key != k || ki[i].Source != KeySourceOlympos || ki[i].Version == nil || *ki[i].Version != 7 || *ki[i].RequestID != r7 {
+			t.Fatalf("%s: %+v", k, ki[i])
+		}
+	}
+}
+
+// TestSecretVersionsUnknownChanges: a managed version whose request has no
+// key items left says keys_changed unknown (nil), not an empty list.
+func TestSecretVersionsUnknownChanges(t *testing.T) {
+	cr := uuid.New()
+	writes := map[int]managedWrite{2: {Writer: Writer{Kind: WriterOlympos, RequestID: &cr}}}
+	sv := secretVersions([]VersionInfo{{Version: 1}, {Version: 2}}, 1, writes)
+	if !sv[1].ByOlympos || sv[1].KeysChanged != nil {
+		t.Fatalf("v2: %+v", sv[1])
+	}
+}
