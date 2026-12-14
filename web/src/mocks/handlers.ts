@@ -1696,9 +1696,14 @@ const routes: [string, string, Handler][] = [
 function withPerms(c: (typeof db.changeRequests)[number]) {
   const mine = c.maker.object_id === db.people.yigit.object_id;
   const p = perms();
+  const canApprove = c.status === 'pending' && !mine && p.vault_approve;
+  // Fingerprints go only to the maker and to whoever may decide, while the request is open.
+  const open = c.status === 'pending' || c.status === 'approved' || c.status === 'applying';
+  const show = open && (mine || canApprove);
   return {
     ...c,
-    can_approve: c.status === 'pending' && !mine && p.vault_approve,
+    items: show ? c.items : c.items.map((it) => ({ ...it, fingerprint: '' })),
+    can_approve: canApprove,
     approve_disabled_reason: mine ? 'You opened this request. Another approver must decide.' : '',
     can_cancel: mine && c.status === 'pending',
   };

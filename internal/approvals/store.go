@@ -357,6 +357,22 @@ func reuseWarnings(ctx context.Context, q store.Querier, crID, vaultID uuid.UUID
 	return out, rows.Err()
 }
 
+// showFingerprints is true only while the request is open and only for the
+// maker and whoever may decide it: a fingerprint is a guess oracle for anyone
+// else who can read the vault. It reads cr.Maker and cr.labels, so call it
+// after the maker is loaded.
+func showFingerprints(sub *authz.Subject, cr *ChangeRequest, now time.Time) bool {
+	switch cr.Status {
+	case StatusPending, StatusApproved, StatusApplying:
+	default:
+		return false
+	}
+	if sub.Principal.SameAs(cr.Maker) {
+		return true
+	}
+	return CheckDecide(sub, cr.Maker, cr.labels, cr.Status, cr.ExpiresAt, now) == nil
+}
+
 func fill(ctx context.Context, q store.Querier, cr *ChangeRequest, sub *authz.Subject, now time.Time, events bool) error {
 	var err error
 	if cr.Maker, err = authz.GetPrincipal(ctx, q, cr.makerID); err != nil {
@@ -375,6 +391,7 @@ func fill(ctx context.Context, q store.Querier, cr *ChangeRequest, sub *authz.Su
 		cr.CanApprove = true
 	}
 	cr.CanCancel = CheckCancel(sub, cr.Maker, cr.Status) == nil
+	show := showFingerprints(sub, cr, now)
 	// Values are never selected here: only the fingerprint.
 	rows, err := q.Query(ctx, `SELECT id, mount, path, key, op, base_version, versions, hmac_fingerprint
 		FROM change_items WHERE cr_id = $1 ORDER BY created_at, id`, cr.ID)
@@ -390,6 +407,9 @@ func fill(ctx context.Context, q store.Querier, cr *ChangeRequest, sub *authz.Su
 			return err
 		}
 		it.Op = Op(op)
+		if !show {
+			it.Fingerprint = ""
+		}
 		if it.Versions == nil {
 			it.Versions = []int{}
 		}

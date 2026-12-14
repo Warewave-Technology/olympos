@@ -420,7 +420,7 @@ func (a *API) create(w http.ResponseWriter, r *http.Request) {
 				ct, dek, sealed[i].sealed.KEKVersion, sealed[i].fp); err != nil {
 				return err
 			}
-			ops[i] = map[string]any{"op": it.Op, "ref": it.Mount + it.Path, "key": it.Key, "fingerprint": sealed[i].fp}
+			ops[i] = map[string]any{"op": it.Op, "ref": it.Mount + it.Path, "key": it.Key}
 		}
 		if err := addEvent(ctx, tx, crID, &actor, EventKind(StatusPending), map[string]any{"items": len(items)}); err != nil {
 			return err

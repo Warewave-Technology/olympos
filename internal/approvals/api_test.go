@@ -1079,3 +1079,68 @@ func TestLegacyRequestSkipsBaseCheck(t *testing.T) {
 		t.Fatalf("KVMetadata called %d times for a legacy request", n)
 	}
 }
+
+func TestFingerprintsOnlyToPartiesWhileOpen(t *testing.T) {
+	e := newEnv(t)
+	maker := e.Login(e.Principal("ada", "Member", "vault-maker@env=prod"))
+	other := e.Login(e.Principal("ben", "Member", "vault-maker@env=prod"))
+	approver := e.Login(e.Principal("cid", "Member", "vault-approver@env=prod"))
+	viewer := e.Login(e.Principal("vic", "Member", "viewer"))
+	cr := e.open(maker, e.prod)
+
+	has := func(items []approvals.ItemView) bool {
+		for _, it := range items {
+			if strings.HasPrefix(it.Fingerprint, "hm:") {
+				return true
+			}
+		}
+		return false
+	}
+	seen := func(c *apitest.Client, id uuid.UUID) (get, list bool) {
+		var v approvals.ChangeRequest
+		if code := e.do(c, "GET", "/api/v1/change-requests/"+id.String(), nil, &v); code != 200 {
+			t.Fatalf("get: %d", code)
+		}
+		var l struct{ Items []approvals.ChangeRequest }
+		if code := e.do(c, "GET", "/api/v1/change-requests", nil, &l); code != 200 {
+			t.Fatalf("list: %d", code)
+		}
+		for _, x := range l.Items {
+			if x.ID == id {
+				list = has(x.Items)
+			}
+		}
+		return has(v.Items), list
+	}
+	for _, c := range []struct {
+		who  *apitest.Client
+		name string
+		want bool
+	}{{maker, "maker", true}, {approver, "approver", true}, {viewer, "viewer", false}, {other, "second maker", false}} {
+		if g, l := seen(c.who, cr.ID); g != c.want || l != c.want {
+			t.Fatalf("pending, %s: get=%v list=%v, want %v", c.name, g, l, c.want)
+		}
+	}
+
+	var done approvals.ChangeRequest
+	if code := e.do(approver, "POST", "/api/v1/change-requests/"+cr.ID.String()+"/approve", map[string]any{}, &done); code != 200 ||
+		done.Status != approvals.StatusApplied {
+		t.Fatalf("approve: %d %s", code, done.Status)
+	}
+	if has(done.Items) {
+		t.Fatal("approve response carries fingerprints of an applied request")
+	}
+	for name, c := range map[string]*apitest.Client{"maker": maker, "approver": approver, "viewer": viewer, "second maker": other} {
+		if g, l := seen(c, cr.ID); g || l {
+			t.Fatalf("applied, %s: get=%v list=%v", name, g, l)
+		}
+	}
+
+	var details string
+	if err := e.DB.QueryRow(context.Background(), `SELECT details::text FROM activity_log WHERE object_id = $1 AND action = 'cr.opened'`, cr.ID.String()).Scan(&details); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(details, "hm:") || strings.Contains(details, "fingerprint") {
+		t.Fatalf("cr.opened carries a fingerprint: %s", details)
+	}
+}
