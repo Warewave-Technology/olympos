@@ -3200,7 +3200,7 @@ components:
           properties:
             waiting: {type: integer, description: Secrets with an open change request}
             drift: {type: integer, description: Secrets with an open vault-drift finding}
-            not_changed_180d: {type: integer, description: Secrets whose updated time is more than 180 days ago (secrets without one are not counted)}
+            not_changed_180d: {type: integer, description: "Secrets whose updated time is before now − 180 days, on the server's clock (updated_time < now − 180 days; secrets without one are not counted). The matching list filter is changed_before with that instant as an RFC 3339 timestamp: a YYYY-MM-DD value means UTC midnight and shifts the boundary."}
         folders:
           type: array
           items: {type: string, example: "shop/"}
