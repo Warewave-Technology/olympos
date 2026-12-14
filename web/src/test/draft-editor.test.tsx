@@ -85,6 +85,9 @@ describe('the draft of a secret', () => {
       expect(f).toHaveAttribute('autocomplete', 'off');
       expect(f).toHaveAttribute('data-1p-ignore');
       expect(f).toHaveAttribute('data-lpignore', 'true');
+      expect(f).toHaveAttribute('data-gramm', 'false');
+      expect(f).toHaveAttribute('data-gramm_editor', 'false');
+      expect(f).toHaveAttribute('data-enable-grammarly', 'false');
       expect(f).toHaveAttribute('spellcheck', 'false');
       expect(f).toHaveAttribute('autocorrect', 'off');
       expect(f).toHaveAttribute('autocapitalize', 'off');
@@ -129,6 +132,10 @@ describe('the draft of a secret', () => {
     await user.click(within(row).getByRole('button', { name: 'keep it' }));
     expect(within(row).getByText(/^Ends with a line break, which will be kept/)).toBeInTheDocument();
     expect(within(row).getByText(`${PEM.length} characters`)).toBeInTheDocument();
+    // the masked summary counts what will be sent, as the row check does
+    expect(within(value.parentElement!).getByText(`4 lines · ${PEM.length} characters`)).toBeInTheDocument();
+    await user.click(within(row).getByRole('button', { name: 'remove it' }));
+    expect(within(value.parentElement!).getByText(`3 lines · ${PEM.length - 1} characters`)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Review 1 change' })).toBeEnabled();
   });
 
@@ -243,6 +250,40 @@ describe('the draft of a secret', () => {
     expect(screen.getByTestId('review-placeholder')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '← Back to the draft' }));
     expect(screen.getByLabelText('New value of GHCR_TOKEN')).toHaveValue(SECRET);
+    expect(screen.getByLabelText('Confirm GHCR_TOKEN')).toHaveValue(SECRET);
+    // restored through the value property only
+    expect(document.documentElement.outerHTML).not.toContain(SECRET);
+  });
+
+  it('Undo of one row leaves the value of another row alone', async () => {
+    const user = await openDraft();
+    await user.click(within(unchanged()).getByRole('button', { name: 'Replace GHCR_TOKEN' }));
+    await user.click(within(unchanged()).getByRole('button', { name: 'Replace COSIGN_KEY' }));
+    await user.type(screen.getByLabelText('New value of GHCR_TOKEN'), 'first-value');
+    await user.type(screen.getByLabelText('New value of COSIGN_KEY'), SECRET);
+    await user.type(screen.getByLabelText('Confirm COSIGN_KEY'), SECRET);
+    await user.click(within(pinned()).getByRole('button', { name: 'Undo GHCR_TOKEN' }));
+    expect(screen.queryByLabelText('New value of GHCR_TOKEN')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('New value of COSIGN_KEY')).toHaveValue(SECRET);
+    expect(screen.getByLabelText('Confirm COSIGN_KEY')).toHaveValue(SECRET);
+    expect(within(pinned()).getByText('Both entries match')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Review 1 change' })).toBeEnabled();
+  });
+
+  it('empties the value fields on pagehide and fills them again on a back/forward-cache restore', async () => {
+    const user = await openDraft();
+    await user.click(within(unchanged()).getByRole('button', { name: 'Replace GHCR_TOKEN' }));
+    await user.type(screen.getByLabelText('New value of GHCR_TOKEN'), SECRET);
+    await user.type(screen.getByLabelText('Confirm GHCR_TOKEN'), SECRET);
+    const fields = () => [...document.querySelectorAll<HTMLTextAreaElement>('.krow textarea')].map((f) => f.value);
+    window.dispatchEvent(new Event('pagehide'));
+    expect(fields()).toEqual(['', '']);
+    // a page that is not restored from the cache gets nothing back
+    window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: false }));
+    expect(fields()).toEqual(['', '']);
+    window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
+    expect(fields()).toEqual([SECRET, SECRET]);
+    expect(document.documentElement.outerHTML).not.toContain(SECRET);
   });
 });
 

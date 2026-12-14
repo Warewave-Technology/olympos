@@ -1,7 +1,7 @@
 // While a draft holds a value (docs/design/vaults-v2.md, decision 3 after approval) the browser asks before the tab
 // closes or reloads (beforeunload), and the router asks before a route change to another page. A change of the
 // search params of the same secret (paging or filtering the draft's keys) does not ask.
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, type RefObject } from 'react';
 import { useBlocker } from '@tanstack/react-router';
 
 type Loc = { pathname: string; search: Record<string, unknown> };
@@ -27,4 +27,28 @@ export function useDraftGuards(active: boolean, path: string) {
   const shouldBlockFn = useCallback(({ current, next }: { current: Loc; next: Loc }) => !sameSecret(current, next) && !window.confirm(text.current), []);
   // our own beforeunload handler above asks for the tab; the router's would ask a second time
   useBlocker({ shouldBlockFn, enableBeforeUnload: false, disabled: !active });
+}
+
+/**
+ * A value field is a textarea, which browsers may keep in their saved form state (session restore, a back without the
+ * back/forward cache) whatever autocomplete says. So the field is emptied on pagehide, and filled again from the
+ * draft's state when the page comes back from the back/forward cache (pageshow with persisted).
+ */
+export function useScrubOnPageHide(ref: RefObject<HTMLTextAreaElement | null>, value: string) {
+  const latest = useRef(value);
+  latest.current = value;
+  useEffect(() => {
+    const hide = () => {
+      if (ref.current) ref.current.value = '';
+    };
+    const show = (e: Event) => {
+      if ((e as PageTransitionEvent).persisted && ref.current) ref.current.value = latest.current;
+    };
+    window.addEventListener('pagehide', hide);
+    window.addEventListener('pageshow', show);
+    return () => {
+      window.removeEventListener('pagehide', hide);
+      window.removeEventListener('pageshow', show);
+    };
+  }, [ref]);
 }

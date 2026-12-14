@@ -12,7 +12,8 @@ import { EnvBadge, envTone } from '../../ui/EnvBadge';
 import { CheckIcon, IconChevronDown, IconEye, IconEyeOff } from '../../ui/icons';
 import { Select } from '../../ui/Select';
 import { TABLE_SIZES, useSetSearch, useTableUrlState } from '../../ui/tableState';
-import { blocks, changed, draftChecks, othersOf, sameRow, validPath, type Check, type DraftRow } from './draft';
+import { blocks, changed, draftChecks, othersOf, sameRow, sentValue, validPath, type Check, type DraftRow } from './draft';
+import { useScrubOnPageHide } from './useDraftGuards';
 import { UrlFilterInput } from './KeysTable';
 import { ProviderBadge, vaultWhere } from './VaultPage';
 
@@ -292,8 +293,8 @@ function ChangeRow({ row, others, focus, onChange, onUndo }: { row: DraftRow; ot
       ) : (
         <div>
           <div className="vpair">
-            <ValueInput label="New value" name={`New value of ${name}`} initial={row.value} onChange={(value) => onChange({ value })} focus={focus && op === 'replace'} />
-            <ValueInput label="Confirm" name={`Confirm ${name}`} initial={row.confirm} onChange={(confirm) => onChange({ confirm })} />
+            <ValueInput label="New value" name={`New value of ${name}`} current={row.value} keepNewline={row.keepNewline} onChange={(value) => onChange({ value })} focus={focus && op === 'replace'} />
+            <ValueInput label="Confirm" name={`Confirm ${name}`} current={row.confirm} keepNewline={row.keepNewline} onChange={(confirm) => onChange({ confirm })} />
           </div>
           <Checks checks={checks.filter((c) => c.id !== 'key')} keep={row.keepNewline} onKeep={() => onChange({ keepNewline: !row.keepNewline })} />
         </div>
@@ -336,20 +337,24 @@ const lineCount = (v: string) => v.split('\n').length;
 /**
  * A value in a masked, uncontrolled textarea with a show/hide toggle. Uncontrolled: React never writes the value into
  * the DOM (no value attribute, no text node); the browser holds it in the field and onInput hands it to the draft.
- * `initial` restores it once when the field mounts again (back from the review), through the value property only.
- * No name and no form, autocomplete off and the password-manager opt-outs, so nothing offers to save it.
+ * `current` is the row's value in React state: it restores the field once when it mounts again (back from the review),
+ * through the value property only, and after a back/forward-cache restore (useScrubOnPageHide clears it on pagehide).
+ * No name and no form, autocomplete off and the password-manager and grammar-checker opt-outs.
  */
-function ValueInput({ label, name, initial, onChange, focus }: { label: string; name: string; initial: string; onChange: (v: string) => void; focus?: boolean }) {
+function ValueInput({ label, name, current, keepNewline, onChange, focus }: { label: string; name: string; current: string; keepNewline: boolean; onChange: (v: string) => void; focus?: boolean }) {
   const [show, setShow] = useState(false);
-  const [stats, setStats] = useState(() => ({ lines: lineCount(initial), chars: Array.from(initial).length }));
   const ref = useRef<HTMLTextAreaElement>(null);
   const id = useId();
+  // once, on mount: later values come from the field itself
   useLayoutEffect(() => {
-    if (ref.current && initial) ref.current.value = initial;
-    // once, on mount: later values come from the field itself
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    if (ref.current && current) ref.current.value = current;
   }, []);
+  useScrubOnPageHide(ref, current);
   const masked = !show;
+  // the summary counts what will be sent, as the row's checks do
+  const sent = sentValue({ key: '', op: 'replace', value: current, confirm: '', keepNewline });
+  const lines = lineCount(sent);
+  const chars = Array.from(sent).length;
   return (
     <div>
       <label className="lbl" htmlFor={id}>
@@ -362,24 +367,23 @@ function ValueInput({ label, name, initial, onChange, focus }: { label: string; 
             id={id}
             className={`mono${masked ? ' masked' : ''}${masked && !textSecurity ? ' masked-cover' : ''}`}
             aria-label={name}
-            rows={Math.min(stats.lines, 12)}
+            rows={Math.min(lineCount(current), 12)}
             wrap="off"
-            onInput={(e) => {
-              const v = e.currentTarget.value;
-              setStats({ lines: lineCount(v), chars: Array.from(v).length });
-              onChange(v);
-            }}
+            onInput={(e) => onChange(e.currentTarget.value)}
             autoComplete="off"
             data-1p-ignore=""
             data-lpignore="true"
+            data-gramm="false"
+            data-gramm_editor="false"
+            data-enable-grammarly="false"
             spellCheck={false}
             autoCapitalize="off"
             autoCorrect="off"
             autoFocus={focus}
           />
-          {masked && !textSecurity && stats.chars > 0 && (
+          {masked && !textSecurity && current !== '' && (
             <span className="vin-summary" aria-hidden="true">
-              {`${stats.lines === 1 ? '1 line' : `${stats.lines} lines`} · ${stats.chars === 1 ? '1 character' : `${stats.chars} characters`}`}
+              {`${lines === 1 ? '1 line' : `${lines} lines`} · ${chars === 1 ? '1 character' : `${chars} characters`}`}
             </span>
           )}
         </span>
