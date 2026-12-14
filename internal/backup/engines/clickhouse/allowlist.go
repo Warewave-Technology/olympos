@@ -134,16 +134,27 @@ var fromEnds = map[string]bool{"WHERE": true, "PREWHERE": true, "GROUP": true, "
 // creates it. ddl holds the metadata/*.sql bodies of the backup's chain, by
 // DDLKey. The decisions are in the order of dbs and their objects.
 func Classify(dbs []NativeDatabase, ddl map[string][]byte) []Decision {
-	return classify(dbs, nil, ddl)
+	return classify(dbs, nil, ddl, restoreLayout{})
+}
+
+// restoreLayout is what the allowlist decides a Replicated table with: the
+// restore's form (docs/design/clickhouse-replicated-databases.md) and the
+// selected databases that are Replicated in the backup, with their Keeper
+// paths.
+type restoreLayout struct {
+	asInBackup bool
+	replicated map[string]string
 }
 
 // classify is Classify for the databases in selected only (nil: every one):
 // what the restore creates of a selection. An object of another database of
 // the backup is not restored, so what reads one is left out ("which is not
-// restored"). An allowed Replicated table is left out when its Keeper path
-// cannot be rewritten (rewriteReplicatedEngine), so the refusal shows when
-// the restore is checked, not when it runs.
-func classify(dbs []NativeDatabase, selected map[string]bool, ddl map[string][]byte) []Decision {
+// restored"). An allowed Replicated table is left out when the restore
+// cannot do with its engine what its form does: next to the source,
+// rewrite its Keeper path (rewriteReplicatedEngineIn); as in the backup,
+// read the path it will use (replicatedPathAsInBackup). So the refusal
+// shows when the restore is checked, not when it runs.
+func classify(dbs []NativeDatabase, selected map[string]bool, ddl map[string][]byte, lay restoreLayout) []Decision {
 	listed := map[objRef]int{}
 	for _, d := range dbs {
 		for _, o := range d.Objects {
@@ -157,7 +168,7 @@ func classify(dbs []NativeDatabase, selected map[string]bool, ddl map[string][]b
 			continue
 		}
 		for _, o := range d.Objects {
-			reason, def := classifyObject(d.Name, o, ddl, listed)
+			reason, def := classifyObject(d.Name, o, ddl, listed, lay)
 			out = append(out, Decision{Database: d.Name, Name: o.Name, Kind: o.Kind, Reason: reason})
 			defs = append(defs, def)
 		}
@@ -210,7 +221,7 @@ func classify(dbs []NativeDatabase, selected map[string]bool, ddl map[string][]b
 
 // classifyObject reads one object's definition and returns why its own text
 // leaves it out ("" when it does not) and what it reads.
-func classifyObject(db string, o NativeObject, ddl map[string][]byte, listed map[objRef]int) (string, definition) {
+func classifyObject(db string, o NativeObject, ddl map[string][]byte, listed map[objRef]int, lay restoreLayout) (string, definition) {
 	switch {
 	case listed[objRef{db, o.Name}] > 1:
 		return "the backup lists it twice", definition{}
@@ -240,10 +251,19 @@ func classifyObject(db string, o NativeObject, ddl map[string][]byte, listed map
 	case def.kind != "" && def.kind != o.Kind:
 		return fmt.Sprintf("its definition is a %s, not the %s the backup lists", kindName(def.kind), kindName(o.Kind)), definition{}
 	case def.reason == "" && def.replicated && def.kind == KindTable:
+		_, inReplicated := lay.replicated[db]
+		if lay.asInBackup {
+			// RESTORE creates it as the backup has it, on the Keeper path read
+			// here, which the restore checks is free on the target.
+			if _, err := replicatedPathAsInBackup(string(body), db, o.Name, inReplicated); err != nil {
+				return err.Error(), definition{}
+			}
+			break
+		}
 		// The restore creates it from this text with only the engine's Keeper
 		// path and replica replaced; the request id does not change whether
 		// that can be done.
-		if _, err := rewriteReplicatedEngine(string(body), checkRequestID, db, o.Name); err != nil {
+		if _, err := rewriteReplicatedEngineIn(string(body), checkRequestID, db, o.Name, inReplicated); err != nil {
 			return err.Error(), definition{}
 		}
 	}
