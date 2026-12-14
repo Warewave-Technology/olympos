@@ -1,6 +1,7 @@
-# legacy-pg: PostgreSQL 15, a version line with no restore runner image
-# (internal/restorerunner/runner_images.env lists 16 and 17), so its restore
-# test fails with "PostgreSQL 15 has no approved image" (TestM14RestoreTests).
+# legacy-pg: PostgreSQL 15, which the lab server dumps with pg_dump 16 (it has
+# 16 and 17 only, test/e2e/run.sh), so its restore test runs PostgreSQL 16, the
+# oldest a pg_dump 16 dump restores into, though TestM14RestoreTests approves
+# an image for 15.
 # TLS from the lab CA like orders-pg (secret legacy-pg-tls is created by
 # run.sh); its fixture table legacy.public.invoices (400 rows) is created
 # when the data directory is.

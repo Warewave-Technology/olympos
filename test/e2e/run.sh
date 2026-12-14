@@ -67,8 +67,9 @@ if [ ! -f "$WORK/lab-ca.crt" ]; then
     -days 30 -extfile "$WORK/pg.ext" -out "$WORK/pg.crt" 2>/dev/null
 fi
 # restore-pg: the PostgreSQL that backups are restored into (docs/restore.md).
-# legacy-pg: PostgreSQL 15, which no restore runner image serves; TestM14
-# applies it (manifests/legacy-pg.yaml).
+# legacy-pg: PostgreSQL 15, which this server's pg_dump 16 dumps (PG_VERSIONS
+# above), so its restore test runs PostgreSQL 16; TestM14 applies it
+# (manifests/legacy-pg.yaml).
 for name in restore-pg legacy-pg; do
   if [ ! -f "$WORK/$name.crt" ]; then
     openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=$name.lab.svc" \
