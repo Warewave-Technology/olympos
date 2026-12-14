@@ -290,14 +290,6 @@ func TestM3OpenBaoOverTLS(t *testing.T) {
 	}
 }
 
-// as rebinds a session to a subtest, so its failures stop that subtest (a
-// client fails the test it was made in).
-func (c *client) as(t *testing.T) *client {
-	c2 := *c
-	c2.t = t
-	return &c2
-}
-
 // kvMeta reads a secret's KV v2 metadata straight from the lab Vault: the
 // current version and the version numbers it holds.
 func kvMeta(t *testing.T, root, ref string) (current int, versions []int) {
@@ -309,7 +301,11 @@ func kvMeta(t *testing.T, root, ref string) (current int, versions []int) {
 			Versions       map[string]json.RawMessage `json:"versions"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal([]byte(out[strings.Index(out, "{"):]), &m); err != nil {
+	i := strings.Index(out, "{")
+	if i == -1 {
+		t.Fatalf("kv metadata %s: no JSON in the output", ref) // the output is not printed: it may carry a token
+	}
+	if err := json.Unmarshal([]byte(out[i:]), &m); err != nil {
 		t.Fatalf("kv metadata %s: %v", ref, err)
 	}
 	for k := range m.Data.Versions {
@@ -331,7 +327,11 @@ func kvData(t *testing.T, root, ref string) map[string]string {
 			Data map[string]string `json:"data"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal([]byte(out[strings.Index(out, "{"):]), &d); err != nil {
+	i := strings.Index(out, "{")
+	if i == -1 {
+		t.Fatalf("kv get %s: no JSON in the output", ref) // the output is not printed: it holds lab values
+	}
+	if err := json.Unmarshal([]byte(out[i:]), &d); err != nil {
 		t.Fatalf("kv get %s: %v", ref, err)
 	}
 	return d.Data.Data
@@ -401,7 +401,7 @@ func TestM3VaultsV2(t *testing.T) {
 	var base int
 	newPassword, newKey := val("db-password"), val("api-key")
 	t.Run("two keys, one request", func(t *testing.T) {
-		maker, admin := maker.as(t), admin.as(t)
+		maker, admin := maker.in(t), admin.in(t)
 		// A request left open by an earlier, failed run would lock the path.
 		var open struct{ Items []changeRequest }
 		admin.must("GET", "/change-requests?vault_id="+vaultID+"&status=pending", nil, &open, 200)
@@ -427,7 +427,7 @@ func TestM3VaultsV2(t *testing.T) {
 			t.Skip("no open request")
 		}
 		var rf refusal
-		code, raw := maker.as(t).do("POST", "/change-requests", request("A second request on the same secret (e2e)",
+		code, raw := maker.in(t).do("POST", "/change-requests", request("A second request on the same secret (e2e)",
 			item(payments, "api_key", "create", val("other"), base)), nil)
 		_ = json.Unmarshal([]byte(raw), &rf)
 		if code != 409 || rf.Code != "path_locked" || rf.OpenRequestID != paymentsCR.ID {
@@ -438,7 +438,7 @@ func TestM3VaultsV2(t *testing.T) {
 		if paymentsCR.ID == "" {
 			t.Skip("no open request")
 		}
-		checker, admin := checker.as(t), admin.as(t)
+		checker, admin := checker.in(t), admin.in(t)
 		var cr changeRequest
 		checker.must("POST", "/change-requests/"+paymentsCR.ID+"/approve", map[string]any{"comment": "LGTM"}, &cr, 200)
 		if cr.Status != "applied" {
@@ -501,8 +501,14 @@ func TestM3VaultsV2(t *testing.T) {
 
 	// 3: the base moves between the maker's preflight and the approval.
 	t.Run("base moved", func(t *testing.T) {
-		maker, checker := maker.as(t), checker.as(t)
+		maker, checker := maker.in(t), checker.in(t)
 		path := "shop/moved-" + uuid.NewString()[:8]
+		t.Cleanup(func() {
+			if out, err := runOK(t, "kubectl", "-n", "lab", "exec", "deploy/vault", "--", "env", "VAULT_TOKEN="+root,
+				"vault", "kv", "metadata", "delete", "secret/"+path); err != nil {
+				t.Errorf("delete secret/%s: %v %s", path, err, redact(out))
+			}
+		})
 		vaultCLI(t, root, "kv", "put", "secret/"+path, "token="+val("seed"))
 		vN, _ := kvMeta(t, root, "secret/"+path)
 		body := request("Rotate the token while someone else writes (e2e)", item(path, "token", "replace", val("maker"), vN))
@@ -535,7 +541,7 @@ func TestM3VaultsV2(t *testing.T) {
 
 	// 4: a cluster without an env label is treated as production.
 	t.Run("production confirmation", func(t *testing.T) {
-		admin, maker := admin.as(t), maker.as(t)
+		admin, maker := admin.in(t), maker.in(t)
 		var c struct {
 			Labels map[string]string `json:"labels"`
 		}
@@ -548,7 +554,12 @@ func TestM3VaultsV2(t *testing.T) {
 		var g struct {
 			IDs []string `json:"ids"`
 		}
-		admin.must("POST", "/grants", map[string]any{"object_id": oid, "roles": []string{"vault-maker"}, "scope": "olympos.io/cluster=lab"}, &g, 201)
+		// A killed run skips the cleanups below: its grant stays (harmless) and the lab cluster keeps no env
+		// label, which makes it production for every later test. Restore env=lab first (Clusters › lab ›
+		// Labels, or PATCH /clusters/{id}) before running again.
+		if code, raw := admin.do("POST", "/grants", map[string]any{"object_id": oid, "roles": []string{"vault-maker"}, "scope": "olympos.io/cluster=lab"}, &g); code != 201 && !strings.Contains(raw, "already") {
+			t.Fatalf("grant vault-maker on olympos.io/cluster=lab: %d %s", code, raw)
+		}
 		t.Cleanup(func() {
 			for _, id := range g.IDs {
 				if code, raw := admin.do("DELETE", "/grants/"+id, nil, nil); code >= 300 {
