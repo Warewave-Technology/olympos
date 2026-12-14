@@ -414,12 +414,13 @@ func (a *API) create(w http.ResponseWriter, r *http.Request) {
 		}
 		secrets.Zero(items[i].Value)
 	}
+	confirmed := in.ProductionConfirmed && pf.Environment.TreatedAsProduction
 	actor := sub.Principal.ID
 	err = store.Tx(ctx, a.DB, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `INSERT INTO change_requests (id, vault_id, maker_principal_id, justification, status, expires_at, created_at,
 			mount, path, base_version, production_confirmed)
 			VALUES ($1, $2, $3, $4, 'pending', $5, $6, $7, $8, $9, $10)`, crID, v.ID, actor, strings.TrimSpace(in.Justification), pf.ExpiresAt, now,
-			mount, secretPath, items[0].BaseVersion, in.ProductionConfirmed && pf.Environment.TreatedAsProduction); err != nil {
+			mount, secretPath, items[0].BaseVersion, confirmed); err != nil {
 			return err
 		}
 		for id, fp := range upgrades {
@@ -451,11 +452,16 @@ func (a *API) create(w http.ResponseWriter, r *http.Request) {
 			}
 			ops[i] = map[string]any{"op": it.Op, "ref": it.Mount + it.Path, "key": it.Key}
 		}
-		if err := addEvent(ctx, tx, crID, &actor, EventKind(StatusPending), map[string]any{"items": len(items)}); err != nil {
+		// The append-only records keep the production confirmation and the
+		// environment it was given for (docs/security-review-v0.8.md,
+		// finding 8).
+		if err := addEvent(ctx, tx, crID, &actor, EventKind(StatusPending), map[string]any{"items": len(items),
+			"production_confirmed": confirmed, "environment": pf.Environment.Label}); err != nil {
 			return err
 		}
 		if err := httpx.Record(r, tx, "cr.opened", "change_request", crID.String(), &v.ClusterID,
-			map[string]any{"vault_id": v.ID, "vault": v.Name, "items": ops}); err != nil {
+			map[string]any{"vault_id": v.ID, "vault": v.Name, "items": ops,
+				"production_confirmed": confirmed, "environment": pf.Environment.Label}); err != nil {
 			return err
 		}
 		// Slack gets key names and operations, never values or fingerprints.

@@ -259,6 +259,35 @@ func TestProductionConfirmation(t *testing.T) {
 	e.assertNoCanary()
 }
 
+// docs/security-review-v0.8.md, finding 8.
+func TestOpenedRecordsProductionConfirmation(t *testing.T) {
+	e := newEnv(t)
+	maker := e.Login(e.Principal("ada", "Member", "vault-maker"))
+	prod := e.open(maker, e.prod)
+	var dev approvals.ChangeRequest
+	if code := e.post(maker, e.dev, dataItem("app/db"), &dev); code != http.StatusCreated {
+		t.Fatalf("dev: %d %s", code, e.bodies[len(e.bodies)-1])
+	}
+	for _, c := range []struct {
+		id        uuid.UUID
+		confirmed bool
+		env       string
+	}{{prod.ID, true, "Production"}, {dev.ID, false, "Dev"}} {
+		var activity, event map[string]any
+		if err := e.DB.QueryRow(context.Background(), `SELECT details FROM activity_log WHERE action = 'cr.opened' AND object_id = $1`, c.id.String()).Scan(&activity); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.DB.QueryRow(context.Background(), `SELECT details FROM change_events WHERE cr_id = $1 AND kind = 'opened'`, c.id).Scan(&event); err != nil {
+			t.Fatal(err)
+		}
+		for name, d := range map[string]map[string]any{"cr.opened": activity, "opened event": event} {
+			if d["production_confirmed"] != c.confirmed || d["environment"] != c.env {
+				t.Fatalf("%s of %s: %v", name, c.env, d)
+			}
+		}
+	}
+}
+
 func TestPreflightRateLimit(t *testing.T) {
 	e := newEnv(t)
 	maker := e.Login(e.Principal("ada", "Member", "vault-maker"))
