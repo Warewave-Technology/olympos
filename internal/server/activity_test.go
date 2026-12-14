@@ -81,3 +81,72 @@ func TestRunnerActivityHiddenFromScopedReader(t *testing.T) {
 		})
 	}
 }
+
+// cr.opened rows written before v0.8 carry items[].fingerprint. The rows
+// stay as they are (the log is append-only), but the API never returns the
+// fingerprints and the search does not match them: otherwise anyone who
+// reads the activity log could test guesses against an old fingerprint.
+func TestActivityHidesLegacyFingerprints(t *testing.T) {
+	e := apitest.New(t, apitest.Options{})
+	ctx := context.Background()
+	if _, err := e.DB.Exec(ctx, `INSERT INTO activity_log (actor_kind, action, object_type, object_id, details)
+		VALUES ('system', 'cr.opened', 'change_request', 'legacy-cr', '{"vault":"payments","items":[{"op":"put","ref":"secret/app","key":"db_password","fingerprint":"hm:aaaa·bbbb·cccc"}]}')`); err != nil {
+		t.Fatal(err)
+	}
+	cl := e.Login(e.Principal("reader", "Member", "viewer"))
+	type row struct {
+		Action   string         `json:"action"`
+		ObjectID string         `json:"object_id"`
+		Details  map[string]any `json:"details"`
+	}
+	var got struct {
+		Items []row `json:"items"`
+	}
+	if code := cl.Do("GET", "/api/v1/activity?action=cr.opened", nil, &got); code != 200 {
+		t.Fatalf("activity: %d", code)
+	}
+	var legacy *row
+	for i := range got.Items {
+		if got.Items[i].ObjectID == "legacy-cr" {
+			legacy = &got.Items[i]
+		}
+	}
+	if legacy == nil {
+		t.Fatalf("legacy cr.opened row not listed: %+v", got.Items)
+	}
+	items, _ := legacy.Details["items"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("items: %v", legacy.Details)
+	}
+	it, _ := items[0].(map[string]any)
+	if _, ok := it["fingerprint"]; ok {
+		t.Fatalf("fingerprint returned: %v", it)
+	}
+	if it["key"] != "db_password" || it["op"] != "put" {
+		t.Fatalf("other item fields lost: %v", it)
+	}
+	if legacy.Details["vault"] != "payments" {
+		t.Fatalf("details lost: %v", legacy.Details)
+	}
+	for _, q := range []string{"hm:aaaa", "bbbb", "fingerprint"} {
+		got.Items = nil
+		if code := cl.Do("GET", "/api/v1/activity?q="+q, nil, &got); code != 200 {
+			t.Fatalf("activity?q=%s: %d", q, code)
+		}
+		for _, r := range got.Items {
+			if r.ObjectID == "legacy-cr" {
+				t.Fatalf("?q=%s matches the legacy row's fingerprint", q)
+			}
+		}
+	}
+	// The rest of the row stays searchable.
+	got.Items = nil
+	if code := cl.Do("GET", "/api/v1/activity?q=db_password", nil, &got); code != 200 || len(got.Items) == 0 || got.Items[0].ObjectID != "legacy-cr" {
+		t.Fatalf("?q=db_password: %d %+v", code, got.Items)
+	}
+	// The database keeps the row unchanged.
+	var raw string
+	if err := e.DB.QueryRow(ctx, `SELECT details::text FROM activity_log WHERE object_id = 'legacy-cr'`).Scan(&raw); err != nil || !strings.Contains(raw, "hm:aaaa") {
+		t.Fatalf("legacy row changed: %q %v", raw, err)
+	}
+}
