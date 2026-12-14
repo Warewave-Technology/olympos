@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -55,9 +56,54 @@ func run(t *testing.T, name string, args ...string) string {
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	if err := cmd.Run(); err != nil {
-		t.Fatalf("%s %s: %v\n%s", name, strings.Join(args, " "), err, out.String())
+		t.Fatalf("%s %s: %v\n%s", name, strings.Join(redactArgs(args), " "), err, redact(out.String()))
 	}
 	return out.String()
+}
+
+// Secrets that must never reach a test log (lab root tokens): a failing
+// command's arguments and output are redacted before they are printed.
+var (
+	secretsMu sync.Mutex
+	redacted  = map[string]bool{}
+)
+
+// noteSecret registers a value for redaction.
+func noteSecret(s string) {
+	if s == "" {
+		return
+	}
+	secretsMu.Lock()
+	defer secretsMu.Unlock()
+	redacted[s] = true
+}
+
+// tokenArg matches an environment assignment of a token (VAULT_TOKEN=…,
+// BAO_TOKEN=…), as `env NAME=value` passes them.
+var tokenArg = regexp.MustCompile(`^([A-Za-z_]*TOKEN)=.+$`)
+
+// redact replaces every registered secret in s.
+func redact(s string) string {
+	secretsMu.Lock()
+	defer secretsMu.Unlock()
+	for v := range redacted {
+		s = strings.ReplaceAll(s, v, "[redacted]")
+	}
+	return s
+}
+
+// redactArgs returns args with token assignments and registered secrets
+// redacted.
+func redactArgs(args []string) []string {
+	out := make([]string, len(args))
+	for i, a := range args {
+		if m := tokenArg.FindStringSubmatch(a); m != nil {
+			out[i] = m[1] + "=[redacted]"
+			continue
+		}
+		out[i] = redact(a)
+	}
+	return out
 }
 
 func runOK(t *testing.T, name string, args ...string) (string, error) {

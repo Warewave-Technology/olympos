@@ -27,6 +27,7 @@ func vaultRootToken(t *testing.T) string {
 		RootToken string `json:"root_token"`
 	}
 	_ = json.Unmarshal(b, &v)
+	noteSecret(v.RootToken)
 	return v.RootToken
 }
 
@@ -34,6 +35,7 @@ func vaultRootToken(t *testing.T) string {
 // (the test plays the out-of-band admin; Olympos never gets this token twice).
 func vaultCLI(t *testing.T, root string, args ...string) string {
 	t.Helper()
+	noteSecret(root)
 	return run(t, "kubectl", append([]string{"-n", "lab", "exec", "deploy/vault", "--", "env", "VAULT_TOKEN=" + root, "vault"}, args...)...)
 }
 
@@ -560,12 +562,13 @@ func TestM3VaultsV2(t *testing.T) {
 				noEnv[k] = v
 			}
 		}
-		admin.must("PATCH", "/clusters/"+labClusterID, map[string]any{"labels": noEnv}, nil, 200)
+		// Registered first, so a failed PATCH below still restores env=lab.
 		t.Cleanup(func() {
 			if code, raw := admin.do("PATCH", "/clusters/"+labClusterID, map[string]any{"labels": c.Labels}, nil); code != 200 {
 				t.Errorf("restore env=lab: %d %s", code, raw)
 			}
 		})
+		admin.must("PATCH", "/clusters/"+labClusterID, map[string]any{"labels": noEnv}, nil, 200)
 
 		path := "shop/prod-" + uuid.NewString()[:8]
 		body := request("Add the payments webhook secret (e2e)", item(path, "webhook_secret", "create", val("webhook"), 0))
