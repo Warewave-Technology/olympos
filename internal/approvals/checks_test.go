@@ -20,6 +20,7 @@ func TestCheckMessages(t *testing.T) {
 		{baseCheck(3, 3, ""), Check{ID: CheckBaseVersion, OK: true, Blocking: true, Message: "Secret is still at v3", CurrentVersion: 3}},
 		{baseCheck(3, 4, "ada → bob"), Check{ID: CheckBaseVersion, Blocking: true, CurrentVersion: 4, ChangedBy: "ada → bob",
 			Message: "Changed to v4 by ada → bob, review your draft again"}},
+		{baseCheck(3, 0, ""), Check{ID: CheckBaseVersion, Blocking: true, Message: "The secret no longer exists; review your draft again"}},
 		{openCheck(nil), Check{ID: CheckOpenRequest, OK: true, Blocking: true, Message: "No other open request on this secret"}},
 		{openCheck(&id), Check{ID: CheckOpenRequest, Blocking: true, OpenRequestID: &id, Message: "CR-0123abcd is open on this secret"}},
 		{approversCheck(0), Check{ID: CheckEligibleApprovers, Blocking: true,

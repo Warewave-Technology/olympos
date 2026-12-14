@@ -396,7 +396,7 @@ func (a *API) create(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.Exec(ctx, `INSERT INTO change_requests (id, vault_id, maker_principal_id, justification, status, expires_at, created_at,
 			mount, path, base_version, production_confirmed)
 			VALUES ($1, $2, $3, $4, 'pending', $5, $6, $7, $8, $9, $10)`, crID, v.ID, actor, strings.TrimSpace(in.Justification), pf.ExpiresAt, now,
-			mount, secretPath, items[0].BaseVersion, in.ProductionConfirmed); err != nil {
+			mount, secretPath, items[0].BaseVersion, in.ProductionConfirmed && pf.Environment.TreatedAsProduction); err != nil {
 			return err
 		}
 		ops := make([]map[string]any, len(items))

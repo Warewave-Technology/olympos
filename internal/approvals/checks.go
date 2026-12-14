@@ -74,6 +74,11 @@ func baseCheck(base, current int, changedBy string) Check {
 		c.Message = fmt.Sprintf("Secret is still at v%d", current)
 		return c
 	}
+	if current == 0 {
+		// The path is gone (deleted with its metadata) since the draft's base.
+		c.Message = "The secret no longer exists; review your draft again"
+		return c
+	}
 	c.ChangedBy = changedBy
 	c.Message = fmt.Sprintf("Changed to v%d by %s, review your draft again", current, changedBy)
 	return c
@@ -180,7 +185,9 @@ func submitRefusal(p *Preflight, productionConfirmed, reuseAcknowledged bool) *r
 	if c := p.check(CheckBaseVersion); !c.OK {
 		r := refuse(http.StatusConflict, "base_version_moved", c.Message)
 		r.body["current_version"] = c.CurrentVersion
-		r.body["changed_by"] = c.ChangedBy
+		if c.ChangedBy != "" {
+			r.body["changed_by"] = c.ChangedBy
+		}
 		return r
 	}
 	if c := p.check(CheckEligibleApprovers); !c.OK {
@@ -224,7 +231,7 @@ func (a *API) runChecks(ctx context.Context, sub *authz.Subject, v VaultInfo, it
 			return nil, err
 		}
 		changedBy := ""
-		if current != base {
+		if current != base && current > 0 {
 			if changedBy, err = changedByOf(ctx, a.DB, v.ID, mount, secretPath, current); err != nil {
 				return nil, err
 			}

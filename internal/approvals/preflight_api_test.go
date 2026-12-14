@@ -131,6 +131,19 @@ func TestPreflightBaseMoved(t *testing.T) {
 		t.Fatalf("stored %d requests", n)
 	}
 
+	// The path is gone: still base_version_moved, at v0.
+	e.inspector.set("secret/", "app/db", 0)
+	_, pf = e.preflight(maker, draft(e.prod, twoKeys(), nil))
+	if c := checkByID(t, pf, "base_version"); c.OK || c.CurrentVersion != 0 || c.ChangedBy != "" ||
+		c.Message != "The secret no longer exists; review your draft again" {
+		t.Fatalf("base check on a deleted path: %+v", c)
+	}
+	body = nil
+	if code := e.do(maker, "POST", "/api/v1/change-requests", draft(e.prod, twoKeys(), map[string]any{"production_confirmed": true}), &body); code != http.StatusConflict ||
+		body["code"] != "base_version_moved" || body["current_version"] != float64(0) {
+		t.Fatalf("create on a deleted path: %d %v", code, body)
+	}
+
 	// Moved by a request Olympos applied: maker → approver.
 	e.inspector.set("secret/", "app/db", 3)
 	e.applier.next = 4 // the fake applier reports v5
@@ -233,6 +246,12 @@ func TestProductionConfirmation(t *testing.T) {
 	if code := e.do(maker, "POST", "/api/v1/change-requests", draft(e.dev, twoKeys(), nil), &cr); code != http.StatusCreated || cr.ProductionConfirmed {
 		t.Fatalf("dev vault: %d %+v", code, cr.ProductionConfirmed)
 	}
+	// A confirmation sent for a dev vault is not stored: it confirms nothing.
+	devOther := []map[string]any{{"mount": "secret/", "path": "app/other", "key": "K", "op": "create", "base_version": 3, "value": canaryB}}
+	if code := e.do(maker, "POST", "/api/v1/change-requests", draft(e.dev, devOther, map[string]any{"production_confirmed": true}), &cr); code != http.StatusCreated ||
+		cr.ProductionConfirmed {
+		t.Fatalf("dev vault, confirmation sent: %d %+v", code, cr.ProductionConfirmed)
+	}
 	if code := e.do(maker, "POST", "/api/v1/change-requests", draft(noEnv, twoKeys(), map[string]any{"production_confirmed": true}), &cr); code != http.StatusCreated ||
 		!cr.ProductionConfirmed {
 		t.Fatalf("confirmed: %d %+v", code, cr.ProductionConfirmed)
@@ -260,7 +279,9 @@ func TestPreflightRateLimit(t *testing.T) {
 		t.Fatalf("another principal: %d", code)
 	}
 	var limited int
-	_ = e.DB.QueryRow(context.Background(), `SELECT count(*) FROM activity_log WHERE action = 'cr.preflight' AND details->>'outcome' = 'rate_limited'`).Scan(&limited)
+	if err := e.DB.QueryRow(context.Background(), `SELECT count(*) FROM activity_log WHERE action = 'cr.preflight' AND details->>'outcome' = 'rate_limited'`).Scan(&limited); err != nil {
+		t.Fatal(err)
+	}
 	if limited != 1 {
 		t.Fatalf("rate_limited rows: %d", limited)
 	}
@@ -329,7 +350,9 @@ func TestPreflightAudit(t *testing.T) {
 			t.Fatal("a fingerprint reached the logs")
 		}
 		var n int
-		_ = e.DB.QueryRow(context.Background(), `SELECT count(*) FROM activity_log t WHERE t::text LIKE '%' || $1 || '%'`, fp).Scan(&n)
+		if err := e.DB.QueryRow(context.Background(), `SELECT count(*) FROM activity_log t WHERE t::text LIKE '%' || $1 || '%'`, fp).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
 		if n != 0 {
 			t.Fatal("a fingerprint reached activity_log")
 		}
