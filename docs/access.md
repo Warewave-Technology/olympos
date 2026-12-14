@@ -40,6 +40,11 @@ or *Settings › Clusters & agents*). It uses Kubernetes label selector syntax:
 | `env=prod,team=payments` | Clusters with both labels |
 | `team in (payments,shop)` | Clusters whose `team` is either value |
 
+**Production clusters must be labelled exactly `env=prod` or `env=production`** (any case). Vault change
+requests treat those, and a cluster with no `env` label, as production: the maker confirms a production change
+and the approver's button says so. Any other value, such as `prd`, `live` or `prod-eu`, is not treated as
+production ([SPEC §11.3](../SPEC.md)).
+
 A grant only applies to clusters its scope matches. Objects outside it answer *not found*, as if they did not
 exist. Every cluster also has the label `olympos.io/cluster=<name>`, so `olympos.io/cluster=prod-weu-01`
 scopes a grant to one cluster.

@@ -336,8 +336,9 @@ included. One request changes one secret: any number of its keys, written as one
 
    ![Review the change](images/start-17b-change-review.png)
 
-   **On a production cluster there is one more step.** A cluster labelled `env=prod` or `env=production`, or
-   with no `env` label at all, counts as production. Its review has a box *I am changing a production secret*,
+   **On a production cluster there is one more step.** A cluster labelled exactly `env=prod` or
+   `env=production`, or with no `env` label at all, counts as production; `prd` or `live` do not
+   ([Access](access.md#scopes)). Its review has a box *I am changing a production secret*,
    and **Send for approval** stays off until you tick it. The approver's button then reads *Approve and write to
    production*. The lab cluster is labelled `env=lab`, so it is not production and the screenshots do not show
    the box.

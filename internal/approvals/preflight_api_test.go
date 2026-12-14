@@ -100,7 +100,7 @@ func TestPreflightAllGreen(t *testing.T) {
 			t.Fatalf("item: %+v", it)
 		}
 	}
-	if pf.Items[0].Fingerprint != e.HMAC.Fingerprint([]byte(canaryA)) {
+	if pf.Items[0].Fingerprint != e.HMAC.ChangeItemFingerprint(e.prod.String(), "secret/", "app/db", "PASSWORD", []byte(canaryA)) {
 		t.Fatal("fingerprint of PASSWORD")
 	}
 	if n, m := e.count("change_requests"), e.count("change_items"); n != 0 || m != 0 {
@@ -259,34 +259,36 @@ func TestProductionConfirmation(t *testing.T) {
 	e.assertNoCanary()
 }
 
-func TestPreflightRateLimit(t *testing.T) {
+// docs/security-review-v0.8.md, finding 8.
+func TestOpenedRecordsProductionConfirmation(t *testing.T) {
 	e := newEnv(t)
 	maker := e.Login(e.Principal("ada", "Member", "vault-maker"))
-	other := e.Login(e.Principal("oli", "Member", "vault-maker"))
-	for i := 0; i < 30; i++ {
-		if code, _ := e.preflight(maker, draft(e.prod, twoKeys(), nil)); code != http.StatusOK {
-			t.Fatalf("call %d: %d", i+1, code)
+	prod := e.open(maker, e.prod)
+	var dev approvals.ChangeRequest
+	if code := e.post(maker, e.dev, dataItem("app/db"), &dev); code != http.StatusCreated {
+		t.Fatalf("dev: %d %s", code, e.bodies[len(e.bodies)-1])
+	}
+	for _, c := range []struct {
+		id        uuid.UUID
+		confirmed bool
+		env       string
+	}{{prod.ID, true, "Production"}, {dev.ID, false, "Dev"}} {
+		var activity, event map[string]any
+		if err := e.DB.QueryRow(context.Background(), `SELECT details FROM activity_log WHERE action = 'cr.opened' AND object_id = $1`, c.id.String()).Scan(&activity); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.DB.QueryRow(context.Background(), `SELECT details FROM change_events WHERE cr_id = $1 AND kind = 'opened'`, c.id).Scan(&event); err != nil {
+			t.Fatal(err)
+		}
+		for name, d := range map[string]map[string]any{"cr.opened": activity, "opened event": event} {
+			if d["production_confirmed"] != c.confirmed || d["environment"] != c.env {
+				t.Fatalf("%s of %s: %v", name, c.env, d)
+			}
 		}
 	}
-	code, raw := maker.Raw("POST", preflightPath, draft(e.prod, twoKeys(), nil))
-	e.bodies = append(e.bodies, raw)
-	var body map[string]any
-	_ = json.Unmarshal([]byte(raw), &body)
-	if code != http.StatusTooManyRequests || body["code"] != "rate_limited" {
-		t.Fatalf("31st call: %d %s", code, raw)
-	}
-	if code, _ := e.preflight(other, draft(e.prod, twoKeys(), nil)); code != http.StatusOK {
-		t.Fatalf("another principal: %d", code)
-	}
-	var limited int
-	if err := e.DB.QueryRow(context.Background(), `SELECT count(*) FROM activity_log WHERE action = 'cr.preflight' AND details->>'outcome' = 'rate_limited'`).Scan(&limited); err != nil {
-		t.Fatal(err)
-	}
-	if limited != 1 {
-		t.Fatalf("rate_limited rows: %d", limited)
-	}
-	e.assertNoCanary()
 }
+
+// The limiter: preflight_limit_api_test.go.
 
 func TestPreflightAudit(t *testing.T) {
 	e := newEnv(t)
@@ -345,7 +347,9 @@ func TestPreflightAudit(t *testing.T) {
 		t.Fatalf("blocked row: %+v", d)
 	}
 	e.assertNoCanary()
-	for _, fp := range []string{e.HMAC.Fingerprint([]byte(canaryA)), e.HMAC.Fingerprint([]byte(canaryB))} {
+	for _, fp := range []string{e.HMAC.Fingerprint([]byte(canaryA)), e.HMAC.Fingerprint([]byte(canaryB)),
+		e.HMAC.ChangeItemFingerprint(e.prod.String(), "secret/", "app/db", "PASSWORD", []byte(canaryA)),
+		e.HMAC.ChangeItemFingerprint(e.prod.String(), "secret/", "app/db", "API_KEY", []byte(canaryB))} {
 		if strings.Contains(e.LogBuf.String(), fp) {
 			t.Fatal("a fingerprint reached the logs")
 		}

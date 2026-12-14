@@ -172,7 +172,7 @@ describe('the review of a draft', () => {
 
   it('a 429 from the checks says so, keeps Send disabled and can check again', async () => {
     const { user } = await review(fra.id, registry, { arm: () => refuse('/change-requests/preflight', 429, { error: 'rate limited', code: 'rate_limited' }) });
-    expect(await screen.findByText('Too many checks in a minute; try again in a few seconds.', {}, T)).toBeInTheDocument();
+    expect(await screen.findByText('Too many checks in a minute; try again shortly.', {}, T)).toBeInTheDocument();
     await user.type(why(), WHY);
     await user.click(screen.getByRole('checkbox', { name: 'I am changing a production secret' }));
     expect(send()).toBeDisabled();
@@ -398,6 +398,7 @@ describe('after sending', () => {
 
     const fps = screen.getByRole('region', { name: 'Fingerprints to share if asked' });
     expect(within(fps).getByRole('button', { name: 'Copy' })).toBeInTheDocument();
+    expect(fps).toHaveTextContent('Anyone who can change this secret can test guesses against a shared fingerprint while the value is current.');
     expect(within(fps).getByRole('table')).toHaveTextContent(db.fingerprint(SECRET));
     expect(within(fps).getByRole('table')).toHaveTextContent(`${shopApi.keys.length - 1} other key`);
     expect(fps).toHaveTextContent('The values themselves were sealed with the Olympos key and are deleted after they are written. They cannot be shown again, to you or anyone.');

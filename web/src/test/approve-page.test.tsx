@@ -114,6 +114,7 @@ describe('the approve page', () => {
     expect(within(side).getByText('You did not open this request')).toBeInTheDocument();
     expect(within(side).getByText('You are vault-approver on oke-fra-erp')).toBeInTheDocument();
     expect(within(side).getByText('The new value of PSP_API_KEY equals a value written in v4')).toBeInTheDocument();
+    expect(within(side).getByText('Do not quote the version to the maker.')).toBeInTheDocument();
     expect(within(side).queryByText(/^Removing/)).toBeNull();
   });
 

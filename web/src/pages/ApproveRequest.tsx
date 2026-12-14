@@ -303,7 +303,7 @@ function Request({ cr }: { cr: ChangeRequest }) {
                 />
               ))}
             {(cr.reuse_warnings ?? []).map((w) => (
-              <Ck key={`reuse ${w.key}`} tone="warn" title={`The new value of ${w.key} equals a value written in v${w.version}`} />
+              <Ck key={`reuse ${w.key}`} tone="warn" title={`The new value of ${w.key} equals a value written in v${w.version}`} detail="Do not quote the version to the maker." />
             ))}
           </aside>
         )}

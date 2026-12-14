@@ -333,11 +333,13 @@ func GetRequest(ctx context.Context, q store.Querier, sub *authz.Subject, id uui
 // reuseWarnings compares the new values of a request with every value
 // Olympos applied on the same vault, mount, path and key, by any maker, and
 // names the version that held each match (design, decision 1 after
-// approval). For approvers only: fingerprints never leave this query.
+// approval). For approvers only: fingerprints never leave this query. Only
+// fingerprints of one form compare; submit gives a matching version-1 row
+// the bound form (create).
 func reuseWarnings(ctx context.Context, q store.Querier, crID, vaultID uuid.UUID) ([]ReuseWarning, error) {
 	rows, err := q.Query(ctx, `SELECT DISTINCT ci.key, mv.version FROM change_items ci
 		JOIN change_items old ON old.mount = ci.mount AND old.path = ci.path AND old.key = ci.key
-		  AND old.hmac_fingerprint = ci.hmac_fingerprint AND old.op IN ('create','replace')
+		  AND old.fingerprint_version = ci.fingerprint_version AND old.hmac_fingerprint = ci.hmac_fingerprint AND old.op IN ('create','replace')
 		JOIN change_requests ocr ON ocr.id = old.cr_id AND ocr.status = 'applied' AND ocr.vault_id = $2
 		JOIN vault_managed_versions mv ON mv.vault_id = ocr.vault_id AND mv.mount = old.mount AND mv.path = old.path AND mv.cr_id = ocr.id
 		WHERE ci.cr_id = $1 AND ci.op IN ('create','replace') AND ci.hmac_fingerprint <> ''
