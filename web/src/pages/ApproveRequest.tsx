@@ -39,7 +39,8 @@ export function ApproveRequestPage() {
         <Loading label="Loading the change request…" />
       </>
     );
-  if (q.isError) {
+  // a failed background refetch keeps the page, and a typed comment, on the data it has
+  if (q.isError && !q.data) {
     const missing = q.error instanceof ApiError && q.error.status === 404;
     return (
       <>
@@ -56,7 +57,8 @@ export function ApproveRequestPage() {
       </>
     );
   }
-  return <Request cr={q.data} />;
+  // a request of its own: no comment or answer carries over from another request
+  return <Request key={q.data!.id} cr={q.data!} />;
 }
 
 function Crumbs({ label }: { label: string }) {

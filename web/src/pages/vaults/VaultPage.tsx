@@ -24,7 +24,8 @@ export function VaultPage() {
   const vaultQ = useQuery({ queryKey: vaultKey(vaultId), queryFn: () => api.get<Vault>(`/vaults/${encodeURIComponent(vaultId)}`) });
 
   if (vaultQ.isPending) return <Loading label="Loading the vault…" />;
-  if (vaultQ.isError) {
+  // a failed background refetch keeps the page on the data it has
+  if (vaultQ.isError && !vaultQ.data) {
     const missing = vaultQ.error instanceof ApiError && vaultQ.error.status === 404;
     return (
       <section className="card">
@@ -38,7 +39,7 @@ export function VaultPage() {
       </section>
     );
   }
-  const v = vaultQ.data;
+  const v = vaultQ.data!;
   const defaultTab: Tab = v.status === 'configured' ? 'secrets' : 'connection';
   const tab: Tab = search.tab ?? defaultTab;
   const label: Record<Tab, string> = { secrets: `Secrets · ${v.secrets}`, requests: `Requests · ${v.waiting}`, connection: 'Connection' };

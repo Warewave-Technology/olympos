@@ -35,7 +35,8 @@ export function SecretPage() {
   const vaultQ = useQuery({ queryKey: vaultKey(vaultId), queryFn: () => api.get<Vault>(`/vaults/${encodeURIComponent(vaultId)}`) });
 
   if (vaultQ.isPending) return <Loading label="Loading the vault…" />;
-  if (vaultQ.isError) {
+  // a failed background refetch keeps the page, and the draft below it, on the data it has
+  if (vaultQ.isError && !vaultQ.data) {
     const missing = vaultQ.error instanceof ApiError && vaultQ.error.status === 404;
     return (
       <section className="card">
@@ -49,7 +50,7 @@ export function SecretPage() {
       </section>
     );
   }
-  const vault = vaultQ.data;
+  const vault = vaultQ.data!;
   const mount = search.mount ?? '';
   if (search.new && mount) return <NewSecret vault={vault} mount={mount} />;
   if (!mount || !search.path) {

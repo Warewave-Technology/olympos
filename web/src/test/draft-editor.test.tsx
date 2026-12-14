@@ -165,6 +165,22 @@ describe('the draft of a secret', () => {
     }
   });
 
+  it('keeps the editor and its values when a refetch of the vault fails', async () => {
+    const user = await openDraft();
+    await user.click(within(unchanged()).getByRole('button', { name: 'Replace GHCR_TOKEN' }));
+    await user.type(screen.getByLabelText('New value of GHCR_TOKEN'), SECRET);
+    const mock = window.fetch.bind(window);
+    vi.spyOn(window, 'fetch').mockImplementation(async (input, init) =>
+      new URL(String(input instanceof Request ? input.url : input), window.location.origin).pathname === `/api/v1/vaults/${prod.id}`
+        ? new Response('{"error":"down"}', { status: 500, headers: { 'Content-Type': 'application/json' } })
+        : mock(input, init),
+    );
+    await lastQueryClient!.invalidateQueries({ queryKey: ['vaults', prod.id], exact: true });
+    await waitFor(() => expect(lastQueryClient!.getQueryState(['vaults', prod.id])?.status).toBe('error'));
+    expect(screen.getByRole('heading', { name: 'Change kv/platform/ci' })).toBeInTheDocument();
+    expect(screen.getByLabelText('New value of GHCR_TOKEN')).toHaveValue(SECRET);
+  });
+
   it('runs the live checks and enables Review only when no check blocks', async () => {
     const user = await openDraft();
     await user.click(within(unchanged()).getByRole('button', { name: 'Replace GHCR_TOKEN' }));

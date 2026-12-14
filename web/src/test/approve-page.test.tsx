@@ -6,7 +6,7 @@ import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ChangeRequest } from '../api/types';
 import * as db from '../mocks/db';
-import { renderApp } from './renderApp';
+import { lastQueryClient, renderApp } from './renderApp';
 
 beforeEach(() => {
   localStorage.clear();
@@ -198,6 +198,22 @@ describe('the approve page', () => {
     await waitFor(() => expect(within(h1.closest('header')!).getByText('Rejected')).toBeInTheDocument(), T);
     expect(posts(spy, `/change-requests/${c.id}/reject`)).toEqual([{ comment: 'Wrong key, see OPS-1300' }]);
     expect(screen.queryByRole('button', { name: 'Reject' })).toBeNull();
+  });
+
+  it('keeps a typed comment when a refetch of the request fails', async () => {
+    asRole('approver');
+    const c = tempRequest(stg);
+    const user = userEvent.setup();
+    await renderApp(`/approvals/${c.id}`);
+    await user.type(await screen.findByLabelText(/^Comment/, {}, T), 'Checked with the maker');
+    const mock = window.fetch.bind(window);
+    vi.spyOn(window, 'fetch').mockImplementation(async (input, init) =>
+      pathOf(input as RequestInfo) === `/api/v1/change-requests/${c.id}` ? new Response('{"error":"down"}', { status: 500, headers: { 'Content-Type': 'application/json' } }) : mock(input, init),
+    );
+    await lastQueryClient!.invalidateQueries({ queryKey: ['change-requests', c.id] });
+    await waitFor(() => expect(lastQueryClient!.getQueryState(['change-requests', c.id])?.status).toBe('error'));
+    expect(screen.getByLabelText(/^Comment/)).toHaveValue('Checked with the maker');
+    expect(screen.getByRole('button', { name: 'Approve and write to staging' })).toBeEnabled();
   });
 
   it('approves and shows the applied state', async () => {
