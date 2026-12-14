@@ -44,23 +44,25 @@ func (a *API) Routes(r chi.Router) {
 
 // View is the API shape of a vault (no role_id, no secret_id reference).
 type View struct {
-	ID                uuid.UUID         `json:"id"`
-	Target            inventory.Target  `json:"target"`
-	ClusterLabels     map[string]string `json:"cluster_labels"`
-	Provider          string            `json:"provider"`
-	Version           string            `json:"version"`
-	Status            string            `json:"status"`
-	KVMounts          []KVMount         `json:"kv_mounts"`
-	ConfiguredByName  string            `json:"configured_by_name"`
-	ConfiguredAt      *time.Time        `json:"configured_at"`
-	SecretIDRotatedAt *time.Time        `json:"secret_id_rotated_at"`
-	LastIndexAt       *time.Time        `json:"last_index_at"`
-	Secrets           int               `json:"secrets"`
-	Drift             int               `json:"drift"`
-	LastError         string            `json:"last_error"`
-	TLSServerName     string            `json:"tls_server_name"`
-	TransferMode      string            `json:"transfer_mode"`
-	CABundleSet       bool              `json:"ca_bundle_set"`
+	ID                uuid.UUID               `json:"id"`
+	Target            inventory.Target        `json:"target"`
+	ClusterLabels     map[string]string       `json:"cluster_labels"`
+	Provider          string                  `json:"provider"`
+	Version           string                  `json:"version"`
+	Status            string                  `json:"status"`
+	KVMounts          []KVMount               `json:"kv_mounts"`
+	ConfiguredByName  string                  `json:"configured_by_name"`
+	ConfiguredAt      *time.Time              `json:"configured_at"`
+	SecretIDRotatedAt *time.Time              `json:"secret_id_rotated_at"`
+	LastIndexAt       *time.Time              `json:"last_index_at"`
+	Secrets           int                     `json:"secrets"`
+	Drift             int                     `json:"drift"`
+	Waiting           int                     `json:"waiting"` // open change requests on the vault
+	Environment       environment.Environment `json:"environment"`
+	LastError         string                  `json:"last_error"`
+	TLSServerName     string                  `json:"tls_server_name"`
+	TransferMode      string                  `json:"transfer_mode"`
+	CABundleSet       bool                    `json:"ca_bundle_set"`
 }
 
 func (a *API) view(ctx context.Context, q store.Querier, r *row) (View, error) {
@@ -78,9 +80,11 @@ func (a *API) view(ctx context.Context, q store.Querier, r *row) (View, error) {
 	if v.ClusterLabels == nil {
 		v.ClusterLabels = map[string]string{}
 	}
+	v.Environment = environment.Classify(r.Labels)
 	err := q.QueryRow(ctx, `SELECT (SELECT count(*) FROM vault_secret_index WHERE vault_id = $1),
-		(SELECT count(*) FROM findings WHERE source = 'vault-drift' AND status = 'open' AND cluster_id = $2 AND control_id = $3)`,
-		r.ID, r.ClusterID, DriftControlID(r.ID)).Scan(&v.Secrets, &v.Drift)
+		(SELECT count(*) FROM findings WHERE source = 'vault-drift' AND status = 'open' AND cluster_id = $2 AND control_id = $3),
+		(SELECT count(*) FROM change_requests WHERE vault_id = $1 AND status IN `+openStatusSQL+`)`,
+		r.ID, r.ClusterID, DriftControlID(r.ID)).Scan(&v.Secrets, &v.Drift, &v.Waiting)
 	return v, err
 }
 
@@ -443,6 +447,8 @@ type SearchHit struct {
 	Mount       string    `json:"mount,omitempty"`
 	Path        string    `json:"path,omitempty"`
 	Keys        int       `json:"keys"`
+
+	Environment environment.Environment `json:"environment"`
 }
 
 // search finds vaults (name, cluster, namespace, provider, cluster labels)
@@ -482,7 +488,8 @@ func (a *API) search(w http.ResponseWriter, r *http.Request) {
 		for _, h := range hay {
 			if strings.Contains(strings.ToLower(h), lq) {
 				out = append(out, SearchHit{Match: "vault", VaultID: vr.ID, VaultName: vr.Service, Provider: vr.Provider,
-					ClusterID: vr.ClusterID, ClusterName: vr.ClusterName, Namespace: vr.Namespace})
+					ClusterID: vr.ClusterID, ClusterName: vr.ClusterName, Namespace: vr.Namespace,
+					Environment: environment.Classify(vr.Labels)})
 				break
 			}
 		}
@@ -505,6 +512,7 @@ func (a *API) search(w http.ResponseWriter, r *http.Request) {
 			}
 			vr := byID[h.VaultID]
 			h.Match, h.VaultName, h.Provider, h.ClusterID, h.ClusterName, h.Namespace = "path", vr.Service, vr.Provider, vr.ClusterID, vr.ClusterName, vr.Namespace
+			h.Environment = environment.Classify(vr.Labels)
 			out = append(out, h)
 		}
 		prow.Close()

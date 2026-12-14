@@ -202,3 +202,61 @@ func TestVaultSearch(t *testing.T) {
 		t.Fatalf("short query: %d", code)
 	}
 }
+
+func TestVaultViewEnvironmentAndWaiting(t *testing.T) {
+	e := listEnv(t)
+	prod := seed(t, e.DB, "prod-env", map[string]string{"env": "prod"}, "e2e-tls")
+	bare := seed(t, e.DB, "bare-env", map[string]string{}, "e2e-tls")
+	maker := e.Principal("mia", "Member", "vault-maker@env=prod")
+	insertCR(t, e, prod.vaultID, maker.ID, nil, "pending", "secret/", "a")
+	insertCR(t, e, prod.vaultID, maker.ID, nil, "applied", "secret/", "b")
+	legacy := insertCR(t, e, prod.vaultID, maker.ID, nil, "approved", "secret/", "c")
+	mustExec(t, e, `UPDATE change_requests SET mount = NULL, path = NULL WHERE id = $1`, legacy)
+	insertCR(t, e, bare.vaultID, maker.ID, nil, "pending", "secret/", "a")
+	c := e.Login(e.Principal("ada", "Member", "admin"))
+
+	var v vaults.View
+	if code := c.Do("GET", "/api/v1/vaults/"+prod.vaultID.String(), nil, &v); code != 200 {
+		t.Fatalf("get: %d", code)
+	}
+	if v.Environment.Label != "Production" || v.Waiting != 2 {
+		t.Fatalf("prod vault: env %+v waiting %d", v.Environment, v.Waiting)
+	}
+	var res struct{ Items []vaults.View }
+	if code := c.Do("GET", "/api/v1/vaults", nil, &res); code != 200 {
+		t.Fatalf("list: %d", code)
+	}
+	for _, it := range res.Items {
+		if it.ID == bare.vaultID {
+			if it.Environment.Label != "No env" || !it.Environment.TreatedAsProduction || it.Waiting != 1 {
+				t.Fatalf("bare vault: env %+v waiting %d", it.Environment, it.Waiting)
+			}
+			return
+		}
+	}
+	t.Fatal("bare vault not listed")
+}
+
+func TestSearchHitsCarryEnvironment(t *testing.T) {
+	e := listEnv(t)
+	prod := seed(t, e.DB, "prod-s", map[string]string{"env": "prod"}, "e2e-tls")
+	stg := seed(t, e.DB, "stg-s", map[string]string{"env": "staging"}, "e2e-tls")
+	for _, v := range []uuid.UUID{prod.vaultID, stg.vaultID} {
+		mustExec(t, e, `INSERT INTO vault_secret_index (vault_id, mount, path, keys, current_version)
+			VALUES ($1, 'secret/', 'zebra/db', '{PASSWORD}', 1)`, v)
+	}
+	c := e.Login(e.Principal("ada", "Member", "admin"))
+	var res struct{ Items []vaults.SearchHit }
+	if code := c.Do("GET", "/api/v1/vaults/search?q=zebra", nil, &res); code != 200 {
+		t.Fatalf("search: %d", code)
+	}
+	got := map[string]bool{}
+	for _, h := range res.Items {
+		if h.Match == "path" {
+			got[h.Environment.Label] = true
+		}
+	}
+	if len(got) != 2 || !got["Production"] || !got["Staging"] {
+		t.Fatalf("hits: %+v", res.Items)
+	}
+}
