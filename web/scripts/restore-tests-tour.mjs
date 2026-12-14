@@ -187,9 +187,9 @@ try {
   await blur(page);
   await shot(page, 'restore-tests-04-result');
 
-  // --- 05: legacy-pg's failed test. ---
+  // --- 05: legacy-pg's failed test: its job pinned to the image approved for PostgreSQL 15, its backup by pg_dump 16. ---
   await page.goto(`${URL}/backups/restore-tests?job=${jobs['legacy-pg'].id}&run=${legacyRun.id}`);
-  await page.getByRole('dialog').getByText(/has no approved image/).first().waitFor();
+  await page.getByRole('dialog').getByText(/is not approved for PostgreSQL 16/).first().waitFor();
   await blur(page);
   await shot(page, 'restore-tests-05-failed');
 

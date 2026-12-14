@@ -175,6 +175,19 @@ func withoutSentinel(err error) string {
 	return msg
 }
 
+// newerDumpNote is in the result of a PostgreSQL test that ran its
+// pg_dump's line, newer than the line of the server the backup was taken
+// from (TestLine).
+func newerDumpNote(dumpMajor int, serverVersion string) string {
+	own, _ := TestLine("postgresql", serverVersion, 0)
+	if f := strings.Fields(serverVersion); len(f) > 0 {
+		serverVersion = f[0] // "15.4 (Debian 15.4-2.pgdg120+1)"
+	}
+	return fmt.Sprintf("Tested on PostgreSQL %d: pg_dump %d wrote this backup of PostgreSQL %s, and a dump restores only into "+
+		"its pg_dump's major or newer. For backups that restore into PostgreSQL %s, install its pg_dump where Olympos runs "+
+		"(backup.pgDumpDir).", dumpMajor, dumpMajor, serverVersion, own)
+}
+
 // nonSuperuserNote is in the result of a PostgreSQL test that restored as the
 // test user (the web shows it as it is; keep web/src/mocks/restoreTests.ts equal).
 const nonSuperuserNote = "Restored as a non-superuser test user: roles, owners and privileges not tested."
@@ -995,7 +1008,7 @@ func (w *TestWorker) perform(ctx context.Context, r *testRun, pw *progressWriter
 	if err != nil {
 		return fail("read the backup's manifest: " + err.Error())
 	}
-	image, err := ChooseImage(ctx, w.DB, r.engine, side.ServerVersion, r.opt.Image)
+	image, err := ChooseImage(ctx, w.DB, r.engine, side.ServerVersion, side.Details.PgDumpMajor, r.opt.Image)
 	if errors.Is(err, ErrNoImage) || errors.Is(err, ErrImageNotApproved) {
 		return fail(withoutSentinel(err))
 	}
@@ -1005,6 +1018,11 @@ func (w *TestWorker) perform(ctx context.Context, r *testRun, pw *progressWriter
 	if _, err := w.DB.Exec(ctx, `UPDATE restore_test_runs SET image = $2, server_version = $3 WHERE id = $1`, r.id, image,
 		runnerwire.Clip(side.ServerVersion)); err != nil {
 		return internal("record the image", err)
+	}
+	// ChooseImage resolved the same line.
+	line, _ := TestLine(r.engine, side.ServerVersion, side.Details.PgDumpMajor)
+	if own, _ := TestLine(r.engine, side.ServerVersion, 0); own != line {
+		o.res.Notes = append(o.res.Notes, newerDumpNote(side.Details.PgDumpMajor, side.ServerVersion))
 	}
 
 	// The databases; a native copy's chain is checked now, before any
@@ -1283,7 +1301,8 @@ func (w *TestWorker) limits(ctx context.Context, r *testRun) (*pb.ServerLimits, 
 type testSidecar struct {
 	ServerVersion string `json:"server_version"`
 	Details       struct {
-		Databases json.RawMessage `json:"databases"`
+		Databases   json.RawMessage `json:"databases"`
+		PgDumpMajor int             `json:"pg_dump_major"`
 	} `json:"details"`
 	Databases []string `json:"-"`
 }
