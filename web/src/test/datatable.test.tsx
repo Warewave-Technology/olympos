@@ -115,3 +115,39 @@ describe('joinPath', () => {
     expect(joinPath(undefined, '/')).toBe('');
   });
 });
+
+describe('DataTable server mode', () => {
+  const pageRows = rows.slice(25, 50);
+  it('shows the server range, reports sort and page changes and never reorders rows itself', async () => {
+    const user = userEvent.setup();
+    const onSortChange = vi.fn();
+    const onPageChange = vi.fn();
+    render(
+      <DataTable label="Things" rows={pageRows} columns={columns} rowKey={(r) => r.id} total={142} size={25} page={1} sort={{ id: 'name', dir: 'asc' }} onSortChange={onSortChange} onPageChange={onPageChange} onSizeChange={vi.fn()} />,
+    );
+    expect(screen.getByText('26–50 of 142')).toBeInTheDocument();
+    expect(screen.getByText('Page 2 of 6')).toBeInTheDocument();
+    expect(bodyRows()).toHaveLength(25);
+    expect(firstCell()).toBe('item-25');
+    const [nameTh] = screen.getAllByRole('columnheader');
+    expect(nameTh).toHaveAttribute('aria-sort', 'ascending');
+    await user.click(within(nameTh).getByRole('button', { name: 'Name' }));
+    expect(onSortChange).toHaveBeenCalledWith({ id: 'name', dir: 'desc' });
+    expect(firstCell()).toBe('item-25');
+    expect(nameTh).toHaveAttribute('aria-sort', 'ascending');
+    await user.click(screen.getByRole('button', { name: 'Next page' }));
+    expect(onPageChange).toHaveBeenCalledWith(2);
+    await user.click(screen.getByRole('button', { name: 'Previous page' }));
+    expect(onPageChange).toHaveBeenCalledWith(0);
+  });
+
+  it('ignores the client filter in server mode and reports a new page size', async () => {
+    const user = userEvent.setup();
+    const onSizeChange = vi.fn();
+    render(<DataTable label="Things" rows={pageRows} columns={columns} rowKey={(r) => r.id} total={142} size={25} page={0} filterText="zzz" onSizeChange={onSizeChange} />);
+    expect(bodyRows()).toHaveLength(25);
+    await user.click(screen.getByRole('combobox', { name: 'Rows per page' }));
+    await user.click(screen.getByRole('option', { name: '50' }));
+    expect(onSizeChange).toHaveBeenCalledWith(50);
+  });
+});
