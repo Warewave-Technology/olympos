@@ -345,6 +345,7 @@ func tableRows(t *testing.T, result json.RawMessage, database, table string) int
 // lab's gateway: kubectl port-forward on 127.0.0.1:<port>, which OrbStack
 // machines reach as host.orb.internal:<port>.
 type gatewayForward struct {
+	name           string // the Service
 	done           chan struct{}
 	mu             sync.Mutex
 	stdout, stderr bytes.Buffer
@@ -377,23 +378,30 @@ func (f *gatewayForward) check(t *testing.T) {
 	case <-f.done:
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		t.Fatalf("the gateway port-forward stopped: %s", strings.TrimSpace(f.stderr.String()))
+		t.Fatalf("the %s port-forward stopped: %s", f.name, strings.TrimSpace(f.stderr.String()))
 	default:
 	}
 }
 
 func startGatewayForward(t *testing.T, port string) *gatewayForward {
 	t.Helper()
-	f := &gatewayForward{done: make(chan struct{})}
-	cmd := exec.Command("kubectl", "-n", "olympos", "port-forward", "svc/olympos-gateway", port+":8443")
+	return startServiceForward(t, "olympos-gateway", port, "8443")
+}
+
+// startServiceForward forwards 127.0.0.1:<port> on the Mac to a port of an
+// olympos Service; the runner's machine reaches it as host.orb.internal.
+func startServiceForward(t *testing.T, service, port, target string) *gatewayForward {
+	t.Helper()
+	f := &gatewayForward{done: make(chan struct{}), name: service}
+	cmd := exec.Command("kubectl", "-n", "olympos", "port-forward", "svc/"+service, port+":"+target)
 	cmd.Env = append(os.Environ(), "KUBECONFIG="+kubeconfig(t))
 	cmd.Stdout, cmd.Stderr = lockedWriter{&f.mu, &f.stdout}, lockedWriter{&f.mu, &f.stderr}
 	if err := cmd.Start(); err != nil {
-		t.Fatalf("the gateway port-forward: %v", err)
+		t.Fatalf("the %s port-forward: %v", service, err)
 	}
 	go func() { _ = cmd.Wait(); close(f.done) }()
 	t.Cleanup(func() { _ = cmd.Process.Kill(); <-f.done })
-	eventually(t, 30*time.Second, "the gateway port-forward on 127.0.0.1:"+port, func() (bool, string) {
+	eventually(t, 30*time.Second, "the "+service+" port-forward on 127.0.0.1:"+port, func() (bool, string) {
 		f.check(t)
 		if !f.listening() {
 			return false, "kubectl does not listen yet"
