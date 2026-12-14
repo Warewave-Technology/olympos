@@ -18,8 +18,10 @@ const prod = db.vaults[0];
 const where = `${prod.target.cluster_name} › ${prod.target.namespace} › ${prod.target.service}`;
 /** kv/erp/payments: CR-0142 is open on it. */
 const payments = db.secrets[prod.id].find((s) => s.path === 'erp/payments')!;
-/** kv/platform/ci of the first vault: no open request. */
+/** kv/platform/ci of the first vault: no open request (until the destroy test opens one). */
 const ci = db.secrets[prod.id].find((s) => s.path === 'platform/ci')!;
+/** kv/shared/smtp of the first vault: no open request; the refusal tests answer its create with a refusal. */
+const smtp = db.secrets[prod.id].find((s) => s.path === 'shared/smtp')!;
 const url = (s: { mount: string; path: string }, extra = '') => `/vaults/${prod.id}/secret?mount=${encodeURIComponent(s.mount)}&path=${encodeURIComponent(s.path)}${extra}`;
 const rowOf = (table: HTMLElement, text: string) => within(table).getByText(text, { selector: 'td, td *' }).closest('tr')!;
 const cells = (tr: HTMLElement) => within(tr).getAllByRole('cell');
@@ -203,4 +205,83 @@ describe('a secret · keys and versions', () => {
     expect(screen.getByTestId('draft-placeholder')).toBeInTheDocument();
     expect(screen.queryByRole('table', { name: 'Keys' })).not.toBeInTheDocument();
   });
+
+  it('Destroy old versions… is disabled while a request is open on the secret', async () => {
+    await renderApp(url(payments));
+    expect(await screen.findByRole('button', { name: 'Destroy old versions…' }, T)).toBeDisabled();
+  });
+
+  it('a destroy outside production sends no production_confirmed and asks for no checkbox', async () => {
+    const user = userEvent.setup();
+    const spy = vi.spyOn(window, 'fetch');
+    const stg = db.vaults.find((v) => v.environment.label === 'Staging' && (db.secrets[v.id] ?? []).some((s) => s.path === 'shop/db'))!;
+    const s = db.secrets[stg.id].find((x) => x.path === 'shop/db')!;
+    await renderApp(`/vaults/${stg.id}/secret?mount=${encodeURIComponent(s.mount)}&path=${encodeURIComponent(s.path)}`);
+    await user.click(await screen.findByRole('button', { name: 'Destroy old versions…' }, T));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).queryByRole('checkbox', { name: 'I am changing a production secret' })).not.toBeInTheDocument();
+    await fillDestroy(user, dialog, `${s.mount}${s.path}`);
+    await user.click(within(dialog).getByRole('button', { name: /^Request destroy/ }));
+    expect(await screen.findByText(/waits for a second person/, {}, T)).toBeInTheDocument();
+    const body = createBody(spy)!;
+    expect(body.items).toEqual([expect.objectContaining({ op: 'destroy_history', path: 'shop/db' })]);
+    expect(body).not.toHaveProperty('production_confirmed');
+  });
+
+  it('a 409 path_locked names the open request, links to it and refetches the secret', async () => {
+    const user = userEvent.setup();
+    const open = db.changeRequests.find((c) => c.number === 'CR-0142')!;
+    const spy = refuseCreate(409, { error: 'Another change request is open on this secret', code: 'path_locked', open_request_id: open.id });
+    await renderApp(url(smtp));
+    await user.click(await screen.findByRole('button', { name: 'Destroy old versions…' }, T));
+    const dialog = await screen.findByRole('dialog');
+    await fillDestroy(user, dialog, 'kv/shared/smtp', true);
+    const before = secretGets(spy);
+    await user.click(within(dialog).getByRole('button', { name: /^Request destroy/ }));
+    const alert = await within(dialog).findByRole('alert', {}, T);
+    expect(alert).toHaveTextContent(`CR-${open.id.slice(0, 8)} is open on this secret.`);
+    expect(within(alert).getByRole('link', { name: 'Open request' })).toHaveAttribute('href', `/approvals/${open.id}`);
+    expect(alert).not.toHaveTextContent('Another change request is open on this secret');
+    await waitFor(() => expect(secretGets(spy)).toBeGreaterThan(before), T);
+  });
+
+  it('a 409 base_version_moved says who changed it to which version and refetches the secret', async () => {
+    const user = userEvent.setup();
+    const spy = refuseCreate(409, { error: 'base version moved', code: 'base_version_moved', current_version: 4, changed_by: 'Selin A. → Mert K.' });
+    await renderApp(url(smtp));
+    await user.click(await screen.findByRole('button', { name: 'Destroy old versions…' }, T));
+    const dialog = await screen.findByRole('dialog');
+    await fillDestroy(user, dialog, 'kv/shared/smtp', true);
+    const before = secretGets(spy);
+    await user.click(within(dialog).getByRole('button', { name: /^Request destroy/ }));
+    expect(await within(dialog).findByRole('alert', {}, T)).toHaveTextContent('Changed to v4 by Selin A. → Mert K., review your draft again');
+    await waitFor(() => expect(secretGets(spy)).toBeGreaterThan(before), T);
+  });
 });
+
+type User = ReturnType<typeof userEvent.setup>;
+async function fillDestroy(user: User, dialog: HTMLElement, path: string, production = false) {
+  // at least v1 (a two-version secret keeps v1 for rollback by default)
+  const v1 = within(dialog).getByRole('checkbox', { name: 'Destroy v1' }) as HTMLInputElement;
+  if (!v1.checked) await user.click(v1);
+  await user.type(within(dialog).getByRole('textbox', { name: /Justification/ }), 'Old tokens leaked in a log (SEC-118).');
+  await user.type(within(dialog).getByRole('textbox', { name: /Type the path to confirm/ }), path);
+  if (production) await user.click(within(dialog).getByRole('checkbox', { name: 'I am changing a production secret' }));
+}
+type Calls = [RequestInfo | URL, RequestInit?][];
+const pathOf = (u: RequestInfo | URL) => new URL(String(u), window.location.origin).pathname;
+/** The body of the POST /change-requests the page sent. */
+function createBody(spy: ReturnType<typeof vi.spyOn>) {
+  const call = (spy.mock.calls as Calls).find(([u, init]) => pathOf(u) === '/api/v1/change-requests' && init?.method === 'POST');
+  return call ? JSON.parse(String(call[1]!.body)) : undefined;
+}
+/** POST /change-requests answers with this refusal; every other call goes to the mock. */
+function refuseCreate(status: number, body: unknown) {
+  const mock = window.fetch.bind(window);
+  return vi.spyOn(window, 'fetch').mockImplementation(async (input, init) => {
+    if (pathOf(input as RequestInfo) === '/api/v1/change-requests' && init?.method === 'POST') return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+    return mock(input, init);
+  });
+}
+/** GET calls of the shared/smtp secret so far. */
+const secretGets = (spy: ReturnType<typeof vi.spyOn>) => (spy.mock.calls as Calls).filter(([u, init]) => pathOf(u) === `/api/v1/vaults/${prod.id}/secrets/shared/smtp` && (init?.method ?? 'GET') === 'GET').length;

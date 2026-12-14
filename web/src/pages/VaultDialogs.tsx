@@ -7,7 +7,10 @@ import { shortDate } from '../lib/format';
 import { CheckIcon } from '../ui/icons';
 import { Badge, Drawer, Field, FormError, Modal, TypeToConfirm, aria, fieldError, useAction } from '../ui/kit';
 import { crLabel } from '../ui/status';
+import { SpaLink } from '../ui/SpaLink';
 import { VaultIdentity, vaultIdentityProps, vaultPath } from '../ui/vault';
+import { refetchesSecret, refusalMessage, refusalOf } from './vaults/refusals';
+import { requestHref } from './vaults/RequestsTab';
 
 const KEY_RE = /^[A-Za-z0-9_.-]{1,128}$/;
 
@@ -16,7 +19,17 @@ function useCrSubmit() {
   const a = useAction<ChangeRequest>();
   const submit = (body: { vault_id: string; justification: string; items: ChangeItemInput[]; production_confirmed?: boolean }) =>
     a.run(async () => {
-      const r = await api.post<ChangeRequest>('/change-requests', body);
+      let r: ChangeRequest;
+      try {
+        r = await api.post<ChangeRequest>('/change-requests', body);
+      } catch (e) {
+        // the secret was locked or moved meanwhile: show its current lock and versions
+        if (refetchesSecret(refusalOf(e))) {
+          void qc.invalidateQueries({ queryKey: ['vaults', body.vault_id] });
+          void qc.invalidateQueries({ queryKey: ['vault-secret'] });
+        }
+        throw e;
+      }
       void qc.invalidateQueries({ queryKey: ['change-requests'] });
       void qc.invalidateQueries({ queryKey: ['vault-secret'] });
       // the vault's pages: its waiting count, and the secret, now locked by the request
@@ -203,6 +216,23 @@ export function ChangeRequestDrawer({
 }
 
 // ------------------------------------------------------------ delete key (old page) / destroy old versions
+
+/** Why a request was not opened: a coded refusal in the maker's words (path_locked links to the open request), else the error. */
+function RequestError({ error }: { error: unknown }) {
+  const r = refusalOf(error);
+  if (!r) return <FormError error={error} />;
+  return (
+    <div className="note crit" role="alert">
+      <b>{refusalMessage(r)}</b>
+      {r.code === 'path_locked' && r.open_request_id && (
+        <>
+          {' '}
+          <SpaLink href={requestHref(r.open_request_id)}>Open request</SpaLink>
+        </>
+      )}
+    </div>
+  );
+}
 
 /** The request was opened: its number, and that nothing changes in Vault until a second person approves it. */
 function SubmittedModal({ open, onClose, cr, vault }: { open: boolean; onClose: () => void; cr: ChangeRequest; vault: Vault }) {
@@ -452,7 +482,7 @@ export function DestroyVersionsDialog({ open, onClose, vault, secret }: { open: 
             <span className="t1">I am changing a production secret</span>
           </label>
         )}
-        <FormError error={s.error} />
+        <RequestError error={s.error} />
         <div className="end">
           <button type="button" className="btn" onClick={close}>
             Cancel
