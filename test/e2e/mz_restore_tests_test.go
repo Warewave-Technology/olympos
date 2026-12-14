@@ -201,10 +201,10 @@ func TestM14RestoreTests(t *testing.T) {
 		t.Fatalf("metrics-ch restore test %s: %s", ch.Status, ch.Error)
 	}
 	lg := ended[legacyPG]
-	if lg.Status != "succeeded" || lg.Line != "16" || !strings.HasPrefix(lg.ServerVersion, "15") || lg.Image != ownImage(t, "16") ||
+	if lg.Status != "succeeded" || !strings.HasPrefix(lg.ServerVersion, "15") || lg.Image != ownImage(t, "16") ||
 		!strings.Contains(string(lg.Result), legacyNewerNote) {
-		t.Fatalf("legacy-pg restore test %s (%s), line %q, server version %q, image %s; want succeeded on PostgreSQL 16 (%s) with %q\n%s",
-			lg.Status, lg.Error, lg.Line, lg.ServerVersion, lg.Image, ownImage(t, "16"), legacyNewerNote, lg.Result)
+		t.Fatalf("legacy-pg restore test %s (%s), server version %q, image %s; want succeeded on PostgreSQL 16 (%s) with %q\n%s",
+			lg.Status, lg.Error, lg.ServerVersion, lg.Image, ownImage(t, "16"), legacyNewerNote, lg.Result)
 	}
 	if got := tableRows(t, lg.Result, "legacy", "public.invoices"); got <= 0 {
 		t.Errorf("legacy-pg restore test: public.invoices has %d rows on the test server\n%s", got, lg.Result)

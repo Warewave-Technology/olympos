@@ -259,8 +259,8 @@ runner](../install-runner.md) and the [e2e lab](../../test/e2e/README.md).
    runs PostgreSQL 16, the oldest server a restore of it accepts, and its result says so in a note, with what to
    install for backups that restore into PostgreSQL 15. The other choice, a `pg_dump` of the server's own major
    for every backup, cannot be made by Olympos: it is a package the host has or lacks, and backups already
-   written keep their `pg_dump`. `restore_test_runs.line` (and `line` in the API) records the line a test ran;
-   `server_version` stays the backup's server. The e2e lab's server has `pg_dump` 16 and 17 only, so its
+   written keep their `pg_dump`. `server_version` stays the backup's server. v0.7.1 ships this without a migration;
+   the next release records the line a test ran (`restore_test_runs.line`). The e2e lab's server has `pg_dump` 16 and 17 only, so its
    `legacy-pg` (PostgreSQL 15) is this case: M14 approves a PostgreSQL 15 image, checks that the test runs 16 and
    passes, then pins the job to the 15 image, which fails as *not approved for PostgreSQL 16*.
 

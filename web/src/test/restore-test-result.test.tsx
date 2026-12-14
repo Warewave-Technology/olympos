@@ -4,7 +4,7 @@ import { cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { testRuns } from '../mocks/restoreTests';
 import type { RestoreTestRun } from '../api/types';
-import { RestoreTestResult, testedVersion } from '../ui/RestoreTestResult';
+import { RestoreTestResult } from '../ui/RestoreTestResult';
 
 afterEach(cleanup);
 
@@ -122,15 +122,5 @@ describe('RestoreTestResult', () => {
     expect(screen.getAllByText(/extension postgis is not on the image/)).toHaveLength(1);
 
     expect(screen.queryByRole('alert')).toBeNull();
-  });
-});
-
-describe('testedVersion', () => {
-  it("shows the backup's server, or the newer line a PostgreSQL dump of a newer pg_dump ran", () => {
-    expect(testedVersion({ server_version: '16.4', line: '16' })).toBe('16.4');
-    expect(testedVersion({ server_version: '25.8.33.6', line: '25.8' })).toBe('25.8.33.6');
-    expect(testedVersion({ server_version: '16', line: '16' })).toBe('16');
-    expect(testedVersion({ server_version: '16.4', line: '' })).toBe('16.4');
-    expect(testedVersion({ server_version: '15.4', line: '16' })).toBe('16');
   });
 });

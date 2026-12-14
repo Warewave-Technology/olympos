@@ -56,13 +56,9 @@ type TestRun struct {
 	DestinationName string     `json:"destination_name"`
 	BackupStartedAt *time.Time `json:"backup_started_at"`
 	// Where it ran: the runner keeps its name when it is removed.
-	RunnerName string `json:"runner_name"`
-	Image      string `json:"image"`
-	// ServerVersion is the version of the server the backup was taken
-	// from; Line is the version line the test ran (TestLine), newer for a
-	// PostgreSQL dump of a newer pg_dump ("" before it starts).
+	RunnerName    string          `json:"runner_name"`
+	Image         string          `json:"image"`
 	ServerVersion string          `json:"server_version"`
-	Line          string          `json:"line"`
 	EstimateBytes int64           `json:"estimate_bytes"`
 	StartedAt     *time.Time      `json:"started_at"`
 	FinishedAt    *time.Time      `json:"finished_at"`
@@ -79,7 +75,7 @@ type TestRun struct {
 // testRunSelect never selects the runner's id: only its name.
 const testRunSelect = `SELECT x.id, x.job_id, c.id, c.name, c.labels, t.namespace, t.service, t.engine, x.trigger, x.triggered_by,
 	COALESCE(p.display_name_snapshot, ''), x.scheduled_for, x.status, x.partly_tested, x.backup_run_id, x.copy_run_id, x.destination_id,
-	COALESCE(d.name, ''), COALESCE(cr.started_at, br.started_at), x.runner_name, x.image, x.server_version, x.line, x.estimate_bytes,
+	COALESCE(d.name, ''), COALESCE(cr.started_at, br.started_at), x.runner_name, x.image, x.server_version, x.estimate_bytes,
 	x.started_at, x.finished_at, x.progress, x.result, x.error, x.cleanup, x.cleanup_state, x.created_at
 	FROM restore_test_runs x JOIN backup_jobs j ON j.id = x.job_id JOIN targets t ON t.id = j.target_id JOIN clusters c ON c.id = t.cluster_id
 	LEFT JOIN principals p ON p.id = x.triggered_by LEFT JOIN destinations d ON d.id = x.destination_id
@@ -89,7 +85,7 @@ func scanTestRun(row pgx.Row) (*TestRun, error) {
 	var r TestRun
 	err := row.Scan(&r.ID, &r.JobID, &r.ClusterID, &r.ClusterName, &r.labels, &r.TargetNamespace, &r.TargetService, &r.Engine, &r.Trigger,
 		&r.TriggeredBy, &r.TriggeredByName, &r.ScheduledFor, &r.Status, &r.PartlyTested, &r.BackupRunID, &r.CopyRunID, &r.DestinationID,
-		&r.DestinationName, &r.BackupStartedAt, &r.RunnerName, &r.Image, &r.ServerVersion, &r.Line, &r.EstimateBytes,
+		&r.DestinationName, &r.BackupStartedAt, &r.RunnerName, &r.Image, &r.ServerVersion, &r.EstimateBytes,
 		&r.StartedAt, &r.FinishedAt, &r.Progress, &r.Result, &r.Error, &r.Cleanup, &r.CleanupState, &r.CreatedAt)
 	if err != nil {
 		return nil, err
@@ -265,9 +261,8 @@ func (a *API) testImages(w http.ResponseWriter, r *http.Request) {
 // ChooseImage picks from: the first is the default). The line is in the
 // backup's manifest in storage, which a request does not read: the
 // database knows it from the latest test of that same backup
-// (restore_test_runs.line, which the test resolved from the manifest:
-// TestLine; server_version's line for a test from before that column),
-// else from the target's last detected version.
+// (restore_test_runs.server_version, which the test read from the
+// manifest), else from the target's last detected version.
 func testImagesOf(ctx context.Context, q store.Querier, jobID uuid.UUID, engine, detected string) (TestImages, error) {
 	none := TestImages{Images: []TestImage{}}
 	src, _, err := latestRestorableCopy(ctx, q, jobID)
@@ -278,9 +273,9 @@ func testImagesOf(ctx context.Context, q store.Querier, jobID uuid.UUID, engine,
 		return none, err
 	}
 	version := detected
-	var tested, testedLine string
-	err = q.QueryRow(ctx, `SELECT server_version, line FROM restore_test_runs WHERE job_id = $1 AND backup_run_id = $2 AND server_version <> ''
-		ORDER BY created_at DESC, id DESC LIMIT 1`, jobID, src.RunID).Scan(&tested, &testedLine)
+	var tested string
+	err = q.QueryRow(ctx, `SELECT server_version FROM restore_test_runs WHERE job_id = $1 AND backup_run_id = $2 AND server_version <> ''
+		ORDER BY created_at DESC, id DESC LIMIT 1`, jobID, src.RunID).Scan(&tested)
 	if err == nil {
 		version = tested
 	} else if !errors.Is(err, pgx.ErrNoRows) {
@@ -289,9 +284,6 @@ func testImagesOf(ctx context.Context, q store.Querier, jobID uuid.UUID, engine,
 	line, err := restorerunner.LineOf(engine, version)
 	if err != nil {
 		return none, nil
-	}
-	if testedLine != "" {
-		line = testedLine
 	}
 	images, err := restorerunner.ImagesFor(ctx, q, engine, line)
 	if err != nil {

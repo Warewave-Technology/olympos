@@ -549,7 +549,7 @@ func (w *TestWorker) nativeHeadroom(native bool) string {
 // started: the endpoint or the native check slot it needs was taken.
 func (w *TestWorker) requeue(ctx context.Context, id uuid.UUID) error {
 	_, err := w.DB.Exec(ctx, `UPDATE restore_test_runs SET status = 'queued', runner_id = NULL, runner_name = '', started_at = NULL,
-		heartbeat_at = NULL, image = '', server_version = '', line = '', progress = NULL, cleanup_state = 'none', cleanup = NULL
+		heartbeat_at = NULL, image = '', server_version = '', progress = NULL, cleanup_state = 'none', cleanup = NULL
 		WHERE id = $1 AND status IN ('starting', 'running')`, id)
 	return err
 }
@@ -1015,12 +1015,12 @@ func (w *TestWorker) perform(ctx context.Context, r *testRun, pw *progressWriter
 	if err != nil {
 		return internal("choose the image", err)
 	}
-	// ChooseImage resolved the same line.
-	line, _ := TestLine(r.engine, side.ServerVersion, side.Details.PgDumpMajor)
-	if _, err := w.DB.Exec(ctx, `UPDATE restore_test_runs SET image = $2, server_version = $3, line = $4 WHERE id = $1`, r.id, image,
-		runnerwire.Clip(side.ServerVersion), line); err != nil {
+	if _, err := w.DB.Exec(ctx, `UPDATE restore_test_runs SET image = $2, server_version = $3 WHERE id = $1`, r.id, image,
+		runnerwire.Clip(side.ServerVersion)); err != nil {
 		return internal("record the image", err)
 	}
+	// ChooseImage resolved the same line.
+	line, _ := TestLine(r.engine, side.ServerVersion, side.Details.PgDumpMajor)
 	if own, _ := TestLine(r.engine, side.ServerVersion, 0); own != line {
 		o.res.Notes = append(o.res.Notes, newerDumpNote(side.Details.PgDumpMajor, side.ServerVersion))
 	}

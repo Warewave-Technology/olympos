@@ -19,13 +19,13 @@ The test now runs the `pg_dump`'s major.
   newer, and every test of such a backup failed on the image approved for 15 with *the backup was made by
   pg_dump 16; the target runs PostgreSQL 15 … nothing was written*. The test now runs PostgreSQL 16 and its notes
   say why, and what to install for backups that restore into 15
-  ([Restore tests](docs/restore.md#restore-tests)). A test run has a new `line`, the version line it ran;
-  `server_version` stays the backup's server, and the job's image list follows the line its latest test ran.
+  ([Restore tests](docs/restore.md#restore-tests)). A test run's `server_version` stays the backup's server; the
+  image it ran is that of the test's line.
 - Package installs: the PostgreSQL step says to install the `pg_dump` of every older PostgreSQL major you back up,
   for backups that restore into that major ([Install with packages](docs/install-systemd.md#2-olympos-own-database-local-postgresql)).
 
 ### Upgrade notes
-- Migration 00045 adds `line` to `restore_test_runs`.
+- No migration and no configuration change.
 - A job pinned to an image of its server's line whose backups a newer `pg_dump` wrote fails its tests with
   *\<image\> is not approved for PostgreSQL \<line\>*: choose the default image, or an image approved for that
   line.

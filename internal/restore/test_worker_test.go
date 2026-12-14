@@ -1674,6 +1674,7 @@ func TestNotTestableAsSuperuser(t *testing.T) {
 // installation: the test started the admin's PostgreSQL 15 image, and the
 // restore refused it ("the backup was made by pg_dump 16; the target runs
 // PostgreSQL 15"). The test runs the pg_dump's line, and says why.
+// (v0.7.1 records no line: restore_test_runs.line is main's, migration 00046.)
 func TestNewerPgDumpTestsItsLine(t *testing.T) {
 	e := newWorkerEnv(t)
 	e.sidecar = func(m map[string]any) {
@@ -1694,8 +1695,8 @@ func TestNewerPgDumpTestsItsLine(t *testing.T) {
 	if st, _, msg, _ := e.status(run); st != "succeeded" {
 		t.Fatalf("%s %q\nlogs:\n%s", st, msg, e.logs)
 	}
-	if got := e.str(`SELECT image || '|' || line || '|' || server_version FROM restore_test_runs WHERE id = $1`, run); got != own16+"|16|15.4" {
-		t.Fatalf("image|line|server_version: %s, want %s|16|15.4", got, own16)
+	if got := e.str(`SELECT image || '|' || server_version FROM restore_test_runs WHERE id = $1`, run); got != own16+"|15.4" {
+		t.Fatalf("image|server_version: %s, want %s|15.4", got, own16)
 	}
 	if starts := e.runners.startCalls(); len(starts) != 1 || starts[0].msg.GetImage() != own16 {
 		t.Fatalf("StartServer: %d calls", len(starts))
@@ -1718,7 +1719,7 @@ func TestNewerPgDumpTestsItsLine(t *testing.T) {
 	e.backupOf([]byte("pg-dump-bytes-15"), "", "shop")
 	run = e.queue()
 	e.claimAndRun(run)
-	if got := e.str(`SELECT status || '|' || image || '|' || line FROM restore_test_runs WHERE id = $1`, run); got != "succeeded|"+admin15+"|15" {
+	if got := e.str(`SELECT status || '|' || image FROM restore_test_runs WHERE id = $1`, run); got != "succeeded|"+admin15 {
 		t.Fatalf("pg_dump 15: %s", got)
 	}
 	e.scan(&raw, `SELECT result FROM restore_test_runs WHERE id = $1`, run)

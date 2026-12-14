@@ -102,7 +102,6 @@ function testRun(j: BackupJob, p: Partial<RestoreTestRun>): RestoreTestRun {
     runner_name: 'runner-weu-1',
     image: j.engine === 'clickhouse' ? chImage : pgImage,
     server_version: j.engine === 'clickhouse' ? '25.8' : '16',
-    line: j.engine === 'clickhouse' ? '25.8' : '16',
     estimate_bytes: 0,
     started_at: created,
     finished_at: null,
@@ -224,7 +223,6 @@ const tMetricsFailed = testRun(byJob('metrics-ch'), {
   runner_name: '',
   image: '',
   server_version: '',
-  line: '',
   status: 'failed',
   started_at: null,
   created_at: iso(2 * D),
@@ -384,11 +382,9 @@ function fitOf(j: BackupJob) {
     : { fits: false, estimate_bytes: estimate, reason: `the latest backup needs about ${human(need)} of disk on a runner; the largest has ${human(largest)}` };
 }
 
-/** The version line of a job's latest backup: the line its latest test ran, else the target's detected version's. */
+/** The version line of a job's latest backup: from its latest test, else the target's detected version. */
 function lineOf(j: BackupJob): string {
-  const t = latest(j.id);
-  if (t?.line) return t.line;
-  const v = t?.server_version || j.target.detected_version;
+  const v = latest(j.id)?.server_version || j.target.detected_version;
   if (!v) return '';
   const parts = v.split('.');
   return j.engine === 'clickhouse' ? parts.slice(0, 2).join('.') : parts[0];
@@ -440,7 +436,6 @@ export const restoreTestRoutes: [string, string, Handler][] = [
         runner_name: '',
         image: '',
         server_version: '',
-        line: '',
         started_at: null,
         created_at: now,
       });

@@ -20,16 +20,6 @@ const STEP_ICON: Record<TestStep['state'], { label: string; cls: string; path: s
   active: { label: 'Running', cls: 'ico-warn', path: 'M12 7v5l3 2' },
 };
 
-/**
- * The test server's version: the backup's server's, or the line the test ran when that is another (a PostgreSQL dump
- * of a newer pg_dump runs its pg_dump's major).
- */
-export function testedVersion(run: Pick<RestoreTestRun, 'server_version' | 'line'>): string {
-  const v = run.server_version;
-  if (!run.line || v === run.line || v.startsWith(run.line + '.')) return v;
-  return run.line;
-}
-
 function StepIcon({ state }: { state: TestStep['state'] }) {
   const i = STEP_ICON[state];
   return (
@@ -249,7 +239,7 @@ export function RestoreTestResult({ run }: { run: RestoreTestRun }) {
             <>
               {' · '}
               <span className="mono" title={run.image}>
-                {engine} {testedVersion(run)} ({shortDigest(run.image)})
+                {engine} {run.server_version} ({shortDigest(run.image)})
               </span>
             </>
           )}
