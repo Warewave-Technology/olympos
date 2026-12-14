@@ -17,6 +17,35 @@ import (
 	"github.com/Warewave-Technology/olympos/internal/backup"
 )
 
+// CheckNativeKeeperPaths implements restore.NativeKeeperChecker: it reads
+// the target's macros and Keeper, and says which path of paths exists, or
+// cannot be checked ("": none).
+func (Engine) CheckNativeKeeperPaths(ctx context.Context, ec backup.EngineContext, paths []backup.NativeKeeperPath) (string, error) {
+	if len(paths) == 0 {
+		return "", nil
+	}
+	opts, err := ParseOptions(ec.Options)
+	if err != nil {
+		return "", err
+	}
+	s, err := connect(ctx, ec, opts)
+	if err != nil {
+		return "", err
+	}
+	defer s.close()
+	k, err := s.keeperTarget(ctx)
+	if err != nil {
+		return "", err
+	}
+	if err := s.checkKeeperPathsFree(ctx, k, paths); err != nil {
+		if errors.Is(err, errKeeperPath) || strings.Contains(err.Error(), "exists on the target's Keeper") {
+			return err.Error(), nil
+		}
+		return "", err
+	}
+	return "", nil
+}
+
 // keeperTarget is what the target says about Keeper paths: its macros, and
 // the default path and replica name of a Replicated table whose engine names
 // none (default_replica_path, default_replica_name).

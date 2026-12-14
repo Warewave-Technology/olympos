@@ -248,6 +248,17 @@ if printf 'internal/backup/engines/clickhouse/restore_shared_test.go\ninternal/b
   echo "FAIL: --files matched a file next to the restore's shared helpers" >&2
   fail=1
 fi
+# The Keeper paths a native restore as in the backup checks are free on the
+# target before its RESTORE, and reads again after it.
+if ! out=$(printf 'internal/backup/engines/clickhouse/keeper.go\ninternal/backup/engines/clickhouse/conn.go\n' | "$script" --files) ||
+  [ "$out" != internal/backup/engines/clickhouse/keeper.go ]; then
+  echo "FAIL: --files with the Keeper path checks: exit $?, output \"$out\"" >&2
+  fail=1
+fi
+if printf 'internal/backup/engines/clickhouse/keeper_test.go\n' | "$script" --files >/dev/null; then
+  echo "FAIL: --files matched the Keeper path checks' test" >&2
+  fail=1
+fi
 # The execution of a native restore: the decisions approved (R50), the
 # read-only credential over the chain and the source it is served from.
 if ! out=$(printf 'internal/restore/executor.go\ninternal/restore/native_execute.go\n' | "$script" --files) ||
