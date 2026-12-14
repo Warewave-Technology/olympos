@@ -6,6 +6,17 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.8.0] - unreleased
+
+Vaults v2 ([#203](https://github.com/Warewave-Technology/olympos/issues/203), [design](docs/design/vaults-v2.md)):
+a change request changes one secret, and all of its keys are written as one new version; at most one request is
+open per secret; the server checks a change before it is sent and again on submit and on approve; the maker
+confirms a change to a production secret; a value the maker wrote before needs acknowledging, and the approver
+sees any value written before; fingerprints are shown only to a request's maker and deciders while it is open.
+The Vaults screens are new: a vaults table, a vault's secrets as a data table, a secret's key and version
+history, a draft kept only in the browser, review, and an approve page. `docs/security-model.md` changed, so the
+release goes through an independent security review and v0.8.0-rc.1 is tested in the lab before the final tag.
+
 ### Added
 - `GET /api/v1/vaults/{id}/secrets` lists a vault's secrets one page at a time, filtered and sorted on the server
   (#203, [design](docs/design/vaults-v2.md)): by path or key name (`q`), `mount`, `folder`, `status` (`waiting`,
