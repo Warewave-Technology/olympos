@@ -888,10 +888,10 @@ Design and decisions: `docs/design/runtime-security.md`. Constraints (MUST):
 | `backup-wizard-2-credentials.html` | Wizard 2: Key Vault ref / stored, connection test | §10.1 |
 | `backup-wizard-3-schedule.html` | Wizard 3: destination, cron presets, timezone, GFS retention, notify | §10.1, §10.3 |
 | `backup-wizard-4-review.html` | Wizard 4: summary, dry run checklist, enable | §10.1 |
-| `vaults.html` | Instances, path tree, keys, change-request **drawer**, Delete action | §11 |
+| `vaults-v2-index.html`, `vaults-v2-browse.html`, `vaults-v2-secret.html`, `vaults-v2-edit.html`, `vaults-v2-review.html`, `vaults-v2-submitted.html` | Vaults: index, one vault, one secret, edit draft, review, submitted (replaces `vaults.html`) | §11 |
 | `dialog-vault-configure.html` | Root token used once, what gets created, KV mounts (v1 read-only) | §11.1 |
 | `dialog-vault-delete-destroy.html` | Delete key (history warning) and Destroy history (irreversible, type to confirm) | §11.3 |
-| `approvals.html` | Checker view of a change request, trail | §11.4 |
+| `vaults-v2-approve.html` | Approvals: the checker's page of one change request, trail (replaces `approvals.html`) | §11.4 |
 | `audit.html` | Schedules, kube-bench per node (control plane N/A on managed), run history, new findings | §12 |
 | `activity-log.html` | Append-only activity log with filters | §17 |
 | `security.html` | Images by digest, Kyverno, NetworkPolicy | §13 |

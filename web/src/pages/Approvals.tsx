@@ -105,7 +105,7 @@ export function ApprovalsPage() {
             <EmptyState title={view === 'waiting' ? 'Nothing waits for you' : view === 'mine' ? 'You have not opened any requests' : 'No requests yet'}>
               {view === 'waiting'
                 ? 'When someone else opens a vault change or a restore in your scope, it shows up here. You also get the Slack link.'
-                : 'Open a vault change from Vaults (pick a key and choose Replace, Add key or Delete), or a restore from a backup run (Restore…).'}
+                : "Changes to a secret start from Change this secret on the secret's page. A restore starts from a backup run (Restore…)."}
             </EmptyState>
           ) : (
             entries.map((e) => {

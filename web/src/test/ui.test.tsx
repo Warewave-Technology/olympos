@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import type { BackupRun, BackupRunCopy, BackupRunDetail, ChangeRequest, RestoreGuide, SecretDetail, Vault } from '../api/types';
+import type { BackupRun, BackupRunCopy, BackupRunDetail, RestoreGuide } from '../api/types';
 import { Drawer, SecretValue } from '../ui/kit';
 import { dateTime } from '../lib/format';
 
@@ -80,69 +80,6 @@ describe('drawer focus trap', () => {
   });
 });
 
-describe('change request drawer', () => {
-  it('sends the value once, never keeps it in the DOM, and shows only the fingerprint', async () => {
-    const { ChangeRequestDrawer } = await import('../pages/VaultDialogs');
-    const sent: unknown[] = [];
-    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
-      sent.push(JSON.parse(String(init.body)));
-      const cr: Partial<ChangeRequest> = {
-        id: 'cr-1',
-        number: 'CR-0200',
-        items: [{ id: 'i', mount: 'kv/', path: 'erp/payments', key: 'API_KEY', op: 'replace', base_version: 7, versions: [], fingerprint: 'hm:aaaa·bbbb·cccc' }],
-      };
-      return new Response(JSON.stringify(cr), { status: 201, headers: { 'Content-Type': 'application/json' } });
-    });
-    vi.stubGlobal('fetch', fetchMock);
-    document.cookie = 'olympos_csrf=t; path=/';
-    const vault = { id: 'v1', target: { service: 'vault', cluster_name: 'c1' } } as unknown as Vault;
-    const secret = { current_version: 7, keys: ['API_KEY'] } as unknown as SecretDetail;
-    const user = userEvent.setup();
-    const qc = new QueryClient();
-    const { createMemoryHistory, createRootRoute, createRouter, RouterProvider } = await import('@tanstack/react-router');
-    const testRouter = createRouter({
-      history: createMemoryHistory({ initialEntries: ['/'] }),
-      routeTree: createRootRoute({
-        component: () => <ChangeRequestDrawer open onClose={() => {}} vault={vault} secret={secret} mount="kv/" path="erp/payments" keyName="API_KEY" />,
-      }),
-    });
-    render(
-      <QueryClientProvider client={qc}>
-        <RouterProvider router={testRouter} />
-      </QueryClientProvider>,
-    );
-    await waitFor(() => expect(screen.getByLabelText('New value')).toBeInTheDocument());
-    const canary = 'canary-secret-value-42';
-    const v1 = screen.getByLabelText('New value') as HTMLInputElement;
-    const v2 = screen.getByLabelText('Confirm value') as HTMLInputElement;
-    expect(v1.type).toBe('password');
-    expect(v2.type).toBe('password');
-
-    // mismatch is caught client-side and nothing is sent
-    await user.type(v1, canary);
-    await user.type(v2, canary + 'x');
-    await user.type(screen.getByLabelText('Justification'), 'Rotation after incident OPS-1');
-    await user.click(screen.getByRole('button', { name: 'Submit for approval' }));
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(screen.getByText('The two values do not match.')).toBeInTheDocument();
-
-    await user.clear(v2);
-    await user.type(v2, canary);
-    await user.click(screen.getByRole('button', { name: 'Submit for approval' }));
-    await waitFor(() => expect(screen.getByText(/Submitted/)).toBeInTheDocument());
-
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(sent[0]).toMatchObject({ vault_id: 'v1', items: [{ key: 'API_KEY', op: 'replace', value: canary, base_version: 7 }] });
-    // after submit: the value is nowhere in the document or in any input
-    expect(document.body.innerHTML).not.toContain(canary);
-    for (const input of Array.from(document.querySelectorAll('input'))) expect(input.value).not.toContain(canary);
-    expect(screen.getByText('hm:aaaa·bbbb·cccc')).toBeInTheDocument();
-    // and not in the react-query caches
-    expect(JSON.stringify(qc.getQueryCache().getAll().map((q) => q.state.data))).not.toContain(canary);
-    expect(JSON.stringify(qc.getMutationCache().getAll().map((m) => m.state.variables))).not.toContain(canary);
-  });
-});
-
 describe('vault key table', () => {
   it('never renders a value even if the API (wrongly) returned one', async () => {
     const { installMocks } = await import('../mocks/install');
@@ -151,7 +88,9 @@ describe('vault key table', () => {
     // simulate a misbehaving server that includes values
     for (const s of Object.values(db.secrets).flat()) (s as unknown as Record<string, unknown>).values = Object.fromEntries(s.keys.map((k) => [k, canary]));
     installMocks('1');
-    window.history.pushState({}, '', '/vaults-legacy');
+    const first = Object.values(db.secrets).flat()[0];
+    const vaultId = Object.keys(db.secrets).find((id) => db.secrets[id].includes(first))!;
+    window.history.pushState({}, '', `/vaults/${vaultId}/secret?mount=${encodeURIComponent(first.mount)}&path=${encodeURIComponent(first.path)}`);
     const { router } = await import('../router');
     const { RouterProvider } = await import('@tanstack/react-router');
     const { ToastProvider } = await import('../ui/kit');
@@ -162,9 +101,7 @@ describe('vault key table', () => {
         </ToastProvider>
       </QueryClientProvider>,
     );
-    await waitFor(() => expect(screen.getByText('PSP_API_KEY')).toBeInTheDocument(), { timeout: 5000 });
-    const masks = screen.getAllByLabelText('Value hidden');
-    expect(masks.length).toBeGreaterThanOrEqual(6);
+    await waitFor(() => expect(screen.getByText(first.keys[0], { selector: 'td, td *' })).toBeInTheDocument(), { timeout: 5000 });
     expect(document.body.innerHTML).not.toContain(canary);
     fireEvent.keyDown(document, { key: 'Escape' });
   });

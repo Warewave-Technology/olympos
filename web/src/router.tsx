@@ -1,4 +1,4 @@
-import { createRootRoute, createRoute, createRouter, Outlet } from '@tanstack/react-router';
+import { createRootRoute, createRoute, createRouter, Outlet, redirect } from '@tanstack/react-router';
 import { AppLayout } from './shell/AppLayout';
 import { NotFoundPage } from './shell/NotFound';
 import { LoginPage } from './pages/Login';
@@ -10,7 +10,6 @@ import { BackupsPage } from './pages/Backups';
 import { RestoreTestsPage } from './pages/RestoreTests';
 import type { RestoreTestStatus } from './api/types';
 import { BackupWizardPage } from './pages/BackupWizard';
-import { VaultsPage } from './pages/Vaults';
 import { VaultsIndex } from './pages/vaults/VaultsIndex';
 import { VaultPage } from './pages/vaults/VaultPage';
 import { SecretPage } from './pages/vaults/SecretPage';
@@ -102,6 +101,13 @@ export const vaultsRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/vaults',
   validateSearch: opt((s) => ({ vault: str(s.vault), mount: str(s.mount), path: str(s.path), cluster: str(s.cluster), q: str(s.q), env: pick(s.env, ['production'] as const), attention: pick(s.attention, VAULT_ATTENTION) })),
+  // vault, mount and path (cluster is ignored) belong to the old two-pane page: those links open the new screens.
+  beforeLoad: ({ search }) => {
+    const { vault, mount, path } = search as { vault?: string; mount?: string; path?: string }; // beforeLoad types search as {}
+    if (!vault) return;
+    if (mount && path) throw redirect({ to: '/vaults/$vaultId/secret', params: { vaultId: vault }, search: { mount, path }, replace: true });
+    throw redirect({ to: '/vaults/$vaultId', params: { vaultId: vault }, replace: true });
+  },
   component: VaultsIndex,
 });
 
@@ -161,14 +167,6 @@ export const secretRoute = createRoute({
     v_per_page: str(s.v_per_page),
   })),
   component: SecretPage,
-});
-
-/** The old two-pane Vaults page, until Task 9 removes it: no menu entry, kept so its tests and screens keep working. */
-export const legacyVaultsRoute = createRoute({
-  getParentRoute: () => appRoute,
-  path: '/vaults-legacy',
-  validateSearch: opt((s) => ({ vault: str(s.vault), mount: str(s.mount), path: str(s.path), cluster: str(s.cluster) })),
-  component: VaultsPage,
 });
 
 export const APPROVAL_VIEWS = ['waiting', 'mine', 'all'] as const;
@@ -309,7 +307,6 @@ export const routeTree = rootRoute.addChildren([
     vaultsRoute,
     vaultRoute,
     secretRoute,
-    legacyVaultsRoute,
     approvalsRoute,
     approveRoute,
     auditRoute,

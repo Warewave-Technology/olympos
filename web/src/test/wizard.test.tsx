@@ -44,7 +44,7 @@ describe('Backup wizard · step 2', () => {
     expect(note.closest('[role="alert"]')).toHaveTextContent('cce-ist-retail / security / bao-retail');
     const link = screen.getByRole('link', { name: 'Open Vaults › Configure' });
     const vault = db.vaults.find((v) => v.target.service === 'bao-retail')!;
-    expect(link.getAttribute('href')).toContain(`vault=${vault.id}`);
+    expect(link.getAttribute('href')).toBe(`/vaults/${vault.id}`);
     expect(screen.queryByLabelText('Username')).toBeNull();
     expect(screen.queryByLabelText('Password')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Test connection' })).toBeNull();
