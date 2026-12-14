@@ -419,3 +419,24 @@ func TestSecretsListPerformance(t *testing.T) {
 		t.Fatalf("too slow: default %v, q %v (limit 300ms)", def, withQ)
 	}
 }
+
+// TestSecretsListFoldersTruncated: folders stops at 500 and says so.
+func TestSecretsListFoldersTruncated(t *testing.T) {
+	e := listEnv(t)
+	f := seed(t, e.DB, "prod-1", map[string]string{"env": "prod"}, "e2e-tls")
+	c := e.Login(e.Principal("vic", "Member", "viewer@env=prod"))
+	// 500 folders: f001/ .. f500/, one secret each.
+	mustExec(t, e, `INSERT INTO vault_secret_index (vault_id, mount, path, keys, current_version)
+		SELECT $1, 'secret/', 'f' || lpad(g::text, 3, '0') || '/s', '{K}', 1 FROM generate_series(1, 500) g`, f.vaultID)
+	_, raw := c.Raw("GET", listURL(f.vaultID, nil), nil)
+	p := getList(t, c, f.vaultID, nil)
+	if len(p.Folders) != 500 || p.FoldersTruncated || !strings.Contains(raw, `"folders_truncated":false`) {
+		t.Fatalf("500 folders: %d, truncated %v", len(p.Folders), p.FoldersTruncated)
+	}
+	// The 501st folder sorts last (byte order) and is the one left out.
+	mustExec(t, e, `INSERT INTO vault_secret_index (vault_id, mount, path, keys, current_version) VALUES ($1, 'secret/', 'zz/s', '{K}', 1)`, f.vaultID)
+	p = getList(t, c, f.vaultID, nil)
+	if len(p.Folders) != 500 || !p.FoldersTruncated || p.Folders[499] != "f500/" {
+		t.Fatalf("501 folders: %d, truncated %v, last %q", len(p.Folders), p.FoldersTruncated, p.Folders[len(p.Folders)-1])
+	}
+}

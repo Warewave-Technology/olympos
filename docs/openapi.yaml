@@ -3204,7 +3204,8 @@ components:
         folders:
           type: array
           items: {type: string, example: "shop/"}
-          description: "Every folder that holds a secret, at any depth (shop/ and shop/payments/ for shop/payments/stripe), with a trailing /, without the mount, distinct and sorted in byte order; at most 500. Over the vault, or the chosen mount; no other filter applies."
+          description: "Every folder that holds a secret, at any depth (shop/ and shop/payments/ for shop/payments/stripe), with a trailing /, without the mount, distinct and sorted in byte order; at most 500 (see folders_truncated). Over the vault, or the chosen mount; no other filter applies."
+        folders_truncated: {type: boolean, description: "true when there are more than 500 folders: folders holds the first 500 in byte order"}
     SecretDetail:
       type: object
       properties:

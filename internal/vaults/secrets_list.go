@@ -33,6 +33,9 @@ type SecretsPage struct {
 	PerPage int            `json:"per_page"`
 	Counts  map[string]int `json:"counts"` // waiting, drift, not_changed_180d
 	Folders []string       `json:"folders"`
+	// FoldersTruncated: the vault has more than maxFolders folders; Folders
+	// holds the first maxFolders in byte order.
+	FoldersTruncated bool `json:"folders_truncated"`
 }
 
 // Secret statuses. A secret can be in several at once; the displayed one is
@@ -130,7 +133,8 @@ type listItem struct {
 
 // ListSecrets returns one page of the vault's secrets. One query serves the
 // page: total, counts, folders and the page's items, so a page past the end
-// still carries the total. counts and folders cover the vault, or q.Mount,
+// still carries the total. One folder past maxFolders is read to tell
+// whether folders was cut. counts and folders cover the vault, or q.Mount,
 // and ignore every other filter. Every user value is a bound parameter;
 // only whitelisted sort expressions are spliced into the SQL.
 func (s *Service) ListSecrets(ctx context.Context, vaultID, clusterID uuid.UUID, q SecretsQuery) (SecretsPage, error) {
@@ -186,7 +190,7 @@ func (s *Service) ListSecrets(ctx context.Context, vaultID, clusterID uuid.UUID,
 			SELECT DISTINCT (array_to_string(s.parts[1:n], '/') || '/') COLLATE "C" AS f
 			  FROM (SELECT string_to_array(path, '/') AS parts FROM base) s,
 			       generate_series(1, cardinality(s.parts) - 1) n
-			 ORDER BY f LIMIT ` + fmt.Sprint(maxFolders) + `) fs), '{}'),
+			 ORDER BY f LIMIT ` + fmt.Sprint(maxFolders+1) + `) fs), '{}'),
 		COALESCE((SELECT json_agg(json_build_object(
 			'mount', mount, 'path', path, 'keys', nkeys, 'version', current_version, 'changed_at', updated_time,
 			'kind', kind, 'write_cr', write_cr,
@@ -203,6 +207,9 @@ func (s *Service) ListSecrets(ctx context.Context, vaultID, clusterID uuid.UUID,
 	out.Counts = map[string]int{"waiting": waiting, "drift": drift, "not_changed_180d": old}
 	if out.Folders == nil {
 		out.Folders = []string{}
+	}
+	if len(out.Folders) > maxFolders {
+		out.Folders, out.FoldersTruncated = out.Folders[:maxFolders], true
 	}
 	var raw []listItem
 	if err := json.Unmarshal(items, &raw); err != nil {
