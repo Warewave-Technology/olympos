@@ -1035,7 +1035,7 @@ paths:
   /change-requests/preflight:
     post:
       tags: [approvals]
-      summary: "vault-maker in scope. The checks of POST /change-requests, run on the same body (decoded and validated the same way, except that the justification is not required and not checked: the review screen runs preflight before it is written) without sealing or storing anything: base_version, open_request, eligible_approvers, reuse, expiry. New values are read only to compute their HMAC fingerprints in memory and are zeroed afterwards. 30 calls a minute per principal, in memory and per server process. Every call that passes validation writes an activity row cr.preflight (vault, mount, path, key names and operations, outcome ok/blocked/rate_limited, failed check ids), never a value or a fingerprint; calls refused before (400, 403, 404, 409, 422) or failing (503, 500) write none."
+      summary: "vault-maker in scope. The checks of POST /change-requests, run on the same body (decoded and validated the same way, except that the justification is not required and not checked: the review screen runs preflight before it is written) without sealing or storing anything: base_version, open_request, eligible_approvers, reuse, expiry. New values are read only to compute their HMAC fingerprints in memory and are zeroed afterwards (best effort). Limited by the values fingerprinted: a bucket of 50 per principal, one value back every 2 s (30 a minute after a first 50), one per create or replace item and at least one per call, in memory and per server process, checked before the vault is loaded. Every call that passes validation writes an activity row cr.preflight (vault, mount, path, key names and operations, outcome ok/blocked, failed check ids), never a value or a fingerprint; calls refused before (400, 403, 404, 409, 422) or failing (503, 500) write none. Calls refused by the limit write at most one cr.preflight row per principal a minute (outcome rate_limited, refused: the calls refused since the previous one)."
       requestBody: {content: {application/json: {schema: {$ref: "#/components/schemas/ChangeRequestInput"}}}}
       responses:
         "200": {description: "The checks; ok is false when a blocking check failed (the answer is still 200)", content: {application/json: {schema: {$ref: "#/components/schemas/Preflight"}}}}
@@ -1045,7 +1045,7 @@ paths:
         "409": {description: Vault not configured}
         "422": {description: "Validation, as for POST /change-requests, without the justification", content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
         "429":
-          description: "rate_limited: more than 30 calls a minute by this principal on this server process; Retry-After: 2"
+          description: "rate_limited: the draft's values do not fit in this principal's preflight limit on this server process; Retry-After: the seconds until they do"
           headers: {Retry-After: {schema: {type: integer}}}
           content: {application/json: {schema: {$ref: "#/components/schemas/ChangeRequestRefusal"}}}
         "503":
@@ -3318,7 +3318,7 @@ components:
             properties:
               key: {type: string}
               op: {type: string, enum: [create, replace, delete, destroy_history]}
-              fingerprint: {type: string, example: "hm:3f9a·c210·77be", description: "Fingerprint of the new value; empty for delete and destroy_history"}
+              fingerprint: {type: string, example: "hm:3f9a·c210·77be", description: "Fingerprint of the new value, bound to the vault, mount, path and key (SPEC §11.3); empty for delete and destroy_history"}
               reused: {type: boolean, description: The caller wrote this value on this key before, through a request Olympos applied}
         eligible_approvers:
           type: array

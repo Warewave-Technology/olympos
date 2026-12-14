@@ -63,7 +63,8 @@ release goes through an independent security review and v0.8.0-rc.1 is tested in
   secret is still at the draft's base version, no other request is open on it, at least one person can approve
   (counted with the rule approve itself runs), no new value is one the maker wrote there before, and when the
   request would expire. New values are read only to fingerprint them in memory, and the justification is not
-  required yet. It allows 30 calls a minute per person and server process (429 `rate_limited`), answers 503
+  required yet. It fingerprints at most 50 values at once and then 30 a minute per person and server process
+  (429 `rate_limited`), answers 503
   `vault_unreachable` when the vault cannot be read, and writes an activity row `cr.preflight` without values or
   fingerprints. Submit runs the same checks and
   refuses with 409 `path_locked` or `base_version_moved`, or 422 `no_eligible_approvers`,
@@ -102,7 +103,30 @@ release goes through an independent security review and v0.8.0-rc.1 is tested in
   `server_version`. The result now names the test server's line, and the job's image list
   (`GET …/restore-test/images`) follows the line its latest test ran, not the backup server's.
 
+### Security
+- The independent v0.8 security review and the resolution of each of its 8 findings:
+  [docs/security-review-v0.8.md](docs/security-review-v0.8.md). Four are fixed (the entries below), three are
+  documented and one is accepted. Production clusters must be labelled exactly `env=prod` or `env=production`;
+  any other value, such as `prd` or `live`, is not treated as production, and a missing label is
+  ([Access › Scopes](docs/access.md#scopes)). Zeroing a value in preflight and submit is best effort. A
+  fingerprint shared out of band lets anyone who can change that secret test guesses while the value is current,
+  and an approver who quotes a reuse warning to the maker confirms their guess; the submitted step and the
+  approve page say so ([Security model](docs/security-model.md#vault-change-requests-fingerprints-and-the-reuse-check)).
+- A change request's fingerprint is bound to where the value goes (findings 1 and 4): the HMAC covers its own
+  domain, the vault, mount, path and key, then the value. Before, it was the same for a value on every vault, so a
+  `vault-maker` on any vault could test guesses against a fingerprint of another vault's secret. Requests stored
+  before keep their fingerprints, compared in the old form in memory only.
+- Preflight's limit counts the values it fingerprints, not calls (finding 1): one call could fingerprint 50 values,
+  so the stated bound of 30 guesses a minute was 1,500. It is now 50 values at once, then 30 a minute, per person
+  and server process, checked before the vault is read.
+- Calls refused by preflight's limit write at most one `cr.preflight` row a minute per person, with the number of
+  calls refused, instead of one each (finding 3).
+- The `cr.opened` activity row and the request's `opened` event record whether the maker confirmed a production
+  change and the environment's label (finding 8); before, only a column that a down migration drops kept it.
+
 ### Upgrade notes
+- Migration 00047 adds `fingerprint_version` to `change_items`. Rows written before it are version 1 and keep
+  their fingerprint; new ones are version 2.
 - Migration 00046 adds `line` to `restore_test_runs`. Tests that ran before it have none, and their line is
   their `server_version`'s.
 - Migration 00045 adds the request's `mount`, `path`, `base_version`, `production_confirmed` and
