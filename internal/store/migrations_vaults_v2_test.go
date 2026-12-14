@@ -26,14 +26,14 @@ func migrator(t *testing.T, db *store.DB) *sql.DB {
 	return sqlDB
 }
 
-// Migration 00045: a channel routed for cr.opened before it is routed for
-// cr.expiring afterwards. The test steps down to 00044, seeds the route and
+// Migration 00046: a channel routed for cr.opened before it is routed for
+// cr.expiring afterwards. The test steps down to 00045, seeds the route and
 // migrates up again, so it runs the real migration over real data.
 func TestExpiringRouteMigration(t *testing.T) {
 	db := testutil.DB(t)
 	ctx := context.Background()
 	sqlDB := migrator(t, db)
-	if err := goose.DownToContext(ctx, sqlDB, "migrations", 44); err != nil {
+	if err := goose.DownToContext(ctx, sqlDB, "migrations", 45); err != nil {
 		t.Fatalf("down: %v", err)
 	}
 	var ch string
@@ -43,7 +43,7 @@ func TestExpiringRouteMigration(t *testing.T) {
 	if _, err := db.Exec(ctx, `INSERT INTO notification_routes (event_type, channel_id) VALUES ('cr.opened', $1)`, ch); err != nil {
 		t.Fatal(err)
 	}
-	if err := goose.UpToContext(ctx, sqlDB, "migrations", 45); err != nil {
+	if err := goose.UpToContext(ctx, sqlDB, "migrations", 46); err != nil {
 		t.Fatalf("up: %v", err)
 	}
 	var got string
@@ -55,7 +55,7 @@ func TestExpiringRouteMigration(t *testing.T) {
 	}
 }
 
-// Migration 00045 over requests opened before it: a request whose items
+// Migration 00046 over requests opened before it: a request whose items
 // share one (mount, path) gets that path and base version; a request on
 // several paths, one without items, and every open request but the oldest
 // on a shared path keep NULL and stay outside the lock. Down and Up again
@@ -64,7 +64,7 @@ func TestVaultsV2RequestBackfill(t *testing.T) {
 	db := testutil.DB(t)
 	ctx := context.Background()
 	sqlDB := migrator(t, db)
-	if err := goose.DownToContext(ctx, sqlDB, "migrations", 44); err != nil {
+	if err := goose.DownToContext(ctx, sqlDB, "migrations", 45); err != nil {
 		t.Fatalf("down: %v", err)
 	}
 	var cid, vid, maker, checker string
@@ -152,11 +152,11 @@ func TestVaultsV2RequestBackfill(t *testing.T) {
 			t.Fatalf("%s: indexes %d %v", round, n, err)
 		}
 	}
-	if err := goose.UpToContext(ctx, sqlDB, "migrations", 45); err != nil {
+	if err := goose.UpToContext(ctx, sqlDB, "migrations", 46); err != nil {
 		t.Fatalf("up: %v", err)
 	}
 	check("up")
-	if err := goose.DownToContext(ctx, sqlDB, "migrations", 44); err != nil {
+	if err := goose.DownToContext(ctx, sqlDB, "migrations", 45); err != nil {
 		t.Fatalf("down: %v", err)
 	}
 	var cols, idx int
@@ -165,7 +165,7 @@ func TestVaultsV2RequestBackfill(t *testing.T) {
 		(SELECT count(*) FROM pg_indexes WHERE indexname IN ('change_requests_path_open', 'change_items_path_key'))`).Scan(&cols, &idx); err != nil || cols != 0 || idx != 0 {
 		t.Fatalf("after down: %d columns, %d indexes, %v", cols, idx, err)
 	}
-	if err := goose.UpToContext(ctx, sqlDB, "migrations", 45); err != nil {
+	if err := goose.UpToContext(ctx, sqlDB, "migrations", 46); err != nil {
 		t.Fatalf("up again: %v", err)
 	}
 	check("up again")
