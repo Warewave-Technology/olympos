@@ -1,8 +1,9 @@
 // One secret (docs/design/vaults-v2-secret.html): Vaults / cluster › ns › vault / path, the path with its environment
 // and provider, who wrote the current version, and the one edit button, Change this secret, which an open request
 // disables. Below it the keys and the versions of GET /vaults/{id}/secrets/{path}. Values are never shown.
-// The step (view, the draft, review) and the draft's rows are React state only, never in the URL: the rows hold the
-// new values, so they stay here, above the steps, and going back from review keeps them.
+// The step (view, the draft, review, submitted) and the draft's rows are React state only, never in the URL: the rows
+// hold the new values, so they stay here, above the steps, and going back from review keeps them. They are cleared
+// as soon as the create answers 201, before the submitted step shows.
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
@@ -17,10 +18,12 @@ import { SpaLink } from '../../ui/SpaLink';
 import { crLabel } from '../../ui/status';
 import { writerLabel } from '../../ui/writer';
 import { DestroyVersionsDialog } from '../VaultDialogs';
-import { holdsWork, type DraftRow } from './draft';
+import { holdsWork, validPath, type DraftRow } from './draft';
 import { DraftEditor } from './DraftEditor';
 import { KeysTable } from './KeysTable';
 import { requestHref, useVaultRequests } from './RequestsTab';
+import { ReviewStep, type Sent } from './ReviewStep';
+import { SubmittedBanner } from './SubmittedBanner';
 import { useDraftGuards } from './useDraftGuards';
 import { IndexedNote, ProviderBadge, vaultKey, vaultWhere } from './VaultPage';
 import { VersionsTable } from './VersionsTable';
@@ -72,6 +75,10 @@ function Secret({ vault, mount, path }: { vault: Vault; mount: string; path: str
   const [rows, setRows] = useState<DraftRow[]>([]);
   /** The version and keys the draft started from: a refetch of the secret never rebases a draft. */
   const [base, setBase] = useState<{ version: number; keys: string[] } | null>(null);
+  /** Why the review sent the maker back to the draft (base_version_moved). */
+  const [notice, setNotice] = useState<string | null>(null);
+  /** The open request, after a send: no value. */
+  const [sent, setSent] = useState<Sent | null>(null);
   const [destroying, setDestroying] = useState(false);
   const q = useQuery({
     queryKey: secretKey(vault.id, mount, path),
@@ -85,9 +92,11 @@ function Secret({ vault, mount, path }: { vault: Vault; mount: string; path: str
   const discard = () => {
     setRows([]);
     setBase(null);
+    setNotice(null);
     setStep('view');
   };
-  const drafting = step !== 'view' && base !== null;
+  // a draft, or the request just sent: a failed background refetch keeps them on screen
+  const drafting = (step !== 'view' && base !== null) || (step === 'submitted' && sent !== null);
 
   if (q.isPending)
     return (
@@ -96,7 +105,7 @@ function Secret({ vault, mount, path }: { vault: Vault; mount: string; path: str
         <Loading label="Loading the secret…" />
       </>
     );
-  // a failed background refetch keeps an open draft on the data it already has
+  // on the data it already has
   if (q.isError && !(drafting && q.data)) {
     const missing = q.error instanceof ApiError && q.error.status === 404;
     return (
@@ -128,6 +137,11 @@ function Secret({ vault, mount, path }: { vault: Vault; mount: string; path: str
     return (
       <>
         <SecretHead vault={vault} title={full} environment={<EnvBadge environment={s.environment} />} />
+        {notice && (
+          <div className="note crit" role="alert">
+            <b>{notice}</b>
+          </div>
+        )}
         <DraftEditor
           vault={vault}
           environment={s.environment}
@@ -139,7 +153,10 @@ function Secret({ vault, mount, path }: { vault: Vault; mount: string; path: str
           rows={rows}
           setRows={setRows}
           onDiscard={discard}
-          onReview={() => setStep('review')}
+          onReview={() => {
+            setNotice(null);
+            setStep('review');
+          }}
         />
       </>
     );
@@ -147,7 +164,51 @@ function Secret({ vault, mount, path }: { vault: Vault; mount: string; path: str
     return (
       <>
         <SecretHead vault={vault} title={full} environment={<EnvBadge environment={s.environment} />} />
-        <ReviewPlaceholder onBack={() => setStep('edit')} />
+        <ReviewStep
+          vault={vault}
+          environment={s.environment}
+          mount={mount}
+          path={path}
+          base={base.version}
+          keys={base.keys}
+          rows={rows}
+          onBack={() => setStep('edit')}
+          onMoved={(message) => {
+            setNotice(message);
+            setStep('edit');
+          }}
+          onSent={(x) => {
+            // the values do not survive the send
+            setRows([]);
+            setBase(null);
+            setSent(x);
+            setStep('submitted');
+          }}
+        />
+      </>
+    );
+  if (step === 'submitted' && sent)
+    return (
+      <>
+        <SecretHead vault={vault} title={full} environment={<EnvBadge environment={s.environment} />} />
+        <SubmittedBanner
+          vault={vault}
+          sent={sent}
+          onWithdrawn={() => {
+            setSent(null);
+            setStep('view');
+          }}
+        />
+        {/* the secret below, dimmed and locked by the request */}
+        <section className="card dimmed" aria-labelledby="locked-secret">
+          <div className="card-head">
+            <h2 id="locked-secret" className="mono locked-title">{`${full} · v${s.current_version}`}</h2>
+            <button type="button" className="btn" disabled title={`${crLabel(sent.cr)} is waiting for approval`}>
+              Change this secret
+            </button>
+          </div>
+          <div className="muted locked-sub">{plural(s.keys.length, 'key')}</div>
+        </section>
       </>
     );
 
@@ -221,7 +282,10 @@ function NewSecret({ vault, mount }: { vault: Vault; mount: string }) {
   const [path, setPath] = useState('');
   const [rows, setRows] = useState<DraftRow[]>([]);
   const [step, setStep] = useState<Step>('edit');
+  const [sent, setSent] = useState<Sent | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [left, setLeft] = useState(false);
+  const goodPath = validPath(path);
   useDraftGuards(holdsWork(rows), `${mount}${path.trim()}`);
   // navigate once the cleared draft has rendered, so the leave guards are already off
   useEffect(() => {
@@ -243,46 +307,63 @@ function NewSecret({ vault, mount }: { vault: Vault; mount: string }) {
   return (
     <>
       {head}
-      {step === 'review' ? (
-        <ReviewPlaceholder onBack={() => setStep('edit')} />
-      ) : (
-        <DraftEditor
+      {step === 'submitted' && sent ? (
+        // a withdrawn new secret was never written: back to the vault
+        <SubmittedBanner vault={vault} sent={sent} onWithdrawn={() => setLeft(true)} />
+      ) : step === 'review' && goodPath ? (
+        <ReviewStep
           vault={vault}
           environment={vault.environment}
           mount={mount}
-          path={path}
-          onPathChange={setPath}
+          path={goodPath}
           base={0}
           keys={[]}
           rows={rows}
-          setRows={setRows}
-          onDiscard={() => {
-            setRows([]);
-            setPath('');
-            setLeft(true);
+          onBack={() => setStep('edit')}
+          onMoved={(message) => {
+            setNotice(message);
+            setStep('edit');
           }}
-          onReview={() => setStep('review')}
+          onSent={(x) => {
+            setRows([]);
+            setSent(x);
+            setStep('submitted');
+          }}
         />
+      ) : (
+        <>
+          {notice && (
+            <div className="note crit" role="alert">
+              <b>{notice}</b>
+            </div>
+          )}
+          <DraftEditor
+            vault={vault}
+            environment={vault.environment}
+            mount={mount}
+            path={path}
+            onPathChange={setPath}
+            base={0}
+            keys={[]}
+            rows={rows}
+            setRows={setRows}
+            onDiscard={() => {
+              setRows([]);
+              setPath('');
+              setLeft(true);
+            }}
+            onReview={() => {
+              setNotice(null);
+              setStep('review');
+            }}
+          />
+        </>
       )}
     </>
   );
 }
 
-type Step = 'view' | 'edit' | 'review';
-
-/** Task 7 replaces this with the review of the draft; going back keeps the rows, which live above the steps. */
-function ReviewPlaceholder({ onBack }: { onBack: () => void }) {
-  return (
-    <section className="card" data-testid="review-placeholder">
-      <EmptyState title="Review">
-        The review of the draft opens here.{' '}
-        <button type="button" className="link-btn" onClick={onBack}>
-          ← Back to the draft
-        </button>
-      </EmptyState>
-    </section>
-  );
-}
+type Step = 'view' | 'edit' | 'review' | 'submitted';
 
 /** Vaults / cluster › ns › vault / path, then the path with its environment and provider, and when the vault was indexed. */
 function SecretHead({ vault, title, crumb = title, environment }: { vault: Vault; title: string; crumb?: string; environment?: ReactNode }) {

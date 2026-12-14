@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { ApiError } from '../api/client';
 import type { ChangeRequestRefusal } from '../api/types';
-import { refusalMessage, refusalOf } from '../pages/vaults/refusals';
+import { refusalAction, refusalMessage, refusalOf } from '../pages/vaults/refusals';
 
 const r = (x: Partial<ChangeRequestRefusal> & Pick<ChangeRequestRefusal, 'code'>): ChangeRequestRefusal => ({ error: 'server text', ...x });
 
@@ -34,5 +34,15 @@ describe('refusalMessage', () => {
   it('words rate_limited and vault_unreachable', () => {
     expect(refusalMessage(r({ code: 'rate_limited' }))).toBe('Too many checks in a minute; try again in a few seconds.');
     expect(refusalMessage(r({ code: 'vault_unreachable' }))).toBe('Olympos cannot reach this vault right now. Nothing was sent.');
+  });
+});
+
+describe('refusalAction', () => {
+  it('keeps the draft with a link, goes back to the draft, retries or stays', () => {
+    expect(refusalAction(r({ code: 'path_locked' }))).toBe('open_request');
+    expect(refusalAction(r({ code: 'base_version_moved' }))).toBe('back_to_draft');
+    expect(refusalAction(r({ code: 'rate_limited' }))).toBe('retry');
+    expect(refusalAction(r({ code: 'vault_unreachable' }))).toBe('retry');
+    for (const code of ['no_eligible_approvers', 'production_confirmation_required', 'reuse_not_acknowledged'] as const) expect(refusalAction(r({ code }))).toBe('stay');
   });
 });

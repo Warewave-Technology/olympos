@@ -247,7 +247,7 @@ describe('the draft of a secret', () => {
     await user.type(screen.getByLabelText('New value of GHCR_TOKEN'), SECRET);
     await user.type(screen.getByLabelText('Confirm GHCR_TOKEN'), SECRET);
     await user.click(screen.getByRole('button', { name: 'Review 1 change' }));
-    expect(screen.getByTestId('review-placeholder')).toBeInTheDocument();
+    await screen.findByRole('heading', { name: 'Review: 1 change in one request' }, T);
     await user.click(screen.getByRole('button', { name: '← Back to the draft' }));
     expect(screen.getByLabelText('New value of GHCR_TOKEN')).toHaveValue(SECRET);
     expect(screen.getByLabelText('Confirm GHCR_TOKEN')).toHaveValue(SECRET);

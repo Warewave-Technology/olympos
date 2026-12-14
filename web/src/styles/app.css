@@ -1409,6 +1409,149 @@ a.path-link {
   border-top: 1px solid var(--border-strong);
   border-radius: 0 0 var(--radius-lg) var(--radius-lg);
 }
+/* the review and the submitted request (docs/design/vaults-v2-review.html, vaults-v2-submitted.html) */
+.review {
+  display: flex;
+  gap: 20px;
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+.review-main {
+  flex: 999 1 520px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.review-head {
+  padding: 16px 20px 6px;
+}
+.review-head h2,
+.review-checks h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+.review-foot {
+  padding: 12px 20px;
+  font-size: 12px;
+}
+.review-send {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.review-why {
+  width: 100%;
+  resize: vertical;
+}
+.review-send .prod-word {
+  color: var(--crit-fg);
+}
+.review-checks {
+  flex: 1 1 320px;
+  min-width: 0;
+  max-width: 420px;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  box-sizing: border-box;
+}
+.ck {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 9px 0;
+  font-size: 13px;
+  border-bottom: 1px solid var(--bg-hover);
+}
+.ck:last-child {
+  border-bottom: 0;
+}
+.ck > .ico {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+.ck .d {
+  color: var(--fg-muted);
+  font-size: 12px;
+  margin-top: 2px;
+}
+.ck .d .chk {
+  padding: 4px 0 0;
+  font-size: 12.5px;
+  color: var(--fg);
+}
+.t td.fp,
+.fp {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  color: var(--purple);
+}
+.pend {
+  display: flex;
+  gap: 14px;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  padding: 16px 18px;
+  border: 1px solid var(--accent-strong);
+  border-radius: var(--radius-lg);
+  background: var(--warn-note-bg);
+}
+.pend-main {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+}
+.pend-main > .ico {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+.pend-title {
+  color: var(--fg-strong);
+  font-weight: 600;
+}
+.pend-text {
+  font-size: 12.5px;
+  margin-top: 4px;
+  line-height: 1.5;
+}
+.pend-error {
+  flex-basis: 100%;
+}
+.step3 {
+  display: flex;
+  align-items: center;
+  margin-top: 12px;
+  font-size: 12.5px;
+  color: var(--fg-muted);
+}
+.step3 b {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  color: var(--fg-strong);
+  font-weight: 500;
+}
+.step3 i {
+  font-style: normal;
+  margin: 0 10px;
+  color: var(--border-strong);
+}
+.card.dimmed {
+  opacity: 0.6;
+}
+.locked-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+}
+.locked-sub {
+  padding: 0 20px 16px;
+  font-size: 12.5px;
+}
 @media (max-width: 760px) {
   .draft-cols {
     display: none;

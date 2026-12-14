@@ -1,6 +1,6 @@
 // The coded refusals of POST /change-requests and its preflight (ChangeRequestRefusal in docs/openapi.yaml), read
-// from the error body and worded for the maker. The destroy dialog uses them now; the review step (Task 7) adds the
-// action each one takes.
+// from the error body and worded for the maker, with the action the page takes. The destroy dialog and the review
+// step use them.
 import { ApiError } from '../../api/client';
 import type { ChangeRequestRefusal, ChangeRequestRefusalCode } from '../../api/types';
 
@@ -33,3 +33,25 @@ export function refusalMessage(r: ChangeRequestRefusal): string {
 
 /** The refusals after which the page's view of the secret is stale (its lock or its version). */
 export const refetchesSecret = (r: ChangeRequestRefusal | null) => r?.code === 'path_locked' || r?.code === 'base_version_moved';
+
+/**
+ * What the page does after a refusal of the review's checks or send:
+ * - open_request: show the link to the open request and keep the draft (path_locked);
+ * - back_to_draft: return to the draft with the message (base_version_moved);
+ * - retry: nothing was sent or checked; the same action can run again in a moment (rate_limited, vault_unreachable);
+ * - stay: the message alone (no_eligible_approvers, production_confirmation_required, reuse_not_acknowledged).
+ */
+export type RefusalAction = 'open_request' | 'back_to_draft' | 'retry' | 'stay';
+export function refusalAction(r: ChangeRequestRefusal): RefusalAction {
+  switch (r.code) {
+    case 'path_locked':
+      return 'open_request';
+    case 'base_version_moved':
+      return 'back_to_draft';
+    case 'rate_limited':
+    case 'vault_unreachable':
+      return 'retry';
+    default:
+      return 'stay';
+  }
+}
