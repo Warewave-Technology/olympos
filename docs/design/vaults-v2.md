@@ -83,6 +83,8 @@ These replace the parts of the sections above that they touch.
 2. **Eligible approvers come from one source:** the count in preflight and submit uses the same function that decides, on approve, whether a principal may approve. A test proves that everyone counted can approve.
 3. **The draft lives only in memory:** a warning before the page is left (`beforeunload`) and a confirmation before an in-app route change while the draft holds values; value inputs use `autocomplete="new-password"` so browsers do not offer to save them; values are cleared from state after a successful send and on *Discard*.
 
+4. **Fingerprints only to a request's parties, only while it is open** (owner, 2026-12-14). Change item fingerprints are returned only to the maker and to whoever may decide the request, and only while it is `pending`, `approved` or `applying`. After that, and to every other reader, they are empty. The `cr.opened` activity entry no longer records them. Otherwise anyone with read on a vault could compare the fingerprint of a value they submit with the fingerprints of past requests, which is the oracle of decision 1 by another route.
+
 ## Implementation choices (accepted with the plan, 2026-12-12)
 - **Error codes:** 409 `path_locked` (with `open_request_id`), 409 `base_version_moved`, 422 `no_eligible_approvers`, 422 `production_confirmation_required`; 429 when preflight is over its limit. Create takes `production_confirmed` and `reuse_acknowledged`.
 - **Withdraw** calls the existing `POST /change-requests/{id}/cancel`; the status stays `cancelled`.
