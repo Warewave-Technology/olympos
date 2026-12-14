@@ -159,12 +159,40 @@ describe('the approve page', () => {
   it('shows the maker of a request the reason, not the buttons', async () => {
     await renderApp(`/approvals/${own.id}`);
     await screen.findByRole('heading', { level: 1, name: 'Change 1 key in kv/erp/integrations' }, T);
-    expect(screen.getByText('You opened this request. Another approver must decide.')).toBeInTheDocument();
+    // the reason once: the side panel says it while the request is pending
+    expect(screen.queryByText('You opened this request. Another approver must decide.')).toBeNull();
     expect(approveButton()).toBeNull();
     expect(screen.queryByRole('button', { name: 'Reject' })).toBeNull();
     expect(screen.queryByLabelText(/^Comment/)).toBeNull();
     expect(screen.queryByText('Waiting for you')).toBeNull();
     expect(within(checked()).getByText('You opened this request')).toBeInTheDocument();
+  });
+
+  it('tells a viewer who cannot decide why once, and why the fingerprints are blank', async () => {
+    asRole('viewer');
+    await renderApp(`/approvals/${psp.id}`);
+    await screen.findByRole('heading', { level: 1, name: 'Change 1 key in kv/erp/payments' }, T);
+    expect(approveButton()).toBeNull();
+    const reason = 'Your role does not allow approving change requests on this vault';
+    expect(screen.getAllByText(reason)).toHaveLength(1);
+    expect(within(checked()).getByText(reason)).toBeInTheDocument();
+    const row = within(screen.getByRole('table', { name: 'What will be written' })).getByText('PSP_API_KEY').closest('tr')!;
+    expect(row).toHaveTextContent('—');
+    expect(screen.getByText('Fingerprints are shown to the maker and the approvers while the request is open.')).toBeInTheDocument();
+  });
+
+  it('says both for a request that writes two keys', async () => {
+    asRole('approver');
+    const s = db.secrets[stg.id][0];
+    const two = tempRequest(stg, {
+      items: s.keys.slice(0, 2).map((key) => ({ id: db.uuid(), mount: s.mount, path: s.path, key, op: 'replace' as const, base_version: s.current_version, versions: [], fingerprint: 'hm:aaaa·bbbb·cccc' })),
+    });
+    await renderApp(`/approvals/${two.id}`);
+    expect(
+      await screen.findByText(`Approving writes both as one new version (v${s.current_version + 1}), only if the secret is still at v${s.current_version}. If it changed, nothing is written and the request closes.`, {}, T),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/all two/)).toBeNull();
+    expect(screen.queryByText(/Fingerprints are shown to the maker/)).toBeNull();
   });
 
   it('shows an applied request with its state and no buttons', async () => {

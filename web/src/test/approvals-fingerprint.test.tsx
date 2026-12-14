@@ -20,6 +20,7 @@ describe('approvals fingerprints', () => {
       expect(within(row).getByText('—')).toBeInTheDocument();
       expect(row.querySelector('.fp')).toBeNull();
       expect(screen.queryByText(saved)).toBeNull();
+      expect(screen.getByText('Fingerprints are shown to the maker and the approvers while the request is open.')).toBeInTheDocument();
     } finally {
       cr.items[0].fingerprint = saved;
     }

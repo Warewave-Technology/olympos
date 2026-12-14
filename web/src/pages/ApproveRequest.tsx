@@ -140,6 +140,8 @@ function Request({ cr }: { cr: ChangeRequest }) {
   const diffTitle = pending ? 'What will be written' : 'Requested changes';
   const vaultWhere = `${cr.vault.cluster_name} › ${cr.vault.name.split('/').join(' › ')}`;
   const reason = cr.approve_disabled_reason;
+  // the API sends a new value's fingerprint only to the maker and the approvers, while the request is open
+  const withheld = keys.some((i) => (i.op === 'create' || i.op === 'replace') && !i.fingerprint);
 
   return (
     <>
@@ -213,6 +215,7 @@ function Request({ cr }: { cr: ChangeRequest }) {
             </div>
             <DiffTable items={items} unchanged={unchanged} label={diffTitle} />
             {pending && <div className="muted review-foot">{destroy ? 'Approving permanently destroys these versions, with every key stored in them. It cannot be undone.' : writesText(keys.length, base)}</div>}
+            {withheld && <div className="muted review-foot">Fingerprints are shown to the maker and the approvers while the request is open.</div>}
           </section>
 
           {cr.status === 'failed' && (
@@ -268,7 +271,8 @@ function Request({ cr }: { cr: ChangeRequest }) {
             </section>
           ) : (
             <>
-              {reason && (
+              {/* while pending, Checked now says why (once); after, this note does */}
+              {reason && !pending && (
                 <div className="note" role="status">
                   {reason}
                 </div>
@@ -310,7 +314,7 @@ function Request({ cr }: { cr: ChangeRequest }) {
 
 /** "Approving writes all three as one new version (v8), only if the secret is still at v7. …" */
 function writesText(n: number, base: number): string {
-  const what = n === 1 ? 'Approving writes it' : `Approving writes all ${WORDS[n] ?? n}`;
+  const what = n === 1 ? 'Approving writes it' : n === 2 ? 'Approving writes both' : `Approving writes all ${WORDS[n] ?? n}`;
   if (base === 0) return `${what} as the first version (v1), only if the secret still does not exist. If it was created meanwhile, nothing is written and the request closes.`;
   return `${what} as one new version (v${base + 1}), only if the secret is still at v${base}. If it changed, nothing is written and the request closes.`;
 }
