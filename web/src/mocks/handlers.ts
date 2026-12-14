@@ -1404,13 +1404,6 @@ const routes: [string, string, Handler][] = [
       };
       db.changeRequests.unshift(c);
       const sd = (db.secrets[v.id] ?? []).find((s) => s.path === b.items[0]?.path);
-      for (const it of b.items) {
-        const ki = sd?.key_info?.find((k) => k.key === it.key);
-        if (ki) {
-          ki.pending_cr_id = c.id;
-          ki.pending_cr_label = c.number;
-        }
-      }
       if (sd) sd.pending_change_requests++;
       db.record('cr.opened', 'change_request', c.number, b.items.map((i) => `${i.op} ${i.key ?? i.path}`).join(', '));
       return ok(c, 201);

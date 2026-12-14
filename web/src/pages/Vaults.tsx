@@ -545,22 +545,19 @@ function SecretPanel({
                 <tbody>
                   {d.keys.map((k) => {
                     const info = d.key_info?.find((i) => i.key === k);
-                    const pending = info?.pending_cr_id;
+                    // One open change request locks the whole secret.
+                    const pending = d.pending_change_requests > 0;
                     return (
-                      <tr key={k} className={pending ? 'sel' : undefined}>
+                      <tr key={k}>
                         <td className="mono">{k}</td>
                         <td>
                           <SecretValue />
                         </td>
-                        <td className="mono">{info ? `v${info.version} · ${shortDate(info.updated_time)}` : `v${d.current_version}`}</td>
+                        <td className="mono">{info?.changed_at ? `v${info.version ?? d.current_version} · ${shortDate(info.changed_at)}` : `v${info?.version ?? d.current_version}`}</td>
                         <td>
-                          {pending ? (
-                            <Link to="/approvals" search={{ view: 'all', cr: pending }}>
-                              <Badge tone="warn">Pending · {info?.pending_cr_label ?? 'open'}</Badge>
-                            </Link>
-                          ) : info?.last_cr_id ? (
-                            <Link to="/approvals" search={{ view: 'all', cr: info.last_cr_id }} className="mono">
-                              {info.last_cr_label ?? 'view'}
+                          {info?.request_id ? (
+                            <Link to="/approvals" search={{ view: 'all', cr: info.request_id }} className="mono">
+                              view
                             </Link>
                           ) : (
                             <span className="muted">—</span>
@@ -574,7 +571,7 @@ function SecretPanel({
                                 className="btn sm"
                                 onClick={() => onAction({ kind: 'replace', key: k })}
                                 disabled={!!pending}
-                                title={pending ? 'A change request for this key is already pending' : undefined}
+                                title={pending ? 'A change request on this secret is already pending' : undefined}
                                 aria-label={pending ? `Replace ${k} (a change request is already pending)` : `Replace ${k}`}
                               >
                                 Replace
