@@ -288,34 +288,7 @@ func TestOpenedRecordsProductionConfirmation(t *testing.T) {
 	}
 }
 
-func TestPreflightRateLimit(t *testing.T) {
-	e := newEnv(t)
-	maker := e.Login(e.Principal("ada", "Member", "vault-maker"))
-	other := e.Login(e.Principal("oli", "Member", "vault-maker"))
-	for i := 0; i < 30; i++ {
-		if code, _ := e.preflight(maker, draft(e.prod, twoKeys(), nil)); code != http.StatusOK {
-			t.Fatalf("call %d: %d", i+1, code)
-		}
-	}
-	code, raw := maker.Raw("POST", preflightPath, draft(e.prod, twoKeys(), nil))
-	e.bodies = append(e.bodies, raw)
-	var body map[string]any
-	_ = json.Unmarshal([]byte(raw), &body)
-	if code != http.StatusTooManyRequests || body["code"] != "rate_limited" {
-		t.Fatalf("31st call: %d %s", code, raw)
-	}
-	if code, _ := e.preflight(other, draft(e.prod, twoKeys(), nil)); code != http.StatusOK {
-		t.Fatalf("another principal: %d", code)
-	}
-	var limited int
-	if err := e.DB.QueryRow(context.Background(), `SELECT count(*) FROM activity_log WHERE action = 'cr.preflight' AND details->>'outcome' = 'rate_limited'`).Scan(&limited); err != nil {
-		t.Fatal(err)
-	}
-	if limited != 1 {
-		t.Fatalf("rate_limited rows: %d", limited)
-	}
-	e.assertNoCanary()
-}
+// The limiter: preflight_limit_api_test.go.
 
 func TestPreflightAudit(t *testing.T) {
 	e := newEnv(t)

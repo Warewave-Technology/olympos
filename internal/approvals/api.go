@@ -58,31 +58,86 @@ type API struct {
 	// Faults is fault injection for tests only (nil in production).
 	Faults *Faults
 
-	// previewLimiter holds one token bucket per principal for preflight
-	// (in memory, per server process).
-	previewMu      sync.Mutex
-	previewLimiter map[uuid.UUID]*rate.Limiter
+	// preview holds the preflight limit of each principal (in memory, per
+	// server process).
+	previewMu sync.Mutex
+	preview   map[uuid.UUID]*previewState
 }
 
-// Preflight limit: 30 calls a minute per principal, in bursts of up to 30.
+// Preflight limit, counted in values fingerprinted: a bucket of 50 (one
+// full draft, MaxItems) and one value back every 2 s, 30 a minute
+// (docs/security-review-v0.8.md, finding 1). A draft without a new value
+// counts as one.
 const (
 	previewEvery = 2 * time.Second
-	previewBurst = 30
+	previewBurst = MaxItems
+	// previewRowEvery: over the limit, at most one cr.preflight row with
+	// the outcome rate_limited per principal in this time (finding 3).
+	previewRowEvery = time.Minute
 )
 
-// allowPreview spends one preflight token of the principal, if it has one.
-func (a *API) allowPreview(principal uuid.UUID, now time.Time) bool {
+type previewState struct {
+	lim     *rate.Limiter
+	refused int       // calls refused since the last rate_limited row
+	lastRow time.Time // when the last rate_limited row was written
+}
+
+// previewDecision is the limiter's answer to one preflight call.
+type previewDecision struct {
+	ok   bool
+	wait time.Duration // refused: until the draft's values fit
+	// row > 0: a rate_limited row is due, counting row refused calls (this
+	// one included); prevRow is the time of the one before, for undo.
+	row     int
+	prevRow time.Time
+}
+
+// previewCost is what a draft costs: the number of values preflight would
+// fingerprint, at least one.
+func previewCost(items []Item) int {
+	n := 0
+	for _, it := range items {
+		if it.Op == OpCreate || it.Op == OpReplace {
+			n++
+		}
+	}
+	return max(n, 1)
+}
+
+// allowPreview spends n tokens of the principal, if it has them.
+func (a *API) allowPreview(principal uuid.UUID, n int, now time.Time) previewDecision {
 	a.previewMu.Lock()
 	defer a.previewMu.Unlock()
-	if a.previewLimiter == nil {
-		a.previewLimiter = map[uuid.UUID]*rate.Limiter{}
+	if a.preview == nil {
+		a.preview = map[uuid.UUID]*previewState{}
 	}
-	l := a.previewLimiter[principal]
-	if l == nil {
-		l = rate.NewLimiter(rate.Every(previewEvery), previewBurst)
-		a.previewLimiter[principal] = l
+	st := a.preview[principal]
+	if st == nil {
+		st = &previewState{lim: rate.NewLimiter(rate.Every(previewEvery), previewBurst)}
+		a.preview[principal] = st
 	}
-	return l.AllowN(now, 1)
+	if st.lim.AllowN(now, n) {
+		return previewDecision{ok: true}
+	}
+	need := float64(n) - st.lim.TokensAt(now)
+	d := previewDecision{wait: time.Duration(math.Ceil(need * float64(previewEvery)))}
+	st.refused++
+	if st.lastRow.IsZero() || now.Sub(st.lastRow) >= previewRowEvery {
+		d.row, d.prevRow = st.refused, st.lastRow
+		st.refused, st.lastRow = 0, now
+	}
+	return d
+}
+
+// unrecordPreview gives back a due row that was not written: its count
+// goes to the next one.
+func (a *API) unrecordPreview(principal uuid.UUID, d previewDecision) {
+	a.previewMu.Lock()
+	defer a.previewMu.Unlock()
+	if st := a.preview[principal]; st != nil {
+		st.refused += d.row
+		st.lastRow = d.prevRow
+	}
 }
 
 // Faults stops an apply where a crash would: BeforeVault right before the
@@ -230,9 +285,11 @@ func (d *draft) zero() {
 // the caller, the caller may open requests on it, it is configured, and
 // the items pass ValidateItems and Plan. withJustification validates the
 // justification too (create); preflight ignores it, because the review
-// screen runs it before *Why* is written. On false the answer is written
-// and the values are zeroed; on true the caller must call zero.
-func (a *API) decodeDraft(w http.ResponseWriter, r *http.Request, withJustification bool) (d *draft, ok bool) {
+// screen runs it before *Why* is written. gate, when set, runs after the
+// body is decoded and before the vault is loaded; on false it has written
+// the answer. On false the answer is written and the values are zeroed; on
+// true the caller must call zero.
+func (a *API) decodeDraft(w http.ResponseWriter, r *http.Request, withJustification bool, gate func(*draft) bool) (d *draft, ok bool) {
 	d = &draft{sub: httpx.Subject(r)}
 	defer func() {
 		if !ok {
@@ -249,6 +306,9 @@ func (a *API) decodeDraft(w http.ResponseWriter, r *http.Request, withJustificat
 		if x.Value != nil {
 			d.items[i].Value = []byte(*x.Value)
 		}
+	}
+	if gate != nil && !gate(d) {
+		return d, false
 	}
 	v, err := LoadVault(r.Context(), a.DB, d.in.VaultID)
 	if errors.Is(err, store.ErrNotFound) || err == nil && !d.sub.Can(authz.PermRead, v.Labels) {
@@ -295,9 +355,9 @@ func (a *API) vaultUnreachable(w http.ResponseWriter, v VaultInfo, err error) {
 
 // preflight runs the checks of a draft without sealing or storing it. Its
 // only writes are an activity row (no value, no fingerprint) and the rate
-// limiter's state.
+// limiter's state. The limiter runs before the vault is loaded.
 func (a *API) preflight(w http.ResponseWriter, r *http.Request) {
-	d, ok := a.decodeDraft(w, r, false)
+	d, ok := a.decodeDraft(w, r, false, func(d *draft) bool { return a.previewGate(w, r, d) })
 	if !ok {
 		return
 	}
@@ -312,17 +372,6 @@ func (a *API) preflight(w http.ResponseWriter, r *http.Request) {
 			"mount": d.items[0].Mount, "path": d.items[0].Path, "keys": keys, "outcome": outcome, "failed": failed})
 	}
 	now := a.now()
-	if !a.allowPreview(d.sub.Principal.ID, now) {
-		d.zero()
-		if err := record("rate_limited", []string{}); err != nil {
-			httpx.Internal(w, r, a.Log, err)
-			return
-		}
-		w.Header().Set("Retry-After", fmt.Sprintf("%d", int(previewEvery.Seconds())))
-		httpx.JSON(w, http.StatusTooManyRequests, map[string]any{
-			"error": "Too many checks in a short time; try again in a moment", "code": "rate_limited"})
-		return
-	}
 	pf, err := a.runChecks(ctx, d.sub, d.v, d.items, now)
 	d.zero()
 	if errors.Is(err, errVaultUnreachable) {
@@ -344,8 +393,48 @@ func (a *API) preflight(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, pf)
 }
 
+// previewGate spends the draft's values from the principal's preflight
+// limit. Over it, it answers 429 rate_limited and, at most once a minute
+// per principal, writes a cr.preflight row with the outcome rate_limited and
+// the number of calls refused since the last one (no key, no value). The
+// row goes to the draft's vault only when the caller may open requests on
+// it; otherwise its count waits for the next row.
+func (a *API) previewGate(w http.ResponseWriter, r *http.Request, d *draft) bool {
+	n := previewCost(d.items)
+	if n > previewBurst {
+		return true // more items than a request may hold: ValidateItems refuses it
+	}
+	principal := d.sub.Principal.ID
+	dec := a.allowPreview(principal, n, a.now())
+	if dec.ok {
+		return true
+	}
+	if dec.row > 0 {
+		v, err := LoadVault(r.Context(), a.DB, d.in.VaultID)
+		switch {
+		case err == nil && d.sub.Can(authz.PermRead, v.Labels) && CheckOpen(d.sub, v.Labels) == nil:
+			if err := httpx.Record(r, a.DB, "cr.preflight", "vault", v.ID.String(), &v.ClusterID, map[string]any{
+				"outcome": "rate_limited", "failed": []string{}, "refused": dec.row}); err != nil {
+				a.unrecordPreview(principal, dec)
+				httpx.Internal(w, r, a.Log, err)
+				return false
+			}
+		case err != nil && !errors.Is(err, store.ErrNotFound):
+			a.unrecordPreview(principal, dec)
+			httpx.Internal(w, r, a.Log, err)
+			return false
+		default:
+			a.unrecordPreview(principal, dec)
+		}
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(dec.wait.Seconds())))))
+	httpx.JSON(w, http.StatusTooManyRequests, map[string]any{
+		"error": "Too many checks in a short time; try again in a moment", "code": "rate_limited"})
+	return false
+}
+
 func (a *API) create(w http.ResponseWriter, r *http.Request) {
-	d, ok := a.decodeDraft(w, r, true)
+	d, ok := a.decodeDraft(w, r, true, nil)
 	if !ok {
 		return
 	}
