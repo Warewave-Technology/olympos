@@ -65,9 +65,13 @@ export function ReviewStep({ vault, environment, mount, path, base, keys, rows, 
   const runChecks = useCallback(() => {
     setPre(null);
     void check(() => api.post<Preflight>('/change-requests/preflight', { vault_id: vault.id, items: toItems(latest.current, mount, path, base) })).then((p) => {
-      if (p) setPre(p);
+      if (!p) return;
+      setPre(p);
+      // the secret moved or was locked since the page read it: read it again, so the view, the draft's moved note and
+      // the lock say what the checks say
+      if (p.checks.some((c) => (c.id === 'base_version' || c.id === 'open_request') && !c.ok)) void qc.invalidateQueries({ queryKey: vaultKey(vault.id) });
     });
-  }, [check, vault.id, mount, path, base]);
+  }, [check, qc, vault.id, mount, path, base]);
   // once on entering (a StrictMode re-run of the effect does not check twice: preflight is rate-limited)
   const started = useRef(false);
   useEffect(() => {
@@ -79,7 +83,8 @@ export function ReviewStep({ vault, environment, mount, path, base, keys, rows, 
   const draft = changed(rows);
   const touched = new Set(draft.filter((r) => r.op !== 'create').map((r) => r.key));
   const unchanged = keys.filter((k) => !touched.has(k)).length;
-  const production = environment.treated_as_production;
+  // the checks' answer is the server's word on the environment; until it comes, the page's
+  const production = pre?.environment.treated_as_production ?? environment.treated_as_production;
   const reuse = pre?.checks.find((c) => c.id === 'reuse');
   const reuseFailed = !!reuse && !reuse.ok;
   const whyOk = why.trim().length >= MIN_WHY;
@@ -98,6 +103,9 @@ export function ReviewStep({ vault, environment, mount, path, base, keys, rows, 
       ...(production ? { production_confirmed: true } : {}),
       ...(reuseFailed && reuseOk ? { reuse_acknowledged: true } : {}),
     };
+    // a refusal that keeps the review (path_locked, no_eligible_approvers, production_confirmation_required,
+    // reuse_not_acknowledged) runs the checks again, so Send and the reuse acknowledgement follow the server
+    let checkAgain = false;
     const cr = await sending.run(async () => {
       try {
         return await api.post<ChangeRequest>('/change-requests', body);
@@ -106,10 +114,14 @@ export function ReviewStep({ vault, environment, mount, path, base, keys, rows, 
         // the secret was locked or moved meanwhile: the page shows its current lock and version
         if (refetchesSecret(r)) void qc.invalidateQueries({ queryKey: vaultKey(vault.id) });
         if (r && refusalAction(r) === 'back_to_draft') onMoved(refusalMessage(r));
+        checkAgain = !!r && (refusalAction(r) === 'open_request' || refusalAction(r) === 'stay');
         throw e;
       }
     });
-    if (!cr) return;
+    if (!cr) {
+      if (checkAgain) runChecks();
+      return;
+    }
     void qc.invalidateQueries({ queryKey: ['change-requests'] });
     void qc.invalidateQueries({ queryKey: vaultKey(vault.id) });
     onSent({
@@ -167,7 +179,7 @@ export function ReviewStep({ vault, environment, mount, path, base, keys, rows, 
             )}
             {sending.error != null && <SendError error={sending.error} />}
             <div className="spread">
-              <button type="button" className="link-btn" onClick={onBack}>
+              <button type="button" className="link-btn" disabled={sending.pending} onClick={onBack}>
                 ← Back to the draft
               </button>
               <button type="button" className="btn pri" disabled={!canSend} onClick={() => void send()}>

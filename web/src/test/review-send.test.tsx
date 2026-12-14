@@ -212,6 +212,115 @@ describe('the review of a draft', () => {
   });
 });
 
+describe('the review keeps up with the server', () => {
+  it('a failed base_version check reads the secret again, so the draft says it moved', async () => {
+    const user = userEvent.setup();
+    await renderApp(url(fra.id, registry));
+    await user.click(await screen.findByRole('button', { name: 'Change this secret' }, T));
+    const from = registry.current_version;
+    const key = registry.keys[0];
+    registry.current_version = from + 1;
+    try {
+      await user.click(within(unchanged()).getByRole('button', { name: `Replace ${key}` }));
+      await user.type(screen.getByLabelText(`New value of ${key}`), SECRET);
+      await user.type(screen.getByLabelText(`Confirm ${key}`), SECRET);
+      await user.click(screen.getByRole('button', { name: 'Review 1 change' }));
+      expect(await within(checks()).findByText(new RegExp(`^Changed to v${from + 1} by `), {}, T)).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: '← Back to the draft' }));
+      expect(await screen.findByText(new RegExp(`^This secret is now at v${from + 1}\\.`), {}, T)).toBeInTheDocument();
+      expect(screen.getByLabelText(`New value of ${key}`)).toHaveValue(SECRET);
+    } finally {
+      registry.current_version = from;
+    }
+  });
+
+  it('after a path_locked refusal the checks run again and show the open request', async () => {
+    const { user, spy } = await review(fra.id, registry);
+    await user.type(why(), WHY);
+    await user.click(screen.getByRole('checkbox', { name: 'I am changing a production secret' }));
+    await waitFor(() => expect(send()).toBeEnabled(), T);
+    // someone opens a request on the secret meanwhile
+    const other = { ...db.changeRequests.find((c) => c.number === 'CR-0142')!, id: db.uuid(), number: 'CR-0990', status: 'pending' as const, vault: { ...db.changeRequests[0].vault, id: fra.id }, mount: registry.mount, path: registry.path };
+    db.changeRequests.push(other);
+    try {
+      await user.click(send());
+      expect(await screen.findByRole('alert', {}, T)).toHaveTextContent(`CR-${other.id.slice(0, 8)} is open on this secret.`);
+      await waitFor(() => expect(bodies(spy, '/change-requests/preflight')).toHaveLength(2), T);
+      expect(await within(checks()).findByText(`CR-${other.id.slice(0, 8)} is open on this secret`, {}, T)).toBeInTheDocument();
+      expect(send()).toBeDisabled();
+    } finally {
+      db.changeRequests.splice(db.changeRequests.indexOf(other), 1);
+    }
+  });
+
+  it('after a reuse_not_acknowledged refusal the checks run again and ask for the acknowledgement', async () => {
+    const { user, spy } = await review(fra.id, registry);
+    await user.type(why(), WHY);
+    await user.click(screen.getByRole('checkbox', { name: 'I am changing a production secret' }));
+    await waitFor(() => expect(send()).toBeEnabled(), T);
+    expect(within(checks()).queryByRole('checkbox', { name: 'I know, use it anyway' })).not.toBeInTheDocument();
+    // the server now knows the value as one this maker wrote before
+    const at = `${fra.id}|${registry.mount}|${registry.path}|${registry.keys[0]}`;
+    db.ownFingerprints[at] = [{ fingerprint: db.fingerprint(SECRET), version: 1 }];
+    try {
+      await user.click(send());
+      expect(await screen.findByRole('alert', {}, T)).toHaveTextContent(`The new value of ${registry.keys[0]} is a value you wrote here before`);
+      await waitFor(() => expect(bodies(spy, '/change-requests/preflight')).toHaveLength(2), T);
+      const ack = await within(checks()).findByRole('checkbox', { name: 'I know, use it anyway' }, T);
+      expect(send()).toBeDisabled();
+      await user.click(ack);
+      expect(send()).toBeEnabled();
+    } finally {
+      delete db.ownFingerprints[at];
+    }
+  });
+
+  it('asks for the production confirmation when the checks say the environment is treated as production', async () => {
+    const { user } = await review(stg.id, shopApi, {
+      arm: () => {
+        const mock = window.fetch.bind(window);
+        return vi.spyOn(window, 'fetch').mockImplementation(async (input, init) => {
+          const res = await mock(input, init);
+          if (pathOf(input as RequestInfo) !== '/api/v1/change-requests/preflight') return res;
+          const pre = await res.json();
+          return new Response(JSON.stringify({ ...pre, environment: { ...pre.environment, treated_as_production: true } }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        });
+      },
+    });
+    const box = await screen.findByRole('checkbox', { name: 'I am changing a production secret' }, T);
+    await user.type(why(), WHY);
+    await waitFor(() => expect(within(checks()).getByText(`Secret is still at v${shopApi.current_version}`)).toBeInTheDocument(), T);
+    expect(send()).toBeDisabled();
+    await user.click(box);
+    expect(send()).toBeEnabled();
+  });
+
+  it('disables Back to the draft while sending', async () => {
+    let release: () => void = () => {};
+    const held = new Promise<void>((r) => (release = r));
+    const { user } = await review(stg.id, shopApi, {
+      arm: () => {
+        const mock = window.fetch.bind(window);
+        return vi.spyOn(window, 'fetch').mockImplementation(async (input, init) => {
+          if (pathOf(input as RequestInfo) === '/api/v1/change-requests' && init?.method === 'POST') {
+            await held;
+            return new Response(JSON.stringify({ error: 'vault unreachable', code: 'vault_unreachable' }), { status: 503, headers: { 'Content-Type': 'application/json' } });
+          }
+          return mock(input, init);
+        });
+      },
+    });
+    await user.type(why(), WHY);
+    await waitFor(() => expect(send()).toBeEnabled(), T);
+    await user.click(send());
+    expect(await screen.findByRole('button', { name: 'Sending…' }, T)).toBeDisabled();
+    expect(screen.getByRole('button', { name: '← Back to the draft' })).toBeDisabled();
+    release();
+    expect(await screen.findByText('Olympos cannot reach this vault right now. Nothing was sent.', {}, T)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '← Back to the draft' })).toBeEnabled();
+  });
+});
+
 describe('after sending', () => {
   it('on 201 the submitted banner shows and the draft holds no value', async () => {
     const { user, spy } = await review(stg.id, shopApi);
