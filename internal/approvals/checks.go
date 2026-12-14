@@ -294,8 +294,9 @@ func (a *API) currentVersion(ctx context.Context, vaultID uuid.UUID, mount, secr
 // wrote it, otherwise "outside Olympos".
 func changedByOf(ctx context.Context, q store.Querier, vaultID uuid.UUID, mount, secretPath string, version int) (string, error) {
 	var maker, checker string
-	err := q.QueryRow(ctx, `SELECT COALESCE(NULLIF(m.display_name_snapshot, ''), m.upn_snapshot),
-			COALESCE(NULLIF(c.display_name_snapshot, ''), c.upn_snapshot, '')
+	// Named as principalName does: display name, else UPN, else subject.
+	err := q.QueryRow(ctx, `SELECT COALESCE(NULLIF(m.display_name_snapshot, ''), NULLIF(m.upn_snapshot, ''), m.subject, ''),
+			COALESCE(NULLIF(c.display_name_snapshot, ''), NULLIF(c.upn_snapshot, ''), c.subject, '')
 		FROM vault_managed_versions mv
 		JOIN change_requests cr ON cr.id = mv.cr_id
 		JOIN principals m ON m.id = cr.maker_principal_id

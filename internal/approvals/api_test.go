@@ -1218,6 +1218,11 @@ func TestExpiringOnce(t *testing.T) {
 	if e.outboxCount("cr.expiring") != 1 {
 		t.Fatal("cr.expiring event count")
 	}
+	var title string
+	if err := e.DB.QueryRow(ctx, `SELECT payload->>'title' FROM outbox WHERE event_type = 'cr.expiring'`).Scan(&title); err != nil ||
+		title != "Change request expires in 11 hours" {
+		t.Fatalf("title: %q %v", title, err)
+	}
 	f := e.outboxFields("cr.expiring")
 	if f["Vault"] != "vault/vault" || f["Environment"] != "Production" || f["Secret"] != "secret/app/db" || f["Cluster"] != "prod-1" {
 		t.Fatalf("fields: %q", f)
@@ -1226,4 +1231,31 @@ func TestExpiringOnce(t *testing.T) {
 		t.Fatal("cr.expiring carries no Changes")
 	}
 	e.assertNoCanary()
+}
+
+// A request whose vault's cluster was revoked gets no cr.expiring (there is
+// no vault to name), and is marked so the job does not pick it up again.
+func TestExpiringSkipsRevokedCluster(t *testing.T) {
+	e := newEnv(t)
+	maker := e.Login(e.Principal("ada", "Member", "vault-maker"))
+	cr := e.open(maker, e.prod)
+	ctx := context.Background()
+	var expires time.Time
+	if err := e.DB.QueryRow(ctx, `SELECT expires_at FROM change_requests WHERE id = $1`, cr.ID).Scan(&expires); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.DB.Exec(ctx, `UPDATE clusters SET status = 'revoked' WHERE id = (SELECT t.cluster_id FROM vaults v JOIN targets t ON t.id = v.target_id WHERE v.id = $1)`, e.prod); err != nil {
+		t.Fatal(err)
+	}
+	e.now = expires.Add(-11 * time.Hour)
+	if n, err := e.api.NotifyExpiring(ctx); err != nil || n != 0 {
+		t.Fatalf("revoked cluster: %d %v", n, err)
+	}
+	if e.outboxCount("cr.expiring") != 0 {
+		t.Fatal("cr.expiring emitted for a revoked cluster")
+	}
+	var notified *time.Time
+	if err := e.DB.QueryRow(ctx, `SELECT expiring_notified_at FROM change_requests WHERE id = $1`, cr.ID).Scan(&notified); err != nil || notified == nil {
+		t.Fatalf("not marked: %v %v", notified, err)
+	}
 }

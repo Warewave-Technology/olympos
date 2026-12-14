@@ -18,6 +18,18 @@ type Approver struct {
 	Name string    `json:"name"`
 }
 
+// principalName is how approvals name a person: the display name, else the
+// UPN, else the subject.
+func principalName(p authz.Principal) string {
+	switch {
+	case p.DisplayName != "":
+		return p.DisplayName
+	case p.UPN != "":
+		return p.UPN
+	}
+	return p.Subject
+}
+
 // EligibleApprovers lists who could approve a new request by maker on a
 // vault whose cluster has clusterLabels. It has no rule of its own: every
 // holder of an active grant is a candidate, and a candidate counts iff
@@ -53,11 +65,7 @@ func EligibleApprovers(ctx context.Context, q store.Querier, maker authz.Princip
 		if CheckDecide(sub, maker, clusterLabels, StatusPending, expiresAt, now) != nil {
 			continue
 		}
-		name := sub.Principal.DisplayName
-		if name == "" {
-			name = sub.Principal.UPN
-		}
-		out = append(out, Approver{ID: id, Name: name})
+		out = append(out, Approver{ID: id, Name: principalName(sub.Principal)})
 	}
 	sort.Slice(out, func(i, j int) bool {
 		a, b := strings.ToLower(out[i].Name), strings.ToLower(out[j].Name)

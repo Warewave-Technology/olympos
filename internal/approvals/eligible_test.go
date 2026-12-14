@@ -96,3 +96,41 @@ func TestNoEligibleApprovers(t *testing.T) {
 		t.Fatalf("want an empty, non-nil slice, got %#v", got)
 	}
 }
+
+// A principal with neither a display name nor a UPN (a local account
+// without one, or an Entra account not yet synced) is named by its subject,
+// in the approvers list and in "changed by".
+func TestNamesFallBackToSubject(t *testing.T) {
+	e := newEnv(t)
+	e.dropStandby()
+	ctx := context.Background()
+	maker := e.Login(e.Principal("ada", "Member", "vault-maker"))
+	checker := e.Login(e.Principal("bob", "Member", "vault-approver"))
+	e.inspector.set("secret/", "app/db", 3)
+	e.applier.next = 4 // the fake applier reports v5
+	cr := e.open(maker, e.prod)
+	if code := e.do(checker, "POST", "/api/v1/change-requests/"+cr.ID.String()+"/approve", map[string]any{}, nil); code != http.StatusOK {
+		t.Fatalf("approve: %d", code)
+	}
+	if _, err := e.DB.Exec(ctx, `UPDATE principals SET display_name_snapshot = '', upn_snapshot = '' WHERE id = ANY($1)`,
+		[]uuid.UUID{maker.P.ID, checker.P.ID}); err != nil {
+		t.Fatal(err)
+	}
+	var makerSub, checkerSub string
+	if err := e.DB.QueryRow(ctx, `SELECT (SELECT subject FROM principals WHERE id = $1), (SELECT subject FROM principals WHERE id = $2)`,
+		maker.P.ID, checker.P.ID).Scan(&makerSub, &checkerSub); err != nil || makerSub == "" || checkerSub == "" {
+		t.Fatalf("subjects: %q %q %v", makerSub, checkerSub, err)
+	}
+	got, err := approvals.EligibleApprovers(ctx, e.DB, maker.P, map[string]string{"env": "prod"}, authz.EntraIssuer(apitest.TenantID), e.now.Add(time.Hour), e.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if names := eligibleNames(got); fmt.Sprint(names) != "["+checkerSub+"]" {
+		t.Fatalf("eligible: %v, want [%s]", names, checkerSub)
+	}
+	e.inspector.set("secret/", "app/db", 5)
+	_, pf := e.preflight(maker, draft(e.prod, twoKeys(), nil))
+	if c := checkByID(t, pf, "base_version"); c.ChangedBy != makerSub+" → "+checkerSub {
+		t.Fatalf("changed by: %q, want %q", c.ChangedBy, makerSub+" → "+checkerSub)
+	}
+}

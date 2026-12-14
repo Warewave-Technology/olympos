@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -227,9 +228,11 @@ func (d *draft) zero() {
 
 // decodeDraft decodes and validates a create body: the vault is visible to
 // the caller, the caller may open requests on it, it is configured, and
-// the items pass ValidateItems and Plan. On false the answer is written and
-// the values are zeroed; on true the caller must call zero.
-func (a *API) decodeDraft(w http.ResponseWriter, r *http.Request) (d *draft, ok bool) {
+// the items pass ValidateItems and Plan. withJustification validates the
+// justification too (create); preflight ignores it, because the review
+// screen runs it before *Why* is written. On false the answer is written
+// and the values are zeroed; on true the caller must call zero.
+func (a *API) decodeDraft(w http.ResponseWriter, r *http.Request, withJustification bool) (d *draft, ok bool) {
 	d = &draft{sub: httpx.Subject(r)}
 	defer func() {
 		if !ok {
@@ -266,8 +269,10 @@ func (a *API) decodeDraft(w http.ResponseWriter, r *http.Request) (d *draft, ok 
 		return d, false
 	}
 	fields := ValidateItems(d.items, v.Mounts)
-	if msg := ValidateJustification(d.in.Justification); msg != "" {
-		fields["justification"] = msg
+	if withJustification {
+		if msg := ValidateJustification(d.in.Justification); msg != "" {
+			fields["justification"] = msg
+		}
 	}
 	if len(fields) > 0 {
 		httpx.FieldErrors(w, "invalid change request", fields)
@@ -292,7 +297,7 @@ func (a *API) vaultUnreachable(w http.ResponseWriter, v VaultInfo, err error) {
 // only writes are an activity row (no value, no fingerprint) and the rate
 // limiter's state.
 func (a *API) preflight(w http.ResponseWriter, r *http.Request) {
-	d, ok := a.decodeDraft(w, r)
+	d, ok := a.decodeDraft(w, r, false)
 	if !ok {
 		return
 	}
@@ -340,7 +345,7 @@ func (a *API) preflight(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) create(w http.ResponseWriter, r *http.Request) {
-	d, ok := a.decodeDraft(w, r)
+	d, ok := a.decodeDraft(w, r, true)
 	if !ok {
 		return
 	}
@@ -1201,8 +1206,20 @@ func changeLines(items []Item) string {
 // expiringLead is how long before expires_at cr.expiring fires.
 const expiringLead = 12 * time.Hour
 
+// expiringTitle is cr.expiring's title: the hours left, rounded up, at
+// least 1.
+func expiringTitle(left time.Duration) string {
+	h := int(math.Ceil(left.Hours()))
+	if h <= 1 {
+		return "Change request expires in 1 hour"
+	}
+	return fmt.Sprintf("Change request expires in %d hours", h)
+}
+
 // NotifyExpiring emits cr.expiring once for each pending request that expires
-// within 12 hours (job, every minute on the leader). Returns how many.
+// within 12 hours (job, every minute on the leader); a request whose vault's
+// cluster was revoked is marked without an event. Returns how many it
+// emitted.
 func (a *API) NotifyExpiring(ctx context.Context) (int, error) {
 	n := 0
 	err := store.Tx(ctx, a.DB, func(tx pgx.Tx) error {
@@ -1211,8 +1228,9 @@ func (a *API) NotifyExpiring(ctx context.Context) (int, error) {
 			vaultID uuid.UUID
 			mount   string
 			path    string
+			expires time.Time
 		}
-		rows, err := tx.Query(ctx, `SELECT id, vault_id, COALESCE(mount, ''), COALESCE(path, '') FROM change_requests
+		rows, err := tx.Query(ctx, `SELECT id, vault_id, COALESCE(mount, ''), COALESCE(path, ''), expires_at FROM change_requests
 			WHERE status = 'pending' AND expiring_notified_at IS NULL AND expires_at - make_interval(secs => $2) <= $1
 			ORDER BY expires_at LIMIT 200 FOR UPDATE SKIP LOCKED`, a.now(), expiringLead.Seconds())
 		if err != nil {
@@ -1221,7 +1239,7 @@ func (a *API) NotifyExpiring(ctx context.Context) (int, error) {
 		var list []due
 		for rows.Next() {
 			var d due
-			if err := rows.Scan(&d.id, &d.vaultID, &d.mount, &d.path); err != nil {
+			if err := rows.Scan(&d.id, &d.vaultID, &d.mount, &d.path, &d.expires); err != nil {
 				rows.Close()
 				return err
 			}
@@ -1231,18 +1249,23 @@ func (a *API) NotifyExpiring(ctx context.Context) (int, error) {
 		if err := rows.Err(); err != nil {
 			return err
 		}
+		now := a.now()
 		for _, d := range list {
 			v, err := LoadVault(ctx, tx, d.vaultID)
-			if errors.Is(err, store.ErrNotFound) {
-				v = VaultInfo{ID: d.vaultID}
-			} else if err != nil {
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
 				return err
 			}
-			if _, err := tx.Exec(ctx, `UPDATE change_requests SET expiring_notified_at = $2 WHERE id = $1`, d.id, a.now()); err != nil {
+			// Marked either way, so a request is picked up once.
+			if _, err := tx.Exec(ctx, `UPDATE change_requests SET expiring_notified_at = $2 WHERE id = $1`, d.id, now); err != nil {
 				return err
+			}
+			if err != nil {
+				// The vault's cluster was revoked: there is no vault to name
+				// and nobody can act on the request.
+				continue
 			}
 			if err := notify.Emit(ctx, tx, notify.Event{Type: notify.CRExpiring, Key: notify.CRExpiring + ":" + d.id.String(),
-				Title: "Change request expires in 12 hours", Link: Link(d.id),
+				Title: expiringTitle(d.expires.Sub(now)), Link: Link(d.id),
 				Fields: requestFields(v, environment.Classify(v.Labels), d.mount, d.path)}); err != nil {
 				return err
 			}

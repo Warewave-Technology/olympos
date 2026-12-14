@@ -380,3 +380,34 @@ func TestVaultUnreachable(t *testing.T) {
 	}
 	e.assertNoCanary()
 }
+
+// The review screen runs preflight before the maker has written *Why*, so
+// preflight does not need a justification; create still does.
+func TestPreflightWithoutJustification(t *testing.T) {
+	e := newEnv(t)
+	maker := e.Login(e.Principal("ada", "Member", "vault-maker"))
+	for _, j := range []any{nil, "", "x"} {
+		body := draft(e.prod, twoKeys(), nil)
+		if j == nil {
+			delete(body, "justification")
+		} else {
+			body["justification"] = j
+		}
+		if code, pf := e.preflight(maker, body); code != http.StatusOK || !pf.OK {
+			t.Fatalf("preflight, justification %v: %d %s", j, code, e.bodies[len(e.bodies)-1])
+		}
+	}
+	body := draft(e.prod, twoKeys(), map[string]any{"production_confirmed": true})
+	delete(body, "justification")
+	var got map[string]any
+	if code := e.do(maker, "POST", "/api/v1/change-requests", body, &got); code != http.StatusUnprocessableEntity {
+		t.Fatalf("create without justification: %d %v", code, got)
+	}
+	if fields, _ := got["fields"].(map[string]any); fields["justification"] == nil {
+		t.Fatalf("create without justification: %v", got)
+	}
+	if n := e.count("change_requests"); n != 0 {
+		t.Fatalf("stored %d requests", n)
+	}
+	e.assertNoCanary()
+}

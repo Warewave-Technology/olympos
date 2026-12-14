@@ -123,3 +123,22 @@ func TestRefusalBodiesCarryNoFingerprint(t *testing.T) {
 		}
 	}
 }
+
+func TestExpiringTitle(t *testing.T) {
+	for _, c := range []struct {
+		left time.Duration
+		want string
+	}{
+		{12 * time.Hour, "Change request expires in 12 hours"},
+		{11*time.Hour + time.Second, "Change request expires in 12 hours"},
+		{11 * time.Hour, "Change request expires in 11 hours"},
+		{90 * time.Minute, "Change request expires in 2 hours"},
+		{time.Hour, "Change request expires in 1 hour"},
+		{time.Minute, "Change request expires in 1 hour"},
+		{-time.Minute, "Change request expires in 1 hour"},
+	} {
+		if got := expiringTitle(c.left); got != c.want {
+			t.Errorf("%v: %q, want %q", c.left, got, c.want)
+		}
+	}
+}
