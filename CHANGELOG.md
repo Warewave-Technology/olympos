@@ -30,10 +30,12 @@ All notable changes to this project are documented here. The format follows
   paged on the server), *Requests* and *Connection*, where an admin configures it. A secret shows its keys and
   versions, who wrote each, and *Destroy old versions…*. *Change this secret* opens a draft of several keys at
   once: each new value is typed twice in masked fields that keep line breaks (a PEM stays intact) and stays in the
-  browser until it is sent. The review shows each change with its fingerprint and the server's checks (*Checked
-  before sending*), asks why, and on a production cluster asks to confirm *I am changing a production secret*.
-  Once sent, the secret is locked until the request is decided, and its maker can *Withdraw* it. Approvers decide
-  on the request's own page, whose button names the environment (*Approve and write to production*).
+  browser until *Review*, which sends it to the server's checks; they fingerprint it in memory and store nothing.
+  A value is never put in the URL, the browser's storage or a log. The review shows each change with its
+  fingerprint and the server's checks (*Checked before sending*), asks why, and on a production cluster asks to
+  confirm *I am changing a production secret*. Once sent, the secret is locked until the request is decided, and
+  its maker can *Withdraw* it. Approvers decide on the request's own page, whose button names the environment
+  (*Approve and write to production*).
 - The old two-pane Vaults page is removed, and on **Approvals** a Vault change request opens its own page instead
   of the side pane. Old links still work: `/vaults?vault=<id>` opens the vault's page, with `mount` and `path` the
   secret's page, and `/approvals?cr=<id>` the request's page.
@@ -84,9 +86,6 @@ All notable changes to this project are documented here. The format follows
   removed in the next one.
 
 ### Fixed
-- Vaults: configuring a vault opened from the list closed the configure dialog as soon as *Configure*
-  succeeded, before it said *Configured*, because the vault's page switched to its *Secrets* tab. The dialog now
-  stays on *Configured* until *Done*. This affected only the new Vaults screens above, not v0.7.
 - Restore tests: a test run records the version line it ran, `line` (`restore_test_runs.line`, and `line` in the
   API's test run). v0.7.1 already runs a PostgreSQL backup on its `pg_dump`'s line, but records only the backup's
   `server_version`. The result now names the test server's line, and the job's image list

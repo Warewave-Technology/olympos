@@ -267,11 +267,11 @@ Vaults are discovered like databases. **Vaults** lists every Vault and OpenBao s
 its cluster and namespace, its environment and its status. Open `vault` in the `lab` cluster: it shows *Not
 configured*, so its page opens on the **Connection** tab, under *Not configured yet*.
 
-As the admin, choose **Configure**. Paste the vault's root token from `ENV.md`, choose **List KV mounts**, tick
-the KV v2 mounts Olympos should manage (`secret/` here; the KV v1 mount `legacy/` is read-only) and choose
-**Configure**. Olympos creates an `olympos` policy (list paths, read key names, patch values, **no read on
-values**) and an AppRole, checks that the AppRole can log in, then discards the root token. The dialog says
-*Configured*: you can revoke the root token right away. **Done** closes it.
+As the admin, choose **Configure**. Paste the vault's root token from `ENV.md` and choose **List KV mounts**. The
+dialog ticks every KV v2 mount: keep the ones Olympos should manage ticked (`secret/` here; the KV v1 mount
+`legacy/` is read-only) and choose **Configure**. Olympos creates an `olympos` policy (list paths, read key
+names, patch values, **no read on values**) and an AppRole, checks that the AppRole can log in, then discards
+the root token. The dialog says *Configured*: you can revoke the root token right away. **Done** closes it.
 
 ![Configure a vault](images/start-14-vault-configure.png)
 
@@ -315,23 +315,24 @@ included. One request changes one secret: any number of its keys, written as one
 
    The value fields are masked (the eye button shows what you typed) and take several lines, so a PEM
    certificate or key keeps its line breaks. One line break at the very end is removed unless you choose *keep
-   it*. The values stay in this browser until you send: never in the URL, the browser's storage or a log, and
-   leaving the page with a draft asks first. **Remove** deletes a key in the new version (older versions keep
-   it until they are destroyed), **Undo** takes back one row, and **Discard** drops the whole draft.
+   it*. The values stay in this browser until you choose **Review**, and leaving the page with a draft asks
+   first. They are never put in the URL, the browser's storage or a log. **Remove** deletes a key in the new
+   version (older versions keep it until they are destroyed), **Undo** takes back one row, and **Discard** drops
+   the whole draft.
 
    ![The draft](images/start-17-change-request.png)
 
 3. **Review and send.** **Review 2 changes** lists each key with its change and the new value's fingerprint
-   (`hm:…`, a keyed hash of the value). To show it, the server fingerprints the values in memory and stores
-   nothing. Write **Why** (required, shown to the approver and in the audit trail). Under *Checked before
-   sending*, Olympos checks:
+   (`hm:…`, a keyed hash of the value). **Review** sends the values to the server's checks, which fingerprint
+   them in memory and store nothing. Write **Why** (required, at least 10 characters, shown to the approver and in
+   the audit trail). Under *Checked before sending*, Olympos checks:
    - the secret is still at the version the draft started from (*Secret is still at v1*);
    - no other request is open on it;
    - someone else can approve it (*1 person can approve*: Ali Approver);
    - no new value is one you wrote on these keys before. If one is, the check warns and you confirm with *I
      know, use it anyway*;
-   - when the request expires if nobody decides (after 72 hours by default). You and the approvers are
-     notified 12 hours before.
+   - when the request expires: *Expires at YYYY-MM-DD hh:mm UTC if nobody decides* (72 hours after it is
+     sent, by default). You and the approvers are notified 12 hours before.
 
    ![Review the change](images/start-17b-change-review.png)
 
@@ -377,8 +378,11 @@ its keys and their changes only.
 the secret in Vault directly (a [break-glass](runbooks/vault-break-glass.md), for example). Nothing is then
 written over their change:
 
-- **Before you send**, the review notices. It returns you to the draft with *Changed to vN by …, review your
-  draft again*, and the draft says to discard it and start again from the new version.
+- **Before you send**, the review notices: under *Checked before sending* the check reads *Changed to vN by …,
+  review your draft again*, and **Send for approval** stays off. Go **← Back to the draft**, choose **Discard**
+  and start again. The page has already asked Olympos to read the vault again, so the new draft starts from vN.
+  If someone writes between the checks and **Send for approval**, sending returns you to the draft with the same
+  message.
 - **After you send**, the approver's *Checked now* shows *Secret is now at vN*. Approving writes nothing: the
   request closes as *Apply failed* with *The secret changed to vN since this request was opened; nothing was
   written*. Start a new request from the current version.
