@@ -175,6 +175,16 @@ func withoutSentinel(err error) string {
 	return msg
 }
 
+// newerDumpNote is in the result of a PostgreSQL test that ran its
+// pg_dump's line, newer than the line of the server the backup was taken
+// from (TestLine).
+func newerDumpNote(dumpMajor int, serverVersion string) string {
+	own, _ := TestLine("postgresql", serverVersion, 0)
+	return fmt.Sprintf("Tested on PostgreSQL %d: pg_dump %d wrote this backup of PostgreSQL %s, and a dump restores only into "+
+		"its pg_dump's major or newer. For backups that restore into PostgreSQL %s, install its pg_dump where Olympos runs "+
+		"(backup.pgDumpDir).", dumpMajor, dumpMajor, serverVersion, own)
+}
+
 // nonSuperuserNote is in the result of a PostgreSQL test that restored as the
 // test user (the web shows it as it is; keep web/src/mocks/restoreTests.ts equal).
 const nonSuperuserNote = "Restored as a non-superuser test user: roles, owners and privileges not tested."
@@ -536,7 +546,7 @@ func (w *TestWorker) nativeHeadroom(native bool) string {
 // started: the endpoint or the native check slot it needs was taken.
 func (w *TestWorker) requeue(ctx context.Context, id uuid.UUID) error {
 	_, err := w.DB.Exec(ctx, `UPDATE restore_test_runs SET status = 'queued', runner_id = NULL, runner_name = '', started_at = NULL,
-		heartbeat_at = NULL, image = '', server_version = '', progress = NULL, cleanup_state = 'none', cleanup = NULL
+		heartbeat_at = NULL, image = '', server_version = '', line = '', progress = NULL, cleanup_state = 'none', cleanup = NULL
 		WHERE id = $1 AND status IN ('starting', 'running')`, id)
 	return err
 }
@@ -995,16 +1005,21 @@ func (w *TestWorker) perform(ctx context.Context, r *testRun, pw *progressWriter
 	if err != nil {
 		return fail("read the backup's manifest: " + err.Error())
 	}
-	image, err := ChooseImage(ctx, w.DB, r.engine, side.ServerVersion, r.opt.Image)
+	image, err := ChooseImage(ctx, w.DB, r.engine, side.ServerVersion, side.Details.PgDumpMajor, r.opt.Image)
 	if errors.Is(err, ErrNoImage) || errors.Is(err, ErrImageNotApproved) {
 		return fail(withoutSentinel(err))
 	}
 	if err != nil {
 		return internal("choose the image", err)
 	}
-	if _, err := w.DB.Exec(ctx, `UPDATE restore_test_runs SET image = $2, server_version = $3 WHERE id = $1`, r.id, image,
-		runnerwire.Clip(side.ServerVersion)); err != nil {
+	// ChooseImage resolved the same line.
+	line, _ := TestLine(r.engine, side.ServerVersion, side.Details.PgDumpMajor)
+	if _, err := w.DB.Exec(ctx, `UPDATE restore_test_runs SET image = $2, server_version = $3, line = $4 WHERE id = $1`, r.id, image,
+		runnerwire.Clip(side.ServerVersion), line); err != nil {
 		return internal("record the image", err)
+	}
+	if own, _ := TestLine(r.engine, side.ServerVersion, 0); own != line {
+		o.res.Notes = append(o.res.Notes, newerDumpNote(side.Details.PgDumpMajor, side.ServerVersion))
 	}
 
 	// The databases; a native copy's chain is checked now, before any
@@ -1283,7 +1298,8 @@ func (w *TestWorker) limits(ctx context.Context, r *testRun) (*pb.ServerLimits, 
 type testSidecar struct {
 	ServerVersion string `json:"server_version"`
 	Details       struct {
-		Databases json.RawMessage `json:"databases"`
+		Databases   json.RawMessage `json:"databases"`
+		PgDumpMajor int             `json:"pg_dump_major"`
 	} `json:"details"`
 	Databases []string `json:"-"`
 }
