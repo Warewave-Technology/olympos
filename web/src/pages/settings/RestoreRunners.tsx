@@ -408,7 +408,7 @@ function ImagesCard() {
       <div className="card-head">
         <h2>Images</h2>
         <span className="inline">
-          <span className="muted small">Pinned by digest. A test uses the version line of the server that took the backup.</span>
+          <span className="muted small">Pinned by digest. A test uses the backup's version line: its server's, or a newer pg_dump's.</span>
           <button type="button" className="btn sm" onClick={() => setAdding(true)}>
             Approve image
           </button>

@@ -2110,7 +2110,10 @@ export interface RestoreTestRun {
   runner_name: string;
   /** By digest; set when the run starts. */
   image: string;
+  /** The version of the server the backup was taken from. */
   server_version: string;
+  /** The version line the test ran: server_version's, or a PostgreSQL dump's newer pg_dump major. */
+  line: string;
   estimate_bytes: number;
   started_at: string | null;
   finished_at: string | null;

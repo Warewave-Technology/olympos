@@ -246,6 +246,24 @@ design, decided while building it:
 User documentation: [Restoring backups › Restore tests](../restore.md#restore-tests), [Installing a restore
 runner](../install-runner.md) and the [e2e lab](../../test/e2e/README.md).
 
+## Changes after v0.7.0
+
+1. **A PostgreSQL test runs the line of the dump's `pg_dump` when that is newer than the server's** (2026-12-14).
+   A PostgreSQL backup records two majors: the server's it was taken from (`server_version`) and the `pg_dump`'s
+   that wrote it (`details.pg_dump_major`). Olympos dumps with the closest `pg_dump` it has at or above the
+   server's, so a host without `pg_dump` 15 (a package install with the recommended clients 16 and 17) dumps
+   PostgreSQL 15 with `pg_dump` 16. A dump restores only into its `pg_dump`'s major or newer: the restore refuses
+   it otherwise, and so did every test of such a backup, on an image an admin had approved for 15 (*the backup
+   was made by pg_dump 16; the target runs PostgreSQL 15 … nothing was written*, found on a v0.7.0
+   installation). *The backup's version line* is therefore the newer of the two majors: the test of that backup
+   runs PostgreSQL 16, the oldest server a restore of it accepts, and its result says so in a note, with what to
+   install for backups that restore into PostgreSQL 15. The other choice, a `pg_dump` of the server's own major
+   for every backup, cannot be made by Olympos: it is a package the host has or lacks, and backups already
+   written keep their `pg_dump`. `restore_test_runs.line` (and `line` in the API) records the line a test ran;
+   `server_version` stays the backup's server. The e2e lab's server has `pg_dump` 16 and 17 only, so its
+   `legacy-pg` (PostgreSQL 15) is this case: M14 approves a PostgreSQL 15 image, checks that the test runs 16 and
+   passes, then pins the job to the 15 image, which fails as *not approved for PostgreSQL 16*.
+
 ## Intent
 
 A backup is only as good as its restore. Olympos checks a copy when it restores it (SHA-256, manifests,
@@ -522,8 +540,9 @@ database's user, so they are removed with a one-off container from the same imag
 - An admin can approve more images per line by digest under *Settings › Restore runners*, for example one with
   PostGIS or a Turkish locale. This is audited.
 - A job chooses one of the approved images of its line. The default is the Olympos one.
-- A test uses the line of the server that took the backup (the manifest's `server_version`). A line with no
-  approved image fails the test with *\<engine\> \<line\> has no approved image*.
+- A test uses the line of the server that took the backup (the manifest's `server_version`); for PostgreSQL, the
+  major of the `pg_dump` that wrote it when that is newer (*Changes after v0.7.0*, 1). A line with no approved
+  image fails the test with *\<engine\> \<line\> has no approved image*.
 - The runner pulls only by digest, from Docker Hub or from the registry mirror it is configured with.
 
 ### The job option

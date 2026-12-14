@@ -33,11 +33,16 @@ const (
 	// before it backs it up, and the rows a restore test must count.
 	rtFixtureTable = "restore_test_fixture"
 	rtFixtureRows  = 1500
-	// legacy-pg (PostgreSQL 15, test/e2e/manifests/legacy-pg.yaml): no
-	// restore runner image serves its version line.
+	// legacy-pg (PostgreSQL 15, test/e2e/manifests/legacy-pg.yaml): the
+	// lab's server has pg_dump 16 and 17 only (run.sh), like a package
+	// install with the recommended clients, so pg_dump 16 dumps it, and its
+	// test runs PostgreSQL 16, even with an image approved for 15.
 	legacyPG       = "legacy-pg"
 	legacyPassword = "CANARY-lab-legacy-pg-password"
-	legacyNoImage  = "PostgreSQL 15 has no approved image (Settings › Restore runners)"
+	// legacyImage15 is postgres:15 (15.17) by the digest of its multi-arch
+	// index, which an admin approves for PostgreSQL 15.
+	legacyImage15   = "postgres@sha256:868b5ee219026c0f34c99d696d4494ccb3705cf1a18bed1e0b9de64d9c011ccd"
+	legacyNewerNote = "Tested on PostgreSQL 16: pg_dump 16 wrote this backup of PostgreSQL 15."
 	// The waits: the runner online, and one restore test to its end.
 	runnerOnlineWait = 2 * time.Minute
 	restoreTestWait  = 15 * time.Minute
@@ -46,8 +51,10 @@ const (
 // TestM14RestoreTests installs a restore runner from its .deb in an OrbStack
 // machine (test/e2e/runner.sh, docs/install-runner.md §3–§4), reaching the
 // lab's gateway through a port-forward, and runs restore tests on M2's
-// PostgreSQL and ClickHouse jobs and on legacy-pg, whose PostgreSQL 15 has
-// no image. It leaves the runner and the results for the restore tests tour;
+// PostgreSQL and ClickHouse jobs and on legacy-pg, a PostgreSQL 15 that
+// pg_dump 16 dumps: its test runs PostgreSQL 16, not the image an admin
+// approved for 15, and a second test, with the job pinned to that image,
+// fails. It leaves the runner and the results for the restore tests tour;
 // runner.sh down (run.sh down, a lab reset) removes the runner.
 func TestM14RestoreTests(t *testing.T) {
 	machine := os.Getenv("E2E_RUNNER_MACHINE")
@@ -141,6 +148,13 @@ func TestM14RestoreTests(t *testing.T) {
 		map[string]any{"source": "stored", "username": "backup", "password": legacyPassword}, map[string]any{"databases": []string{"legacy"}})
 	admin.must("PATCH", "/backup/jobs/"+legacyJob, map[string]any{"enabled": true}, nil, 200)
 	runAndWait(t, admin, legacyJob, "manual")
+	// An admin approves an image for PostgreSQL 15, as for a server of that
+	// version (found on a v0.7.0 installation: the test ran it, and the
+	// restore refused the dump of pg_dump 16).
+	if code, body := admin.do("POST", "/restore-runners/images", map[string]any{"engine": "postgresql", "line": "15",
+		"image": legacyImage15, "label": "PostgreSQL 15"}, nil); code != 201 && code != 409 {
+		t.Fatalf("approve %s for PostgreSQL 15: %d %s", legacyImage15, code, body)
+	}
 
 	// --- Restore tests on, with the weekly default, and Run test now. ---
 	// A test of a disabled job would not run: M2 leaves metrics-ch's off.
@@ -187,12 +201,17 @@ func TestM14RestoreTests(t *testing.T) {
 		t.Fatalf("metrics-ch restore test %s: %s", ch.Status, ch.Error)
 	}
 	lg := ended[legacyPG]
-	if lg.Status != "failed" || !strings.Contains(lg.Error, legacyNoImage) {
-		t.Fatalf("legacy-pg restore test %s, error %q; want failed with %q", lg.Status, lg.Error, legacyNoImage)
+	if lg.Status != "succeeded" || lg.Line != "16" || !strings.HasPrefix(lg.ServerVersion, "15") || lg.Image != ownImage(t, "16") ||
+		!strings.Contains(string(lg.Result), legacyNewerNote) {
+		t.Fatalf("legacy-pg restore test %s (%s), line %q, server version %q, image %s; want succeeded on PostgreSQL 16 (%s) with %q\n%s",
+			lg.Status, lg.Error, lg.Line, lg.ServerVersion, lg.Image, ownImage(t, "16"), legacyNewerNote, lg.Result)
+	}
+	if got := tableRows(t, lg.Result, "legacy", "public.invoices"); got <= 0 {
+		t.Errorf("legacy-pg restore test: public.invoices has %d rows on the test server\n%s", got, lg.Result)
 	}
 
-	// The runner removed both test servers: their cleanup is done.
-	for _, name := range []string{"orders-pg", "metrics-ch"} {
+	// The runner removed the test servers: their cleanup is done.
+	for _, name := range []string{"orders-pg", "metrics-ch", legacyPG} {
 		id := tests[name]
 		eventually(t, 2*time.Minute, "the cleanup of "+name+"'s restore test "+id+" to be done (the runner removes its server)", func() (bool, string) {
 			fw.check(t)
@@ -201,6 +220,23 @@ func TestM14RestoreTests(t *testing.T) {
 			return tr.CleanupState == "done", tr.CleanupState
 		})
 	}
+
+	// legacy-pg's job pinned to the image approved for 15: its backup tests
+	// on 16, which that image is not approved for, and no server starts.
+	admin.must("PATCH", "/backup/jobs/"+legacyJob, map[string]any{"restore_test": map[string]any{"image": legacyImage15}}, nil, 200)
+	var pinned restore.TestRun
+	admin.must("POST", "/backup/jobs/"+legacyJob+"/restore-test/run", nil, &pinned, 202)
+	tests[legacyPG+" pinned"] = pinned.ID.String()
+	eventually(t, restoreTestWait, "legacy-pg's pinned restore test "+pinned.ID.String()+" to end", func() (bool, string) {
+		fw.check(t)
+		admin.must("GET", "/restore-test-runs/"+pinned.ID.String(), nil, &pinned, 200)
+		return pinned.Status != "queued" && pinned.Status != "starting" && pinned.Status != "running", pinned.Status
+	})
+	if want := legacyImage15 + " is not approved for PostgreSQL 16"; pinned.Status != "failed" || pinned.Error != want || pinned.CleanupState != "none" {
+		t.Fatalf("legacy-pg pinned restore test %s, cleanup %s, error %q; want failed with %q", pinned.Status, pinned.CleanupState, pinned.Error, want)
+	}
+	tests[legacyPG+" unpinned"] = tests[legacyPG]
+	tests[legacyPG], ended[legacyPG] = pinned.ID.String(), pinned
 
 	// The jobs table shows each job's latest test.
 	var list struct{ Items []backup.JobView }
@@ -217,8 +253,8 @@ func TestM14RestoreTests(t *testing.T) {
 		}
 	}
 
-	// restore_test.failed for legacy-pg's test only.
-	for name, want := range map[string]string{legacyPG: "1", "orders-pg": "0", "metrics-ch": "0"} {
+	// restore_test.failed for legacy-pg's pinned test only.
+	for name, want := range map[string]string{legacyPG + " pinned": "1", legacyPG + " unpinned": "0", "orders-pg": "0", "metrics-ch": "0"} {
 		if n := olymposSQL(t, fmt.Sprintf(`SELECT count(*) FROM outbox WHERE event_type = 'restore_test.failed' AND idempotency_key = 'restore_test.failed:%s'`,
 			tests[name])); n != want {
 			t.Errorf("%s: %s restore_test.failed events, want %s", name, n, want)
@@ -269,6 +305,19 @@ func parseInstallCommand(t *testing.T, cmd string) (ca, token string) {
 		t.Fatalf("the install command has no --ca or no token on standard input (%d bytes)", len(cmd))
 	}
 	return c[1], k[1]
+}
+
+// ownImage is Olympos's own PostgreSQL image for line
+// (deploy/runner-images.env).
+func ownImage(t *testing.T, line string) string {
+	t.Helper()
+	for _, im := range restorerunner.OlymposImages() {
+		if im.Engine == restorerunner.EnginePostgreSQL && im.Line == line {
+			return im.Image
+		}
+	}
+	t.Fatalf("no Olympos image for PostgreSQL %s", line)
+	return ""
 }
 
 // tableRows is the rows a restore test counted of a table of a database

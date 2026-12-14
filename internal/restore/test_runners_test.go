@@ -296,7 +296,7 @@ func TestNoImageForLine(t *testing.T) {
 		{"clickhouse", "23.3.1.1"},
 		{"mysql", "8.0"},
 	} {
-		img, err := ChooseImage(ctx, f.db, c.engine, c.version, nil)
+		img, err := ChooseImage(ctx, f.db, c.engine, c.version, 0, nil)
 		if !errors.Is(err, ErrNoImage) || img != "" {
 			t.Errorf("%s %s: %q %v, want ErrNoImage", c.engine, c.version, img, err)
 		}
@@ -307,9 +307,51 @@ func TestNoImageForLine(t *testing.T) {
 	// An admin's approval gives a line its image, the default without an
 	// Olympos one.
 	const admin = "registry.example/postgis@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+	admin15 := admin
 	f.exec(`INSERT INTO restore_runner_images (engine, line, image, label) VALUES ('postgresql', '15', $1, 'PostGIS')`, admin)
-	if img, err := ChooseImage(ctx, f.db, "postgresql", "15.4", nil); err != nil || img != admin {
+	if img, err := ChooseImage(ctx, f.db, "postgresql", "15.4", 0, nil); err != nil || img != admin {
 		t.Fatalf("approved for 15: %q %v", img, err)
+	}
+	// A dump of PostgreSQL 15 that pg_dump 16 wrote restores only into 16
+	// or newer: line 16's image, not the one approved for 15.
+	var own16 string
+	for _, im := range restorerunner.OlymposImages() {
+		if im.Engine == "postgresql" && im.Line == "16" {
+			own16 = im.Image
+		}
+	}
+	if img, err := ChooseImage(ctx, f.db, "postgresql", "15.4", 16, nil); err != nil || img != own16 {
+		t.Fatalf("pg_dump 16 of 15: %q %v, want %s", img, err, own16)
+	}
+	if _, err := ChooseImage(ctx, f.db, "postgresql", "15.4", 16, &admin15); !errors.Is(err, ErrImageNotApproved) ||
+		withoutSentinel(err) != admin15+" is not approved for PostgreSQL 16" {
+		t.Fatalf("pinned to 15, pg_dump 16: %v", err)
+	}
+}
+
+// The version line a test runs: the backup server's, or for PostgreSQL the
+// pg_dump's major when that is newer (a dump restores only into its
+// pg_dump's major or newer). An unknown pg_dump (0) and an older one keep
+// the server's line; ClickHouse has no pg_dump.
+func TestTestLine(t *testing.T) {
+	for _, c := range []struct {
+		engine, version string
+		dump            int
+		want, err       string
+	}{
+		{"postgresql", "15.4", 16, "16", ""},
+		{"postgresql", "15.4 (Debian 15.4-2.pgdg120+1)", 17, "17", ""},
+		{"postgresql", "16.4", 16, "16", ""},
+		{"postgresql", "16.4", 0, "16", ""},
+		{"postgresql", "17.2", 16, "17", ""},
+		{"clickhouse", "25.8.3.1", 16, "25.8", ""},
+		{"postgresql", "9.6.24", 16, "", "PostgreSQL 9.6.24 is not supported"},
+		{"postgresql", "not a version", 16, "", `not a PostgreSQL version: "not a version"`},
+	} {
+		got, err := TestLine(c.engine, c.version, c.dump)
+		if got != c.want || (err == nil) != (c.err == "") || (err != nil && err.Error() != c.err) {
+			t.Errorf("TestLine(%s, %q, %d) = %q, %v; want %q, %q", c.engine, c.version, c.dump, got, err, c.want, c.err)
+		}
 	}
 }
 
@@ -333,15 +375,15 @@ func TestChosenImageMustBeApproved(t *testing.T) {
 	const postgis = "registry.example/postgis@sha256:2222222222222222222222222222222222222222222222222222222222222222"
 	f.exec(`INSERT INTO restore_runner_images (engine, line, image, label) VALUES ('postgresql', '16', $1, 'PostGIS')`, postgis)
 
-	if img, err := ChooseImage(ctx, f.db, "postgresql", "16.4", nil); err != nil || img != own16 {
+	if img, err := ChooseImage(ctx, f.db, "postgresql", "16.4", 0, nil); err != nil || img != own16 {
 		t.Fatalf("default: %q %v, want %s", img, err, own16)
 	}
 	empty := ""
-	if img, err := ChooseImage(ctx, f.db, "postgresql", "16.4", &empty); err != nil || img != own16 {
+	if img, err := ChooseImage(ctx, f.db, "postgresql", "16.4", 0, &empty); err != nil || img != own16 {
 		t.Fatalf("empty choice: %q %v", img, err)
 	}
 	for _, ok := range []string{postgis, own16} {
-		if img, err := ChooseImage(ctx, f.db, "postgresql", "16.4", &ok); err != nil || img != ok {
+		if img, err := ChooseImage(ctx, f.db, "postgresql", "16.4", 0, &ok); err != nil || img != ok {
 			t.Fatalf("approved %s: %q %v", ok, img, err)
 		}
 	}
@@ -350,7 +392,7 @@ func TestChosenImageMustBeApproved(t *testing.T) {
 		own17, // another line's
 		"postgres:16",
 	} {
-		img, err := ChooseImage(ctx, f.db, "postgresql", "16.4", &bad)
+		img, err := ChooseImage(ctx, f.db, "postgresql", "16.4", 0, &bad)
 		if !errors.Is(err, ErrImageNotApproved) || img != "" || !strings.HasPrefix(err.Error(), "image not approved") {
 			t.Errorf("%s: %q %v, want ErrImageNotApproved", bad, img, err)
 		}
@@ -358,7 +400,7 @@ func TestChosenImageMustBeApproved(t *testing.T) {
 	// The approval withdrawn: the job's choice no longer runs.
 	f.exec(`DELETE FROM restore_runner_images WHERE image = $1`, postgis)
 	p := postgis
-	if _, err := ChooseImage(ctx, f.db, "postgresql", "16.4", &p); !errors.Is(err, ErrImageNotApproved) {
+	if _, err := ChooseImage(ctx, f.db, "postgresql", "16.4", 0, &p); !errors.Is(err, ErrImageNotApproved) {
 		t.Fatalf("withdrawn: %v", err)
 	}
 }

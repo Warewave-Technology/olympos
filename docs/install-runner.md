@@ -356,6 +356,11 @@ version, for ClickHouse the release line such as `25.8`), the image by digest an
 may then use it. Approving an image lets the runner pull and run it with production data, so approve only
 images you built or reviewed. Remove an approval with **Remove**.
 
+A PostgreSQL backup's line is the newer of its server's major and its `pg_dump`'s (the manifest's `tool_version`):
+a dump restores only into its `pg_dump`'s major or newer. A backup of PostgreSQL 15 that `pg_dump` 16 wrote tests
+on line 16, so an image approved for 15 serves only backups that `pg_dump` 15 wrote
+([Restore tests](restore.md#restore-tests)).
+
 **Where an image keeps its data.** The runner mounts the test's disk, the volume with its size limit, at
 `/var/lib/postgresql/data` for PostgreSQL (and sets `PGDATA` to it) and at `/var/lib/clickhouse` for ClickHouse.
 An approved image must keep its data there and declare no volume (`VOLUME` in its Dockerfile) other than exactly
