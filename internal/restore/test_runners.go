@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -416,12 +417,13 @@ var ErrNoImage = errors.New("no image for this version")
 var ErrImageNotApproved = errors.New("image not approved")
 
 // ChooseImage returns the image a test of a backup of engine, taken from a
-// server of serverVersion (the manifest's), runs: chosen when it is
-// approved for that version line, else ErrImageNotApproved; with no choice
+// server of serverVersion by a pg_dump of dumpMajor (the manifest's; 0
+// unknown, or not PostgreSQL), runs: chosen when it is approved for the
+// test's version line (TestLine), else ErrImageNotApproved; with no choice
 // (nil or empty), the line's default, Olympos's own image or else the
 // oldest admin approval; ErrNoImage when the line has none.
-func ChooseImage(ctx context.Context, q store.Querier, engine, serverVersion string, chosen *string) (string, error) {
-	line, err := restorerunner.LineOf(engine, serverVersion)
+func ChooseImage(ctx context.Context, q store.Querier, engine, serverVersion string, dumpMajor int, chosen *string) (string, error) {
+	line, err := TestLine(engine, serverVersion, dumpMajor)
 	if err != nil {
 		return "", fmt.Errorf("%w: %v", ErrNoImage, err)
 	}
@@ -441,6 +443,25 @@ func ChooseImage(ctx context.Context, q store.Querier, engine, serverVersion str
 		}
 	}
 	return "", fmt.Errorf("%w: %s is not approved for %s %s", ErrImageNotApproved, *chosen, engineLabel(engine), line)
+}
+
+// TestLine is the version line a test of a backup of engine runs a server
+// of: the line of the server the backup was taken from (serverVersion, the
+// manifest's), except for a PostgreSQL dump written by a newer pg_dump
+// (dumpMajor, the manifest's details.pg_dump_major; 0 unknown): a dump
+// restores only into a server of its pg_dump's major or newer (the restore
+// refuses it otherwise), and Olympos dumps with the closest pg_dump it has
+// at or above the server's, which is newer when the server's own is not
+// installed. Its line is the pg_dump's major, the oldest it restores into.
+func TestLine(engine, serverVersion string, dumpMajor int) (string, error) {
+	line, err := restorerunner.LineOf(engine, serverVersion)
+	if err != nil || engine != restorerunner.EnginePostgreSQL {
+		return line, err
+	}
+	if server, _ := strconv.Atoi(line); dumpMajor > server {
+		return strconv.Itoa(dumpMajor), nil
+	}
+	return line, nil
 }
 
 func engineLabel(engine string) string {

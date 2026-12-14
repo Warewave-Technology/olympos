@@ -2902,7 +2902,8 @@ components:
         backup_started_at: {type: [string, "null"], format: date-time}
         runner_name: {type: string, description: "The runner it ran on; kept when the runner is removed"}
         image: {type: string, description: "The image it ran, by digest (set when it starts)"}
-        server_version: {type: string}
+        server_version: {type: string, description: "The version of the server the backup was taken from (the backup's manifest)"}
+        line: {type: string, description: "The version line the test ran (set when it starts): server_version's, or for PostgreSQL the major of the pg_dump that wrote the backup when that is newer, since a dump restores only into its pg_dump's major or newer"}
         estimate_bytes: {type: integer, description: "The disk estimate: the copy's size × 4 (PostgreSQL), × 3 (ClickHouse logical), × 1.5 (ClickHouse native, whose size is that of the copy's whole chain on its destination: the full and every incremental up to it)"}
         started_at: {type: [string, "null"], format: date-time}
         finished_at: {type: [string, "null"], format: date-time}

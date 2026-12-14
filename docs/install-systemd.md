@@ -49,6 +49,12 @@ sudo dnf install -y postgresql16-server postgresql16-contrib postgresql17
 sudo /usr/pgsql-16/bin/postgresql-16-setup initdb && sudo systemctl enable --now postgresql-16
 ```
 
+**Back up older PostgreSQL? Install its `pg_dump` too.** Olympos dumps a target with the closest `pg_dump` it has
+at or above the target's major. With only 16 and 17 installed, a PostgreSQL 15 target is dumped by `pg_dump` 16,
+and that dump restores only into PostgreSQL 16 or newer (a [restore test](restore.md#restore-tests) of it runs
+PostgreSQL 16 and says so). To keep backups that restore into the target's own major, add its client, for
+example `postgresql-client-15` (Debian/Ubuntu) or `postgresql15` (Rocky/Alma); the next backup uses it.
+
 On Rocky/Alma, `postgresql16-contrib` is required: Olympos' schema uses the `pgcrypto` extension, which
 Debian and Ubuntu ship in `postgresql-16` itself. Take the PGDG repository package for your architecture
 (`$(uname -m)`); the x86_64 one fails on arm64 with a GPG signature error.

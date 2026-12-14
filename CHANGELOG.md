@@ -6,6 +6,32 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-14
+
+A restore test of a PostgreSQL backup failed every time when the backup's `pg_dump` was newer than its server:
+a host with `pg_dump` 16 and 17 only, the packages' recommended clients, dumps PostgreSQL 15 with `pg_dump` 16.
+The test now runs the `pg_dump`'s major.
+
+### Fixed
+- Restore tests: a test of a PostgreSQL backup that a newer `pg_dump` wrote than the server's major runs that
+  `pg_dump`'s major (#208). Olympos dumps with the closest `pg_dump` it has at or above the server's, so a host
+  with `pg_dump` 16 and 17 only dumps PostgreSQL 15 with 16; a dump restores only into its `pg_dump`'s major or
+  newer, and every test of such a backup failed on the image approved for 15 with *the backup was made by
+  pg_dump 16; the target runs PostgreSQL 15 … nothing was written*. The test now runs PostgreSQL 16 and its notes
+  say why, and what to install for backups that restore into 15
+  ([Restore tests](docs/restore.md#restore-tests)). A test run has a new `line`, the version line it ran;
+  `server_version` stays the backup's server, and the job's image list follows the line its latest test ran.
+- Package installs: the PostgreSQL step says to install the `pg_dump` of every older PostgreSQL major you back up,
+  for backups that restore into that major ([Install with packages](docs/install-systemd.md#2-olympos-own-database-local-postgresql)).
+
+### Upgrade notes
+- Migration 00045 adds `line` to `restore_test_runs`.
+- A job pinned to an image of its server's line whose backups a newer `pg_dump` wrote fails its tests with
+  *\<image\> is not approved for PostgreSQL \<line\>*: choose the default image, or an image approved for that
+  line.
+- To keep backups of an older PostgreSQL restorable into that major, install its `pg_dump` where Olympos runs
+  (the container image already has 13–17); the next backup uses it.
+
 ## [0.7.0] - 2026-12-11
 
 Restore tests: a backup job can restore its latest backup on a schedule into a throwaway PostgreSQL or ClickHouse
@@ -1108,7 +1134,8 @@ For anyone testing the release candidates. Nothing here needs action when upgrad
   referenceable.
 - Findings of the independent review fixed or accepted: [docs/security-review-v0.1.md](docs/security-review-v0.1.md).
 
-[Unreleased]: https://github.com/Warewave-Technology/olympos/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/Warewave-Technology/olympos/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.7.1
 [0.7.0]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.7.0
 [0.6.3]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.6.3
 [0.6.2]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.6.2
