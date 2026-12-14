@@ -209,12 +209,28 @@ func (x *e2e) kv(path string) *vaultapi.KVSecret {
 	return s
 }
 
+// crBody is a create body on the fixture vault. Its cluster is env=prod,
+// so every request carries the production confirmation.
+func (x *e2e) crBody(justification string, items []map[string]any, extra map[string]any) map[string]any {
+	b := map[string]any{"vault_id": x.fx.vaultID, "justification": justification, "production_confirmed": true, "items": items}
+	for k, v := range extra {
+		b[k] = v
+	}
+	return b
+}
+
 // changeRequest opens a CR as maker and approves it as checker.
 func (x *e2e) changeRequest(items ...map[string]any) approvals.ChangeRequest {
 	x.t.Helper()
+	return x.changeRequestWith(nil, items...)
+}
+
+// changeRequestWith is changeRequest with extra create fields
+// (reuse_acknowledged).
+func (x *e2e) changeRequestWith(extra map[string]any, items ...map[string]any) approvals.ChangeRequest {
+	x.t.Helper()
 	var cr approvals.ChangeRequest
-	if code := x.call(x.maker, "POST", "/api/v1/change-requests", map[string]any{"vault_id": x.fx.vaultID,
-		"justification": "e2e change request for " + x.t.Name(), "items": items}, &cr); code != 201 {
+	if code := x.call(x.maker, "POST", "/api/v1/change-requests", x.crBody("e2e change request for "+x.t.Name(), items, extra), &cr); code != 201 {
 		x.t.Fatalf("open: %d %s", code, x.bodies[len(x.bodies)-1])
 	}
 	var out approvals.ChangeRequest
@@ -369,14 +385,18 @@ func runE2E(t *testing.T, p provider) {
 	}
 	vclient.RevokeSelf(olympos)
 
-	// ---- create / replace via one merged PATCH, new path via POST cas=0
+	// ---- create / replace via one merged PATCH; a new path (one request
+	// per path) via POST cas=0
 	cr := x.changeRequest(
 		map[string]any{"mount": "secret/", "path": "app/db", "key": "PASSWORD", "op": "replace", "base_version": 1, "value": canaryNew},
 		map[string]any{"mount": "secret/", "path": "app/db", "key": "API_KEY", "op": "create", "base_version": 1, "value": canaryKey2},
-		map[string]any{"mount": "secret/", "path": "app/new", "key": "TOKEN", "op": "create", "base_version": 0, "value": canaryPath},
 	)
 	if cr.Status != approvals.StatusApplied {
 		t.Fatalf("cr 1: %s %s", cr.Status, cr.Failure)
+	}
+	cr = x.changeRequest(map[string]any{"mount": "secret/", "path": "app/new", "key": "TOKEN", "op": "create", "base_version": 0, "value": canaryPath})
+	if cr.Status != approvals.StatusApplied {
+		t.Fatalf("cr new path: %s %s", cr.Status, cr.Failure)
 	}
 	s := x.kv("app/db")
 	if s.VersionMetadata.Version != 2 || s.Data["PASSWORD"] != canaryNew || s.Data["API_KEY"] != canaryKey2 || s.Data["USER"] != "svc" {
@@ -429,8 +449,8 @@ func runE2E(t *testing.T, p provider) {
 
 	// ---- cas conflict → failed with a safe message
 	var pending approvals.ChangeRequest
-	if code := x.call(x.maker, "POST", "/api/v1/change-requests", map[string]any{"vault_id": x.fx.vaultID, "justification": "this one loses the race",
-		"items": []map[string]any{{"mount": "secret/", "path": "app/db", "key": "PASSWORD", "op": "replace", "base_version": 3, "value": canaryCas}}}, &pending); code != 201 {
+	if code := x.call(x.maker, "POST", "/api/v1/change-requests", x.crBody("this one loses the race",
+		[]map[string]any{{"mount": "secret/", "path": "app/db", "key": "PASSWORD", "op": "replace", "base_version": 3, "value": canaryCas}}, nil), &pending); code != 201 {
 		t.Fatalf("open cas cr: %d", code)
 	}
 	// Someone writes directly (break-glass) in the meantime: version 4.
@@ -468,8 +488,16 @@ func runE2E(t *testing.T, p provider) {
 	if view.Drift != 1 {
 		t.Fatalf("vault drift count: %d", view.Drift)
 	}
-	// Olympos writes over it → back under management, finding resolved.
-	cr = x.changeRequest(map[string]any{"mount": "secret/", "path": "app/db", "key": "PASSWORD", "op": "replace", "base_version": 4, "value": canaryNew})
+	// Olympos writes over it → back under management, finding resolved. The
+	// maker restores canaryNew, a value they wrote here before (cr 1): the
+	// reuse must be acknowledged.
+	retake := []map[string]any{{"mount": "secret/", "path": "app/db", "key": "PASSWORD", "op": "replace", "base_version": 4, "value": canaryNew}}
+	var refused map[string]any
+	if code := x.call(x.maker, "POST", "/api/v1/change-requests", x.crBody("restore the managed password", retake, nil), &refused); code != 422 ||
+		refused["code"] != "reuse_not_acknowledged" {
+		t.Fatalf("reuse without acknowledgement: %d %v", code, refused)
+	}
+	cr = x.changeRequestWith(map[string]any{"reuse_acknowledged": true}, retake...)
 	if cr.Status != approvals.StatusApplied {
 		t.Fatalf("re-take: %s %s", cr.Status, cr.Failure)
 	}
@@ -564,8 +592,8 @@ func applyFaults(t *testing.T, x *e2e) {
 	openApprove := func(path string) approvals.ChangeRequest {
 		t.Helper()
 		var cr, out approvals.ChangeRequest
-		if code := x.call(x.maker, "POST", "/api/v1/change-requests", map[string]any{"vault_id": x.fx.vaultID, "justification": "fault injection " + path,
-			"items": []map[string]any{{"mount": "secret/", "path": path, "key": "K", "op": "create", "base_version": 0, "value": canaryNew}}}, &cr); code != 201 {
+		if code := x.call(x.maker, "POST", "/api/v1/change-requests", x.crBody("fault injection "+path,
+			[]map[string]any{{"mount": "secret/", "path": path, "key": "K", "op": "create", "base_version": 0, "value": canaryNew}}, nil), &cr); code != 201 {
 			t.Fatalf("open %s: %d", path, code)
 		}
 		if code := x.call(x.checker, "POST", "/api/v1/change-requests/"+cr.ID.String()+"/approve", map[string]any{}, &out); code != 200 {
