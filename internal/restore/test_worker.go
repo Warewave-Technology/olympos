@@ -180,6 +180,9 @@ func withoutSentinel(err error) string {
 // from (TestLine).
 func newerDumpNote(dumpMajor int, serverVersion string) string {
 	own, _ := TestLine("postgresql", serverVersion, 0)
+	if f := strings.Fields(serverVersion); len(f) > 0 {
+		serverVersion = f[0] // "15.4 (Debian 15.4-2.pgdg120+1)"
+	}
 	return fmt.Sprintf("Tested on PostgreSQL %d: pg_dump %d wrote this backup of PostgreSQL %s, and a dump restores only into "+
 		"its pg_dump's major or newer. For backups that restore into PostgreSQL %s, install its pg_dump where Olympos runs "+
 		"(backup.pgDumpDir).", dumpMajor, dumpMajor, serverVersion, own)
