@@ -273,12 +273,37 @@ func rewriteReplicated(create string, requestID, db, table string, stripUUID, in
 	if !requestIDRe.MatchString(requestID) {
 		return "", replicatedErr("the request id %q cannot be in a Keeper path", requestID)
 	}
+	return writeEngineArgs(create, db, table, stripUUID, inReplicated, keeperPath(requestID, db, table), replicaName)
+}
+
+// fillImplicitArgs is create, a table of a Replicated database whose engine
+// names no path, as ClickHouse shows it once created
+// (system.tables.create_table_query): with the database's default path and
+// replica (the target's default_replica_path and default_replica_name, as
+// written, macros unexpanded) in front of the engine's own arguments. A
+// create whose engine names its path is returned as it is.
+func fillImplicitArgs(create, db, table, path, replica string) (string, error) {
+	re, err := parseReplicatedEngine(create, db, table, true)
+	if err != nil {
+		return "", err
+	}
+	if !re.implicit {
+		return create, nil
+	}
+	return writeEngineArgs(create, db, table, false, true, path, replica)
+}
+
+// writeEngineArgs is create with its Replicated engine's Keeper path and
+// replica set to path and replica (written as string literals): replaced
+// when the engine names them, put in front of its own arguments when it
+// names none (inReplicated); without the backup's UUID when stripUUID.
+func writeEngineArgs(create, db, table string, stripUUID, inReplicated bool, pathValue, replicaValue string) (string, error) {
 	re, err := parseReplicatedEngine(create, db, table, inReplicated)
 	if err != nil {
 		return "", err
 	}
 	var b strings.Builder
-	b.Grow(len(create) + len(keeperPath(requestID, db, table)) + len(replicaName) + 8)
+	b.Grow(len(create) + len(pathValue) + len(replicaValue) + 8)
 	// The text before the engine, without the backup's UUID when stripUUID:
 	// "CREATE TABLE db.t UUID '…' (" becomes "CREATE TABLE db.t (".
 	upTo := func(at int) {
@@ -289,7 +314,7 @@ func rewriteReplicated(create string, requestID, db, table string, stripUUID, in
 			b.WriteString(create[:at])
 		}
 	}
-	path, replica := quoteString(keeperPath(requestID, db, table)), quoteString(replicaName)
+	path, replica := quoteString(pathValue), quoteString(replicaValue)
 	if re.implicit {
 		// The path and replica go in front of the engine's own arguments,
 		// as ClickHouse reads them: ReplicatedX('path', 'replica'[, …]).
