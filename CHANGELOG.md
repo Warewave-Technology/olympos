@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.7.2] - unreleased
+
+Native ClickHouse restores rebuild the system a backup was taken from, `Replicated` databases included, and a
+restore test does so on its test server. Release candidate: v0.7.2-rc.1 (the Keeper path checks are on the
+security-model list).
+
 ### Added
 - Native ClickHouse restores rebuild `Replicated` databases ([design](docs/design/clickhouse-replicated-databases.md)).
   A request has two forms, `native_form` in the API and *How the restore lays it out* in the dialog:
