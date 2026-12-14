@@ -19,8 +19,9 @@ import (
 // TestRestoreNativeReplicatedDatabases (docs/design/clickhouse-replicated-
 // databases.md) backs up a Replicated database (tables whose engines name no
 // path, one with its own arguments, a MergeTree) and an Atomic database with
-// a Replicated table on a named path, on 24.8 and 25.8 in Docker, and
-// restores them:
+// a Replicated table on a named path, each with a table the allowlist leaves
+// out (so each RESTORE phase runs two statements: restoreBatches), on 24.8
+// and 25.8 in Docker, and restores them:
 //
 //   - as in the backup onto a server that shares the source's Keeper: refused
 //     before anything is written, naming the path, and the source keeps one
@@ -54,6 +55,8 @@ INSERT INTO prod.plain SELECT number FROM numbers(500);
 CREATE DATABASE shop;
 CREATE TABLE shop.named (id UInt64) ENGINE = ReplicatedMergeTree('/t/{shard}/shop_named', '{replica}') ORDER BY id;
 INSERT INTO shop.named SELECT number FROM numbers(70);
+CREATE TABLE prod.ext (x UInt8) ENGINE = URL('http://example.invalid/x', 'CSV');
+CREATE TABLE shop.ext (x UInt8) ENGINE = URL('http://example.invalid/x', 'CSV');
 `
 
 var replicatedDBRows = map[string]string{"prod.events": "1000", "prod.rep": "300", "prod.plain": "500", "shop.named": "70"}
@@ -108,8 +111,8 @@ func testRestoreNativeReplicated(t *testing.T, db *store.DB, image, wantServer s
 			t.Fatalf("check: %v", err)
 		}
 		for _, d := range c.Objects {
-			if !d.Allowed {
-				t.Fatalf("%s.%s left out: %s", d.Database, d.Name, d.Reason)
+			if d.Allowed == (d.Name == "ext") {
+				t.Fatalf("%s.%s: allowed %v (%s)", d.Database, d.Name, d.Allowed, d.Reason)
 			}
 		}
 		served, err := Engine{}.NativeServed(context.Background(), readWhole(whole), c.Manifests, nil, c.Objects)
