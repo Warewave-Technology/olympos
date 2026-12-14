@@ -377,6 +377,17 @@ func (a *API) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Applied values of this path stored before v0.8 (version 1) that equal
+	// a new value get the new value's fingerprint: the same value on the
+	// same key, so the same bound form. The approver's reuse check then
+	// finds them (docs/security-review-v0.8.md, finding 1).
+	stored, err := appliedFingerprints(ctx, a.DB, v.ID, mount, secretPath)
+	if err != nil {
+		httpx.Internal(w, r, a.Log, err)
+		return
+	}
+	upgrades := map[uuid.UUID]string{}
+
 	crID := uuid.New()
 	type sealedItem struct {
 		id     uuid.UUID
@@ -395,7 +406,12 @@ func (a *API) create(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		sealed[i].sealed = s
-		sealed[i].fp = a.HMAC.Fingerprint(items[i].Value)
+		sealed[i].fp = a.itemFingerprint(v.ID, items[i])
+		for _, m := range stored.matches(a.HMAC, items[i].Key, sealed[i].fp, items[i].Value, uuid.Nil) {
+			if m.version == 1 {
+				upgrades[m.id] = sealed[i].fp
+			}
+		}
 		secrets.Zero(items[i].Value)
 	}
 	actor := sub.Principal.ID
@@ -405,6 +421,12 @@ func (a *API) create(w http.ResponseWriter, r *http.Request) {
 			VALUES ($1, $2, $3, $4, 'pending', $5, $6, $7, $8, $9, $10)`, crID, v.ID, actor, strings.TrimSpace(in.Justification), pf.ExpiresAt, now,
 			mount, secretPath, items[0].BaseVersion, in.ProductionConfirmed && pf.Environment.TreatedAsProduction); err != nil {
 			return err
+		}
+		for id, fp := range upgrades {
+			if _, err := tx.Exec(ctx, `UPDATE change_items SET hmac_fingerprint = $2, fingerprint_version = 2
+				WHERE id = $1 AND fingerprint_version = 1`, id, fp); err != nil {
+				return err
+			}
 		}
 		ops := make([]map[string]any, len(items))
 		for i, it := range items {
@@ -422,7 +444,7 @@ func (a *API) create(w http.ResponseWriter, r *http.Request) {
 				versions = []int{}
 			}
 			if _, err := tx.Exec(ctx, `INSERT INTO change_items (id, cr_id, mount, path, key, op, base_version, versions,
-				sealed_value, wrapped_dek, kek_version, hmac_fingerprint) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+				sealed_value, wrapped_dek, kek_version, hmac_fingerprint, fingerprint_version) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,2)`,
 				sealed[i].id, crID, it.Mount, it.Path, key, string(it.Op), it.BaseVersion, versions,
 				ct, dek, sealed[i].sealed.KEKVersion, sealed[i].fp); err != nil {
 				return err

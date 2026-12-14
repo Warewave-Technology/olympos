@@ -133,8 +133,9 @@ var Catalog = []string{
 	RestoreTestSucceeded, RestoreTestFailed, RestoreTestCleanupFailed, RestoreTestCleanupAbandoned, RestoreTestCleanedUp,
 }
 
-// Event is what modules emit. Payload MUST NOT contain secret values;
-// HMAC fingerprints are fine.
+// Event is what modules emit. Payload MUST NOT contain secret values or
+// their fingerprints: a fingerprint lets whoever reads the channel test
+// guesses (docs/security-model.md, change requests).
 type Event struct {
 	Type string
 	// Key makes delivery idempotent: emitting the same key twice is a no-op.

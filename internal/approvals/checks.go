@@ -13,6 +13,7 @@ import (
 
 	"github.com/Warewave-Technology/olympos/internal/authz"
 	"github.com/Warewave-Technology/olympos/internal/environment"
+	"github.com/Warewave-Technology/olympos/internal/secrets"
 	"github.com/Warewave-Technology/olympos/internal/store"
 )
 
@@ -249,7 +250,7 @@ func (a *API) runChecks(ctx context.Context, sub *authz.Subject, v VaultInfo, it
 	}
 	p.EligibleApprovers = approvers
 
-	own, err := ownFingerprints(ctx, a.DB, v.ID, sub.Principal.ID, mount, secretPath)
+	stored, err := appliedFingerprints(ctx, a.DB, v.ID, mount, secretPath)
 	if err != nil {
 		return nil, err
 	}
@@ -258,8 +259,9 @@ func (a *API) runChecks(ctx context.Context, sub *authz.Subject, v VaultInfo, it
 	for i, it := range items {
 		pi := PreflightItem{Key: it.Key, Op: it.Op}
 		if (it.Op == OpCreate || it.Op == OpReplace) && len(it.Value) > 0 {
-			pi.Fingerprint = a.HMAC.Fingerprint(it.Value)
-			if own[it.Key][pi.Fingerprint] {
+			pi.Fingerprint = a.itemFingerprint(v.ID, it)
+			// The maker side: only the maker's own values.
+			if len(stored.matches(a.HMAC, it.Key, pi.Fingerprint, it.Value, sub.Principal.ID)) > 0 {
 				pi.Reused = true
 				reused = append(reused, it.Key)
 			}
@@ -315,30 +317,75 @@ func changedByOf(ctx context.Context, q store.Querier, vaultID uuid.UUID, mount,
 	return maker + " → " + checker, nil
 }
 
-// ownFingerprints returns, per key, the fingerprints of values the maker
-// wrote on this path through requests Olympos applied. Only the maker's own
-// values: a maker learns nothing about values written by others (design,
-// decision 1 after approval).
-func ownFingerprints(ctx context.Context, q store.Querier, vaultID, makerID uuid.UUID, mount, secretPath string) (map[string]map[string]bool, error) {
-	rows, err := q.Query(ctx, `SELECT ci.key, ci.hmac_fingerprint FROM change_items ci
+// itemFingerprint is the fingerprint Olympos stores and shows for the new
+// value of a validated item: bound to the vault, mount, path and key
+// (fingerprint_version 2, docs/security-review-v0.8.md, finding 1).
+func (a *API) itemFingerprint(vaultID uuid.UUID, it Item) string {
+	return a.HMAC.ChangeItemFingerprint(vaultID.String(), it.Mount, it.Path, it.Key, it.Value)
+}
+
+// storedFingerprint is the fingerprint of a value Olympos applied.
+type storedFingerprint struct {
+	id      uuid.UUID
+	fp      string
+	version int // 1: Fingerprint(value), before v0.8; 2: itemFingerprint
+	maker   uuid.UUID
+}
+
+// appliedValues holds, per key, the fingerprints of values written on one
+// path through requests Olympos applied.
+type appliedValues map[string][]storedFingerprint
+
+// appliedFingerprints loads the fingerprints of every value applied on a
+// path of a vault, by any maker. They never leave the server.
+func appliedFingerprints(ctx context.Context, q store.Querier, vaultID uuid.UUID, mount, secretPath string) (appliedValues, error) {
+	rows, err := q.Query(ctx, `SELECT ci.id, ci.key, ci.hmac_fingerprint, ci.fingerprint_version, cr.maker_principal_id FROM change_items ci
 		JOIN change_requests cr ON cr.id = ci.cr_id
-		WHERE cr.vault_id=$1 AND cr.status='applied' AND cr.maker_principal_id=$2
-		  AND ci.mount=$3 AND ci.path=$4 AND ci.op IN ('create','replace') AND ci.hmac_fingerprint <> ''`,
-		vaultID, makerID, mount, secretPath)
+		WHERE cr.vault_id=$1 AND cr.status='applied'
+		  AND ci.mount=$2 AND ci.path=$3 AND ci.op IN ('create','replace') AND ci.hmac_fingerprint <> ''`,
+		vaultID, mount, secretPath)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := map[string]map[string]bool{}
+	out := appliedValues{}
 	for rows.Next() {
-		var key, fp string
-		if err := rows.Scan(&key, &fp); err != nil {
+		var key string
+		var s storedFingerprint
+		if err := rows.Scan(&s.id, &key, &s.fp, &s.version, &s.maker); err != nil {
 			return nil, err
 		}
-		if out[key] == nil {
-			out[key] = map[string]bool{}
-		}
-		out[key][fp] = true
+		out[key] = append(out[key], s)
 	}
 	return out, rows.Err()
+}
+
+// matches returns the stored values of key equal to value: version-2 rows
+// by fp (the value's itemFingerprint), version-1 rows by the old unbound
+// form, which is computed here only when such a row exists and is never
+// returned, logged or stored. With maker set, only that maker's values
+// count: a maker learns nothing about values written by others (design,
+// decision 1 after approval).
+func (s appliedValues) matches(h *secrets.Fingerprinter, key, fp string, value []byte, maker uuid.UUID) []storedFingerprint {
+	var out []storedFingerprint
+	legacy := ""
+	for _, r := range s[key] {
+		if maker != uuid.Nil && r.maker != maker {
+			continue
+		}
+		switch r.version {
+		case 2:
+			if r.fp == fp {
+				out = append(out, r)
+			}
+		case 1:
+			if legacy == "" {
+				legacy = h.Fingerprint(value)
+			}
+			if r.fp == legacy {
+				out = append(out, r)
+			}
+		}
+	}
+	return out
 }

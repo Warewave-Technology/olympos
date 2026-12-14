@@ -100,7 +100,7 @@ func TestPreflightAllGreen(t *testing.T) {
 			t.Fatalf("item: %+v", it)
 		}
 	}
-	if pf.Items[0].Fingerprint != e.HMAC.Fingerprint([]byte(canaryA)) {
+	if pf.Items[0].Fingerprint != e.HMAC.ChangeItemFingerprint(e.prod.String(), "secret/", "app/db", "PASSWORD", []byte(canaryA)) {
 		t.Fatal("fingerprint of PASSWORD")
 	}
 	if n, m := e.count("change_requests"), e.count("change_items"); n != 0 || m != 0 {
@@ -345,7 +345,9 @@ func TestPreflightAudit(t *testing.T) {
 		t.Fatalf("blocked row: %+v", d)
 	}
 	e.assertNoCanary()
-	for _, fp := range []string{e.HMAC.Fingerprint([]byte(canaryA)), e.HMAC.Fingerprint([]byte(canaryB))} {
+	for _, fp := range []string{e.HMAC.Fingerprint([]byte(canaryA)), e.HMAC.Fingerprint([]byte(canaryB)),
+		e.HMAC.ChangeItemFingerprint(e.prod.String(), "secret/", "app/db", "PASSWORD", []byte(canaryA)),
+		e.HMAC.ChangeItemFingerprint(e.prod.String(), "secret/", "app/db", "API_KEY", []byte(canaryB))} {
 		if strings.Contains(e.LogBuf.String(), fp) {
 			t.Fatal("a fingerprint reached the logs")
 		}
