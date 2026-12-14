@@ -21,14 +21,10 @@ function useCrSubmit() {
         r = await api.post<ChangeRequest>('/change-requests', body);
       } catch (e) {
         // the secret was locked or moved meanwhile: show its current lock and versions
-        if (refetchesSecret(refusalOf(e))) {
-          void qc.invalidateQueries({ queryKey: ['vaults', body.vault_id] });
-          void qc.invalidateQueries({ queryKey: ['vault-secret'] });
-        }
+        if (refetchesSecret(refusalOf(e))) void qc.invalidateQueries({ queryKey: ['vaults', body.vault_id] });
         throw e;
       }
       void qc.invalidateQueries({ queryKey: ['change-requests'] });
-      void qc.invalidateQueries({ queryKey: ['vault-secret'] });
       // the vault's pages: its waiting count, and the secret, now locked by the request
       void qc.invalidateQueries({ queryKey: ['vaults', body.vault_id] });
       return r;
