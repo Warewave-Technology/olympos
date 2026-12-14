@@ -201,7 +201,7 @@ export function SecretsTab({ vault }: { vault: Vault }) {
           <Select size="sm" inline prefix="Status" aria-label="Status" className={search.status ? 'act' : undefined} value={search.status ?? ''} options={STATUS_OPTIONS} onChange={(s) => setFilter({ status: s || undefined })} />
           <Select<Changed> size="sm" inline prefix="Changed" aria-label="Changed" className={changed !== 'any' ? 'act' : undefined} value={changed} options={changedOptions} onChange={setChanged} />
           <span className="dt-bar-end">
-            <ColumnChooser hidden={hidden} onToggle={(id) => setHidden((h) => (h.has(id) ? new Set([...h].filter((x) => x !== id)) : new Set([...h, id])))} />
+            <ColumnChooser columns={OPTIONAL} hidden={hidden} onToggle={(id) => setHidden((h) => toggled(h, id))} />
             {canMake && newMount && (
               <SpaLink href={newSecretHref(vault.id, newMount)} className="btn pri">
                 New secret
@@ -257,8 +257,11 @@ export function SecretsTab({ vault }: { vault: Vault }) {
   );
 }
 
-/** Columns ▾: show or hide the optional columns of the secrets table. */
-function ColumnChooser({ hidden, onToggle }: { hidden: Set<string>; onToggle: (id: string) => void }) {
+/** The set with id added, or removed when it was there. */
+export const toggled = (set: Set<string>, id: string) => (set.has(id) ? new Set([...set].filter((x) => x !== id)) : new Set([...set, id]));
+
+/** Columns ▾: show or hide the optional columns of a table. */
+export function ColumnChooser({ columns, hidden, onToggle }: { columns: { id: string; label: string }[]; hidden: Set<string>; onToggle: (id: string) => void }) {
   const ref = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
     const close = (e: Event) => {
@@ -280,7 +283,7 @@ function ColumnChooser({ hidden, onToggle }: { hidden: Set<string>; onToggle: (i
         <IconChevronDown className="select-chevron" />
       </summary>
       <div className="col-menu" role="group" aria-label="Columns">
-        {OPTIONAL.map((c) => (
+        {columns.map((c) => (
           <label key={c.id}>
             <input type="checkbox" checked={!hidden.has(c.id)} onChange={() => onToggle(c.id)} /> {c.label}
           </label>

@@ -77,6 +77,42 @@ export function VaultPage() {
 }
 
 function VaultHead({ vault: v }: { vault: Vault }) {
+  return (
+    <div className="vault-head">
+      <div className="crumbs">
+        <Link to="/vaults">Vaults</Link> /{' '}
+        <Link to="/vaults/$vaultId" params={{ vaultId: v.id }} className="mono">
+          {vaultWhere(v)}
+        </Link>
+      </div>
+      <header className="spread">
+        <div className="inline">
+          <h1 className="mono" style={{ fontSize: 24, fontWeight: 600 }}>
+            {v.target.service}
+          </h1>
+          <EnvBadge environment={v.environment} />
+          <ProviderBadge vault={v} />
+        </div>
+        <IndexedNote vault={v} />
+      </header>
+    </div>
+  );
+}
+
+/** cluster › namespace › vault */
+export const vaultWhere = (v: Vault) => `${v.target.cluster_name} › ${v.target.namespace} › ${v.target.service}`;
+
+export function ProviderBadge({ vault: v }: { vault: Vault }) {
+  return (
+    <Badge tone="mute">
+      {providerName(v.provider)}
+      {v.version ? ` ${v.version}` : ''}
+    </Badge>
+  );
+}
+
+/** "indexed 4 min ago · Refresh" of a configured vault; Refresh for operator, vault-maker or vault-approver. */
+export function IndexedNote({ vault: v }: { vault: Vault }) {
   // POST /vaults/{id}/refresh: operator, vault-maker or vault-approver in scope
   const canOperate = useCan('operate');
   const canMake = useCan('vault_make');
@@ -92,40 +128,18 @@ function VaultHead({ vault: v }: { vault: Vault }) {
     },
     onError: () => toast('Could not start an index refresh.', 'crit'),
   });
-  const where = `${v.target.cluster_name} › ${v.target.namespace} › ${v.target.service}`;
+  if (v.status !== 'configured') return null;
   return (
-    <div className="vault-head">
-      <div className="crumbs">
-        <Link to="/vaults">Vaults</Link> /{' '}
-        <Link to="/vaults/$vaultId" params={{ vaultId: v.id }} className="mono">
-          {where}
-        </Link>
-      </div>
-      <header className="spread">
-        <div className="inline">
-          <h1 className="mono" style={{ fontSize: 24, fontWeight: 600 }}>
-            {v.target.service}
-          </h1>
-          <EnvBadge environment={v.environment} />
-          <Badge tone="mute">
-            {providerName(v.provider)}
-            {v.version ? ` ${v.version}` : ''}
-          </Badge>
-        </div>
-        {v.status === 'configured' && (
-          <span className="muted" style={{ fontSize: 12.5 }}>
-            {v.last_index_at ? `indexed ${age(v.last_index_at)} ago` : 'not indexed yet'}
-            {canRefresh && (
-              <>
-                {' · '}
-                <button type="button" className="link-btn" onClick={() => refresh.mutate()} disabled={refresh.isPending}>
-                  Refresh
-                </button>
-              </>
-            )}
-          </span>
-        )}
-      </header>
-    </div>
+    <span className="muted" style={{ fontSize: 12.5 }}>
+      {v.last_index_at ? `indexed ${age(v.last_index_at)} ago` : 'not indexed yet'}
+      {canRefresh && (
+        <>
+          {' · '}
+          <button type="button" className="link-btn" onClick={() => refresh.mutate()} disabled={refresh.isPending}>
+            Refresh
+          </button>
+        </>
+      )}
+    </span>
   );
 }

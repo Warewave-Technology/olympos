@@ -47,6 +47,11 @@ export interface DataTableProps<T> {
   filterText?: string;
   /** Custom filter instead of the column search text. */
   filterFn?: (row: T, q: string) => boolean;
+  /**
+   * Client side: the filters outside the text box (selects, quick filters). Pass it only while one is set: the rows it
+   * hides count as filtered, so the table shows `noMatch`, not `empty`, and the footer says what it was filtered from.
+   */
+  rowFilter?: (row: T) => boolean;
   initialSort?: { id: string; dir: SortDir } | null;
   /** Controlled sort (the URL, the server). Without it the table keeps its own. */
   sort?: { id: string; dir: SortDir } | null;
@@ -77,8 +82,10 @@ export interface DataTableProps<T> {
   stickyHeader?: boolean;
   /** Extra footer content to the right of the range (e.g. "Load older"). */
   footerExtra?: ReactNode;
-  /** Changes the range text, e.g. "loaded" for server-paged lists. */
-  countNoun?: string;
+  /** Changes the range text, e.g. "loaded" for server-paged lists; a function gets the count ("1 key", "6 keys"). */
+  countNoun?: string | ((count: number) => string);
+  /** Text after the range ("values are never shown"); the footer then always shows. */
+  footNote?: ReactNode;
   /** Resets to the first page when this value changes (filters outside the table). */
   resetKey?: unknown;
   className?: string;
@@ -115,7 +122,7 @@ const interactive = (el: EventTarget | null, row: HTMLElement): boolean => {
  * keep their own behaviour.
  */
 export function DataTable<T>(props: DataTableProps<T>) {
-  const { rows, columns: allColumns, rowKey, label, what = 'rows', loading, error, onRetry, empty, noMatch, filterText = '', filterFn, onRowClick, rowLabel, rowClassName, rowCurrent, stickyHeader = true, footerExtra, countNoun, resetKey, className, onVisibleRows } = props;
+  const { rows, columns: allColumns, rowKey, label, what = 'rows', loading, error, onRetry, empty, noMatch, filterText = '', filterFn, rowFilter, onRowClick, rowLabel, rowClassName, rowCurrent, stickyHeader = true, footerExtra, countNoun, footNote, resetKey, className, onVisibleRows } = props;
   const columns = allColumns.filter((c) => !c.hidden);
   const sizes = props.pageSizes ?? DEFAULT_SIZES;
   const paged = props.pageSize !== false;
@@ -137,7 +144,8 @@ export function DataTable<T>(props: DataTableProps<T>) {
 
   const q = filterText.trim().toLowerCase();
   const filtered = useMemo(() => {
-    const list = rows ?? [];
+    const all = rows ?? [];
+    const list = !server && rowFilter ? all.filter(rowFilter) : all;
     if (server || !q) return list;
     if (filterFn) return list.filter((r) => filterFn(r, q));
     return list.filter((r) =>
@@ -147,7 +155,7 @@ export function DataTable<T>(props: DataTableProps<T>) {
       }),
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rows, q, server, filterFn, allColumns]);
+  }, [rows, q, server, filterFn, rowFilter, allColumns]);
 
   const sorted = useMemo(() => {
     const col = sort && columns.find((c) => c.id === sort.id);
@@ -201,6 +209,8 @@ export function DataTable<T>(props: DataTableProps<T>) {
   const to = paged ? Math.min(count, cur * size + size) : count;
   const showPager = paged && count > Math.min(...sizes);
   const total = server ? props.total! : (rows ?? []).length;
+  const clientFiltered = !server && (!!q || !!rowFilter);
+  const noun = typeof countNoun === 'function' ? countNoun(count) : countNoun;
 
   return (
     <div className={`dt${className ? ' ' + className : ''}`}>
@@ -283,11 +293,12 @@ export function DataTable<T>(props: DataTableProps<T>) {
           </tbody>
         </table>
       </div>
-      {(showPager || footerExtra || (!server && q)) && (
+      {(showPager || footerExtra || footNote || clientFiltered) && (
         <div className="dt-foot">
           <span className="dt-range" aria-live="polite">
-            {count === 0 ? `0 of ${total.toLocaleString('en-US')}${countNoun ? ' ' + countNoun : ''}` : `${from.toLocaleString('en-US')}–${to.toLocaleString('en-US')} of ${count.toLocaleString('en-US')}${countNoun ? ' ' + countNoun : ''}`}
-            {!server && q && sorted.length !== total ? <span className="muted"> · filtered from {total.toLocaleString('en-US')}</span> : null}
+            {count === 0 ? `0 of ${total.toLocaleString('en-US')}${noun ? ' ' + noun : ''}` : `${from.toLocaleString('en-US')}–${to.toLocaleString('en-US')} of ${count.toLocaleString('en-US')}${noun ? ' ' + noun : ''}`}
+            {clientFiltered && sorted.length !== total ? <span className="muted"> · filtered from {total.toLocaleString('en-US')}</span> : null}
+            {footNote ? <> · {footNote}</> : null}
           </span>
           <div className="dt-controls">
             {footerExtra}

@@ -1082,7 +1082,13 @@ function sec(mount: string, path: string, keys: string[], version: number, updat
     pending_change_requests: 0,
     open_request_id: null,
     versions,
-    key_info: keys.map((k, i) => ({ key: k, version: Math.max(1, version - (i % 3)), changed_at: iso(updatedAgo + (i % 3) * 14 * D), request_id: null, source: 'olympos' as const })),
+    key_info: keys.map((k, i) => {
+      // as the server: a version only for a key Olympos last wrote; else it came with an imported version, or is unknown
+      const v = Math.max(1, version - (i % 3));
+      const w = versions[v - 1].written_by;
+      if (w.kind === 'olympos') return { key: k, version: v, changed_at: versions[v - 1].created_time, request_id: w.request_id ?? null, source: 'olympos' as const };
+      return { key: k, version: null, changed_at: null, request_id: null, source: managed ? ('imported' as const) : ('unknown' as const) };
+    }),
   };
 }
 
@@ -1107,10 +1113,13 @@ export const secrets: Record<string, SecretDetail[]> = {
   ki[2].changed_at = iso(17 * D);
   ki[3].version = 6;
   ki[3].changed_at = iso(17 * D);
-  ki[4].version = 2;
-  ki[4].changed_at = iso(220 * D);
-  ki[5].version = 3;
-  ki[5].changed_at = iso(89 * D);
+  // PSP_LEGACY_TOKEN and SFTP_PRIVATE_KEY came with the imported versions (v1–v3)
+  Object.assign(ki[4], { version: null, changed_at: null, request_id: null, source: 'imported' });
+  Object.assign(ki[5], { version: null, changed_at: null, request_id: null, source: 'imported' });
+  for (const k of ki) if (k.version) k.request_id = versionRequestId(p.path, k.version);
+  // v1 was destroyed, v2 soft-deleted
+  Object.assign(p.versions[0], { state: 'destroyed', destroyed: true, deletion_time: iso(200 * D) });
+  Object.assign(p.versions[1], { state: 'soft_deleted', deletion_time: iso(150 * D) });
   // v7 is the applied DB_PASSWORD request (CR-0139, below)
   p.versions[6].keys_changed = [{ op: 'replace', key: 'DB_PASSWORD' }];
 }

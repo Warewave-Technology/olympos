@@ -13,6 +13,7 @@ import { BackupWizardPage } from './pages/BackupWizard';
 import { VaultsPage } from './pages/Vaults';
 import { VaultsIndex } from './pages/vaults/VaultsIndex';
 import { VaultPage } from './pages/vaults/VaultPage';
+import { SecretPage } from './pages/vaults/SecretPage';
 import { ApprovalsPage } from './pages/Approvals';
 import { AuditPage } from './pages/Audit';
 import { ActivityPage } from './pages/Activity';
@@ -126,6 +127,39 @@ export const vaultRoute = createRoute({
     per_page: str(s.per_page),
   })),
   component: VaultPage,
+});
+
+/** The keys table of a secret: Changed presets and the Written by values that are not a person. */
+export const KEY_CHANGED = ['last', '7d', '30d', '90d', '180d'] as const;
+export const VERSION_STATES = ['kept', 'soft_deleted', 'destroyed'] as const;
+/**
+ * One secret (docs/design/vaults-v2-secret.html): mount and path, or mount and new=1 for the draft of a new secret.
+ * The keys table keeps its state under k_, the versions table under v_ (filters, sort, page and per_page).
+ */
+export const secretRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/vaults/$vaultId/secret',
+  validateSearch: opt((s) => ({
+    mount: str(s.mount),
+    path: str(s.path),
+    new: s.new === true || s.new === 1 || s.new === '1' ? ('1' as const) : undefined,
+    k_q: str(s.k_q),
+    k_changed: pick(s.k_changed, KEY_CHANGED),
+    k_version: str(s.k_version),
+    k_by: str(s.k_by),
+    k_sort: pick(s.k_sort, ['key', 'version', 'changed', 'request'] as const),
+    k_order: pick(s.k_order, ['asc', 'desc'] as const),
+    k_page: str(s.k_page),
+    k_per_page: str(s.k_per_page),
+    v_q: str(s.v_q),
+    v_by: str(s.v_by),
+    v_state: pick(s.v_state, VERSION_STATES),
+    v_sort: pick(s.v_sort, ['version', 'written', 'request', 'writer', 'keys_changed', 'state'] as const),
+    v_order: pick(s.v_order, ['asc', 'desc'] as const),
+    v_page: str(s.v_page),
+    v_per_page: str(s.v_per_page),
+  })),
+  component: SecretPage,
 });
 
 /** The old two-pane Vaults page, until Task 9 removes it: no menu entry, kept so its tests and screens keep working. */
@@ -269,6 +303,7 @@ export const routeTree = rootRoute.addChildren([
     backupWizardRoute,
     vaultsRoute,
     vaultRoute,
+    secretRoute,
     legacyVaultsRoute,
     approvalsRoute,
     auditRoute,

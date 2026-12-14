@@ -14,11 +14,13 @@ const KEY_RE = /^[A-Za-z0-9_.-]{1,128}$/;
 function useCrSubmit() {
   const qc = useQueryClient();
   const a = useAction<ChangeRequest>();
-  const submit = (body: { vault_id: string; justification: string; items: ChangeItemInput[] }) =>
+  const submit = (body: { vault_id: string; justification: string; items: ChangeItemInput[]; production_confirmed?: boolean }) =>
     a.run(async () => {
       const r = await api.post<ChangeRequest>('/change-requests', body);
       void qc.invalidateQueries({ queryKey: ['change-requests'] });
       void qc.invalidateQueries({ queryKey: ['vault-secret'] });
+      // the vault's pages: its waiting count, and the secret, now locked by the request
+      void qc.invalidateQueries({ queryKey: ['vaults', body.vault_id] });
       return r;
     });
   return { ...a, submit };
@@ -200,8 +202,31 @@ export function ChangeRequestDrawer({
   );
 }
 
-// ------------------------------------------------------------ delete key / destroy history
+// ------------------------------------------------------------ delete key (old page) / destroy old versions
 
+/** The request was opened: its number, and that nothing changes in Vault until a second person approves it. */
+function SubmittedModal({ open, onClose, cr, vault }: { open: boolean; onClose: () => void; cr: ChangeRequest; vault: Vault }) {
+  return (
+    <Modal open={open} onClose={onClose} size="narrow" eyebrow="Change request" title="Submitted for approval">
+      <div className="note ok" role="status">
+        <span className="mono">{crLabel(cr)}</span> for <span className="mono">{vaultPath({ cluster: vault.target.cluster_name, namespace: vault.target.namespace, service: vault.target.service })}</span> waits for a second person with <span className="mono">vault-approver</span>. Nothing changes in Vault until it is approved.
+      </div>
+      <div className="end">
+        <Link to="/approvals" search={{ view: 'mine', cr: cr.id }} className="btn">
+          Open request
+        </Link>
+        <button type="button" className="btn pri" onClick={onClose}>
+          Done
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+/**
+ * The old Vaults page's per-key delete (until Task 9 removes that page): a request with one delete item.
+ * Without a key it is the destroy dialog. A request can no longer combine a delete with destroy_history.
+ */
 export function DeleteDestroyDialog({
   open,
   onClose,
@@ -213,21 +238,18 @@ export function DeleteDestroyDialog({
   onClose: () => void;
   vault: Vault;
   secret: SecretDetail;
-  keyName: string | null; // null = destroy history only
+  keyName: string | null; // null = destroy old versions only
 }) {
-  const [phase, setPhase] = useState<'delete' | 'destroy'>(keyName ? 'delete' : 'destroy');
-  const [alsoDestroy, setAlsoDestroy] = useState(false);
+  if (!keyName) return <DestroyVersionsDialog open={open} onClose={onClose} vault={vault} secret={secret} />;
+  return <DeleteKeyDialog open={open} onClose={onClose} vault={vault} secret={secret} keyName={keyName} />;
+}
+
+function DeleteKeyDialog({ open, onClose, vault, secret, keyName }: { open: boolean; onClose: () => void; vault: Vault; secret: SecretDetail; keyName: string }) {
   const [why, setWhy] = useState('');
-  const [confirm, setConfirm] = useState('');
-  const cur = secret.current_version;
-  // With a key delete, the delete writes v(cur+1) first, so v(cur) becomes destroyable too.
-  const newest = keyName ? cur : cur - 1; // kept for rollback by default
-  const [selected, setSelected] = useState<Set<number>>(
-    () => new Set(secret.versions.filter((v) => !v.destroyed && v.version < newest).map((v) => v.version)),
-  );
   const [errs, setErrs] = useState<Record<string, string>>({});
   const [done, setDone] = useState<ChangeRequest | null>(null);
   const s = useCrSubmit();
+  const cur = secret.current_version;
   const full = `${secret.mount}${secret.path}`;
 
   const close = () => {
@@ -235,35 +257,98 @@ export function DeleteDestroyDialog({
     s.reset();
     onClose();
   };
-
-  const items = (withDestroy: boolean): ChangeItemInput[] => [
-    ...(keyName ? [{ mount: secret.mount, path: secret.path, key: keyName, op: 'delete' as const, base_version: cur }] : []),
-    ...(withDestroy ? [{ mount: secret.mount, path: secret.path, op: 'destroy_history' as const, base_version: cur, versions: [...selected].sort((a, b) => a - b) }] : []),
-  ];
-
-  const submitDelete = async (e: React.FormEvent) => {
+  const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (why.trim().length < 10) {
       setErrs({ justification: 'Explain why in at least 10 characters.' });
       return;
     }
     setErrs({});
-    if (alsoDestroy) {
-      setPhase('destroy');
-      return;
-    }
-    const r = await s.submit({ vault_id: vault.id, justification: why.trim(), items: items(false) });
+    const r = await s.submit({
+      vault_id: vault.id,
+      justification: why.trim(),
+      items: [{ mount: secret.mount, path: secret.path, key: keyName, op: 'delete', base_version: cur }],
+    });
     if (r) setDone(r);
   };
-  const submitDestroy = async (e: React.FormEvent) => {
+
+  if (done) return <SubmittedModal open={open} onClose={close} cr={done} vault={vault} />;
+  return (
+    <Modal
+      open={open}
+      onClose={close}
+      size="narrow"
+      eyebrow="Change request"
+      title={
+        <>
+          Delete key <span className="mono" style={{ fontSize: 16 }}>{keyName}</span>?
+        </>
+      }
+      description={
+        <span className="mono small">
+          {vaultPath({ cluster: vault.target.cluster_name, namespace: vault.target.namespace, service: vault.target.service })} · {full} · current version v{cur}
+        </span>
+      }
+    >
+      <form onSubmit={submit} className="stack-sm" style={{ gap: 18 }} noValidate>
+        <div className="note warn">
+          This creates <b>v{cur + 1} without the key</b>. The old value <b>still exists in versions {cur > 1 ? `v1–v${cur}` : 'v1'}</b> and can be read by anyone with access to history. To erase it, request Destroy history once this request is applied.
+        </div>
+        <Field label="Justification" htmlFor="dd-why" error={errs.justification ?? fieldError(s.error, 'justification')}>
+          <textarea className="in" rows={2} {...aria('dd-why', errs.justification)} value={why} onChange={(e) => setWhy(e.target.value)} />
+        </Field>
+        <FormError error={s.error} />
+        <div className="end">
+          <button type="button" className="btn" onClick={close}>
+            Cancel
+          </button>
+          <button type="submit" className="btn pri" disabled={s.pending}>
+            Submit for approval
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+/**
+ * Destroy old versions of a secret: a change request whose only item is destroy_history. The maker picks the
+ * versions (the current one cannot be destroyed; the one before it is kept for rollback by default), types the path
+ * to confirm, and for an environment treated as production also ticks *I am changing a production secret*, which
+ * the request sends as production_confirmed.
+ */
+export function DestroyVersionsDialog({ open, onClose, vault, secret }: { open: boolean; onClose: () => void; vault: Vault; secret: SecretDetail }) {
+  const [why, setWhy] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [prodOk, setProdOk] = useState(false);
+  const cur = secret.current_version;
+  const newest = cur - 1; // kept for rollback by default
+  const [selected, setSelected] = useState<Set<number>>(() => new Set(secret.versions.filter((v) => !v.destroyed && v.version < newest).map((v) => v.version)));
+  const [errs, setErrs] = useState<Record<string, string>>({});
+  const [done, setDone] = useState<ChangeRequest | null>(null);
+  const s = useCrSubmit();
+  const full = `${secret.mount}${secret.path}`;
+  const production = !!secret.environment?.treated_as_production;
+
+  const close = () => {
+    setDone(null);
+    s.reset();
+    onClose();
+  };
+  const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     const er: Record<string, string> = {};
     if (selected.size === 0) er.versions = 'Select at least one version to destroy.';
     if (confirm !== full) er.confirm = `Type ${full} exactly.`;
     if (why.trim().length < 10) er.justification = 'Explain why in at least 10 characters.';
     setErrs(er);
-    if (Object.keys(er).length) return;
-    const r = await s.submit({ vault_id: vault.id, justification: why.trim(), items: items(true) });
+    if (Object.keys(er).length || (production && !prodOk)) return;
+    const r = await s.submit({
+      vault_id: vault.id,
+      justification: why.trim(),
+      items: [{ mount: secret.mount, path: secret.path, op: 'destroy_history', base_version: cur, versions: [...selected].sort((a, b) => a - b) }],
+      ...(production ? { production_confirmed: true } : {}),
+    });
     if (r) setDone(r);
   };
   const toggle = (v: number) =>
@@ -274,70 +359,7 @@ export function DeleteDestroyDialog({
       return n;
     });
 
-  if (done) {
-    return (
-      <Modal open={open} onClose={close} size="narrow" eyebrow="Change request" title="Submitted for approval">
-        <div className="note ok" role="status">
-          <span className="mono">{crLabel(done)}</span> for <span className="mono">{vaultPath({ cluster: vault.target.cluster_name, namespace: vault.target.namespace, service: vault.target.service })}</span> waits for a second person with <span className="mono">vault-approver</span>. Nothing changes in Vault until it is approved.
-        </div>
-        <div className="end">
-          <Link to="/approvals" search={{ view: 'mine', cr: done.id }} className="btn">
-            Open request
-          </Link>
-          <button type="button" className="btn pri" onClick={close}>
-            Done
-          </button>
-        </div>
-      </Modal>
-    );
-  }
-
-  if (phase === 'delete' && keyName) {
-    return (
-      <Modal
-        open={open}
-        onClose={close}
-        size="narrow"
-        eyebrow="Change request"
-        title={
-          <>
-            Delete key <span className="mono" style={{ fontSize: 16 }}>{keyName}</span>?
-          </>
-        }
-        description={
-          <span className="mono small">
-            {vaultPath({ cluster: vault.target.cluster_name, namespace: vault.target.namespace, service: vault.target.service })} · {full} · current version v{cur}
-          </span>
-        }
-      >
-        <form onSubmit={submitDelete} className="stack-sm" style={{ gap: 18 }} noValidate>
-          <div className="note warn">
-            This creates <b>v{cur + 1} without the key</b>. The old value <b>still exists in versions {cur > 1 ? `v1–v${cur}` : 'v1'}</b> and can be read by anyone with access to history. To erase it, also request Destroy history.
-          </div>
-          <label className="opt">
-            <input type="checkbox" checked={alsoDestroy} onChange={(e) => setAlsoDestroy(e.target.checked)} />
-            <span>
-              <span className="t1">Also request Destroy history</span>
-              <span className="t2">Adds a second, irreversible item to this request.</span>
-            </span>
-          </label>
-          <Field label="Justification" htmlFor="dd-why" error={errs.justification ?? fieldError(s.error, 'justification')}>
-            <textarea className="in" rows={2} {...aria('dd-why', errs.justification)} value={why} onChange={(e) => setWhy(e.target.value)} />
-          </Field>
-          <FormError error={s.error} />
-          <div className="end">
-            <button type="button" className="btn" onClick={close}>
-              Cancel
-            </button>
-            <button type="submit" className="btn pri" disabled={s.pending}>
-              {alsoDestroy ? 'Next: choose versions' : 'Submit for approval'}
-            </button>
-          </div>
-        </form>
-      </Modal>
-    );
-  }
-
+  if (done) return <SubmittedModal open={open} onClose={close} cr={done} vault={vault} />;
   return (
     <Modal
       open={open}
@@ -352,9 +374,9 @@ export function DeleteDestroyDialog({
       }
       description={<span className="mono small">{vaultPath({ cluster: vault.target.cluster_name, namespace: vault.target.namespace, service: vault.target.service })}</span>}
     >
-      <form onSubmit={submitDestroy} className="stack-sm" style={{ gap: 18 }} noValidate>
+      <form onSubmit={submit} className="stack-sm" style={{ gap: 18 }} noValidate>
         <div className="note crit" role="note">
-          Destroying a version removes <b>every key</b> stored in it, not only {keyName ? 'the one you delete' : 'one key'}. This cannot be undone, not even by a Vault admin.
+          Destroying a version removes <b>every key</b> stored in it, not only one key. This cannot be undone, not even by a Vault admin.
         </div>
         <fieldset className="plain" aria-describedby={errs.versions ? 'dd-ver-err' : undefined}>
           <legend className="sr-only">Versions to destroy</legend>
@@ -375,7 +397,7 @@ export function DeleteDestroyDialog({
                   .slice()
                   .sort((a, b) => a.version - b.version)
                   .map((v) => {
-                    const isCur = v.version === cur && !keyName;
+                    const isCur = v.version === cur;
                     return (
                       <tr key={v.version}>
                         <td>
@@ -404,16 +426,6 @@ export function DeleteDestroyDialog({
                       </tr>
                     );
                   })}
-                {keyName && (
-                  <tr>
-                    <td>
-                      <input type="checkbox" disabled aria-label={`v${cur + 1} will be the current version`} />
-                    </td>
-                    <td className="mono">v{cur + 1}</td>
-                    <td className="mono">after approval</td>
-                    <td className="muted">current, without the key</td>
-                  </tr>
-                )}
               </tbody>
             </table>
           </div>
@@ -423,11 +435,9 @@ export function DeleteDestroyDialog({
             </div>
           )}
         </fieldset>
-        {!keyName && (
-          <Field label="Justification" htmlFor="ds-why" error={errs.justification}>
-            <textarea className="in" rows={2} {...aria('ds-why', errs.justification)} value={why} onChange={(e) => setWhy(e.target.value)} />
-          </Field>
-        )}
+        <Field label="Justification" htmlFor="ds-why" error={errs.justification ?? fieldError(s.error, 'justification')}>
+          <textarea className="in" rows={2} {...aria('ds-why', errs.justification)} value={why} onChange={(e) => setWhy(e.target.value)} />
+        </Field>
         <div>
           <TypeToConfirm id="ds-confirm" expected={full} value={confirm} onChange={setConfirm} label="Type the path to confirm" />
           {errs.confirm && (
@@ -436,12 +446,18 @@ export function DeleteDestroyDialog({
             </div>
           )}
         </div>
+        {production && (
+          <label className="opt">
+            <input type="checkbox" checked={prodOk} onChange={(e) => setProdOk(e.target.checked)} />
+            <span className="t1">I am changing a production secret</span>
+          </label>
+        )}
         <FormError error={s.error} />
         <div className="end">
-          <button type="button" className="btn" onClick={keyName ? () => setPhase('delete') : close}>
-            {keyName ? 'Back' : 'Cancel'}
+          <button type="button" className="btn" onClick={close}>
+            Cancel
           </button>
-          <button type="submit" className="btn danger" disabled={s.pending || confirm !== full || selected.size === 0}>
+          <button type="submit" className="btn danger" disabled={s.pending || confirm !== full || selected.size === 0 || (production && !prodOk)}>
             Request destroy · needs approval
           </button>
         </div>
