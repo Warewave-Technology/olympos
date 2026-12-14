@@ -302,7 +302,7 @@ restores (*How the restore lays it out* in the dialog, `native_form` in the API;
 
   The check looks with the request's credential, which needs `SELECT` on `system.zookeeper`, and the restore
   looks again right before its `RESTORE`. A path it finds is named: *the Keeper path of database prod,
-  /clickhouse/databases/prod, exists on the target's Keeper: the target shares it with a system that uses this
+  "/clickhouse/databases/prod", exists on the target's Keeper: the target shares it with a system that uses this
   path …*. On such a target, restore next to the source, or onto a target with its own Keeper. A target that
   shared the source's Keeper would otherwise join the source's replica sets and copy its data.
 - **Next to the source** is for a target that shares a Keeper with the live source, for example to take data
