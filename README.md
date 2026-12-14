@@ -17,11 +17,11 @@ stolen agent token could read values ([trade-offs](docs/security-review-v0.1.md#
 
 ![Fleet overview](docs/images/dashboard.png)
 
-> **Status:** v0.7.0 is the latest release: restore tests, which restore a job's latest backup on a schedule into
+> **Status:** v0.7.1 is the latest release: v0.7.0's restore tests, which restore a job's latest backup on a schedule into
 > a throwaway PostgreSQL or ClickHouse server on a restore runner and check what came back. They come on top of
 > v0.6's scheduled reports for leadership, v0.5's local accounts and runtime detection with Falco, v0.4's native
 > ClickHouse backups, v0.3's synthetic monitoring and v0.2's restore from the UI, on one server instance with
-> Azure Key Vault.
+> Azure Key Vault. v0.7.1 fixes the restore test of a PostgreSQL backup that a newer `pg_dump` wrote.
 > Changes are in [CHANGELOG.md](CHANGELOG.md), what comes next under [Roadmap](#roadmap).
 
 ## Is it for you?
