@@ -883,16 +883,26 @@ func TestApproveBaseMovedConflict(t *testing.T) {
 	for _, ev := range out.Events {
 		kinds = append(kinds, ev.Kind)
 	}
-	if strings.Join(kinds, ",") != "opened,approved,failed" {
+	if strings.Join(kinds, ",") != "opened,approved,applying,failed" {
 		t.Fatalf("events: %v", kinds)
 	}
 	if e.outboxCount("cr.failed") != 1 {
 		t.Fatal("cr.failed event")
 	}
 	var acts int
-	_ = e.DB.QueryRow(context.Background(), `SELECT count(*) FROM activity_log WHERE object_id = $1 AND action = 'cr.failed'`, cr.ID.String()).Scan(&acts)
+	if err := e.DB.QueryRow(context.Background(), `SELECT count(*) FROM activity_log WHERE object_id = $1 AND action = 'cr.failed'`,
+		cr.ID.String()).Scan(&acts); err != nil {
+		t.Fatal(err)
+	}
 	if acts != 1 {
 		t.Fatalf("cr.failed activity rows: %d", acts)
+	}
+	var applyingAt *time.Time
+	if err := e.DB.QueryRow(context.Background(), `SELECT applying_at FROM change_requests WHERE id = $1`, cr.ID).Scan(&applyingAt); err != nil {
+		t.Fatal(err)
+	}
+	if applyingAt == nil {
+		t.Fatal("applying_at not recorded")
 	}
 	e.assertNoCanary()
 }

@@ -757,38 +757,57 @@ func (a *API) conflictTx(ctx context.Context, r *http.Request, tx pgx.Tx, c lock
 	if err != nil {
 		return err
 	}
-	to, err := Next(applying, EvApplyErr)
-	if err != nil {
-		return err
-	}
-	msg := m.message()
 	if _, err := tx.Exec(ctx, `UPDATE change_requests SET status = $2, checker_principal_id = $3, decided_at = $4, decision_comment = $5,
-		failure = $6, failure_code = $7 WHERE id = $1`, c.ID, string(to), actor, a.now(), comment, msg, FailConflict); err != nil {
-		return err
-	}
-	if err := scrub(ctx, tx, c.ID); err != nil {
+		applying_at = now() WHERE id = $1`, c.ID, string(applying), actor, a.now(), comment); err != nil {
 		return err
 	}
 	if err := addEvent(ctx, tx, c.ID, &actor, EventKind(approved), map[string]any{"comment": comment}); err != nil {
 		return err
 	}
-	details := map[string]any{"failure": msg, "code": FailConflict, "applied": []map[string]any{},
-		"base_version": m.base, "current_version": m.current}
-	if err := addEvent(ctx, tx, c.ID, nil, EventKind(to), details); err != nil {
-		return err
-	}
 	if err := httpx.Record(r, tx, "cr.approved", "change_request", c.ID.String(), &v.ClusterID, map[string]any{"vault_id": v.ID}); err != nil {
 		return err
 	}
-	if err := activity.Record(ctx, tx, activity.Entry{Action: "cr.failed", ObjectType: "change_request", ObjectID: c.ID.String(),
-		ClusterID: &v.ClusterID, Details: map[string]any{"vault_id": v.ID, "failure": msg, "code": FailConflict, "applied": []map[string]any{},
-			"base_version": m.base, "current_version": m.current}}); err != nil {
+	// No writes are sent: the plan is never unsealed.
+	if err := addEvent(ctx, tx, c.ID, nil, EventKind(applying), map[string]any{"writes": 0}); err != nil {
 		return err
 	}
+	msg := m.message()
 	a.Log.Warn("change request base moved before approval; nothing written", "cr_id", c.ID, "vault_id", v.ID,
 		"base_version", m.base, "current_version", m.current)
-	return notify.Emit(ctx, tx, notify.Event{Type: notify.CRFailed, Key: notify.CRFailed + ":" + c.ID.String(),
-		Title: "Change request failed to apply", Link: Link(c.ID), Fields: map[string]string{"Vault": v.Name}})
+	return a.recordFailure(ctx, tx, c.ID, v, msg, FailConflict, map[string]any{
+		"applied": []map[string]any{}, "base_version": m.base, "current_version": m.current})
+}
+
+// recordFailure moves an 'applying' request to 'failed' with msg and code:
+// it scrubs the values, adds the failed event, records cr.failed and emits
+// it. details go to both the event and the activity entry (failure and code
+// are added).
+func (a *API) recordFailure(ctx context.Context, tx pgx.Tx, crID uuid.UUID, v VaultInfo, msg, code string, details map[string]any) error {
+	to, err := Next(StatusApplying, EvApplyErr)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE change_requests SET status = $2, failure = $3, failure_code = $4 WHERE id = $1`,
+		crID, string(to), msg, code); err != nil {
+		return err
+	}
+	if err := scrub(ctx, tx, crID); err != nil {
+		return err
+	}
+	ev := map[string]any{"failure": msg, "code": code}
+	act := map[string]any{"vault_id": v.ID, "failure": msg, "code": code}
+	for k, x := range details {
+		ev[k], act[k] = x, x
+	}
+	if err := addEvent(ctx, tx, crID, nil, EventKind(to), ev); err != nil {
+		return err
+	}
+	if err := activity.Record(ctx, tx, activity.Entry{Action: "cr.failed", ObjectType: "change_request", ObjectID: crID.String(),
+		ClusterID: &v.ClusterID, Details: act}); err != nil {
+		return err
+	}
+	return notify.Emit(ctx, tx, notify.Event{Type: notify.CRFailed, Key: notify.CRFailed + ":" + crID.String(),
+		Title: "Change request failed to apply", Link: Link(crID), Fields: map[string]string{"Vault": v.Name}})
 }
 
 // pendingApply is an approved request committed as 'applying', with its
@@ -927,30 +946,11 @@ func (a *API) finishApply(ctx context.Context, tx pgx.Tx, crID uuid.UUID, v Vaul
 			msg = fmt.Sprintf("%s (%d of %d writes were applied before the failure)", msg, len(applied), planLen)
 		}
 		a.Log.Warn("change request apply failed", "cr_id", crID, "vault_id", v.ID, "failure", msg, "code", code, "reconciled", reconciled)
-		to, err := Next(StatusApplying, EvApplyErr)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `UPDATE change_requests SET status = $2, failure = $3, failure_code = $4 WHERE id = $1`,
-			crID, string(to), msg, code); err != nil {
-			return err
-		}
-		if err := scrub(ctx, tx, crID); err != nil {
-			return err
-		}
-		details := map[string]any{"failure": msg, "code": code, "applied": produced}
+		details := map[string]any{"applied": produced}
 		if reconciled {
 			details["reconciled"] = true
 		}
-		if err := addEvent(ctx, tx, crID, nil, EventKind(to), details); err != nil {
-			return err
-		}
-		if err := activity.Record(ctx, tx, activity.Entry{Action: "cr.failed", ObjectType: "change_request", ObjectID: crID.String(),
-			ClusterID: &v.ClusterID, Details: map[string]any{"vault_id": v.ID, "failure": msg, "code": code, "applied": produced, "reconciled": reconciled}}); err != nil {
-			return err
-		}
-		return notify.Emit(ctx, tx, notify.Event{Type: notify.CRFailed, Key: notify.CRFailed + ":" + crID.String(),
-			Title: "Change request failed to apply", Link: Link(crID), Fields: map[string]string{"Vault": v.Name}})
+		return a.recordFailure(ctx, tx, crID, v, msg, code, details)
 	}
 	to, err := Next(StatusApplying, EvApplyOK)
 	if err != nil {
