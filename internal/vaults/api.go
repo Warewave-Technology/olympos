@@ -37,6 +37,7 @@ func (a *API) Routes(r chi.Router) {
 	r.Post("/vaults/{id}/configure", a.configure)
 	r.Post("/vaults/{id}/refresh", a.refresh)
 	r.Get("/vaults/{id}/tree", a.tree)
+	r.Get("/vaults/{id}/secrets", a.secrets) // before /secrets/*
 	r.Get("/vaults/{id}/secrets/*", a.secret)
 }
 
