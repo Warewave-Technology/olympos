@@ -103,7 +103,7 @@ var secretsBase = `SELECT i.mount, i.path, i.keys, cardinality(i.keys) AS nkeys,
 	  LEFT JOIN principals ck ON ck.id = wcr.checker_principal_id
 	  LEFT JOIN change_requests o
 	    ON o.vault_id = i.vault_id AND o.mount = i.mount AND o.path = i.path
-	   AND o.status IN ('pending', 'approved', 'applying')
+	   AND o.status IN ` + openStatusSQL + `
 	  LEFT JOIN findings d
 	    ON d.source = 'vault-drift' AND d.status = 'open' AND d.cluster_id = $2 AND d.control_id = $3
 	   AND d.resource_ref = i.mount || i.path

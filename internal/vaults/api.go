@@ -14,6 +14,7 @@ import (
 
 	"github.com/Warewave-Technology/olympos/internal/approvals"
 	"github.com/Warewave-Technology/olympos/internal/authz"
+	"github.com/Warewave-Technology/olympos/internal/environment"
 	"github.com/Warewave-Technology/olympos/internal/httpx"
 	"github.com/Warewave-Technology/olympos/internal/inventory"
 	"github.com/Warewave-Technology/olympos/internal/secrets"
@@ -362,18 +363,27 @@ type SecretVersion struct {
 	DeletionTime string `json:"deletion_time"`
 	Destroyed    bool   `json:"destroyed"`
 	ByOlympos    bool   `json:"by_olympos"`
+	State        string `json:"state"` // kept | soft_deleted | destroyed
+	WrittenBy    Writer `json:"written_by"`
+	// KeysChanged is nil (unknown) for a version not written by Olympos.
+	KeysChanged *[]KeyChange `json:"keys_changed"`
 }
 
-// SecretDetail is keys and versions of one secret. Values never.
+// SecretDetail is keys and versions of one secret, with who wrote each
+// (docs/design/vaults-v2.md, the secret screen). Values never.
 type SecretDetail struct {
-	Mount                 string          `json:"mount"`
-	Path                  string          `json:"path"`
-	Keys                  []string        `json:"keys"`
-	CurrentVersion        int             `json:"current_version"`
-	UpdatedTime           *time.Time      `json:"updated_time"`
-	Managed               bool            `json:"managed"`
-	Versions              []SecretVersion `json:"versions"`
-	PendingChangeRequests int             `json:"pending_change_requests"`
+	Mount                 string                  `json:"mount"`
+	Path                  string                  `json:"path"`
+	Keys                  []string                `json:"keys"`
+	CurrentVersion        int                     `json:"current_version"`
+	UpdatedTime           *time.Time              `json:"updated_time"`
+	Managed               bool                    `json:"managed"`
+	Versions              []SecretVersion         `json:"versions"`
+	PendingChangeRequests int                     `json:"pending_change_requests"`
+	Environment           environment.Environment `json:"environment"`
+	WrittenBy             Writer                  `json:"written_by"` // of current_version
+	OpenRequestID         *uuid.UUID              `json:"open_request_id"`
+	KeyInfo               []KeyInfo               `json:"key_info"` // one per entry of Keys, same order
 }
 
 func (a *API) secret(w http.ResponseWriter, r *http.Request) {
@@ -388,10 +398,11 @@ func (a *API) secret(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	d := SecretDetail{Mount: mount, Path: path}
+	d := SecretDetail{Mount: mount, Path: path, Environment: environment.Classify(vr.Labels)}
 	var vb []byte
-	err := a.Svc.DB.QueryRow(ctx, `SELECT keys, current_version, updated_time, managed, versions FROM vault_secret_index
-		WHERE vault_id = $1 AND mount = $2 AND path = $3`, vr.ID, mount, path).Scan(&d.Keys, &d.CurrentVersion, &d.UpdatedTime, &d.Managed, &vb)
+	var baseline int
+	err := a.Svc.DB.QueryRow(ctx, `SELECT keys, current_version, updated_time, managed, versions, baseline_version FROM vault_secret_index
+		WHERE vault_id = $1 AND mount = $2 AND path = $3`, vr.ID, mount, path).Scan(&d.Keys, &d.CurrentVersion, &d.UpdatedTime, &d.Managed, &vb, &baseline)
 	if err != nil {
 		if errors.Is(store.NotFound(err), store.ErrNotFound) {
 			httpx.NotFound(w)
@@ -402,29 +413,18 @@ func (a *API) secret(w http.ResponseWriter, r *http.Request) {
 	}
 	var vs []VersionInfo
 	_ = json.Unmarshal(vb, &vs)
-	byOlympos := map[int]bool{}
-	rows, err := a.Svc.DB.Query(ctx, `SELECT version FROM vault_managed_versions WHERE vault_id = $1 AND mount = $2 AND path = $3`, vr.ID, mount, path)
+	if d.Keys == nil {
+		d.Keys = []string{}
+	}
+	writes, err := managedWrites(ctx, a.Svc.DB, vr.ID, mount, path)
 	if err != nil {
 		httpx.Internal(w, r, a.Log, err)
 		return
 	}
-	for rows.Next() {
-		var v int
-		if err := rows.Scan(&v); err == nil {
-			byOlympos[v] = true
-		}
-	}
-	rows.Close()
-	d.Versions = []SecretVersion{}
-	for _, v := range vs {
-		d.Versions = append(d.Versions, SecretVersion{Version: v.Version, CreatedTime: v.CreatedTime, DeletionTime: v.DeletionTime,
-			Destroyed: v.Destroyed, ByOlympos: byOlympos[v.Version]})
-	}
-	if d.Keys == nil {
-		d.Keys = []string{}
-	}
-	if err := a.Svc.DB.QueryRow(ctx, `SELECT count(DISTINCT cr.id) FROM change_requests cr JOIN change_items ci ON ci.cr_id = cr.id
-		WHERE cr.vault_id = $1 AND cr.status = 'pending' AND ci.mount = $2 AND ci.path = $3`, vr.ID, mount, path).Scan(&d.PendingChangeRequests); err != nil {
+	d.Versions = secretVersions(vs, baseline, writes)
+	d.WrittenBy = writerOf(d.CurrentVersion, baseline, writes)
+	d.KeyInfo = keyInfo(d.Keys, d.CurrentVersion, baseline, vs, writes)
+	if d.PendingChangeRequests, d.OpenRequestID, err = openRequest(ctx, a.Svc.DB, vr.ID, mount, path); err != nil {
 		httpx.Internal(w, r, a.Log, err)
 		return
 	}
