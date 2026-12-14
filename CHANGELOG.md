@@ -163,7 +163,6 @@ release goes through an independent security review and v0.8.0-rc.1 is tested in
   check-and-set of the write still guards it); it is decided or expires within the TTL (72 hours by default).
   Its fingerprints stay in the old form, so during that time a reuse warning between it and a v0.8 request on
   one of its paths can be missed; nothing is disclosed.
-- No migration and no configuration change.
 - A native ClickHouse request without `native_form` is now **as in the backup**. Its check refuses a target where
   a selected database exists (before, an existing empty database was restored into) or that shares a Keeper path
   of the backup with another system; send `native_form: next_to_source` for today's layout. A request opened
