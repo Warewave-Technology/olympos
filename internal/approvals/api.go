@@ -8,11 +8,13 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/time/rate"
 
 	"github.com/Warewave-Technology/olympos/internal/activity"
 	"github.com/Warewave-Technology/olympos/internal/authz"
@@ -52,6 +54,32 @@ type API struct {
 
 	// Faults is fault injection for tests only (nil in production).
 	Faults *Faults
+
+	// previewLimiter holds one token bucket per principal for preflight
+	// (in memory, per server process).
+	previewMu      sync.Mutex
+	previewLimiter map[uuid.UUID]*rate.Limiter
+}
+
+// Preflight limit: 30 calls a minute per principal, in bursts of up to 30.
+const (
+	previewEvery = 2 * time.Second
+	previewBurst = 30
+)
+
+// allowPreview spends one preflight token of the principal, if it has one.
+func (a *API) allowPreview(principal uuid.UUID, now time.Time) bool {
+	a.previewMu.Lock()
+	defer a.previewMu.Unlock()
+	if a.previewLimiter == nil {
+		a.previewLimiter = map[uuid.UUID]*rate.Limiter{}
+	}
+	l := a.previewLimiter[principal]
+	if l == nil {
+		l = rate.NewLimiter(rate.Every(previewEvery), previewBurst)
+		a.previewLimiter[principal] = l
+	}
+	return l.AllowN(now, 1)
 }
 
 // Faults stops an apply where a crash would: BeforeVault right before the
@@ -64,6 +92,7 @@ type Faults struct {
 func (a *API) Routes(r chi.Router) {
 	r.Get("/change-requests", a.list)
 	r.Post("/change-requests", a.create)
+	r.Post("/change-requests/preflight", a.preflight)
 	r.Get("/change-requests/{id}", a.get)
 	r.Post("/change-requests/{id}/approve", a.approve)
 	r.Post("/change-requests/{id}/reject", a.reject)
@@ -113,9 +142,11 @@ type itemInput struct {
 }
 
 type createInput struct {
-	VaultID       uuid.UUID   `json:"vault_id"`
-	Justification string      `json:"justification"`
-	Items         []itemInput `json:"items"`
+	VaultID             uuid.UUID   `json:"vault_id"`
+	Justification       string      `json:"justification"`
+	Items               []itemInput `json:"items"`
+	ProductionConfirmed bool        `json:"production_confirmed"`
+	ReuseAcknowledged   bool        `json:"reuse_acknowledged"`
 }
 
 func zeroItems(items []Item) {
@@ -174,59 +205,146 @@ func (a *API) get(w http.ResponseWriter, r *http.Request) {
 // reasonPathLocked: the one-open-request-per-path rule.
 const reasonPathLocked = "Another change request is open on this secret"
 
-func (a *API) create(w http.ResponseWriter, r *http.Request) {
-	sub := httpx.Subject(r)
-	ctx := r.Context()
-	var in createInput
-	if err := httpx.Decode(r, &in); err != nil {
-		httpx.Error(w, http.StatusBadRequest, "invalid JSON body")
-		return
-	}
-	items := make([]Item, len(in.Items))
-	for i, x := range in.Items {
-		items[i] = Item{Mount: x.Mount, Path: x.Path, Key: x.Key, Op: Op(x.Op), BaseVersion: x.BaseVersion, Versions: x.Versions}
+// draft is a decoded and validated create (or preflight) body. zero wipes
+// its plaintext values.
+type draft struct {
+	sub   *authz.Subject
+	in    createInput
+	items []Item
+	v     VaultInfo
+}
+
+func (d *draft) zero() {
+	zeroItems(d.items)
+	for _, x := range d.in.Items {
 		if x.Value != nil {
-			items[i].Value = []byte(*x.Value)
+			secrets.Zero(*x.Value)
 		}
 	}
+}
+
+// decodeDraft decodes and validates a create body: the vault is visible to
+// the caller, the caller may open requests on it, it is configured, and
+// the items pass ValidateItems and Plan. On false the answer is written and
+// the values are zeroed; on true the caller must call zero.
+func (a *API) decodeDraft(w http.ResponseWriter, r *http.Request) (d *draft, ok bool) {
+	d = &draft{sub: httpx.Subject(r)}
 	defer func() {
-		zeroItems(items)
-		for _, x := range in.Items {
-			if x.Value != nil {
-				secrets.Zero(*x.Value)
-			}
+		if !ok {
+			d.zero()
 		}
 	}()
-
-	v, err := LoadVault(ctx, a.DB, in.VaultID)
-	if errors.Is(err, store.ErrNotFound) || err == nil && !sub.Can(authz.PermRead, v.Labels) {
+	if err := httpx.Decode(r, &d.in); err != nil {
+		httpx.Error(w, http.StatusBadRequest, "invalid JSON body")
+		return d, false
+	}
+	d.items = make([]Item, len(d.in.Items))
+	for i, x := range d.in.Items {
+		d.items[i] = Item{Mount: x.Mount, Path: x.Path, Key: x.Key, Op: Op(x.Op), BaseVersion: x.BaseVersion, Versions: x.Versions}
+		if x.Value != nil {
+			d.items[i].Value = []byte(*x.Value)
+		}
+	}
+	v, err := LoadVault(r.Context(), a.DB, d.in.VaultID)
+	if errors.Is(err, store.ErrNotFound) || err == nil && !d.sub.Can(authz.PermRead, v.Labels) {
 		httpx.NotFound(w)
+		return d, false
+	}
+	if err != nil {
+		httpx.Internal(w, r, a.Log, err)
+		return d, false
+	}
+	d.v = v
+	if err := CheckOpen(d.sub, v.Labels); err != nil {
+		httpx.Forbidden(w, err.Error())
+		return d, false
+	}
+	if v.Status != "configured" {
+		httpx.Error(w, http.StatusConflict, "this vault is not configured")
+		return d, false
+	}
+	fields := ValidateItems(d.items, v.Mounts)
+	if msg := ValidateJustification(d.in.Justification); msg != "" {
+		fields["justification"] = msg
+	}
+	if len(fields) > 0 {
+		httpx.FieldErrors(w, "invalid change request", fields)
+		return d, false
+	}
+	if _, err := Plan(d.items); err != nil {
+		httpx.FieldErrors(w, "invalid change request", map[string]string{"items": err.Error()})
+		return d, false
+	}
+	return d, true
+}
+
+// vaultUnreachable answers 503 vault_unreachable. The error is the
+// inspector's (sanitized, no values) and is logged with the vault only.
+func (a *API) vaultUnreachable(w http.ResponseWriter, v VaultInfo, err error) {
+	a.Log.Warn("change request checks: vault unreachable", "vault_id", v.ID, "err", err)
+	httpx.JSON(w, http.StatusServiceUnavailable, map[string]any{
+		"error": "The vault cannot be reached right now; try again in a moment", "code": "vault_unreachable"})
+}
+
+// preflight runs the checks of a draft without sealing or storing it. Its
+// only writes are an activity row (no value, no fingerprint) and the rate
+// limiter's state.
+func (a *API) preflight(w http.ResponseWriter, r *http.Request) {
+	d, ok := a.decodeDraft(w, r)
+	if !ok {
+		return
+	}
+	defer d.zero()
+	ctx := r.Context()
+	keys := make([]map[string]any, len(d.items))
+	for i, it := range d.items {
+		keys[i] = map[string]any{"key": it.Key, "op": it.Op}
+	}
+	record := func(outcome string, failed []string) error {
+		return httpx.Record(r, a.DB, "cr.preflight", "vault", d.v.ID.String(), &d.v.ClusterID, map[string]any{
+			"mount": d.items[0].Mount, "path": d.items[0].Path, "keys": keys, "outcome": outcome, "failed": failed})
+	}
+	now := a.now()
+	if !a.allowPreview(d.sub.Principal.ID, now) {
+		d.zero()
+		if err := record("rate_limited", []string{}); err != nil {
+			httpx.Internal(w, r, a.Log, err)
+			return
+		}
+		w.Header().Set("Retry-After", fmt.Sprintf("%d", int(previewEvery.Seconds())))
+		httpx.JSON(w, http.StatusTooManyRequests, map[string]any{
+			"error": "Too many checks in a short time; try again in a moment", "code": "rate_limited"})
+		return
+	}
+	pf, err := a.runChecks(ctx, d.sub, d.v, d.items, now)
+	d.zero()
+	if errors.Is(err, errVaultUnreachable) {
+		a.vaultUnreachable(w, d.v, err)
 		return
 	}
 	if err != nil {
 		httpx.Internal(w, r, a.Log, err)
 		return
 	}
-	if err := CheckOpen(sub, v.Labels); err != nil {
-		httpx.Forbidden(w, err.Error())
+	outcome := "ok"
+	if !pf.OK {
+		outcome = "blocked"
+	}
+	if err := record(outcome, pf.failed()); err != nil {
+		httpx.Internal(w, r, a.Log, err)
 		return
 	}
-	if v.Status != "configured" {
-		httpx.Error(w, http.StatusConflict, "this vault is not configured")
+	httpx.JSON(w, http.StatusOK, pf)
+}
+
+func (a *API) create(w http.ResponseWriter, r *http.Request) {
+	d, ok := a.decodeDraft(w, r)
+	if !ok {
 		return
 	}
-	fields := ValidateItems(items, v.Mounts)
-	if msg := ValidateJustification(in.Justification); msg != "" {
-		fields["justification"] = msg
-	}
-	if len(fields) > 0 {
-		httpx.FieldErrors(w, "invalid change request", fields)
-		return
-	}
-	if _, err := Plan(items); err != nil {
-		httpx.FieldErrors(w, "invalid change request", map[string]string{"items": err.Error()})
-		return
-	}
+	defer d.zero()
+	sub, in, items, v := d.sub, d.in, d.items, d.v
+	ctx := r.Context()
 
 	mount, secretPath := items[0].Mount, items[0].Path
 	lockedOn := func(id *uuid.UUID) {
@@ -236,11 +354,19 @@ func (a *API) create(w http.ResponseWriter, r *http.Request) {
 		}
 		httpx.JSON(w, http.StatusConflict, body)
 	}
-	if id, err := openRequestOnPath(ctx, a.DB, v.ID, mount, secretPath); err != nil {
+	// The same checks as preflight, before anything is sealed.
+	now := a.now()
+	pf, err := a.runChecks(ctx, sub, v, items, now)
+	if errors.Is(err, errVaultUnreachable) {
+		a.vaultUnreachable(w, v, err)
+		return
+	}
+	if err != nil {
 		httpx.Internal(w, r, a.Log, err)
 		return
-	} else if id != nil {
-		lockedOn(id)
+	}
+	if rf := submitRefusal(pf, in.ProductionConfirmed, in.ReuseAcknowledged); rf != nil {
+		httpx.JSON(w, rf.status, rf.body)
 		return
 	}
 
@@ -265,12 +391,12 @@ func (a *API) create(w http.ResponseWriter, r *http.Request) {
 		sealed[i].fp = a.HMAC.Fingerprint(items[i].Value)
 		secrets.Zero(items[i].Value)
 	}
-	now := a.now()
 	actor := sub.Principal.ID
 	err = store.Tx(ctx, a.DB, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `INSERT INTO change_requests (id, vault_id, maker_principal_id, justification, status, expires_at, created_at, mount, path, base_version)
-			VALUES ($1, $2, $3, $4, 'pending', $5, $6, $7, $8, $9)`, crID, v.ID, actor, strings.TrimSpace(in.Justification), now.Add(a.ttl()), now,
-			mount, secretPath, items[0].BaseVersion); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO change_requests (id, vault_id, maker_principal_id, justification, status, expires_at, created_at,
+			mount, path, base_version, production_confirmed)
+			VALUES ($1, $2, $3, $4, 'pending', $5, $6, $7, $8, $9, $10)`, crID, v.ID, actor, strings.TrimSpace(in.Justification), pf.ExpiresAt, now,
+			mount, secretPath, items[0].BaseVersion, in.ProductionConfirmed); err != nil {
 			return err
 		}
 		ops := make([]map[string]any, len(items))

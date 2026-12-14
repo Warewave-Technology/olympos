@@ -29,6 +29,7 @@ func eligibleNames(l []approvals.Approver) []string {
 // the principal is in the list.
 func TestEligibleApproversMatchesApprove(t *testing.T) {
 	e := newEnv(t)
+	e.dropStandby()
 	ctx := context.Background()
 	maker := e.Principal("ada", "Member", "vault-maker", "vault-approver")
 	approverProd := e.Principal("amy", "Member", "vault-approver@env=prod")
@@ -83,6 +84,7 @@ func TestEligibleApproversMatchesApprove(t *testing.T) {
 
 func TestNoEligibleApprovers(t *testing.T) {
 	e := newEnv(t)
+	e.dropStandby()
 	maker := e.Principal("ada", "Member", "vault-maker", "vault-approver")
 	e.Principal("dan", "Member", "vault-approver@env=dev")
 	got, err := approvals.EligibleApprovers(context.Background(), e.DB, maker, map[string]string{"env": "prod"},

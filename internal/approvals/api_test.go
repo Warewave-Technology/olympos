@@ -5,6 +5,7 @@ package approvals_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"sync"
@@ -64,14 +65,54 @@ func (f *fakeApplier) Apply(_ context.Context, _ uuid.UUID, writes []approvals.W
 	return out, nil
 }
 
+// fakeInspector serves KV metadata: every path is at v3 (the base the
+// helpers use) unless set, and unreachable fails every read.
+type fakeInspector struct {
+	mu          sync.Mutex
+	current     map[string]int // mount+path → current version; 0 = the path does not exist
+	unreachable bool
+	calls       int32
+}
+
+func (f *fakeInspector) KVMetadata(_ context.Context, _ uuid.UUID, mount, path string) (*approvals.KVMeta, error) {
+	atomic.AddInt32(&f.calls, 1)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.unreachable {
+		return nil, errors.New("dial tcp 10.0.0.1:8200: connect: connection refused")
+	}
+	v, ok := f.current[mount+path]
+	if !ok {
+		v = 3
+	}
+	if v == 0 {
+		return nil, nil
+	}
+	return &approvals.KVMeta{Current: v, Versions: map[int]approvals.KVVersion{}}, nil
+}
+
+func (f *fakeInspector) set(mount, path string, v int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.current[mount+path] = v
+}
+
+func (f *fakeInspector) setUnreachable(u bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.unreachable = u
+}
+
 type env struct {
 	*apitest.Env
-	api     *approvals.API
-	applier *fakeApplier
-	prod    uuid.UUID // vault in cluster env=prod
-	dev     uuid.UUID // vault in cluster env=dev
-	now     time.Time
-	bodies  []string
+	api       *approvals.API
+	applier   *fakeApplier
+	inspector *fakeInspector
+	prod      uuid.UUID // vault in cluster env=prod
+	dev       uuid.UUID // vault in cluster env=dev
+	standby   uuid.UUID // a vault-approver on every cluster, so requests can be sent
+	now       time.Time
+	bodies    []string
 }
 
 func seedVault(t *testing.T, db *store.DB, name string, labels map[string]string) uuid.UUID {
@@ -97,15 +138,25 @@ func seedVault(t *testing.T, db *store.DB, name string, labels map[string]string
 }
 
 func newEnv(t *testing.T) *env {
-	e := &env{applier: &fakeApplier{}, now: time.Now()}
+	e := &env{applier: &fakeApplier{}, inspector: &fakeInspector{current: map[string]int{}}, now: time.Now()}
 	e.Env = apitest.New(t, apitest.Options{Modules: func(ae *apitest.Env) []server.Module {
 		e.api = &approvals.API{DB: ae.DB, Log: ae.Log, Envelope: ae.Envelope, HMAC: ae.HMAC, Applier: e.applier,
-			Now: func() time.Time { return e.now }}
+			Inspector: e.inspector, Now: func() time.Time { return e.now }}
 		return []server.Module{e.api}
 	}})
 	e.prod = seedVault(t, e.DB, "prod-1", map[string]string{"env": "prod"})
 	e.dev = seedVault(t, e.DB, "dev-1", map[string]string{"env": "dev"})
+	e.standby = e.Principal("standby", "Member", "vault-approver").ID
 	return e
+}
+
+// dropStandby revokes the standby approver's grants, for tests that count
+// eligible approvers themselves.
+func (e *env) dropStandby() {
+	e.T.Helper()
+	if _, err := e.DB.Exec(context.Background(), `UPDATE grants SET revoked_at = now() WHERE principal_id = $1`, e.standby); err != nil {
+		e.T.Fatal(err)
+	}
 }
 
 func (e *env) do(c *apitest.Client, method, path string, body any, out any) int {
@@ -123,8 +174,11 @@ func (e *env) do(c *apitest.Client, method, path string, body any, out any) int 
 func (e *env) open(c *apitest.Client, vault uuid.UUID) approvals.ChangeRequest {
 	e.T.Helper()
 	var cr approvals.ChangeRequest
+	// Confirmed and acknowledged: the helper opens a request on any vault,
+	// and tests reopen the same values on the same path.
 	code := e.do(c, "POST", "/api/v1/change-requests", map[string]any{
 		"vault_id": vault, "justification": "Rotate the database password (INC-42)",
+		"production_confirmed": true, "reuse_acknowledged": true,
 		"items": []map[string]any{
 			{"mount": "secret/", "path": "app/db", "key": "PASSWORD", "op": "replace", "base_version": 3, "value": canaryA},
 			{"mount": "secret/", "path": "app/db", "key": "API_KEY", "op": "create", "base_version": 3, "value": canaryB},
@@ -637,7 +691,7 @@ func TestUnknownOutcomeIsReconciled(t *testing.T) {
 func (e *env) post(c *apitest.Client, vault uuid.UUID, items []map[string]any, out any) int {
 	e.T.Helper()
 	return e.do(c, "POST", "/api/v1/change-requests", map[string]any{
-		"vault_id": vault, "justification": "Rotate the database password (INC-42)", "items": items}, out)
+		"vault_id": vault, "justification": "Rotate the database password (INC-42)", "production_confirmed": true, "items": items}, out)
 }
 
 func dataItem(path string) []map[string]any {
@@ -716,7 +770,7 @@ func TestConcurrentCreateOnePathOneWins(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			code, raw := maker.Raw("POST", "/api/v1/change-requests", map[string]any{
-				"vault_id": e.prod, "justification": "Rotate the database password (INC-42)", "items": dataItem("app/db")})
+				"vault_id": e.prod, "justification": "Rotate the database password (INC-42)", "production_confirmed": true, "items": dataItem("app/db")})
 			codes[i] = code
 			_ = json.Unmarshal([]byte(raw), &bodies[i])
 		}(i)
@@ -769,7 +823,7 @@ func TestRequestCarriesPathAndEnvironment(t *testing.T) {
 	e := newEnv(t)
 	maker := e.Login(e.Principal("ada", "Member", "vault-maker"))
 	cr := e.open(maker, e.prod)
-	if cr.Mount != "secret/" || cr.Path != "app/db" || cr.Environment.Label != "Production" || !cr.Environment.TreatedAsProduction || cr.ProductionConfirmed {
+	if cr.Mount != "secret/" || cr.Path != "app/db" || cr.Environment.Label != "Production" || !cr.Environment.TreatedAsProduction || !cr.ProductionConfirmed {
 		t.Fatalf("view: %q %q %+v %v", cr.Mount, cr.Path, cr.Environment, cr.ProductionConfirmed)
 	}
 	var base int
