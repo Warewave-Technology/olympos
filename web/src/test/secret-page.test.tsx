@@ -116,6 +116,12 @@ describe('a secret · keys and versions', () => {
     expect(window.location.search).not.toMatch(/step|edit/);
   });
 
+  it('a mount without its trailing slash opens the same secret', async () => {
+    await renderApp(`/vaults/${prod.id}/secret?mount=kv&path=${encodeURIComponent(ci.path)}`);
+    expect(await screen.findByRole('heading', { level: 1, name: `kv/${ci.path}` }, T)).toBeInTheDocument();
+    expect(await screen.findByRole('table', { name: 'Keys' }, T)).toBeInTheDocument();
+  });
+
   it('a path the API answers 404 for is explained, with a link back to the vault and no edit button', async () => {
     await renderApp(url({ mount: 'kv/', path: 'erp/gone' }));
     expect(await screen.findByText(`This secret is not in the index of ${where}. It may have been deleted, or the index is older than it.`, { exact: false }, T)).toBeInTheDocument();

@@ -5,6 +5,12 @@ import type { Vault } from '../api/types';
 import { userLabels } from '../lib/labels';
 import { Badge, Chip } from './kit';
 
+/** A KV mount as the API writes it, `kv/`: a URL may carry `kv` or `/kv/` (the server reads them the same way). */
+export function normalizeMount(m: string | undefined): string {
+  const t = (m ?? '').trim().replace(/^\/+|\/+$/g, '');
+  return t ? `${t}/` : '';
+}
+
 export function providerName(p: string | undefined): string {
   return p === 'openbao' ? 'OpenBao' : 'HashiCorp Vault';
 }

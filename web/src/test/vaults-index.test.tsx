@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { cleanup, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderApp } from './renderApp';
 
@@ -63,6 +63,16 @@ describe('the vaults index', () => {
     expect(mark?.textContent).toBe('pay');
     expect(items[0].querySelector('.path')?.textContent).toMatch(/payments$/);
     expect(items[0]).toHaveTextContent(/ › .* · \d+ keys/);
+  });
+
+  it('the search box follows q when the URL changes from outside', async () => {
+    window.history.pushState({}, '', '/vaults?q=billing');
+    await renderApp('/vaults?q=pay');
+    const box = await screen.findByRole('searchbox', { name: 'Find a secret path or key in all vaults' }, T);
+    expect(box).toHaveValue('pay');
+    act(() => window.history.back());
+    await waitFor(() => expect(new URLSearchParams(window.location.search).get('q')).toBe('billing'), T);
+    await waitFor(() => expect(box).toHaveValue('billing'), T);
   });
 
   it('/ focuses the search', async () => {

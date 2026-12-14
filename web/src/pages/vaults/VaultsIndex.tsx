@@ -65,6 +65,11 @@ export function VaultsIndex() {
     if (dq !== q) setQ(dq);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dq]);
+  // q changed from outside (back, a shared link): the box shows it
+  useEffect(() => {
+    if (q !== dq) setTerm(q);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [q]);
   const searchRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

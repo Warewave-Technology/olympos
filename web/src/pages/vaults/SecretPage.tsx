@@ -15,6 +15,7 @@ import { secretRoute } from '../../router';
 import { EnvBadge } from '../../ui/EnvBadge';
 import { EmptyState, ErrorState, Loading } from '../../ui/kit';
 import { crLabel } from '../../ui/status';
+import { normalizeMount } from '../../ui/vault';
 import { writerLabel } from '../../ui/writer';
 import { DestroyVersionsDialog } from '../VaultDialogs';
 import { holdsWork, validPath, type DraftRow } from './draft';
@@ -51,7 +52,8 @@ export function SecretPage() {
     );
   }
   const vault = vaultQ.data!;
-  const mount = search.mount ?? '';
+  // the URL may name a mount without its trailing slash (kv): the page reads it as the API writes it (kv/)
+  const mount = normalizeMount(search.mount);
   if (search.new && mount) return <NewSecret vault={vault} mount={mount} />;
   if (!mount || !search.path) {
     return (

@@ -2,7 +2,7 @@
 // page live in the URL with the API's own names; Requests lists the vault's change requests; Connection explains a
 // vault that is not configured, and only admins get Configure.
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import * as db from '../mocks/db';
 import { renderApp } from './renderApp';
@@ -97,6 +97,24 @@ describe('a vault · Secrets', () => {
     const v = new URLSearchParams(window.location.search).get('changed_before')!;
     expect(v).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/);
     expect(Math.abs(Date.parse(v) - (Date.now() - 180 * 86400_000))).toBeLessThan(60_000);
+  });
+
+  it('the text filter follows q when the URL changes from outside', async () => {
+    window.history.pushState({}, '', `/vaults/${prod.id}?q=erp`);
+    await renderApp(`/vaults/${prod.id}?q=ci`);
+    const box = await screen.findByRole('searchbox', { name: 'Filter secrets' }, T);
+    expect(box).toHaveValue('ci');
+    act(() => window.history.back());
+    await waitFor(() => expect(new URLSearchParams(window.location.search).get('q')).toBe('erp'), T);
+    await waitFor(() => expect(box).toHaveValue('erp'), T);
+  });
+
+  it('a mount without its trailing slash selects that mount, and New secret uses it', async () => {
+    localStorage.setItem('olympos.mock.role', 'maker');
+    await renderApp(`/vaults/${prod.id}?mount=kv`);
+    await screen.findByRole('table', { name: 'Secrets' }, T);
+    expect(screen.getByRole('combobox', { name: 'Mount' })).toHaveTextContent('kv/');
+    expect((await screen.findByRole('link', { name: 'New secret' }, T)).getAttribute('href')).toBe(`/vaults/${prod.id}/secret?mount=kv%2F&new=1`);
   });
 
   it('New secret is for vault-makers only', async () => {

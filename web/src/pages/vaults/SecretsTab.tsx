@@ -9,14 +9,16 @@ import type { SecretRow, SecretsPage, Vault } from '../../api/types';
 import { useCan } from '../../auth/me';
 import { date, dateTime } from '../../lib/format';
 import { vaultRoute } from '../../router';
-import { DataTable, useDebounced, type Column } from '../../ui/DataTable';
+import { DataTable, type Column } from '../../ui/DataTable';
 import { IconChevronDown } from '../../ui/icons';
 import { Badge, EmptyState } from '../../ui/kit';
 import { Select, type SelectOption } from '../../ui/Select';
 import { SpaLink } from '../../ui/SpaLink';
 import { crLabel } from '../../ui/status';
 import { TABLE_SIZES, useSetSearch, useTableUrlState } from '../../ui/tableState';
+import { normalizeMount } from '../../ui/vault';
 import { writerLabel } from '../../ui/writer';
+import { UrlFilterInput } from './KeysTable';
 import { RequestLink, useVaultRequests } from './RequestsTab';
 
 const DEFAULTS = { sort: 'changed', dir: 'desc' as const, size: 25 };
@@ -83,7 +85,9 @@ export function SecretsTab({ vault }: { vault: Vault }) {
   const v1 = vault.kv_mounts.filter((m) => m.version === 1);
   const [now] = useState(() => Date.now());
 
-  const filters = { q: search.q, mount: search.mount, folder: search.folder, status: search.status, changed_after: search.changed_after, changed_before: search.changed_before };
+  // the URL may name a mount without its trailing slash (kv): the list and the Mount filter read it as kv/
+  const mount = normalizeMount(search.mount) || undefined;
+  const filters = { q: search.q, mount, folder: search.folder, status: search.status, changed_after: search.changed_after, changed_before: search.changed_before };
   const filtered = Object.values(filters).some(Boolean);
   const params = { ...filters, sort: t.sort, order: t.dir, page: t.page + 1, per_page: t.size };
   const q = useQuery({
@@ -94,14 +98,6 @@ export function SecretsTab({ vault }: { vault: Vault }) {
   const data = q.data;
   /** A filter change starts again at the first page. */
   const setFilter = (patch: Record<string, string | undefined>) => set({ ...patch, page: undefined });
-
-  // The text filter writes q once typing pauses.
-  const [term, setTerm] = useState(search.q ?? '');
-  const dq = useDebounced(term.trim(), 250);
-  useEffect(() => {
-    if (dq !== (search.q ?? '')) setFilter({ q: dq || undefined });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dq]);
 
   // A waiting secret names its request by number once the vault's requests are loaded.
   const requests = useVaultRequests(vault.id).data?.items;
@@ -172,31 +168,16 @@ export function SecretsTab({ vault }: { vault: Vault }) {
   };
   const toggleStatus = (s: 'waiting' | 'drift') => setFilter({ status: search.status === s ? undefined : s });
 
-  const newMount = search.mount && v2.some((m) => m.path === search.mount) ? search.mount : v2[0]?.path;
+  const newMount = mount && v2.some((m) => m.path === mount) ? mount : v2[0]?.path;
   const defaultSort = t.sort === DEFAULTS.sort && t.dir === DEFAULTS.dir;
 
   return (
     <>
       <section className="card">
         <div className="dt-bar">
-          <input
-            type="search"
-            className="in"
-            placeholder="Filter by path or key name"
-            aria-label="Filter secrets"
-            value={term}
-            onChange={(e) => setTerm(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape' && term) {
-                e.preventDefault();
-                setTerm('');
-              }
-            }}
-            autoComplete="off"
-            spellCheck={false}
-            style={{ width: 300, maxWidth: '100%' }}
-          />
-          <Select size="sm" inline prefix="Mount" aria-label="Mount" className={search.mount ? 'act' : undefined} value={search.mount ?? ''} options={mountOptions} onChange={(m) => setFilter({ mount: m || undefined, folder: undefined })} />
+          {/* writes q once typing pauses, and follows q when it changes from outside (back, a shared link) */}
+          <UrlFilterInput value={search.q ?? ''} onChange={(v) => setFilter({ q: v || undefined })} placeholder="Filter by path or key name" label="Filter secrets" width={300} />
+          <Select size="sm" inline prefix="Mount" aria-label="Mount" className={mount ? 'act' : undefined} value={mount ?? ''} options={mountOptions} onChange={(m) => setFilter({ mount: m || undefined, folder: undefined })} />
           <Select size="sm" inline prefix="Folder" aria-label="Folder" className={search.folder ? 'act' : undefined} searchable={folderOptions.length > 12} searchLabel="Find a folder" value={search.folder ?? ''} options={folderOptions} onChange={(f) => setFilter({ folder: f || undefined })} />
           <Select size="sm" inline prefix="Status" aria-label="Status" className={search.status ? 'act' : undefined} value={search.status ?? ''} options={STATUS_OPTIONS} onChange={(s) => setFilter({ status: s || undefined })} />
           <Select<Changed> size="sm" inline prefix="Changed" aria-label="Changed" className={changed !== 'any' ? 'act' : undefined} value={changed} options={changedOptions} onChange={setChanged} />
