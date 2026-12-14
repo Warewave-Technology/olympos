@@ -167,4 +167,32 @@ describe('a vault · Connection', () => {
     await user.click(btn);
     expect(await screen.findByRole('dialog', {}, T)).toBeInTheDocument();
   });
+
+  it('opened without ?tab=, the configure dialog stays open on Configured until the admin closes it', async () => {
+    // configuring flips the vault's default tab from Connection to Secrets: the dialog must not go with the tab
+    const before = structuredClone(unconfigured);
+    const secretsBefore = db.secrets[unconfigured.id];
+    try {
+      const user = userEvent.setup();
+      await renderApp(`/vaults/${unconfigured.id}`);
+      expect(window.location.search).not.toContain('tab=');
+      await user.click(await screen.findByRole('button', { name: 'Configure' }, T));
+      const dlg = await screen.findByRole('dialog', {}, T);
+      await user.type(within(dlg).getByLabelText(/^Root token/), 'hvs.lab-test-token');
+      await user.click(within(dlg).getByRole('button', { name: 'List KV mounts' }));
+      await within(dlg).findByText('kv/', {}, T);
+      await user.click(within(dlg).getByRole('button', { name: 'Configure' }));
+      expect(await within(dlg).findByText('Configured', {}, T)).toBeInTheDocument();
+      // the vault is configured now and the page shows its Secrets tab behind the dialog
+      await waitFor(() => expect(screen.getByRole('link', { name: /^Secrets · / })).toHaveAttribute('aria-current', 'page'), T);
+      expect(screen.getByRole('dialog')).toBe(dlg);
+      expect(within(dlg).getByText('Configured')).toBeInTheDocument();
+      await user.click(within(dlg).getByRole('button', { name: 'Done' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull(), T);
+    } finally {
+      for (const k of Object.keys(unconfigured) as (keyof typeof unconfigured)[]) delete unconfigured[k];
+      Object.assign(unconfigured, before);
+      db.secrets[unconfigured.id] = secretsBefore;
+    }
+  });
 });

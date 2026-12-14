@@ -1,5 +1,6 @@
 // One vault (docs/design/vaults-v2-browse.html): Vaults / cluster › ns › vault, the name with its environment and
 // provider, when it was indexed, and three tabs: Secrets · N, Requests · N and Connection.
+import { useState } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, api } from '../../api/client';
@@ -10,6 +11,7 @@ import { VAULT_TABS, vaultRoute } from '../../router';
 import { EnvBadge } from '../../ui/EnvBadge';
 import { Badge, EmptyState, ErrorState, Loading, useToast } from '../../ui/kit';
 import { providerName } from '../../ui/vault';
+import { VaultConfigureDialog } from '../VaultDialogs';
 import { ConnectionTab } from './ConnectionTab';
 import { RequestsTab } from './RequestsTab';
 import { SecretsTab } from './SecretsTab';
@@ -22,6 +24,9 @@ export function VaultPage() {
   const { vaultId } = vaultRoute.useParams();
   const search = vaultRoute.useSearch();
   const vaultQ = useQuery({ queryKey: vaultKey(vaultId), queryFn: () => api.get<Vault>(`/vaults/${encodeURIComponent(vaultId)}`) });
+  // Here, not in the Connection tab: a successful Configure makes Secrets the default tab, and the dialog stays open
+  // on its Configured note until the admin closes it.
+  const [configuring, setConfiguring] = useState(false);
 
   if (vaultQ.isPending) return <Loading label="Loading the vault…" />;
   // a failed background refetch keeps the page on the data it has
@@ -72,7 +77,8 @@ export function VaultPage() {
           </section>
         ))}
       {tab === 'requests' && <RequestsTab vault={v} />}
-      {tab === 'connection' && <ConnectionTab vault={v} />}
+      {tab === 'connection' && <ConnectionTab vault={v} onConfigure={() => setConfiguring(true)} />}
+      {configuring && <VaultConfigureDialog open onClose={() => setConfiguring(false)} vault={v} />}
     </>
   );
 }
