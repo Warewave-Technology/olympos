@@ -87,7 +87,8 @@ first release); renumbering is not needed. Rules:
   database that already ran it never runs it again, so an edit reaches only new installs, and the two drift
   apart (a lab server once failed to start this way). Fix a merged migration with a new one. The same
   script fails when a file that exists on the base branch changed, or when a file of the latest `v*` tag
-  is not byte-identical on `HEAD`. The one exception is the `Down` section of a migration that is in no
+  that `HEAD` contains (the latest release of the branch's line: a maintenance branch such as `release/v0.7.x`
+  does not contain main's newer releases) is not byte-identical on `HEAD`. The one exception is the `Down` section of a migration that is in no
   release yet: `Down` is read from the binary when it runs, so every database gets the new one, and the
   script allows a change that leaves the `Up` section byte-identical.
 - Every file has `-- +goose Up` and `-- +goose Down`. `Down` exists for development; production never
