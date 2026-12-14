@@ -157,6 +157,22 @@ release goes through an independent security review and v0.8.0-rc.1 is tested in
 - The `cr.opened` activity row and the request's `opened` event record whether the maker confirmed a production
   change and the environment's label (finding 8); before, only a column that a down migration drops kept it.
 
+### Security
+- The independent security review of v0.7.2-rc.1 and the resolution of each of its five findings:
+  [docs/security-review-v0.7.2.md](docs/security-review-v0.7.2.md). All five are fixed in v0.7.2-rc.2:
+  - as in the backup, a Keeper path that lies inside the node of a live replicated table or database on the
+    target's Keeper (for example `/clickhouse/tables/live/replicas/x`) is refused, as one that exists is: the
+    restored object would have been one more, dead, replica of that live object (finding 1, Medium);
+  - a path that names `{database}`, `{table}` or `{uuid}` is refused on a target that defines a macro of that
+    name, which ClickHouse would put there instead (finding 2);
+  - a restore that runs several `RESTORE` statements checks the databases and Keeper paths of each later one again
+    right before it, and when that check refuses, a database that appeared meanwhile keeps what is in it
+    (finding 3);
+  - a `Replicated` database whose path holds macros or `{uuid}` is restored as in the backup and passes the checks
+    after the `RESTORE`; a database with a `{uuid}` path that kept the backup's UUID fails it (finding 4);
+  - next to the source, with a `Replicated` database in the backup, an existing database that is not `Atomic` is
+    not restored into (finding 5).
+
 ### Upgrade notes
 - Migration 00047 adds `fingerprint_version` to `change_items`. Rows written before it are version 1 and keep
   their fingerprint until a submitted value equals one; that row then gets the bound form. New ones are
