@@ -1325,16 +1325,58 @@ a.path-link {
   border-color: var(--accent-strong);
   box-shadow: 0 0 0 2px var(--warn-bg);
 }
-.vin input {
+.vin-field {
+  position: relative;
   flex: 1;
   min-width: 0;
+  display: flex;
+}
+.vin textarea {
+  flex: 1;
+  min-width: 0;
+  resize: none;
   font-family: var(--font-mono);
   font-size: 13px;
+  line-height: 1.5;
   color: var(--fg);
   background: none;
   border: 0;
   outline: none;
-  padding: 8px 0;
+  padding: 9px 0;
+  white-space: pre;
+  overflow: auto;
+}
+/* hidden values: the browser draws discs; without -webkit-text-security a summary covers the transparent text */
+.vin textarea.masked {
+  -webkit-text-security: disc;
+}
+.vin textarea.masked-cover {
+  color: transparent;
+  caret-color: var(--fg);
+}
+.vin textarea.masked-cover::selection {
+  background: transparent;
+}
+.vin-summary {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  pointer-events: none;
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+.krow input.in {
+  width: 100%;
+}
+.draft-note {
+  margin-top: -12px;
+}
+.draft-sub {
+  margin-top: 4px;
+}
+.draft-sum {
+  font-size: 13px;
 }
 .vin .btn.sm {
   min-height: 30px;

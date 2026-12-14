@@ -2,8 +2,9 @@
 // with Replace and Remove, new keys, and the sticky bar with Discard and Review. Changed rows are pinned above the
 // unchanged keys on every page; the unchanged keys are filtered, sorted and paged with their state in the URL (k_).
 // The rows, values included, live in the React state of the secret page (rows / setRows): never in the URL, storage,
-// the query cache or a log. Value inputs are password fields that browsers and password managers do not save.
-import { useId, useState, type Dispatch, type SetStateAction } from 'react';
+// the query cache or a log. Value fields are masked, uncontrolled textareas (multi-line values keep their line breaks):
+// React never writes the value into a DOM attribute or text node, and browsers and password managers do not save it.
+import { useId, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import type { Environment, Vault } from '../../api/types';
 import { secretRoute } from '../../router';
 import { Badge, EmptyState } from '../../ui/kit';
@@ -11,7 +12,7 @@ import { EnvBadge, envTone } from '../../ui/EnvBadge';
 import { CheckIcon, IconChevronDown, IconEye, IconEyeOff } from '../../ui/icons';
 import { Select } from '../../ui/Select';
 import { TABLE_SIZES, useSetSearch, useTableUrlState } from '../../ui/tableState';
-import { blocks, changed, draftChecks, othersOf, validPath, type Check, type DraftRow } from './draft';
+import { blocks, changed, draftChecks, othersOf, sameRow, validPath, type Check, type DraftRow } from './draft';
 import { UrlFilterInput } from './KeysTable';
 import { ProviderBadge, vaultWhere } from './VaultPage';
 
@@ -23,8 +24,10 @@ export interface DraftEditorProps {
   path: string;
   /** Given for a new secret: the path is typed in the target strip. */
   onPathChange?: (path: string) => void;
-  /** The version the draft is based on (0 for a new secret). */
+  /** The version the draft is based on (0 for a new secret), fixed when the draft started. */
   base: number;
+  /** The secret's current version now, when it moved past `base` after the draft started. */
+  moved?: number;
   /** The keys of the secret at the base version. */
   keys: string[];
   rows: DraftRow[];
@@ -43,7 +46,7 @@ const changes = (n: number) => (n === 1 ? '1 change' : `${n} changes`);
 let lastId = 0;
 const newRow = (key: string, op: DraftRow['op']): DraftRow => ({ id: ++lastId, key, op, value: '', confirm: '', keepNewline: false });
 
-export function DraftEditor({ vault, environment, mount, path, onPathChange, base, keys, rows, setRows, onDiscard, onReview }: DraftEditorProps) {
+export function DraftEditor({ vault, environment, mount, path, onPathChange, base, moved, keys, rows, setRows, onDiscard, onReview }: DraftEditorProps) {
   const search = secretRoute.useSearch();
   const set = useSetSearch();
   const t = useTableUrlState('k_', DEFAULTS);
@@ -74,8 +77,8 @@ export function DraftEditor({ vault, environment, mount, path, onPathChange, bas
     setFresh(r.id!);
     setRows((rs) => [...rs, r]);
   };
-  const update = (row: DraftRow, patch: Partial<DraftRow>) => setRows((rs) => rs.map((r) => (r === row ? { ...r, ...patch } : r)));
-  const undo = (row: DraftRow) => setRows((rs) => rs.filter((r) => r !== row));
+  const update = (row: DraftRow, patch: Partial<DraftRow>) => setRows((rs) => rs.map((r) => (sameRow(r, row) ? { ...r, ...patch } : r)));
+  const undo = (row: DraftRow) => setRows((rs) => rs.filter((r) => !sameRow(r, row)));
 
   return (
     <>
@@ -116,8 +119,13 @@ export function DraftEditor({ vault, environment, mount, path, onPathChange, bas
         </Badge>
       </div>
       {isNew && path.trim() !== '' && !goodPath && (
-        <div className="field-error" id="draft-path-err" style={{ marginTop: -12 }}>
+        <div className="field-error draft-note" id="draft-path-err">
           Letters, digits, . _ and - between slashes, at most 512 characters, no empty, . or .. parts
+        </div>
+      )}
+      {moved !== undefined && (
+        <div className="field-error draft-note" role="status">
+          {`This secret is now at v${moved}. Your draft started from v${base}, so the review will refuse it: discard it and start again from v${moved}.`}
         </div>
       )}
 
@@ -125,7 +133,7 @@ export function DraftEditor({ vault, environment, mount, path, onPathChange, bas
         <div className="draft-head">
           <div>
             <h2>{title}</h2>
-            <div className="muted small" style={{ marginTop: 4 }}>
+            <div className="muted small draft-sub">
               Every change below goes into one request and is written as one version (all or nothing).
             </div>
           </div>
@@ -204,7 +212,7 @@ export function DraftEditor({ vault, environment, mount, path, onPathChange, bas
         )}
 
         <div className="draft-bar">
-          <span style={{ fontSize: 13 }}>
+          <span className="draft-sum">
             <b className="strong">{changes(n)}</b>{' '}
             <span className="muted">{`· ${count('create')} added · ${count('replace')} replaced · ${count('delete')} removed · values stay in this browser until you send`}</span>
           </span>
@@ -273,7 +281,7 @@ function ChangeRow({ row, others, focus, onChange, onUndo }: { row: DraftRow; ot
       </span>
       {op === 'create' ? (
         <div>
-          <input className="in mono" aria-label="New key name" value={row.key} onChange={(e) => onChange({ key: e.target.value })} autoFocus={focus} autoComplete="off" spellCheck={false} style={{ width: '100%' }} />
+          <input className="in mono" aria-label="New key name" value={row.key} onChange={(e) => onChange({ key: e.target.value })} autoFocus={focus} autoComplete="off" spellCheck={false} />
           <Checks checks={keyCheck} />
         </div>
       ) : (
@@ -284,8 +292,8 @@ function ChangeRow({ row, others, focus, onChange, onUndo }: { row: DraftRow; ot
       ) : (
         <div>
           <div className="vpair">
-            <ValueInput label="New value" name={`New value of ${name}`} value={row.value} onChange={(value) => onChange({ value })} focus={focus && op === 'replace'} />
-            <ValueInput label="Confirm" name={`Confirm ${name}`} value={row.confirm} onChange={(confirm) => onChange({ confirm })} />
+            <ValueInput label="New value" name={`New value of ${name}`} initial={row.value} onChange={(value) => onChange({ value })} focus={focus && op === 'replace'} />
+            <ValueInput label="Confirm" name={`Confirm ${name}`} initial={row.confirm} onChange={(confirm) => onChange({ confirm })} />
           </div>
           <Checks checks={checks.filter((c) => c.id !== 'key')} keep={row.keepNewline} onKeep={() => onChange({ keepNewline: !row.keepNewline })} />
         </div>
@@ -321,32 +329,61 @@ function Checks({ checks, keep, onKeep }: { checks: Check[]; keep?: boolean; onK
   );
 }
 
-/** A value typed in a password field with a show/hide toggle; no name, so no form ever carries it. */
-function ValueInput({ label, name, value, onChange, focus }: { label: string; name: string; value: string; onChange: (v: string) => void; focus?: boolean }) {
+/** The browser masks a textarea itself (-webkit-text-security); else a summary covers a transparent text. */
+const textSecurity = typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('-webkit-text-security', 'disc');
+const lineCount = (v: string) => v.split('\n').length;
+
+/**
+ * A value in a masked, uncontrolled textarea with a show/hide toggle. Uncontrolled: React never writes the value into
+ * the DOM (no value attribute, no text node); the browser holds it in the field and onInput hands it to the draft.
+ * `initial` restores it once when the field mounts again (back from the review), through the value property only.
+ * No name and no form, autocomplete off and the password-manager opt-outs, so nothing offers to save it.
+ */
+function ValueInput({ label, name, initial, onChange, focus }: { label: string; name: string; initial: string; onChange: (v: string) => void; focus?: boolean }) {
   const [show, setShow] = useState(false);
+  const [stats, setStats] = useState(() => ({ lines: lineCount(initial), chars: Array.from(initial).length }));
+  const ref = useRef<HTMLTextAreaElement>(null);
   const id = useId();
+  useLayoutEffect(() => {
+    if (ref.current && initial) ref.current.value = initial;
+    // once, on mount: later values come from the field itself
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const masked = !show;
   return (
     <div>
       <label className="lbl" htmlFor={id}>
         {label}
       </label>
       <div className="vin">
-        <input
-          id={id}
-          type={show ? 'text' : 'password'}
-          className="mono"
-          aria-label={name}
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          autoComplete="new-password"
-          data-1p-ignore=""
-          data-lpignore="true"
-          spellCheck={false}
-          autoCapitalize="off"
-          autoCorrect="off"
-          autoFocus={focus}
-        />
-        <button type="button" className="btn sm" aria-label={show ? 'Hide value' : 'Show value'} onClick={() => setShow((s) => !s)}>
+        <span className="vin-field">
+          <textarea
+            ref={ref}
+            id={id}
+            className={`mono${masked ? ' masked' : ''}${masked && !textSecurity ? ' masked-cover' : ''}`}
+            aria-label={name}
+            rows={Math.min(stats.lines, 12)}
+            wrap="off"
+            onInput={(e) => {
+              const v = e.currentTarget.value;
+              setStats({ lines: lineCount(v), chars: Array.from(v).length });
+              onChange(v);
+            }}
+            autoComplete="off"
+            data-1p-ignore=""
+            data-lpignore="true"
+            spellCheck={false}
+            autoCapitalize="off"
+            autoCorrect="off"
+            autoFocus={focus}
+          />
+          {masked && !textSecurity && stats.chars > 0 && (
+            <span className="vin-summary" aria-hidden="true">
+              {`${stats.lines === 1 ? '1 line' : `${stats.lines} lines`} · ${stats.chars === 1 ? '1 character' : `${stats.chars} characters`}`}
+            </span>
+          )}
+        </span>
+        <button type="button" className="btn sm" aria-label={show ? 'Hide value' : 'Show value'} onClick={() => setShow((v) => !v)}>
           {show ? <IconEyeOff /> : <IconEye />}
         </button>
       </div>

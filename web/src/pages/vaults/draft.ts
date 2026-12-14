@@ -77,8 +77,14 @@ export function blocks(row: DraftRow, existing: string[]): boolean {
 /** The rows that change something. */
 export const changed = (rows: DraftRow[]) => rows.filter((r) => r.op !== null);
 
-/** A row holds a value (typed in New value or Confirm): the leave guards are on. */
+/** A row holds a value (typed in New value or Confirm). */
 export const holdsValue = (rows: DraftRow[]) => rows.some((r) => r.value !== '' || r.confirm !== '');
+
+/** The draft holds work a leave would lose: any change (a removal too) or a value. The leave guards are on. */
+export const holdsWork = (rows: DraftRow[]) => changed(rows).length > 0 || holdsValue(rows);
+
+/** The same row: by id when it has one, else the same object. */
+export const sameRow = (a: DraftRow, b: DraftRow) => (a.id !== undefined ? a.id === b.id : a === b);
 
 /** Every key name the secret would hold besides `row`: the existing keys and the other new keys of the draft. */
 export function othersOf(row: DraftRow, rows: DraftRow[], keys: string[]): string[] {

@@ -36,6 +36,15 @@ describe('draft checks', () => {
     expect(toItems([kept], 'kv/', 'app/db', 7)[0].value).toBe('abc\n');
   });
 
+  it('a multi-line value keeps its inner line breaks; only the trailing one goes, unless kept', () => {
+    const PEM = '-----BEGIN X-----\nabc\n-----END X-----\n';
+    const r = row({ value: PEM, confirm: PEM });
+    expect(check(r, 'newline')?.level).toBe('warn');
+    expect(check(r, 'ends')).toBeUndefined();
+    expect(toItems([r], 'kv/', 'tls/x', 2)[0].value).toBe('-----BEGIN X-----\nabc\n-----END X-----');
+    expect(toItems([{ ...r, keepNewline: true }], 'kv/', 'tls/x', 2)[0].value).toBe(PEM);
+  });
+
   it('spaces at the ends warn without blocking', () => {
     const r = row({ value: ' abc ', confirm: ' abc ' });
     expect(check(r, 'ends')?.level).toBe('warn');

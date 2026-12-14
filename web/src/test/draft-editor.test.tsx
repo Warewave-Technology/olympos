@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import * as db from '../mocks/db';
-import { renderApp } from './renderApp';
+import { lastQueryClient, renderApp } from './renderApp';
 
 beforeEach(() => {
   localStorage.clear();
@@ -75,24 +75,87 @@ describe('the draft of a secret', () => {
     expect(window.location.search).toMatch(/k_page=(%22)?2\b/);
   });
 
-  it('value inputs are password fields browsers do not save, with a show/hide toggle', async () => {
+  it('value fields are masked, uncontrolled textareas browsers do not save, with a show/hide toggle', async () => {
     const user = await openDraft();
     await user.click(within(unchanged()).getByRole('button', { name: 'Replace GHCR_TOKEN' }));
     await user.click(screen.getByRole('button', { name: '+ Add key' }));
-    const inputs = [...document.querySelectorAll<HTMLInputElement>('input[type="password"]')];
-    expect(inputs).toHaveLength(4);
-    for (const i of inputs) {
-      expect(i).toHaveAttribute('autocomplete', 'new-password');
-      expect(i).toHaveAttribute('data-1p-ignore');
-      expect(i).toHaveAttribute('data-lpignore', 'true');
-      expect(i).not.toHaveAttribute('name');
-      expect(i.closest('form')).toBeNull();
+    const fields = [...document.querySelectorAll<HTMLTextAreaElement>('.krow textarea')];
+    expect(fields).toHaveLength(4);
+    for (const f of fields) {
+      expect(f).toHaveAttribute('autocomplete', 'off');
+      expect(f).toHaveAttribute('data-1p-ignore');
+      expect(f).toHaveAttribute('data-lpignore', 'true');
+      expect(f).toHaveAttribute('spellcheck', 'false');
+      expect(f).toHaveAttribute('autocorrect', 'off');
+      expect(f).toHaveAttribute('autocapitalize', 'off');
+      expect(f).toHaveAttribute('wrap', 'off');
+      expect(f).toHaveAttribute('rows', '1');
+      expect(f).not.toHaveAttribute('name');
+      expect(f).toHaveClass('masked');
+      expect(f.closest('form')).toBeNull();
     }
     const value = screen.getByLabelText('New value of GHCR_TOKEN');
-    await user.click(within(value.parentElement!).getByRole('button', { name: 'Show value' }));
-    expect(value).toHaveAttribute('type', 'text');
-    await user.click(within(value.parentElement!).getByRole('button', { name: 'Hide value' }));
-    expect(value).toHaveAttribute('type', 'password');
+    await user.type(value, SECRET);
+    expect(value).toHaveValue(SECRET);
+    // the value is only in the field's value property: no attribute, no text node
+    expect(document.documentElement.outerHTML).not.toContain(SECRET);
+    // jsdom has no -webkit-text-security: a summary covers the transparent text
+    expect(within(value.parentElement!).getByText(`1 line · ${SECRET.length} characters`)).toBeInTheDocument();
+    await user.click(within(value.closest('.vin')!).getByRole('button', { name: 'Show value' }));
+    expect(value).not.toHaveClass('masked');
+    expect(within(value.parentElement!).queryByText(/characters$/)).not.toBeInTheDocument();
+    await user.click(within(value.closest('.vin')!).getByRole('button', { name: 'Hide value' }));
+    expect(value).toHaveClass('masked');
+    expect(document.documentElement.outerHTML).not.toContain(SECRET);
+  });
+
+  it('keeps the line breaks of a multi-line value and warns about the trailing one', async () => {
+    const PEM = '-----BEGIN X-----\nabc\n-----END X-----\n';
+    const user = await openDraft();
+    await user.click(within(unchanged()).getByRole('button', { name: 'Replace COSIGN_KEY' }));
+    const value = screen.getByLabelText('New value of COSIGN_KEY');
+    const confirm = screen.getByLabelText('Confirm COSIGN_KEY');
+    await user.click(value);
+    await user.paste(PEM);
+    await user.click(confirm);
+    await user.paste(PEM);
+    expect(value).toHaveValue(PEM);
+    expect(value).toHaveAttribute('rows', '4');
+    const row = within(pinned()).getAllByRole('listitem')[0];
+    expect(within(row).getByText('Both entries match')).toBeInTheDocument();
+    expect(within(row).getByText(/^Ends with a line break, which will be removed/)).toBeInTheDocument();
+    expect(within(row).getByText(`${PEM.length - 1} characters`)).toBeInTheDocument();
+    expect(document.documentElement.outerHTML).not.toContain('BEGIN X');
+    await user.click(within(row).getByRole('button', { name: 'keep it' }));
+    expect(within(row).getByText(/^Ends with a line break, which will be kept/)).toBeInTheDocument();
+    expect(within(row).getByText(`${PEM.length} characters`)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Review 1 change' })).toBeEnabled();
+  });
+
+  it('stays on the version it started from when the secret moves, and says so', async () => {
+    const user = await openDraft();
+    const from = ci.current_version;
+    await user.click(within(unchanged()).getByRole('button', { name: 'Replace GHCR_TOKEN' }));
+    await user.type(screen.getByLabelText('New value of GHCR_TOKEN'), SECRET);
+    ci.current_version = from + 4;
+    try {
+      await lastQueryClient!.invalidateQueries();
+      expect(await screen.findByText(new RegExp(`^This secret is now at v${from + 4}\\.`), {}, T)).toBeInTheDocument();
+      expect(screen.getByText(/based on/)).toHaveTextContent(`based on v${from}`);
+      expect(screen.getByLabelText('New value of GHCR_TOKEN')).toHaveValue(SECRET);
+
+      // a failed refetch keeps the draft on the data it has
+      const mock = window.fetch.bind(window);
+      vi.spyOn(window, 'fetch').mockImplementation(async (input, init) =>
+        String(input instanceof Request ? input.url : input).includes('/secrets/platform/ci') ? new Response('{"error":"down"}', { status: 500, headers: { 'Content-Type': 'application/json' } }) : mock(input, init),
+      );
+      await lastQueryClient!.invalidateQueries();
+      await waitFor(() => expect(lastQueryClient!.getQueryState(['vaults', prod.id, 'secret', 'kv/', 'platform/ci'])?.status).toBe('error'));
+      expect(screen.getByRole('heading', { name: 'Change kv/platform/ci' })).toBeInTheDocument();
+      expect(screen.getByLabelText('New value of GHCR_TOKEN')).toHaveValue(SECRET);
+    } finally {
+      ci.current_version = from;
+    }
   });
 
   it('runs the live checks and enables Review only when no check blocks', async () => {
@@ -204,6 +267,18 @@ describe('the draft of a new secret', () => {
     await user.type(path, 'apps/new-api');
     expect(screen.getByRole('heading', { name: 'Change kv/apps/new-api' })).toBeInTheDocument();
     expect(review).toBeEnabled();
+  });
+
+  it('Discard on a new secret asks nothing and goes back to the vault', async () => {
+    const user = userEvent.setup();
+    const confirm = vi.spyOn(window, 'confirm');
+    await renderApp(`/vaults/${prod.id}/secret?mount=kv%2F&new=1`);
+    await user.click(await screen.findByRole('button', { name: '+ Add key' }, T));
+    await user.type(screen.getByRole('textbox', { name: 'New key name' }), 'API_TOKEN');
+    await user.type(screen.getByLabelText('New value of API_TOKEN'), SECRET);
+    await user.click(screen.getByRole('button', { name: 'Discard' }));
+    await waitFor(() => expect(window.location.pathname).toBe(`/vaults/${prod.id}`));
+    expect(confirm).not.toHaveBeenCalled();
   });
 
   it('only vault-makers get the draft of a new secret', async () => {

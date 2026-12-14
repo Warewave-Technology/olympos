@@ -17,7 +17,7 @@ import { SpaLink } from '../../ui/SpaLink';
 import { crLabel } from '../../ui/status';
 import { writerLabel } from '../../ui/writer';
 import { DestroyVersionsDialog } from '../VaultDialogs';
-import { holdsValue, type DraftRow } from './draft';
+import { holdsWork, type DraftRow } from './draft';
 import { DraftEditor } from './DraftEditor';
 import { KeysTable } from './KeysTable';
 import { requestHref, useVaultRequests } from './RequestsTab';
@@ -70,6 +70,8 @@ function Secret({ vault, mount, path }: { vault: Vault; mount: string; path: str
   const canMake = useCan('vault_make');
   const [step, setStep] = useState<Step>('view');
   const [rows, setRows] = useState<DraftRow[]>([]);
+  /** The version and keys the draft started from: a refetch of the secret never rebases a draft. */
+  const [base, setBase] = useState<{ version: number; keys: string[] } | null>(null);
   const [destroying, setDestroying] = useState(false);
   const q = useQuery({
     queryKey: secretKey(vault.id, mount, path),
@@ -79,11 +81,13 @@ function Secret({ vault, mount, path }: { vault: Vault; mount: string; path: str
   const requests = useVaultRequests(vault.id).data?.items;
   const requestName = (id: string) => crLabel(requests?.find((c) => c.id === id) ?? { id });
   const full = `${mount}${path}`;
-  useDraftGuards(holdsValue(rows), full);
+  useDraftGuards(holdsWork(rows), full);
   const discard = () => {
     setRows([]);
+    setBase(null);
     setStep('view');
   };
+  const drafting = step !== 'view' && base !== null;
 
   if (q.isPending)
     return (
@@ -92,7 +96,8 @@ function Secret({ vault, mount, path }: { vault: Vault; mount: string; path: str
         <Loading label="Loading the secret…" />
       </>
     );
-  if (q.isError) {
+  // a failed background refetch keeps an open draft on the data it already has
+  if (q.isError && !(drafting && q.data)) {
     const missing = q.error instanceof ApiError && q.error.status === 404;
     return (
       <>
@@ -110,7 +115,7 @@ function Secret({ vault, mount, path }: { vault: Vault; mount: string; path: str
       </>
     );
   }
-  const s = q.data;
+  const s = q.data!;
   const locked = s.open_request_id;
   const w = s.written_by;
   const lock = locked ? (
@@ -119,14 +124,26 @@ function Secret({ vault, mount, path }: { vault: Vault; mount: string; path: str
     </SpaLink>
   ) : null;
 
-  if (step === 'edit')
+  if (step === 'edit' && base)
     return (
       <>
         <SecretHead vault={vault} title={full} environment={<EnvBadge environment={s.environment} />} />
-        <DraftEditor vault={vault} environment={s.environment} mount={mount} path={path} base={s.current_version} keys={s.keys} rows={rows} setRows={setRows} onDiscard={discard} onReview={() => setStep('review')} />
+        <DraftEditor
+          vault={vault}
+          environment={s.environment}
+          mount={mount}
+          path={path}
+          base={base.version}
+          moved={s.current_version !== base.version ? s.current_version : undefined}
+          keys={base.keys}
+          rows={rows}
+          setRows={setRows}
+          onDiscard={discard}
+          onReview={() => setStep('review')}
+        />
       </>
     );
-  if (step === 'review')
+  if (step === 'review' && base)
     return (
       <>
         <SecretHead vault={vault} title={full} environment={<EnvBadge environment={s.environment} />} />
@@ -164,7 +181,12 @@ function Secret({ vault, mount, path }: { vault: Vault; mount: string; path: str
           <div className="inline">
             {lock}
             {canMake && (
-              <button type="button" className="btn pri" disabled={!!locked} onClick={() => setStep('edit')}>
+              <button type="button" className="btn pri" disabled={!!locked}
+                onClick={() => {
+                  setBase({ version: s.current_version, keys: s.keys });
+                  setStep('edit');
+                }}
+              >
                 Change this secret
               </button>
             )}
@@ -200,7 +222,7 @@ function NewSecret({ vault, mount }: { vault: Vault; mount: string }) {
   const [rows, setRows] = useState<DraftRow[]>([]);
   const [step, setStep] = useState<Step>('edit');
   const [left, setLeft] = useState(false);
-  useDraftGuards(holdsValue(rows), `${mount}${path.trim()}`);
+  useDraftGuards(holdsWork(rows), `${mount}${path.trim()}`);
   // navigate once the cleared draft has rendered, so the leave guards are already off
   useEffect(() => {
     if (left) void navigate({ to: '/vaults/$vaultId', params: { vaultId: vault.id } });
