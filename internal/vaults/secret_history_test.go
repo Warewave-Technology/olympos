@@ -73,8 +73,8 @@ func TestSecretHistory(t *testing.T) {
 		t.Fatalf("secret detail leaks a value or fingerprint: %s", body)
 	}
 
-	if d.Environment.Label != "Production" {
-		t.Fatalf("environment: %+v", d.Environment)
+	if d.Environment.Label != "Production" || d.BaselineVersion != 1 || !strings.Contains(body, `"baseline_version":1`) {
+		t.Fatalf("environment %+v, baseline_version %d", d.Environment, d.BaselineVersion)
 	}
 	if d.OpenRequestID == nil || *d.OpenRequestID != c || d.PendingChangeRequests != 1 {
 		t.Fatalf("open request: %v, pending %d (want %s, 1)", d.OpenRequestID, d.PendingChangeRequests, c)

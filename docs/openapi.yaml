@@ -3212,6 +3212,7 @@ components:
         path: {type: string}
         keys: {type: array, items: {type: string}}
         current_version: {type: integer}
+        baseline_version: {type: integer, description: "Recorded at the mount's first index: the versions up to it existed before Olympos managed the mount (imported)"}
         updated_time: {type: [string, "null"], format: date-time}
         managed: {type: boolean}
         environment: {$ref: "#/components/schemas/Environment"}

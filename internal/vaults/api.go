@@ -381,6 +381,7 @@ type SecretDetail struct {
 	Path                  string                  `json:"path"`
 	Keys                  []string                `json:"keys"`
 	CurrentVersion        int                     `json:"current_version"`
+	BaselineVersion       int                     `json:"baseline_version"` // versions up to it existed before Olympos managed the mount
 	UpdatedTime           *time.Time              `json:"updated_time"`
 	Managed               bool                    `json:"managed"`
 	Versions              []SecretVersion         `json:"versions"`
@@ -405,9 +406,8 @@ func (a *API) secret(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	d := SecretDetail{Mount: mount, Path: path, Environment: environment.Classify(vr.Labels)}
 	var vb []byte
-	var baseline int
 	err := a.Svc.DB.QueryRow(ctx, `SELECT keys, current_version, updated_time, managed, versions, baseline_version FROM vault_secret_index
-		WHERE vault_id = $1 AND mount = $2 AND path = $3`, vr.ID, mount, path).Scan(&d.Keys, &d.CurrentVersion, &d.UpdatedTime, &d.Managed, &vb, &baseline)
+		WHERE vault_id = $1 AND mount = $2 AND path = $3`, vr.ID, mount, path).Scan(&d.Keys, &d.CurrentVersion, &d.UpdatedTime, &d.Managed, &vb, &d.BaselineVersion)
 	if err != nil {
 		if errors.Is(store.NotFound(err), store.ErrNotFound) {
 			httpx.NotFound(w)
@@ -426,9 +426,9 @@ func (a *API) secret(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, a.Log, err)
 		return
 	}
-	d.Versions = secretVersions(vs, baseline, writes)
-	d.WrittenBy = writerOf(d.CurrentVersion, baseline, writes)
-	d.KeyInfo = keyInfo(d.Keys, d.CurrentVersion, baseline, vs, writes)
+	d.Versions = secretVersions(vs, d.BaselineVersion, writes)
+	d.WrittenBy = writerOf(d.CurrentVersion, d.BaselineVersion, writes)
+	d.KeyInfo = keyInfo(d.Keys, d.CurrentVersion, d.BaselineVersion, vs, writes)
 	if d.PendingChangeRequests, d.OpenRequestID, err = openRequest(ctx, a.Svc.DB, vr.ID, mount, path); err != nil {
 		httpx.Internal(w, r, a.Log, err)
 		return
