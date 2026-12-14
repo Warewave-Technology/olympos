@@ -778,7 +778,7 @@ pending ──approve──▶ approved ──▶ applying ──apply ok──�
 - New values sealed with envelope encryption at submit; **sealed_value set to NULL** on applied/rejected/expired/failed (kept while `applying`).
 - TTL default 72 h (configurable).
 - Checker sees: vault, path, key, op, HMAC fingerprint, base version, justification, maker. Never the value. Change item fingerprints are returned only to the request's maker and to whoever may decide it (in practice, approvers while it is `pending`), and only while it is open (`pending`, `approved` or `applying`); to everyone else, and after that, they are empty. The `cr.opened` activity entry records no fingerprints. Entries written before v0.8 keep theirs in the database (the log is append-only), but `GET /activity` never returns them (it drops `items[].fingerprint` from `cr.opened` rows) and its search does not match them.
-- UI: change request form is a **right-side drawer** on the Vaults page with "New value" + "Confirm value".
+- UI (`docs/design/vaults-v2.md`, `vaults-v2-edit.html`, `vaults-v2-review.html`, `vaults-v2-submitted.html`): a change starts on the secret's page with *Change this secret* (a new secret with *New secret* on the vault's Secrets tab). The **draft** replaces, adds or removes keys; a new value has a masked value field and a confirmation field, live checks run in the browser, and the values stay in the page's memory only (never in the URL, browser storage or a query cache). The **review** runs preflight and shows the fingerprint of each new value, the checks, *Why* and, for production, the confirmation. ***Send for approval*** opens the one request; the values are cleared and the page shows the request with *Withdraw*, the secret locked behind it.
 - Slack `cr.opened` notification carries **key names and operations, never values or fingerprints**, and no approve/reject buttons: the fields Vault, Cluster, Environment, Secret (`mount` + `path`) and Changes, one line per item (`~ key` replace, `+ key` create, `− key` delete, `destroy versions 1, 2`), and the link. `cr.expiring` (§14) carries the same fields without Changes.
 - Every transition → `change_events` + `activity_log`.
 
@@ -890,7 +890,7 @@ Design and decisions: `docs/design/runtime-security.md`. Constraints (MUST):
 | `backup-wizard-4-review.html` | Wizard 4: summary, dry run checklist, enable | §10.1 |
 | `vaults-v2-index.html`, `vaults-v2-browse.html`, `vaults-v2-secret.html`, `vaults-v2-edit.html`, `vaults-v2-review.html`, `vaults-v2-submitted.html` | Vaults: index, one vault, one secret, edit draft, review, submitted (replaces `vaults.html`) | §11 |
 | `dialog-vault-configure.html` | Root token used once, what gets created, KV mounts (v1 read-only) | §11.1 |
-| `dialog-vault-delete-destroy.html` | Delete key (history warning) and Destroy history (irreversible, type to confirm) | §11.3 |
+| `dialog-vault-delete-destroy.html` | *Destroy old versions…* of a secret (irreversible, type the path to confirm); removing a key is a draft operation on the secret's page | §11.3 |
 | `vaults-v2-approve.html` | Approvals: the checker's page of one change request, trail (replaces `approvals.html`) | §11.4 |
 | `audit.html` | Schedules, kube-bench per node (control plane N/A on managed), run history, new findings | §12 |
 | `activity-log.html` | Append-only activity log with filters | §17 |
