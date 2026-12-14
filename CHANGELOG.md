@@ -6,6 +6,53 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- Vault change requests: one request changes one secret (#203, [design](docs/design/vaults-v2.md)). A request
+  holds any number of key changes on one mount and path, written as one new version, all or nothing; a request
+  with items on several paths is refused (422), and `destroy_history` is the only item of its request. Before,
+  two requests on one secret carried the same base version, so the second always failed its check-and-set after
+  it was approved.
+- At most one change request is open on a secret (*pending*, *approved* or *applying*). Opening a second one
+  answers 409 `path_locked` with the open request's `open_request_id`; its maker frees the secret by withdrawing
+  it. The database enforces the lock (the partial unique index `change_requests_path_open`), so two requests sent
+  at once cannot both open.
+- New `POST /api/v1/change-requests/preflight` runs the checks of a draft without sealing or storing it: the
+  secret is still at the draft's base version, no other request is open on it, at least one person can approve
+  (counted with the rule approve itself runs), no new value is one the maker wrote there before, and when the
+  request would expire. New values are read only to fingerprint them in memory. It allows 30 calls a minute per
+  person and server process (429 `rate_limited`), answers 503 `vault_unreachable` when the vault cannot be read,
+  and writes an activity row `cr.preflight` without values or fingerprints. Submit runs the same checks and
+  refuses with 409 `path_locked` or `base_version_moved`, or 422 `no_eligible_approvers`,
+  `production_confirmation_required` or `reuse_not_acknowledged`; it takes `production_confirmed` and
+  `reuse_acknowledged`.
+- Change requests carry their environment, from the cluster label `env`: `prod` or `production` is
+  *Production*, `staging` or `stg` *Staging*, any other value itself, and a cluster without the label *No env*.
+  *Production* and *No env* count as production: a request there needs `production_confirmed`, which is stored
+  with it. Change requests also carry their `mount` and `path`.
+- Approving checks the base version again, under the vault lock. If the secret changed since the request was
+  opened, the request fails with `failure_code` `conflict` and nothing is written (*The secret changed to vN since
+  this request was opened; nothing was written*). A check-and-set refusal from Vault is `conflict` too, no longer
+  `apply_error`. The approver sees `reuse_warnings`: a new value equal to one Olympos wrote on the key before,
+  with the version that held it, never a fingerprint.
+- A change item's fingerprint is shown only to the request's maker and to whoever may decide it, and only while
+  the request is open; the `cr.opened` activity entry no longer records fingerprints
+  ([Security model](docs/security-model.md#vault-change-requests-fingerprints-and-the-reuse-check)).
+- Slack: `cr.opened` lists the change, key names and operations only, never values: the fields *Vault*,
+  *Cluster*, *Environment*, *Secret* and *Changes*, one line per key (`~ db_password`, `+ webhook_secret`,
+  `− webhook_url`). Before, it carried a link only. The new event `cr.expiring` (warning tone) fires once, 12 hours
+  before a pending request expires, with the same fields without *Changes*
+  ([Events](docs/findings-and-events.md#events-and-notifications)).
+
+### Upgrade notes
+- Migration 00045 adds the request's `mount`, `path`, `base_version`, `production_confirmed` and
+  `expiring_notified_at` to `change_requests`, and the path lock. It routes `cr.expiring` to every channel that
+  already gets `cr.opened`.
+- A request with items on several paths is now refused (422). A script or client that sent several secrets in
+  one request sends one request per secret.
+- Requests opened before the upgrade finish under the old rules: one that spans several paths, or that is the
+  newer of two open requests on one path, stays outside the lock and is not base-checked on approve (the
+  check-and-set of the write still guards it); it is decided or expires within the TTL (72 hours by default).
+
 ## [0.7.0] - 2026-12-11
 
 Restore tests: a backup job can restore its latest backup on a schedule into a throwaway PostgreSQL or ClickHouse
