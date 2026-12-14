@@ -6,6 +6,23 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- `GET /api/v1/vaults/{id}/secrets` lists a vault's secrets one page at a time, filtered and sorted on the server
+  (#203, [design](docs/design/vaults-v2.md)): by path or key name (`q`), `mount`, `folder`, `status` (`waiting`,
+  `drift`, `never_changed`) and the time of the last change (`changed_after`, `changed_before`), sorted by path,
+  keys, version, last change (the default, newest first), who wrote it or status, 10, 25, 50 or 100 to a page. Each
+  row says who wrote the current version (`olympos` with the request, its maker and approver; `imported` when it
+  existed before Olympos managed the mount; otherwise `outside`) and whether a change request is open on it. The
+  answer also counts the vault's waiting secrets, secrets in drift and secrets not changed in 180 days, and lists
+  its folders. Key names are counted, never listed, and no value is read ([SPEC §11.2](SPEC.md#112-browsing)).
+- A secret's keys and versions say who wrote them: each version has its writer, its state (`kept`,
+  `soft_deleted`, `destroyed`) and, when Olympos wrote it, the keys its request created, replaced or deleted
+  (`keys_changed`); each key has the last version Olympos wrote it in, when, through which request, and where it
+  came from (`olympos`, `imported`, or `unknown` when a version written outside Olympos may have set it). The
+  secret also carries its environment and the open change request on it (`open_request_id`).
+- Vaults carry their environment, from the cluster label `env`, and the number of open change requests on them
+  (`waiting`); vault search hits carry the environment too.
+
 ### Changed
 - Vault change requests: one request changes one secret (#203, [design](docs/design/vaults-v2.md)). A request
   holds any number of key changes on one mount and path, written as one new version, all or nothing; a request
@@ -44,6 +61,14 @@ All notable changes to this project are documented here. The format follows
   before a pending request expires (*Change request expires in N hours*, the hours left rounded up), with the
   same fields without *Changes*
   ([Events](docs/findings-and-events.md#events-and-notifications)).
+- A secret's `pending_change_requests` counts the change requests open on its mount and path (*pending*,
+  *approved* or *applying*). Before, it counted the *pending* requests with an item on the secret. Requests opened
+  before this version that span several paths have no path, so they are not counted and do not show the secret
+  as waiting in the list; they are decided or expire within the TTL (72 hours by default).
+
+### Deprecated
+- `GET /api/v1/vaults/{id}/tree`: use `GET /api/v1/vaults/{id}/secrets`. The tree stays in this release and is
+  removed in the next one.
 
 ### Upgrade notes
 - Migration 00045 adds the request's `mount`, `path`, `base_version`, `production_confirmed` and
