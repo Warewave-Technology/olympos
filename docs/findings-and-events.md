@@ -486,7 +486,7 @@ Under *Settings › Clusters & agents*, edit the cluster, choose `e2e-tls` and s
 
 Follow the [break-glass runbook](runbooks/vault-break-glass.md): review the unmanaged version, then open
 a change request that writes the intended value. Once it is applied, the latest version is Olympos' own
-and the `vault-drift` finding resolves on the next index refresh (*Refresh index* on the vault runs one
+and the `vault-drift` finding resolves on the next index refresh (**Refresh** on the vault's page runs one
 now).
 
 ### Adding a default-deny NetworkPolicy

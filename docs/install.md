@@ -116,7 +116,7 @@ az keyvault secret set --vault-name kv-platform-weu --name olympos-db-dsn \
 
 Grant the server identity: *Key Vault Crypto User* on the key (wrap/unwrap), *Key Vault Secrets User*
 on the secrets it reads, and *Key Vault Secrets Officer* if Vault AppRole secret IDs should be stored
-there (Vaults › Configure writes `olympos-vault-<id>-secret-id`). For native ClickHouse backups, also *Key
+there (**Configure** on a vault's **Connection** tab writes `olympos-vault-<id>-secret-id`). For native ClickHouse backups, also *Key
 Vault Crypto User* on `olympos-manifest` ([The manifest key](#the-manifest-key)), and for archived scheduled
 reports on `olympos-report-signing` ([The report signing key](#the-report-signing-key)); the Bicep template does
 all of them.

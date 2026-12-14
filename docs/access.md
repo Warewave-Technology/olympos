@@ -17,8 +17,8 @@ sign-in mode* until revoked, so nothing is deleted.
 |---|---|
 | `viewer` | Read everything except secret values: inventory, backups, runs, audits, findings, security, the activity log (its restore runner rows only with `admin` of scope `all`, like *Settings › Restore runners*) |
 | `operator` | Everything a viewer can, plus configure and run backups, audits and image scans, route notifications, open and approve restores ([maker and checker](#maker-and-checker)), and acknowledge and resolve runtime incidents |
-| `vault-maker` | Read, and open Vault change requests |
-| `vault-approver` | Read, and approve or reject change requests **opened by someone else** |
+| `vault-maker` | Read, and send Vault change requests: change the keys of a secret, add a secret, destroy old versions. Withdraw their own request while it is pending |
+| `vault-approver` | Read, and approve or reject Vault change requests **opened by someone else** |
 | `synthetic-editor` | Read, and create, edit, run, test and delete [synthetic monitoring](synthetic-monitoring.md) scenarios on the clusters in scope, using the existing credentials |
 | `security-admin` | Read, acknowledge and resolve runtime incidents, and create, edit and delete runtime exceptions on the clusters in scope ([Runtime detection](runtime-security.md#who-can-do-what)) |
 | `report-admin` | Read, and create, edit, enable, disable and preview [scheduled reports](reports.md) whose scope lies inside its own, view their archived reports and retry a failed archive |
@@ -154,9 +154,13 @@ Notifications*. Failed sign-ins are summed per username and 10 minutes.
 
 ## Maker and checker
 
-Every Vault change needs two different people: the maker opens the request, someone else with
+Every Vault change needs two different people: the maker sends the request, someone else with
 `vault-approver` in the vault's cluster scope approves it. Olympos compares people by principal ID (one per
 Entra object ID or local user), in code and in the database, and no role bypasses it: an admin cannot approve their own request either.
+A request that nobody else could approve is not sent: the review says *Nobody else can approve this request*,
+and an admin grants `vault-approver` on the vault's cluster first. On their own request the maker sees
+**Withdraw** and no approve button; on a production cluster the approver's button reads *Approve and write to
+production*.
 One person can hold a local account and an Entra ID account, so a change or restore request opened before a
 [sign-in mode switch](install.md#choosing-a-sign-in-mode) cannot be approved or rejected after it. It
 expires at its usual time; its maker opens it again in the new mode.

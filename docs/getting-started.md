@@ -263,25 +263,38 @@ would be gone. The repair starts 5 minutes after the partial run.
 
 ## 7. Connect a Vault
 
-Vaults are discovered like databases. On **Vaults**, select `vault` in the `lab` cluster and choose
-**Configure**. Paste its root token from `ENV.md`, then **List KV mounts** and choose which KV v2 mounts
-Olympos manages. Olympos creates an `olympos` policy (list paths, read key names, patch values, **no read of
-values**) and an AppRole, then discards the root token. You can revoke it right away.
+Vaults are discovered like databases. **Vaults** lists every Vault and OpenBao service the agents found, with
+its cluster and namespace, its environment and its status. Open `vault` in the `lab` cluster: it shows *Not
+configured*, so its page opens on the **Connection** tab, under *Not configured yet*.
+
+As the admin, choose **Configure**. Paste the vault's root token from `ENV.md`, choose **List KV mounts**, tick
+the KV v2 mounts Olympos should manage (`secret/` here; the KV v1 mount `legacy/` is read-only) and choose
+**Configure**. Olympos creates an `olympos` policy (list paths, read key names, patch values, **no read on
+values**) and an AppRole, checks that the AppRole can log in, then discards the root token. The dialog says
+*Configured*: you can revoke the root token right away. **Done** closes it.
 
 ![Configure a vault](images/start-14-vault-configure.png)
 
 ![Vault configured](images/start-15-vault-configured.png)
 
-Olympos now shows the vault's paths and keys, never the values, not even to admins:
+The vault's page now opens on **Secrets**: every path with its number of keys, its version, its last change,
+who wrote it and its status. Olympos shows paths and key names, never the values, not even to admins.
+**Requests** lists the vault's change requests, and **Connection** says how Olympos reaches the vault: the
+Service, the managed mounts, when the AppRole's secret was rotated and when the vault was last indexed.
+**Refresh** next to *indexed … ago* reads the vault again.
 
-![A secret's keys](images/start-13-vaults.png)
+The environment comes from the cluster label `env`. The lab cluster is labelled `env=lab`, so every screen of
+this vault shows *Lab*.
+
+![The vault's secrets](images/start-13-vaults.png)
 
 ## 8. Change a secret with approval
 
 Every Vault change needs a second person (maker/checker). Nobody can approve their own request, admins
-included.
+included. One request changes one secret: any number of its keys, written as one new version, all or nothing.
 
-1. **Give someone approval rights.** Sign in once as the approver in a private window
+1. **Give someone approval rights.** Do this first: Olympos does not send a request that nobody else could
+   approve. Sign in once as the approver in a private window
    (<http://127.0.0.1:28080/auth/dev-login?oid=00000000-0000-0000-0000-0000000000a2&name=Ali%20Approver>);
    until a grant exists they see *no access*. As the admin, open **Settings › Access › Grant access**, find
    *Ali Approver*, tick `vault-approver` and limit the scope to the clusters labelled `env=lab`.
@@ -290,27 +303,85 @@ included.
 
    ![Access grants](images/settings-access.png)
 
-2. **Request the change.** As the admin, on the vault's `secret/shop/payments`, choose **Replace** next to
-   `db_password`, enter the new value twice and a justification. The value is sealed with a Key Vault key
-   until approved; after you submit, you and the approvers see only its HMAC fingerprint, while the request
-   is open. Requests expire after 72 hours.
+2. **Draft the change.** As the admin, open `secret/shop/payments` on the vault's **Secrets** tab and choose
+   **Change this secret**. The strip at the top says where the change goes (*Lab*, `lab › lab › vault`, the
+   path) and which version the draft starts from (*based on v1*).
+   - Choose **Replace** next to `db_password`.
+   - Choose **+ Add key** and name the new key `webhook_secret`. Its name is checked against the secret's other
+     keys: *New key, no similar name*.
+   - Type each new value twice, under **New value** and **Confirm**. The lines under the fields say *Both
+     entries match*, how many characters the value has, and whether it starts or ends with a space or a line
+     break.
 
-   ![New change request](images/start-17-change-request.png)
+   The value fields are masked (the eye button shows what you typed) and take several lines, so a PEM
+   certificate or key keeps its line breaks. One line break at the very end is removed unless you choose *keep
+   it*. The values stay in this browser until you send: never in the URL, the browser's storage or a log, and
+   leaving the page with a draft asks first. **Remove** deletes a key in the new version (older versions keep
+   it until they are destroyed), **Undo** takes back one row, and **Discard** drops the whole draft.
 
-   ![Submitted](images/start-18-change-submitted.png)
+   ![The draft](images/start-17-change-request.png)
 
-   On **Approvals** the maker can follow the request but has no **Approve** button:
+3. **Review and send.** **Review 2 changes** lists each key with its change and the new value's fingerprint
+   (`hm:…`, a keyed hash of the value). To show it, the server fingerprints the values in memory and stores
+   nothing. Write **Why** (required, shown to the approver and in the audit trail). Under *Checked before
+   sending*, Olympos checks:
+   - the secret is still at the version the draft started from (*Secret is still at v1*);
+   - no other request is open on it;
+   - someone else can approve it (*1 person can approve*: Ali Approver);
+   - no new value is one you wrote on these keys before. If one is, the check warns and you confirm with *I
+     know, use it anyway*;
+   - when the request expires if nobody decides (after 72 hours by default). You and the approvers are
+     notified 12 hours before.
+
+   ![Review the change](images/start-17b-change-review.png)
+
+   **On a production cluster there is one more step.** A cluster labelled `env=prod` or `env=production`, or
+   with no `env` label at all, counts as production. Its review has a box *I am changing a production secret*,
+   and **Send for approval** stays off until you tick it. The approver's button then reads *Approve and write to
+   production*. The lab cluster is labelled `env=lab`, so it is not production and the screenshots do not show
+   the box.
+
+   **Send for approval**. The values are sealed with the Olympos key and deleted once they are written; nobody
+   can see them again, you included. The page says *CR-… is waiting for approval* and who can approve it, and
+   lists the fingerprints to share if the approver asks (**Copy** copies them).
+
+   ![Sent for approval](images/start-18-change-submitted.png)
+
+4. **The lock and Withdraw.** While the request is open, the secret is locked: **Change this secret** is
+   disabled, and a link *CR-… is waiting for approval* next to it opens the request. The lock ends when the
+   request is approved, rejected, withdrawn or expires. While it is pending, its maker can **Withdraw** it, on
+   the banner or on the request's page: nothing is written and the secret is free again. On their own request
+   the maker sees *Pending approval* and **Withdraw**, but no approve button: *Checked now* marks *You opened
+   this request*.
 
    ![The maker's view](images/start-19-maker-cannot-approve.png)
 
-3. **Approve it.** As the approver, open **Approvals**. The request shows the key, the operation and the new
-   value's fingerprint (compare it with the maker over another channel if needed). **Approve & apply**
-   writes the change to Vault with a check-and-set on the version the maker saw: if the secret changed in
-   between, the apply fails and the request is closed.
+5. **Approve it.** As the approver, open **Approvals**, then the request under *Waiting for me* (*Add 1 key,
+   replace 1 key*). The page shows who asked and why, *What will be written* (each key, its change and the new
+   value's fingerprint; compare the fingerprints with the maker over another channel if needed) and *Checked
+   now*: the secret is still at v1, you did not open the request, and you are vault-approver on `lab`.
+   **Approve and write to lab** writes both keys as one new version, v2, only if the secret is still at v1.
+   **Reject** needs a comment.
 
    ![Review and approve](images/approvals.png)
 
+   The secret's page then shows v2, written by the request (*Lab Admin → Ali Approver*), and the keys it
+   changed: `~ db_password` and `+ webhook_secret`.
+
    ![Applied](images/start-20-change-applied.png)
+
+The maker and the approvers see the fingerprints only while the request is open. Afterwards the request shows
+its keys and their changes only.
+
+**If the secret changed meanwhile.** The lock keeps other Olympos requests away, but someone can still write
+the secret in Vault directly (a [break-glass](runbooks/vault-break-glass.md), for example). Nothing is then
+written over their change:
+
+- **Before you send**, the review notices. It returns you to the draft with *Changed to vN by …, review your
+  draft again*, and the draft says to discard it and start again from the new version.
+- **After you send**, the approver's *Checked now* shows *Secret is now at vN*. Approving writes nothing: the
+  request closes as *Apply failed* with *The secret changed to vN since this request was opened; nothing was
+  written*. Start a new request from the current version.
 
 ## 9. Restore a backup into a new server
 

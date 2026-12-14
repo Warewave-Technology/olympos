@@ -7,7 +7,7 @@ break-glass, **outside Olympos**. Drift detection makes every such write visible
 ## When
 
 - Olympos is unavailable and a secret must be rotated now.
-- The Olympos AppRole/policy was deleted or the secret_id expired (Vaults page shows *error*).
+- The Olympos AppRole/policy was deleted or the secret_id expired (**Vaults** shows the vault as *Cannot index*).
 - A value must be **read** (Olympos never can).
 
 ## Procedure
@@ -22,9 +22,9 @@ break-glass, **outside Olympos**. Drift detection makes every such write visible
    Reach the Vault through your normal admin path (bastion / `kubectl port-forward`), not through Olympos.
 3. Do the minimum change. Prefer `vault kv patch` over `put`, so other keys stay untouched.
 4. **Revoke the root token immediately**: `vault token revoke <root-token>` (or `vault token revoke -self`).
-5. If the Olympos AppRole was the problem, re-run *Vaults › Configure* in Olympos (it recreates the
-   policy and AppRole with a new root token used once, then discarded).
-6. In Olympos, the next index refresh (≤ 10 min, or *Refresh index*) shows a **vault-drift**
+5. If the Olympos AppRole was the problem, choose **Configure** again on the vault's **Connection** tab in
+   Olympos (it recreates the policy and AppRole with a new root token used once, then discarded).
+6. In Olympos, the next index refresh (≤ 10 min, or **Refresh** on the vault's page) shows a **vault-drift**
    *Unmanaged change* finding and sends `vault.unmanaged_write`. Link the incident in the activity log
    comment of the follow-up change request, then resolve the finding by bringing the secret back under
    management (a reviewed change request that writes the intended value).
