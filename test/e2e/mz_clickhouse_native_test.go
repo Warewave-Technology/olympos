@@ -530,7 +530,7 @@ spec:
 			ck = check(maker, in)
 			return ck.Fields["native_form"] != "", fmt.Sprintf("%v %s %v", ck.OK, ck.Error, ck.Fields)
 		})
-		if want := "/clickhouse/tables/01/m10/events_repl, exists on the target's Keeper"; ck.OK || !strings.Contains(ck.Fields["native_form"], want) {
+		if want := `the Keeper path of table m10.events_repl, "/clickhouse/tables/01/m10/events_repl", exists on the target's Keeper`; ck.OK || !strings.Contains(ck.Fields["native_form"], want) {
 			t.Fatalf("as in the backup on a shared Keeper: ok %v, native_form %q; want %q", ck.OK, ck.Fields["native_form"], want)
 		}
 		if n := dstQ(t, "SELECT count() FROM system.databases WHERE name = 'm10' OR startsWith(name, '_olympos_restore_')"); n != "0" {
