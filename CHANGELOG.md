@@ -9,8 +9,8 @@ All notable changes to this project are documented here. The format follows
 ## [0.7.2] - unreleased
 
 Native ClickHouse restores rebuild the system a backup was taken from, `Replicated` databases included, and a
-restore test does so on its test server. Release candidate: v0.7.2-rc.1 (the Keeper path checks are on the
-security-model list).
+restore test does so on its test server. Release candidate: v0.7.2-rc.2 (the Keeper path checks are on the
+security-model list), with the fixes of the independent review of v0.7.2-rc.1.
 
 ### Added
 - Native ClickHouse restores rebuild `Replicated` databases ([design](docs/design/clickhouse-replicated-databases.md)).
@@ -37,6 +37,22 @@ security-model list).
   the last `DATABASE` of a statement only. The restore now runs the databases that leave nothing out with the
   first one that does, and each other such database in a `RESTORE` of its own (ids `<request id>-2`, …, in
   `system.backups`). Since v0.4.0.
+
+### Security
+- The independent security review of v0.7.2-rc.1 and the resolution of each of its five findings:
+  [docs/security-review-v0.7.2.md](docs/security-review-v0.7.2.md). All five are fixed in v0.7.2-rc.2:
+  - as in the backup, a Keeper path that lies inside the node of a live replicated table or database on the
+    target's Keeper (for example `/clickhouse/tables/live/replicas/x`) is refused, as one that exists is: the
+    restored object would have been one more, dead, replica of that live object (finding 1, Medium);
+  - a path that names `{database}`, `{table}` or `{uuid}` is refused on a target that defines a macro of that
+    name, which ClickHouse would put there instead (finding 2);
+  - a restore that runs several `RESTORE` statements checks the databases and Keeper paths of each later one again
+    right before it, and when that check refuses, a database that appeared meanwhile keeps what is in it
+    (finding 3);
+  - a `Replicated` database whose path holds macros or `{uuid}` is restored as in the backup and passes the checks
+    after the `RESTORE`; a database with a `{uuid}` path that kept the backup's UUID fails it (finding 4);
+  - next to the source, with a `Replicated` database in the backup, an existing database that is not `Atomic` is
+    not restored into (finding 5).
 
 ### Upgrade notes
 - No migration and no configuration change.

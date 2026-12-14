@@ -71,8 +71,8 @@ func (Engine) CheckNativeRestore(ctx context.Context, in backup.NativeRestoreInp
 	if err != nil {
 		return check, err
 	}
-	var replicated map[string]string
-	if check.RefusedDatabases, replicated, err = refusedDatabases(ctx, read, chain, last.Databases, selected); err != nil {
+	var replicated, dbUUIDs map[string]string
+	if check.RefusedDatabases, replicated, dbUUIDs, err = refusedDatabases(ctx, read, chain, last.Databases, selected); err != nil {
 		return check, err
 	}
 	check.DDL, check.Rows, check.Definitions = map[string][]byte{}, map[string]uint64{}, map[string][]byte{}
@@ -88,7 +88,7 @@ func (Engine) CheckNativeRestore(ctx context.Context, in backup.NativeRestoreInp
 		if path, ok := replicated[d.Name]; ok {
 			check.Layout.ReplicatedDatabases = append(check.Layout.ReplicatedDatabases, d.Name)
 			if lay.asInBackup {
-				check.Layout.KeeperPaths = append(check.Layout.KeeperPaths, backup.NativeKeeperPath{Database: d.Name, Path: path})
+				check.Layout.KeeperPaths = append(check.Layout.KeeperPaths, backup.NativeKeeperPath{Database: d.Name, Path: path, UUID: dbUUIDs[d.Name]})
 			}
 		}
 	}
@@ -137,7 +137,7 @@ func (Engine) CheckNativeRestore(ctx context.Context, in backup.NativeRestoreInp
 // that cannot be read through the chain's checked reader is
 // ErrNativeNotVerified.
 func refusedDatabases(ctx context.Context, read backup.NativeObjectReader, chain []backup.NativeChainManifest, dbs []NativeDatabase,
-	selected map[string]bool) (refused, replicated map[string]string, err error) {
+	selected map[string]bool) (refused, replicated, uuids map[string]string, err error) {
 	// The database definitions the chain holds, by key.
 	listed := map[string]bool{}
 	for _, m := range chain {
@@ -147,7 +147,7 @@ func refusedDatabases(ctx context.Context, read backup.NativeObjectReader, chain
 			}
 		}
 	}
-	out, replicated := map[string]string{}, map[string]string{}
+	out, replicated, uuids := map[string]string{}, map[string]string{}, map[string]string{}
 	for _, d := range dbs {
 		if selected != nil && !selected[d.Name] {
 			continue
@@ -164,16 +164,26 @@ func refusedDatabases(ctx context.Context, read backup.NativeObjectReader, chain
 		}
 		body, err := read(ctx, key, maxSchemaEntry)
 		if err != nil {
-			return nil, nil, fmt.Errorf("%w: the definition of database %s: %v", backup.ErrNativeNotVerified, clip(d.Name), err)
+			return nil, nil, nil, fmt.Errorf("%w: the definition of database %s: %v", backup.ErrNativeNotVerified, clip(d.Name), err)
 		}
 		switch path, why := databaseDefinition(key, d.Name, body); {
 		case why != "":
 			out[d.Name] = why
 		case path != "":
-			replicated[d.Name] = path
+			replicated[d.Name], uuids[d.Name] = path, databaseUUID(body)
 		}
 	}
-	return out, replicated, nil
+	return out, replicated, uuids, nil
+}
+
+// databaseUUID is the UUID of body, a CREATE DATABASE db UUID '…' ("":
+// without one).
+func databaseUUID(body []byte) string {
+	toks, err := lexSQL(string(body))
+	if err != nil || len(toks) < 5 || !toks[0].is("CREATE") || !toks[1].is("DATABASE") || !toks[3].is("UUID") || toks[4].kind != tokString {
+		return ""
+	}
+	return toks[4].val
 }
 
 // databaseDefinition reads body, the backup's definition of database db:
@@ -621,6 +631,72 @@ func batchID(id string, i int) string {
 	return id + "-" + strconv.Itoa(i+1)
 }
 
+// checkBatchFree, as in the backup, checks right before a later RESTORE
+// that none of its databases dbs exists on the target and that their
+// Keeper paths are free (checkKeeperPathsFree): what the RESTOREs before it
+// restored stays.
+func (s *session) checkBatchFree(ctx context.Context, p *nativeRestorePlan, dbs []string) error {
+	const tail = "the databases restored before it stay on the target"
+	quoted := make([]string, len(dbs))
+	in := map[string]bool{}
+	for i, db := range dbs {
+		quoted[i], in[db] = quoteString(db), true
+	}
+	found, err := s.queryStrings(ctx, "SELECT name FROM system.databases WHERE name IN ("+strings.Join(quoted, ", ")+") ORDER BY name")
+	if err != nil {
+		return fmt.Errorf("clickhouse: read the target's databases: %w", err)
+	}
+	if len(found) > 0 {
+		names := make([]string, len(found))
+		for i, r := range found {
+			names[i] = clip(r[0])
+		}
+		return fmt.Errorf("clickhouse: database %s appeared on the target during the restore, which creates it as in the backup; %s",
+			strings.Join(names, ", "), tail)
+	}
+	var paths []backup.NativeKeeperPath
+	for _, kp := range p.keeperPaths {
+		if in[kp.Database] {
+			paths = append(paths, kp)
+		}
+	}
+	if err := s.checkKeeperPathsFree(ctx, p.keeper, paths, tail); err != nil {
+		return fmt.Errorf("clickhouse: %w", err)
+	}
+	return nil
+}
+
+// testBeforeBatch, set by a test only, runs before the check of a later
+// RESTORE of the structure (checkBatchFree).
+var testBeforeBatch func(requestID string, batch int)
+
+// only is p for databases dbs alone: what a failed restore compares, and
+// may drop from, after a later RESTORE was refused.
+func (p *nativeRestorePlan) only(dbs []string) *nativeRestorePlan {
+	in := map[string]bool{}
+	for _, db := range dbs {
+		in[db] = true
+	}
+	q := *p
+	q.databases, q.replicated, q.keeperPaths = nil, map[string]bool{}, nil
+	for _, db := range p.databases {
+		if in[db] {
+			q.databases = append(q.databases, db)
+		}
+	}
+	for db := range p.replicated {
+		if in[db] {
+			q.replicated[db] = true
+		}
+	}
+	for _, kp := range p.keeperPaths {
+		if in[kp.Database] {
+			q.keeperPaths = append(q.keeperPaths, kp)
+		}
+	}
+	return &q
+}
+
 // restoreStatement is the RESTORE of a native restore (design §6, R26, R51)
 // of databases (a batch of restoreBatches), with id in system.backups and the
 // phase's settings added. It holds the secret: never log it, log
@@ -728,9 +804,13 @@ func (Engine) RestoreNative(ctx context.Context, rc backup.RestoreContext, nr Na
 				"restore next to the source; nothing was written", clip(db))
 		case d.objects > 0:
 			return res, fmt.Errorf("clickhouse: database %s exists on the target with tables, views or dictionaries in it; nothing was written", clip(db))
-		case plan.replicated[db] && d.engine != "Atomic":
-			return res, fmt.Errorf("clickhouse: database %s exists on the target with the %s engine; next to the source, a Replicated "+
-				"database of the backup is restored into an Atomic one; nothing was written", clip(db), shortName(d.engine))
+		case len(plan.replicated) > 0 && d.engine != "Atomic":
+			// The statements carry allow_different_database_def, which would
+			// restore into any database it finds (security review v0.7.2,
+			// finding 5): next to the source, with a database that is
+			// Replicated in the backup, only an Atomic one is restored into.
+			return res, fmt.Errorf("clickhouse: database %s exists on the target with the %s engine; next to the source, a restore "+
+				"with a database that is Replicated in the backup goes into Atomic databases only; nothing was written", clip(db), shortName(d.engine))
 		default:
 			if why := databaseEngineProblem(d.engine); why != "" {
 				return res, fmt.Errorf("clickhouse: database %s exists on the target, and %s; nothing was written", clip(db), why)
@@ -747,7 +827,7 @@ func (Engine) RestoreNative(ctx context.Context, rc backup.RestoreContext, nr Na
 		if plan.keeper, err = s.keeperTarget(ctx); err != nil {
 			return res, fmt.Errorf("clickhouse: %w", err)
 		}
-		if err := s.checkKeeperPathsFree(ctx, plan.keeper, plan.keeperPaths); err != nil {
+		if err := s.checkKeeperPathsFree(ctx, plan.keeper, plan.keeperPaths, "nothing was written"); err != nil {
 			return res, fmt.Errorf("clickhouse: %w", err)
 		}
 		if err := plan.fillApproved(plan.keeper); err != nil {
@@ -818,9 +898,30 @@ func (Engine) RestoreNative(ctx context.Context, rc backup.RestoreContext, nr Na
 	// A restore test's two phases: the structure, the step between (it
 	// stops merges), then the data.
 	batches := plan.restoreBatches()
+	cleanup := plan
 	for i, ph := range restorePhases(rc.RequestID, nr.BeforeData != nil) {
 		var err error
 		for j, dbs := range batches {
+			// As in the backup, each later RESTORE of the structure checks
+			// again that its databases and Keeper paths are free: the one
+			// before it may have run for hours (security review v0.7.2,
+			// finding 3).
+			if plan.asInBackup && i == 0 && j > 0 {
+				if testBeforeBatch != nil {
+					testBeforeBatch(rc.RequestID, j)
+				}
+				if err = s.checkBatchFree(ctx, plan, dbs); err != nil {
+					// What is in the databases of this RESTORE and the ones
+					// after it is not the restore's: only those of the
+					// RESTOREs that ran are compared (and dropped from).
+					var ran []string
+					for _, b := range batches[:j] {
+						ran = append(ran, b...)
+					}
+					cleanup = plan.only(ran)
+					break
+				}
+			}
 			if err = s.runRestore(ctx, log, plan, nr, dbs, batchID(ph.id, j), ph.settings, again); err != nil {
 				break
 			}
@@ -836,7 +937,7 @@ func (Engine) RestoreNative(ctx context.Context, rc backup.RestoreContext, nr Na
 			// dropped all the same (security review v0.4, finding 1). Not while
 			// it may still run.
 			if !errors.Is(err, ErrNativeOrphan) {
-				if perr := s.checkAfterRestore(context.WithoutCancel(ctx), log, plan, again); perr != nil {
+				if perr := s.checkAfterRestore(context.WithoutCancel(ctx), log, cleanup, again); perr != nil {
 					err = fmt.Errorf("%w; besides, %v", err, strings.TrimPrefix(perr.Error(), "clickhouse: "))
 				}
 			}

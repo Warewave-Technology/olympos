@@ -22,7 +22,7 @@ stolen agent token could read values ([trade-offs](docs/security-review-v0.1.md#
 > v0.6's scheduled reports for leadership, v0.5's local accounts and runtime detection with Falco, v0.4's native
 > ClickHouse backups, v0.3's synthetic monitoring and v0.2's restore from the UI, on one server instance with
 > Azure Key Vault. v0.7.1 fixes the restore test of a PostgreSQL backup that a newer `pg_dump` wrote.
-> v0.7.2-rc.1 is the release candidate for v0.7.2: native ClickHouse restores, and restore tests, that rebuild
+> v0.7.2-rc.2 is the release candidate for v0.7.2: native ClickHouse restores, and restore tests, that rebuild
 > `Replicated` databases as the backup has them.
 > Changes are in [CHANGELOG.md](CHANGELOG.md), what comes next under [Roadmap](#roadmap).
 

@@ -114,6 +114,10 @@ type NativeKeeperPath struct {
 	// Table is "" for the database's own path.
 	Table string `json:"table,omitempty"`
 	Path  string `json:"path"`
+	// UUID is, for a database's own path, the database's UUID in the
+	// backup: a {uuid} in its path is that of the database RESTORE
+	// creates, which must be another.
+	UUID string `json:"uuid,omitempty"`
 }
 
 // NativeLayout is what the check decided about the restore's layout, and

@@ -707,8 +707,8 @@ that a restore creates with a path a live system uses joins that system's replic
 a statement on the restored side can reach the source. So:
 
 - **Next to the source** (a request's choice): every database is `Atomic` (a `Replicated` one of the backup is
-  restored into an `Atomic` one with `allow_different_database_def`, used only on a database Olympos created or
-  found empty and `Atomic`). Replicated tables are created by Olympos from the backup's own text with only the
+  restored into an `Atomic` one with `allow_different_database_def`; with that setting, every database of the
+  restore that exists on the target must be empty and `Atomic`, or nothing is written). Replicated tables are created by Olympos from the backup's own text with only the
   Keeper path and replica rewritten (`/olympos-restore/<request id>/…`; put in front of the engine's own
   arguments for a table of a `Replicated` database whose engine names none) and the backup's UUID removed, so a
   restored table never joins the source's replicas.
@@ -716,14 +716,22 @@ a statement on the restored side can reach the source. So:
   table on the backup's own Keeper paths, which the native design otherwise rules out. What stands between it
   and a live replica set: every selected database must be new on the target; every path the restore will use (a
   `Replicated` database's, a Replicated table's that names one) is expanded with the target's macros as
-  ClickHouse expands them and must not exist on the target's Keeper, checked when the request is checked and
-  again right before the `RESTORE`; a path on an auxiliary Keeper, or with a macro the target lacks, is refused;
-  a `{uuid}` path (or a table of a `Replicated` database whose engine names no path) is new because `RESTORE`
-  gives each table a new UUID. After the `RESTORE`, every Replicated table's path (`system.replicas`) and every
-  `Replicated` database's must be the expected one, and a table that kept the backup's UUID fails the restore.
+  ClickHouse expands them and must not exist on the target's Keeper, nor lie inside the node of a replicated
+  table or database there (a node above it with `replicas`, `log` and `metadata` children), where it would be one
+  more replica of that live object. This is checked when the request is checked, again right before the `RESTORE`, and when a restore
+  runs several `RESTORE` statements, again right before each later one, for its databases and paths; when that
+  check refuses, only the databases of the statements that ran are compared and dropped from. A path on an
+  auxiliary Keeper, with a macro the target lacks, or that names `{database}`, `{table}` or `{uuid}` on a target
+  that defines a macro of that name (ClickHouse would put the macro there instead), is refused. A `{uuid}` path
+  (or a table of a `Replicated` database whose engine names no path) is new because `RESTORE` gives each table
+  and database a new UUID; the part of it above the `{uuid}` is checked as above. After the `RESTORE`, every
+  Replicated table's path (`system.replicas`) must be the expected one and every `Replicated` database must name
+  the backup's path, and a table or a database with a `{uuid}` path that kept the backup's UUID fails the restore.
   A drop of step 6 in a `Replicated` database is replicated DDL: it runs only when the database's replica list
-  on Keeper holds this target alone. The window between the second check and the `RESTORE` is open: another
-  system would have to create the same path in that moment. A restore test's server has a Keeper of its own.
+  on Keeper (its path expanded with its own UUID) holds this target alone. The window between the last check and
+  the `RESTORE` it guards is open: another system would have to create the same path in that moment. A restore
+  test's server has a Keeper of its own. The paths of the restore's own objects are not checked against each
+  other: a backup whose table path lies inside one of its own databases' nodes can only harm the restored copy.
 
 The `RESTORE` reads only the objects of the verified manifests it needs, each
 checked against its SHA-256 while it streams (and served whole: a ranged read is refused), and ClickHouse's

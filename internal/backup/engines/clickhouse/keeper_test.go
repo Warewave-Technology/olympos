@@ -188,3 +188,45 @@ func TestNativeRestoreBatches(t *testing.T) {
 		t.Fatal("batch ids")
 	}
 }
+
+// Security review v0.7.2, finding 2: a macro the target defines wins over
+// {database}, {table} and {uuid} in ClickHouse, so Olympos, which cannot
+// know which path ClickHouse would use, refuses a path that names one.
+func TestKeeperPathExpandRefusesShadowingMacros(t *testing.T) {
+	for _, name := range []string{"database", "table", "uuid"} {
+		k := &keeperTarget{macros: map[string]string{"shard": "s1", name: "X"}, defaultPath: clickhouseDefaultReplicaPath}
+		path := "/t/{" + name + "}/{shard}"
+		table := "events"
+		if _, _, err := k.expand(path, "prod", table, ""); !errors.Is(err, errKeeperPath) ||
+			!strings.Contains(err.Error(), "the target defines the macro {"+name+"}") {
+			t.Errorf("%s macro, path %q: %v", name, path, err)
+		}
+		// A path that does not name it is expanded as before.
+		if got, _, err := k.expand("/t/{shard}", "prod", table, ""); err != nil || got != "/t/s1" {
+			t.Errorf("%s macro, path /t/{shard}: %q %v", name, got, err)
+		}
+	}
+	// The default path names {uuid}: a target with a uuid macro refuses it.
+	k := &keeperTarget{macros: map[string]string{"shard": "s1", "uuid": "FIXED"}, defaultPath: clickhouseDefaultReplicaPath}
+	if _, _, err := k.expand("", "prod", "events", ""); !errors.Is(err, errKeeperPath) {
+		t.Errorf("default path with a uuid macro: %v", err)
+	}
+}
+
+// Security review v0.7.2, finding 1: the nodes a path's check looks at for
+// a replicated object's root are its ancestors, and for a {uuid} path the
+// part before its first {uuid} component with its ancestors.
+func TestKeeperPathAncestors(t *testing.T) {
+	for path, want := range map[string][]string{
+		"/clickhouse/tables/live/replicas/x": {"/clickhouse", "/clickhouse/tables", "/clickhouse/tables/live", "/clickhouse/tables/live/replicas"},
+		"/ldb":                               nil,
+		"/clickhouse/tables/{uuid}/s1":       {"/clickhouse", "/clickhouse/tables"},
+		"/live/replicas/{uuid}":              {"/live", "/live/replicas"},
+		"/{uuid}/x":                          nil,
+		"/clickhouse/tables/p_{uuid}_q/s1/r": {"/clickhouse", "/clickhouse/tables"},
+	} {
+		if got := keeperAncestors(path); !reflect.DeepEqual(got, want) {
+			t.Errorf("keeperAncestors(%q) = %q, want %q", path, got, want)
+		}
+	}
+}
