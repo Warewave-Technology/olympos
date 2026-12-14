@@ -11,6 +11,7 @@ import { RestoreTestsPage } from './pages/RestoreTests';
 import type { RestoreTestStatus } from './api/types';
 import { BackupWizardPage } from './pages/BackupWizard';
 import { VaultsPage } from './pages/Vaults';
+import { VaultsIndex } from './pages/vaults/VaultsIndex';
 import { ApprovalsPage } from './pages/Approvals';
 import { AuditPage } from './pages/Audit';
 import { ActivityPage } from './pages/Activity';
@@ -92,9 +93,19 @@ export const backupWizardRoute = createRoute({
   component: BackupWizardPage,
 });
 
+/** Quick filters of the vaults index: needs attention, has waiting requests (env=production is the third). */
+export const VAULT_ATTENTION = ['needs', 'waiting'] as const;
 export const vaultsRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/vaults',
+  validateSearch: opt((s) => ({ vault: str(s.vault), mount: str(s.mount), path: str(s.path), cluster: str(s.cluster), q: str(s.q), env: pick(s.env, ['production'] as const), attention: pick(s.attention, VAULT_ATTENTION) })),
+  component: VaultsIndex,
+});
+
+/** The old two-pane Vaults page, until Task 9 removes it: no menu entry, kept so its tests and screens keep working. */
+export const legacyVaultsRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/vaults-legacy',
   validateSearch: opt((s) => ({ vault: str(s.vault), mount: str(s.mount), path: str(s.path), cluster: str(s.cluster) })),
   component: VaultsPage,
 });
@@ -231,6 +242,7 @@ export const routeTree = rootRoute.addChildren([
     restoreTestsRoute,
     backupWizardRoute,
     vaultsRoute,
+    legacyVaultsRoute,
     approvalsRoute,
     auditRoute,
     activityRoute,

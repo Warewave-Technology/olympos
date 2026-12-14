@@ -151,7 +151,7 @@ describe('vault key table', () => {
     // simulate a misbehaving server that includes values
     for (const s of Object.values(db.secrets).flat()) (s as unknown as Record<string, unknown>).values = Object.fromEntries(s.keys.map((k) => [k, canary]));
     installMocks('1');
-    window.history.pushState({}, '', '/vaults');
+    window.history.pushState({}, '', '/vaults-legacy');
     const { router } = await import('../router');
     const { RouterProvider } = await import('@tanstack/react-router');
     const { ToastProvider } = await import('../ui/kit');

@@ -6,7 +6,7 @@ import type { ItemList, SecretDetail, SecretSummary, Vault, VaultSearchHit } fro
 import { useCan } from '../auth/me';
 import { ago, age, engineLabel, plural, shortDate } from '../lib/format';
 import { formatLabels } from '../lib/labels';
-import { vaultsRoute } from '../router';
+import { useSearch } from '@tanstack/react-router';
 import { useDebounced } from '../ui/DataTable';
 import { IconChevronDown, IconSearch } from '../ui/icons';
 import { Badge, EmptyState, ErrorState, Loading, QueryView, SecretValue, Spinner, useToast } from '../ui/kit';
@@ -79,8 +79,8 @@ function Highlight({ text, q }: { text: string; q: string }) {
 }
 
 export function VaultsPage() {
-  const search = vaultsRoute.useSearch();
-  const navigate = useNavigate({ from: '/vaults' });
+  const search = useSearch({ strict: false }) as { vault?: string; mount?: string; path?: string; cluster?: string };
+  const navigate = useNavigate({ from: '/vaults-legacy' });
   const canMake = useCan('vault_make');
   const canAdmin = useCan('admin');
   const [action, setAction] = useState<Action>(null);

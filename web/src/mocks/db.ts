@@ -1128,6 +1128,7 @@ for (const [vid, list] of Object.entries(generatedSecrets)) {
   const m = stg.kv_mounts[0].path;
   secrets[stg.id] = [
     sec(m, 'shop/api', ['API_KEY', 'API_SECRET'], 4, 2 * D),
+    sec(m, 'shop/payments', ['PSP_API_KEY', 'PSP_WEBHOOK_SECRET', 'DB_HOST', 'DB_PASSWORD'], 3, 5 * D),
     sec(m, 'shop/db', ['DB_HOST', 'DB_USER', 'DB_PASSWORD'], 3, 11 * D),
     sec(m, 'platform/ingress', ['TLS_CERT', 'TLS_KEY'], 2, 40 * D),
   ];

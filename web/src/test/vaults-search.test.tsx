@@ -51,7 +51,7 @@ describe('vault grouping and matching', () => {
 describe('Vaults page search', () => {
   it('filters the grouped list and finds secret paths across vaults; choosing a path opens it', async () => {
     const user = userEvent.setup();
-    await renderApp('/vaults');
+    await renderApp('/vaults-legacy');
     const box = await screen.findByLabelText('Search vaults and secret paths', {}, T);
     // grouped by cluster: a group header per cluster, with counts
     expect(await screen.findByRole('button', { name: /oke-fra-erp/, expanded: true }, T)).toBeInTheDocument();

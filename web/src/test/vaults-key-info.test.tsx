@@ -14,7 +14,7 @@ describe('Vaults page · keys table', () => {
     // A key Olympos never wrote: the server sends version and changed_at null.
     Object.assign(ki[4], { version: null, changed_at: null, request_id: null, source: 'unknown' });
     Object.assign(ki[0], { version: 5, changed_at: '2026-10-28T09:00:00Z', source: 'olympos' });
-    await renderApp(`/vaults?vault=${vault.id}&mount=${encodeURIComponent(s.mount)}&path=${encodeURIComponent(s.path)}`);
+    await renderApp(`/vaults-legacy?vault=${vault.id}&mount=${encodeURIComponent(s.mount)}&path=${encodeURIComponent(s.path)}`);
 
     const row = async (key: string) => (await screen.findByText(key, { selector: 'td' }, T)).closest('tr')!;
     const unknown = await row(s.keys[4]);
