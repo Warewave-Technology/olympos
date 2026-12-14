@@ -16,6 +16,7 @@ import type {
   ItemList,
   RestoreCheck,
   RestoreInput,
+  RestoreNativeForm,
   RestoreNativeObject,
   RestoreRequest,
   RestoreTargetReport,
@@ -138,6 +139,20 @@ function VaultChecks({ r }: { r: RestoreTargetReport }) {
   );
 }
 
+/** The forms of a native ClickHouse restore (docs/design/clickhouse-replicated-databases.md). */
+export const NATIVE_FORMS: { value: RestoreNativeForm; label: string; hint: string }[] = [
+  {
+    value: 'as_in_backup',
+    label: 'As in the backup',
+    hint: 'Rebuilds the system: every database and table as the backup has it, Replicated ones on their own Keeper paths. For a target whose Keeper none of them is on; the check makes sure.',
+  },
+  {
+    value: 'next_to_source',
+    label: 'Next to the source',
+    hint: 'For a target that shares a Keeper with the live source: Atomic databases, every Replicated table on a Keeper path of its own.',
+  },
+];
+
 export function RestoreDialog({ run, onClose }: { run: BackupRunDetail; onClose: () => void }) {
   const me = useMaybeMe();
   const qc = useQueryClient();
@@ -156,6 +171,7 @@ export function RestoreDialog({ run, onClose }: { run: BackupRunDetail; onClose:
   const [secretName, setSecretName] = useState('');
   const [ca, setCa] = useState('');
   const [globals, setGlobals] = useState(true);
+  const [form, setForm] = useState<RestoreNativeForm>('as_in_backup');
   /** null: all the databases in the backup (until the check lists them). */
   const [databases, setDatabases] = useState<string[] | null>(null);
   const [why, setWhy] = useState('');
@@ -237,6 +253,7 @@ export function RestoreDialog({ run, onClose }: { run: BackupRunDetail; onClose:
       target_id: targetId,
       ...(isVault ? { vault_token: tokenRef.current?.value.trim() ?? '' } : { credential: credential(), databases: subset ? databases! : [] }),
       ...(engine === 'postgresql' ? { globals } : {}),
+      ...(native ? { native_form: form } : {}),
       ...(ca.trim() ? { tls_ca_pem: ca.trim() } : {}),
       justification: why.trim(),
     };
@@ -417,6 +434,34 @@ export function RestoreDialog({ run, onClose }: { run: BackupRunDetail; onClose:
             }))}
           />
         </Field>
+
+        {native && (
+          <fieldset className="opts" aria-describedby={fe('native_form') ? 'rs-form-err' : undefined}>
+            <legend className="lbl">How the restore lays it out</legend>
+            {NATIVE_FORMS.map((f) => (
+              <label className="opt" key={f.value}>
+                <input
+                  type="radio"
+                  name="restore-dialog-form"
+                  checked={form === f.value}
+                  onChange={() => {
+                    setForm(f.value);
+                    touch();
+                  }}
+                />
+                <span style={{ minWidth: 0 }}>
+                  <span className="t1">{f.label}</span>
+                  <span className="t2">{f.hint}</span>
+                </span>
+              </label>
+            ))}
+            {fe('native_form') && (
+              <div className="field-error" id="rs-form-err" role="alert">
+                {sentenceCase(fe('native_form')!)}
+              </div>
+            )}
+          </fieldset>
+        )}
 
         {isVault ? (
           <Field label="Token of the new Vault" htmlFor="rs-token" error={fe('vault_token')} hint={<><VaultTokenNeeds /> Sealed until the request ends, then wiped; never shown again.</>}>

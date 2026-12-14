@@ -900,7 +900,11 @@ export interface RestoreInput {
   justification: string;
   /** Admins on both clusters start the request without a checker. */
   break_glass?: boolean;
+  /** A native ClickHouse backup: as in the backup (the default: the rebuild of a system) or next to the source. */
+  native_form?: RestoreNativeForm;
 }
+/** How a native ClickHouse restore lays out what it restores (docs/design/clickhouse-replicated-databases.md). */
+export type RestoreNativeForm = 'as_in_backup' | 'next_to_source';
 export interface RestoreOptions {
   globals?: boolean;
   /** PostgreSQL: the credential is a superuser (owners and privileges are kept). */
@@ -916,6 +920,10 @@ export interface RestoreOptions {
 export interface RestoreNativeOptions {
   databases: string[];
   excluded: RestoreNativeObject[];
+  /** Absent for a request opened before forms: next to the source. */
+  form?: RestoreNativeForm;
+  /** The restored databases that are Replicated in the backup. */
+  replicated_databases?: string[];
 }
 export interface RestoreTargetReport {
   /** Selected databases that exist on the target: true when they hold user objects. */
@@ -961,6 +969,8 @@ export interface RestoreNativeObject {
 export interface RestoreNativeCheck {
   /** When the copy's chain does not verify: the objects its own signed manifest lists, every one left out (or none). */
   objects: RestoreNativeObject[];
+  form?: RestoreNativeForm;
+  replicated_databases?: string[];
 }
 /** restore_requests.progress: the latest progress of a running restore ({} before it starts). */
 export interface RestoreProgress {
