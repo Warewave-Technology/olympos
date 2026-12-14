@@ -780,17 +780,41 @@ checksum, as ClickHouse takes it.
 
 Everything else is left out with `EXCEPT TABLES` and listed with the reason. The request records that list
 when it is opened and shows it to the checker; when the restore starts, the chain is checked again and the
-restore refuses to start when it would leave out anything else. Replicated tables are created by Olympos from
-the backup's own text with only the Keeper path and replica rewritten (`/olympos-restore/<request id>/…`) and
-the backup's UUID removed, so a restored table never joins the source's replicas; a materialized view whose
-inner table is Replicated is left out, because `RESTORE` would create that table with the source's path. Only
-`Atomic` databases are restored. The `RESTORE` reads only the objects of the verified manifests it needs, each
+restore refuses to start when it would leave out anything else. A materialized view whose inner table is
+Replicated is left out, because `RESTORE` would create that table with a path Olympos does not check.
+
+**Keeper paths, by form** ([design](design/clickhouse-replicated-databases.md)). A Replicated database or table
+that a restore creates with a path a live system uses joins that system's replica set: it receives its data, and
+a statement on the restored side can reach the source. So:
+
+- **Next to the source** (a request's choice): every database is `Atomic` (a `Replicated` one of the backup is
+  restored into an `Atomic` one with `allow_different_database_def`, used only on a database Olympos created or
+  found empty and `Atomic`). Replicated tables are created by Olympos from the backup's own text with only the
+  Keeper path and replica rewritten (`/olympos-restore/<request id>/…`; put in front of the engine's own
+  arguments for a table of a `Replicated` database whose engine names none) and the backup's UUID removed, so a
+  restored table never joins the source's replicas.
+- **As in the backup** (the default of a request, and every restore test): `RESTORE` creates every database and
+  table on the backup's own Keeper paths, which the native design otherwise rules out. What stands between it
+  and a live replica set: every selected database must be new on the target; every path the restore will use (a
+  `Replicated` database's, a Replicated table's that names one) is expanded with the target's macros as
+  ClickHouse expands them and must not exist on the target's Keeper, checked when the request is checked and
+  again right before the `RESTORE`; a path on an auxiliary Keeper, or with a macro the target lacks, is refused;
+  a `{uuid}` path (or a table of a `Replicated` database whose engine names no path) is new because `RESTORE`
+  gives each table a new UUID. After the `RESTORE`, every Replicated table's path (`system.replicas`) and every
+  `Replicated` database's must be the expected one, and a table that kept the backup's UUID fails the restore.
+  A drop of step 6 in a `Replicated` database is replicated DDL: it runs only when the database's replica list
+  on Keeper holds this target alone. The window between the second check and the `RESTORE` is open: another
+  system would have to create the same path in that moment. A restore test's server has a Keeper of its own.
+
+The `RESTORE` reads only the objects of the verified manifests it needs, each
 checked against its SHA-256 while it streams (and served whole: a ranged read is refused), and ClickHouse's
 server-side S3 copy is off (`allow_s3_native_copy = 0`), so nothing reaches the target past that check. It runs
-with the first restored database as its session's database, which held nothing before the restore, so a name
-without its database could only reach what the restore creates. After the `RESTORE` (also one that failed or was
+with the first restored database as its session's database (as in the backup, an empty database of its own,
+`_olympos_restore_<request id>`, dropped after), which held nothing before the restore, so a name without its
+database could only reach what the restore creates. After the `RESTORE` (also one that failed or was
 ended), each allowed object's engine and `create_table_query` must be its approved definition (without its
-UUIDs, a dictionary's password shown as `[HIDDEN]`), which the allowlist must allow again; an object other than
+UUIDs, a dictionary's password shown as `[HIDDEN]`, and, as in the backup, a table of a `Replicated` database
+with the default path and replica the database filled in), which the allowlist must allow again; an object other than
 approved, or one that was left out, is dropped and the restore fails naming it. An object the restore was not
 to create at all is named, never dropped. ClickHouse shows the arguments of `encrypt`, `decrypt`, `tryDecrypt`,
 `aes_encrypt_mysql` and `aes_decrypt_mysql` from the second on as one `'[HIDDEN]'`, and that form is accepted:

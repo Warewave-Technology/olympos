@@ -49,11 +49,19 @@ const (
 type NativeOptions struct {
 	Databases []string                `json:"databases"`
 	Excluded  []backup.NativeDecision `json:"excluded"`
+	// Form is the restore's form ("" for a request opened before forms: next
+	// to the source), and ReplicatedDatabases the restored databases that
+	// are Replicated in the backup (docs/design/clickhouse-replicated-
+	// databases.md). The checker approves them with the list.
+	Form                backup.NativeForm `json:"form,omitempty"`
+	ReplicatedDatabases []string          `json:"replicated_databases,omitempty"`
 }
 
-// nativeOptions is the R50 record of a check's decisions for databases.
-func nativeOptions(databases []string, objects []backup.NativeDecision) *NativeOptions {
-	o := &NativeOptions{Databases: append([]string{}, databases...), Excluded: []backup.NativeDecision{}}
+// nativeOptions is the R50 record of a check's decisions for databases,
+// and of its layout.
+func nativeOptions(databases []string, objects []backup.NativeDecision, lay backup.NativeLayout) *NativeOptions {
+	o := &NativeOptions{Databases: append([]string{}, databases...), Excluded: []backup.NativeDecision{}, Form: lay.Form,
+		ReplicatedDatabases: lay.ReplicatedDatabases}
 	for _, d := range objects {
 		if !d.Allowed {
 			o.Excluded = append(o.Excluded, d)
@@ -101,7 +109,9 @@ func (x *Executor) performNative(ctx context.Context, j *job, src *backup.Restor
 	var source *backup.NativeRestoreSource
 	var prefixes []string
 	changed, refused := false, ""
-	err = backup.WithNativeRestore(ctx, x.DB, rd, checker, *cfg, src, j.databases, x.Log, func(n *backup.NativeRestore) error {
+	ncfg := *cfg
+	ncfg.Form = j.opts.Native.Form
+	err = backup.WithNativeRestore(ctx, x.DB, rd, checker, ncfg, src, j.databases, x.Log, func(n *backup.NativeRestore) error {
 		if n.Source() == nil {
 			return nil // not verified: WithNativeRestore returns why
 		}
@@ -109,7 +119,7 @@ func (x *Executor) performNative(ctx context.Context, j *job, src *backup.Restor
 			refused = msg
 			return nil
 		}
-		if !sameNative(nativeOptions(j.databases, n.Objects), j.opts.Native) {
+		if !sameNative(nativeOptions(j.databases, n.Objects, n.Layout), j.opts.Native) {
 			changed = true
 			return nil
 		}
@@ -118,7 +128,7 @@ func (x *Executor) performNative(ctx context.Context, j *job, src *backup.Restor
 			return err // ErrNativeChain or ErrNativeNotVerified: why the chain is not served
 		}
 		source = s
-		run.Decisions, run.DDL, run.Rows, run.Definitions = n.Objects, n.DDL, n.Rows, n.Definitions
+		run.Decisions, run.DDL, run.Rows, run.Definitions, run.Layout = n.Objects, n.DDL, n.Rows, n.Definitions, n.Layout
 		for _, id := range n.Runs {
 			prefixes = append(prefixes, id.String()+"/")
 		}

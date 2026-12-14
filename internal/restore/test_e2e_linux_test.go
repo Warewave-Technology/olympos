@@ -128,8 +128,8 @@ CREATE TABLE public.kept (id int); INSERT INTO public.kept SELECT generate_serie
 	jobTwins := l.job("pg-twins", "postgresql", 5432, pg.addr, "postgres", pg.password, `{"databases":["twins"]}`)
 	jobLogical := l.job("ch-logical", "clickhouse", 9000, ch25.addr, chUser, ch25.password, `{"method":"logical","databases":["logi"]}`)
 	jobNative := map[string]uuid.UUID{
-		"25.8": l.job("ch-native-25", "clickhouse", 9000, ch25.addr, chUser, ch25.password, `{"method":"native","databases":["nat"]}`),
-		"24.8": l.job("ch-native-24", "clickhouse", 9000, ch24.addr, chUser, ch24.password, `{"method":"native","databases":["nat"]}`),
+		"25.8": l.job("ch-native-25", "clickhouse", 9000, ch25.addr, chUser, ch25.password, `{"method":"native","databases":["nat","natr"]}`),
+		"24.8": l.job("ch-native-24", "clickhouse", 9000, ch24.addr, chUser, ch24.password, `{"method":"native","databases":["nat","natr"]}`),
 	}
 
 	l.backup(jobPG)
@@ -316,6 +316,14 @@ CREATE TABLE public.kept (id int); INSERT INTO public.kept SELECT generate_serie
 			}
 			if seen.extTables != "0" {
 				t.Errorf("nat.ext, left out, is on the test server (%s)", seen.extTables)
+			}
+			// The Replicated database is rebuilt as the backup has it, on the
+			// test server's own Keeper.
+			if !strings.HasPrefix(seen.natrEngine, "Replicated(") || !strings.Contains(seen.natrEngine, "/clickhouse/databases/natr") || seen.natrRows != "700" {
+				t.Errorf("natr on the test server: %s, %s rows", seen.natrEngine, seen.natrRows)
+			}
+			if tr := findTable(res, "natr", "events"); tr == nil || tr.Status != backup.TableMatch {
+				t.Errorf("natr.events: %s, want a match", describe(tr))
 			}
 			for _, ph := range []string{run.ID.String() + "-structure", run.ID.String()} {
 				if seen.backups[ph] != "RESTORED" {
@@ -704,6 +712,9 @@ SYSTEM STOP MERGES nat.many;
 ` + manyInserts + `
 CREATE TABLE nat.ext (x UInt8) ENGINE = URL('http://example.invalid/x', 'CSV');
 CREATE VIEW nat.v AS SELECT id FROM nat.r;
+CREATE DATABASE natr ENGINE = Replicated('/clickhouse/databases/natr', '{shard}', '{replica}');
+CREATE TABLE natr.events (id UInt64, v String) ENGINE = ReplicatedMergeTree ORDER BY id;
+INSERT INTO natr.events SELECT number, toString(number) FROM numbers(700);
 `
 )
 
@@ -1525,8 +1536,11 @@ type nativeSeen struct {
 	partsAfterWait                 int
 	mergedRows                     string
 	repEngine, repRows, extTables  string
-	backups                        map[string]string
-	requests                       string
+	// natrEngine and natrRows: the Replicated database, rebuilt as in the
+	// backup (docs/design/clickhouse-replicated-databases.md).
+	natrEngine, natrRows string
+	backups              map[string]string
+	requests             string
 }
 
 func (s *nativeSeen) observe(t *testing.T, l *lab, rc backup.RestoreContext) {
@@ -1540,6 +1554,8 @@ func (s *nativeSeen) observe(t *testing.T, l *lab, rc backup.RestoreContext) {
 	s.repEngine = q("SELECT engine FROM system.tables WHERE database = 'nat' AND name = 'rep'")
 	s.repRows = q("SELECT count() FROM nat.rep")
 	s.extTables = q("SELECT count() FROM system.tables WHERE database = 'nat' AND name = 'ext'")
+	s.natrEngine = q("SELECT engine_full FROM system.databases WHERE name = 'natr'")
+	s.natrRows = q("SELECT count() FROM natr.events")
 	s.backups = backupStatuses(t, l, rc)
 	// The duplicates are real: merged, they collapse.
 	q("SYSTEM START MERGES nat.r")

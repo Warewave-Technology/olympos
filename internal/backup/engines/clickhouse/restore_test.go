@@ -270,9 +270,6 @@ func TestPlanDatabaseRefuses(t *testing.T) {
 	}{
 		{"exists with objects", func(b *fakeBackup, ts *targetState) { ts.dbs["shop"] = targetDB{engine: "Atomic", objects: 1} }, "exists on the target with tables"},
 		{"exists Replicated", func(b *fakeBackup, ts *targetState) { ts.dbs["shop"] = targetDB{engine: "Replicated"} }, "Replicated database engine"},
-		{"Replicated in backup", func(b *fakeBackup, ts *targetState) {
-			b.m.Databases[0].Engine = "Replicated"
-		}, "Replicated database engine"},
 		{"MySQL database", func(b *fakeBackup, ts *targetState) { b.m.Databases[0].Engine = "MySQL" }, "proxy for another system"},
 		{"missing data entry", func(b *fakeBackup, ts *targetState) { delete(b.files, "data/shop/events/c.native") }, "missing from the backup"},
 		{"data entry of another table", func(b *fakeBackup, ts *targetState) {
@@ -289,6 +286,17 @@ func TestPlanDatabaseRefuses(t *testing.T) {
 		_, msg := planDatabase(&b.m.Databases[0], b.entries(t), ts, reqID)
 		if !strings.Contains(msg, c.want) {
 			t.Errorf("%s: got %q, want %q", c.name, msg, c.want)
+		}
+	}
+	// A Replicated database of the backup is restored into an Atomic one,
+	// with a note (docs/design/clickhouse-replicated-databases.md).
+	{
+		b := shopBackup()
+		b.m.Databases[0].Engine = "Replicated"
+		p, msg := planDatabase(&b.m.Databases[0], b.entries(t), &targetState{dbs: map[string]targetDB{}}, reqID)
+		if msg != "" || p.create != databaseSQL("shop") || len(p.notes) == 0 ||
+			!strings.Contains(strings.Join(p.notes, "\n"), "shop: restored as an Atomic database (the backup's was Replicated)") {
+			t.Errorf("Replicated in the backup: %q %+v", msg, p)
 		}
 	}
 	// A Replicated table without a request id.

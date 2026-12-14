@@ -366,7 +366,9 @@ function evaluateRestore(b: RestoreInput, opening: boolean): Evaluated {
       return { res: { ...base, databases_in_backup: null, databases: null, native: { objects }, error: 'invalid restore request', fields } };
     }
     const chosen = new Set(dbs);
+    const form = b.native_form ?? 'as_in_backup';
     base.native = {
+      form,
       objects: (db.restoreNativeObjects[run.target_service] ?? [])
         .filter((o) => chosen.has(o.database))
         .map(({ reads, ...o }) => {
@@ -375,7 +377,7 @@ function evaluateRestore(b: RestoreInput, opening: boolean): Evaluated {
         }),
     };
     // The request records what it leaves out, as checked: the checker approves that list.
-    base.options = { ...base.options, native: { databases: dbs, excluded: base.native.objects.filter((o) => !o.allowed) } };
+    base.options = { ...base.options, native: { databases: dbs, excluded: base.native.objects.filter((o) => !o.allowed), form } };
   }
   if (Object.keys(fields).length) return { res: { ...base, error: 'invalid restore request', fields } };
 

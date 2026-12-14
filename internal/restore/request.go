@@ -72,6 +72,10 @@ type Input struct {
 	Justification string `json:"justification"`
 	// BreakGlass starts the request at once (admins on both clusters).
 	BreakGlass bool `json:"break_glass"`
+	// NativeForm is how a native ClickHouse restore lays out what it
+	// restores: backup.NativeAsInBackup (the default) or
+	// backup.NativeNextToSource (docs/design/clickhouse-replicated-databases.md).
+	NativeForm backup.NativeForm `json:"native_form"`
 }
 
 // Options are restore_requests.options: what the checker sees and the
@@ -147,6 +151,15 @@ type TargetInspector interface {
 // checked or opened (PostgreSQL: a dump of a newer major than the server).
 type BackupChecker interface {
 	CheckBackup(details map[string]any, r *TargetReport) string
+}
+
+// NativeKeeperChecker is optionally implemented by a TargetInspector of an
+// engine with native backups: before a native restore as in the backup, it
+// checks on the target that no Keeper path the restore will use exists, and
+// returns why not ("": none does). It reads only. The engine checks again
+// right before its RESTORE.
+type NativeKeeperChecker interface {
+	CheckNativeKeeperPaths(ctx context.Context, ec backup.EngineContext, paths []backup.NativeKeeperPath) (string, error)
 }
 
 // checkBackup runs the engine inspector's BackupChecker, if any.

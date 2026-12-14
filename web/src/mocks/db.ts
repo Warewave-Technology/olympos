@@ -1449,6 +1449,7 @@ export const restoreRequests: RestoreRequest[] = [
     options: {
       server_version: '25.8.33.6',
       native: {
+        form: 'as_in_backup',
         databases: ['metrics', 'default'],
         excluded: [
           { database: 'metrics', name: 'requests_all', kind: 'table', allowed: false, reason: 'the Distributed engine is not on the restore allowlist' },

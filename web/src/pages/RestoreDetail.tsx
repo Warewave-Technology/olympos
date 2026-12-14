@@ -158,6 +158,17 @@ export function RestoreDetail({ id }: { id: string }) {
           </dd>
           {rq.options.native && (
             <>
+              <dt>Laid out</dt>
+              <dd>
+                {rq.options.native.form === 'as_in_backup' ? 'As in the backup (a rebuild)' : 'Next to the source'}
+                {(rq.options.native.replicated_databases?.length ?? 0) > 0 && (
+                  <span className="muted">
+                    {' · Replicated in the backup: '}
+                    <span className="mono">{rq.options.native.replicated_databases!.join(', ')}</span>
+                    {rq.options.native.form === 'as_in_backup' ? ', restored Replicated' : ', restored as Atomic'}
+                  </span>
+                )}
+              </dd>
               <dt>Left out</dt>
               <dd aria-label="Left out by the native restore">
                 <NativeLeftOut native={rq.options.native} />

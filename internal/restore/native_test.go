@@ -209,8 +209,8 @@ func TestNativeCheckDoesNotVerify(t *testing.T) {
 }
 
 // TestNativeCheckDatabaseEngine (R52): a selected database whose engine in
-// the backup is not Atomic is refused at the check, with the reason; left
-// unselected, the others restore.
+// the backup is neither Atomic nor Replicated is refused at the check, with
+// the reason; left unselected, the others restore.
 func TestNativeCheckDatabaseEngine(t *testing.T) {
 	e := newEnv(t)
 	e.dbEngines = map[string]string{"stats": "Lazy(60)"}
@@ -221,7 +221,7 @@ func TestNativeCheckDatabaseEngine(t *testing.T) {
 	in := map[string]any{"run_id": run, "target_id": tgt, "credential": map[string]any{"source": "stored", "username": "default", "password": canaryPassword}}
 	var res restore.CheckResult
 	want := "a native restore cannot create these databases (leave them out): stats: it has the Lazy database engine; a native restore " +
-		"creates Atomic databases only, and RESTORE refuses a database of another engine (restore it with the logical method)"
+		"restores Atomic and Replicated databases only (leave it out)"
 	if code := e.do(maker, "POST", "/api/v1/restores/check", in, &res); code != http.StatusOK || res.OK || res.Fields["databases"] != want {
 		t.Fatalf("check: %d %+v", code, res)
 	}
@@ -380,7 +380,7 @@ func TestNativeOpenRecordsDecisions(t *testing.T) {
 	want := &restore.NativeOptions{Databases: []string{"shop"}, Excluded: []backup.NativeDecision{
 		{Database: "shop", Name: "ext", Kind: "table", Reason: "the URL engine is not on the restore allowlist"},
 		{Database: "shop", Name: "report", Kind: "view", Reason: "it reads stats.daily, which is not restored"},
-	}}
+	}, Form: backup.NativeAsInBackup}
 	if !reflect.DeepEqual(rq.Options.Native, want) {
 		t.Fatalf("options.native:\n got %+v\nwant %+v", rq.Options.Native, want)
 	}
@@ -658,5 +658,73 @@ func TestNativeCheckClientGone(t *testing.T) {
 	}
 	if chInspector.calls != calls {
 		t.Fatal("the target was contacted")
+	}
+}
+
+// TestNativeForm (docs/design/clickhouse-replicated-databases.md): a
+// native request is as in the backup unless it says next_to_source. As in
+// the backup, every database must be new on the target and no Keeper path
+// the restore uses may exist there (the inspector's check); the form and
+// the Replicated databases are recorded for the checker.
+func TestNativeForm(t *testing.T) {
+	e := newEnv(t)
+	e.dbEngines = map[string]string{"stats": "Replicated('/clickhouse/databases/stats', '{shard}', '{replica}')"}
+	src := e.target(e.prod, "events-ch", "clickhouse", "")
+	tgt := e.target(e.stage, "events-ch-new", "clickhouse", "")
+	maker := e.login("ada", "viewer@env=prod", "operator@env=stage")
+	run, _ := e.nativeRun(src, nativeSchema)
+	t.Cleanup(func() { chInspector.set(restore.TargetReport{}, nil, false) })
+	chInspector.set(restore.TargetReport{ServerVersion: "25.8.1.1"}, nil, false)
+	in := map[string]any{"run_id": run, "target_id": tgt, "credential": map[string]any{"source": "stored", "username": "default", "password": canaryPassword}}
+
+	var res restore.CheckResult
+	if code := e.do(maker, "POST", "/api/v1/restores/check", in, &res); code != http.StatusOK || !res.OK || res.Native == nil ||
+		res.Native.Form != backup.NativeAsInBackup || !reflect.DeepEqual(res.Native.ReplicatedDatabases, []string{"stats"}) ||
+		res.Options.Native == nil || res.Options.Native.Form != backup.NativeAsInBackup {
+		t.Fatalf("as in the backup: %d %+v", code, res)
+	}
+	chInspector.mu.Lock()
+	asked := chInspector.keeperPaths
+	chInspector.mu.Unlock()
+	if len(asked) != 1 || !reflect.DeepEqual(asked[0], []backup.NativeKeeperPath{{Database: "stats", Path: "/clickhouse/databases/stats"}}) {
+		t.Fatalf("the Keeper paths checked: %+v", asked)
+	}
+
+	// A path on the target's Keeper, or a database on the target: refused.
+	chInspector.mu.Lock()
+	chInspector.keeperMsg = "the Keeper path of database stats, /clickhouse/databases/stats, exists on the target's Keeper"
+	chInspector.mu.Unlock()
+	if code := e.do(maker, "POST", "/api/v1/restores/check", in, &res); code != http.StatusOK || res.OK ||
+		!strings.HasPrefix(res.Fields["native_form"], "the Keeper path of database stats") {
+		t.Fatalf("a used Keeper path: %d %+v", code, res)
+	}
+	chInspector.set(restore.TargetReport{ServerVersion: "25.8.1.1", Existing: map[string]bool{"shop": false}}, nil, false)
+	if code := e.do(maker, "POST", "/api/v1/restores/check", in, &res); code != http.StatusOK || res.OK ||
+		!strings.Contains(res.Fields["native_form"], "shop already exist on the target") {
+		t.Fatalf("an existing database: %d %+v", code, res)
+	}
+
+	// Next to the source: the existing empty database is restored into, no
+	// Keeper path is checked.
+	in["native_form"] = "next_to_source"
+	if code := e.do(maker, "POST", "/api/v1/restores/check", in, &res); code != http.StatusOK || !res.OK ||
+		res.Options.Native.Form != backup.NativeNextToSource || !reflect.DeepEqual(res.Options.Native.ReplicatedDatabases, []string{"stats"}) {
+		t.Fatalf("next to the source: %d %+v", code, res)
+	}
+	chInspector.mu.Lock()
+	asked = chInspector.keeperPaths
+	chInspector.mu.Unlock()
+	if len(asked) != 0 {
+		t.Fatalf("next to the source checked Keeper paths: %+v", asked)
+	}
+
+	in["native_form"] = "rebuild"
+	if code := e.do(maker, "POST", "/api/v1/restores/check", in, &res); code != http.StatusOK || res.Fields["native_form"] != "as_in_backup or next_to_source" {
+		t.Fatalf("an unknown form: %d %+v", code, res)
+	}
+	pg := e.pgInput(e.target(e.stage, "orders-pg-form", "postgresql", ""))
+	pg["native_form"] = "as_in_backup"
+	if code := e.do(maker, "POST", "/api/v1/restores/check", pg, &res); code != http.StatusOK || res.Fields["native_form"] != "only for a native ClickHouse backup" {
+		t.Fatalf("a logical backup: %d %+v", code, res)
 	}
 }

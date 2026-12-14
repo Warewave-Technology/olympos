@@ -394,6 +394,31 @@ describe('restore dialog · native run', () => {
     }
   }, 20_000);
 
+  it('restores as in the backup by default, or next to the source when the maker chooses it', async () => {
+    const user = userEvent.setup();
+    const { run, drop } = addNativeRun();
+    const posted: (string | undefined)[] = [];
+    const realFetch = globalThis.fetch;
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/restores/check') && typeof init?.body === 'string') posted.push(JSON.parse(init.body).native_form);
+      return realFetch(input, init);
+    });
+    try {
+      const dlg = await openNativeRestore(user, run);
+      await within(dlg).findByText('The target can take this restore.', {}, T);
+      const forms = within(dlg).getByRole('group', { name: 'How the restore lays it out' });
+      const asIs = within(forms).getByRole('radio', { name: /^As in the backup/ });
+      expect(asIs).toBeChecked();
+      expect(asIs.closest('label')).toHaveTextContent('Rebuilds the system: every database and table as the backup has it');
+      await user.click(within(forms).getByRole('radio', { name: /^Next to the source/ }));
+      await user.click(within(dlg).getByRole('button', { name: /^Check/ }));
+      await waitFor(() => expect(posted).toEqual(['as_in_backup', 'next_to_source']), T);
+    } finally {
+      vi.unstubAllGlobals();
+      drop();
+    }
+  }, 20_000);
+
   it('refuses a copy whose manifest does not verify, with its objects all left out', async () => {
     const user = userEvent.setup();
     const { run, drop } = addNativeRun({ sha256: 'unverified' });
