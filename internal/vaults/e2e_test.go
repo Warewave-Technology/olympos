@@ -447,22 +447,26 @@ func runE2E(t *testing.T, p provider) {
 		t.Fatalf("no drift expected yet, got %d", open)
 	}
 
-	// ---- cas conflict → failed with a safe message
+	// ---- cas conflict → failed (conflict) with a safe message
 	var pending approvals.ChangeRequest
 	if code := x.call(x.maker, "POST", "/api/v1/change-requests", x.crBody("this one loses the race",
 		[]map[string]any{{"mount": "secret/", "path": "app/db", "key": "PASSWORD", "op": "replace", "base_version": 3, "value": canaryCas}}, nil), &pending); code != 201 {
 		t.Fatalf("open cas cr: %d", code)
 	}
-	// Someone writes directly (break-glass) in the meantime: version 4.
-	if _, err := srv.admin.KVv2("secret").Patch(ctx, "app/db", map[string]any{"PASSWORD": canaryDrift}); err != nil {
-		t.Fatal(err)
+	// Someone writes directly (break-glass) after the approve-time base
+	// check and before the Vault call: version 4, so Vault's cas refuses.
+	x.faults.BeforeVault = func() error {
+		_, err := srv.admin.KVv2("secret").Patch(ctx, "app/db", map[string]any{"PASSWORD": canaryDrift})
+		return err
 	}
 	var failed approvals.ChangeRequest
-	if code := x.call(x.checker, "POST", "/api/v1/change-requests/"+pending.ID.String()+"/approve", map[string]any{}, &failed); code != 200 {
+	code := x.call(x.checker, "POST", "/api/v1/change-requests/"+pending.ID.String()+"/approve", map[string]any{}, &failed)
+	x.faults.BeforeVault = nil
+	if code != 200 {
 		t.Fatalf("approve cas cr: %d", code)
 	}
-	if failed.Status != approvals.StatusFailed || !strings.Contains(failed.Failure, "check-and-set") {
-		t.Fatalf("cas conflict: %s %q", failed.Status, failed.Failure)
+	if failed.Status != approvals.StatusFailed || failed.FailureCode != approvals.FailConflict || !strings.Contains(failed.Failure, "check-and-set") {
+		t.Fatalf("cas conflict: %s %s %q", failed.Status, failed.FailureCode, failed.Failure)
 	}
 	if x.kv("app/db").Data["PASSWORD"] != canaryDrift {
 		t.Fatal("failed request must not have written")

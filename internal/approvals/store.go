@@ -218,10 +218,21 @@ type ChangeRequest struct {
 	ProductionConfirmed bool                    `json:"production_confirmed"`
 	Items               []ItemView              `json:"items"`
 	Events              []EventView             `json:"events,omitempty"`
+	// ReuseWarnings: new values equal to a value Olympos wrote on the same
+	// key before, by anyone. Only GetRequest fills it, and only for a viewer
+	// who may decide the request (never its maker, never the list).
+	ReuseWarnings []ReuseWarning `json:"reuse_warnings,omitempty"`
 
 	makerID   uuid.UUID
 	checkerID *uuid.UUID
 	labels    map[string]string
+}
+
+// ReuseWarning is a key whose new value equals the value of an earlier
+// version written through Olympos. It never carries the fingerprint.
+type ReuseWarning struct {
+	Key     string `json:"key"`
+	Version int    `json:"version"` // the vN that held this value
 }
 
 // Filter narrows ListRequests.
@@ -310,7 +321,40 @@ func GetRequest(ctx context.Context, q store.Querier, sub *authz.Subject, id uui
 	if err := fill(ctx, q, cr, sub, now, true); err != nil {
 		return nil, err
 	}
+	// CanApprove is CheckDecide passing for sub, which excludes the maker.
+	if cr.CanApprove {
+		if cr.ReuseWarnings, err = reuseWarnings(ctx, q, cr.ID, cr.Vault.ID); err != nil {
+			return nil, err
+		}
+	}
 	return cr, nil
+}
+
+// reuseWarnings compares the new values of a request with every value
+// Olympos applied on the same vault, mount, path and key, by any maker, and
+// names the version that held each match (design, decision 1 after
+// approval). For approvers only: fingerprints never leave this query.
+func reuseWarnings(ctx context.Context, q store.Querier, crID, vaultID uuid.UUID) ([]ReuseWarning, error) {
+	rows, err := q.Query(ctx, `SELECT DISTINCT ci.key, mv.version FROM change_items ci
+		JOIN change_items old ON old.mount = ci.mount AND old.path = ci.path AND old.key = ci.key
+		  AND old.hmac_fingerprint = ci.hmac_fingerprint AND old.op IN ('create','replace')
+		JOIN change_requests ocr ON ocr.id = old.cr_id AND ocr.status = 'applied' AND ocr.vault_id = $2
+		JOIN vault_managed_versions mv ON mv.vault_id = ocr.vault_id AND mv.mount = old.mount AND mv.path = old.path AND mv.cr_id = ocr.id
+		WHERE ci.cr_id = $1 AND ci.op IN ('create','replace') AND ci.hmac_fingerprint <> ''
+		ORDER BY ci.key, mv.version`, crID, vaultID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ReuseWarning
+	for rows.Next() {
+		var w ReuseWarning
+		if err := rows.Scan(&w.Key, &w.Version); err != nil {
+			return nil, err
+		}
+		out = append(out, w)
+	}
+	return out, rows.Err()
 }
 
 func fill(ctx context.Context, q store.Querier, cr *ChangeRequest, sub *authz.Subject, now time.Time, events bool) error {

@@ -146,7 +146,8 @@ func writeError(ref string, w approvals.Write, err error) error {
 	text := strings.ToLower(vclient.ErrorText(err))
 	switch {
 	case strings.Contains(text, "check-and-set"):
-		return &approvals.SafeError{Msg: fmt.Sprintf("check-and-set conflict on %s: the secret changed after the request was opened (base version %d)", ref, w.BaseVersion)}
+		return &approvals.SafeError{Msg: fmt.Sprintf("check-and-set conflict on %s: the secret changed after the request was opened (base version %d)", ref, w.BaseVersion),
+			Conflict: true}
 	case code == 403 && w.Kind == approvals.WriteCreate:
 		return &approvals.SafeError{Msg: fmt.Sprintf("Vault denied creating %s (HTTP 403); the secret may already exist", ref)}
 	case code == 403:

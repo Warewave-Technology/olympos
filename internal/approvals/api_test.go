@@ -844,3 +844,228 @@ func TestPathLockIndexName(t *testing.T) {
 		t.Fatalf("index %q: %d %v", approvals.PathLockIndex, n, err)
 	}
 }
+
+// ---------------------------------------------------------------- approve-time checks
+
+func (e *env) outboxCount(eventType string) int {
+	e.T.Helper()
+	var n int
+	if err := e.DB.QueryRow(context.Background(), `SELECT count(*) FROM outbox WHERE event_type = $1`, eventType).Scan(&n); err != nil {
+		e.T.Fatal(err)
+	}
+	return n
+}
+
+func TestApproveBaseMovedConflict(t *testing.T) {
+	e := newEnv(t)
+	maker := e.Login(e.Principal("ada", "Member", "vault-maker"))
+	checker := e.Login(e.Principal("bob", "Member", "vault-approver"))
+	cr := e.open(maker, e.prod) // base 3
+	e.inspector.set("secret/", "app/db", 4)
+	var out approvals.ChangeRequest
+	if code := e.do(checker, "POST", "/api/v1/change-requests/"+cr.ID.String()+"/approve", map[string]any{"comment": "ok"}, &out); code != http.StatusOK {
+		t.Fatalf("approve: %d %s", code, e.bodies[len(e.bodies)-1])
+	}
+	if out.Status != approvals.StatusFailed || out.FailureCode != approvals.FailConflict {
+		t.Fatalf("status %s code %q", out.Status, out.FailureCode)
+	}
+	if out.Failure != "The secret changed to v4 since this request was opened; nothing was written" {
+		t.Fatalf("failure: %q", out.Failure)
+	}
+	if n := atomic.LoadInt32(&e.applier.calls); n != 0 {
+		t.Fatalf("applier called %d times", n)
+	}
+	if out.Checker == nil || out.Checker.ID != checker.P.ID {
+		t.Fatalf("checker not recorded: %+v", out.Checker)
+	}
+	e.assertScrubbed(cr.ID)
+	var kinds []string
+	for _, ev := range out.Events {
+		kinds = append(kinds, ev.Kind)
+	}
+	if strings.Join(kinds, ",") != "opened,approved,failed" {
+		t.Fatalf("events: %v", kinds)
+	}
+	if e.outboxCount("cr.failed") != 1 {
+		t.Fatal("cr.failed event")
+	}
+	var acts int
+	_ = e.DB.QueryRow(context.Background(), `SELECT count(*) FROM activity_log WHERE object_id = $1 AND action = 'cr.failed'`, cr.ID.String()).Scan(&acts)
+	if acts != 1 {
+		t.Fatalf("cr.failed activity rows: %d", acts)
+	}
+	e.assertNoCanary()
+}
+
+func TestApproveVaultUnreachable(t *testing.T) {
+	e := newEnv(t)
+	maker := e.Login(e.Principal("ada", "Member", "vault-maker"))
+	checker := e.Login(e.Principal("bob", "Member", "vault-approver"))
+	cr := e.open(maker, e.prod)
+	e.inspector.setUnreachable(true)
+	var body map[string]any
+	if code := e.do(checker, "POST", "/api/v1/change-requests/"+cr.ID.String()+"/approve", map[string]any{}, &body); code != http.StatusServiceUnavailable ||
+		body["code"] != "vault_unreachable" {
+		t.Fatalf("approve while unreachable: %d %v", code, body)
+	}
+	var out approvals.ChangeRequest
+	e.do(checker, "GET", "/api/v1/change-requests/"+cr.ID.String(), nil, &out)
+	if out.Status != approvals.StatusPending || out.Checker != nil {
+		t.Fatalf("after 503: %s %+v", out.Status, out.Checker)
+	}
+	if s, d := e.sealedCount(cr.ID); s != 2 || d != 2 {
+		t.Fatalf("values must stay sealed: %d/%d", s, d)
+	}
+	if n := atomic.LoadInt32(&e.applier.calls); n != 0 {
+		t.Fatalf("applier called %d times", n)
+	}
+	e.assertNoCanary()
+}
+
+func TestCasErrorIsConflict(t *testing.T) {
+	e := newEnv(t)
+	maker := e.Login(e.Principal("ada", "Member", "vault-maker"))
+	checker := e.Login(e.Principal("bob", "Member", "vault-approver"))
+	cr := e.open(maker, e.prod)
+	e.applier.fail = &approvals.SafeError{Msg: "check-and-set conflict", Conflict: true}
+	var out approvals.ChangeRequest
+	if code := e.do(checker, "POST", "/api/v1/change-requests/"+cr.ID.String()+"/approve", map[string]any{}, &out); code != http.StatusOK {
+		t.Fatalf("approve: %d", code)
+	}
+	if out.Status != approvals.StatusFailed || out.FailureCode != approvals.FailConflict {
+		t.Fatalf("status %s code %q", out.Status, out.FailureCode)
+	}
+	e.assertScrubbed(cr.ID)
+	e.assertNoCanary()
+}
+
+func TestApproverSeesReuseMakerDoesNot(t *testing.T) {
+	e := newEnv(t)
+	a := e.Login(e.Principal("ada", "Member", "vault-maker"))
+	b := e.Login(e.Principal("ben", "Member", "vault-maker"))
+	approver := e.Login(e.Principal("cid", "Member", "vault-approver"))
+
+	// B writes canaryA on PASSWORD through Olympos: v5.
+	var first approvals.ChangeRequest
+	if code := e.post(b, e.prod, dataItem("app/db"), &first); code != http.StatusCreated {
+		t.Fatalf("b opens: %d %s", code, e.bodies[len(e.bodies)-1])
+	}
+	e.applier.next = 4
+	var done approvals.ChangeRequest
+	if code := e.do(approver, "POST", "/api/v1/change-requests/"+first.ID.String()+"/approve", map[string]any{}, &done); code != 200 ||
+		done.Status != approvals.StatusApplied {
+		t.Fatalf("b's request: %d %s %s", code, done.Status, done.Failure)
+	}
+	e.inspector.set("secret/", "app/db", 5)
+
+	// A submits the same value: not A's own, so no maker-side reuse.
+	var cr approvals.ChangeRequest
+	items := []map[string]any{{"mount": "secret/", "path": "app/db", "key": "PASSWORD", "op": "replace", "base_version": 5, "value": canaryA}}
+	if code := e.post(a, e.prod, items, &cr); code != http.StatusCreated {
+		t.Fatalf("a opens: %d %s", code, e.bodies[len(e.bodies)-1])
+	}
+
+	var view approvals.ChangeRequest
+	if code := e.do(approver, "GET", "/api/v1/change-requests/"+cr.ID.String(), nil, &view); code != 200 {
+		t.Fatalf("approver get: %d", code)
+	}
+	if len(view.ReuseWarnings) != 1 || view.ReuseWarnings[0] != (approvals.ReuseWarning{Key: "PASSWORD", Version: 5}) {
+		t.Fatalf("approver reuse warnings: %+v", view.ReuseWarnings)
+	}
+	// Key and version only: never a fingerprint.
+	var shape struct {
+		ReuseWarnings []map[string]any `json:"reuse_warnings"`
+	}
+	_ = json.Unmarshal([]byte(e.bodies[len(e.bodies)-1]), &shape)
+	for _, w := range shape.ReuseWarnings {
+		if len(w) != 2 || w["key"] == nil || w["version"] == nil {
+			t.Fatalf("warning carries more than key and version: %v", w)
+		}
+	}
+
+	for _, c := range []struct {
+		who  *apitest.Client
+		path string
+	}{
+		{a, "/api/v1/change-requests/" + cr.ID.String()},
+		{a, "/api/v1/change-requests"},
+		{approver, "/api/v1/change-requests"},
+		{approver, "/api/v1/change-requests?waiting_for_me=true"},
+	} {
+		code, raw := c.who.Raw("GET", c.path, nil)
+		e.bodies = append(e.bodies, raw)
+		if code != 200 || strings.Contains(raw, "reuse_warnings") {
+			t.Fatalf("%s as %s: %d carries reuse_warnings: %s", c.path, c.who.P.DisplayName, code, raw)
+		}
+	}
+	e.assertNoCanary()
+}
+
+func TestDestroyRequestSkipsBaseCheck(t *testing.T) {
+	e := newEnv(t)
+	maker := e.Login(e.Principal("ada", "Member", "vault-maker"))
+	checker := e.Login(e.Principal("bob", "Member", "vault-approver"))
+	var cr approvals.ChangeRequest
+	if code := e.post(maker, e.prod, destroyItem("app/db"), &cr); code != http.StatusCreated {
+		t.Fatalf("open destroy: %d %s", code, e.bodies[len(e.bodies)-1])
+	}
+	// A version that would conflict with any base: destroying old versions
+	// does not depend on it.
+	e.inspector.set("secret/", "app/db", 9)
+	before := atomic.LoadInt32(&e.inspector.calls)
+	var out approvals.ChangeRequest
+	if code := e.do(checker, "POST", "/api/v1/change-requests/"+cr.ID.String()+"/approve", map[string]any{}, &out); code != 200 ||
+		out.Status != approvals.StatusApplied {
+		t.Fatalf("approve destroy: %d %s %s", code, out.Status, out.Failure)
+	}
+	if n := atomic.LoadInt32(&e.inspector.calls); n != before {
+		t.Fatalf("KVMetadata called %d times on approve", n-before)
+	}
+}
+
+func TestApproveBaseGoneConflict(t *testing.T) {
+	e := newEnv(t)
+	maker := e.Login(e.Principal("ada", "Member", "vault-maker"))
+	checker := e.Login(e.Principal("bob", "Member", "vault-approver"))
+	cr := e.open(maker, e.prod)             // base 3
+	e.inspector.set("secret/", "app/db", 0) // deleted with its metadata
+	var out approvals.ChangeRequest
+	if code := e.do(checker, "POST", "/api/v1/change-requests/"+cr.ID.String()+"/approve", map[string]any{}, &out); code != http.StatusOK {
+		t.Fatalf("approve: %d", code)
+	}
+	if out.Status != approvals.StatusFailed || out.FailureCode != approvals.FailConflict ||
+		out.Failure != "The secret no longer exists since this request was opened; nothing was written" {
+		t.Fatalf("status %s code %q failure %q", out.Status, out.FailureCode, out.Failure)
+	}
+	if n := atomic.LoadInt32(&e.applier.calls); n != 0 {
+		t.Fatalf("applier called %d times", n)
+	}
+	e.assertScrubbed(cr.ID)
+}
+
+// Requests without a path (opened before the upgrade on several paths, or
+// that lost a path collision) keep relying on Vault's cas.
+func TestLegacyRequestSkipsBaseCheck(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	maker := e.Login(e.Principal("ada", "Member", "vault-maker"))
+	approver := e.Login(e.Principal("bob", "Member", "vault-approver"))
+	crID := uuid.New()
+	if _, err := e.DB.Exec(ctx, `INSERT INTO change_requests (id, vault_id, maker_principal_id, justification, status, expires_at)
+		VALUES ($1, $2, $3, 'legacy request without a path', 'pending', now() + interval '1 day')`, crID, e.prod, maker.P.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.DB.Exec(ctx, `INSERT INTO change_items (cr_id, mount, path, key, op, base_version)
+		VALUES ($1, 'secret/', 'app/db', 'OLD', 'delete', 3)`, crID); err != nil {
+		t.Fatal(err)
+	}
+	e.inspector.set("secret/", "app/db", 7)
+	var out approvals.ChangeRequest
+	if code := e.do(approver, "POST", "/api/v1/change-requests/"+crID.String()+"/approve", map[string]any{}, &out); code != 200 ||
+		out.Status != approvals.StatusApplied {
+		t.Fatalf("approve legacy: %d %s %s", code, out.Status, out.Failure)
+	}
+	if n := atomic.LoadInt32(&e.inspector.calls); n != 0 {
+		t.Fatalf("KVMetadata called %d times for a legacy request", n)
+	}
+}

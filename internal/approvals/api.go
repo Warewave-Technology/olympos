@@ -519,10 +519,11 @@ func (a *API) decide(w http.ResponseWriter, r *http.Request, ev Event) {
 	expired := false
 	// Read-only check first: only someone who may decide this request ever
 	// waits for the vault lock (security review #3).
-	vaultID, ok = a.precheckDecide(w, r, sub, id)
+	vaultID, pastTTL, ok := a.precheckDecide(w, r, sub, id)
 	if !ok {
 		return
 	}
+	var moved *baseMoved
 	tx1 := func(fn func(tx pgx.Tx) error) error { return store.Tx(ctx, a.DB, fn) }
 	var sess *vaultSession
 	if ev == EvApprove {
@@ -541,6 +542,19 @@ func (a *API) decide(w http.ResponseWriter, r *http.Request, ev Event) {
 		}
 		defer sess.Unlock()
 		tx1 = func(fn func(tx pgx.Tx) error) error { return sess.Tx(ctx, fn) }
+		if !pastTTL {
+			// The base version again, under the vault lock (no Olympos
+			// write can land in between) and outside any transaction.
+			moved, err = a.approveBaseCheck(ctx, sess.conn, id, vaultID)
+			if errors.Is(err, errVaultUnreachable) {
+				a.vaultUnreachable(w, VaultInfo{ID: vaultID}, err)
+				return
+			}
+			if err != nil {
+				httpx.Internal(w, r, a.Log, err)
+				return
+			}
+		}
 	}
 	err := tx1(func(tx pgx.Tx) error {
 		c, err := lockCR(ctx, tx, id)
@@ -586,6 +600,9 @@ func (a *API) decide(w http.ResponseWriter, r *http.Request, ev Event) {
 		if ev == EvReject {
 			return a.rejectTx(ctx, r, tx, c, v, actor, in.Comment)
 		}
+		if moved != nil {
+			return a.conflictTx(ctx, r, tx, c, v, actor, in.Comment, *moved)
+		}
 		pa, err = a.approveTx(ctx, r, tx, c, v, actor, in.Comment)
 		if pa != nil {
 			pa.sess = sess
@@ -620,44 +637,45 @@ func (a *API) decide(w http.ResponseWriter, r *http.Request, ev Event) {
 // precheckDecide authorizes a decision without locks: unknown or invisible
 // requests are 404, a decision the caller may not take is refused, and any
 // read error is a 500 (never "carry on without the lock"). Expired pending
-// requests pass, so the locked path expires them.
-func (a *API) precheckDecide(w http.ResponseWriter, r *http.Request, sub *authz.Subject, id uuid.UUID) (uuid.UUID, bool) {
+// requests pass (pastTTL), so the locked path expires them.
+func (a *API) precheckDecide(w http.ResponseWriter, r *http.Request, sub *authz.Subject, id uuid.UUID) (vaultID uuid.UUID, pastTTL, ok bool) {
 	ctx := r.Context()
-	var vaultID, makerID uuid.UUID
+	var makerID uuid.UUID
 	var st string
 	var expiresAt time.Time
 	err := a.DB.QueryRow(ctx, `SELECT vault_id, maker_principal_id, status, expires_at FROM change_requests WHERE id = $1`, id).
 		Scan(&vaultID, &makerID, &st, &expiresAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		httpx.NotFound(w)
-		return uuid.Nil, false
+		return uuid.Nil, false, false
 	}
 	if err != nil {
 		httpx.Internal(w, r, a.Log, err)
-		return uuid.Nil, false
+		return uuid.Nil, false, false
 	}
 	v, err := LoadVault(ctx, a.DB, vaultID)
 	if errors.Is(err, store.ErrNotFound) || err == nil && !sub.Can(authz.PermRead, v.Labels) {
 		httpx.NotFound(w)
-		return uuid.Nil, false
+		return uuid.Nil, false, false
 	}
 	if err != nil {
 		httpx.Internal(w, r, a.Log, err)
-		return uuid.Nil, false
+		return uuid.Nil, false, false
 	}
 	maker, err := authz.GetPrincipal(ctx, a.DB, makerID)
 	if err != nil {
 		httpx.Internal(w, r, a.Log, err)
-		return uuid.Nil, false
+		return uuid.Nil, false, false
 	}
 	if err := CheckDecide(sub, maker, v.Labels, Status(st), expiresAt, a.now()); err != nil {
 		var de *DenyError
 		if !(errors.As(err, &de) && de.Reason == ReasonExpired && Status(st) == StatusPending) {
 			writeDeny(w, err)
-			return uuid.Nil, false
+			return uuid.Nil, false, false
 		}
+		pastTTL = true
 	}
-	return vaultID, true
+	return vaultID, pastTTL, true
 }
 
 func (a *API) rejectTx(ctx context.Context, r *http.Request, tx pgx.Tx, c lockedCR, v VaultInfo, actor uuid.UUID, comment string) error {
@@ -680,6 +698,97 @@ func (a *API) rejectTx(ctx context.Context, r *http.Request, tx pgx.Tx, c locked
 	}
 	return notify.Emit(ctx, tx, notify.Event{Type: notify.CRRejected, Key: notify.CRRejected + ":" + c.ID.String(),
 		Title: "Change request rejected", Link: Link(c.ID), Fields: map[string]string{"Vault": v.Name}})
+}
+
+// baseMoved: on approve, the secret is no longer at the request's base.
+type baseMoved struct {
+	base, current int
+}
+
+func (m baseMoved) message() string {
+	if m.current == 0 {
+		return "The secret no longer exists since this request was opened; nothing was written"
+	}
+	return fmt.Sprintf("The secret changed to v%d since this request was opened; nothing was written", m.current)
+}
+
+// approveBaseCheck reads the request's path and base version and compares
+// them with the current version in Vault. It returns nil when nothing
+// moved, and skips the check for legacy requests without a path (Vault's
+// cas still guards them), for destroy_history (no new version is written)
+// and for requests no longer pending (the locked path refuses them). It
+// returns errVaultUnreachable when the metadata cannot be read.
+func (a *API) approveBaseCheck(ctx context.Context, q store.Querier, crID, vaultID uuid.UUID) (*baseMoved, error) {
+	var mount, secretPath *string
+	var base *int
+	var st string
+	var destroy bool
+	err := q.QueryRow(ctx, `SELECT cr.mount, cr.path, cr.base_version, cr.status,
+			EXISTS (SELECT 1 FROM change_items ci WHERE ci.cr_id = cr.id AND ci.op = 'destroy_history')
+		FROM change_requests cr WHERE cr.id = $1 AND cr.vault_id = $2`, crID, vaultID).Scan(&mount, &secretPath, &base, &st, &destroy)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil // gone or moved: the locked path answers
+	}
+	if err != nil {
+		return nil, err
+	}
+	if mount == nil || secretPath == nil || base == nil || destroy || Status(st) != StatusPending {
+		return nil, nil
+	}
+	current, err := a.currentVersion(ctx, vaultID, *mount, *secretPath)
+	if err != nil {
+		return nil, err
+	}
+	if current == *base {
+		return nil, nil
+	}
+	return &baseMoved{base: *base, current: current}, nil
+}
+
+// conflictTx closes a request whose base moved before approval: it records
+// the approval and goes approved → applying → failed (conflict) in one
+// transaction, without calling Vault. The values are scrubbed.
+func (a *API) conflictTx(ctx context.Context, r *http.Request, tx pgx.Tx, c lockedCR, v VaultInfo, actor uuid.UUID, comment string, m baseMoved) error {
+	approved, err := Next(c.Status, EvApprove)
+	if err != nil {
+		return err
+	}
+	applying, err := Next(approved, EvApplyStart)
+	if err != nil {
+		return err
+	}
+	to, err := Next(applying, EvApplyErr)
+	if err != nil {
+		return err
+	}
+	msg := m.message()
+	if _, err := tx.Exec(ctx, `UPDATE change_requests SET status = $2, checker_principal_id = $3, decided_at = $4, decision_comment = $5,
+		failure = $6, failure_code = $7 WHERE id = $1`, c.ID, string(to), actor, a.now(), comment, msg, FailConflict); err != nil {
+		return err
+	}
+	if err := scrub(ctx, tx, c.ID); err != nil {
+		return err
+	}
+	if err := addEvent(ctx, tx, c.ID, &actor, EventKind(approved), map[string]any{"comment": comment}); err != nil {
+		return err
+	}
+	details := map[string]any{"failure": msg, "code": FailConflict, "applied": []map[string]any{},
+		"base_version": m.base, "current_version": m.current}
+	if err := addEvent(ctx, tx, c.ID, nil, EventKind(to), details); err != nil {
+		return err
+	}
+	if err := httpx.Record(r, tx, "cr.approved", "change_request", c.ID.String(), &v.ClusterID, map[string]any{"vault_id": v.ID}); err != nil {
+		return err
+	}
+	if err := activity.Record(ctx, tx, activity.Entry{Action: "cr.failed", ObjectType: "change_request", ObjectID: c.ID.String(),
+		ClusterID: &v.ClusterID, Details: map[string]any{"vault_id": v.ID, "failure": msg, "code": FailConflict, "applied": []map[string]any{},
+			"base_version": m.base, "current_version": m.current}}); err != nil {
+		return err
+	}
+	a.Log.Warn("change request base moved before approval; nothing written", "cr_id", c.ID, "vault_id", v.ID,
+		"base_version", m.base, "current_version", m.current)
+	return notify.Emit(ctx, tx, notify.Event{Type: notify.CRFailed, Key: notify.CRFailed + ":" + c.ID.String(),
+		Title: "Change request failed to apply", Link: Link(c.ID), Fields: map[string]string{"Vault": v.Name}})
 }
 
 // pendingApply is an approved request committed as 'applying', with its
@@ -767,7 +876,10 @@ func (a *API) apply(ctx context.Context, p *pendingApply) bool {
 		return len(applied) > 0
 	}
 	code := ""
-	if applyErr != nil {
+	switch {
+	case IsConflict(applyErr):
+		code = FailConflict
+	case applyErr != nil:
 		code = FailApplyError
 	}
 	fctx, fcancel := context.WithTimeout(ctx, 30*time.Second)

@@ -74,7 +74,7 @@ var transitions = map[Status]map[Event]Status{
 const (
 	FailApplyError   = "apply_error"   // Vault refused or was unreachable
 	FailApplyUnknown = "apply_unknown" // reconciled: Vault has no trace of the write; open a new request
-	FailConflict     = "conflict"      // reconciled: the secret changed in a way Olympos did not write
+	FailConflict     = "conflict"      // the secret moved past the base (on approve or at check-and-set), or reconciled changes Olympos did not write
 	FailUnverified   = "unverified"    // the outcome could not be read for applyGiveUp; values discarded
 )
 
@@ -491,6 +491,10 @@ type SafeError struct {
 	// transport error, 5xx). The request stays 'applying' and the
 	// reconciler settles it from the KV metadata (security review #5).
 	Unknown bool
+	// Conflict: Vault refused the write because the secret changed since
+	// the request was opened (check-and-set). The failure code is
+	// FailConflict and nothing was written.
+	Conflict bool
 }
 
 func (e *SafeError) Error() string { return e.Msg }
@@ -499,6 +503,12 @@ func (e *SafeError) Error() string { return e.Msg }
 func OutcomeUnknown(err error) bool {
 	var se *SafeError
 	return errors.As(err, &se) && se.Unknown
+}
+
+// IsConflict reports whether err is a check-and-set conflict.
+func IsConflict(err error) bool {
+	var se *SafeError
+	return errors.As(err, &se) && se.Conflict
 }
 
 // SafeMessage returns the user-visible failure text for err.
