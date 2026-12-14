@@ -171,6 +171,9 @@ func (a *API) get(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, cr)
 }
 
+// ReasonPathLocked: the one-open-request-per-path rule.
+const ReasonPathLocked = "Another change request is open on this secret"
+
 func (a *API) create(w http.ResponseWriter, r *http.Request) {
 	sub := httpx.Subject(r)
 	ctx := r.Context()
@@ -225,6 +228,18 @@ func (a *API) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	mount, secretPath := items[0].Mount, items[0].Path
+	lockedOn := func(id uuid.UUID) {
+		httpx.JSON(w, http.StatusConflict, map[string]any{"error": ReasonPathLocked, "code": "path_locked", "open_request_id": id})
+	}
+	if id, err := openRequestOnPath(ctx, a.DB, v.ID, mount, secretPath); err != nil {
+		httpx.Internal(w, r, a.Log, err)
+		return
+	} else if id != nil {
+		lockedOn(*id)
+		return
+	}
+
 	crID := uuid.New()
 	type sealedItem struct {
 		id     uuid.UUID
@@ -249,8 +264,9 @@ func (a *API) create(w http.ResponseWriter, r *http.Request) {
 	now := a.now()
 	actor := sub.Principal.ID
 	err = store.Tx(ctx, a.DB, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `INSERT INTO change_requests (id, vault_id, maker_principal_id, justification, status, expires_at, created_at)
-			VALUES ($1, $2, $3, $4, 'pending', $5, $6)`, crID, v.ID, actor, strings.TrimSpace(in.Justification), now.Add(a.ttl()), now); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO change_requests (id, vault_id, maker_principal_id, justification, status, expires_at, created_at, mount, path, base_version)
+			VALUES ($1, $2, $3, $4, 'pending', $5, $6, $7, $8, $9)`, crID, v.ID, actor, strings.TrimSpace(in.Justification), now.Add(a.ttl()), now,
+			mount, secretPath, items[0].BaseVersion); err != nil {
 			return err
 		}
 		ops := make([]map[string]any, len(items))
@@ -287,6 +303,14 @@ func (a *API) create(w http.ResponseWriter, r *http.Request) {
 		return notify.Emit(ctx, tx, notify.Event{Type: notify.CROpened, Key: notify.CROpened + ":" + crID.String(),
 			Title: "Change request waiting for approval", Link: Link(crID)})
 	})
+	if isPathLocked(err) {
+		// Lost the race against a concurrent create: the index is the lock.
+		id, lerr := openRequestOnPath(ctx, a.DB, v.ID, mount, secretPath)
+		if lerr == nil && id != nil {
+			lockedOn(*id)
+			return
+		}
+	}
 	if err != nil {
 		httpx.Internal(w, r, a.Log, err)
 		return

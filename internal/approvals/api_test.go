@@ -631,3 +631,153 @@ func TestUnknownOutcomeIsReconciled(t *testing.T) {
 	e.assertScrubbed(cr.ID)
 	e.assertNoCanary()
 }
+
+// ---------------------------------------------------------------- one path
+
+func (e *env) post(c *apitest.Client, vault uuid.UUID, items []map[string]any, out any) int {
+	e.T.Helper()
+	return e.do(c, "POST", "/api/v1/change-requests", map[string]any{
+		"vault_id": vault, "justification": "Rotate the database password (INC-42)", "items": items}, out)
+}
+
+func dataItem(path string) []map[string]any {
+	return []map[string]any{{"mount": "secret/", "path": path, "key": "PASSWORD", "op": "replace", "base_version": 3, "value": canaryA}}
+}
+
+func destroyItem(path string) []map[string]any {
+	return []map[string]any{{"mount": "secret/", "path": path, "op": "destroy_history", "versions": []int{1}}}
+}
+
+func TestTwoPathsRejected(t *testing.T) {
+	e := newEnv(t)
+	maker := e.Login(e.Principal("ada", "Member", "vault-maker"))
+	var body struct {
+		Fields map[string]string `json:"fields"`
+	}
+	items := append(dataItem("app/db"), dataItem("app/other")...)
+	if code := e.post(maker, e.prod, items, &body); code != 422 || body.Fields["items"] == "" {
+		t.Fatalf("two paths: %d %v", code, body)
+	}
+	e.assertNoCanary()
+}
+
+func TestSecondRequestOnPathLocked(t *testing.T) {
+	e := newEnv(t)
+	maker := e.Login(e.Principal("ada", "Member", "vault-maker"))
+	other := e.Login(e.Principal("oli", "Member", "vault-maker"))
+	first := e.open(maker, e.prod)
+	var body map[string]any
+	if code := e.post(other, e.prod, dataItem("app/db"), &body); code != http.StatusConflict ||
+		body["code"] != "path_locked" || body["open_request_id"] != first.ID.String() {
+		t.Fatalf("second request: %d %v", code, body)
+	}
+	// Another path on the same vault is free.
+	if code := e.post(other, e.prod, dataItem("app/other"), nil); code != http.StatusCreated {
+		t.Fatalf("other path: %d", code)
+	}
+	if code := e.do(maker, "POST", "/api/v1/change-requests/"+first.ID.String()+"/cancel", nil, nil); code != 200 {
+		t.Fatalf("cancel: %d", code)
+	}
+	if code := e.post(other, e.prod, dataItem("app/db"), nil); code != http.StatusCreated {
+		t.Fatalf("after cancel: %d", code)
+	}
+	e.assertNoCanary()
+}
+
+func TestDestroyAndDataLockEachOther(t *testing.T) {
+	for _, destroyFirst := range []bool{false, true} {
+		e := newEnv(t)
+		maker := e.Login(e.Principal("ada", "Member", "vault-maker"))
+		first, second := dataItem("app/db"), destroyItem("app/db")
+		if destroyFirst {
+			first, second = second, first
+		}
+		var cr approvals.ChangeRequest
+		if code := e.post(maker, e.prod, first, &cr); code != http.StatusCreated {
+			t.Fatalf("destroyFirst=%v first: %d", destroyFirst, code)
+		}
+		var body map[string]any
+		if code := e.post(maker, e.prod, second, &body); code != http.StatusConflict || body["code"] != "path_locked" ||
+			body["open_request_id"] != cr.ID.String() {
+			t.Fatalf("destroyFirst=%v second: %d %v", destroyFirst, code, body)
+		}
+	}
+}
+
+func TestConcurrentCreateOnePathOneWins(t *testing.T) {
+	e := newEnv(t)
+	maker := e.Login(e.Principal("ada", "Member", "vault-maker"))
+	const n = 8
+	codes := make([]int, n)
+	bodies := make([]map[string]any, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			code, raw := maker.Raw("POST", "/api/v1/change-requests", map[string]any{
+				"vault_id": e.prod, "justification": "Rotate the database password (INC-42)", "items": dataItem("app/db")})
+			codes[i] = code
+			_ = json.Unmarshal([]byte(raw), &bodies[i])
+		}(i)
+	}
+	wg.Wait()
+	created := 0
+	for i, c := range codes {
+		switch c {
+		case http.StatusCreated:
+			created++
+		case http.StatusConflict:
+			if bodies[i]["code"] != "path_locked" || bodies[i]["open_request_id"] == nil {
+				t.Fatalf("409 body: %v", bodies[i])
+			}
+		default:
+			t.Fatalf("unexpected %d: %v", c, bodies[i])
+		}
+	}
+	if created != 1 {
+		t.Fatalf("created %d, want 1: %v", created, codes)
+	}
+}
+
+func TestLegacyMultiPathRequestStillWorks(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	maker := e.Login(e.Principal("ada", "Member", "vault-maker"))
+	approver := e.Login(e.Principal("bob", "Member", "vault-approver"))
+	crID := uuid.New()
+	if _, err := e.DB.Exec(ctx, `INSERT INTO change_requests (id, vault_id, maker_principal_id, justification, status, expires_at)
+		VALUES ($1, $2, $3, 'legacy request on two paths', 'pending', now() + interval '1 day')`, crID, e.prod, maker.P.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"app/db", "app/other"} {
+		if _, err := e.DB.Exec(ctx, `INSERT INTO change_items (cr_id, mount, path, key, op, base_version)
+			VALUES ($1, 'secret/', $2, 'OLD', 'delete', 3)`, crID, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out approvals.ChangeRequest
+	if code := e.do(approver, "POST", "/api/v1/change-requests/"+crID.String()+"/approve", map[string]any{}, &out); code != 200 || out.Status != approvals.StatusApplied {
+		t.Fatalf("approve legacy: %d %s", code, out.Status)
+	}
+	if len(e.applier.plans) != 1 || len(e.applier.plans[0]) != 2 {
+		t.Fatalf("want two writes, got %+v", e.applier.plans)
+	}
+}
+
+func TestRequestCarriesPathAndEnvironment(t *testing.T) {
+	e := newEnv(t)
+	maker := e.Login(e.Principal("ada", "Member", "vault-maker"))
+	cr := e.open(maker, e.prod)
+	if cr.Mount != "secret/" || cr.Path != "app/db" || cr.Environment.Label != "Production" || !cr.Environment.TreatedAsProduction || cr.ProductionConfirmed {
+		t.Fatalf("view: %q %q %+v %v", cr.Mount, cr.Path, cr.Environment, cr.ProductionConfirmed)
+	}
+	var base int
+	if err := e.DB.QueryRow(context.Background(), `SELECT base_version FROM change_requests WHERE id = $1`, cr.ID).Scan(&base); err != nil || base != 3 {
+		t.Fatalf("base_version: %d %v", base, err)
+	}
+	dev := e.open(maker, e.dev)
+	if dev.Environment.Label != "Dev" || dev.Environment.TreatedAsProduction {
+		t.Fatalf("dev env: %+v", dev.Environment)
+	}
+}

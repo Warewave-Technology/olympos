@@ -9,9 +9,11 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Warewave-Technology/olympos/internal/authz"
+	"github.com/Warewave-Technology/olympos/internal/environment"
 	"github.com/Warewave-Technology/olympos/internal/store"
 )
 
@@ -207,8 +209,14 @@ type ChangeRequest struct {
 	CanApprove            bool             `json:"can_approve"`
 	ApproveDisabledReason string           `json:"approve_disabled_reason"`
 	CanCancel             bool             `json:"can_cancel"`
-	Items                 []ItemView       `json:"items"`
-	Events                []EventView      `json:"events,omitempty"`
+	// Mount and Path are the one secret path of the request; empty on a
+	// request opened before one-path requests (several paths in Items).
+	Mount               string                  `json:"mount"`
+	Path                string                  `json:"path"`
+	Environment         environment.Environment `json:"environment"`
+	ProductionConfirmed bool                    `json:"production_confirmed"`
+	Items               []ItemView              `json:"items"`
+	Events              []EventView             `json:"events,omitempty"`
 
 	makerID   uuid.UUID
 	checkerID *uuid.UUID
@@ -226,7 +234,8 @@ type Filter struct {
 
 const crSelect = `SELECT cr.id, cr.vault_id, t.namespace || '/' || t.service, c.name, c.labels, v.provider,
 	cr.maker_principal_id, cr.checker_principal_id, cr.justification, cr.status, cr.created_at, cr.expires_at,
-	cr.decided_at, cr.decision_comment, cr.applied_at, cr.failure, cr.failure_code
+	cr.decided_at, cr.decision_comment, cr.applied_at, cr.failure, cr.failure_code,
+	COALESCE(cr.mount, ''), COALESCE(cr.path, ''), cr.production_confirmed
 	FROM change_requests cr JOIN vaults v ON v.id = cr.vault_id JOIN targets t ON t.id = v.target_id
 	JOIN clusters c ON c.id = t.cluster_id`
 
@@ -235,8 +244,10 @@ func scanCR(row pgx.Row) (*ChangeRequest, error) {
 	var st string
 	err := row.Scan(&cr.ID, &cr.Vault.ID, &cr.Vault.Name, &cr.Vault.ClusterName, &cr.labels, &cr.Vault.Provider,
 		&cr.makerID, &cr.checkerID, &cr.Justification, &st, &cr.CreatedAt, &cr.ExpiresAt,
-		&cr.DecidedAt, &cr.DecisionComment, &cr.AppliedAt, &cr.Failure, &cr.FailureCode)
+		&cr.DecidedAt, &cr.DecisionComment, &cr.AppliedAt, &cr.Failure, &cr.FailureCode,
+		&cr.Mount, &cr.Path, &cr.ProductionConfirmed)
 	cr.Status = Status(st)
+	cr.Environment = environment.Classify(cr.labels)
 	cr.Vault.Namespace, _, _ = strings.Cut(cr.Vault.Name, "/")
 	return cr, err
 }
@@ -409,4 +420,29 @@ func addEvent(ctx context.Context, q store.Querier, crID uuid.UUID, actor *uuid.
 	// clock_timestamp(): several events of one transaction keep their order.
 	_, err = q.Exec(ctx, `INSERT INTO change_events (cr_id, at, actor_principal_id, kind, details) VALUES ($1, clock_timestamp(), $2, $3, $4)`, crID, actor, kind, d)
 	return err
+}
+
+// pathLockIndex is the partial unique index that allows one open request per
+// (vault, mount, path).
+const pathLockIndex = "change_requests_path_open"
+
+// openRequestOnPath returns the id of the open (pending, approved or
+// applying) request on the path, or nil when the path is free.
+func openRequestOnPath(ctx context.Context, q store.Querier, vaultID uuid.UUID, mount, path string) (*uuid.UUID, error) {
+	var id uuid.UUID
+	err := q.QueryRow(ctx, `SELECT id FROM change_requests
+		WHERE vault_id = $1 AND mount = $2 AND path = $3 AND status IN ('pending','approved','applying')
+		ORDER BY created_at LIMIT 1`, vaultID, mount, path).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &id, nil
+}
+
+func isPathLocked(err error) bool {
+	var pe *pgconn.PgError
+	return errors.As(err, &pe) && pe.Code == "23505" && pe.ConstraintName == pathLockIndex
 }

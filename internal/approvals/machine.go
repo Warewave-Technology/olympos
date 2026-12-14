@@ -380,6 +380,25 @@ func ValidateItems(items []Item, managedMounts map[string]bool) map[string]strin
 			f("op", "must be create, replace, delete or destroy_history")
 		}
 	}
+	if len(fields) > 0 {
+		return fields
+	}
+	// One request changes one secret path, and destroy_history is the only
+	// item of its request (docs/design/vaults-v2.md).
+	for _, it := range items[1:] {
+		if it.Mount != items[0].Mount || it.Path != items[0].Path {
+			fields["items"] = "a change request changes one secret path"
+			return fields
+		}
+	}
+	if len(items) > 1 {
+		for _, it := range items {
+			if it.Op == OpDestroyHistory {
+				fields["items"] = "destroy_history must be the only item of its request"
+				break
+			}
+		}
+	}
 	return fields
 }
 
