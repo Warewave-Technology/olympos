@@ -988,14 +988,41 @@ paths:
           content: {application/json: {schema: {type: object, properties: {items: {type: array, items: {$ref: "#/components/schemas/ChangeRequest"}}}}}}
     post:
       tags: [approvals]
-      summary: "vault-maker in scope. New values are sealed at submit (envelope, AAD change_items:<id>); only HMAC fingerprints are ever shown. Expires after changeRequests.ttl (default 72h)."
+      summary: "vault-maker in scope. One request changes one secret path (mount + path); destroy_history is the only item of its request. Runs the preflight checks again before sealing, and refuses in this order: 409 path_locked, 409 base_version_moved, 422 no_eligible_approvers, 422 production_confirmation_required, 422 reuse_not_acknowledged. New values are sealed at submit (envelope, AAD change_items:<id>); only HMAC fingerprints are ever shown. Expires after changeRequests.ttl (default 72h)."
       requestBody: {content: {application/json: {schema: {$ref: "#/components/schemas/ChangeRequestInput"}}}}
       responses:
         "201": {description: Opened, content: {application/json: {schema: {$ref: "#/components/schemas/ChangeRequest"}}}}
+        "400": {description: Invalid JSON body}
+        "403": {description: Not vault-maker on the vault's cluster}
+        "404": {description: Vault missing or outside scope}
+        "409":
+          description: "Vault not configured (no code); path_locked: another request is open on this secret (open_request_id, absent when a concurrent request that won the lock has already closed); base_version_moved: the secret is no longer at the items' base_version (current_version, and changed_by when that version exists)"
+          content: {application/json: {schema: {$ref: "#/components/schemas/ChangeRequestRefusal"}}}
+        "422":
+          description: "Validation (FieldErrors): justification 10 to 2000 chars, managed KV v2 mount, key required (except destroy_history), value required for create/replace and forbidden for delete/destroy_history, versions for destroy_history only, all items on one mount and path (fields.items: a change request changes one secret path), destroy_history alone (fields.items: destroy_history must be the only item of its request). Or a refused check (ChangeRequestRefusal): no_eligible_approvers; production_confirmation_required (the environment is treated as production and production_confirmed is not true); reuse_not_acknowledged (keys; reuse_acknowledged is not true)."
+          content: {application/json: {schema: {oneOf: [{$ref: "#/components/schemas/FieldErrors"}, {$ref: "#/components/schemas/ChangeRequestRefusal"}]}}}
+        "503":
+          description: "vault_unreachable: the secret's KV metadata could not be read, so the base version cannot be checked; nothing was stored. Never for a destroy_history request, which reads no KV metadata."
+          content: {application/json: {schema: {$ref: "#/components/schemas/ChangeRequestRefusal"}}}
+  /change-requests/preflight:
+    post:
+      tags: [approvals]
+      summary: "vault-maker in scope. The checks of POST /change-requests, run on the same body (decoded and validated the same way, except that the justification is not required and not checked: the review screen runs preflight before it is written) without sealing or storing anything: base_version, open_request, eligible_approvers, reuse, expiry. New values are read only to compute their HMAC fingerprints in memory and are zeroed afterwards. 30 calls a minute per principal, in memory and per server process. Every call that passes validation writes an activity row cr.preflight (vault, mount, path, key names and operations, outcome ok/blocked/rate_limited, failed check ids), never a value or a fingerprint; calls refused before (400, 403, 404, 409, 422) or failing (503, 500) write none."
+      requestBody: {content: {application/json: {schema: {$ref: "#/components/schemas/ChangeRequestInput"}}}}
+      responses:
+        "200": {description: "The checks; ok is false when a blocking check failed (the answer is still 200)", content: {application/json: {schema: {$ref: "#/components/schemas/Preflight"}}}}
+        "400": {description: Invalid JSON body}
         "403": {description: Not vault-maker on the vault's cluster}
         "404": {description: Vault missing or outside scope}
         "409": {description: Vault not configured}
-        "422": {description: "Validation: justification >= 10 chars, managed KV v2 mount, key required (except destroy_history), value required for create/replace and forbidden for delete/destroy_history, versions for destroy_history only, one base_version per path"}
+        "422": {description: "Validation, as for POST /change-requests, without the justification", content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
+        "429":
+          description: "rate_limited: more than 30 calls a minute by this principal on this server process; Retry-After: 2"
+          headers: {Retry-After: {schema: {type: integer}}}
+          content: {application/json: {schema: {$ref: "#/components/schemas/ChangeRequestRefusal"}}}
+        "503":
+          description: "vault_unreachable: the secret's KV metadata could not be read; no value was fingerprinted. Never for a destroy_history draft, which reads no KV metadata."
+          content: {application/json: {schema: {$ref: "#/components/schemas/ChangeRequestRefusal"}}}
   /change-requests/{id}:
     parameters: [{$ref: "#/components/parameters/id"}]
     get:
@@ -1006,13 +1033,16 @@ paths:
     parameters: [{$ref: "#/components/parameters/id"}]
     post:
       tags: [approvals]
-      summary: "vault-approver in scope, maker ≠ checker by principal ID (no bypass, admin included), never a guest. Applies immediately: items on one path → one PATCH (merge-patch, options.cas = base_version); new path → POST cas 0; destroy_history → POST destroy."
+      summary: "vault-approver in scope, maker ≠ checker by principal ID (no bypass, admin included), never a guest. Under the vault lock, the current version of the request's path is checked against its base_version first (not for destroy_history, nor for requests opened before v0.8 without a path): if it moved, the request goes approved → applying → failed with failure_code conflict and nothing is written. Otherwise applies immediately: items on one path → one PATCH (merge-patch, options.cas = base_version); new path → POST cas 0; destroy_history → POST destroy."
       requestBody: {content: {application/json: {schema: {type: object, properties: {comment: {type: string}}}}}}
       responses:
-        "200": {description: Approved (status applied or failed; failure has a safe message such as a check-and-set conflict), content: {application/json: {schema: {$ref: "#/components/schemas/ChangeRequest"}}}}
+        "200": {description: "Approved (status applied or failed; failure has a safe message, e.g. \"The secret changed to v8 since this request was opened; nothing was written\" or a check-and-set conflict, both failure_code conflict)", content: {application/json: {schema: {$ref: "#/components/schemas/ChangeRequest"}}}}
         "403": {description: 'Own request ("You opened this request"), guest, or not an approver'}
         "404": {description: Missing or outside scope}
-        "409": {description: Already decided or expired}
+        "409": {description: Already decided or expired, or the vault is busy}
+        "503":
+          description: "vault_unreachable: the KV metadata could not be read for the base check; nothing was decided"
+          content: {application/json: {schema: {$ref: "#/components/schemas/ChangeRequestRefusal"}}}
   /change-requests/{id}/reject:
     parameters: [{$ref: "#/components/parameters/id"}]
     post:
@@ -1742,7 +1772,7 @@ paths:
         - {name: action, in: query, schema: {type: string}, description: "Prefix, e.g. backup. or cr."}
         - {name: object_type, in: query, schema: {type: string}}
         - {name: actor, in: query, schema: {type: string}}
-        - {name: q, in: query, schema: {type: string}}
+        - {name: q, in: query, schema: {type: string}, description: "Substring of the action, the object id or the details. cr.opened rows written before v0.8 carry items[].fingerprint in the database; it is neither returned nor matched."}
         - {name: since, in: query, schema: {type: string}, description: "Go duration, e.g. 24h, 168h"}
         - {name: before, in: query, schema: {type: string, format: date-time}, description: Cursor (at of last item)}
         - {name: limit, in: query, schema: {type: integer, default: 100}}
@@ -3154,8 +3184,59 @@ components:
       required: [vault_id, justification, items]
       properties:
         vault_id: {type: string}
-        justification: {type: string, minLength: 10}
-        items: {type: array, minItems: 1, items: {$ref: "#/components/schemas/ChangeItemInput"}}
+        justification: {type: string, minLength: 10, maxLength: 2000}
+        items: {type: array, minItems: 1, maxItems: 50, description: "All on one mount and path, with one base_version; destroy_history only alone", items: {$ref: "#/components/schemas/ChangeItemInput"}}
+        production_confirmed: {type: boolean, default: false, description: "The maker confirms changing a production secret. Required (true) when the environment is treated as production; stored only then."}
+        reuse_acknowledged: {type: boolean, default: false, description: "The maker acknowledges that a new value equals a value they wrote on the same key before (the reuse check)."}
+    ChangeRequestRefusal:
+      type: object
+      description: A coded refusal of a change request or of its checks.
+      required: [error, code]
+      properties:
+        error: {type: string, description: Message for the user}
+        code: {type: string, enum: [path_locked, base_version_moved, no_eligible_approvers, production_confirmation_required, reuse_not_acknowledged, rate_limited, vault_unreachable]}
+        open_request_id: {type: string, format: uuid, description: "path_locked: the open request on this secret (absent when a concurrent request that won the lock has already closed)"}
+        current_version: {type: integer, description: "base_version_moved: the secret's current version (0 when it no longer exists)"}
+        changed_by: {type: string, description: "base_version_moved: who wrote current_version: \"maker → approver\" (or the maker alone) when Olympos wrote it, otherwise \"outside Olympos\""}
+        keys: {type: array, items: {type: string}, description: "reuse_not_acknowledged: the keys whose new value is a reused one"}
+    Environment:
+      type: object
+      description: "From the cluster label env, case-insensitive: prod/production → Production (tone production); staging/stg → Staging (staging); any other value → that value with its first letter upper-cased (other); missing or empty → No env (production). Production and No env are treated as production."
+      properties:
+        label: {type: string, example: Production}
+        tone: {type: string, enum: [production, staging, other]}
+        treated_as_production: {type: boolean}
+    PreflightCheck:
+      type: object
+      properties:
+        id: {type: string, enum: [base_version, open_request, eligible_approvers, reuse, expiry]}
+        ok: {type: boolean}
+        blocking: {type: boolean, description: "base_version, open_request and eligible_approvers block; reuse is acknowledged instead (reuse_acknowledged); expiry is information"}
+        message: {type: string, example: "Changed to v8 by Mia Maker → Ali Approver, review your draft again"}
+        current_version: {type: integer, description: base_version only}
+        changed_by: {type: string, description: "base_version only, when the version moved: \"maker → approver\" or \"outside Olympos\""}
+        open_request_id: {type: string, format: uuid, description: open_request only, when another request is open}
+    Preflight:
+      type: object
+      properties:
+        ok: {type: boolean, description: Every blocking check passed}
+        environment: {$ref: "#/components/schemas/Environment"}
+        expires_at: {type: string, format: date-time, description: When the request would expire if nobody decides}
+        checks: {type: array, description: "In this order: base_version, open_request, eligible_approvers, reuse, expiry", items: {$ref: "#/components/schemas/PreflightCheck"}}
+        items:
+          type: array
+          description: The draft's items as the checks saw them; never a value
+          items:
+            type: object
+            properties:
+              key: {type: string}
+              op: {type: string, enum: [create, replace, delete, destroy_history]}
+              fingerprint: {type: string, example: "hm:3f9a·c210·77be", description: "Fingerprint of the new value; empty for delete and destroy_history"}
+              reused: {type: boolean, description: The caller wrote this value on this key before, through a request Olympos applied}
+        eligible_approvers:
+          type: array
+          description: Who could approve the request now (the approve rule itself, the maker excluded), sorted by name
+          items: {type: object, properties: {id: {type: string, format: uuid}, name: {type: string}}}
     ChangeRequest:
       type: object
       properties:
@@ -3172,11 +3253,23 @@ components:
         decision_comment: {type: string}
         applied_at: {type: [string, "null"], format: date-time}
         failure: {type: string}
-        failure_code: {type: string, enum: ["", apply_error, apply_unknown, conflict], description: "apply_unknown = the outcome was lost and the vault shows no new version (nothing changed, open a new request); conflict = the vault shows changes Olympos cannot attribute"}
+        failure_code: {type: string, enum: ["", apply_error, apply_unknown, conflict, unverified], description: "apply_unknown = the outcome was lost and the vault shows no new version (nothing changed, open a new request); conflict = the secret moved past the base version (found on approve, or Vault refused the check-and-set; nothing was written), or the reconciler found changes Olympos cannot attribute; unverified = the outcome could not be read for 24 hours"}
         can_approve: {type: boolean, description: Caller may approve/reject}
         approve_disabled_reason: {type: string, description: 'e.g. "You opened this request"'}
         can_cancel: {type: boolean}
         eligible_approvers: {type: integer, description: "Optional. People with vault-approver in scope, excluding the maker."}
+        mount: {type: string, description: "The request's one secret path. Empty for requests opened before v0.8 on several paths, and for open requests that lost a path collision during the upgrade."}
+        path: {type: string}
+        environment: {$ref: "#/components/schemas/Environment"}
+        production_confirmed: {type: boolean, description: "The maker confirmed changing a production secret (stored only when the environment is treated as production)"}
+        reuse_warnings:
+          type: array
+          description: "GET /change-requests/{id} only, and only for a viewer who may decide the request (never its maker, never the list): new values equal to a value Olympos applied on the same key before, by anyone. Never a fingerprint."
+          items:
+            type: object
+            properties:
+              key: {type: string}
+              version: {type: integer, description: The version vN that held this value}
         items:
           type: array
           items:
@@ -3189,14 +3282,14 @@ components:
               op: {type: string}
               base_version: {type: integer}
               versions: {type: array, items: {type: integer}}
-              fingerprint: {type: string, example: "hm:3f9a·c210·77be"}
+              fingerprint: {type: string, example: "hm:3f9a·c210·77be", description: "Only for the request's maker and whoever may decide it, and only while it is pending, approved or applying; empty otherwise"}
         events:
           type: array
           items:
             type: object
             properties:
               at: {type: string, format: date-time}
-              kind: {type: string, enum: [opened, notified, approved, rejected, applied, failed, expired, cancelled], description: "notified = Slack link sent (details.channel)"}
+              kind: {type: string, enum: [opened, approved, rejected, applying, applied, failed, expired, cancelled]}
               actor_name: {type: string}
               details: {type: object}
 

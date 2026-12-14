@@ -287,7 +287,8 @@ func TestM11LocalAccounts(t *testing.T) {
 		CanApprove bool   `json:"can_approve"`
 	}
 	maker.must("POST", "/change-requests", map[string]any{
-		"vault_id": vaultID, "justification": "Rotate the orders password (local accounts e2e)",
+		// env=lab is not production: the confirmation is harmless here.
+		"vault_id": vaultID, "justification": "Rotate the orders password (local accounts e2e)", "production_confirmed": true,
 		"items": []map[string]any{{"mount": "secret/", "path": path, "key": "password", "op": "replace", "value": "CANARY-local-new", "base_version": sec.CurrentVersion}},
 	}, &cr, 201)
 	if code, _ := maker.do("POST", "/change-requests/"+cr.ID+"/approve", map[string]any{"comment": "self"}, nil); code != 403 {

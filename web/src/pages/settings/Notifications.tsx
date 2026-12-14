@@ -88,7 +88,7 @@ function NotificationsSection({ routesQ, chanQ, canRoute }: { routesQ: ReturnTyp
         <div>
           <h2 id="notif-t">Slack channels</h2>
           <div className="desc">
-            Olympos sends alerts (a failed backup, a new critical CVE, a runtime incident…) to Slack channels. Add each channel once, then choose in Routing which events go to it. Messages carry a link only, never values. A channel an admin marks may also carry scheduled reports: their summary and PDF, which then stay in Slack under its retention.
+            Olympos sends alerts (a failed backup, a new critical CVE, a runtime incident…) to Slack channels. Add each channel once, then choose in Routing which events go to it. Messages carry names, such as a change request's key names, never values. A channel an admin marks may also carry scheduled reports: their summary and PDF, which then stay in Slack under its retention.
           </div>
         </div>
         {canRoute && (

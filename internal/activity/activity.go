@@ -100,7 +100,7 @@ func List(ctx context.Context, q store.Querier, f Filter) ([]Entry, error) {
 		add("a.at < $?", *f.Before)
 	}
 	if f.Query != "" {
-		add("(a.action ILIKE '%' || $? || '%' OR a.object_id ILIKE '%' || $? || '%' OR a.details::text ILIKE '%' || $? || '%')", f.Query)
+		add("(a.action ILIKE '%' || $? || '%' OR a.object_id ILIKE '%' || $? || '%' OR ("+searchableDetails+")::text ILIKE '%' || $? || '%')", f.Query)
 	}
 	args = append(args, f.Limit)
 	sql += " ORDER BY a.at DESC LIMIT $" + strconv.Itoa(len(args))
@@ -117,9 +117,34 @@ func List(ctx context.Context, q store.Querier, f Filter) ([]Entry, error) {
 			return nil, err
 		}
 		_ = json.Unmarshal(d, &e.Details)
+		redactLegacy(&e)
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+// Before v0.8, cr.opened rows listed each change item with its value
+// fingerprint. The rows stay as written (the log is append-only), but List
+// never returns those fingerprints and the search never matches them:
+// anyone who may read the log could otherwise test guesses against them.
+// searchableDetails is the details column the search reads, with
+// items[].fingerprint removed from cr.opened rows.
+const searchableDetails = `CASE WHEN a.action = 'cr.opened' AND jsonb_typeof(a.details->'items') = 'array'
+	THEN jsonb_set(a.details, '{items}', COALESCE((SELECT jsonb_agg(CASE WHEN jsonb_typeof(it) = 'object' THEN it - 'fingerprint' ELSE it END)
+		FROM jsonb_array_elements(a.details->'items') it), '[]'::jsonb))
+	ELSE a.details END`
+
+// redactLegacy removes items[].fingerprint from a cr.opened row's details.
+func redactLegacy(e *Entry) {
+	if e.Action != "cr.opened" {
+		return
+	}
+	items, _ := e.Details["items"].([]any)
+	for _, it := range items {
+		if m, ok := it.(map[string]any); ok {
+			delete(m, "fingerprint")
+		}
+	}
 }
 
 // replaceArg substitutes every "$?" in cond with $n.

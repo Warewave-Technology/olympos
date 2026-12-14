@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -32,15 +33,24 @@ func init() {
 			}}
 		api := &vaults.API{Svc: svc, Log: log, RequireTLS: !d.Cfg.DevMode}
 		maint := func(ctx context.Context) error {
-			if _, err := cr.ExpireDue(ctx); err != nil {
-				return err
-			}
-			_, err := cr.ReconcileApplying(ctx)
-			return err
+			return runAll(ctx,
+				func(ctx context.Context) error { _, err := cr.ExpireDue(ctx); return err },
+				func(ctx context.Context) error { _, err := cr.NotifyExpiring(ctx); return err },
+				func(ctx context.Context) error { _, err := cr.ReconcileApplying(ctx); return err })
 		}
 		return Wiring{
 			Modules: []server.Module{api, cr},
 			Workers: []Worker{svc.Maintenance(maint)},
 		}, nil
 	})
+}
+
+// runAll runs every step, also after one fails (a failing expiry must not
+// stop the reconciler), and returns their errors joined.
+func runAll(ctx context.Context, steps ...func(context.Context) error) error {
+	var errs []error
+	for _, step := range steps {
+		errs = append(errs, step(ctx))
+	}
+	return errors.Join(errs...)
 }

@@ -292,7 +292,8 @@ included.
 
 2. **Request the change.** As the admin, on the vault's `secret/shop/payments`, choose **Replace** next to
    `db_password`, enter the new value twice and a justification. The value is sealed with a Key Vault key
-   until approved; after you submit, only its HMAC fingerprint is shown. Requests expire after 72 hours.
+   until approved; after you submit, you and the approvers see only its HMAC fingerprint, while the request
+   is open. Requests expire after 72 hours.
 
    ![New change request](images/start-17-change-request.png)
 

@@ -6,16 +6,21 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/time/rate"
 
 	"github.com/Warewave-Technology/olympos/internal/activity"
 	"github.com/Warewave-Technology/olympos/internal/authz"
+	"github.com/Warewave-Technology/olympos/internal/environment"
 	"github.com/Warewave-Technology/olympos/internal/httpx"
 	"github.com/Warewave-Technology/olympos/internal/notify"
 	"github.com/Warewave-Technology/olympos/internal/secrets"
@@ -52,6 +57,32 @@ type API struct {
 
 	// Faults is fault injection for tests only (nil in production).
 	Faults *Faults
+
+	// previewLimiter holds one token bucket per principal for preflight
+	// (in memory, per server process).
+	previewMu      sync.Mutex
+	previewLimiter map[uuid.UUID]*rate.Limiter
+}
+
+// Preflight limit: 30 calls a minute per principal, in bursts of up to 30.
+const (
+	previewEvery = 2 * time.Second
+	previewBurst = 30
+)
+
+// allowPreview spends one preflight token of the principal, if it has one.
+func (a *API) allowPreview(principal uuid.UUID, now time.Time) bool {
+	a.previewMu.Lock()
+	defer a.previewMu.Unlock()
+	if a.previewLimiter == nil {
+		a.previewLimiter = map[uuid.UUID]*rate.Limiter{}
+	}
+	l := a.previewLimiter[principal]
+	if l == nil {
+		l = rate.NewLimiter(rate.Every(previewEvery), previewBurst)
+		a.previewLimiter[principal] = l
+	}
+	return l.AllowN(now, 1)
 }
 
 // Faults stops an apply where a crash would: BeforeVault right before the
@@ -64,6 +95,7 @@ type Faults struct {
 func (a *API) Routes(r chi.Router) {
 	r.Get("/change-requests", a.list)
 	r.Post("/change-requests", a.create)
+	r.Post("/change-requests/preflight", a.preflight)
 	r.Get("/change-requests/{id}", a.get)
 	r.Post("/change-requests/{id}/approve", a.approve)
 	r.Post("/change-requests/{id}/reject", a.reject)
@@ -113,9 +145,11 @@ type itemInput struct {
 }
 
 type createInput struct {
-	VaultID       uuid.UUID   `json:"vault_id"`
-	Justification string      `json:"justification"`
-	Items         []itemInput `json:"items"`
+	VaultID             uuid.UUID   `json:"vault_id"`
+	Justification       string      `json:"justification"`
+	Items               []itemInput `json:"items"`
+	ProductionConfirmed bool        `json:"production_confirmed"`
+	ReuseAcknowledged   bool        `json:"reuse_acknowledged"`
 }
 
 func zeroItems(items []Item) {
@@ -171,57 +205,175 @@ func (a *API) get(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, cr)
 }
 
-func (a *API) create(w http.ResponseWriter, r *http.Request) {
-	sub := httpx.Subject(r)
-	ctx := r.Context()
-	var in createInput
-	if err := httpx.Decode(r, &in); err != nil {
-		httpx.Error(w, http.StatusBadRequest, "invalid JSON body")
-		return
-	}
-	items := make([]Item, len(in.Items))
-	for i, x := range in.Items {
-		items[i] = Item{Mount: x.Mount, Path: x.Path, Key: x.Key, Op: Op(x.Op), BaseVersion: x.BaseVersion, Versions: x.Versions}
+// reasonPathLocked: the one-open-request-per-path rule.
+const reasonPathLocked = "Another change request is open on this secret"
+
+// draft is a decoded and validated create (or preflight) body. zero wipes
+// its plaintext values.
+type draft struct {
+	sub   *authz.Subject
+	in    createInput
+	items []Item
+	v     VaultInfo
+}
+
+func (d *draft) zero() {
+	zeroItems(d.items)
+	for _, x := range d.in.Items {
 		if x.Value != nil {
-			items[i].Value = []byte(*x.Value)
+			secrets.Zero(*x.Value)
 		}
 	}
+}
+
+// decodeDraft decodes and validates a create body: the vault is visible to
+// the caller, the caller may open requests on it, it is configured, and
+// the items pass ValidateItems and Plan. withJustification validates the
+// justification too (create); preflight ignores it, because the review
+// screen runs it before *Why* is written. On false the answer is written
+// and the values are zeroed; on true the caller must call zero.
+func (a *API) decodeDraft(w http.ResponseWriter, r *http.Request, withJustification bool) (d *draft, ok bool) {
+	d = &draft{sub: httpx.Subject(r)}
 	defer func() {
-		zeroItems(items)
-		for _, x := range in.Items {
-			if x.Value != nil {
-				secrets.Zero(*x.Value)
-			}
+		if !ok {
+			d.zero()
 		}
 	}()
-
-	v, err := LoadVault(ctx, a.DB, in.VaultID)
-	if errors.Is(err, store.ErrNotFound) || err == nil && !sub.Can(authz.PermRead, v.Labels) {
+	if err := httpx.Decode(r, &d.in); err != nil {
+		httpx.Error(w, http.StatusBadRequest, "invalid JSON body")
+		return d, false
+	}
+	d.items = make([]Item, len(d.in.Items))
+	for i, x := range d.in.Items {
+		d.items[i] = Item{Mount: x.Mount, Path: x.Path, Key: x.Key, Op: Op(x.Op), BaseVersion: x.BaseVersion, Versions: x.Versions}
+		if x.Value != nil {
+			d.items[i].Value = []byte(*x.Value)
+		}
+	}
+	v, err := LoadVault(r.Context(), a.DB, d.in.VaultID)
+	if errors.Is(err, store.ErrNotFound) || err == nil && !d.sub.Can(authz.PermRead, v.Labels) {
 		httpx.NotFound(w)
+		return d, false
+	}
+	if err != nil {
+		httpx.Internal(w, r, a.Log, err)
+		return d, false
+	}
+	d.v = v
+	if err := CheckOpen(d.sub, v.Labels); err != nil {
+		httpx.Forbidden(w, err.Error())
+		return d, false
+	}
+	if v.Status != "configured" {
+		httpx.Error(w, http.StatusConflict, "this vault is not configured")
+		return d, false
+	}
+	fields := ValidateItems(d.items, v.Mounts)
+	if withJustification {
+		if msg := ValidateJustification(d.in.Justification); msg != "" {
+			fields["justification"] = msg
+		}
+	}
+	if len(fields) > 0 {
+		httpx.FieldErrors(w, "invalid change request", fields)
+		return d, false
+	}
+	if _, err := Plan(d.items); err != nil {
+		httpx.FieldErrors(w, "invalid change request", map[string]string{"items": err.Error()})
+		return d, false
+	}
+	return d, true
+}
+
+// vaultUnreachable answers 503 vault_unreachable. The error is the
+// inspector's (sanitized, no values) and is logged with the vault only.
+func (a *API) vaultUnreachable(w http.ResponseWriter, v VaultInfo, err error) {
+	a.Log.Warn("change request checks: vault unreachable", "vault_id", v.ID, "err", err)
+	httpx.JSON(w, http.StatusServiceUnavailable, map[string]any{
+		"error": "The vault cannot be reached right now; try again in a moment", "code": "vault_unreachable"})
+}
+
+// preflight runs the checks of a draft without sealing or storing it. Its
+// only writes are an activity row (no value, no fingerprint) and the rate
+// limiter's state.
+func (a *API) preflight(w http.ResponseWriter, r *http.Request) {
+	d, ok := a.decodeDraft(w, r, false)
+	if !ok {
+		return
+	}
+	defer d.zero()
+	ctx := r.Context()
+	keys := make([]map[string]any, len(d.items))
+	for i, it := range d.items {
+		keys[i] = map[string]any{"key": it.Key, "op": it.Op}
+	}
+	record := func(outcome string, failed []string) error {
+		return httpx.Record(r, a.DB, "cr.preflight", "vault", d.v.ID.String(), &d.v.ClusterID, map[string]any{
+			"mount": d.items[0].Mount, "path": d.items[0].Path, "keys": keys, "outcome": outcome, "failed": failed})
+	}
+	now := a.now()
+	if !a.allowPreview(d.sub.Principal.ID, now) {
+		d.zero()
+		if err := record("rate_limited", []string{}); err != nil {
+			httpx.Internal(w, r, a.Log, err)
+			return
+		}
+		w.Header().Set("Retry-After", fmt.Sprintf("%d", int(previewEvery.Seconds())))
+		httpx.JSON(w, http.StatusTooManyRequests, map[string]any{
+			"error": "Too many checks in a short time; try again in a moment", "code": "rate_limited"})
+		return
+	}
+	pf, err := a.runChecks(ctx, d.sub, d.v, d.items, now)
+	d.zero()
+	if errors.Is(err, errVaultUnreachable) {
+		a.vaultUnreachable(w, d.v, err)
 		return
 	}
 	if err != nil {
 		httpx.Internal(w, r, a.Log, err)
 		return
 	}
-	if err := CheckOpen(sub, v.Labels); err != nil {
-		httpx.Forbidden(w, err.Error())
+	outcome := "ok"
+	if !pf.OK {
+		outcome = "blocked"
+	}
+	if err := record(outcome, pf.failed()); err != nil {
+		httpx.Internal(w, r, a.Log, err)
 		return
 	}
-	if v.Status != "configured" {
-		httpx.Error(w, http.StatusConflict, "this vault is not configured")
+	httpx.JSON(w, http.StatusOK, pf)
+}
+
+func (a *API) create(w http.ResponseWriter, r *http.Request) {
+	d, ok := a.decodeDraft(w, r, true)
+	if !ok {
 		return
 	}
-	fields := ValidateItems(items, v.Mounts)
-	if msg := ValidateJustification(in.Justification); msg != "" {
-		fields["justification"] = msg
+	defer d.zero()
+	sub, in, items, v := d.sub, d.in, d.items, d.v
+	ctx := r.Context()
+
+	mount, secretPath := items[0].Mount, items[0].Path
+	lockedOn := func(id *uuid.UUID) {
+		body := map[string]any{"error": reasonPathLocked, "code": "path_locked"}
+		if id != nil {
+			body["open_request_id"] = *id
+		}
+		httpx.JSON(w, http.StatusConflict, body)
 	}
-	if len(fields) > 0 {
-		httpx.FieldErrors(w, "invalid change request", fields)
+	// The same checks as preflight, before anything is sealed.
+	now := a.now()
+	pf, err := a.runChecks(ctx, sub, v, items, now)
+	if errors.Is(err, errVaultUnreachable) {
+		a.vaultUnreachable(w, v, err)
 		return
 	}
-	if _, err := Plan(items); err != nil {
-		httpx.FieldErrors(w, "invalid change request", map[string]string{"items": err.Error()})
+	if err != nil {
+		httpx.Internal(w, r, a.Log, err)
+		return
+	}
+	if rf := submitRefusal(pf, in.ProductionConfirmed, in.ReuseAcknowledged); rf != nil {
+		httpx.JSON(w, rf.status, rf.body)
 		return
 	}
 
@@ -246,11 +398,12 @@ func (a *API) create(w http.ResponseWriter, r *http.Request) {
 		sealed[i].fp = a.HMAC.Fingerprint(items[i].Value)
 		secrets.Zero(items[i].Value)
 	}
-	now := a.now()
 	actor := sub.Principal.ID
 	err = store.Tx(ctx, a.DB, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `INSERT INTO change_requests (id, vault_id, maker_principal_id, justification, status, expires_at, created_at)
-			VALUES ($1, $2, $3, $4, 'pending', $5, $6)`, crID, v.ID, actor, strings.TrimSpace(in.Justification), now.Add(a.ttl()), now); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO change_requests (id, vault_id, maker_principal_id, justification, status, expires_at, created_at,
+			mount, path, base_version, production_confirmed)
+			VALUES ($1, $2, $3, $4, 'pending', $5, $6, $7, $8, $9, $10)`, crID, v.ID, actor, strings.TrimSpace(in.Justification), pf.ExpiresAt, now,
+			mount, secretPath, items[0].BaseVersion, in.ProductionConfirmed && pf.Environment.TreatedAsProduction); err != nil {
 			return err
 		}
 		ops := make([]map[string]any, len(items))
@@ -274,7 +427,7 @@ func (a *API) create(w http.ResponseWriter, r *http.Request) {
 				ct, dek, sealed[i].sealed.KEKVersion, sealed[i].fp); err != nil {
 				return err
 			}
-			ops[i] = map[string]any{"op": it.Op, "ref": it.Mount + it.Path, "key": it.Key, "fingerprint": sealed[i].fp}
+			ops[i] = map[string]any{"op": it.Op, "ref": it.Mount + it.Path, "key": it.Key}
 		}
 		if err := addEvent(ctx, tx, crID, &actor, EventKind(StatusPending), map[string]any{"items": len(items)}); err != nil {
 			return err
@@ -283,10 +436,24 @@ func (a *API) create(w http.ResponseWriter, r *http.Request) {
 			map[string]any{"vault_id": v.ID, "vault": v.Name, "items": ops}); err != nil {
 			return err
 		}
-		// Slack gets a link only (§11.4): no values, no buttons.
+		// Slack gets key names and operations, never values or fingerprints.
+		fields := requestFields(v, pf.Environment, mount, secretPath)
+		fields["Changes"] = changeLines(items)
 		return notify.Emit(ctx, tx, notify.Event{Type: notify.CROpened, Key: notify.CROpened + ":" + crID.String(),
-			Title: "Change request waiting for approval", Link: Link(crID)})
+			Title: "Change request waiting for approval", Link: Link(crID), Fields: fields})
 	})
+	if isPathLocked(err) {
+		// Lost the race against a concurrent create: the index is the lock.
+		// Without the winner's id (lookup failed, or it already closed) the
+		// client still gets path_locked and retries.
+		id, lerr := openRequestOnPath(ctx, a.DB, v.ID, mount, secretPath)
+		if lerr != nil {
+			a.Log.Warn("path lock lost, open request lookup failed", "vault_id", v.ID, "error", lerr)
+			id = nil
+		}
+		lockedOn(id)
+		return
+	}
 	if err != nil {
 		httpx.Internal(w, r, a.Log, err)
 		return
@@ -361,10 +528,11 @@ func (a *API) decide(w http.ResponseWriter, r *http.Request, ev Event) {
 	expired := false
 	// Read-only check first: only someone who may decide this request ever
 	// waits for the vault lock (security review #3).
-	vaultID, ok = a.precheckDecide(w, r, sub, id)
+	vaultID, pastTTL, ok := a.precheckDecide(w, r, sub, id)
 	if !ok {
 		return
 	}
+	var moved *baseMoved
 	tx1 := func(fn func(tx pgx.Tx) error) error { return store.Tx(ctx, a.DB, fn) }
 	var sess *vaultSession
 	if ev == EvApprove {
@@ -383,6 +551,19 @@ func (a *API) decide(w http.ResponseWriter, r *http.Request, ev Event) {
 		}
 		defer sess.Unlock()
 		tx1 = func(fn func(tx pgx.Tx) error) error { return sess.Tx(ctx, fn) }
+		if !pastTTL {
+			// The base version again, under the vault lock (no Olympos
+			// write can land in between) and outside any transaction.
+			moved, err = a.approveBaseCheck(ctx, sess.conn, id, vaultID)
+			if errors.Is(err, errVaultUnreachable) {
+				a.vaultUnreachable(w, VaultInfo{ID: vaultID}, err)
+				return
+			}
+			if err != nil {
+				httpx.Internal(w, r, a.Log, err)
+				return
+			}
+		}
 	}
 	err := tx1(func(tx pgx.Tx) error {
 		c, err := lockCR(ctx, tx, id)
@@ -428,6 +609,9 @@ func (a *API) decide(w http.ResponseWriter, r *http.Request, ev Event) {
 		if ev == EvReject {
 			return a.rejectTx(ctx, r, tx, c, v, actor, in.Comment)
 		}
+		if moved != nil {
+			return a.conflictTx(ctx, r, tx, c, v, actor, in.Comment, *moved)
+		}
 		pa, err = a.approveTx(ctx, r, tx, c, v, actor, in.Comment)
 		if pa != nil {
 			pa.sess = sess
@@ -462,44 +646,45 @@ func (a *API) decide(w http.ResponseWriter, r *http.Request, ev Event) {
 // precheckDecide authorizes a decision without locks: unknown or invisible
 // requests are 404, a decision the caller may not take is refused, and any
 // read error is a 500 (never "carry on without the lock"). Expired pending
-// requests pass, so the locked path expires them.
-func (a *API) precheckDecide(w http.ResponseWriter, r *http.Request, sub *authz.Subject, id uuid.UUID) (uuid.UUID, bool) {
+// requests pass (pastTTL), so the locked path expires them.
+func (a *API) precheckDecide(w http.ResponseWriter, r *http.Request, sub *authz.Subject, id uuid.UUID) (vaultID uuid.UUID, pastTTL, ok bool) {
 	ctx := r.Context()
-	var vaultID, makerID uuid.UUID
+	var makerID uuid.UUID
 	var st string
 	var expiresAt time.Time
 	err := a.DB.QueryRow(ctx, `SELECT vault_id, maker_principal_id, status, expires_at FROM change_requests WHERE id = $1`, id).
 		Scan(&vaultID, &makerID, &st, &expiresAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		httpx.NotFound(w)
-		return uuid.Nil, false
+		return uuid.Nil, false, false
 	}
 	if err != nil {
 		httpx.Internal(w, r, a.Log, err)
-		return uuid.Nil, false
+		return uuid.Nil, false, false
 	}
 	v, err := LoadVault(ctx, a.DB, vaultID)
 	if errors.Is(err, store.ErrNotFound) || err == nil && !sub.Can(authz.PermRead, v.Labels) {
 		httpx.NotFound(w)
-		return uuid.Nil, false
+		return uuid.Nil, false, false
 	}
 	if err != nil {
 		httpx.Internal(w, r, a.Log, err)
-		return uuid.Nil, false
+		return uuid.Nil, false, false
 	}
 	maker, err := authz.GetPrincipal(ctx, a.DB, makerID)
 	if err != nil {
 		httpx.Internal(w, r, a.Log, err)
-		return uuid.Nil, false
+		return uuid.Nil, false, false
 	}
 	if err := CheckDecide(sub, maker, v.Labels, Status(st), expiresAt, a.now()); err != nil {
 		var de *DenyError
 		if !(errors.As(err, &de) && de.Reason == ReasonExpired && Status(st) == StatusPending) {
 			writeDeny(w, err)
-			return uuid.Nil, false
+			return uuid.Nil, false, false
 		}
+		pastTTL = true
 	}
-	return vaultID, true
+	return vaultID, pastTTL, true
 }
 
 func (a *API) rejectTx(ctx context.Context, r *http.Request, tx pgx.Tx, c lockedCR, v VaultInfo, actor uuid.UUID, comment string) error {
@@ -522,6 +707,116 @@ func (a *API) rejectTx(ctx context.Context, r *http.Request, tx pgx.Tx, c locked
 	}
 	return notify.Emit(ctx, tx, notify.Event{Type: notify.CRRejected, Key: notify.CRRejected + ":" + c.ID.String(),
 		Title: "Change request rejected", Link: Link(c.ID), Fields: map[string]string{"Vault": v.Name}})
+}
+
+// baseMoved: on approve, the secret is no longer at the request's base.
+type baseMoved struct {
+	base, current int
+}
+
+func (m baseMoved) message() string {
+	if m.current == 0 {
+		return "The secret no longer exists since this request was opened; nothing was written"
+	}
+	return fmt.Sprintf("The secret changed to v%d since this request was opened; nothing was written", m.current)
+}
+
+// approveBaseCheck reads the request's path and base version and compares
+// them with the current version in Vault. It returns nil when nothing
+// moved, and skips the check for legacy requests without a path (Vault's
+// cas still guards them), for destroy_history (no new version is written)
+// and for requests no longer pending (the locked path refuses them). It
+// returns errVaultUnreachable when the metadata cannot be read.
+func (a *API) approveBaseCheck(ctx context.Context, q store.Querier, crID, vaultID uuid.UUID) (*baseMoved, error) {
+	var mount, secretPath *string
+	var base *int
+	var st string
+	var destroy bool
+	err := q.QueryRow(ctx, `SELECT cr.mount, cr.path, cr.base_version, cr.status,
+			EXISTS (SELECT 1 FROM change_items ci WHERE ci.cr_id = cr.id AND ci.op = 'destroy_history')
+		FROM change_requests cr WHERE cr.id = $1 AND cr.vault_id = $2`, crID, vaultID).Scan(&mount, &secretPath, &base, &st, &destroy)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil // gone or moved: the locked path answers
+	}
+	if err != nil {
+		return nil, err
+	}
+	if mount == nil || secretPath == nil || base == nil || destroy || Status(st) != StatusPending {
+		return nil, nil
+	}
+	current, err := a.currentVersion(ctx, vaultID, *mount, *secretPath)
+	if err != nil {
+		return nil, err
+	}
+	if current == *base {
+		return nil, nil
+	}
+	return &baseMoved{base: *base, current: current}, nil
+}
+
+// conflictTx closes a request whose base moved before approval: it records
+// the approval and goes approved → applying → failed (conflict) in one
+// transaction, without calling Vault. The values are scrubbed.
+func (a *API) conflictTx(ctx context.Context, r *http.Request, tx pgx.Tx, c lockedCR, v VaultInfo, actor uuid.UUID, comment string, m baseMoved) error {
+	approved, err := Next(c.Status, EvApprove)
+	if err != nil {
+		return err
+	}
+	applying, err := Next(approved, EvApplyStart)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE change_requests SET status = $2, checker_principal_id = $3, decided_at = $4, decision_comment = $5,
+		applying_at = now() WHERE id = $1`, c.ID, string(applying), actor, a.now(), comment); err != nil {
+		return err
+	}
+	if err := addEvent(ctx, tx, c.ID, &actor, EventKind(approved), map[string]any{"comment": comment}); err != nil {
+		return err
+	}
+	if err := httpx.Record(r, tx, "cr.approved", "change_request", c.ID.String(), &v.ClusterID, map[string]any{"vault_id": v.ID}); err != nil {
+		return err
+	}
+	// No writes are sent: the plan is never unsealed.
+	if err := addEvent(ctx, tx, c.ID, nil, EventKind(applying), map[string]any{"writes": 0}); err != nil {
+		return err
+	}
+	msg := m.message()
+	a.Log.Warn("change request base moved before approval; nothing written", "cr_id", c.ID, "vault_id", v.ID,
+		"base_version", m.base, "current_version", m.current)
+	return a.recordFailure(ctx, tx, c.ID, v, msg, FailConflict, map[string]any{
+		"applied": []map[string]any{}, "base_version": m.base, "current_version": m.current})
+}
+
+// recordFailure moves an 'applying' request to 'failed' with msg and code:
+// it scrubs the values, adds the failed event, records cr.failed and emits
+// it. details go to both the event and the activity entry (failure and code
+// are added).
+func (a *API) recordFailure(ctx context.Context, tx pgx.Tx, crID uuid.UUID, v VaultInfo, msg, code string, details map[string]any) error {
+	to, err := Next(StatusApplying, EvApplyErr)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE change_requests SET status = $2, failure = $3, failure_code = $4 WHERE id = $1`,
+		crID, string(to), msg, code); err != nil {
+		return err
+	}
+	if err := scrub(ctx, tx, crID); err != nil {
+		return err
+	}
+	ev := map[string]any{"failure": msg, "code": code}
+	act := map[string]any{"vault_id": v.ID, "failure": msg, "code": code}
+	for k, x := range details {
+		ev[k], act[k] = x, x
+	}
+	if err := addEvent(ctx, tx, crID, nil, EventKind(to), ev); err != nil {
+		return err
+	}
+	if err := activity.Record(ctx, tx, activity.Entry{Action: "cr.failed", ObjectType: "change_request", ObjectID: crID.String(),
+		ClusterID: &v.ClusterID, Details: act}); err != nil {
+		return err
+	}
+	return notify.Emit(ctx, tx, notify.Event{Type: notify.CRFailed, Key: notify.CRFailed + ":" + crID.String(),
+		Title: "Change request failed to apply", Link: Link(crID), Fields: map[string]string{"Vault": v.Name}})
 }
 
 // pendingApply is an approved request committed as 'applying', with its
@@ -609,7 +904,10 @@ func (a *API) apply(ctx context.Context, p *pendingApply) bool {
 		return len(applied) > 0
 	}
 	code := ""
-	if applyErr != nil {
+	switch {
+	case IsConflict(applyErr):
+		code = FailConflict
+	case applyErr != nil:
 		code = FailApplyError
 	}
 	fctx, fcancel := context.WithTimeout(ctx, 30*time.Second)
@@ -657,30 +955,11 @@ func (a *API) finishApply(ctx context.Context, tx pgx.Tx, crID uuid.UUID, v Vaul
 			msg = fmt.Sprintf("%s (%d of %d writes were applied before the failure)", msg, len(applied), planLen)
 		}
 		a.Log.Warn("change request apply failed", "cr_id", crID, "vault_id", v.ID, "failure", msg, "code", code, "reconciled", reconciled)
-		to, err := Next(StatusApplying, EvApplyErr)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `UPDATE change_requests SET status = $2, failure = $3, failure_code = $4 WHERE id = $1`,
-			crID, string(to), msg, code); err != nil {
-			return err
-		}
-		if err := scrub(ctx, tx, crID); err != nil {
-			return err
-		}
-		details := map[string]any{"failure": msg, "code": code, "applied": produced}
+		details := map[string]any{"applied": produced}
 		if reconciled {
 			details["reconciled"] = true
 		}
-		if err := addEvent(ctx, tx, crID, nil, EventKind(to), details); err != nil {
-			return err
-		}
-		if err := activity.Record(ctx, tx, activity.Entry{Action: "cr.failed", ObjectType: "change_request", ObjectID: crID.String(),
-			ClusterID: &v.ClusterID, Details: map[string]any{"vault_id": v.ID, "failure": msg, "code": code, "applied": produced, "reconciled": reconciled}}); err != nil {
-			return err
-		}
-		return notify.Emit(ctx, tx, notify.Event{Type: notify.CRFailed, Key: notify.CRFailed + ":" + crID.String(),
-			Title: "Change request failed to apply", Link: Link(crID), Fields: map[string]string{"Vault": v.Name}})
+		return a.recordFailure(ctx, tx, crID, v, msg, code, details)
 	}
 	to, err := Next(StatusApplying, EvApplyOK)
 	if err != nil {
@@ -882,6 +1161,121 @@ func (a *API) ExpireDue(ctx context.Context) (int, error) {
 	})
 	if n > 0 {
 		a.Log.Info("change requests expired", "count", n)
+	}
+	return n, err
+}
+
+// requestFields are the fields shared by cr.opened and cr.expiring: where the
+// change lands, never what it contains.
+func requestFields(v VaultInfo, env environment.Environment, mount, path string) map[string]string {
+	f := map[string]string{"Vault": v.Name, "Cluster": v.ClusterName, "Environment": env.Label}
+	if path != "" {
+		f["Secret"] = mount + path
+	}
+	for k, val := range f {
+		if val == "" {
+			delete(f, k)
+		}
+	}
+	return f
+}
+
+// changeLines is one line per item: ~ key (replace), + key (create),
+// U+2212 key (delete), destroy versions 1, 2. Key names and operations only.
+func changeLines(items []Item) string {
+	lines := make([]string, 0, len(items))
+	for _, it := range items {
+		switch it.Op {
+		case OpReplace:
+			lines = append(lines, "~ "+it.Key)
+		case OpCreate:
+			lines = append(lines, "+ "+it.Key)
+		case OpDelete:
+			lines = append(lines, "\u2212 "+it.Key)
+		case OpDestroyHistory:
+			vs := make([]string, len(it.Versions))
+			for i, n := range it.Versions {
+				vs[i] = strconv.Itoa(n)
+			}
+			lines = append(lines, "destroy versions "+strings.Join(vs, ", "))
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// expiringLead is how long before expires_at cr.expiring fires.
+const expiringLead = 12 * time.Hour
+
+// expiringTitle is cr.expiring's title: the hours left, rounded up, at
+// least 1.
+func expiringTitle(left time.Duration) string {
+	h := int(math.Ceil(left.Hours()))
+	if h <= 1 {
+		return "Change request expires in 1 hour"
+	}
+	return fmt.Sprintf("Change request expires in %d hours", h)
+}
+
+// NotifyExpiring emits cr.expiring once for each pending request that expires
+// within 12 hours and has not expired yet (job, every minute on the leader); a request whose vault's
+// cluster was revoked is marked without an event. Returns how many it
+// emitted.
+func (a *API) NotifyExpiring(ctx context.Context) (int, error) {
+	n := 0
+	err := store.Tx(ctx, a.DB, func(tx pgx.Tx) error {
+		type due struct {
+			id      uuid.UUID
+			vaultID uuid.UUID
+			mount   string
+			path    string
+			expires time.Time
+		}
+		rows, err := tx.Query(ctx, `SELECT id, vault_id, COALESCE(mount, ''), COALESCE(path, ''), expires_at FROM change_requests
+			WHERE status = 'pending' AND expiring_notified_at IS NULL AND expires_at > $1 AND expires_at - make_interval(secs => $2) <= $1
+			ORDER BY expires_at LIMIT 200 FOR UPDATE SKIP LOCKED`, a.now(), expiringLead.Seconds())
+		if err != nil {
+			return err
+		}
+		var list []due
+		for rows.Next() {
+			var d due
+			if err := rows.Scan(&d.id, &d.vaultID, &d.mount, &d.path, &d.expires); err != nil {
+				rows.Close()
+				return err
+			}
+			list = append(list, d)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		now := a.now()
+		for _, d := range list {
+			v, err := LoadVault(ctx, tx, d.vaultID)
+			// The vault's cluster was revoked: there is no vault to name and
+			// nobody can act on the request.
+			revoked := errors.Is(err, store.ErrNotFound)
+			if err != nil && !revoked {
+				return err
+			}
+			// Marked either way, so a request is picked up once.
+			if _, err := tx.Exec(ctx, `UPDATE change_requests SET expiring_notified_at = $2 WHERE id = $1`, d.id, now); err != nil {
+				return err
+			}
+			if revoked {
+				continue
+			}
+			if err := notify.Emit(ctx, tx, notify.Event{Type: notify.CRExpiring, Key: notify.CRExpiring + ":" + d.id.String(),
+				Title: expiringTitle(d.expires.Sub(now)), Link: Link(d.id),
+				Fields: requestFields(v, environment.Classify(v.Labels), d.mount, d.path)}); err != nil {
+				return err
+			}
+			n++
+		}
+		return nil
+	})
+	if n > 0 {
+		a.Log.Info("change requests expiring", "count", n)
 	}
 	return n, err
 }

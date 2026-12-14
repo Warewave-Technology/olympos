@@ -142,7 +142,9 @@ func TestM3VaultMakerChecker(t *testing.T) {
 		} `json:"items"`
 	}
 	maker.must("POST", "/change-requests", map[string]any{
-		"vault_id": vaultID, "justification": "Rotate orders DB password (e2e)",
+		// The lab cluster is env=lab (not production): the confirmation is
+		// not required, and it is not stored.
+		"vault_id": vaultID, "justification": "Rotate orders DB password (e2e)", "production_confirmed": true,
 		"items": []map[string]any{{"mount": "secret/", "path": path, "key": "password", "op": "replace",
 			"value": "CANARY-new-value", "base_version": sec.CurrentVersion}},
 	}, &cr, 201)

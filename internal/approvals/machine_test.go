@@ -204,14 +204,16 @@ func TestValidateItems(t *testing.T) {
 	ok := []Item{
 		{Mount: "secret", Path: "/app/db/", Key: "PASSWORD", Op: OpReplace, BaseVersion: 3, Value: []byte("x")},
 		{Mount: "secret/", Path: "app/db", Key: "OLD", Op: OpDelete, BaseVersion: 3},
-		{Mount: "secret/", Path: "app/new", Key: "K", Op: OpCreate, Value: []byte("v")},
-		{Mount: "secret/", Path: "app/db", Op: OpDestroyHistory, Versions: []int{2, 1}},
 	}
 	if f := ValidateItems(ok, mounts); len(f) != 0 {
 		t.Fatalf("valid items rejected: %v", f)
 	}
-	if ok[0].Mount != "secret/" || ok[0].Path != "app/db" || ok[3].Versions[0] != 1 {
+	if ok[0].Mount != "secret/" || ok[0].Path != "app/db" {
 		t.Fatalf("not normalized: %+v", ok)
+	}
+	destroy := []Item{{Mount: "secret/", Path: "app/db", Op: OpDestroyHistory, Versions: []int{2, 1}}}
+	if f := ValidateItems(destroy, mounts); len(f) != 0 || destroy[0].Versions[0] != 1 {
+		t.Fatalf("destroy: %v %+v", f, destroy)
 	}
 	bad := map[string][]Item{
 		"unmanaged mount":      {{Mount: "legacy/", Path: "a", Key: "k", Op: OpCreate, Value: []byte("v")}},
@@ -239,6 +241,32 @@ func TestValidateItems(t *testing.T) {
 	}
 	if ValidateJustification("too short") == "" || ValidateJustification("  rotate db password  ") != "" {
 		t.Fatal("justification >= 10 chars")
+	}
+}
+
+func TestValidateItemsOnePath(t *testing.T) {
+	mounts := map[string]bool{"secret/": true}
+	two := []Item{
+		{Mount: "secret/", Path: "app/db", Key: "A", Op: OpReplace, BaseVersion: 1, Value: []byte("v")},
+		{Mount: "secret/", Path: "app/other", Key: "B", Op: OpReplace, BaseVersion: 1, Value: []byte("v")},
+	}
+	if f := ValidateItems(two, mounts); f["items"] != "a change request changes one secret path" {
+		t.Fatalf("two paths: %v", f)
+	}
+	mixed := []Item{
+		{Mount: "secret/", Path: "app/db", Key: "A", Op: OpReplace, BaseVersion: 1, Value: []byte("v")},
+		{Mount: "secret/", Path: "app/db", Op: OpDestroyHistory, Versions: []int{1}},
+	}
+	if f := ValidateItems(mixed, mounts); f["items"] != "destroy_history must be the only item of its request" {
+		t.Fatalf("destroy next to replace: %v", f)
+	}
+	three := []Item{
+		{Mount: "secret/", Path: "app/db", Key: "A", Op: OpReplace, BaseVersion: 1, Value: []byte("v")},
+		{Mount: "secret/", Path: "app/db", Key: "B", Op: OpCreate, BaseVersion: 1, Value: []byte("v")},
+		{Mount: "secret/", Path: "app/db", Key: "C", Op: OpDelete, BaseVersion: 1},
+	}
+	if f := ValidateItems(three, mounts); len(f) != 0 {
+		t.Fatalf("three key ops on one path: %v", f)
 	}
 }
 

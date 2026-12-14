@@ -74,7 +74,7 @@ var transitions = map[Status]map[Event]Status{
 const (
 	FailApplyError   = "apply_error"   // Vault refused or was unreachable
 	FailApplyUnknown = "apply_unknown" // reconciled: Vault has no trace of the write; open a new request
-	FailConflict     = "conflict"      // reconciled: the secret changed in a way Olympos did not write
+	FailConflict     = "conflict"      // the secret moved past the base (on approve or at check-and-set), or reconciled changes Olympos did not write
 	FailUnverified   = "unverified"    // the outcome could not be read for applyGiveUp; values discarded
 )
 
@@ -380,6 +380,25 @@ func ValidateItems(items []Item, managedMounts map[string]bool) map[string]strin
 			f("op", "must be create, replace, delete or destroy_history")
 		}
 	}
+	if len(fields) > 0 {
+		return fields
+	}
+	// One request changes one secret path, and destroy_history is the only
+	// item of its request (docs/design/vaults-v2.md).
+	for _, it := range items[1:] {
+		if it.Mount != items[0].Mount || it.Path != items[0].Path {
+			fields["items"] = "a change request changes one secret path"
+			return fields
+		}
+	}
+	if len(items) > 1 {
+		for _, it := range items {
+			if it.Op == OpDestroyHistory {
+				fields["items"] = "destroy_history must be the only item of its request"
+				break
+			}
+		}
+	}
 	return fields
 }
 
@@ -472,6 +491,10 @@ type SafeError struct {
 	// transport error, 5xx). The request stays 'applying' and the
 	// reconciler settles it from the KV metadata (security review #5).
 	Unknown bool
+	// Conflict: Vault refused the write because the secret changed since
+	// the request was opened (check-and-set). The failure code is
+	// FailConflict and nothing was written.
+	Conflict bool
 }
 
 func (e *SafeError) Error() string { return e.Msg }
@@ -480,6 +503,12 @@ func (e *SafeError) Error() string { return e.Msg }
 func OutcomeUnknown(err error) bool {
 	var se *SafeError
 	return errors.As(err, &se) && se.Unknown
+}
+
+// IsConflict reports whether err is a check-and-set conflict.
+func IsConflict(err error) bool {
+	var se *SafeError
+	return errors.As(err, &se) && se.Conflict
 }
 
 // SafeMessage returns the user-visible failure text for err.

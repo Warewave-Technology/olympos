@@ -9,9 +9,11 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Warewave-Technology/olympos/internal/authz"
+	"github.com/Warewave-Technology/olympos/internal/environment"
 	"github.com/Warewave-Technology/olympos/internal/store"
 )
 
@@ -207,12 +209,30 @@ type ChangeRequest struct {
 	CanApprove            bool             `json:"can_approve"`
 	ApproveDisabledReason string           `json:"approve_disabled_reason"`
 	CanCancel             bool             `json:"can_cancel"`
-	Items                 []ItemView       `json:"items"`
-	Events                []EventView      `json:"events,omitempty"`
+	// Mount and Path are the one secret path of the request. They are empty
+	// for requests opened before v0.8 on several paths or without items, and
+	// for open requests that lost a path collision during the upgrade.
+	Mount               string                  `json:"mount"`
+	Path                string                  `json:"path"`
+	Environment         environment.Environment `json:"environment"`
+	ProductionConfirmed bool                    `json:"production_confirmed"`
+	Items               []ItemView              `json:"items"`
+	Events              []EventView             `json:"events,omitempty"`
+	// ReuseWarnings: new values equal to a value Olympos wrote on the same
+	// key before, by anyone. Only GetRequest fills it, and only for a viewer
+	// who may decide the request (never its maker, never the list).
+	ReuseWarnings []ReuseWarning `json:"reuse_warnings,omitempty"`
 
 	makerID   uuid.UUID
 	checkerID *uuid.UUID
 	labels    map[string]string
+}
+
+// ReuseWarning is a key whose new value equals the value of an earlier
+// version written through Olympos. It never carries the fingerprint.
+type ReuseWarning struct {
+	Key     string `json:"key"`
+	Version int    `json:"version"` // the vN that held this value
 }
 
 // Filter narrows ListRequests.
@@ -226,7 +246,8 @@ type Filter struct {
 
 const crSelect = `SELECT cr.id, cr.vault_id, t.namespace || '/' || t.service, c.name, c.labels, v.provider,
 	cr.maker_principal_id, cr.checker_principal_id, cr.justification, cr.status, cr.created_at, cr.expires_at,
-	cr.decided_at, cr.decision_comment, cr.applied_at, cr.failure, cr.failure_code
+	cr.decided_at, cr.decision_comment, cr.applied_at, cr.failure, cr.failure_code,
+	COALESCE(cr.mount, ''), COALESCE(cr.path, ''), cr.production_confirmed
 	FROM change_requests cr JOIN vaults v ON v.id = cr.vault_id JOIN targets t ON t.id = v.target_id
 	JOIN clusters c ON c.id = t.cluster_id`
 
@@ -235,8 +256,10 @@ func scanCR(row pgx.Row) (*ChangeRequest, error) {
 	var st string
 	err := row.Scan(&cr.ID, &cr.Vault.ID, &cr.Vault.Name, &cr.Vault.ClusterName, &cr.labels, &cr.Vault.Provider,
 		&cr.makerID, &cr.checkerID, &cr.Justification, &st, &cr.CreatedAt, &cr.ExpiresAt,
-		&cr.DecidedAt, &cr.DecisionComment, &cr.AppliedAt, &cr.Failure, &cr.FailureCode)
+		&cr.DecidedAt, &cr.DecisionComment, &cr.AppliedAt, &cr.Failure, &cr.FailureCode,
+		&cr.Mount, &cr.Path, &cr.ProductionConfirmed)
 	cr.Status = Status(st)
+	cr.Environment = environment.Classify(cr.labels)
 	cr.Vault.Namespace, _, _ = strings.Cut(cr.Vault.Name, "/")
 	return cr, err
 }
@@ -298,7 +321,56 @@ func GetRequest(ctx context.Context, q store.Querier, sub *authz.Subject, id uui
 	if err := fill(ctx, q, cr, sub, now, true); err != nil {
 		return nil, err
 	}
+	// CanApprove is CheckDecide passing for sub, which excludes the maker.
+	if cr.CanApprove {
+		if cr.ReuseWarnings, err = reuseWarnings(ctx, q, cr.ID, cr.Vault.ID); err != nil {
+			return nil, err
+		}
+	}
 	return cr, nil
+}
+
+// reuseWarnings compares the new values of a request with every value
+// Olympos applied on the same vault, mount, path and key, by any maker, and
+// names the version that held each match (design, decision 1 after
+// approval). For approvers only: fingerprints never leave this query.
+func reuseWarnings(ctx context.Context, q store.Querier, crID, vaultID uuid.UUID) ([]ReuseWarning, error) {
+	rows, err := q.Query(ctx, `SELECT DISTINCT ci.key, mv.version FROM change_items ci
+		JOIN change_items old ON old.mount = ci.mount AND old.path = ci.path AND old.key = ci.key
+		  AND old.hmac_fingerprint = ci.hmac_fingerprint AND old.op IN ('create','replace')
+		JOIN change_requests ocr ON ocr.id = old.cr_id AND ocr.status = 'applied' AND ocr.vault_id = $2
+		JOIN vault_managed_versions mv ON mv.vault_id = ocr.vault_id AND mv.mount = old.mount AND mv.path = old.path AND mv.cr_id = ocr.id
+		WHERE ci.cr_id = $1 AND ci.op IN ('create','replace') AND ci.hmac_fingerprint <> ''
+		ORDER BY ci.key, mv.version`, crID, vaultID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ReuseWarning
+	for rows.Next() {
+		var w ReuseWarning
+		if err := rows.Scan(&w.Key, &w.Version); err != nil {
+			return nil, err
+		}
+		out = append(out, w)
+	}
+	return out, rows.Err()
+}
+
+// showFingerprints is true only while the request is open and only for the
+// maker and whoever may decide it: a fingerprint is a guess oracle for anyone
+// else who can read the vault. It reads cr.Maker and cr.labels, so call it
+// after the maker is loaded.
+func showFingerprints(sub *authz.Subject, cr *ChangeRequest, now time.Time) bool {
+	switch cr.Status {
+	case StatusPending, StatusApproved, StatusApplying:
+	default:
+		return false
+	}
+	if sub.Principal.SameAs(cr.Maker) {
+		return true
+	}
+	return CheckDecide(sub, cr.Maker, cr.labels, cr.Status, cr.ExpiresAt, now) == nil
 }
 
 func fill(ctx context.Context, q store.Querier, cr *ChangeRequest, sub *authz.Subject, now time.Time, events bool) error {
@@ -319,6 +391,7 @@ func fill(ctx context.Context, q store.Querier, cr *ChangeRequest, sub *authz.Su
 		cr.CanApprove = true
 	}
 	cr.CanCancel = CheckCancel(sub, cr.Maker, cr.Status) == nil
+	show := showFingerprints(sub, cr, now)
 	// Values are never selected here: only the fingerprint.
 	rows, err := q.Query(ctx, `SELECT id, mount, path, key, op, base_version, versions, hmac_fingerprint
 		FROM change_items WHERE cr_id = $1 ORDER BY created_at, id`, cr.ID)
@@ -334,6 +407,9 @@ func fill(ctx context.Context, q store.Querier, cr *ChangeRequest, sub *authz.Su
 			return err
 		}
 		it.Op = Op(op)
+		if !show {
+			it.Fingerprint = ""
+		}
 		if it.Versions == nil {
 			it.Versions = []int{}
 		}
@@ -409,4 +485,29 @@ func addEvent(ctx context.Context, q store.Querier, crID uuid.UUID, actor *uuid.
 	// clock_timestamp(): several events of one transaction keep their order.
 	_, err = q.Exec(ctx, `INSERT INTO change_events (cr_id, at, actor_principal_id, kind, details) VALUES ($1, clock_timestamp(), $2, $3, $4)`, crID, actor, kind, d)
 	return err
+}
+
+// pathLockIndex is the partial unique index that allows one open request per
+// (vault, mount, path).
+const pathLockIndex = "change_requests_path_open"
+
+// openRequestOnPath returns the id of the open (pending, approved or
+// applying) request on the path, or nil when the path is free.
+func openRequestOnPath(ctx context.Context, q store.Querier, vaultID uuid.UUID, mount, path string) (*uuid.UUID, error) {
+	var id uuid.UUID
+	err := q.QueryRow(ctx, `SELECT id FROM change_requests
+		WHERE vault_id = $1 AND mount = $2 AND path = $3 AND status IN ('pending','approved','applying')
+		ORDER BY created_at LIMIT 1`, vaultID, mount, path).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &id, nil
+}
+
+func isPathLocked(err error) bool {
+	var pe *pgconn.PgError
+	return errors.As(err, &pe) && pe.Code == "23505" && pe.ConstraintName == pathLockIndex
 }

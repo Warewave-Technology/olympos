@@ -133,9 +133,63 @@ Breached-password checks (HIBP) and WebAuthn are not available yet.
   null), changes are JSON merge `PATCH` with `cas`. Even a compromised server cannot read secret values
   through its token (e2e asserts 403). Root tokens are used once for setup and never stored.
 - API: no endpoint returns a secret value; write-only fields only. Checkers see HMAC fingerprints
-  (`HMAC-SHA256`, key from Key Vault), never plain hashes.
+  (`HMAC-SHA256`, key from Key Vault), never plain hashes, and only while a request is open
+  ([below](#vault-change-requests-fingerprints-and-the-reuse-check)).
 - Logs: a redaction layer masks credential-shaped attributes and known token formats; integration tests
   assert canary secrets never reach logs.
+
+## Vault change requests: fingerprints and the reuse check
+
+A fingerprint is the first 12 hex digits of an HMAC-SHA256 of a value (`hm:xxxx·xxxx·xxxx`), under a key the
+server holds. Whoever can have the server fingerprint a value of their choice, and can also see the
+fingerprint of a secret, can confirm a guess of that secret: fingerprint the guess, compare. From v0.8
+([design](design/vaults-v2.md), decisions 1 and 4 after approval) Olympos limits both halves:
+
+- **Preflight handles values only in memory.** `POST /api/v1/change-requests/preflight` takes the body of a new
+  request and runs its checks without sealing or storing it. It reads each new value only to compute its
+  fingerprint and zeroes it afterwards, also when the call is refused. Its only writes are an activity row
+  `cr.preflight` (the vault, mount, path, key names and operations, the outcome and the failed checks, never a
+  value or a fingerprint) and the rate limiter's state. It returns the fingerprints of the caller's own draft,
+  which the review screen shows.
+- **The maker's reuse check compares only with the maker's own values.** Preflight and submit compare a new
+  value's fingerprint with the fingerprints of values the **same maker** wrote on the same vault, mount, path
+  and key through requests Olympos applied. A maker can only confirm values they wrote themselves, which they
+  knew.
+- **The whole history is compared only for the approver.** `GET /change-requests/{id}` compares the request's
+  new values with every value Olympos applied on the same key, the values that are current included, and returns
+  matches as `reuse_warnings` (the key and the version vN, never a fingerprint) only to a viewer who may decide
+  the request, never to its maker and never in the list. The values compared there were submitted by someone
+  else, so confirming a guess against the current value takes two people: one to submit the guess and one to
+  look.
+- **Fingerprints go only to a request's parties, and only while it is open.** Change items carry their
+  fingerprints only for the request's maker and for whoever may decide it, and only while it is `pending`,
+  `approved` or `applying`. Approvers see them while it is pending, to compare them out of band with what the
+  maker shares; every other reader, and everyone once the request is closed, gets them empty. Otherwise anyone
+  with read on a vault could compare the fingerprint of a value they submit with those of past requests. The
+  `cr.opened` activity entry no longer records fingerprints.
+- **Preflight is rate-limited** to 30 calls a minute per principal (a bucket of 30 that refills one call every
+  2 s; 429 `rate_limited` with `Retry-After`). The limiter is in memory and **per server process**: with
+  several server replicas a principal gets 30 a minute from each, and a restart resets it.
+- **Slack gets key names, never values.** `cr.opened` carries the vault, cluster, environment, secret path and one
+  line per key with its operation (`~ key`, `+ key`, `− key`); `cr.expiring` the same without the keys. Neither
+  carries a fingerprint.
+
+### Residual risks
+
+- **An approver can test guesses against a pending request.** Preflight returns the fingerprints of the
+  caller's own draft, and someone who may decide a pending request sees that request's fingerprints, because
+  comparing them out of band is what they are for. Such a person can fingerprint guesses (as a `vault-maker`
+  on the vault) and compare them with the request's new values. Accepted, and bounded only partly: preflight
+  allows 30 guesses a minute and writes an activity row with the key names for each. `POST /change-requests`
+  is not rate-limited and also returns the maker's own fingerprints while the request is open, so beyond the
+  preflight limit every guess costs one visible change request: a row in the queue, a `cr.opened`
+  notification, the path's lock, and its activity entry.
+- **Activity rows written before v0.8 keep their fingerprints in the database.** The `cr.opened` entries of
+  earlier versions recorded each new value's fingerprint, and the activity log is append-only, so the rows
+  are not rewritten. The API never returns those fingerprints (`GET /activity` drops `items[].fingerprint`
+  from `cr.opened` rows) and its search (`q`) does not match them; only someone with direct database access
+  reads them.
+- **The rate limit is per process**, so its bound scales with the number of server replicas (above).
 
 ## Auditability
 
@@ -938,6 +992,9 @@ The files that decide this are on `scripts/security-model-paths.sh`.
 - A compromised server can *write* Vault secrets (create/patch) but still cannot read them; drift
   detection only catches writes that bypass Olympos, so the change-request trail is the control here.
 - In `compressed` transfer mode the agent can observe backup data in cleartext (visible finding).
+- **Fingerprints can confirm a guess.** Someone who may decide a pending change request sees its fingerprints
+  and can compare them with preflight fingerprints of guesses: 30 a minute per principal and server process,
+  each an activity row, and beyond that one visible change request per guess ([Vault change requests](#vault-change-requests-fingerprints-and-the-reuse-check)).
 - **Backups without storage immutability** can be destroyed by a compromised server through a re-tag or an
   overwrite and the lifecycle rules, though it cannot delete them ([Backups](#backups)). Immutability is the
   storage owner's choice in v0.4, and a default keeps every object at least its period; per-tier locks are

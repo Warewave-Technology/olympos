@@ -9,3 +9,6 @@ func SetTimingsForTest(lockWait, giveUp time.Duration) func() {
 	vaultLockWait, applyGiveUp = lockWait, giveUp
 	return func() { vaultLockWait, applyGiveUp = lw, gu }
 }
+
+// PathLockIndex exposes the path-lock index name to tests.
+const PathLockIndex = pathLockIndex

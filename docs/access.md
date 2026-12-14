@@ -24,8 +24,9 @@ sign-in mode* until revoked, so nothing is deleted.
 | `report-admin` | Read, and create, edit, enable, disable and preview [scheduled reports](reports.md) whose scope lies inside its own, view their archived reports and retry a failed archive |
 | `admin` | All of the above, plus grants, clusters and agents (and their probes), destinations, registries, Vault configuration, the synthetic host allowlist and credentials, and accepting changed target TLS names |
 
-Nobody sees a secret value: not the maker, not the approver, not an admin. A change request shows the keys,
-the operation and an HMAC fingerprint of the new value.
+Nobody sees a secret value: not the maker, not the approver, not an admin. A change request shows the keys
+and the operation, and to its maker and the people who may approve it, while it is open, an HMAC fingerprint of
+the new value ([Security model](security-model.md#vault-change-requests-fingerprints-and-the-reuse-check)).
 
 ## Scopes
 

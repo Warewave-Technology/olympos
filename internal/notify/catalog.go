@@ -16,6 +16,7 @@ var descriptions = map[string]string{
 	BackupSucceeded:     "A backup run succeeded. Opt-in: noisy, off unless routed explicitly.",
 	BackupUnlocked:      "A backup was written to an S3 bucket whose Object Lock configuration the key may not read: Olympos locked none of its objects (one message per destination and day).",
 	CROpened:            "A Vault change request was opened and waits for approval.",
+	CRExpiring:          "A change request expires in 12 hours without a decision.",
 	CRApproved:          "A change request was approved.",
 	CRRejected:          "A change request was rejected.",
 	CRExpired:           "A change request expired before a decision.",
