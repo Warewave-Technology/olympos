@@ -291,6 +291,10 @@ type fakeSink struct {
 	stall, stalled chan struct{}
 	stallAfter     int
 	stallOnce      sync.Once
+	// cut, when set, makes the next Put that read its body wait for the
+	// request's end and fail with its error, as the native sink does when
+	// the request's end cut its uploads before the body was whole.
+	cut bool
 
 	mu      sync.Mutex
 	puts    []sinkPut
@@ -341,6 +345,14 @@ func (f *fakeSink) Put(ctx context.Context, key string, r io.Reader) (ingest.Obj
 	}
 	if err == nil && f.hold != nil {
 		<-f.hold
+	}
+	f.mu.Lock()
+	cut := f.cut
+	f.cut = false
+	f.mu.Unlock()
+	if err == nil && cut {
+		<-ctx.Done()
+		err = ctx.Err()
 	}
 	f.record(sinkPut{key: key, body: buf.Bytes(), err: err})
 	if err != nil {
@@ -2410,4 +2422,50 @@ func TestHandlerClientGone(t *testing.T) {
 		t.Fatalf("a half-closed client got a reply: %q", got)
 	}
 	notStopped(t, ro2.s)
+}
+
+// A client that hangs up after its whole body, before the object is stored
+// (its own request timeout, its BACKUP ending), ends the request: the sink
+// drops the object when that cut its uploads. No destination failed, so the
+// run goes on, and the PUT the client sends again stores the object.
+func TestHandlerClientGoneBeforeStored(t *testing.T) {
+	e := newEnv(t)
+	a := e.backup(t)
+	a.sink.cut, a.sink.first = true, make(chan struct{})
+	body := "the marks of a column"
+	key := a.prefix + "data/db/t/all_1_1_0/c.cmrk2"
+	req, err := http.NewRequest(http.MethodPut, e.srv.URL+"/olympos/"+key, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("X-Amz-Content-Sha256", hexSHA256(body))
+	conn, err := net.Dial("tcp", e.srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := signer.SignV4(*req, a.cred.AccessKey, a.cred.Secret, "", testRegion).Write(conn); err != nil {
+		t.Fatal(err)
+	}
+	<-a.sink.first
+	_ = conn.Close()
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(e.logs.String(), "the client went away before the object was stored") {
+		if time.Now().After(deadline) {
+			t.Fatalf("the handler did not see the client go:\n%s", e.logs.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	notStopped(t, a.s)
+	if strings.Contains(e.logs.String(), "stopping the run") {
+		t.Fatal("the run was stopped for a client that went away")
+	}
+	if o := a.s.Objects(); len(o) != 0 {
+		t.Fatalf("a dropped object was recorded: %+v", o)
+	}
+
+	wantStatus(t, e.do(t, a.cred, http.MethodPut, "/olympos/"+key, body), http.StatusOK)
+	if o := a.s.Objects(); len(o) != 1 || o[0].Key != key {
+		t.Fatalf("objects after the PUT was sent again: %+v", o)
+	}
+	notStopped(t, a.s)
 }
