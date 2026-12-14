@@ -109,8 +109,8 @@ describe('the review of a draft', () => {
     expect(within(side).getByText('One request per secret at a time, so approvals never collide.')).toBeInTheDocument();
     expect(within(side).getByText('2 people can approve')).toBeInTheDocument();
     expect(within(side).getByText(`Mert K., Selin A. · vault-approver on ${prod.target.cluster_name}. You cannot approve your own request.`)).toBeInTheDocument();
-    expect(within(side).getByText('New values are not old ones')).toBeInTheDocument();
-    expect(within(side).getByText('No fingerprint matches a value Olympos wrote on these keys before.')).toBeInTheDocument();
+    expect(within(side).getByText('Not values you wrote before')).toBeInTheDocument();
+    expect(within(side).getByText('None of the new values is one you wrote on these keys before.')).toBeInTheDocument();
     expect(within(side).getByText(/^Expires at .* if nobody decides$/)).toBeInTheDocument();
     expect(within(side).getByText('You and the approvers are notified 12 h before.')).toBeInTheDocument();
     expect(within(side).queryByRole('checkbox', { name: 'I know, use it anyway' })).not.toBeInTheDocument();

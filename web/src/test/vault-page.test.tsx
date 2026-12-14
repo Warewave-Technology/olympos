@@ -53,6 +53,11 @@ describe('a vault · Secrets', () => {
     const table = await screen.findByRole('table', { name: 'Secrets' }, T);
     expect(within(table).getAllByRole('row')).toHaveLength(11);
     expect(screen.getByText(`1–10 of ${list.length}`)).toBeInTheDocument();
+    // page numbers go to the URL as numbers: page=2, never page="2"
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Next page' }));
+    await waitFor(() => expect(window.location.search).toContain('page=2'));
+    expect(window.location.search).toContain('per_page=10');
+    expect(window.location.search).not.toMatch(/%22|"/);
   });
 
   it('a sort click writes sort and order to the URL and refetches with them', async () => {

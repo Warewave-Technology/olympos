@@ -27,7 +27,7 @@ func TestCheckMessages(t *testing.T) {
 			Message: "Nobody else can approve this request. An admin can grant vault-approver on this vault's cluster."}},
 		{approversCheck(1), Check{ID: CheckEligibleApprovers, OK: true, Blocking: true, Message: "1 person can approve"}},
 		{approversCheck(2), Check{ID: CheckEligibleApprovers, OK: true, Blocking: true, Message: "2 people can approve"}},
-		{reuseCheck(nil), Check{ID: CheckReuse, OK: true, Message: "New values are not old ones"}},
+		{reuseCheck(nil), Check{ID: CheckReuse, OK: true, Message: "Not values you wrote before"}},
 		{reuseCheck([]string{"A", "B"}), Check{ID: CheckReuse, Message: "The new value of A, B is a value you wrote here before"}},
 		{expiryCheck(time.Date(2026, 12, 17, 9, 30, 0, 0, time.UTC)), Check{ID: CheckExpiry, OK: true, Message: "Expires at 2026-12-17 09:30 UTC if nobody decides"}},
 	}

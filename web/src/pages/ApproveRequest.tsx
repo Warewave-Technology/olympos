@@ -319,13 +319,20 @@ function writesText(n: number, base: number): string {
   return `${what} as one new version (v${base + 1}), only if the secret is still at v${base}. If it changed, nothing is written and the request closes.`;
 }
 
-/** The secret's current version against the request's base, read now. */
+/** The secret's version in Olympos's index of the vault against the request's base. Approving reads Vault itself. */
 function VersionCheck({ base, q }: { base: number; q: { isPending: boolean; error: unknown; data?: SecretDetail } }) {
-  if (q.isPending) return <Ck tone="pending" title="Reading the secret's current version…" />;
+  if (q.isPending) return <Ck tone="pending" title="Reading the secret's version…" />;
   const missing = q.error instanceof ApiError && q.error.status === 404;
   if (q.error != null && !missing) return <Ck tone="crit" title="The secret's current version could not be read" detail="Approving still checks it first: if it moved, nothing is written." />;
   const current = missing ? 0 : (q.data?.current_version ?? 0);
-  if (current === base) return <Ck tone="ok" title={base === 0 ? 'Secret does not exist yet' : `Secret is still at v${base}`} />;
+  if (current === base)
+    return (
+      <Ck
+        tone="ok"
+        title={base === 0 ? 'Secret does not exist yet' : `Secret is still at v${base}`}
+        detail="As Olympos last read the vault. Approving reads Vault first: if the secret changed since, nothing is written."
+      />
+    );
   return (
     <Ck
       tone="crit"

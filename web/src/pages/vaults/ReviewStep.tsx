@@ -229,7 +229,7 @@ function detail(c: PreflightCheck, pre: Preflight, vault: Vault, reuseOk: boolea
     case 'eligible_approvers':
       return c.ok ? `${pre.eligible_approvers.map((a) => a.name).join(', ')} · vault-approver on ${vault.target.cluster_name}. You cannot approve your own request.` : null;
     case 'reuse':
-      if (c.ok) return 'No fingerprint matches a value Olympos wrote on these keys before.';
+      if (c.ok) return 'None of the new values is one you wrote on these keys before.';
       return (
         <label className="chk">
           <input type="checkbox" checked={reuseOk} onChange={(e) => setReuseOk(e.target.checked)} />I know, use it anyway
