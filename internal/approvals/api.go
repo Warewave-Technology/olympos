@@ -475,7 +475,8 @@ func (a *API) create(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, a.Log, err)
 		return
 	}
-	upgrades := map[uuid.UUID]string{}
+	type upgrade struct{ key, fp string }
+	upgrades := map[uuid.UUID]upgrade{}
 
 	crID := uuid.New()
 	type sealedItem struct {
@@ -498,7 +499,7 @@ func (a *API) create(w http.ResponseWriter, r *http.Request) {
 		sealed[i].fp = a.itemFingerprint(v.ID, items[i])
 		for _, m := range stored.matches(a.HMAC, items[i].Key, sealed[i].fp, items[i].Value, uuid.Nil) {
 			if m.version == 1 {
-				upgrades[m.id] = sealed[i].fp
+				upgrades[m.id] = upgrade{key: items[i].Key, fp: sealed[i].fp}
 			}
 		}
 		secrets.Zero(items[i].Value)
@@ -512,9 +513,14 @@ func (a *API) create(w http.ResponseWriter, r *http.Request) {
 			mount, secretPath, items[0].BaseVersion, confirmed); err != nil {
 			return err
 		}
-		for id, fp := range upgrades {
+		// The statement repeats the scope the match was made in: only a
+		// version-1 row of an applied request on this vault, mount, path
+		// and key can take this fingerprint.
+		for id, u := range upgrades {
 			if _, err := tx.Exec(ctx, `UPDATE change_items SET hmac_fingerprint = $2, fingerprint_version = 2
-				WHERE id = $1 AND fingerprint_version = 1`, id, fp); err != nil {
+				WHERE id = $1 AND fingerprint_version = 1 AND mount = $3 AND path = $4 AND key = $5
+				  AND cr_id IN (SELECT id FROM change_requests WHERE vault_id = $6 AND status = 'applied')`,
+				id, u.fp, mount, secretPath, u.key, v.ID); err != nil {
 				return err
 			}
 		}

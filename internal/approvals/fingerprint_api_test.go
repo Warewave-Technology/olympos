@@ -194,3 +194,59 @@ func TestLegacyFingerprintKeptWhenNoMatch(t *testing.T) {
 		t.Fatalf("approver get: %d %+v", code, view.ReuseWarnings)
 	}
 }
+
+// Submit gives the bound form only to version-1 rows of the same vault,
+// mount, path and key: the same value applied on another key, path or vault
+// stays version 1.
+func TestLegacyUpgradeOnlySameKey(t *testing.T) {
+	e := newEnv(t)
+	a := e.Login(e.Principal("ada", "Member", "vault-maker"))
+	approver := e.Login(e.Principal("cid", "Member", "vault-approver"))
+	apply := func(vault uuid.UUID, path, key string) uuid.UUID {
+		t.Helper()
+		var cr approvals.ChangeRequest
+		items := []map[string]any{{"mount": "secret/", "path": path, "key": key, "op": "create", "base_version": 3, "value": canaryA}}
+		if code := e.post(a, vault, items, &cr); code != http.StatusCreated {
+			t.Fatalf("open %s %s: %d %s", path, key, code, e.bodies[len(e.bodies)-1])
+		}
+		var done approvals.ChangeRequest
+		if code := e.do(approver, "POST", "/api/v1/change-requests/"+cr.ID.String()+"/approve", map[string]any{}, &done); code != http.StatusOK ||
+			done.Status != approvals.StatusApplied {
+			t.Fatalf("approve %s %s: %d %s", path, key, code, done.Status)
+		}
+		return cr.ID
+	}
+	same := apply(e.prod, "app/db", "PASSWORD")
+	others := map[string]uuid.UUID{
+		"another key":   apply(e.prod, "app/db", "API_KEY"),
+		"another path":  apply(e.prod, "app/other", "PASSWORD"),
+		"another vault": apply(e.dev, "app/db", "PASSWORD"),
+	}
+	// Every applied row holds canaryA: make them all rows written before v0.8.
+	if _, err := e.DB.Exec(context.Background(), `UPDATE change_items SET hmac_fingerprint = $1, fingerprint_version = 1`,
+		e.HMAC.Fingerprint([]byte(canaryA))); err != nil {
+		t.Fatal(err)
+	}
+	var cr approvals.ChangeRequest
+	if code := e.do(a, "POST", "/api/v1/change-requests", draft(e.prod, passwordItem(canaryA),
+		map[string]any{"production_confirmed": true, "reuse_acknowledged": true}), &cr); code != http.StatusCreated {
+		t.Fatalf("submit: %d %s", code, e.bodies[len(e.bodies)-1])
+	}
+	version := func(id uuid.UUID) int {
+		t.Helper()
+		var v int
+		if err := e.DB.QueryRow(context.Background(), `SELECT fingerprint_version FROM change_items WHERE cr_id = $1`, id).Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	if v := version(same); v != 2 {
+		t.Fatalf("the same key's row: version %d", v)
+	}
+	for name, id := range others {
+		if v := version(id); v != 1 {
+			t.Errorf("%s: version %d", name, v)
+		}
+	}
+	e.assertNoCanary()
+}

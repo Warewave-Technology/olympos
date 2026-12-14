@@ -182,3 +182,47 @@ func TestPreflightRateLimitedRowsThrottled(t *testing.T) {
 	}
 	e.assertNoCanary()
 }
+
+// A draft over MaxItems is refused by validation (422) whatever the bucket
+// holds: it spends no token, fingerprints nothing and writes no row.
+func TestPreflightOverMaxItemsSpendsNothing(t *testing.T) {
+	e := newEnv(t)
+	maker := e.Login(e.Principal("ada", "Member", "vault-maker"))
+	tooMany := creates(approvals.MaxItems + 1)
+	preflightRows := func() int {
+		var n int
+		if err := e.DB.QueryRow(context.Background(), `SELECT count(*) FROM activity_log WHERE action = 'cr.preflight'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	over := func(when string) {
+		t.Helper()
+		code, raw := maker.Raw("POST", preflightPath, draft(e.prod, tooMany, nil))
+		e.bodies = append(e.bodies, raw)
+		if code != http.StatusUnprocessableEntity || strings.Contains(raw, "hm:") {
+			t.Fatalf("%d items, bucket %s: %d %s", approvals.MaxItems+1, when, code, raw)
+		}
+	}
+	// Full bucket: refused, and the bucket is still full afterwards.
+	over("full")
+	if n := preflightRows(); n != 0 {
+		t.Fatalf("rows after a refused draft: %d", n)
+	}
+	if code := e.preflightCode(maker, e.prod, creates(approvals.MaxItems)); code != http.StatusOK {
+		t.Fatalf("a full draft after the refused one: %d", code)
+	}
+	// Empty bucket: still 422, not 429, and no rate_limited row.
+	over("empty")
+	if n := preflightRows(); n != 1 {
+		t.Fatalf("rows: %d, want only the full draft's", n)
+	}
+	if code := e.preflightCode(maker, e.prod, creates(1)); code != http.StatusTooManyRequests {
+		t.Fatalf("the bucket is not empty: %d", code)
+	}
+	for _, b := range e.bodies {
+		if strings.Contains(b, "guess-50") {
+			t.Fatal("a value in a response")
+		}
+	}
+}

@@ -12,7 +12,8 @@ import (
 
 // Migration 00047: change items stored before it keep their fingerprint in
 // the unbound form and get fingerprint_version 1 (docs/security-review-v0.8.md,
-// finding 1). Down drops the column; Up again restores the default.
+// finding 1); only 1 and 2 are allowed. Down drops the column; Up again
+// restores the default.
 func TestFingerprintVersionMigration(t *testing.T) {
 	db := testutil.DB(t)
 	ctx := context.Background()
@@ -57,6 +58,9 @@ func TestFingerprintVersionMigration(t *testing.T) {
 		t.Fatalf("up: %v", err)
 	}
 	version("up")
+	if _, err := db.Exec(ctx, `UPDATE change_items SET fingerprint_version = 3 WHERE cr_id = $1`, cr); err == nil {
+		t.Fatal("fingerprint_version 3 accepted")
+	}
 	if err := goose.DownToContext(ctx, sqlDB, "migrations", 46); err != nil {
 		t.Fatalf("down: %v", err)
 	}

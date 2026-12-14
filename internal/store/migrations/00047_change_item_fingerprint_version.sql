@@ -6,7 +6,8 @@
 -- compare a new value with version-1 rows in the old form, in memory only.
 -- Down and Up again marks every row 1, so the reuse checks no longer match
 -- values written in between: a warning is lost, nothing is disclosed.
-ALTER TABLE change_items ADD COLUMN fingerprint_version smallint NOT NULL DEFAULT 1;
+ALTER TABLE change_items ADD COLUMN fingerprint_version smallint NOT NULL DEFAULT 1
+  CHECK (fingerprint_version IN (1, 2));
 
 -- +goose Down
 ALTER TABLE change_items DROP COLUMN fingerprint_version;
