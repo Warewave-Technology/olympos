@@ -209,8 +209,9 @@ type ChangeRequest struct {
 	CanApprove            bool             `json:"can_approve"`
 	ApproveDisabledReason string           `json:"approve_disabled_reason"`
 	CanCancel             bool             `json:"can_cancel"`
-	// Mount and Path are the one secret path of the request; empty on a
-	// request opened before one-path requests (several paths in Items).
+	// Mount and Path are the one secret path of the request. They are empty
+	// for requests opened before v0.8 on several paths or without items, and
+	// for open requests that lost a path collision during the upgrade.
 	Mount               string                  `json:"mount"`
 	Path                string                  `json:"path"`
 	Environment         environment.Environment `json:"environment"`

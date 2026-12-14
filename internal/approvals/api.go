@@ -171,8 +171,8 @@ func (a *API) get(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, cr)
 }
 
-// ReasonPathLocked: the one-open-request-per-path rule.
-const ReasonPathLocked = "Another change request is open on this secret"
+// reasonPathLocked: the one-open-request-per-path rule.
+const reasonPathLocked = "Another change request is open on this secret"
 
 func (a *API) create(w http.ResponseWriter, r *http.Request) {
 	sub := httpx.Subject(r)
@@ -229,14 +229,18 @@ func (a *API) create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	mount, secretPath := items[0].Mount, items[0].Path
-	lockedOn := func(id uuid.UUID) {
-		httpx.JSON(w, http.StatusConflict, map[string]any{"error": ReasonPathLocked, "code": "path_locked", "open_request_id": id})
+	lockedOn := func(id *uuid.UUID) {
+		body := map[string]any{"error": reasonPathLocked, "code": "path_locked"}
+		if id != nil {
+			body["open_request_id"] = *id
+		}
+		httpx.JSON(w, http.StatusConflict, body)
 	}
 	if id, err := openRequestOnPath(ctx, a.DB, v.ID, mount, secretPath); err != nil {
 		httpx.Internal(w, r, a.Log, err)
 		return
 	} else if id != nil {
-		lockedOn(*id)
+		lockedOn(id)
 		return
 	}
 
@@ -305,11 +309,15 @@ func (a *API) create(w http.ResponseWriter, r *http.Request) {
 	})
 	if isPathLocked(err) {
 		// Lost the race against a concurrent create: the index is the lock.
+		// Without the winner's id (lookup failed, or it already closed) the
+		// client still gets path_locked and retries.
 		id, lerr := openRequestOnPath(ctx, a.DB, v.ID, mount, secretPath)
-		if lerr == nil && id != nil {
-			lockedOn(*id)
-			return
+		if lerr != nil {
+			a.Log.Warn("path lock lost, open request lookup failed", "vault_id", v.ID, "error", lerr)
+			id = nil
 		}
+		lockedOn(id)
+		return
 	}
 	if err != nil {
 		httpx.Internal(w, r, a.Log, err)

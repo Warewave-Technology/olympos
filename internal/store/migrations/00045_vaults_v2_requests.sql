@@ -25,7 +25,7 @@ UPDATE change_requests cr
 -- Among open requests that collide on a path, the oldest keeps it; the others
 -- fall out of the lock as legacy requests.
 UPDATE change_requests cr
-   SET mount = NULL, path = NULL
+   SET mount = NULL, path = NULL, base_version = NULL
  WHERE cr.path IS NOT NULL
    AND cr.status IN ('pending','approved','applying')
    AND EXISTS (SELECT 1 FROM change_requests o

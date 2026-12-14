@@ -9,3 +9,8 @@ func SetTimingsForTest(lockWait, giveUp time.Duration) func() {
 	vaultLockWait, applyGiveUp = lockWait, giveUp
 	return func() { vaultLockWait, applyGiveUp = lw, gu }
 }
+
+// IsPathLocked and PathLockIndex expose the path-lock helpers to tests.
+func IsPathLocked(err error) bool { return isPathLocked(err) }
+
+const PathLockIndex = pathLockIndex

@@ -781,3 +781,12 @@ func TestRequestCarriesPathAndEnvironment(t *testing.T) {
 		t.Fatalf("dev env: %+v", dev.Environment)
 	}
 }
+
+func TestPathLockIndexName(t *testing.T) {
+	e := newEnv(t)
+	var n int
+	if err := e.DB.QueryRow(context.Background(), `SELECT count(*) FROM pg_indexes WHERE tablename = 'change_requests' AND indexname = $1`,
+		approvals.PathLockIndex).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("index %q: %d %v", approvals.PathLockIndex, n, err)
+	}
+}
