@@ -2,6 +2,7 @@ package clickhouse
 
 import (
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -113,7 +114,7 @@ func TestNativeRestorePlanByForm(t *testing.T) {
 	if want := "CREATE TABLE prod.events (`id` UInt64) ENGINE = ReplicatedMergeTree('/olympos-restore/" + req + "/prod/events', '{replica}') ORDER BY id"; p.creates[key] != want {
 		t.Fatalf("next to the source creates\n%s\nwant\n%s", p.creates[key], want)
 	}
-	if stmt := restoreStatement(p, next, req, ""); !strings.HasSuffix(stmt, "id = '"+req+"', allow_different_database_def = 1") {
+	if stmt := restoreStatement(p, next, p.databases, req, ""); !strings.HasSuffix(stmt, "id = '"+req+"', allow_different_database_def = 1") {
 		t.Fatalf("next to the source: %s", stmt)
 	}
 
@@ -127,7 +128,7 @@ func TestNativeRestorePlanByForm(t *testing.T) {
 	if len(p.creates) != 0 || !p.asInBackup || len(p.keeperPaths) != 2 {
 		t.Fatalf("as in the backup: %+v", p)
 	}
-	if stmt := restoreStatement(p, asIs, req, ""); strings.Contains(stmt, "allow_different_database_def") || !strings.HasSuffix(stmt, "id = '"+req+"'") {
+	if stmt := restoreStatement(p, asIs, p.databases, req, ""); strings.Contains(stmt, "allow_different_database_def") || !strings.HasSuffix(stmt, "id = '"+req+"'") {
 		t.Fatalf("as in the backup: %s", stmt)
 	}
 	if err := p.fillApproved(&keeperTarget{defaultPath: clickhouseDefaultReplicaPath, defaultName: clickhouseDefaultReplicaName}); err != nil {
@@ -156,5 +157,34 @@ func TestNativeRestorePlanByForm(t *testing.T) {
 		if _, err := planNativeRestore(req, []string{"prod"}, nr); err == nil {
 			t.Errorf("%s: planned", name)
 		}
+	}
+}
+
+// Only the last DATABASE element of a RESTORE may leave tables out
+// (ClickHouse 24.8 and 25.8 read EXCEPT TABLES as far as it goes, and refuse
+// a name of another database in it; found by the restore test of a job of
+// two databases): every database that leaves nothing out goes with the first
+// that does, last; each other one has a RESTORE of its own, with its own id.
+func TestNativeRestoreBatches(t *testing.T) {
+	const req = "4b1d6c2e-7f3a-4e5b-8c9d-0a1b2c3d4e5f"
+	p := &nativeRestorePlan{databases: []string{"a", "b", "c", "d"}, except: map[string][]Decision{
+		"a": {{Database: "a", Name: "x"}}, "c": {{Database: "c", Name: "y"}, {Database: "c", Name: "z"}}}}
+	got := p.restoreBatches()
+	if want := [][]string{{"b", "d", "a"}, {"c"}}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("batches %q, want %q", got, want)
+	}
+	nr := NativeRestore{URL: "https://ingest.example/olympos/r/", AccessKey: "K", Secret: "S"}
+	if s := restoreStatement(p, nr, got[0], req, ""); !strings.HasPrefix(s, "RESTORE DATABASE `b`, DATABASE `d`, DATABASE `a` EXCEPT TABLES `a`.`x` FROM S3(") {
+		t.Fatalf("first: %s", s)
+	}
+	if s := restoreStatement(p, nr, got[1], batchID(req, 1), ""); !strings.HasPrefix(s, "RESTORE DATABASE `c` EXCEPT TABLES `c`.`y`, `c`.`z` FROM S3(") ||
+		!strings.Contains(s, "id = '"+req+"-2'") {
+		t.Fatalf("second: %s", s)
+	}
+	if b := (&nativeRestorePlan{databases: []string{"a", "b"}, except: map[string][]Decision{}}).restoreBatches(); !reflect.DeepEqual(b, [][]string{{"a", "b"}}) {
+		t.Fatalf("nothing left out: %q", b)
+	}
+	if batchID(req, 0) != req || batchID(req+"-structure", 2) != req+"-structure-3" {
+		t.Fatal("batch ids")
 	}
 }

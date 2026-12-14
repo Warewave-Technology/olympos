@@ -119,6 +119,11 @@ release goes through an independent security review and v0.8.0-rc.1 is tested in
   as in the backup, as a disaster recovery would, onto its server's own Keeper.
 - A logical ClickHouse restore restores a `Replicated` database of the backup into an `Atomic` one, with a note,
   instead of refusing it. The native refusal no longer advises the logical method, which refused it too.
+- A native ClickHouse restore (or restore test) of several databases failed with *RESTORE refused: Code 62
+  SYNTAX_ERROR* when a database other than the last left objects out: ClickHouse takes an `EXCEPT TABLES` list on
+  the last `DATABASE` of a statement only. The restore now runs the databases that leave nothing out with the
+  first one that does, and each other such database in a `RESTORE` of its own (ids `<request id>-2`, …, in
+  `system.backups`). Since v0.4.0.
 
 ### Security
 - The independent v0.8 security review and the resolution of each of its 8 findings:

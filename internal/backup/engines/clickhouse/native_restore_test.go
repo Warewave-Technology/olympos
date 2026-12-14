@@ -372,7 +372,7 @@ func TestNativeRestoreStatement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stmt := restoreStatement(p, nr, req, "")
+	stmt := restoreStatement(p, nr, p.databases, req, "")
 	want := "RESTORE DATABASE `shop` EXCEPT TABLES `shop`.`ext`, `shop`.`odd\\`name`, DATABASE `stats` FROM S3('" + nr.URL +
 		"', 'OLYKEY', 's3cr3t-canary') SETTINGS async = 1, allow_different_table_def = 1, allow_s3_native_copy = 0, use_same_s3_credentials_for_base_backup = 1, id = '" + req + "'"
 	if stmt != want {
@@ -776,7 +776,7 @@ func TestNativeRestorePhases(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, ph := range got {
-		stmt := restoreStatement(p, nr, ph.id, ph.settings)
+		stmt := restoreStatement(p, nr, p.databases, ph.id, ph.settings)
 		if !strings.Contains(stmt, "EXCEPT TABLES `shop`.`ext`") || !strings.HasSuffix(stmt, "id = '"+ph.id+"', "+ph.settings) {
 			t.Fatalf("phase %s: %s", ph.id, stmt)
 		}

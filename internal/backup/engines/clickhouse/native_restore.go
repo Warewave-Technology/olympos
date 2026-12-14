@@ -585,13 +585,50 @@ func restorePhases(requestID string, two bool) []restorePhase {
 		{id: requestID, settings: "allow_non_empty_tables = 1"}}
 }
 
-// restoreStatement is the RESTORE of a native restore (design §6, R26, R51),
-// with id in system.backups and the phase's settings added. It holds the
-// secret: never log it, log redactStatement of it.
-func restoreStatement(p *nativeRestorePlan, nr NativeRestore, requestID, settings string) string {
+// restoreBatches are the databases of each RESTORE of a phase, in order.
+// ClickHouse reads an EXCEPT TABLES list on a DATABASE element as far as it
+// goes, so a DATABASE element after it is read as a table and refused, and
+// it refuses a name of another database in it (24.8 and 25.8): only the
+// last element of a statement may leave tables out. The first RESTORE takes
+// every database that leaves nothing out and the first that does, last;
+// each other database that leaves something out has a RESTORE of its own.
+func (p *nativeRestorePlan) restoreBatches() [][]string {
+	var whole, partial []string
+	for _, db := range p.databases {
+		if len(p.except[db]) > 0 {
+			partial = append(partial, db)
+		} else {
+			whole = append(whole, db)
+		}
+	}
+	first := whole
+	if len(partial) > 0 {
+		first, partial = append(first, partial[0]), partial[1:]
+	}
+	out := [][]string{first}
+	for _, db := range partial {
+		out = append(out, []string{db})
+	}
+	return out
+}
+
+// batchID is the id in system.backups of the RESTORE of batch i (from 0) of
+// a phase whose own id is id: the id itself for the first.
+func batchID(id string, i int) string {
+	if i == 0 {
+		return id
+	}
+	return id + "-" + strconv.Itoa(i+1)
+}
+
+// restoreStatement is the RESTORE of a native restore (design §6, R26, R51)
+// of databases (a batch of restoreBatches), with id in system.backups and the
+// phase's settings added. It holds the secret: never log it, log
+// redactStatement of it.
+func restoreStatement(p *nativeRestorePlan, nr NativeRestore, databases []string, requestID, settings string) string {
 	var b strings.Builder
 	b.WriteString("RESTORE ")
-	for i, db := range p.databases {
+	for i, db := range databases {
 		if i > 0 {
 			b.WriteString(", ")
 		}
@@ -780,8 +817,14 @@ func (Engine) RestoreNative(ctx context.Context, rc backup.RestoreContext, nr Na
 	again := func(ctx context.Context) (*session, error) { return connect(ctx, rc.EngineContext, opts) }
 	// A restore test's two phases: the structure, the step between (it
 	// stops merges), then the data.
+	batches := plan.restoreBatches()
 	for i, ph := range restorePhases(rc.RequestID, nr.BeforeData != nil) {
-		err := s.runRestore(ctx, log, plan, nr, ph.id, ph.settings, again)
+		var err error
+		for j, dbs := range batches {
+			if err = s.runRestore(ctx, log, plan, nr, dbs, batchID(ph.id, j), ph.settings, again); err != nil {
+				break
+			}
+		}
 		if err == nil && i == 0 && nr.BeforeData != nil {
 			if berr := nr.BeforeData(ctx); berr != nil {
 				err = fmt.Errorf("clickhouse: between the structure and the data of the restore: %w", berr)
@@ -880,8 +923,8 @@ func doneNames(items []backup.RestoreItem) []string {
 // a backup: once the statement may have reached the server, every way out
 // that did not see the restore end goes through a KILL, on the run's
 // connection when it still works, else on a new one.
-func (s *session) runRestore(ctx context.Context, log *slog.Logger, p *nativeRestorePlan, nr NativeRestore, requestID, settings string,
-	again redial) error {
+func (s *session) runRestore(ctx context.Context, log *slog.Logger, p *nativeRestorePlan, nr NativeRestore, databases []string, requestID,
+	settings string, again redial) error {
 	select {
 	case reason, ok := <-nr.Stop:
 		return fmt.Errorf("clickhouse: native restore not started: the ingest session stopped (%s)", stopReason(reason, ok))
@@ -891,7 +934,7 @@ func (s *session) runRestore(ctx context.Context, log *slog.Logger, p *nativeRes
 		return fmt.Errorf("clickhouse: native restore not started: %w", err)
 	}
 	op := restoreOp(requestID, nr.Secret)
-	stmt := restoreStatement(p, nr, requestID, settings)
+	stmt := restoreStatement(p, nr, databases, requestID, settings)
 	log.Info("clickhouse: starting a native restore", "query_id", op.queryID, "statement", redactStatement(stmt))
 	if nr.Sent != nil {
 		nr.Sent()
