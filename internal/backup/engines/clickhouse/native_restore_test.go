@@ -668,14 +668,27 @@ func TestCheckNativeRestoreDatabaseEngine(t *testing.T) {
 	}
 	c := newNRChain(t, objs, []nrObj{objs[0]}, nrURL+"/olympos/"+nrFull+"/",
 		"repl", "CREATE DATABASE repl ENGINE = Replicated('/clickhouse/db/repl', '{shard}', '{replica}')")
+	// A Replicated database is restored (docs/design/clickhouse-replicated-
+	// databases.md): next to the source as Atomic, as in the backup with its
+	// own Keeper path, which the layout lists for the target's check.
 	got, err := Engine{}.CheckNativeRestore(context.Background(), c.input())
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{"repl": "it has the Replicated database engine; a native restore creates Atomic databases only, " +
-		"and RESTORE refuses a database of another engine (restore it with the logical method)"}
-	if !reflect.DeepEqual(got.RefusedDatabases, want) {
-		t.Fatalf("refused: %q", got.RefusedDatabases)
+	if len(got.RefusedDatabases) != 0 || !reflect.DeepEqual(got.Layout, backup.NativeLayout{ReplicatedDatabases: []string{"repl"}}) {
+		t.Fatalf("next to the source: refused %q, layout %+v", got.RefusedDatabases, got.Layout)
+	}
+	in := c.input()
+	in.Form = backup.NativeAsInBackup
+	got, err = Engine{}.CheckNativeRestore(context.Background(), in)
+	wantLayout := backup.NativeLayout{Form: backup.NativeAsInBackup, ReplicatedDatabases: []string{"repl"},
+		KeeperPaths: []backup.NativeKeeperPath{{Database: "repl", Path: "/clickhouse/db/repl"}}}
+	if err != nil || len(got.RefusedDatabases) != 0 || !reflect.DeepEqual(got.Layout, wantLayout) {
+		t.Fatalf("as in the backup: %v, refused %q, layout %+v", err, got.RefusedDatabases, got.Layout)
+	}
+	in.Form = "rebuild"
+	if _, err := (Engine{}).CheckNativeRestore(context.Background(), in); err == nil {
+		t.Fatal("an unknown form was taken")
 	}
 	if got, err := (Engine{}).CheckNativeRestore(context.Background(), c.input("shop")); err != nil || len(got.RefusedDatabases) != 0 {
 		t.Fatalf("shop only: %v %v", got.RefusedDatabases, err)
@@ -685,12 +698,34 @@ func TestCheckNativeRestoreDatabaseEngine(t *testing.T) {
 		"CREATE DATABASE db ENGINE = Atomic":                                             "",
 		"CREATE DATABASE db UUID '6f1c2a52-0d8e-4b7a-9c1e-1a2b3c4d5e60' ENGINE = Atomic": "",
 		"CREATE DATABASE db ENGINE = Atomic COMMENT 'x'":                                 "its definition holds more than ENGINE = Atomic, which RESTORE would compare with the database a native restore creates",
-		"CREATE DATABASE db ENGINE = Ordinary":                                           "it has the Ordinary database engine; a native restore creates Atomic databases only, and RESTORE refuses a database of another engine (restore it with the logical method)",
+		"CREATE DATABASE db ENGINE = Ordinary":                                           "it has the Ordinary database engine, not Atomic",
 		"CREATE DATABASE other ENGINE = Atomic":                                          "its definition cannot be read with certainty",
 		"CREATE DATABASE db ENGINE = Atomic -- x":                                        "its definition cannot be read with certainty",
 	} {
 		if got := atomicDatabase(nrFull+"/metadata/db.sql", "db", []byte(body)); got != want {
 			t.Errorf("%s:\n got %q\nwant %q", body, got, want)
+		}
+	}
+	const replicatedMore = "its definition holds more than ENGINE = Replicated('<path>', '<shard>', '<replica>')"
+	for body, want := range map[string][2]string{
+		"CREATE DATABASE db ENGINE = Atomic": {"", ""},
+		"CREATE DATABASE db UUID '6f1c2a52-0d8e-4b7a-9c1e-1a2b3c4d5e60' ENGINE = Replicated('/clickhouse/databases/db', '{shard}', '{replica}')": {
+			"/clickhouse/databases/db", ""},
+		"CREATE DATABASE db ENGINE = Replicated('/p', 's', 'r')":                {"/p", ""},
+		"CREATE DATABASE db ENGINE = Replicated('/p', 's', 'r') SETTINGS x = 1": {"", replicatedMore},
+		"CREATE DATABASE db ENGINE = Replicated('/p', 's', 'r') COMMENT 'c'":    {"", replicatedMore},
+		"CREATE DATABASE db ENGINE = Replicated('/p', '{shard}')":               {"", replicatedMore},
+		"CREATE DATABASE db ENGINE = Replicated('/p', 's', 'r', 'x')":           {"", replicatedMore},
+		"CREATE DATABASE db ENGINE = Replicated('/p' || 'x', 's', 'r')":         {"", replicatedMore},
+		"CREATE DATABASE db ENGINE = Replicated(concat('/p'), 's', 'r')":        {"", replicatedMore},
+		"CREATE DATABASE db ENGINE = Replicated('', 's', 'r')":                  {"", "its Replicated engine's path, shard and replica are not three plain strings"},
+		"CREATE DATABASE db ENGINE = Replicated('/p', s, 'r')":                  {"", "its Replicated engine's path, shard and replica are not three plain strings"},
+		"CREATE DATABASE db ENGINE = Replicated('aux:/p', 's', 'r')":            {"", `its Keeper path is on an auxiliary Keeper ("aux:/p"), which Olympos does not restore`},
+		"CREATE DATABASE db ENGINE = Lazy(10)":                                  {"", "it has the Lazy database engine; a native restore restores Atomic and Replicated databases only (leave it out)"},
+		"CREATE DATABASE other ENGINE = Replicated('/p', 's', 'r')":             {"", "its definition cannot be read with certainty"},
+	} {
+		if path, why := databaseDefinition(nrFull+"/metadata/db.sql", "db", []byte(body)); path != want[0] || why != want[1] {
+			t.Errorf("%s:\n got %q, %q\nwant %q, %q", body, path, why, want[0], want[1])
 		}
 	}
 	// A database whose definition is not in the backup is refused.
@@ -748,5 +783,62 @@ func TestNativeRestorePhases(t *testing.T) {
 	}
 	if op := restoreOp(got[0].id, nr.Secret); op.queryID != backup.NativeRestoreQueryID(req+"-structure") {
 		t.Fatalf("structure query id %s", op.queryID)
+	}
+}
+
+// The Replicated tables of a check by form (docs/design/clickhouse-
+// replicated-databases.md). In a Replicated database the backup holds an
+// engine with no path: next to the source the restore creates it on its
+// own path (DDL), as in the backup RESTORE creates it with the database's
+// default, which the layout lists as "". In an Atomic database such an
+// engine is left out in both forms, and a named path is listed as it is.
+func TestCheckNativeRestoreReplicatedTablesByForm(t *testing.T) {
+	objs := []nrObj{
+		{"repl", "implicit", KindTable, "CREATE TABLE repl.implicit (`id` UInt64) ENGINE = ReplicatedMergeTree ORDER BY id"},
+		{"repl", "rep", KindTable, "CREATE TABLE repl.rep (`id` UInt64, `v` UInt32) ENGINE = ReplicatedReplacingMergeTree(v) ORDER BY id"},
+		{"repl", "plain", KindTable, "CREATE TABLE repl.plain (`id` UInt64) ENGINE = MergeTree ORDER BY id"},
+		{"shop", "named", KindTable, "CREATE TABLE shop.named (`id` UInt64) ENGINE = ReplicatedMergeTree('/t/{shard}/named', '{replica}') ORDER BY id"},
+		{"shop", "bare", KindTable, "CREATE TABLE shop.bare (`id` UInt64) ENGINE = ReplicatedMergeTree ORDER BY id"},
+	}
+	c := newNRChain(t, objs, nil, "", "repl", "CREATE DATABASE repl ENGINE = Replicated('/clickhouse/databases/repl', '{shard}', '{replica}')")
+	allowed := func(chk *backup.NativeRestoreCheck) map[string]string {
+		out := map[string]string{}
+		for _, d := range chk.Objects {
+			out[d.Database+"."+d.Name] = d.Reason
+		}
+		return out
+	}
+	const bare = "its Replicated engine's Keeper path and replica could not be found exactly (no Keeper path or replica (the server's defaults))"
+	want := map[string]string{"repl.implicit": "", "repl.rep": "", "repl.plain": "", "shop.named": "", "shop.bare": bare}
+
+	next, err := Engine{}.CheckNativeRestore(context.Background(), c.input())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := allowed(next); !reflect.DeepEqual(got, want) {
+		t.Fatalf("next to the source: %q", got)
+	}
+	var created []string
+	for k := range next.DDL {
+		created = append(created, k)
+	}
+	slices.Sort(created)
+	if w := []string{"metadata/repl/implicit.sql", "metadata/repl/rep.sql", "metadata/shop/named.sql"}; !slices.Equal(created, w) || len(next.Layout.KeeperPaths) != 0 {
+		t.Fatalf("next to the source creates %q, keeper paths %+v", created, next.Layout.KeeperPaths)
+	}
+
+	in := c.input()
+	in.Form = backup.NativeAsInBackup
+	asIs, err := Engine{}.CheckNativeRestore(context.Background(), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := allowed(asIs); !reflect.DeepEqual(got, want) {
+		t.Fatalf("as in the backup: %q", got)
+	}
+	wantPaths := []backup.NativeKeeperPath{{Database: "repl", Path: "/clickhouse/databases/repl"},
+		{Database: "repl", Table: "implicit"}, {Database: "repl", Table: "rep"}, {Database: "shop", Table: "named", Path: "/t/{shard}/named"}}
+	if len(asIs.DDL) != 0 || !reflect.DeepEqual(asIs.Layout.KeeperPaths, wantPaths) {
+		t.Fatalf("as in the backup: DDL %d, keeper paths %+v", len(asIs.DDL), asIs.Layout.KeeperPaths)
 	}
 }

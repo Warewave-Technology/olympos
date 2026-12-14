@@ -35,6 +35,9 @@ var _ backup.NativeRestoreEngine = Engine{}
 // the DDL it takes from other runs (VerifySigned), so nothing is allowed on
 // it.
 func (Engine) CheckNativeRestore(ctx context.Context, in backup.NativeRestoreInput) (*backup.NativeRestoreCheck, error) {
+	if !in.Form.Valid() {
+		return nil, fmt.Errorf("clickhouse: %q is not a form of a native restore", clip(string(in.Form)))
+	}
 	ms, err := VerifyChain(ctx, in.KV, in.KeyName, in.RunID, in.Signed)
 	if err != nil {
 		return unverifiedCheck(ctx, in), fmt.Errorf("%w: %v", backup.ErrNativeNotVerified, err)
@@ -68,7 +71,8 @@ func (Engine) CheckNativeRestore(ctx context.Context, in backup.NativeRestoreInp
 	if err != nil {
 		return check, err
 	}
-	if check.RefusedDatabases, err = refusedDatabases(ctx, read, chain, last.Databases, selected); err != nil {
+	var replicated map[string]string
+	if check.RefusedDatabases, replicated, err = refusedDatabases(ctx, read, chain, last.Databases, selected); err != nil {
 		return check, err
 	}
 	check.DDL, check.Rows, check.Definitions = map[string][]byte{}, map[string]uint64{}, map[string][]byte{}
@@ -78,7 +82,17 @@ func (Engine) CheckNativeRestore(ctx context.Context, in backup.NativeRestoreInp
 			objects[restoreKey(d.Name, o.Name)] = o
 		}
 	}
-	for _, dec := range classify(last.Databases, selected, ddl) {
+	lay := restoreLayout{asInBackup: in.Form.AsInBackup(), replicated: replicated}
+	check.Layout = backup.NativeLayout{Form: in.Form}
+	for _, d := range last.Databases {
+		if path, ok := replicated[d.Name]; ok {
+			check.Layout.ReplicatedDatabases = append(check.Layout.ReplicatedDatabases, d.Name)
+			if lay.asInBackup {
+				check.Layout.KeeperPaths = append(check.Layout.KeeperPaths, backup.NativeKeeperPath{Database: d.Name, Path: path})
+			}
+		}
+	}
+	for _, dec := range classify(last.Databases, selected, ddl, lay) {
 		check.Objects = append(check.Objects, backup.NativeDecision(dec))
 		if !dec.Allowed {
 			continue
@@ -90,12 +104,24 @@ func (Engine) CheckNativeRestore(ctx context.Context, in backup.NativeRestoreInp
 		if dec.Kind != KindTable {
 			continue
 		}
-		// What the restore needs of an allowed table: its row count, and the
-		// definition of a Replicated one, which it creates itself.
+		// What the restore needs of an allowed table: its row count, and of a
+		// Replicated one, next to the source its definition, which it creates
+		// itself, and as in the backup the Keeper path RESTORE gives it.
 		check.Rows[key] = o.Rows
-		if body := ddl[o.DDLKey]; readDefinition(dec.Database, dec.Name, body).replicated {
-			check.DDL[key] = body
+		body := ddl[o.DDLKey]
+		if !readDefinition(dec.Database, dec.Name, body).replicated {
+			continue
 		}
+		if !lay.asInBackup {
+			check.DDL[key] = body
+			continue
+		}
+		_, inReplicated := replicated[dec.Database]
+		path, err := replicatedPathAsInBackup(string(body), dec.Database, dec.Name, inReplicated)
+		if err != nil { // classify read it
+			return check, fmt.Errorf("clickhouse: %s.%s: %w", clip(dec.Database), clip(dec.Name), err)
+		}
+		check.Layout.KeeperPaths = append(check.Layout.KeeperPaths, backup.NativeKeeperPath{Database: dec.Database, Table: dec.Name, Path: path})
 	}
 	check.Manifests = chain
 	return check, nil
@@ -104,13 +130,14 @@ func (Engine) CheckNativeRestore(ctx context.Context, in backup.NativeRestoreInp
 // refusedDatabases reads the own definition (metadata/<db>.sql) of each
 // selected database, from the latest run of the chain that holds it (an
 // incremental keeps an unchanged one in its base), and returns those a
-// native restore cannot create, with the reason (R52): the restore creates
-// each database as Atomic, and RESTORE refuses a database whose definition
-// in the backup is another. Only CREATE DATABASE <db> [UUID '…'] ENGINE =
-// Atomic, with nothing after it, is restored. A definition that cannot be
-// read through the chain's checked reader is ErrNativeNotVerified.
+// native restore cannot create, with the reason (R52), and the Keeper path
+// of each that is Replicated. Only CREATE DATABASE <db> [UUID '…'] ENGINE =
+// Atomic, and ENGINE = Replicated('<path>', '<shard>', '<replica>'), each
+// with nothing after it, are restored (databaseDefinition). A definition
+// that cannot be read through the chain's checked reader is
+// ErrNativeNotVerified.
 func refusedDatabases(ctx context.Context, read backup.NativeObjectReader, chain []backup.NativeChainManifest, dbs []NativeDatabase,
-	selected map[string]bool) (map[string]string, error) {
+	selected map[string]bool) (refused, replicated map[string]string, err error) {
 	// The database definitions the chain holds, by key.
 	listed := map[string]bool{}
 	for _, m := range chain {
@@ -120,7 +147,7 @@ func refusedDatabases(ctx context.Context, read backup.NativeObjectReader, chain
 			}
 		}
 	}
-	out := map[string]string{}
+	out, replicated := map[string]string{}, map[string]string{}
 	for _, d := range dbs {
 		if selected != nil && !selected[d.Name] {
 			continue
@@ -137,13 +164,54 @@ func refusedDatabases(ctx context.Context, read backup.NativeObjectReader, chain
 		}
 		body, err := read(ctx, key, maxSchemaEntry)
 		if err != nil {
-			return nil, fmt.Errorf("%w: the definition of database %s: %v", backup.ErrNativeNotVerified, clip(d.Name), err)
+			return nil, nil, fmt.Errorf("%w: the definition of database %s: %v", backup.ErrNativeNotVerified, clip(d.Name), err)
 		}
-		if why := atomicDatabase(key, d.Name, body); why != "" {
+		switch path, why := databaseDefinition(key, d.Name, body); {
+		case why != "":
 			out[d.Name] = why
+		case path != "":
+			replicated[d.Name] = path
 		}
 	}
-	return out, nil
+	return out, replicated, nil
+}
+
+// databaseDefinition reads body, the backup's definition of database db:
+// "" and "" for an Atomic database a native restore creates (atomicDatabase),
+// the Keeper path for a Replicated one it restores (CREATE DATABASE db
+// [UUID '…'] ENGINE = Replicated('<path>', '<shard>', '<replica>'), three
+// plain non-empty strings and nothing after them), and why it is not
+// restored otherwise.
+func databaseDefinition(key, db string, body []byte) (path, why string) {
+	_, engine, err := readCreate(key, db, "", body)
+	switch {
+	case err != nil:
+		return "", "its definition cannot be read with certainty"
+	case engine == "Atomic":
+		return "", atomicDatabase(key, db, body)
+	case engine != "Replicated":
+		return "", "it has the " + shortName(engine) + " database engine; a native restore restores Atomic and Replicated databases " +
+			"only (leave it out)"
+	}
+	toks, err := lexSQL(string(body))
+	n := len(toks)
+	if err != nil || n < 10 || !toks[n-10].is("ENGINE") || !toks[n-9].punct("=") || toks[n-8].val != "Replicated" ||
+		!toks[n-7].punct("(") || !toks[n-1].punct(")") || toks[n-1].depth != toks[n-7].depth {
+		return "", "its definition holds more than ENGINE = Replicated('<path>', '<shard>', '<replica>')"
+	}
+	args := []token{toks[n-6], toks[n-4], toks[n-2]}
+	if !toks[n-5].punct(",") || !toks[n-3].punct(",") {
+		return "", "its definition holds more than ENGINE = Replicated('<path>', '<shard>', '<replica>')"
+	}
+	for _, a := range args {
+		if a.kind != tokString || a.val == "" {
+			return "", "its Replicated engine's path, shard and replica are not three plain strings"
+		}
+	}
+	if strings.Contains(args[0].val, ":") {
+		return "", "its Keeper path is on an auxiliary Keeper (" + clip(args[0].val) + "), which Olympos does not restore"
+	}
+	return args[0].val, ""
 }
 
 // atomicDatabase says why body, the backup's definition of database db, is
@@ -155,8 +223,7 @@ func atomicDatabase(key, db string, body []byte) string {
 	case err != nil:
 		return "its definition cannot be read with certainty"
 	case engine != "Atomic":
-		return "it has the " + shortName(engine) + " database engine; a native restore creates Atomic databases only, and RESTORE " +
-			"refuses a database of another engine (restore it with the logical method)"
+		return "it has the " + shortName(engine) + " database engine, not Atomic"
 	}
 	toks, err := lexSQL(string(body))
 	if n := len(toks); err != nil || n < 3 || !toks[n-3].is("ENGINE") || !toks[n-2].punct("=") || toks[n-1].val != "Atomic" {
