@@ -181,7 +181,7 @@ export function ChangeRequestDrawer({
           </Field>
           <FormError error={s.error && !fieldError(s.error, 'justification') ? s.error : null} />
           <div className="note">
-            The value is sealed with a Key Vault key until approved, then applied and deleted. After you submit, only its HMAC fingerprint is shown. The request expires in 72 h. You cannot approve your own request.
+            The value is sealed with a Key Vault key until approved, then applied and deleted. After you submit, only its HMAC fingerprint is shown, to you and the approvers while the request is open. The request expires in 72 h. You cannot approve your own request.
           </div>
           <div className="muted small" id="cr-target-confirm">
             Submitting a change to <span className="mono strong">{vaultPath({ cluster: vault.target.cluster_name, namespace: vault.target.namespace, service: vault.target.service })}</span> · <span className="mono">{full}</span>

@@ -302,8 +302,10 @@ function CrDetail({ id }: { id: string }) {
                       <span className="ico-crit">versions {i.versions.map((v) => `v${v}`).join(', ')}</span>
                     ) : i.op === 'delete' ? (
                       <span className="muted">key removed</span>
-                    ) : (
+                    ) : i.fingerprint ? (
                       <span aria-label={`HMAC fingerprint ${i.fingerprint}`}>{i.fingerprint}</span>
+                    ) : (
+                      <span className="muted">—</span>
                     )}
                   </td>
                   <td className="mono">v{i.base_version} (cas check)</td>
@@ -313,7 +315,7 @@ function CrDetail({ id }: { id: string }) {
           </table>
         </div>
         <p className="muted small" style={{ margin: '-8px 0 0' }}>
-          You see a fingerprint, not the value. Compare it with the maker over a separate channel if needed. If the secret changes before you approve, the apply fails and the request is closed.
+          Values are never shown. Fingerprints are shown to the maker and the approvers while the request is open; compare them with the maker over a separate channel if needed. If the secret changes before you approve, the apply fails and the request is closed.
         </p>
         {cr.items.some((i) => i.op === 'destroy_history') && <div className="note crit">This request permanently destroys whole versions, including every other key stored in them. It cannot be undone.</div>}
 
