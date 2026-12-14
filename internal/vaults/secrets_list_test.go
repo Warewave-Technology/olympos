@@ -195,7 +195,9 @@ func TestSecretsListDefault(t *testing.T) {
 	var shape struct {
 		Items []map[string]json.RawMessage `json:"items"`
 	}
-	_ = json.Unmarshal([]byte(raw), &shape)
+	if err := json.Unmarshal([]byte(raw), &shape); err != nil {
+		t.Fatalf("decode: %v\n%s", err, raw)
+	}
 	for _, it := range shape.Items {
 		for _, k := range []string{"mount", "path", "keys", "version", "changed_at", "written_by", "status", "open_request_id"} {
 			if _, ok := it[k]; !ok {
@@ -347,7 +349,9 @@ func TestSecretsListScope(t *testing.T) {
 	var res struct {
 		Fields map[string]string `json:"fields"`
 	}
-	_ = json.Unmarshal([]byte(body), &res)
+	if err := json.Unmarshal([]byte(body), &res); err != nil {
+		t.Fatalf("decode: %v\n%s", err, body)
+	}
 	if code != http.StatusUnprocessableEntity || res.Fields["per_page"] == "" || res.Fields["page"] == "" || res.Fields["sort"] == "" {
 		t.Fatalf("bad params: %d %s", code, body)
 	}

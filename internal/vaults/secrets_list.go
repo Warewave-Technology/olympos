@@ -36,7 +36,9 @@ type SecretsPage struct {
 }
 
 // Secret statuses. A secret can be in several at once; the displayed one is
-// the first that applies, in this order.
+// the first that applies, in this order. secretsBase decides it (status_rank)
+// and secretsStatusSQL names it, so the status sort and the displayed status
+// come from the same CASE.
 const (
 	StatusWaiting      = "waiting"
 	StatusDrift        = "drift"
@@ -64,6 +66,10 @@ var secretsSort = map[string]string{
 
 const secretsTieBreak = `, mount COLLATE "C", path COLLATE "C"`
 
+// secretsStatusSQL names status_rank: 0 waiting, 1 drift, 2 never_changed,
+// 3 none ("").
+var secretsStatusSQL = `(ARRAY['` + StatusWaiting + `', '` + StatusDrift + `', '` + StatusNeverChanged + `', ''])[status_rank + 1]`
+
 // secretsBase is every indexed secret of the vault ($1), or of one mount
 // ($4), joined on (mount, path) with:
 //   - the managed version of current_version and its request's maker and
@@ -84,6 +90,7 @@ var secretsBase = `SELECT i.mount, i.path, i.keys, cardinality(i.keys) AS nkeys,
 		` + writerSortSQL("mk") + ` AS maker_sort,
 		o.id AS open_id,
 		d.id IS NOT NULL AS drift,
+		-- The displayed status: the first that applies (secretsStatusSQL).
 		CASE WHEN o.id IS NOT NULL THEN 0
 		     WHEN d.id IS NOT NULL THEN 1
 		     WHEN i.current_version <= i.baseline_version THEN 2
@@ -104,22 +111,21 @@ var secretsBase = `SELECT i.mount, i.path, i.keys, cardinality(i.keys) AS nkeys,
 
 // listItem is one item as the query returns it, before names and status.
 type listItem struct {
-	Mount        string     `json:"mount"`
-	Path         string     `json:"path"`
-	Keys         int        `json:"keys"`
-	Version      int        `json:"version"`
-	ChangedAt    *time.Time `json:"changed_at"`
-	Kind         string     `json:"kind"`
-	WriteCR      *uuid.UUID `json:"write_cr"`
-	MkDisplay    string     `json:"mk_display"`
-	MkUPN        string     `json:"mk_upn"`
-	MkSubject    string     `json:"mk_subject"`
-	CkDisplay    string     `json:"ck_display"`
-	CkUPN        string     `json:"ck_upn"`
-	CkSubject    string     `json:"ck_subject"`
-	OpenID       *uuid.UUID `json:"open_id"`
-	Drift        bool       `json:"drift"`
-	NeverChanged bool       `json:"never_changed"`
+	Mount     string     `json:"mount"`
+	Path      string     `json:"path"`
+	Keys      int        `json:"keys"`
+	Version   int        `json:"version"`
+	ChangedAt *time.Time `json:"changed_at"`
+	Kind      string     `json:"kind"`
+	WriteCR   *uuid.UUID `json:"write_cr"`
+	MkDisplay string     `json:"mk_display"`
+	MkUPN     string     `json:"mk_upn"`
+	MkSubject string     `json:"mk_subject"`
+	CkDisplay string     `json:"ck_display"`
+	CkUPN     string     `json:"ck_upn"`
+	CkSubject string     `json:"ck_subject"`
+	OpenID    *uuid.UUID `json:"open_id"`
+	Status    string     `json:"status"`
 }
 
 // ListSecrets returns one page of the vault's secrets. One query serves the
@@ -186,7 +192,7 @@ func (s *Service) ListSecrets(ctx context.Context, vaultID, clusterID uuid.UUID,
 			'kind', kind, 'write_cr', write_cr,
 			'mk_display', mk_display, 'mk_upn', mk_upn, 'mk_subject', mk_subject,
 			'ck_display', ck_display, 'ck_upn', ck_upn, 'ck_subject', ck_subject,
-			'open_id', open_id, 'drift', drift, 'never_changed', never_changed) ORDER BY ` + order + `) FROM pg), '[]')`
+			'open_id', open_id, 'status', ` + secretsStatusSQL + `) ORDER BY ` + order + `) FROM pg), '[]')`
 
 	out := SecretsPage{Page: q.Page, PerPage: q.PerPage, Items: []SecretRow{}}
 	var waiting, drift, old int
@@ -204,7 +210,7 @@ func (s *Service) ListSecrets(ctx context.Context, vaultID, clusterID uuid.UUID,
 	}
 	for _, it := range raw {
 		row := SecretRow{Mount: it.Mount, Path: it.Path, Keys: it.Keys, Version: it.Version,
-			WrittenBy: Writer{Kind: it.Kind}, OpenRequestID: it.OpenID}
+			WrittenBy: Writer{Kind: it.Kind}, Status: it.Status, OpenRequestID: it.OpenID}
 		if it.ChangedAt != nil {
 			t := it.ChangedAt.UTC()
 			row.ChangedAt = &t
@@ -213,14 +219,6 @@ func (s *Service) ListSecrets(ctx context.Context, vaultID, clusterID uuid.UUID,
 			row.WrittenBy.RequestID = it.WriteCR
 			row.WrittenBy.Maker = writerName(it.MkDisplay, it.MkUPN, it.MkSubject)
 			row.WrittenBy.Approver = writerName(it.CkDisplay, it.CkUPN, it.CkSubject)
-		}
-		switch {
-		case it.OpenID != nil:
-			row.Status = StatusWaiting
-		case it.Drift:
-			row.Status = StatusDrift
-		case it.NeverChanged:
-			row.Status = StatusNeverChanged
 		}
 		out.Items = append(out.Items, row)
 	}
