@@ -60,16 +60,19 @@ var systemDatabases = map[string]bool{
 
 func isSystemDatabase(name string) bool { return systemDatabases[name] }
 
-// restorableDatabaseEngines are the database engines a restore creates. A
-// Replicated database is refused (its Keeper path could collide with the
-// source's when Keeper is shared); the others proxy external systems.
+// restorableDatabaseEngines are the database engines a restore restores
+// into an Atomic database. A Replicated database of the backup is restored
+// into an Atomic one too (docs/design/clickhouse-replicated-databases.md),
+// so its Keeper path is never used; one that exists on the target is not
+// restored into, since its replicated DDL would reach its other replicas.
+// The others proxy external systems.
 var restorableDatabaseEngines = map[string]bool{"Atomic": true, "Ordinary": true, "Lazy": true, "Memory": true}
 
 func databaseEngineProblem(engine string) string {
 	switch {
 	case engine == "Replicated":
-		return "it has the Replicated database engine, which Olympos does not restore: its Keeper path could collide with the source's " +
-			"when Keeper is shared (restore its tables into an Atomic database by hand)"
+		return "it has the Replicated database engine: the restore goes into an Atomic database, and a statement in a Replicated one " +
+			"would reach its other replicas (drop it, or restore under another name)"
 	case !restorableDatabaseEngines[engine]:
 		return "it has the " + engine + " database engine, a proxy for another system, which Olympos does not restore"
 	}
