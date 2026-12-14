@@ -24,6 +24,7 @@ const (
 	rebuildA        = "rebuild-a"
 	rebuildB        = "rebuild-b"
 	noMacroCH       = "nomacro-ch"
+	macroCH         = "macro-ch"
 	rebuildPW       = "CANARY-lab-rebuild-ch-password"
 	rdbBackupPW     = "CANARY-lab-native-ch-rdb-password"
 	rdbPath         = "/clickhouse/databases/rdb"
@@ -105,7 +106,7 @@ func TestM15ReplicatedRestore(t *testing.T) {
 	// The servers with their own Keeper, new and empty.
 	_, _ = runOK(t, "kubectl", "delete", "-f", "test/e2e/manifests/replicated-ch.yaml", "--ignore-not-found", "--wait=true", "--timeout=120s")
 	run(t, "kubectl", "apply", "-f", "test/e2e/manifests/replicated-ch.yaml")
-	for _, d := range []string{rebuildA, rebuildB, noMacroCH} {
+	for _, d := range []string{rebuildA, rebuildB, noMacroCH, macroCH} {
 		run(t, "kubectl", "-n", "lab", "rollout", "status", "deploy/"+d, "--timeout=240s")
 		eventually(t, 2*time.Minute, d+" reaches its Keeper", func() (bool, string) {
 			out, err := chQueryOK(t, d, "restore", rebuildPW, "SELECT count() FROM system.zookeeper WHERE path = '/'")
@@ -212,6 +213,20 @@ func TestM15ReplicatedRestore(t *testing.T) {
 	// 6. A macro the target lacks, and a database the target has.
 	t.Run("as-in-the-backup-refused-without-a-macro", func(t *testing.T) {
 		refused(t, noMacroCH, restoreIn(noMacroTarget, "as_in_backup", "restore", rebuildPW), "the target has no macro {shard}")
+	})
+	// Security review v0.7.2, finding 1: a path inside the node of a live
+	// Replicated database on the target's Keeper (here /clickhouse/databases,
+	// above rdb's own path) is refused, naming the node.
+	t.Run("as-in-the-backup-refused-inside-a-live-object", func(t *testing.T) {
+		q(t, noMacroCH, "CREATE DATABASE live_root ENGINE = Replicated('/clickhouse/databases', 's', 'r')")
+		refused(t, noMacroCH, restoreIn(noMacroTarget, "as_in_backup", "restore", rebuildPW),
+			`the Keeper path of database "rdb", "`+rdbPath+`", is inside "/clickhouse/databases", the Keeper node of a replicated table or database`)
+	})
+	// Finding 2: a target that defines a {uuid} macro, which ClickHouse would
+	// put in the tables' default path.
+	t.Run("as-in-the-backup-refused-with-a-uuid-macro", func(t *testing.T) {
+		refused(t, macroCH, restoreIn(restoreTargetID(t, admin, macroCH), "as_in_backup", "restore", rebuildPW),
+			"the target defines the macro {uuid}, which ClickHouse puts in the path in place of the table's UUID")
 	})
 	t.Run("as-in-the-backup-refused-with-an-existing-database", func(t *testing.T) {
 		q(t, rebuildA, "CREATE DATABASE rdbx ENGINE = Atomic")
