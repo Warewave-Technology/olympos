@@ -1,5 +1,6 @@
 // One vault (docs/design/vaults-v2-browse.html): Vaults / cluster › ns › vault, the name with its environment and
 // provider, when it was indexed, and three tabs: Secrets · N, Requests · N and Connection.
+import { useEffect, useRef, useState } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, api } from '../../api/client';
@@ -10,6 +11,7 @@ import { VAULT_TABS, vaultRoute } from '../../router';
 import { EnvBadge } from '../../ui/EnvBadge';
 import { Badge, EmptyState, ErrorState, Loading, useToast } from '../../ui/kit';
 import { providerName } from '../../ui/vault';
+import { VaultConfigureDialog } from '../VaultDialogs';
 import { ConnectionTab } from './ConnectionTab';
 import { RequestsTab } from './RequestsTab';
 import { SecretsTab } from './SecretsTab';
@@ -22,6 +24,20 @@ export function VaultPage() {
   const { vaultId } = vaultRoute.useParams();
   const search = vaultRoute.useSearch();
   const vaultQ = useQuery({ queryKey: vaultKey(vaultId), queryFn: () => api.get<Vault>(`/vaults/${encodeURIComponent(vaultId)}`) });
+  // Here, not in the Connection tab: a successful Configure makes Secrets the default tab, and the dialog stays open
+  // on its Configured note until the admin closes it. It holds the id of the vault being configured: the page stays
+  // mounted when the URL names another vault, and the dialog must not follow it there or come back with it.
+  const [configuring, setConfiguring] = useState<string | null>(null);
+  useEffect(() => setConfiguring(null), [vaultId]);
+  // Closing it focuses the tab now shown: Configure may have gone with the Connection tab.
+  const nav = useRef<HTMLElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const refocus = useRef(false);
+  useEffect(() => {
+    if (configuring !== null || !refocus.current) return;
+    refocus.current = false;
+    (nav.current?.querySelector<HTMLElement>('a[aria-current="page"]') ?? heading.current)?.focus();
+  }, [configuring]);
 
   if (vaultQ.isPending) return <Loading label="Loading the vault…" />;
   // a failed background refetch keeps the page on the data it has
@@ -46,8 +62,8 @@ export function VaultPage() {
 
   return (
     <>
-      <VaultHead vault={v} />
-      <nav className="tabs" aria-label="Vault sections">
+      <VaultHead vault={v} heading={heading} />
+      <nav className="tabs" aria-label="Vault sections" ref={nav}>
         {VAULT_TABS.map((t) => (
           <Link
             key={t}
@@ -72,12 +88,23 @@ export function VaultPage() {
           </section>
         ))}
       {tab === 'requests' && <RequestsTab vault={v} />}
-      {tab === 'connection' && <ConnectionTab vault={v} />}
+      {tab === 'connection' && <ConnectionTab vault={v} onConfigure={() => setConfiguring(v.id)} />}
+      {configuring === v.id && (
+        <VaultConfigureDialog
+          key={v.id}
+          open
+          onClose={() => {
+            refocus.current = true;
+            setConfiguring(null);
+          }}
+          vault={v}
+        />
+      )}
     </>
   );
 }
 
-function VaultHead({ vault: v }: { vault: Vault }) {
+function VaultHead({ vault: v, heading }: { vault: Vault; heading: React.RefObject<HTMLHeadingElement | null> }) {
   return (
     <div className="vault-head">
       <div className="crumbs">
@@ -88,7 +115,7 @@ function VaultHead({ vault: v }: { vault: Vault }) {
       </div>
       <header className="spread">
         <div className="inline">
-          <h1 className="mono" style={{ fontSize: 24, fontWeight: 600 }}>
+          <h1 ref={heading} tabIndex={-1} className="mono" style={{ fontSize: 24, fontWeight: 600 }}>
             {v.target.service}
           </h1>
           <EnvBadge environment={v.environment} />

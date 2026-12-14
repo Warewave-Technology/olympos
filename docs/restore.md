@@ -889,7 +889,7 @@ vault token revoke -self
 ```
 
 After a restore the Olympos AppRole and policy are those of the snapshot time. If the AppRole's secret_id was
-rotated since, run *Vaults › Configure* again. Expect `vault-drift` findings for every version written after
+rotated since, the vault shows *Cannot index*: choose **Configure** again on its **Connection** tab. Expect `vault-drift` findings for every version written after
 the snapshot (they are now "missing"), which is correct: review and resolve them.
 
 ## ClickHouse

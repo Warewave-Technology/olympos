@@ -24,6 +24,21 @@ All notable changes to this project are documented here. The format follows
   (`waiting`); vault search also finds a secret by a key name, and its hits carry the environment too.
 
 ### Changed
+- The Vaults screens are new (#203, #212, [design](docs/design/vaults-v2.md),
+  [Getting started](docs/getting-started.md#8-change-a-secret-with-approval)). **Vaults** lists the vaults with
+  their environment, status, secrets and waiting requests. A vault has the tabs *Secrets* (filtered, sorted and
+  paged on the server), *Requests* and *Connection*, where an admin configures it. A secret shows its keys and
+  versions, who wrote each, and *Destroy old versions…*. *Change this secret* opens a draft of several keys at
+  once: each new value is typed twice in masked fields that keep line breaks (a PEM stays intact) and stays in the
+  browser until *Review*, which sends it to the server's checks; they fingerprint it in memory and store nothing.
+  A value is never put in the URL, the browser's storage or a log. The review shows each change with its
+  fingerprint and the server's checks (*Checked before sending*), asks why, and on a production cluster asks to
+  confirm *I am changing a production secret*. Once sent, the secret is locked until the request is decided, and
+  its maker can *Withdraw* it. Approvers decide on the request's own page, whose button names the environment
+  (*Approve and write to production*).
+- The old two-pane Vaults page is removed, and on **Approvals** a Vault change request opens its own page instead
+  of the side pane. Old links still work: `/vaults?vault=<id>` opens the vault's page, with `mount` and `path` the
+  secret's page, and `/approvals?cr=<id>` the request's page.
 - Vault change requests: one request changes one secret (#203, [design](docs/design/vaults-v2.md)). A request
   holds any number of key changes on one mount and path, written as one new version, all or nothing; a request
   with items on several paths is refused (422), and `destroy_history` is the only item of its request. Before,

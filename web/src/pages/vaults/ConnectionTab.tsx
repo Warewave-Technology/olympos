@@ -1,16 +1,15 @@
 // The Connection tab of a vault: how Olympos reaches it and with which mounts. A vault that is not configured (or
-// cannot be indexed) is explained here, and only admins get Configure, which opens the configure dialog.
-import { useState } from 'react';
+// cannot be indexed) is explained here, and only admins get Configure, which opens the configure dialog. The dialog
+// belongs to the vault page (onConfigure): configuring flips the default tab to Secrets, and the dialog must stay open
+// on Configured until the admin closes it.
 import type { Vault } from '../../api/types';
 import { useCan } from '../../auth/me';
 import { ago, dateTime } from '../../lib/format';
 import { Badge, Chip } from '../../ui/kit';
 import { VaultStatusBadge, providerName } from '../../ui/vault';
-import { VaultConfigureDialog } from '../VaultDialogs';
 
-export function ConnectionTab({ vault: v }: { vault: Vault }) {
+export function ConnectionTab({ vault: v, onConfigure }: { vault: Vault; onConfigure: () => void }) {
   const canAdmin = useCan('admin');
-  const [configuring, setConfiguring] = useState(false);
   const provider = v.provider === 'openbao' ? 'OpenBao' : 'Vault';
   const configurable = canAdmin && v.status !== 'configured' && v.status !== 'gone';
   const v2 = v.kv_mounts.filter((m) => m.version === 2 && m.managed);
@@ -25,7 +24,7 @@ export function ConnectionTab({ vault: v }: { vault: Vault }) {
             <h2 id="conn-t">{v.status === 'configured' ? 'Connection' : v.status === 'discovered' ? 'Not configured yet' : v.status === 'error' ? 'Olympos cannot index this vault' : 'No longer reported'}</h2>
           </div>
           {configurable && (
-            <button type="button" className="btn pri" onClick={() => setConfiguring(true)}>
+            <button type="button" className="btn pri" onClick={onConfigure}>
               Configure
             </button>
           )}
@@ -86,7 +85,6 @@ export function ConnectionTab({ vault: v }: { vault: Vault }) {
           </dl>
         </div>
       </section>
-      {configuring && <VaultConfigureDialog open onClose={() => setConfiguring(false)} vault={v} />}
     </>
   );
 }

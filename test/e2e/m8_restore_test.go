@@ -429,6 +429,8 @@ func TestM8Restores(t *testing.T) {
 		if err := json.Unmarshal(raw, &source); err != nil || len(source.Keys) == 0 {
 			t.Fatalf("vault-init.json: %v", err)
 		}
+		noteSecret(source.RootToken)
+		noteSecret(source.Keys[0])
 		vt := labTarget(t, admin, "vault")
 		job := jobFor(t, admin, vt.ID)
 		if job == "" {
@@ -440,23 +442,34 @@ func TestM8Restores(t *testing.T) {
 
 		// A new Vault: initialized and unsealed with its own keys.
 		emptyRestoreTarget(t, "restore-vault")
+		// rv runs the vault CLI in restore-vault. Its output is redacted (every
+		// token and unseal key is registered with noteSecret once known), so
+		// it can be printed.
 		rv := func(token string, args ...string) (string, error) {
-			return runOK(t, "kubectl", append([]string{"-n", "lab", "exec", "deploy/restore-vault", "--", "env", "VAULT_TOKEN=" + token, "vault"}, args...)...)
+			out, err := runOK(t, "kubectl", append([]string{"-n", "lab", "exec", "deploy/restore-vault", "--", "env", "VAULT_TOKEN=" + token, "vault"}, args...)...)
+			return redact(out), err
 		}
 		eventually(t, time.Minute, "restore-vault answers", func() (bool, string) {
 			out, _ := rv("", "status", "-format=json")
 			return strings.Contains(out, `"initialized"`), out
 		})
-		out, err := rv("", "operator", "init", "-key-shares=1", "-key-threshold=1", "-format=json")
-		if err != nil {
-			t.Fatalf("init restore-vault: %v %s", err, out)
-		}
+		// Not through rv: the init output is the only place the fresh root
+		// token and unseal key appear, before they can be registered.
+		out, err := runOK(t, "kubectl", "-n", "lab", "exec", "deploy/restore-vault", "--", "env", "VAULT_TOKEN=", "vault", "operator", "init", "-key-shares=1", "-key-threshold=1", "-format=json")
 		var fresh struct {
 			Keys      []string `json:"unseal_keys_b64"`
 			RootToken string   `json:"root_token"`
 		}
-		if err := json.Unmarshal([]byte(out), &fresh); err != nil {
-			t.Fatalf("init output: %v", err)
+		jerr := json.Unmarshal([]byte(out), &fresh)
+		noteSecret(fresh.RootToken)
+		for _, k := range fresh.Keys {
+			noteSecret(k)
+		}
+		if err != nil {
+			t.Fatalf("init restore-vault: %v %s", err, redact(out))
+		}
+		if jerr != nil || len(fresh.Keys) == 0 || fresh.RootToken == "" {
+			t.Fatalf("init output: %v", jerr) // not printed: it may hold keys that did not parse
 		}
 		if out, err := rv("", "operator", "unseal", fresh.Keys[0]); err != nil {
 			t.Fatalf("unseal restore-vault: %v %s", err, out)
@@ -474,6 +487,7 @@ func TestM8Restores(t *testing.T) {
 		if err != nil {
 			t.Fatalf("token create: %v %s", err, weak)
 		}
+		noteSecret(strings.TrimSpace(weak))
 		in["vault_token"] = strings.TrimSpace(weak)
 		ck := checkRestore(t, maker, in)
 		if ck.OK || !strings.Contains(ck.Fields["vault_token"], "update and sudo") {

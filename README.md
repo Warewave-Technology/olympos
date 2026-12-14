@@ -100,6 +100,11 @@ scans, with a screenshot for every step. `./test/e2e/env.sh down` removes the la
 
 ## Roadmap
 
+Planned for v0.8:
+
+- Vaults v2: one request changes several keys of a secret, the secret is locked while it waits, and new screens
+  to draft, review and approve it ([#203](https://github.com/Warewave-Technology/olympos/issues/203), [Getting started](docs/getting-started.md#8-change-a-secret-with-approval))
+
 Released in v0.7 ([all roadmap issues](https://github.com/Warewave-Technology/olympos/issues?q=is%3Aissue+label%3Aroadmap)):
 
 - Restore tests: the latest backup restored on a schedule into a throwaway server on a restore runner, and checked
