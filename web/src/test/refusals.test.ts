@@ -32,7 +32,7 @@ describe('refusalMessage', () => {
     for (const code of ['no_eligible_approvers', 'production_confirmation_required', 'reuse_not_acknowledged'] as const) expect(refusalMessage(r({ code, error: `text of ${code}` }))).toBe(`text of ${code}`);
   });
   it('words rate_limited and vault_unreachable', () => {
-    expect(refusalMessage(r({ code: 'rate_limited' }))).toBe('Too many checks in a minute; try again in a few seconds.');
+    expect(refusalMessage(r({ code: 'rate_limited' }))).toBe('Too many checks in a minute; try again shortly.');
     expect(refusalMessage(r({ code: 'vault_unreachable' }))).toBe('Olympos cannot reach this vault right now. Nothing was sent.');
   });
 });

@@ -22,7 +22,7 @@ export function refusalMessage(r: ChangeRequestRefusal): string {
     case 'base_version_moved':
       return !r.current_version ? 'The secret no longer exists; review your draft again' : `Changed to v${r.current_version} by ${r.changed_by || 'outside Olympos'}, review your draft again`;
     case 'rate_limited':
-      return 'Too many checks in a minute; try again in a few seconds.';
+      return 'Too many checks in a minute; try again shortly.';
     case 'vault_unreachable':
       return 'Olympos cannot reach this vault right now. Nothing was sent.';
     default:

@@ -172,7 +172,7 @@ describe('the review of a draft', () => {
 
   it('a 429 from the checks says so, keeps Send disabled and can check again', async () => {
     const { user } = await review(fra.id, registry, { arm: () => refuse('/change-requests/preflight', 429, { error: 'rate limited', code: 'rate_limited' }) });
-    expect(await screen.findByText('Too many checks in a minute; try again in a few seconds.', {}, T)).toBeInTheDocument();
+    expect(await screen.findByText('Too many checks in a minute; try again shortly.', {}, T)).toBeInTheDocument();
     await user.type(why(), WHY);
     await user.click(screen.getByRole('checkbox', { name: 'I am changing a production secret' }));
     expect(send()).toBeDisabled();

@@ -115,7 +115,8 @@ release goes through an independent security review and v0.8.0-rc.1 is tested in
 - A change request's fingerprint is bound to where the value goes (findings 1 and 4): the HMAC covers its own
   domain, the vault, mount, path and key, then the value. Before, it was the same for a value on every vault, so a
   `vault-maker` on any vault could test guesses against a fingerprint of another vault's secret. Requests stored
-  before keep their fingerprints, compared in the old form in memory only.
+  before keep their fingerprints, compared in the old form in memory only, until a submitted value equals one;
+  that row then gets the bound form.
 - Preflight's limit counts the values it fingerprints, not calls (finding 1): one call could fingerprint 50 values,
   so the stated bound of 30 guesses a minute was 1,500. It is now 50 values at once, then 30 a minute, per person
   and server process, checked before the vault is read.
@@ -126,7 +127,8 @@ release goes through an independent security review and v0.8.0-rc.1 is tested in
 
 ### Upgrade notes
 - Migration 00047 adds `fingerprint_version` to `change_items`. Rows written before it are version 1 and keep
-  their fingerprint; new ones are version 2.
+  their fingerprint until a submitted value equals one; that row then gets the bound form. New ones are
+  version 2.
 - Migration 00046 adds `line` to `restore_test_runs`. Tests that ran before it have none, and their line is
   their `server_version`'s.
 - Migration 00045 adds the request's `mount`, `path`, `base_version`, `production_confirmed` and
@@ -137,6 +139,8 @@ release goes through an independent security review and v0.8.0-rc.1 is tested in
 - Requests opened before the upgrade finish under the old rules: one that spans several paths, or that is the
   newer of two open requests on one path, stays outside the lock and is not base-checked on approve (the
   check-and-set of the write still guards it); it is decided or expires within the TTL (72 hours by default).
+  Its fingerprints stay in the old form, so during that time a reuse warning between it and a v0.8 request on
+  one of its paths can be missed; nothing is disclosed.
 
 ## [0.7.1] - 2026-12-14
 
