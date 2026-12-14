@@ -84,6 +84,7 @@ export function SubmittedBanner({ vault, sent, onWithdrawn }: { vault: Vault; se
           <h2 id={fpId}>Fingerprints to share if asked</h2>
           {copyText && <CopyButton text={copyText} className="btn sm" />}
         </div>
+        {copyText && <div className="muted review-note">Anyone who can change this secret can test guesses against a shared fingerprint while the value is current.</div>}
         <DiffTable items={sent.items} unchanged={sent.unchanged} label="Fingerprints" />
         <div className="muted review-foot">The values themselves were sealed with the Olympos key and are deleted after they are written. They cannot be shown again, to you or anyone.</div>
       </section>

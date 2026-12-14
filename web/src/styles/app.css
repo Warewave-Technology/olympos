@@ -1436,6 +1436,10 @@ a.path-link {
   padding: 12px 20px;
   font-size: 12px;
 }
+.review-note {
+  padding: 0 20px 8px;
+  font-size: 12px;
+}
 .review-send {
   display: flex;
   flex-direction: column;

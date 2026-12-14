@@ -398,6 +398,7 @@ describe('after sending', () => {
 
     const fps = screen.getByRole('region', { name: 'Fingerprints to share if asked' });
     expect(within(fps).getByRole('button', { name: 'Copy' })).toBeInTheDocument();
+    expect(fps).toHaveTextContent('Anyone who can change this secret can test guesses against a shared fingerprint while the value is current.');
     expect(within(fps).getByRole('table')).toHaveTextContent(db.fingerprint(SECRET));
     expect(within(fps).getByRole('table')).toHaveTextContent(`${shopApi.keys.length - 1} other key`);
     expect(fps).toHaveTextContent('The values themselves were sealed with the Olympos key and are deleted after they are written. They cannot be shown again, to you or anyone.');
