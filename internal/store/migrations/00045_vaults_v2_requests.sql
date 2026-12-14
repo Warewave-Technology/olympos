@@ -36,6 +36,9 @@ UPDATE change_requests cr
 CREATE UNIQUE INDEX change_requests_path_open ON change_requests (vault_id, mount, path)
   WHERE status IN ('pending','approved','applying') AND path IS NOT NULL;
 
+-- The reuse checks look items up by key on one path.
+CREATE INDEX change_items_path_key ON change_items (mount, path, key);
+
 -- cr.expiring goes wherever cr.opened goes: the approval queue's channels.
 INSERT INTO notification_routes (event_type, channel_id)
   SELECT 'cr.expiring', channel_id FROM notification_routes WHERE event_type = 'cr.opened'
@@ -43,6 +46,7 @@ INSERT INTO notification_routes (event_type, channel_id)
 
 -- +goose Down
 DELETE FROM notification_routes WHERE event_type = 'cr.expiring';
+DROP INDEX change_items_path_key;
 DROP INDEX change_requests_path_open;
 ALTER TABLE change_requests
   DROP COLUMN expiring_notified_at,
