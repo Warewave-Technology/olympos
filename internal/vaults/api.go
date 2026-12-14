@@ -14,6 +14,7 @@ import (
 
 	"github.com/Warewave-Technology/olympos/internal/approvals"
 	"github.com/Warewave-Technology/olympos/internal/authz"
+	"github.com/Warewave-Technology/olympos/internal/environment"
 	"github.com/Warewave-Technology/olympos/internal/httpx"
 	"github.com/Warewave-Technology/olympos/internal/inventory"
 	"github.com/Warewave-Technology/olympos/internal/secrets"
@@ -37,28 +38,31 @@ func (a *API) Routes(r chi.Router) {
 	r.Post("/vaults/{id}/configure", a.configure)
 	r.Post("/vaults/{id}/refresh", a.refresh)
 	r.Get("/vaults/{id}/tree", a.tree)
+	r.Get("/vaults/{id}/secrets", a.secrets) // before /secrets/*
 	r.Get("/vaults/{id}/secrets/*", a.secret)
 }
 
 // View is the API shape of a vault (no role_id, no secret_id reference).
 type View struct {
-	ID                uuid.UUID         `json:"id"`
-	Target            inventory.Target  `json:"target"`
-	ClusterLabels     map[string]string `json:"cluster_labels"`
-	Provider          string            `json:"provider"`
-	Version           string            `json:"version"`
-	Status            string            `json:"status"`
-	KVMounts          []KVMount         `json:"kv_mounts"`
-	ConfiguredByName  string            `json:"configured_by_name"`
-	ConfiguredAt      *time.Time        `json:"configured_at"`
-	SecretIDRotatedAt *time.Time        `json:"secret_id_rotated_at"`
-	LastIndexAt       *time.Time        `json:"last_index_at"`
-	Secrets           int               `json:"secrets"`
-	Drift             int               `json:"drift"`
-	LastError         string            `json:"last_error"`
-	TLSServerName     string            `json:"tls_server_name"`
-	TransferMode      string            `json:"transfer_mode"`
-	CABundleSet       bool              `json:"ca_bundle_set"`
+	ID                uuid.UUID               `json:"id"`
+	Target            inventory.Target        `json:"target"`
+	ClusterLabels     map[string]string       `json:"cluster_labels"`
+	Provider          string                  `json:"provider"`
+	Version           string                  `json:"version"`
+	Status            string                  `json:"status"`
+	KVMounts          []KVMount               `json:"kv_mounts"`
+	ConfiguredByName  string                  `json:"configured_by_name"`
+	ConfiguredAt      *time.Time              `json:"configured_at"`
+	SecretIDRotatedAt *time.Time              `json:"secret_id_rotated_at"`
+	LastIndexAt       *time.Time              `json:"last_index_at"`
+	Secrets           int                     `json:"secrets"`
+	Drift             int                     `json:"drift"`
+	Waiting           int                     `json:"waiting"` // open change requests on the vault
+	Environment       environment.Environment `json:"environment"`
+	LastError         string                  `json:"last_error"`
+	TLSServerName     string                  `json:"tls_server_name"`
+	TransferMode      string                  `json:"transfer_mode"`
+	CABundleSet       bool                    `json:"ca_bundle_set"`
 }
 
 func (a *API) view(ctx context.Context, q store.Querier, r *row) (View, error) {
@@ -76,9 +80,11 @@ func (a *API) view(ctx context.Context, q store.Querier, r *row) (View, error) {
 	if v.ClusterLabels == nil {
 		v.ClusterLabels = map[string]string{}
 	}
+	v.Environment = environment.Classify(r.Labels)
 	err := q.QueryRow(ctx, `SELECT (SELECT count(*) FROM vault_secret_index WHERE vault_id = $1),
-		(SELECT count(*) FROM findings WHERE source = 'vault-drift' AND status = 'open' AND cluster_id = $2 AND control_id = $3)`,
-		r.ID, r.ClusterID, DriftControlID(r.ID)).Scan(&v.Secrets, &v.Drift)
+		(SELECT count(*) FROM findings WHERE source = 'vault-drift' AND status = 'open' AND cluster_id = $2 AND control_id = $3),
+		(SELECT count(*) FROM change_requests WHERE vault_id = $1 AND status IN `+openStatusSQL+`)`,
+		r.ID, r.ClusterID, DriftControlID(r.ID)).Scan(&v.Secrets, &v.Drift, &v.Waiting)
 	return v, err
 }
 
@@ -361,18 +367,29 @@ type SecretVersion struct {
 	DeletionTime string `json:"deletion_time"`
 	Destroyed    bool   `json:"destroyed"`
 	ByOlympos    bool   `json:"by_olympos"`
+	State        string `json:"state"` // kept | soft_deleted | destroyed
+	WrittenBy    Writer `json:"written_by"`
+	// KeysChanged is nil (unknown) for a version not written by Olympos, or
+	// whose request, or the request's items on the secret, are gone.
+	KeysChanged *[]KeyChange `json:"keys_changed"`
 }
 
-// SecretDetail is keys and versions of one secret. Values never.
+// SecretDetail is keys and versions of one secret, with who wrote each
+// (docs/design/vaults-v2.md, the secret screen). Values never.
 type SecretDetail struct {
-	Mount                 string          `json:"mount"`
-	Path                  string          `json:"path"`
-	Keys                  []string        `json:"keys"`
-	CurrentVersion        int             `json:"current_version"`
-	UpdatedTime           *time.Time      `json:"updated_time"`
-	Managed               bool            `json:"managed"`
-	Versions              []SecretVersion `json:"versions"`
-	PendingChangeRequests int             `json:"pending_change_requests"`
+	Mount                 string                  `json:"mount"`
+	Path                  string                  `json:"path"`
+	Keys                  []string                `json:"keys"`
+	CurrentVersion        int                     `json:"current_version"`
+	BaselineVersion       int                     `json:"baseline_version"` // versions up to it existed before Olympos managed the mount
+	UpdatedTime           *time.Time              `json:"updated_time"`
+	Managed               bool                    `json:"managed"`
+	Versions              []SecretVersion         `json:"versions"`
+	PendingChangeRequests int                     `json:"pending_change_requests"`
+	Environment           environment.Environment `json:"environment"`
+	WrittenBy             Writer                  `json:"written_by"` // of current_version
+	OpenRequestID         *uuid.UUID              `json:"open_request_id"`
+	KeyInfo               []KeyInfo               `json:"key_info"` // one per entry of Keys, same order
 }
 
 func (a *API) secret(w http.ResponseWriter, r *http.Request) {
@@ -387,10 +404,10 @@ func (a *API) secret(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	d := SecretDetail{Mount: mount, Path: path}
+	d := SecretDetail{Mount: mount, Path: path, Environment: environment.Classify(vr.Labels)}
 	var vb []byte
-	err := a.Svc.DB.QueryRow(ctx, `SELECT keys, current_version, updated_time, managed, versions FROM vault_secret_index
-		WHERE vault_id = $1 AND mount = $2 AND path = $3`, vr.ID, mount, path).Scan(&d.Keys, &d.CurrentVersion, &d.UpdatedTime, &d.Managed, &vb)
+	err := a.Svc.DB.QueryRow(ctx, `SELECT keys, current_version, updated_time, managed, versions, baseline_version FROM vault_secret_index
+		WHERE vault_id = $1 AND mount = $2 AND path = $3`, vr.ID, mount, path).Scan(&d.Keys, &d.CurrentVersion, &d.UpdatedTime, &d.Managed, &vb, &d.BaselineVersion)
 	if err != nil {
 		if errors.Is(store.NotFound(err), store.ErrNotFound) {
 			httpx.NotFound(w)
@@ -401,29 +418,18 @@ func (a *API) secret(w http.ResponseWriter, r *http.Request) {
 	}
 	var vs []VersionInfo
 	_ = json.Unmarshal(vb, &vs)
-	byOlympos := map[int]bool{}
-	rows, err := a.Svc.DB.Query(ctx, `SELECT version FROM vault_managed_versions WHERE vault_id = $1 AND mount = $2 AND path = $3`, vr.ID, mount, path)
+	if d.Keys == nil {
+		d.Keys = []string{}
+	}
+	writes, err := managedWrites(ctx, a.Svc.DB, vr.ID, mount, path)
 	if err != nil {
 		httpx.Internal(w, r, a.Log, err)
 		return
 	}
-	for rows.Next() {
-		var v int
-		if err := rows.Scan(&v); err == nil {
-			byOlympos[v] = true
-		}
-	}
-	rows.Close()
-	d.Versions = []SecretVersion{}
-	for _, v := range vs {
-		d.Versions = append(d.Versions, SecretVersion{Version: v.Version, CreatedTime: v.CreatedTime, DeletionTime: v.DeletionTime,
-			Destroyed: v.Destroyed, ByOlympos: byOlympos[v.Version]})
-	}
-	if d.Keys == nil {
-		d.Keys = []string{}
-	}
-	if err := a.Svc.DB.QueryRow(ctx, `SELECT count(DISTINCT cr.id) FROM change_requests cr JOIN change_items ci ON ci.cr_id = cr.id
-		WHERE cr.vault_id = $1 AND cr.status = 'pending' AND ci.mount = $2 AND ci.path = $3`, vr.ID, mount, path).Scan(&d.PendingChangeRequests); err != nil {
+	d.Versions = secretVersions(vs, d.BaselineVersion, writes)
+	d.WrittenBy = writerOf(d.CurrentVersion, d.BaselineVersion, writes)
+	d.KeyInfo = keyInfo(d.Keys, d.CurrentVersion, d.BaselineVersion, vs, writes)
+	if d.PendingChangeRequests, d.OpenRequestID, err = openRequest(ctx, a.Svc.DB, vr.ID, mount, path); err != nil {
 		httpx.Internal(w, r, a.Log, err)
 		return
 	}
@@ -442,10 +448,13 @@ type SearchHit struct {
 	Mount       string    `json:"mount,omitempty"`
 	Path        string    `json:"path,omitempty"`
 	Keys        int       `json:"keys"`
+
+	Environment environment.Environment `json:"environment"`
 }
 
 // search finds vaults (name, cluster, namespace, provider, cluster labels)
-// and indexed secret paths across every vault the caller can read.
+// and indexed secrets, by mount + path or by a key name, across every vault
+// the caller can read.
 func (a *API) search(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
@@ -481,7 +490,8 @@ func (a *API) search(w http.ResponseWriter, r *http.Request) {
 		for _, h := range hay {
 			if strings.Contains(strings.ToLower(h), lq) {
 				out = append(out, SearchHit{Match: "vault", VaultID: vr.ID, VaultName: vr.Service, Provider: vr.Provider,
-					ClusterID: vr.ClusterID, ClusterName: vr.ClusterName, Namespace: vr.Namespace})
+					ClusterID: vr.ClusterID, ClusterName: vr.ClusterName, Namespace: vr.Namespace,
+					Environment: environment.Classify(vr.Labels)})
 				break
 			}
 		}
@@ -489,7 +499,8 @@ func (a *API) search(w http.ResponseWriter, r *http.Request) {
 	rows.Close()
 	if len(ids) > 0 && len(out) < 50 {
 		prow, err := a.Svc.DB.Query(ctx, `SELECT vault_id, mount, path, cardinality(keys) FROM vault_secret_index
-			WHERE vault_id = ANY($1) AND (mount || path) ILIKE '%' || $2 || '%'
+			WHERE vault_id = ANY($1) AND ((mount || path) ILIKE '%' || $2 || '%' ESCAPE '\'
+			   OR EXISTS (SELECT 1 FROM unnest(keys) k WHERE k ILIKE '%' || $2 || '%' ESCAPE '\'))
 			ORDER BY mount, path LIMIT $3`, ids, likeEscape(q), 50-len(out))
 		if err != nil {
 			httpx.Internal(w, r, a.Log, err)
@@ -504,6 +515,7 @@ func (a *API) search(w http.ResponseWriter, r *http.Request) {
 			}
 			vr := byID[h.VaultID]
 			h.Match, h.VaultName, h.Provider, h.ClusterID, h.ClusterName, h.Namespace = "path", vr.Service, vr.Provider, vr.ClusterID, vr.ClusterName, vr.Namespace
+			h.Environment = environment.Classify(vr.Labels)
 			out = append(out, h)
 		}
 		prow.Close()

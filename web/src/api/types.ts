@@ -672,6 +672,13 @@ export interface SecretVersion {
   /** Optional (openapi extension): number of keys in that version. */
   keys?: number;
 }
+export interface KeyInfo {
+  key: string;
+  version: number | null;
+  changed_at: string | null;
+  request_id: string | null;
+  source: 'olympos' | 'imported' | 'unknown';
+}
 export interface SecretDetail {
   mount: string;
   path: string;
@@ -681,8 +688,8 @@ export interface SecretDetail {
   managed: boolean;
   versions: SecretVersion[];
   pending_change_requests: number;
-  /** Optional (openapi extension): per-key metadata for the keys table. */
-  key_info?: { key: string; version: number; updated_time: string | null; pending_cr_id: string | null; pending_cr_label?: string; last_cr_id?: string | null; last_cr_label?: string }[];
+  /** One entry per key, in the order of keys: the last version Olympos wrote the key in (null when none). */
+  key_info?: KeyInfo[];
   /** Optional (openapi extension): who wrote the current version. */
   updated_by_name?: string;
 }

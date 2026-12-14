@@ -1029,7 +1029,7 @@ function sec(mount: string, path: string, keys: string[], version: number, updat
       by_olympos: managed || i < version - 1,
       keys: Math.max(1, keys.length - (i < 2 ? 1 : 0)),
     })),
-    key_info: keys.map((k, i) => ({ key: k, version: Math.max(1, version - (i % 3)), updated_time: iso(updatedAgo + (i % 3) * 14 * D), pending_cr_id: null, last_cr_id: null })),
+    key_info: keys.map((k, i) => ({ key: k, version: Math.max(1, version - (i % 3)), changed_at: iso(updatedAgo + (i % 3) * 14 * D), request_id: null, source: 'olympos' as const })),
   };
 }
 
@@ -1047,17 +1047,17 @@ export const secrets: Record<string, SecretDetail[]> = {
   const p = secrets[vaults[0].id][0];
   const ki = p.key_info!;
   ki[0].version = 5;
-  ki[0].updated_time = iso(47 * D);
+  ki[0].changed_at = iso(47 * D);
   ki[1].version = 7;
-  ki[1].updated_time = iso(3 * D);
+  ki[1].changed_at = iso(3 * D);
   ki[2].version = 6;
-  ki[2].updated_time = iso(17 * D);
+  ki[2].changed_at = iso(17 * D);
   ki[3].version = 6;
-  ki[3].updated_time = iso(17 * D);
+  ki[3].changed_at = iso(17 * D);
   ki[4].version = 2;
-  ki[4].updated_time = iso(220 * D);
+  ki[4].changed_at = iso(220 * D);
   ki[5].version = 3;
-  ki[5].updated_time = iso(89 * D);
+  ki[5].changed_at = iso(89 * D);
 }
 
 for (const [vid, list] of Object.entries(generatedSecrets)) {
@@ -1165,12 +1165,7 @@ export const changeRequests: ChangeRequest[] = [
 ];
 {
   const ki = secrets[vaults[0].id][0].key_info!;
-  ki[2].pending_cr_id = changeRequests[0].id;
-  ki[2].pending_cr_label = 'CR-0142';
-  ki[1].pending_cr_id = changeRequests[2].id;
-  ki[1].pending_cr_label = 'CR-0140';
-  ki[1].last_cr_id = changeRequests[3].id;
-  ki[1].last_cr_label = 'CR-0139';
+  ki[1].request_id = changeRequests[3].id;
   secrets[vaults[0].id][0].pending_change_requests = 2;
 }
 
