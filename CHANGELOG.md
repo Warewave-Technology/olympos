@@ -19,9 +19,10 @@ All notable changes to this project are documented here. The format follows
 - New `POST /api/v1/change-requests/preflight` runs the checks of a draft without sealing or storing it: the
   secret is still at the draft's base version, no other request is open on it, at least one person can approve
   (counted with the rule approve itself runs), no new value is one the maker wrote there before, and when the
-  request would expire. New values are read only to fingerprint them in memory. It allows 30 calls a minute per
-  person and server process (429 `rate_limited`), answers 503 `vault_unreachable` when the vault cannot be read,
-  and writes an activity row `cr.preflight` without values or fingerprints. Submit runs the same checks and
+  request would expire. New values are read only to fingerprint them in memory, and the justification is not
+  required yet. It allows 30 calls a minute per person and server process (429 `rate_limited`), answers 503
+  `vault_unreachable` when the vault cannot be read, and writes an activity row `cr.preflight` without values or
+  fingerprints. Submit runs the same checks and
   refuses with 409 `path_locked` or `base_version_moved`, or 422 `no_eligible_approvers`,
   `production_confirmation_required` or `reuse_not_acknowledged`; it takes `production_confirmed` and
   `reuse_acknowledged`.
@@ -35,12 +36,13 @@ All notable changes to this project are documented here. The format follows
   `apply_error`. The approver sees `reuse_warnings`: a new value equal to one Olympos wrote on the key before,
   with the version that held it, never a fingerprint.
 - A change item's fingerprint is shown only to the request's maker and to whoever may decide it, and only while
-  the request is open; the `cr.opened` activity entry no longer records fingerprints
-  ([Security model](docs/security-model.md#vault-change-requests-fingerprints-and-the-reuse-check)).
+  the request is open; the `cr.opened` activity entry no longer records fingerprints, and `GET /activity` neither
+  returns nor searches those that entries of earlier versions recorded ([Security model](docs/security-model.md#vault-change-requests-fingerprints-and-the-reuse-check)).
 - Slack: `cr.opened` lists the change, key names and operations only, never values: the fields *Vault*,
   *Cluster*, *Environment*, *Secret* and *Changes*, one line per key (`~ db_password`, `+ webhook_secret`,
   `− webhook_url`). Before, it carried a link only. The new event `cr.expiring` (warning tone) fires once, 12 hours
-  before a pending request expires, with the same fields without *Changes*
+  before a pending request expires (*Change request expires in N hours*, the hours left rounded up), with the
+  same fields without *Changes*
   ([Events](docs/findings-and-events.md#events-and-notifications)).
 
 ### Upgrade notes

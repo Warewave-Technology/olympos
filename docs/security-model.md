@@ -178,12 +178,17 @@ fingerprint of a secret, can confirm a guess of that secret: fingerprint the gue
 
 - **An approver can test guesses against a pending request.** Preflight returns the fingerprints of the
   caller's own draft, and someone who may decide a pending request sees that request's fingerprints, because
-  comparing them out of band is what they are for. Such a person can fingerprint guesses through preflight
-  (as a `vault-maker` on the vault) and compare them with the request's new values. Accepted: it is bounded by
-  the rate limit, and every call is an activity row with its key names.
-- **Activity rows written before v0.8 keep their fingerprints.** The `cr.opened` entries of earlier versions
-  recorded each new value's fingerprint, and the activity log is append-only, so they stay readable in the
-  activity log and can be compared with preflight output in the same way, within the same rate limit.
+  comparing them out of band is what they are for. Such a person can fingerprint guesses (as a `vault-maker`
+  on the vault) and compare them with the request's new values. Accepted, and bounded only partly: preflight
+  allows 30 guesses a minute and writes an activity row with the key names for each. `POST /change-requests`
+  is not rate-limited and also returns the maker's own fingerprints while the request is open, so beyond the
+  preflight limit every guess costs one visible change request: a row in the queue, a `cr.opened`
+  notification, the path's lock, and its activity entry.
+- **Activity rows written before v0.8 keep their fingerprints in the database.** The `cr.opened` entries of
+  earlier versions recorded each new value's fingerprint, and the activity log is append-only, so the rows
+  are not rewritten. The API never returns those fingerprints (`GET /activity` drops `items[].fingerprint`
+  from `cr.opened` rows) and its search (`q`) does not match them; only someone with direct database access
+  reads them.
 - **The rate limit is per process**, so its bound scales with the number of server replicas (above).
 
 ## Auditability

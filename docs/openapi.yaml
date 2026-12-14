@@ -1002,12 +1002,12 @@ paths:
           description: "Validation (FieldErrors): justification 10 to 2000 chars, managed KV v2 mount, key required (except destroy_history), value required for create/replace and forbidden for delete/destroy_history, versions for destroy_history only, all items on one mount and path (fields.items: a change request changes one secret path), destroy_history alone (fields.items: destroy_history must be the only item of its request). Or a refused check (ChangeRequestRefusal): no_eligible_approvers; production_confirmation_required (the environment is treated as production and production_confirmed is not true); reuse_not_acknowledged (keys; reuse_acknowledged is not true)."
           content: {application/json: {schema: {oneOf: [{$ref: "#/components/schemas/FieldErrors"}, {$ref: "#/components/schemas/ChangeRequestRefusal"}]}}}
         "503":
-          description: "vault_unreachable: the secret's KV metadata could not be read, so the base version cannot be checked; nothing was stored"
+          description: "vault_unreachable: the secret's KV metadata could not be read, so the base version cannot be checked; nothing was stored. Never for a destroy_history request, which reads no KV metadata."
           content: {application/json: {schema: {$ref: "#/components/schemas/ChangeRequestRefusal"}}}
   /change-requests/preflight:
     post:
       tags: [approvals]
-      summary: "vault-maker in scope. The checks of POST /change-requests, run on the same body (decoded and validated the same way) without sealing or storing anything: base_version, open_request, eligible_approvers, reuse, expiry. New values are read only to compute their HMAC fingerprints in memory and are zeroed afterwards. 30 calls a minute per principal, in memory and per server process. Every call writes an activity row cr.preflight (vault, mount, path, key names and operations, outcome ok/blocked/rate_limited, failed check ids), never a value or a fingerprint."
+      summary: "vault-maker in scope. The checks of POST /change-requests, run on the same body (decoded and validated the same way, except that the justification is not required and not checked: the review screen runs preflight before it is written) without sealing or storing anything: base_version, open_request, eligible_approvers, reuse, expiry. New values are read only to compute their HMAC fingerprints in memory and are zeroed afterwards. 30 calls a minute per principal, in memory and per server process. Every call that passes validation writes an activity row cr.preflight (vault, mount, path, key names and operations, outcome ok/blocked/rate_limited, failed check ids), never a value or a fingerprint; calls refused before (400, 403, 404, 409, 422) or failing (503, 500) write none."
       requestBody: {content: {application/json: {schema: {$ref: "#/components/schemas/ChangeRequestInput"}}}}
       responses:
         "200": {description: "The checks; ok is false when a blocking check failed (the answer is still 200)", content: {application/json: {schema: {$ref: "#/components/schemas/Preflight"}}}}
@@ -1015,13 +1015,13 @@ paths:
         "403": {description: Not vault-maker on the vault's cluster}
         "404": {description: Vault missing or outside scope}
         "409": {description: Vault not configured}
-        "422": {description: "Validation, as for POST /change-requests", content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
+        "422": {description: "Validation, as for POST /change-requests, without the justification", content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
         "429":
           description: "rate_limited: more than 30 calls a minute by this principal on this server process; Retry-After: 2"
           headers: {Retry-After: {schema: {type: integer}}}
           content: {application/json: {schema: {$ref: "#/components/schemas/ChangeRequestRefusal"}}}
         "503":
-          description: "vault_unreachable: the secret's KV metadata could not be read; no value was fingerprinted"
+          description: "vault_unreachable: the secret's KV metadata could not be read; no value was fingerprinted. Never for a destroy_history draft, which reads no KV metadata."
           content: {application/json: {schema: {$ref: "#/components/schemas/ChangeRequestRefusal"}}}
   /change-requests/{id}:
     parameters: [{$ref: "#/components/parameters/id"}]
@@ -1772,7 +1772,7 @@ paths:
         - {name: action, in: query, schema: {type: string}, description: "Prefix, e.g. backup. or cr."}
         - {name: object_type, in: query, schema: {type: string}}
         - {name: actor, in: query, schema: {type: string}}
-        - {name: q, in: query, schema: {type: string}}
+        - {name: q, in: query, schema: {type: string}, description: "Substring of the action, the object id or the details. cr.opened rows written before v0.8 carry items[].fingerprint in the database; it is neither returned nor matched."}
         - {name: since, in: query, schema: {type: string}, description: "Go duration, e.g. 24h, 168h"}
         - {name: before, in: query, schema: {type: string, format: date-time}, description: Cursor (at of last item)}
         - {name: limit, in: query, schema: {type: integer, default: 100}}
