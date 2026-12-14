@@ -197,7 +197,7 @@ func TestM15ReplicatedRestore(t *testing.T) {
 	t.Run("as-in-the-backup-refused-on-a-shared-keeper", func(t *testing.T) {
 		dropOn(t, nativeRestoreCH, "restore", nativeRestorePW)
 		refused(t, nativeRestoreCH, restoreIn(nativeRestoreTarget, "", "restore", nativeRestorePW),
-			`the Keeper path of database rdb, "`+rdbPath+`", exists on the target's Keeper`)
+			`the Keeper path of database "rdb", "`+rdbPath+`", exists on the target's Keeper`)
 		if n := chQuery(t, nativeRestoreCH, "restore", nativeRestorePW,
 			"SELECT count() FROM system.databases WHERE name IN ('rdb', 'rdbx') OR startsWith(name, '_olympos_restore_')"); n != "0" {
 			t.Errorf("the refused check created %s databases", n)
@@ -248,7 +248,7 @@ func TestM15ReplicatedRestore(t *testing.T) {
 			t.Fatalf("restore %s: %s (%s) %s", rq.ID, done.Status, done.Error, done.Result)
 		}
 
-		if got := q(t, rebuildA, "SELECT engine_full FROM system.databases WHERE name = 'rdb'"); got !=
+		if got := q(t, rebuildA, "SELECT engine_full FROM system.databases WHERE name = 'rdb' FORMAT TSVRaw"); got !=
 			"Replicated('"+rdbPath+"', '{shard}', '{replica}')" {
 			t.Errorf("rdb on rebuild-a: %q", got)
 		}
@@ -339,21 +339,34 @@ func TestM15ReplicatedRestore(t *testing.T) {
 		nextToSource(t, rq.ID)
 	})
 
-	// 6. A request opened before the forms: its options have no form (as
-	// v0.7.1 stored them), and it restores next to the source.
+	// 6. A request opened before the forms: its options have no form, as
+	// v0.7.1 stored them, and it restores next to the source. v0.7.1 refused
+	// a selected Replicated database, so such a request restores rdbx only.
 	t.Run("a-request-opened-before-the-forms", func(t *testing.T) {
 		admin, maker, checker := admin.in(t), maker.in(t), checker.in(t)
 		dropOn(t, nativeRestoreCH, "restore", nativeRestorePW)
-		rq := openRestore(t, maker, restoreIn(nativeRestoreTarget, "next_to_source", "restore", nativeRestorePW))
-		if n := olymposSQL(t, fmt.Sprintf(`UPDATE restore_requests SET options = options #- '{native,form}' #- '{native,replicated_databases}'
-			WHERE id = '%s' AND options->'native'->>'form' = 'next_to_source' RETURNING 1`, rq.ID)); n != "1" {
+		in := restoreIn(nativeRestoreTarget, "next_to_source", "restore", nativeRestorePW)
+		in["databases"] = []string{"rdbx"}
+		rq := openRestore(t, maker, in)
+		if n := olymposSQL(t, fmt.Sprintf(`WITH u AS (UPDATE restore_requests SET options = options #- '{native,form}'
+			WHERE id = '%s' AND options->'native'->>'form' = 'next_to_source' AND NOT options->'native' ? 'replicated_databases'
+			RETURNING 1) SELECT count(*) FROM u`, rq.ID)); n != "1" {
 			t.Fatalf("take the form out of request %s: %q", rq.ID, n)
 		}
 		approveRestore(t, maker, checker, rq.ID)
 		if done := waitNativeRestore(t, admin, rq.ID); done.Status != "succeeded" {
 			t.Fatalf("restore %s: %s (%s) %s", rq.ID, done.Status, done.Error, done.Result)
 		}
-		nextToSource(t, rq.ID)
+		dst := func(sql string) string { return chQuery(t, nativeRestoreCH, "restore", nativeRestorePW, sql) }
+		if got := dst("SELECT arrayStringConcat(arraySort(groupArray(concat(name, ':', engine))), ',') FROM system.databases WHERE name IN ('rdb', 'rdbx')"); got != "rdbx:Atomic" {
+			t.Errorf("databases on restore-native-ch: %q", got)
+		}
+		if got := dst("SELECT count(), sum(cityHash64(k, name)) FROM rdbx.items"); got != want["items"] {
+			t.Errorf("rdbx.items restored %q, the source %q", got, want["items"])
+		}
+		if n := dst("SELECT count() FROM system.tables WHERE database = 'rdbx' AND name = 'items_feed'"); n != "0" {
+			t.Error("the left-out URL table was created")
+		}
 	})
 
 	// 1, and 5 in a test. The job's restore test on the lab's runner (left

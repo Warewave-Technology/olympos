@@ -113,8 +113,13 @@ func chQueryOK(t *testing.T, deploy, user, password, sql string) (string, error)
 	t.Helper()
 	out, err := runOK(t, "kubectl", "-n", "lab", "exec", "deploy/"+deploy, "-c", "ch", "--", "clickhouse-client",
 		"--user", user, "--password", password, "--multiquery", "--query", sql)
-	return strings.TrimSpace(out), err
+	return strings.TrimSpace(klogLine.ReplaceAllString(out, "")), err
 }
+
+// klogLine is a line kubectl's own log adds to an exec's output (seen:
+// "E1215 00:04:28.689150   75371 websocket.go:297] Unknown stream id 1,
+// discarding message").
+var klogLine = regexp.MustCompile(`(?m)^[IWEF]\d{4} \d\d:\d\d:\d\d\.\d+ +\d+ [\w.-]+:\d+\] .*\n?`)
 
 func chQuery(t *testing.T, deploy, user, password, sql string) string {
 	t.Helper()
