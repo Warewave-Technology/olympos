@@ -297,3 +297,55 @@ func TestReplicatedCreateStripsUUID(t *testing.T) {
 		t.Fatalf("a UUID Olympos does not read: %v", err)
 	}
 }
+
+// A table of a Replicated database (docs/design/clickhouse-replicated-
+// databases.md): the backup holds its engine as it was written, with no
+// path (the database gives it the default), and SHOW CREATE shows the
+// filled-in {uuid} path. Next to the source, both get Olympos's path; as in
+// the backup, the path is read as it is ("" for the default).
+func TestRewriteReplicatedInReplicatedDatabase(t *testing.T) {
+	head := "CREATE TABLE db1.t1 UUID '" + rrUUID + "' (`id` UInt64, `ver` UInt32) ENGINE = "
+	for _, c := range []struct{ engine, want, path string }{
+		{"ReplicatedMergeTree ORDER BY id", "ReplicatedMergeTree(" + rrPath + ", '{replica}') ORDER BY id", ""},
+		{"ReplicatedMergeTree() ORDER BY id", "ReplicatedMergeTree(" + rrPath + ", '{replica}') ORDER BY id", ""},
+		{"ReplicatedReplacingMergeTree(ver) ORDER BY id", "ReplicatedReplacingMergeTree(" + rrPath + ", '{replica}', ver) ORDER BY id", ""},
+		{"ReplicatedSummingMergeTree((id, ver)) ORDER BY id", "ReplicatedSummingMergeTree(" + rrPath + ", '{replica}', (id, ver)) ORDER BY id", ""},
+		{"ReplicatedReplacingMergeTree('/clickhouse/tables/{uuid}/{shard}', '{replica}', ver) ORDER BY id",
+			"ReplicatedReplacingMergeTree(" + rrPath + ", '{replica}', ver) ORDER BY id", "/clickhouse/tables/{uuid}/{shard}"},
+		{"ReplicatedMergeTree('/t/{shard}/x', 'r') ORDER BY id", "ReplicatedMergeTree(" + rrPath + ", '{replica}') ORDER BY id", "/t/{shard}/x"},
+	} {
+		in := head + c.engine
+		got, err := replicatedCreateIn(in, rrRequest, "db1", "t1", true)
+		if want := "CREATE TABLE db1.t1 (`id` UInt64, `ver` UInt32) ENGINE = " + c.want; err != nil || got != want {
+			t.Errorf("replicatedCreateIn(%q)\n got %q, %v\nwant %q", c.engine, got, err, want)
+		}
+		if _, err := rewriteReplicatedEngineIn(in, rrRequest, "db1", "t1", true); err != nil {
+			t.Errorf("rewriteReplicatedEngineIn(%q): %v", c.engine, err)
+		}
+		if p, err := replicatedPathAsInBackup(in, "db1", "t1", true); err != nil || p != c.path {
+			t.Errorf("replicatedPathAsInBackup(%q) = %q, %v; want %q", c.engine, p, err, c.path)
+		}
+	}
+	// Outside a Replicated database, the same engines stay refused.
+	for _, e := range []string{"ReplicatedMergeTree ORDER BY id", "ReplicatedReplacingMergeTree(ver) ORDER BY id",
+		"ReplicatedMergeTree('/clickhouse/tables/{uuid}/{shard}', '{replica}') ORDER BY id"} {
+		if _, err := replicatedCreateIn(head+e, rrRequest, "db1", "t1", false); !errors.Is(err, errReplicatedEngine) {
+			t.Errorf("%q outside a Replicated database: %v", e, err)
+		}
+		if _, err := replicatedPathAsInBackup(head+e, "db1", "t1", false); !errors.Is(err, errReplicatedEngine) {
+			t.Errorf("replicatedPathAsInBackup(%q) outside a Replicated database: %v", e, err)
+		}
+	}
+	// In one, a named path must still be read exactly.
+	for e, why := range map[string]string{
+		"ReplicatedMergeTree('/p') ORDER BY id":                                  "no Keeper path or replica",
+		"ReplicatedMergeTree('/p' || 'x', 'r') ORDER BY id":                      "its Keeper path is not one plain string",
+		"ReplicatedMergeTree('/p', concat('r')) ORDER BY id":                     "its replica is not one plain string",
+		"ReplicatedMergeTree ORDER BY id AS SELECT 1":                            "a query after its engine",
+		"ReplicatedMergeTree ORDER BY id COMMENT ReplicatedMergeTree('/x', 'y')": "a second Replicated engine call",
+	} {
+		if _, err := replicatedCreateIn(head+e, rrRequest, "db1", "t1", true); !errors.Is(err, errReplicatedEngine) || !strings.Contains(err.Error(), why) {
+			t.Errorf("%q: %v, want %q", e, err, why)
+		}
+	}
+}

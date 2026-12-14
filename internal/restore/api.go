@@ -179,6 +179,10 @@ type evaluation struct {
 	// when its chain did not verify). Nothing of the parsed chain is kept:
 	// it lives only inside backup.CheckNativeRestore's slot.
 	nativeCheck *NativeCheck
+	// nativeForm is the native restore's form, the input's or as in the
+	// backup, and nativeLayout what its check decided of it.
+	nativeForm   backup.NativeForm
+	nativeLayout backup.NativeLayout
 	// user is the caller's principal: a user runs one native check at a
 	// time.
 	user string
@@ -297,6 +301,17 @@ func (a *API) evaluate(ctx context.Context, sub *authz.Subject, in *Input, open 
 	if in.Globals != nil && engine != "postgresql" {
 		fields["globals"] = "only for PostgreSQL"
 	}
+	switch {
+	case !in.NativeForm.Valid():
+		fields["native_form"] = "as_in_backup or next_to_source"
+	case in.NativeForm != "" && !ev.run.native:
+		fields["native_form"] = "only for a native ClickHouse backup"
+	case ev.run.native:
+		ev.nativeForm = in.NativeForm
+		if ev.nativeForm == "" {
+			ev.nativeForm = backup.NativeAsInBackup
+		}
+	}
 	if pem := in.TLSCAPEM; pem != "" {
 		if len(pem) > maxCAPEM {
 			fields["tls_ca_pem"] = "too long"
@@ -333,7 +348,7 @@ func (a *API) evaluate(ctx context.Context, sub *authz.Subject, in *Input, open 
 		ev.databases = dbs
 		// R50: a native request records what it leaves out, as checked.
 		if ev.run.native && ev.nativeCheck != nil && msg == "" {
-			ev.opts.Native = nativeOptions(dbs, ev.nativeCheck.Objects)
+			ev.opts.Native = nativeOptions(dbs, ev.nativeCheck.Objects, ev.nativeLayout)
 		}
 	}
 	if open {
@@ -378,6 +393,15 @@ func (a *API) evaluate(ctx context.Context, sub *authz.Subject, in *Input, open 
 			msg = prev + "; " + msg
 		}
 		fields["target_id"] = msg
+	}
+	if ev.opts.Native != nil && ev.opts.Native.Form.AsInBackup() {
+		msg, err := checkNativeAsInBackup(ctx, engine, ec, ev.databases, ev.nativeLayout, rep, a.InspectTimeout)
+		if err != nil {
+			msg = "the target's Keeper could not be checked: " + err.Error()
+		}
+		if msg != "" {
+			fields["native_form"] = tr.Scrub(msg)
+		}
 	}
 	ev.report = rep
 	ev.opts.ServerVersion = rep.ServerVersion
@@ -679,9 +703,12 @@ func (a *API) checkNative(ctx context.Context, in *Input, ev *evaluation, fields
 		notVerified(err)
 		return nil
 	}
-	nr, err := backup.CheckNativeRestore(ctx, a.DB, rd, ne, *a.Native, ev.src, in.Databases, ev.user, a.Log)
+	cfg := *a.Native
+	cfg.Form = ev.nativeForm
+	nr, err := backup.CheckNativeRestore(ctx, a.DB, rd, ne, cfg, ev.src, in.Databases, ev.user, a.Log)
 	if nr != nil {
-		ev.nativeCheck = &NativeCheck{Objects: nr.Objects}
+		ev.nativeCheck = &NativeCheck{Objects: nr.Objects, Form: ev.nativeForm, ReplicatedDatabases: nr.Layout.ReplicatedDatabases}
+		ev.nativeLayout = nr.Layout
 	}
 	switch {
 	case errors.Is(err, backup.ErrNativeChain), errors.Is(err, backup.ErrNativeCheckLimit):
@@ -753,6 +780,40 @@ type CheckResult struct {
 // left out (or none).
 type NativeCheck struct {
 	Objects []backup.NativeDecision `json:"objects"`
+	// Form is the restore's form, and ReplicatedDatabases the selected
+	// databases that are Replicated in the backup.
+	Form                backup.NativeForm `json:"form,omitempty"`
+	ReplicatedDatabases []string          `json:"replicated_databases,omitempty"`
+}
+
+// checkNativeAsInBackup is why the target cannot take a native restore as
+// in the backup ("": it can): a selected database exists there (the
+// restore creates every one), or a Keeper path the restore will use exists
+// on its Keeper (NativeKeeperChecker), which would join a live replica set.
+// It reads only.
+func checkNativeAsInBackup(ctx context.Context, engine string, ec backup.EngineContext, databases []string, lay backup.NativeLayout,
+	rep *TargetReport, timeout time.Duration) (string, error) {
+	var exist []string
+	for _, db := range databases {
+		if _, ok := rep.Existing[db]; ok {
+			exist = append(exist, db)
+		}
+	}
+	if len(exist) > 0 {
+		return fmt.Sprintf("restored as in the backup, every database is created by the restore, and %s already exist on the target: "+
+			"drop them, or restore next to the source", strings.Join(exist, ", ")), nil
+	}
+	insp, _ := InspectorFor(engine)
+	kc, ok := insp.(NativeKeeperChecker)
+	if !ok || len(lay.KeeperPaths) == 0 {
+		return "", nil
+	}
+	if timeout <= 0 {
+		timeout = 60 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return kc.CheckNativeKeeperPaths(ctx, ec, lay.KeeperPaths)
 }
 
 func (a *API) decodeInput(w http.ResponseWriter, r *http.Request) (*Input, bool) {

@@ -78,6 +78,52 @@ type NativeRestoreInput struct {
 	Bind func(ms []NativeChainManifest) (NativeObjectReader, error)
 	// Databases are the selected databases; empty selects every one.
 	Databases []string
+	// Form is how the restore lays out what it restores; "" is
+	// NativeNextToSource.
+	Form NativeForm
+}
+
+// NativeForm is how a native restore lays out what it restores
+// (docs/design/clickhouse-replicated-databases.md).
+type NativeForm string
+
+const (
+	// NativeNextToSource: every database is created Atomic and every
+	// Replicated table on Olympos's own Keeper path, so nothing is shared
+	// with a live source on the same Keeper. "" is this form.
+	NativeNextToSource NativeForm = "next_to_source"
+	// NativeAsInBackup: RESTORE creates every database and object as the
+	// backup has it, Keeper paths included, onto a target whose Keeper holds
+	// none of those paths (checked before the RESTORE). Restore tests always
+	// use it.
+	NativeAsInBackup NativeForm = "as_in_backup"
+)
+
+// Valid reports whether f is a form ("" included).
+func (f NativeForm) Valid() bool { return f == "" || f == NativeNextToSource || f == NativeAsInBackup }
+
+// AsInBackup reports whether f is NativeAsInBackup.
+func (f NativeForm) AsInBackup() bool { return f == NativeAsInBackup }
+
+// NativeKeeperPath is a Keeper path a restore as in the backup uses, as the
+// backup has it (macros unexpanded): a Replicated database's, or a
+// Replicated table's. Path "" is the target's default_replica_path (a
+// table whose engine names no path).
+type NativeKeeperPath struct {
+	Database string `json:"database"`
+	// Table is "" for the database's own path.
+	Table string `json:"table,omitempty"`
+	Path  string `json:"path"`
+}
+
+// NativeLayout is what the check decided about the restore's layout, and
+// what the restore follows: its form, the selected databases that are
+// Replicated in the backup, and in the form as in the backup every Keeper
+// path it will use.
+type NativeLayout struct {
+	Form                NativeForm         `json:"form,omitempty"`
+	ReplicatedDatabases []string           `json:"replicated_databases,omitempty"`
+	KeeperPaths         []NativeKeeperPath `json:"keeper_paths,omitempty"`
 }
 
 // NativeObjectReader returns an object of a verified chain whole, by
@@ -114,9 +160,10 @@ type NativeRestoreCheck struct {
 	Rows        map[string]uint64
 	Definitions map[string][]byte
 	// RefusedDatabases are the selected databases the restore cannot
-	// create, with the reason (R52: a native restore creates Atomic
-	// databases only): a request with one of them is refused.
+	// create, with the reason (R52): a request with one of them is refused.
 	RefusedDatabases map[string]string
+	// Layout is the restore's form and what follows from it.
+	Layout NativeLayout
 }
 
 var (
@@ -145,6 +192,9 @@ type NativeRestoreConfig struct {
 	// FirstRequest is how long a restore waits for the target's first
 	// request (NativeFirstRequest when 0).
 	FirstRequest time.Duration
+	// Form is the form of one restore, not a server setting: a caller sets
+	// it on its own copy of the configuration ("" is NativeNextToSource).
+	Form NativeForm
 }
 
 // NativeRestore is a native copy checked for a restore: the chain, read
@@ -239,7 +289,7 @@ func CheckNativeRestore(ctx context.Context, q store.Querier, r blob.Reader, eng
 	var out *NativeRestoreCheck
 	_, err := withNativeRestore(ctx, nativeAPICheckSlots, true, false, q, r, eng, cfg, src, databases, log, func(n *NativeRestore) error {
 		if n != nil {
-			out = &NativeRestoreCheck{Databases: n.Databases, Objects: n.Objects, RefusedDatabases: n.RefusedDatabases}
+			out = &NativeRestoreCheck{Databases: n.Databases, Objects: n.Objects, RefusedDatabases: n.RefusedDatabases, Layout: n.Layout}
 		}
 		return nil
 	})
@@ -363,7 +413,7 @@ func checkNativeChain(ctx context.Context, q store.Querier, r blob.Reader, eng N
 		return s.read, nil
 	}
 	check, err := eng.CheckNativeRestore(ctx, NativeRestoreInput{KV: cfg.KV, KeyName: cfg.ManifestKeyName, RunID: src.CopyRunID.String(),
-		SHA256: copies[len(copies)-1].sha256, Signed: signed, IngestURL: cfg.URL, Bind: bind, Databases: databases})
+		SHA256: copies[len(copies)-1].sha256, Signed: signed, IngestURL: cfg.URL, Bind: bind, Databases: databases, Form: cfg.Form})
 	var out *NativeRestore
 	if check != nil {
 		out = &NativeRestore{NativeRestoreCheck: *check, Runs: runs, r: r, log: log, eng: eng, databases: databases, ctx: ctx}
@@ -382,7 +432,7 @@ func checkNativeChain(ctx context.Context, q store.Querier, r blob.Reader, eng N
 		// What eng could list of a chain that did not verify: no
 		// manifests, no source.
 		if out != nil {
-			out.Manifests, out.DDL, out.Rows, out.Definitions, out.RefusedDatabases = nil, nil, nil, nil, nil
+			out.Manifests, out.DDL, out.Rows, out.Definitions, out.RefusedDatabases, out.Layout = nil, nil, nil, nil, nil, NativeLayout{}
 			if uerr := use(out); uerr != nil {
 				return uerr
 			}
@@ -512,6 +562,8 @@ type NativeRestoreRun struct {
 	DDL         map[string][]byte
 	Rows        map[string]uint64
 	Definitions map[string][]byte
+	// Layout is the check's (NativeRestoreCheck.Layout).
+	Layout NativeLayout
 	// Stop delivers why the restore's ingest session stopped (a source that
 	// failed, expiry): the restore is then ended on the target.
 	Stop <-chan string

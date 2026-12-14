@@ -283,14 +283,21 @@ func planDatabase1(md *Database, entries map[string]*zip.File, ts *targetState, 
 		}
 		p.exists = true
 	}
-	if why := databaseEngineProblem(md.Engine); why != "" {
+	// A Replicated database of the backup is restored into an Atomic one,
+	// each Replicated table on Olympos's Keeper path (buildTable): next to
+	// the source (docs/design/clickhouse-replicated-databases.md).
+	if why := databaseEngineProblem(md.Engine); why != "" && md.Engine != "Replicated" {
 		return p, why
+	}
+	switch {
+	case md.Engine == "Replicated":
+		p.notes = append(p.notes, md.Name+": restored as an Atomic database (the backup's was Replicated); its tables replicate under "+
+			"Olympos's Keeper path, not the source's")
+	case !p.exists && md.Engine != "Atomic":
+		p.notes = append(p.notes, md.Name+": created with the Atomic database engine (the backup's was "+md.Engine+")")
 	}
 	if !p.exists {
 		p.create = databaseSQL(md.Name)
-		if md.Engine != "Atomic" {
-			p.notes = append(p.notes, md.Name+": created with the Atomic database engine (the backup's was "+md.Engine+")")
-		}
 	}
 
 	names := map[string]string{} // name -> kind

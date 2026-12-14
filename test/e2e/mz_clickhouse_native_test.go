@@ -503,8 +503,11 @@ spec:
 	t.Cleanup(func() { dropTarget(t) })
 	target := restoreTargetID(t, admin, nativeRestoreCH)
 	restoreIn := func(r backup.Run, destID string) map[string]any {
+		// restore-native-ch shares native-ch's Keeper: the restore goes next to
+		// the source (docs/design/clickhouse-replicated-databases.md).
 		return map[string]any{"run_id": r.ID, "copy_destination_id": destID, "target_id": target, "databases": []string{"m10"},
 			"credential":    map[string]any{"source": "stored", "username": "restore", "password": nativeRestorePW},
+			"native_form":   "next_to_source",
 			"justification": "e2e: native-ch lost, restore into restore-native-ch (M10)"}
 	}
 	check := func(c *client, in map[string]any) nativeCheckResult {
@@ -512,6 +515,31 @@ spec:
 		c.must("POST", "/restores/check", in, &ck, 200)
 		return ck
 	}
+
+	// As in the backup (the default form), the restore would create
+	// m10.events_repl on its own Keeper path, which native-ch uses on the
+	// Keeper restore-native-ch shares: the check refuses it, naming the path,
+	// and nothing is written.
+	t.Run("as-in-the-backup-refused-on-a-shared-keeper", func(t *testing.T) {
+		maker := maker.in(t)
+		dropTarget(t)
+		in := restoreIn(full, azID)
+		delete(in, "native_form")
+		var ck nativeCheckResult
+		eventually(t, time.Minute, "restore-native-ch answers the check", func() (bool, string) {
+			ck = check(maker, in)
+			return ck.Fields["native_form"] != "", fmt.Sprintf("%v %s %v", ck.OK, ck.Error, ck.Fields)
+		})
+		if want := `the Keeper path of table m10.events_repl, "/clickhouse/tables/01/m10/events_repl", exists on the target's Keeper`; ck.OK || !strings.Contains(ck.Fields["native_form"], want) {
+			t.Fatalf("as in the backup on a shared Keeper: ok %v, native_form %q; want %q", ck.OK, ck.Fields["native_form"], want)
+		}
+		if n := dstQ(t, "SELECT count() FROM system.databases WHERE name = 'm10' OR startsWith(name, '_olympos_restore_')"); n != "0" {
+			t.Fatalf("the refused check created %s databases", n)
+		}
+		if r := sourceReplicas(t); r != "native-ch" {
+			t.Errorf("source replicas after the refused check: %q", r)
+		}
+	})
 
 	for _, tc := range []struct {
 		name   string

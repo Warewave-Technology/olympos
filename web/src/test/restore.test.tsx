@@ -274,6 +274,7 @@ describe('restore requests on Approvals', () => {
       'geo dictionaryLeft outIts ClickHouse source names a host',
     ]);
     expect(within(left).queryByRole('list', { name: 'Objects of default' })).toBeNull();
+    expect(screen.getByText('Laid out', { selector: 'dt' }).nextElementSibling).toHaveTextContent(/^As in the backup \(a rebuild\)$/);
     expect(left).toHaveTextContent("If the backup's check at start leaves out anything else, the restore does not start.");
     expect(screen.getByText('What a native restore creates')).toBeInTheDocument();
     expect(screen.queryByText('What a ClickHouse restore creates')).toBeNull();
