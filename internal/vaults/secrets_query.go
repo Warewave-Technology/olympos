@@ -22,6 +22,9 @@ var (
 	secretsPerPage  = map[int]bool{10: true, 25: true, 50: true, 100: true}
 )
 
+// maxSecretsPage bounds page so that the OFFSET stays sane.
+const maxSecretsPage = 100000
+
 // ParseSecretsQuery reads the list parameters. The map holds one message per
 // invalid parameter, keyed by the parameter name; it is empty when the query
 // is valid.
@@ -58,8 +61,8 @@ func ParseSecretsQuery(v url.Values) (SecretsQuery, map[string]string) {
 
 	if s := v.Get("page"); s != "" {
 		n, err := strconv.Atoi(s)
-		if err != nil || n < 1 {
-			errs["page"] = "must be a whole number, at least 1"
+		if err != nil || n < 1 || n > maxSecretsPage {
+			errs["page"] = "must be a whole number from 1 to 100000"
 		} else {
 			q.Page = n
 		}

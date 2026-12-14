@@ -45,6 +45,12 @@ func TestParseSecretsQuery(t *testing.T) {
 			}
 		}},
 		{name: "page 0 is rejected", query: "page=0", wantErr: "page"},
+		{name: "page above 100000 is rejected", query: "page=100001", wantErr: "page"},
+		{name: "page 100000 is accepted", query: "page=100000", check: func(t *testing.T, q vaults.SecretsQuery) {
+			if q.Page != 100000 {
+				t.Fatalf("Page = %d, want 100000", q.Page)
+			}
+		}},
 		{name: "changed_after date is UTC midnight", query: "changed_after=2026-12-01", check: func(t *testing.T, q vaults.SecretsQuery) {
 			if q.ChangedAfter == nil || !q.ChangedAfter.Equal(utc(2026, time.December, 1, 0, 0)) {
 				t.Fatalf("ChangedAfter = %v, want 2026-12-01T00:00:00Z", q.ChangedAfter)
