@@ -1,7 +1,7 @@
 # Rebuilding ClickHouse from a native backup, Replicated databases included
 
-Status: **proposed** (2026-12-14), revised after the owner set the goal. It awaits the owner's decisions at the end.
-Nothing is built yet.
+Status: **approved** by the owner on 2026-12-14, with the three decisions at the end. It was revised after
+the owner set the goal. Nothing is built yet.
 
 ## The goal
 
@@ -102,7 +102,33 @@ there is one:
 What a refusal tells the user: the target shares a Keeper with a system that still uses this path. Restore with
 form B, or onto a target with its own Keeper.
 
-The native allowlist and its leave-outs apply as today. If the restore fails, the databases it created stay, as
+The native allowlist and its leave-outs apply as today. A materialized view's inner table with a Replicated
+engine is no longer left out for its path in form A: its explicit path is among the paths checked, and a default
+`{uuid}` path is new.
+
+**How the restore works does not change.** ClickHouse runs the `RESTORE` and reads the backup with S3 calls
+from Olympos's ingest endpoint, with a read-only session. The endpoint serves only the objects the verified
+manifests list, checks each one's SHA-256 as it streams, and `allow_s3_native_copy = 0` stays. A restore test
+reads it through the runner. Only what Olympos does before and after the `RESTORE` depends on the form.
+
+**After the `RESTORE` (form A).** Steps 5 and 6 of a native restore ([restore.md](../restore.md)) compare every
+restored object with its approved definition, in `restoredMismatch` (`native_verify.go`), and drop what is not
+what was approved. In form A the approved definition is the backup's own text, because nothing is rewritten:
+
+- **Two differences are accepted, and nothing else.** ClickHouse shows a restored object
+  (`system.tables.create_table_query`) with a new `UUID`. For a table of a `Replicated` database it also shows
+  the engine arguments the database filled in: `'/clickhouse/tables/{uuid}/{shard}', '{replica}'` in front of the
+  engine's own arguments (spike 1). The comparison accepts these two differences. The engine, the columns,
+  every clause and the allowlist's verdict on the definition must be what was approved, as today.
+- **The paths are read again.** The `RESTORE` used Keeper paths, and they are listed again: `system.replicas`
+  for the tables, and the database's engine for a `Replicated` database. Each must be a path the check found
+  absent, or a `{uuid}` path of a new UUID. A restored Replicated table with the backup's UUID fails the restore.
+- **A drop is replicated DDL in a `Replicated` database.** Before it drops an object there (step 6), the restore
+  checks that the database's replica list in Keeper holds this server only. Otherwise it drops nothing, fails,
+  and names the database and its replicas: a drop there could reach another system.
+- The row counts and the rest of step 5 stay as they are.
+
+If the restore fails, the databases it created stay, as
 every restore leaves them today ([restore.md](../restore.md)). The page says to drop them with
 `DROP DATABASE <db> SYNC`, which takes the target out of its replica sets.
 
@@ -176,6 +202,8 @@ The review should cover:
 
 - **Unit:**
   - the database definition parser;
+  - form A's comparison after the `RESTORE` (a new UUID and the filled-in default path accepted, any other
+    difference refused), the paths read again, and the replica-list check before a drop;
   - the Keeper path expansion and its refusals (auxiliary Keeper, unknown macro, expression);
   - form A's checks;
   - `rewriteReplicated`'s new forms for every Replicated engine of the allowlist;
@@ -190,7 +218,7 @@ The review should cover:
   - a second empty ClickHouse server with its own Keeper takes a form A restore, and a third joins its
     `Replicated` database, to check the rest of the cluster as the docs describe it.
 
-## Decisions for the owner
+## Decisions (the owner, 2026-12-14)
 
 1. **The two forms**, with *as in the backup* (A) as the default for a request when its check passes, and always
    for a test.
