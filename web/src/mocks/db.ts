@@ -677,6 +677,7 @@ export const catalog: Routes['catalog'] = [
   { event_type: 'backup.missed', description: 'A scheduled run did not start', opt_in: false },
   { event_type: 'backup.succeeded', description: 'A backup run succeeded (noisy)', opt_in: true },
   { event_type: 'cr.opened', description: 'A change request waits for approval (link only)', opt_in: false },
+  { event_type: 'cr.expiring', description: 'A change request expires in 12 hours without a decision.', opt_in: false },
   { event_type: 'cr.approved', description: 'A change request was approved and applied', opt_in: false },
   { event_type: 'cr.rejected', description: 'A change request was rejected', opt_in: false },
   { event_type: 'cr.expired', description: 'A change request expired without a decision', opt_in: false },

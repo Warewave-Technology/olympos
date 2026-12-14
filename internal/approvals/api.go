@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/Warewave-Technology/olympos/internal/activity"
 	"github.com/Warewave-Technology/olympos/internal/authz"
+	"github.com/Warewave-Technology/olympos/internal/environment"
 	"github.com/Warewave-Technology/olympos/internal/httpx"
 	"github.com/Warewave-Technology/olympos/internal/notify"
 	"github.com/Warewave-Technology/olympos/internal/secrets"
@@ -429,9 +431,11 @@ func (a *API) create(w http.ResponseWriter, r *http.Request) {
 			map[string]any{"vault_id": v.ID, "vault": v.Name, "items": ops}); err != nil {
 			return err
 		}
-		// Slack gets a link only (§11.4): no values, no buttons.
+		// Slack gets key names and operations, never values or fingerprints.
+		fields := requestFields(v, pf.Environment, mount, secretPath)
+		fields["Changes"] = changeLines(items)
 		return notify.Emit(ctx, tx, notify.Event{Type: notify.CROpened, Key: notify.CROpened + ":" + crID.String(),
-			Title: "Change request waiting for approval", Link: Link(crID)})
+			Title: "Change request waiting for approval", Link: Link(crID), Fields: fields})
 	})
 	if isPathLocked(err) {
 		// Lost the race against a concurrent create: the index is the lock.
@@ -1152,6 +1156,102 @@ func (a *API) ExpireDue(ctx context.Context) (int, error) {
 	})
 	if n > 0 {
 		a.Log.Info("change requests expired", "count", n)
+	}
+	return n, err
+}
+
+// requestFields are the fields shared by cr.opened and cr.expiring: where the
+// change lands, never what it contains.
+func requestFields(v VaultInfo, env environment.Environment, mount, path string) map[string]string {
+	f := map[string]string{"Vault": v.Name, "Cluster": v.ClusterName, "Environment": env.Label}
+	if path != "" {
+		f["Secret"] = mount + path
+	}
+	for k, val := range f {
+		if val == "" {
+			delete(f, k)
+		}
+	}
+	return f
+}
+
+// changeLines is one line per item: ~ key (replace), + key (create),
+// U+2212 key (delete), destroy versions 1, 2. Key names and operations only.
+func changeLines(items []Item) string {
+	lines := make([]string, 0, len(items))
+	for _, it := range items {
+		switch it.Op {
+		case OpReplace:
+			lines = append(lines, "~ "+it.Key)
+		case OpCreate:
+			lines = append(lines, "+ "+it.Key)
+		case OpDelete:
+			lines = append(lines, "\u2212 "+it.Key)
+		case OpDestroyHistory:
+			vs := make([]string, len(it.Versions))
+			for i, n := range it.Versions {
+				vs[i] = strconv.Itoa(n)
+			}
+			lines = append(lines, "destroy versions "+strings.Join(vs, ", "))
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// expiringLead is how long before expires_at cr.expiring fires.
+const expiringLead = 12 * time.Hour
+
+// NotifyExpiring emits cr.expiring once for each pending request that expires
+// within 12 hours (job, every minute on the leader). Returns how many.
+func (a *API) NotifyExpiring(ctx context.Context) (int, error) {
+	n := 0
+	err := store.Tx(ctx, a.DB, func(tx pgx.Tx) error {
+		type due struct {
+			id      uuid.UUID
+			vaultID uuid.UUID
+			mount   string
+			path    string
+		}
+		rows, err := tx.Query(ctx, `SELECT id, vault_id, COALESCE(mount, ''), COALESCE(path, '') FROM change_requests
+			WHERE status = 'pending' AND expiring_notified_at IS NULL AND expires_at - make_interval(secs => $2) <= $1
+			ORDER BY expires_at LIMIT 200 FOR UPDATE SKIP LOCKED`, a.now(), expiringLead.Seconds())
+		if err != nil {
+			return err
+		}
+		var list []due
+		for rows.Next() {
+			var d due
+			if err := rows.Scan(&d.id, &d.vaultID, &d.mount, &d.path); err != nil {
+				rows.Close()
+				return err
+			}
+			list = append(list, d)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, d := range list {
+			v, err := LoadVault(ctx, tx, d.vaultID)
+			if errors.Is(err, store.ErrNotFound) {
+				v = VaultInfo{ID: d.vaultID}
+			} else if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `UPDATE change_requests SET expiring_notified_at = $2 WHERE id = $1`, d.id, a.now()); err != nil {
+				return err
+			}
+			if err := notify.Emit(ctx, tx, notify.Event{Type: notify.CRExpiring, Key: notify.CRExpiring + ":" + d.id.String(),
+				Title: "Change request expires in 12 hours", Link: Link(d.id),
+				Fields: requestFields(v, environment.Classify(v.Labels), d.mount, d.path)}); err != nil {
+				return err
+			}
+			n++
+		}
+		return nil
+	})
+	if n > 0 {
+		a.Log.Info("change requests expiring", "count", n)
 	}
 	return n, err
 }

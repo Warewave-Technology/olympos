@@ -24,6 +24,7 @@ var tones = map[string]Tone{
 	BackupUnlocked:  ToneWarning,
 
 	CROpened:   ToneInfo,
+	CRExpiring: ToneWarning,
 	CRApproved: ToneInfo,
 	CRRejected: ToneInfo,
 	CRExpired:  ToneWarning,

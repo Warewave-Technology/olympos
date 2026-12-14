@@ -20,6 +20,7 @@ const (
 	BackupSucceeded     = "backup.succeeded"
 	BackupUnlocked      = "backup.unlocked"
 	CROpened            = "cr.opened"
+	CRExpiring          = "cr.expiring"
 	CRApproved          = "cr.approved"
 	CRRejected          = "cr.rejected"
 	CRExpired           = "cr.expired"
@@ -119,7 +120,7 @@ const (
 // Catalog lists every event type, in display order. backup.succeeded and
 // restore_test.succeeded are opt-in: they have no default route.
 var Catalog = []string{
-	BackupFailed, BackupPartial, BackupMissed, BackupSucceeded, BackupUnlocked, CROpened, CRApproved, CRRejected, CRExpired, CRFailed,
+	BackupFailed, BackupPartial, BackupMissed, BackupSucceeded, BackupUnlocked, CROpened, CRExpiring, CRApproved, CRRejected, CRExpired, CRFailed,
 	RestoreRequested, RestoreApproved, RestoreRejected, RestoreStarted, RestoreSucceeded, RestoreFailed, RestoreBreakGlass,
 	VaultUnmanagedWrite, AuditNewFindings, VulnCritical, SensitiveDataFound, SecretFindings, AgentOffline, AgentOnline, AgentFlapping, GrantChanged, GrantStale, SASExpiring,
 	SyntheticFailing, SyntheticCritical, SyntheticRecovered, ProbeOffline, ProbeOnline, SyntheticCredentialExpiring,

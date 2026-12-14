@@ -331,19 +331,19 @@ func TestApproveAppliesAndScrubs(t *testing.T) {
 	}
 	// Activity + outbox.
 	var acts, opened int
-	var openedPayload []byte
+	var openedPayload string
 	_ = e.DB.QueryRow(context.Background(), `SELECT count(*) FROM activity_log WHERE object_id = $1 AND action IN ('cr.opened','cr.approved','cr.applied')`, cr.ID.String()).Scan(&acts)
 	if acts != 3 {
 		t.Fatalf("activity rows: %d", acts)
 	}
-	_ = e.DB.QueryRow(context.Background(), `SELECT count(*), max(payload::text)::bytea FROM outbox WHERE event_type = 'cr.opened'`).Scan(&opened, &openedPayload)
+	_ = e.DB.QueryRow(context.Background(), `SELECT count(*), max(payload::text) FROM outbox WHERE event_type = 'cr.opened'`).Scan(&opened, &openedPayload)
 	if opened != 1 {
 		t.Fatalf("cr.opened events: %d", opened)
 	}
 	var p map[string]any
-	_ = json.Unmarshal(openedPayload, &p)
-	if p["link"] != approvals.Link(cr.ID) || p["fields"] != nil {
-		t.Fatalf("cr.opened must carry a link only: %v", p)
+	_ = json.Unmarshal([]byte(openedPayload), &p)
+	if p["link"] != approvals.Link(cr.ID) || p["fields"] == nil {
+		t.Fatalf("cr.opened must carry a link and the key changes (values are asserted absent below): %v", p)
 	}
 	e.assertNoCanary()
 }
@@ -1143,4 +1143,87 @@ func TestFingerprintsOnlyToPartiesWhileOpen(t *testing.T) {
 	if strings.Contains(details, "hm:") || strings.Contains(details, "fingerprint") {
 		t.Fatalf("cr.opened carries a fingerprint: %s", details)
 	}
+}
+
+// ---------------------------------------------------------------- notifications
+
+func (e *env) outboxFields(eventType string) map[string]string {
+	e.T.Helper()
+	var payload []byte
+	if err := e.DB.QueryRow(context.Background(), `SELECT payload FROM outbox WHERE event_type = $1`, eventType).Scan(&payload); err != nil {
+		e.T.Fatal(err)
+	}
+	var body struct {
+		Fields map[string]string `json:"fields"`
+	}
+	if err := json.Unmarshal(payload, &body); err != nil {
+		e.T.Fatal(err)
+	}
+	return body.Fields
+}
+
+func TestOpenedEventFields(t *testing.T) {
+	e := newEnv(t)
+	maker := e.Login(e.Principal("ada", "Member", "vault-maker"))
+	cr := e.open(maker, e.prod)
+	f := e.outboxFields("cr.opened")
+	if f["Changes"] != "~ PASSWORD\n+ API_KEY\n− OLD" || f["Environment"] != "Production" || f["Secret"] != "secret/app/db" ||
+		f["Vault"] != "vault/vault" || f["Cluster"] != "prod-1" {
+		t.Fatalf("fields: %q", f)
+	}
+	var raw string
+	if err := e.DB.QueryRow(context.Background(), `SELECT payload::text FROM outbox WHERE event_type = 'cr.opened'`).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var fp string
+	if err := e.DB.QueryRow(context.Background(), `SELECT hmac_fingerprint FROM change_items WHERE cr_id = $1 AND key = 'PASSWORD'`, cr.ID).Scan(&fp); err != nil || fp == "" {
+		t.Fatalf("fingerprint: %q %v", fp, err)
+	}
+	if strings.Contains(raw, canaryA) || strings.Contains(raw, canaryB) || strings.Contains(raw, fp) || strings.Contains(raw, "hm:") {
+		t.Fatalf("value or fingerprint in the event: %s", raw)
+	}
+}
+
+func TestDestroyEventLine(t *testing.T) {
+	e := newEnv(t)
+	maker := e.Login(e.Principal("ada", "Member", "vault-maker"))
+	if code := e.post(maker, e.prod, []map[string]any{{"mount": "secret/", "path": "app/db", "op": "destroy_history", "versions": []int{1, 2}}}, nil); code != http.StatusCreated {
+		t.Fatalf("create: %d %s", code, e.bodies[len(e.bodies)-1])
+	}
+	if got := e.outboxFields("cr.opened")["Changes"]; got != "destroy versions 1, 2" {
+		t.Fatalf("changes: %q", got)
+	}
+}
+
+func TestExpiringOnce(t *testing.T) {
+	e := newEnv(t)
+	maker := e.Login(e.Principal("ada", "Member", "vault-maker"))
+	cr := e.open(maker, e.prod)
+	var expires time.Time
+	if err := e.DB.QueryRow(context.Background(), `SELECT expires_at FROM change_requests WHERE id = $1`, cr.ID).Scan(&expires); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	e.now = expires.Add(-13 * time.Hour)
+	if n, err := e.api.NotifyExpiring(ctx); err != nil || n != 0 {
+		t.Fatalf("13 h before: %d %v", n, err)
+	}
+	e.now = expires.Add(-11 * time.Hour)
+	if n, err := e.api.NotifyExpiring(ctx); err != nil || n != 1 {
+		t.Fatalf("11 h before: %d %v", n, err)
+	}
+	if n, err := e.api.NotifyExpiring(ctx); err != nil || n != 0 {
+		t.Fatalf("second call: %d %v", n, err)
+	}
+	if e.outboxCount("cr.expiring") != 1 {
+		t.Fatal("cr.expiring event count")
+	}
+	f := e.outboxFields("cr.expiring")
+	if f["Vault"] != "vault/vault" || f["Environment"] != "Production" || f["Secret"] != "secret/app/db" || f["Cluster"] != "prod-1" {
+		t.Fatalf("fields: %q", f)
+	}
+	if _, ok := f["Changes"]; ok {
+		t.Fatal("cr.expiring carries no Changes")
+	}
+	e.assertNoCanary()
 }

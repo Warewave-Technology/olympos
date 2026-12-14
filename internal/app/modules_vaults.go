@@ -35,6 +35,9 @@ func init() {
 			if _, err := cr.ExpireDue(ctx); err != nil {
 				return err
 			}
+			if _, err := cr.NotifyExpiring(ctx); err != nil {
+				return err
+			}
 			_, err := cr.ReconcileApplying(ctx)
 			return err
 		}
