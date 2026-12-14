@@ -126,9 +126,10 @@ describe('POST /change-requests/preflight', () => {
     const p = res.body as Preflight;
     const reuse = p.checks.find((c) => c.id === 'reuse')!;
     expect(reuse.ok).toBe(false);
-    expect(reuse.blocking).toBeFalsy();
+    expect(reuse.blocking).toBe(false);
     expect(reuse.message).toContain('GHCR_TOKEN');
     expect(p.items[0].reused).toBe(true);
+    expect(p.checks.at(-1)).toMatchObject({ id: 'expiry', blocking: false });
     expect(p.ok).toBe(true);
   });
 
@@ -189,8 +190,15 @@ describe('POST /change-requests refusals', () => {
     expect((res.body as { changed_by: string }).changed_by).toBeTruthy();
   });
 
-  it('a cluster nobody can approve on is 422 no_eligible_approvers', async () => {
+  it('the No env vault has approvers, so production confirmation can be exercised there', async () => {
     const v = byEnv('No env');
+    const s = db.secrets[v.id][0];
+    const res = await call('POST', '/change-requests', {}, draft(v, { items: [{ mount: s.mount, path: s.path, key: 'NEW_KEY', op: 'create', value: 'x', base_version: s.current_version }] }));
+    expect(res.body).toMatchObject({ code: 'production_confirmation_required' });
+  });
+
+  it('a vault nobody can approve on is 422 no_eligible_approvers', async () => {
+    const v = db.noApproversVault;
     const s = db.secrets[v.id][0];
     const res = await call('POST', '/change-requests', {}, draft(v, { production_confirmed: true, items: [{ mount: s.mount, path: s.path, key: 'NEW_KEY', op: 'create', value: 'x', base_version: s.current_version }] }));
     expect(res.status).toBe(422);
@@ -203,7 +211,11 @@ describe('POST /change-requests refusals', () => {
     const res = await call('POST', '/change-requests', {}, body);
     expect(res.status).toBe(422);
     expect(res.body).toMatchObject({ code: 'reuse_not_acknowledged', keys: ['GHCR_TOKEN'] });
-    expect((await call('POST', '/change-requests', {}, { ...body, reuse_acknowledged: true })).status).toBe(201);
+    const done = await call('POST', '/change-requests', {}, { ...body, reuse_acknowledged: true });
+    expect(done.status).toBe(201);
+    expect((done.body as ChangeRequest).id).toBeTruthy();
+    const warned = db.changeRequests.find((c) => c.id === (done.body as ChangeRequest).id)!;
+    expect(warned.reuse_warnings).toEqual([{ key: 'GHCR_TOKEN', version: 2 }]);
   });
 });
 

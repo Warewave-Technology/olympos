@@ -1146,9 +1146,12 @@ for (const v of vaults) for (const s of secrets[v.id] ?? []) s.environment = v.e
 // Mock only: the values the signed-in maker already wrote on a key, as fingerprints (the server keeps those of applied
 // requests). Typing REUSED_VALUE on kv/platform/ci GHCR_TOKEN of the first vault fails the reuse check.
 export const REUSED_VALUE = 'old-ghcr-token-2025';
-export const ownFingerprints: Record<string, string[]> = {
-  [`${vaults[0].id}|kv/|platform/ci|GHCR_TOKEN`]: [fingerprint(REUSED_VALUE)],
+export const ownFingerprints: Record<string, { fingerprint: string; version: number }[]> = {
+  // the value is the one version 2 of platform/ci held
+  [`${vaults[0].id}|kv/|platform/ci|GHCR_TOKEN`]: [{ fingerprint: fingerprint(REUSED_VALUE), version: 2 }],
 };
+/** Mock only: this vault has nobody who could approve (no_eligible_approvers). */
+export const noApproversVault = vaults.find((v) => v.target.cluster_name === 'aks-sea-apac' && v.target.service === 'openbao')!;
 
 export function summaries(vaultId: string): SecretSummary[] {
   return (secrets[vaultId] ?? []).map((s) => ({ mount: s.mount, path: s.path, keys: s.keys.length, current_version: s.current_version, updated_time: s.updated_time, managed: s.managed }));

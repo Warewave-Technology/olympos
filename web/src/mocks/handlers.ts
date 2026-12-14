@@ -1407,7 +1407,7 @@ const routes: [string, string, Handler][] = [
         environment: pre.environment,
         production_confirmed: pre.environment.treated_as_production,
         // for the deciders: new values equal to a value applied on the same key before
-        reuse_warnings: pre.items.filter((i) => i.reused).map((i) => ({ key: i.key, version: base.current_version ?? 0 })),
+        reuse_warnings: pre.items.filter((i) => i.reused).map((i) => ({ key: i.key, version: d.reuseVersions[i.key] ?? 0 })),
         // Values are reduced to a fingerprint immediately and never stored by the mock.
         items: b.items.map((it) => ({
           id: db.uuid(),
@@ -1836,9 +1836,9 @@ function secretsPage(vaultId: string, q: URLSearchParams): MockRes {
 }
 
 const APPROVER_PEOPLE = [db.people.mert, db.people.selin];
-/** Who could approve a request on this vault: nobody where the cluster has no env label (to try no_eligible_approvers). */
+/** Who could approve a request on this vault: two people, nobody on db.noApproversVault (to try no_eligible_approvers). */
 function eligibleApprovers(v: Vault) {
-  if (v.environment.label === 'No env') return [];
+  if (v.id === db.noApproversVault.id) return [];
   return APPROVER_PEOPLE.map((p) => ({ id: p.id, name: p.display_name })).sort((a, b) => a.name.localeCompare(b.name));
 }
 const refusal = (status: number, code: ChangeRequestRefusal['code'], error: string, extra: Partial<ChangeRequestRefusal> = {}): MockRes => ({
@@ -1847,7 +1847,7 @@ const refusal = (status: number, code: ChangeRequestRefusal['code'], error: stri
 });
 
 /** Validates a create or preflight body, then runs the checks (the same ones, nothing stored). */
-function draftOf(b: ChangeRequestInput, create: boolean): { res: MockRes } | { v: Vault; pre: Preflight } {
+function draftOf(b: ChangeRequestInput, create: boolean): { res: MockRes } | { v: Vault; pre: Preflight; reuseVersions: Record<string, number> } {
   if (!perms().vault_make) return { res: forbidden() };
   const v = db.vaults.find((x) => x.id === b?.vault_id);
   if (!v) return { res: notFound() };
@@ -1887,19 +1887,22 @@ function draftOf(b: ChangeRequestInput, create: boolean): { res: MockRes } | { v
     message: approvers.length === 0 ? "Nobody else can approve this request. An admin can grant vault-approver on this vault's cluster." : approvers.length === 1 ? '1 person can approve' : `${approvers.length} people can approve`,
   });
 
+  const reuseVersions: Record<string, number> = {};
   const items = its.map((i) => {
     const fp = i.value && (i.op === 'create' || i.op === 'replace') ? fingerprint(i.value) : '';
-    const reused = !!fp && (db.ownFingerprints[`${v.id}|${mount}|${path}|${i.key}`] ?? []).includes(fp);
+    const hit = fp ? (db.ownFingerprints[`${v.id}|${mount}|${path}|${i.key}`] ?? []).find((o) => o.fingerprint === fp) : undefined;
+    const reused = !!hit;
+    if (hit) reuseVersions[i.key ?? ''] = hit.version;
     return { key: i.key ?? '', op: i.op, fingerprint: fp, reused };
   });
   const reusedKeys = items.filter((i) => i.reused).map((i) => i.key);
-  checks.push(reusedKeys.length ? { id: 'reuse', ok: false, message: `The new value of ${reusedKeys.join(', ')} is a value you wrote here before` } : { id: 'reuse', ok: true, message: 'New values are not old ones' });
+  checks.push(reusedKeys.length ? { id: 'reuse', ok: false, blocking: false, message: `The new value of ${reusedKeys.join(', ')} is a value you wrote here before` } : { id: 'reuse', ok: true, blocking: false, message: 'New values are not old ones' });
 
   const expiresAt = new Date(Date.now() + 72 * 3600_000);
-  checks.push({ id: 'expiry', ok: true, message: `Expires at ${expiresAt.toISOString().slice(0, 16).replace('T', ' ')} UTC if nobody decides` });
+  checks.push({ id: 'expiry', ok: true, blocking: false, message: `Expires at ${expiresAt.toISOString().slice(0, 16).replace('T', ' ')} UTC if nobody decides` });
 
   const pre: Preflight = { ok: checks.every((c) => !c.blocking || c.ok), environment: v.environment, expires_at: expiresAt.toISOString(), checks, items, eligible_approvers: approvers };
-  return { v, pre };
+  return { v, pre, reuseVersions };
 }
 
 /** detail: GET /change-requests/:id, which alone carries reuse_warnings, and only for someone who may decide the request. */
