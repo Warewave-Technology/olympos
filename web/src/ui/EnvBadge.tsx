@@ -7,10 +7,15 @@ import { Badge, type Tone } from './kit';
  */
 export function EnvBadge({ environment }: { environment: Environment }) {
   const noEnv = environment.label === 'No env';
-  const tone: Tone = environment.label === 'Production' || noEnv ? 'crit' : environment.label === 'Staging' ? 'warn' : 'info';
   return (
-    <Badge tone={tone} title={noEnv ? 'No env label: treated as production' : undefined}>
+    <Badge tone={envTone(environment)} title={noEnv ? 'No env label: treated as production' : undefined}>
       {environment.label}
     </Badge>
   );
+}
+
+/** The tone of an environment: crit for Production and No env, warn for Staging, info for any other. */
+export function envTone(environment: Environment): Tone {
+  const l = environment.label;
+  return l === 'Production' || l === 'No env' ? 'crit' : l === 'Staging' ? 'warn' : 'info';
 }

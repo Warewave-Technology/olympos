@@ -1,9 +1,10 @@
 // One secret (docs/design/vaults-v2-secret.html): Vaults / cluster › ns › vault / path, the path with its environment
 // and provider, who wrote the current version, and the one edit button, Change this secret, which an open request
 // disables. Below it the keys and the versions of GET /vaults/{id}/secrets/{path}. Values are never shown.
-// The step (view or the draft) is React state only, never in the URL.
-import { useState, type ReactNode } from 'react';
-import { Link } from '@tanstack/react-router';
+// The step (view, the draft, review) and the draft's rows are React state only, never in the URL: the rows hold the
+// new values, so they stay here, above the steps, and going back from review keeps them.
+import { useEffect, useState, type ReactNode } from 'react';
+import { Link, useNavigate } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
 import { ApiError, api } from '../../api/client';
 import type { SecretDetail, Vault } from '../../api/types';
@@ -16,8 +17,11 @@ import { SpaLink } from '../../ui/SpaLink';
 import { crLabel } from '../../ui/status';
 import { writerLabel } from '../../ui/writer';
 import { DestroyVersionsDialog } from '../VaultDialogs';
+import { holdsValue, type DraftRow } from './draft';
+import { DraftEditor } from './DraftEditor';
 import { KeysTable } from './KeysTable';
 import { requestHref, useVaultRequests } from './RequestsTab';
+import { useDraftGuards } from './useDraftGuards';
 import { IndexedNote, ProviderBadge, vaultKey, vaultWhere } from './VaultPage';
 import { VersionsTable } from './VersionsTable';
 
@@ -64,7 +68,8 @@ export function SecretPage() {
 
 function Secret({ vault, mount, path }: { vault: Vault; mount: string; path: string }) {
   const canMake = useCan('vault_make');
-  const [step, setStep] = useState<'view' | 'edit'>('view');
+  const [step, setStep] = useState<Step>('view');
+  const [rows, setRows] = useState<DraftRow[]>([]);
   const [destroying, setDestroying] = useState(false);
   const q = useQuery({
     queryKey: secretKey(vault.id, mount, path),
@@ -74,6 +79,11 @@ function Secret({ vault, mount, path }: { vault: Vault; mount: string; path: str
   const requests = useVaultRequests(vault.id).data?.items;
   const requestName = (id: string) => crLabel(requests?.find((c) => c.id === id) ?? { id });
   const full = `${mount}${path}`;
+  useDraftGuards(holdsValue(rows), full);
+  const discard = () => {
+    setRows([]);
+    setStep('view');
+  };
 
   if (q.isPending)
     return (
@@ -109,6 +119,21 @@ function Secret({ vault, mount, path }: { vault: Vault; mount: string; path: str
     </SpaLink>
   ) : null;
 
+  if (step === 'edit')
+    return (
+      <>
+        <SecretHead vault={vault} title={full} environment={<EnvBadge environment={s.environment} />} />
+        <DraftEditor vault={vault} environment={s.environment} mount={mount} path={path} base={s.current_version} keys={s.keys} rows={rows} setRows={setRows} onDiscard={discard} onReview={() => setStep('review')} />
+      </>
+    );
+  if (step === 'review')
+    return (
+      <>
+        <SecretHead vault={vault} title={full} environment={<EnvBadge environment={s.environment} />} />
+        <ReviewPlaceholder onBack={() => setStep('edit')} />
+      </>
+    );
+
   return (
     <>
       <SecretHead vault={vault} title={full} environment={<EnvBadge environment={s.environment} />} />
@@ -139,50 +164,101 @@ function Secret({ vault, mount, path }: { vault: Vault; mount: string; path: str
           <div className="inline">
             {lock}
             {canMake && (
-              <button type="button" className="btn pri" disabled={!!locked || step === 'edit'} onClick={() => setStep('edit')}>
+              <button type="button" className="btn pri" disabled={!!locked} onClick={() => setStep('edit')}>
                 Change this secret
               </button>
             )}
           </div>
         )}
       </div>
-      {step === 'edit' ? (
-        // Task 6 replaces this with the draft.
-        <section className="card" data-testid="draft-placeholder">
-          <EmptyState title="Draft">The draft of this secret opens here.</EmptyState>
-        </section>
-      ) : (
-        <>
-          <KeysTable secret={s} requestName={requestName} />
-          <VersionsTable
-            versions={s.versions}
-            current={s.current_version}
-            requestName={requestName}
-            action={
-              canMake && (
-                <button type="button" className="btn sm danger" disabled={!!locked} title={locked ? `${requestName(locked)} is waiting for approval` : undefined} onClick={() => setDestroying(true)}>
-                  Destroy old versions…
-                </button>
-              )
-            }
-          />
-        </>
-      )}
+      <KeysTable secret={s} requestName={requestName} />
+      <VersionsTable
+        versions={s.versions}
+        current={s.current_version}
+        requestName={requestName}
+        action={
+          canMake && (
+            <button type="button" className="btn sm danger" disabled={!!locked} title={locked ? `${requestName(locked)} is waiting for approval` : undefined} onClick={() => setDestroying(true)}>
+              Destroy old versions…
+            </button>
+          )
+        }
+      />
       {destroying && <DestroyVersionsDialog open onClose={() => setDestroying(false)} vault={vault} secret={s} />}
     </>
   );
 }
 
-/** mount + new=1: the header of a new secret; the draft (Task 6) opens below it. */
+/**
+ * mount + new=1: the draft of a new secret, for vault-makers only. It starts with no keys and base version 0; the
+ * maker types the path in the target strip. Discard clears the draft and goes back to the vault.
+ */
 function NewSecret({ vault, mount }: { vault: Vault; mount: string }) {
+  const canMake = useCan('vault_make');
+  const navigate = useNavigate();
+  const [path, setPath] = useState('');
+  const [rows, setRows] = useState<DraftRow[]>([]);
+  const [step, setStep] = useState<Step>('edit');
+  const [left, setLeft] = useState(false);
+  useDraftGuards(holdsValue(rows), `${mount}${path.trim()}`);
+  // navigate once the cleared draft has rendered, so the leave guards are already off
+  useEffect(() => {
+    if (left) void navigate({ to: '/vaults/$vaultId', params: { vaultId: vault.id } });
+  }, [left, navigate, vault.id]);
+
+  const head = <SecretHead vault={vault} title={`New secret in ${mount}`} crumb={mount} environment={<EnvBadge environment={vault.environment} />} />;
+  if (!canMake)
+    return (
+      <>
+        {head}
+        <section className="card">
+          <EmptyState title="Only vault-makers can add secrets">
+            Adding a secret needs the vault-maker role on this vault. An admin can grant it. <BackToVault vault={vault} />
+          </EmptyState>
+        </section>
+      </>
+    );
   return (
     <>
-      <SecretHead vault={vault} title={`New secret in ${mount}`} crumb={mount} environment={<EnvBadge environment={vault.environment} />} />
-      {/* Task 6 replaces this with the draft of a new secret. */}
-      <section className="card" data-testid="draft-placeholder">
-        <EmptyState title="Draft">The draft of a new secret opens here.</EmptyState>
-      </section>
+      {head}
+      {step === 'review' ? (
+        <ReviewPlaceholder onBack={() => setStep('edit')} />
+      ) : (
+        <DraftEditor
+          vault={vault}
+          environment={vault.environment}
+          mount={mount}
+          path={path}
+          onPathChange={setPath}
+          base={0}
+          keys={[]}
+          rows={rows}
+          setRows={setRows}
+          onDiscard={() => {
+            setRows([]);
+            setPath('');
+            setLeft(true);
+          }}
+          onReview={() => setStep('review')}
+        />
+      )}
     </>
+  );
+}
+
+type Step = 'view' | 'edit' | 'review';
+
+/** Task 7 replaces this with the review of the draft; going back keeps the rows, which live above the steps. */
+function ReviewPlaceholder({ onBack }: { onBack: () => void }) {
+  return (
+    <section className="card" data-testid="review-placeholder">
+      <EmptyState title="Review">
+        The review of the draft opens here.{' '}
+        <button type="button" className="link-btn" onClick={onBack}>
+          ← Back to the draft
+        </button>
+      </EmptyState>
+    </section>
   );
 }
 

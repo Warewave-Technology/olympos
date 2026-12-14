@@ -110,7 +110,8 @@ describe('a secret · keys and versions', () => {
     expect(btn).toBeEnabled();
     expect(screen.queryByText(/is waiting for approval/)).not.toBeInTheDocument();
     await user.click(btn);
-    expect(screen.getByTestId('draft-placeholder')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Change kv/platform/ci' })).toBeInTheDocument();
+    expect(screen.queryByRole('table', { name: 'Keys' })).not.toBeInTheDocument();
     // the step is React state only
     expect(window.location.search).not.toMatch(/step|edit/);
   });
@@ -199,10 +200,10 @@ describe('a secret · keys and versions', () => {
     expect(body.items).toHaveLength(1);
   });
 
-  it('new=1 shows the new-secret header and the draft placeholder only', async () => {
+  it('new=1 shows the new-secret header and the draft of a new secret only', async () => {
     await renderApp(`/vaults/${prod.id}/secret?mount=kv%2F&new=1`);
     expect(await screen.findByRole('heading', { level: 1, name: /New secret/ }, T)).toBeInTheDocument();
-    expect(screen.getByTestId('draft-placeholder')).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Path' })).toBeInTheDocument();
     expect(screen.queryByRole('table', { name: 'Keys' })).not.toBeInTheDocument();
   });
 
