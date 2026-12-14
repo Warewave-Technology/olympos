@@ -189,10 +189,40 @@ describe('a vault · Connection', () => {
       expect(within(dlg).getByText('Configured')).toBeInTheDocument();
       await user.click(within(dlg).getByRole('button', { name: 'Done' }));
       await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull(), T);
+      // Configure went with the Connection tab: focus lands on the tab now shown, not on the page body
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('link', { name: /^Secrets · / })), T);
     } finally {
       for (const k of Object.keys(unconfigured) as (keyof typeof unconfigured)[]) delete unconfigured[k];
       Object.assign(unconfigured, before);
       db.secrets[unconfigured.id] = secretsBefore;
     }
+  });
+
+  it('closing the configure dialog focuses the current tab', async () => {
+    const user = userEvent.setup();
+    await renderApp(`/vaults/${unconfigured.id}`);
+    await user.click(await screen.findByRole('button', { name: 'Configure' }, T));
+    const dlg = await screen.findByRole('dialog', {}, T);
+    await user.click(within(dlg).getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull(), T);
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('link', { name: 'Connection' })), T);
+  });
+
+  it('the configure dialog belongs to its vault: going to another vault and back does not show it', async () => {
+    const other = db.vaults.find((v) => v.status === 'discovered' && v.id !== unconfigured.id)!;
+    const user = userEvent.setup();
+    window.history.pushState({}, '', `/vaults/${other.id}`);
+    await renderApp(`/vaults/${unconfigured.id}`);
+    await user.click(await screen.findByRole('button', { name: 'Configure' }, T));
+    expect(await screen.findByRole('dialog', {}, T)).toHaveTextContent(unconfigured.target.service);
+    // the browser's Back goes to the other vault, whose page is the same component
+    act(() => window.history.back());
+    await waitFor(() => expect(window.location.pathname).toBe(`/vaults/${other.id}`), T);
+    expect(await screen.findByRole('heading', { level: 1, name: other.target.service }, T)).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    act(() => window.history.forward());
+    await waitFor(() => expect(window.location.pathname).toBe(`/vaults/${unconfigured.id}`), T);
+    expect(await screen.findByRole('button', { name: 'Configure' }, T)).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 });

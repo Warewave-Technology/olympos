@@ -234,6 +234,62 @@ describe('the review keeps up with the server', () => {
     }
   });
 
+  it('a failed base_version check starts an index refresh, then reads the vault and the secret again', async () => {
+    const user = userEvent.setup();
+    await renderApp(url(fra.id, registry));
+    const spy = spyFetch();
+    await user.click(await screen.findByRole('button', { name: 'Change this secret' }, T));
+    const from = registry.current_version;
+    const key = registry.keys[0];
+    registry.current_version = from + 1;
+    try {
+      await user.click(within(unchanged()).getByRole('button', { name: `Replace ${key}` }));
+      await user.type(screen.getByLabelText(`New value of ${key}`), SECRET);
+      await user.type(screen.getByLabelText(`Confirm ${key}`), SECRET);
+      await user.click(screen.getByRole('button', { name: 'Review 1 change' }));
+      await within(checks()).findByText(new RegExp(`^Changed to v${from + 1} by `), {}, T);
+      await waitFor(() => expect(bodies(spy, `/vaults/${fra.id}/refresh`)).toHaveLength(1), T);
+      // the secret is read again after the refresh was asked for, so a new draft starts from the index it refreshes
+      const calls = spy.mock.calls as Calls;
+      const refreshAt = calls.findIndex(([u, init]) => pathOf(u) === `/api/v1/vaults/${fra.id}/refresh` && init?.method === 'POST');
+      const secretPath = `/api/v1/vaults/${fra.id}/secrets/${registry.path}`;
+      await waitFor(() => expect((spy.mock.calls as Calls).slice(refreshAt + 1).some(([u]) => pathOf(u) === secretPath)).toBe(true), T);
+    } finally {
+      registry.current_version = from;
+    }
+  });
+
+  it('a refused index refresh is ignored: no message, and the secret is still read again', async () => {
+    const user = userEvent.setup();
+    await renderApp(url(fra.id, registry));
+    const spy = refuse(`/vaults/${fra.id}/refresh`, 403, { error: 'forbidden' });
+    await user.click(await screen.findByRole('button', { name: 'Change this secret' }, T));
+    const from = registry.current_version;
+    const key = registry.keys[0];
+    registry.current_version = from + 1;
+    try {
+      await user.click(within(unchanged()).getByRole('button', { name: `Replace ${key}` }));
+      await user.type(screen.getByLabelText(`New value of ${key}`), SECRET);
+      await user.type(screen.getByLabelText(`Confirm ${key}`), SECRET);
+      await user.click(screen.getByRole('button', { name: 'Review 1 change' }));
+      await within(checks()).findByText(new RegExp(`^Changed to v${from + 1} by `), {}, T);
+      await waitFor(() => expect(bodies(spy, `/vaults/${fra.id}/refresh`)).toHaveLength(1), T);
+      await user.click(screen.getByRole('button', { name: '← Back to the draft' }));
+      expect(await screen.findByText(new RegExp(`^This secret is now at v${from + 1}\\.`), {}, T)).toBeInTheDocument();
+      expect(screen.queryByText(/index refresh/i)).toBeNull();
+      expect(screen.queryByText(/forbidden/i)).toBeNull();
+    } finally {
+      registry.current_version = from;
+    }
+  });
+
+  it('a passing base_version check starts no index refresh', async () => {
+    const { spy } = await review(fra.id, registry);
+    await waitFor(() => expect(bodies(spy, '/change-requests/preflight')).toHaveLength(1), T);
+    await within(checks()).findByText(`Secret is still at v${registry.current_version}`, {}, T);
+    expect(bodies(spy, `/vaults/${fra.id}/refresh`)).toHaveLength(0);
+  });
+
   it('after a path_locked refusal the checks run again and show the open request', async () => {
     const { user, spy } = await review(fra.id, registry);
     await user.type(why(), WHY);

@@ -69,7 +69,18 @@ export function ReviewStep({ vault, environment, mount, path, base, keys, rows, 
       setPre(p);
       // the secret moved or was locked since the page read it: read it again, so the view, the draft's moved note and
       // the lock say what the checks say
-      if (p.checks.some((c) => (c.id === 'base_version' || c.id === 'open_request') && !c.ok)) void qc.invalidateQueries({ queryKey: vaultKey(vault.id) });
+      const moved = p.checks.some((c) => c.id === 'base_version' && !c.ok);
+      const reread = () => void qc.invalidateQueries({ queryKey: vaultKey(vault.id) });
+      if (moved) {
+        // the page reads the secret from Olympos's index, which does not know the new version yet: ask for an index
+        // refresh first, so a draft started again starts from the live version. A refusal (a role without refresh)
+        // only means the index catches up later: the page reads what it has, and says nothing about it.
+        void api.post(`/vaults/${encodeURIComponent(vault.id)}/refresh`).then(() => {
+          reread();
+          // the refresh runs in the background (202): read once more when it has likely finished
+          setTimeout(reread, 1500);
+        }, reread);
+      } else if (p.checks.some((c) => c.id === 'open_request' && !c.ok)) reread();
     });
   }, [check, qc, vault.id, mount, path, base]);
   // once on entering (a StrictMode re-run of the effect does not check twice: preflight is rate-limited)
