@@ -437,6 +437,15 @@ the API too ([REST API](openapi.yaml)).
   can approve others ([Images](install-runner.md#7-images)). A line with no image fails the test with
   *\<engine\> \<line\> has no approved image (Settings › Restore runners)*, for example *PostgreSQL 15 has no
   approved image …*.
+
+  A PostgreSQL backup's line is also that of the `pg_dump` that wrote it, when that is newer. Olympos dumps with
+  the closest `pg_dump` it has at or above the server's major (the manifest's `tool_version`), and a dump restores
+  only into its `pg_dump`'s major or newer. Where Olympos has `pg_dump` 16 and 17 but not 15, a backup of
+  PostgreSQL 15 is a `pg_dump` 16 dump: its test runs PostgreSQL 16, whatever is approved for 15, and its notes say
+  *Tested on PostgreSQL 16: pg_dump 16 wrote this backup of PostgreSQL 15 …*. That backup also restores only into
+  PostgreSQL 16 or newer. For backups that restore into PostgreSQL 15, install its `pg_dump` where Olympos runs
+  ([packages](install-systemd.md#2-olympos-own-database-local-postgresql); the container image has 13–17); the
+  next backup uses it, and its test runs 15.
 - **Native ClickHouse jobs** also need the ingest endpoint (`ingest.url`) and `ingest.host` and `ingest.port` in
   the runner's `runner.yaml`: the test server reads the backup from the endpoint through the runner.
 - **Roles.** Turning tests on, changing them and *Run test now* need `operate` on the job's cluster, like any
@@ -541,7 +550,8 @@ version line (`line`), the default first; the wizard's image choice reads it.
    keeps its own turn); the free disk a runner reports only rules it out, so a runner cannot draw tests by what
    it reports; one that ends tests sooner is free sooner. A test still queued after `restoreTests.startWindow` (default 2
    hours) fails with *did not start* and the reason.
-3. **The runner starts a server** of the backup's engine and version line, with no network. The server gets the
+3. **The runner starts a server** of the backup's engine and version line (for PostgreSQL, the newer of the server's
+   major and its `pg_dump`'s), with no network. The server gets the
    disk estimate + 10%, at least 1 GiB, within the runner's free disk and `cap_disk_bytes`; half the runner's
    memory, at most 8 GiB and within `cap_memory_bytes`; half its CPUs. With `restoreTests.perRunner` above 1, the
    tests of a runner share that half. It must be ready within 5 minutes.
@@ -632,7 +642,7 @@ tests of every job you can see.
 
 ![A passed PostgreSQL test: its five steps done, the table it read with its rows, the notes on what a test as the test user leaves out, and the removal](images/restore-tests-04-result.png)
 
-![A failed test: PostgreSQL 15 has no approved image, so no server was started and there was nothing to remove](images/restore-tests-05-failed.png)
+![A failed test of a PostgreSQL 15 backup that pg_dump 16 wrote: the job is pinned to an image approved for PostgreSQL 15, which is not approved for PostgreSQL 16, so no server was started and there was nothing to remove](images/restore-tests-05-failed.png)
 
 Through the API, `GET /api/v1/restore-test-runs?job_id=<id>` lists a job's tests, newest first (`status` and
 `limit` filter them), and `GET /api/v1/restore-test-runs/{id}` returns one. Each job also shows its latest test in

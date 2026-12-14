@@ -258,6 +258,13 @@ func TestTestImagesForJob(t *testing.T) {
 		!got.Images[0].Default {
 		t.Fatalf("line 15: %d %+v", code, got)
 	}
+	// A test that ran a newer line than the backup's server (a PostgreSQL
+	// dump of a newer pg_dump) recorded it: that line's images.
+	e.exec(`INSERT INTO restore_test_runs (job_id, backup_run_id, trigger, status, server_version, line) VALUES ($1, $2, 'manual', 'succeeded', '15.4', '16')`,
+		job, e.pgRun)
+	if code := e.do(reader, "GET", path, nil, &got); code != http.StatusOK || got.Line != "16" || len(got.Images) != 2 || got.Images[1].Image != admin {
+		t.Fatalf("line 16 of a 15.4 backup: %d %+v", code, got)
+	}
 	if code := e.do(outsider, "GET", path, nil, nil); code != http.StatusNotFound {
 		t.Fatalf("outsider: %d", code)
 	}

@@ -389,6 +389,8 @@ type workerEnv struct {
 	runner  uuid.UUID
 	logs    *syncBuffer
 	w       *TestWorker
+	// sidecar, when set, changes the sidecar manifest backupWith writes.
+	sidecar func(m map[string]any)
 }
 
 // syncBuffer is a log sink safe for concurrent writes.
@@ -460,8 +462,12 @@ func (e *workerEnv) backupWith(content []byte, sum string, size int64, objects *
 	e.exec(`INSERT INTO backup_run_copies (run_id, destination_id, status, blob_path, bytes, sha256, tier) VALUES ($1, $2, 'succeeded', $3, $4, $5, 'daily')`,
 		id, e.a, path, size, sum)
 	e.blobs.put(path, content)
-	side, _ := json.Marshal(map[string]any{"server_version": "16.4", "blob": map[string]any{"sha256": real},
-		"details": map[string]any{"databases": databases}})
+	m := map[string]any{"server_version": "16.4", "blob": map[string]any{"sha256": real},
+		"details": map[string]any{"databases": databases, "pg_dump_major": 16}}
+	if e.sidecar != nil {
+		e.sidecar(m)
+	}
+	side, _ := json.Marshal(m)
 	e.blobs.put(backup.ManifestPath(path, id), side)
 	return id
 }
@@ -1660,6 +1666,67 @@ func TestNotTestableAsSuperuser(t *testing.T) {
 	}
 }
 
+// A PostgreSQL backup records two majors: the server's it was taken from
+// (server_version) and the pg_dump's that wrote it (details.pg_dump_major).
+// Olympos picks the closest pg_dump installed at or above the server's, so
+// a server without pg_dump 15 dumps PostgreSQL 15 with pg_dump 16; and a
+// dump restores only into its pg_dump's major or newer. Found on a v0.7.0
+// installation: the test started the admin's PostgreSQL 15 image, and the
+// restore refused it ("the backup was made by pg_dump 16; the target runs
+// PostgreSQL 15"). The test runs the pg_dump's line, and says why.
+func TestNewerPgDumpTestsItsLine(t *testing.T) {
+	e := newWorkerEnv(t)
+	e.sidecar = func(m map[string]any) {
+		m["server_version"] = "15.4"
+		m["tool_version"] = "pg_dump (PostgreSQL) 16.6"
+	}
+	const admin15 = "registry.example/postgres@sha256:1515151515151515151515151515151515151515151515151515151515151515"
+	e.exec(`INSERT INTO restore_runner_images (engine, line, image, label) VALUES ('postgresql', '15', $1, 'PostgreSQL 15')`, admin15)
+	var own16 string
+	for _, im := range restorerunner.OlymposImages() {
+		if im.Engine == "postgresql" && im.Line == "16" {
+			own16 = im.Image
+		}
+	}
+	e.backupOf([]byte("pg-dump-bytes"), "", "shop")
+	run := e.queue()
+	e.claimAndRun(run)
+	if st, _, msg, _ := e.status(run); st != "succeeded" {
+		t.Fatalf("%s %q\nlogs:\n%s", st, msg, e.logs)
+	}
+	if got := e.str(`SELECT image || '|' || line || '|' || server_version FROM restore_test_runs WHERE id = $1`, run); got != own16+"|16|15.4" {
+		t.Fatalf("image|line|server_version: %s, want %s|16|15.4", got, own16)
+	}
+	if starts := e.runners.startCalls(); len(starts) != 1 || starts[0].msg.GetImage() != own16 {
+		t.Fatalf("StartServer: %d calls", len(starts))
+	}
+	var res backup.RestoreResult
+	var raw []byte
+	e.scan(&raw, `SELECT result FROM restore_test_runs WHERE id = $1`, run)
+	if err := json.Unmarshal(raw, &res); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(res.Notes, newerDumpNote(16, "15.4")) {
+		t.Fatalf("notes: %q", res.Notes)
+	}
+
+	// The same pg_dump as the server: its own line, and no note.
+	e.sidecar = func(m map[string]any) {
+		m["server_version"] = "15.4"
+		m["details"].(map[string]any)["pg_dump_major"] = 15
+	}
+	e.backupOf([]byte("pg-dump-bytes-15"), "", "shop")
+	run = e.queue()
+	e.claimAndRun(run)
+	if got := e.str(`SELECT status || '|' || image || '|' || line FROM restore_test_runs WHERE id = $1`, run); got != "succeeded|"+admin15+"|15" {
+		t.Fatalf("pg_dump 15: %s", got)
+	}
+	e.scan(&raw, `SELECT result FROM restore_test_runs WHERE id = $1`, run)
+	if strings.Contains(string(raw), "pg_dump") {
+		t.Fatalf("a note for a dump of the server's own major: %s", raw)
+	}
+}
+
 // The sidecar's details.databases is PostgreSQL's list of names; a
 // ClickHouse logical backup writes how many databases it holds there
 // (found in the lab: the test failed with "the manifest is not valid
@@ -1690,6 +1757,28 @@ func TestReadTestSidecarDatabases(t *testing.T) {
 			t.Errorf("%s: %v", c.details, err)
 		case s.ServerVersion != "25.8.33.6" || !slices.Equal(s.Databases, c.want):
 			t.Errorf("%s: %+v, want databases %v", c.details, s, c.want)
+		}
+	}
+}
+
+// The sidecar's details.pg_dump_major is the major of the pg_dump that
+// wrote a PostgreSQL backup; 0 when the manifest has none (ClickHouse).
+func TestReadTestSidecarDumpMajor(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range []struct {
+		details string
+		want    int
+	}{
+		{`{"databases":["shop"],"pg_dump_major":16}`, 16},
+		{`{"databases":2}`, 0},
+	} {
+		b := &memBlobs{}
+		id := uuid.New()
+		src := &backup.RestoreSource{BlobPath: "p/" + id.String() + ".zip", CopyRunID: id}
+		b.put(backup.ManifestPath(src.BlobPath, id), []byte(`{"server_version":"15.4","details":`+c.details+`}`))
+		s, err := readTestSidecar(ctx, b, src)
+		if err != nil || s.Details.PgDumpMajor != c.want {
+			t.Errorf("%s: %+v %v, want pg_dump_major %d", c.details, s, err, c.want)
 		}
 	}
 }
