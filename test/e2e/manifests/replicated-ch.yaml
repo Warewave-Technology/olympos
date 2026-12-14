@@ -1,8 +1,9 @@
 # The ClickHouse servers of TestM15ReplicatedRestore: a system with its own
 # Keeper that a native backup of native-ch's Replicated database is rebuilt
 # on (rebuild-a, which holds the Keeper, and rebuild-b, which joins the
-# database afterwards), and a server whose Keeper is its own but which has
-# no {shard} macro (nomacro-ch). Applied by the test, not by run.sh; every
+# database afterwards), a server whose Keeper is its own but which has no
+# {shard} macro (nomacro-ch), and one that defines a {uuid} macro
+# (macro-ch). Applied by the test, not by run.sh; every
 # reset deletes them (lib.sh).
 apiVersion: v1
 kind: ConfigMap
@@ -46,6 +47,18 @@ data:
       </keeper_server>
       <zookeeper><node><host>localhost</host><port>9181</port></node></zookeeper>
       <macros><replica>nomacro-ch</replica></macros>
+    </clickhouse>
+  macro-ch.xml: |
+    <clickhouse>
+      <keeper_server>
+        <tcp_port>9181</tcp_port>
+        <server_id>1</server_id>
+        <log_storage_path>/var/lib/clickhouse/coordination/log</log_storage_path>
+        <snapshot_storage_path>/var/lib/clickhouse/coordination/snapshots</snapshot_storage_path>
+        <raft_configuration><server><id>1</id><hostname>localhost</hostname><port>9234</port></server></raft_configuration>
+      </keeper_server>
+      <zookeeper><node><host>localhost</host><port>9181</port></node></zookeeper>
+      <macros><shard>01</shard><replica>macro-ch</replica><uuid>FIXED</uuid></macros>
     </clickhouse>
 ---
 apiVersion: apps/v1
@@ -152,4 +165,40 @@ metadata:
     olympos.io/port: native
 spec:
   selector: {app: nomacro-ch}
+  ports: [{name: native, port: 9000}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: macro-ch, namespace: lab}
+spec:
+  selector: {matchLabels: {app: macro-ch}}
+  template:
+    metadata: {labels: {app: macro-ch}}
+    spec:
+      containers:
+      - name: ch
+        image: clickhouse/clickhouse-server:24.8
+        env:
+        - {name: CLICKHOUSE_USER, value: restore}
+        - {name: CLICKHOUSE_PASSWORD, value: CANARY-lab-rebuild-ch-password}
+        - {name: CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT, value: "1"}
+        ports: [{containerPort: 9000, name: native}]
+        readinessProbe: {httpGet: {path: /ping, port: 8123}, periodSeconds: 3}
+        volumeMounts:
+        - {name: config, mountPath: /etc/clickhouse-server/config.d/macro.xml, subPath: macro-ch.xml}
+        - {name: data, mountPath: /var/lib/clickhouse}
+      volumes:
+      - {name: config, configMap: {name: replicated-ch-config}}
+      - {name: data, emptyDir: {}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: macro-ch
+  namespace: lab
+  annotations:
+    olympos.io/backup: clickhouse
+    olympos.io/port: native
+spec:
+  selector: {app: macro-ch}
   ports: [{name: native, port: 9000}]

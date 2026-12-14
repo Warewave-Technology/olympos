@@ -122,7 +122,7 @@ func (k *keeperTarget) expand(path, db, table, uuid string) (expanded string, fr
 			// ClickHouse puts a macro the server defines in place of these
 			// (security review v0.7.2, finding 2): which path it would use
 			// is not one Olympos can check.
-			if _, ok := k.macros[name]; ok {
+			if _, ok := k.macros[name]; ok && bad == nil {
 				bad = fmt.Errorf("%w: the target defines the macro {%s}, which ClickHouse puts in the path in place of the %s",
 					errKeeperPath, name, map[string]string{"database": "database's name", "table": "table's name", "uuid": "table's UUID"}[name])
 				return m
@@ -132,7 +132,7 @@ func (k *keeperTarget) expand(path, db, table, uuid string) (expanded string, fr
 		case "database":
 			return db
 		case "table":
-			if table == "" {
+			if table == "" && bad == nil {
 				bad = fmt.Errorf("%w: {table} in a database's path", errKeeperPath)
 			}
 			return table
@@ -144,7 +144,7 @@ func (k *keeperTarget) expand(path, db, table, uuid string) (expanded string, fr
 			return uuid
 		}
 		v, ok := k.macros[name]
-		if !ok {
+		if !ok && bad == nil {
 			if len(name) > 64 {
 				name = name[:64] + "…"
 			}

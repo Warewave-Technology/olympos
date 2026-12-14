@@ -206,6 +206,11 @@ func TestKeeperPathExpandRefusesShadowingMacros(t *testing.T) {
 			t.Errorf("%s macro, path /t/{shard}: %q %v", name, got, err)
 		}
 	}
+	// The first problem of a path is the one named.
+	k0 := &keeperTarget{macros: map[string]string{"uuid": "X"}}
+	if _, _, err := k0.expand("/t/{uuid}/{shard}", "prod", "events", ""); err == nil || !strings.Contains(err.Error(), "defines the macro {uuid}") {
+		t.Errorf("two problems: %v", err)
+	}
 	// The default path names {uuid}: a target with a uuid macro refuses it.
 	k := &keeperTarget{macros: map[string]string{"shard": "s1", "uuid": "FIXED"}, defaultPath: clickhouseDefaultReplicaPath}
 	if _, _, err := k.expand("", "prod", "events", ""); !errors.Is(err, errKeeperPath) {
