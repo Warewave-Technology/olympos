@@ -215,9 +215,8 @@ const stages = {
   async vault() {
     const page = await signIn('admin');
     await openLabVault(page);
-    // Not configured yet, so the vault opens on its Connection tab. Name the tab in the URL: once the vault is
-    // configured its default tab becomes Secrets, and the dialog would close before it says Configured.
-    await page.goto(`${page.url().split('?')[0]}?tab=connection`);
+    // Not configured yet, so the vault opens on its Connection tab, where Configure is; open it as a reader would.
+    await page.getByRole('link', { name: 'Connection', exact: true }).click();
     await page.getByRole('heading', { name: 'Not configured yet' }).waitFor();
     await page.locator('main').getByRole('button', { name: 'Configure', exact: true }).click();
     const dlg = page.getByRole('dialog');
@@ -284,13 +283,10 @@ const stages = {
     await page.getByRole('button', { name: 'Review 2 changes' }).click();
     await page.getByRole('heading', { name: 'Checked before sending' }).waitFor();
     await page.getByRole('textbox', { name: /^Why/ }).fill('Quarterly rotation and the new webhook, OPS-1234');
+    await page.getByRole('textbox', { name: /^Why/ }).blur(); // no focus ring in the image
     // the preflight (POST /change-requests/preflight) runs on entering the review: Send waits for it
     const send = page.getByRole('button', { name: 'Send for approval' });
-    const reuse = page.getByLabel('I know, use it anyway'); // a re-run of the tour types the same lab values
-    await waitFor(page, 'the review checks', 60_000, async () => {
-      if (await reuse.isVisible()) await reuse.check();
-      return send.isEnabled();
-    });
+    await waitFor(page, 'the review checks', 60_000, () => send.isEnabled());
     await dump(page, 'review');
     await shot(page, 'start-17b-change-review');
 
