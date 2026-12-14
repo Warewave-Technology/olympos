@@ -14,13 +14,13 @@ describe('approvals fingerprints', () => {
     const saved = cr.items[0].fingerprint;
     cr.items[0].fingerprint = '';
     try {
-      renderApp(`/approvals?view=all&cr=${cr.id}`);
-      const key = await screen.findByText(cr.items[0].key!, { selector: 'td' }, T);
-      const row = key.closest('tr')!;
+      await renderApp(`/approvals/${cr.id}`);
+      const table = await screen.findByRole('table', { name: 'Requested changes' }, T);
+      const row = within(table).getByText(cr.items[0].key!).closest('tr')!;
       expect(within(row).getByText('—')).toBeInTheDocument();
-      expect(within(row).queryByLabelText(/HMAC fingerprint/)).toBeNull();
-      expect(screen.getByText(/Fingerprints are shown to the maker and the approvers while the request is open/)).toBeInTheDocument();
-      expect(screen.queryByText(/You see a fingerprint, not the value/)).toBeNull();
+      expect(row.querySelector('.fp')).toBeNull();
+      expect(screen.queryByText(saved)).toBeNull();
+      expect(screen.getByText('Fingerprints are shown to the maker and the approvers while the request is open.')).toBeInTheDocument();
     } finally {
       cr.items[0].fingerprint = saved;
     }

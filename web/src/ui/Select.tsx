@@ -28,6 +28,8 @@ export interface SelectProps<T extends string> {
   /** Fit the trigger to its content instead of the full width (toolbar filters). */
   inline?: boolean;
   className?: string;
+  /** Muted text before the value inside the trigger, e.g. "Mount" in a toolbar filter ("Mount kv/"). */
+  prefix?: ReactNode;
   'aria-label'?: string;
   'aria-labelledby'?: string;
   'aria-describedby'?: string;
@@ -362,7 +364,10 @@ export function Select<T extends string>(props: SelectProps<T>) {
         onClick={() => (open ? close() : openList('selected'))}
         onKeyDown={onTriggerKey}
       >
-        <span className={`select-value${selected || value ? '' : ' placeholder'}`}>{selected ? selected.label : value || placeholder}</span>
+        <span className={`select-value${selected || value ? '' : ' placeholder'}`}>
+          {props.prefix && <span className="select-prefix">{props.prefix}</span>}
+          {selected ? selected.label : value || placeholder}
+        </span>
         <IconChevronDown className="select-chevron" />
       </button>
       {open && (

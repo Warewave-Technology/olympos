@@ -47,7 +47,28 @@ export interface DataTableProps<T> {
   filterText?: string;
   /** Custom filter instead of the column search text. */
   filterFn?: (row: T, q: string) => boolean;
+  /**
+   * Client side: the filters outside the text box (selects, quick filters). Pass it only while one is set: the rows it
+   * hides count as filtered, so the table shows `noMatch`, not `empty`, and the footer says what it was filtered from.
+   */
+  rowFilter?: (row: T) => boolean;
   initialSort?: { id: string; dir: SortDir } | null;
+  /** Controlled sort (the URL, the server). Without it the table keeps its own. */
+  sort?: { id: string; dir: SortDir } | null;
+  onSortChange?: (s: { id: string; dir: SortDir }) => void;
+  /** Controlled 0-based page and page size. Without them the table keeps its own. */
+  page?: number;
+  onPageChange?: (p: number) => void;
+  size?: number;
+  onSizeChange?: (n: number) => void;
+  /**
+   * Total number of rows on the server. Switches to server mode: `rows` is the current page only,
+   * the table neither sorts nor filters nor slices it, and the pager follows `total`.
+   * With `onSortChange` it needs a controlled `sort`, or the header state will not follow the server.
+   */
+  total?: number;
+  /** Server mode: the server filters are active. With `total` 0 the table then shows `noMatch` instead of `empty`. */
+  filtered?: boolean;
   /** Rows per page (default 25). `false` turns paging off (short, fixed lists). */
   pageSize?: number | false;
   pageSizes?: number[];
@@ -61,8 +82,10 @@ export interface DataTableProps<T> {
   stickyHeader?: boolean;
   /** Extra footer content to the right of the range (e.g. "Load older"). */
   footerExtra?: ReactNode;
-  /** Changes the range text, e.g. "loaded" for server-paged lists. */
-  countNoun?: string;
+  /** Changes the range text, e.g. "loaded" for server-paged lists; a function gets the count ("1 key", "6 keys"). */
+  countNoun?: string | ((count: number) => string);
+  /** Text after the range ("values are never shown"); the footer then always shows. */
+  footNote?: ReactNode;
   /** Resets to the first page when this value changes (filters outside the table). */
   resetKey?: unknown;
   className?: string;
@@ -99,18 +122,31 @@ const interactive = (el: EventTarget | null, row: HTMLElement): boolean => {
  * keep their own behaviour.
  */
 export function DataTable<T>(props: DataTableProps<T>) {
-  const { rows, columns: allColumns, rowKey, label, what = 'rows', loading, error, onRetry, empty, noMatch, filterText = '', filterFn, onRowClick, rowLabel, rowClassName, rowCurrent, stickyHeader = true, footerExtra, countNoun, resetKey, className, onVisibleRows } = props;
+  const { rows, columns: allColumns, rowKey, label, what = 'rows', loading, error, onRetry, empty, noMatch, filterText = '', filterFn, rowFilter, onRowClick, rowLabel, rowClassName, rowCurrent, stickyHeader = true, footerExtra, countNoun, footNote, resetKey, className, onVisibleRows } = props;
   const columns = allColumns.filter((c) => !c.hidden);
   const sizes = props.pageSizes ?? DEFAULT_SIZES;
   const paged = props.pageSize !== false;
-  const [size, setSize] = useState<number>(typeof props.pageSize === 'number' ? props.pageSize : sizes[0]);
-  const [page, setPage] = useState(0);
-  const [sort, setSort] = useState<{ id: string; dir: SortDir } | null>(props.initialSort ?? null);
+  const server = props.total !== undefined;
+  const [ownSize, setOwnSize] = useState<number>(typeof props.pageSize === 'number' ? props.pageSize : sizes[0]);
+  const [ownPage, setOwnPage] = useState(0);
+  const [ownSort, setOwnSort] = useState<{ id: string; dir: SortDir } | null>(props.initialSort ?? null);
+  const size = props.size ?? ownSize;
+  const page = props.page ?? ownPage;
+  const sort = props.sort !== undefined ? props.sort : ownSort;
+  const setSize = (n: number) => {
+    setOwnSize(n);
+    props.onSizeChange?.(n);
+  };
+  const setPage = (p: number) => {
+    setOwnPage(p);
+    props.onPageChange?.(p);
+  };
 
   const q = filterText.trim().toLowerCase();
   const filtered = useMemo(() => {
-    const list = rows ?? [];
-    if (!q) return list;
+    const all = rows ?? [];
+    const list = !server && rowFilter ? all.filter(rowFilter) : all;
+    if (server || !q) return list;
     if (filterFn) return list.filter((r) => filterFn(r, q));
     return list.filter((r) =>
       columns.some((c) => {
@@ -119,11 +155,11 @@ export function DataTable<T>(props: DataTableProps<T>) {
       }),
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rows, q, filterFn, allColumns]);
+  }, [rows, q, server, filterFn, rowFilter, allColumns]);
 
   const sorted = useMemo(() => {
     const col = sort && columns.find((c) => c.id === sort.id);
-    if (!col?.sortValue) return filtered;
+    if (server || !col?.sortValue) return filtered;
     const get = col.sortValue;
     const dir = sort!.dir === 'asc' ? 1 : -1;
     // nulls last in both directions; stable for equal keys
@@ -137,36 +173,49 @@ export function DataTable<T>(props: DataTableProps<T>) {
       })
       .map((x) => x.r);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filtered, sort, allColumns]);
+  }, [filtered, sort, server, allColumns]);
 
   useEffect(() => {
     onVisibleRows?.(sorted);
   }, [sorted, onVisibleRows]);
 
-  useEffect(() => setPage(0), [q, resetKey, size]);
-  const pages = paged ? Math.max(1, Math.ceil(sorted.length / size)) : 1;
+  // Own page state only: a controlled page is reset by whoever owns it (the URL hook resets it on sort and size changes).
+  useEffect(() => setOwnPage(0), [q, resetKey, size]);
+  const count = server ? props.total! : sorted.length;
+  const pages = paged ? Math.max(1, Math.ceil(count / size)) : 1;
   const cur = Math.min(page, pages - 1);
-  const visible = paged ? sorted.slice(cur * size, cur * size + size) : sorted;
+  // A controlled page past the end (a stale URL) corrects itself once.
+  const lastPage = pages - 1;
+  const stale = server && props.page !== undefined && count > 0 && props.page > lastPage;
+  useEffect(() => {
+    if (stale) props.onPageChange?.(lastPage);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stale, lastPage]);
+  const visible = paged && !server ? sorted.slice(cur * size, cur * size + size) : sorted;
 
   const toggleSort = (c: Column<T>) => {
-    setSort((s) => (s && s.id === c.id ? { id: c.id, dir: s.dir === 'asc' ? 'desc' : 'asc' } : { id: c.id, dir: c.defaultDir ?? 'asc' }));
-    setPage(0);
+    const next = sort && sort.id === c.id ? { id: c.id, dir: (sort.dir === 'asc' ? 'desc' : 'asc') as SortDir } : { id: c.id, dir: c.defaultDir ?? 'asc' };
+    setOwnSort(next);
+    setOwnPage(0);
+    props.onSortChange?.(next);
   };
 
   if (loading) return <Loading label={`Loading ${what}…`} />;
   if (error) return <ErrorState what={what} error={error} onRetry={onRetry} />;
-  if ((rows ?? []).length === 0) return <>{empty ?? <EmptyState title={`No ${what} yet`} />}</>;
+  if (server ? props.total === 0 && !props.filtered : (rows ?? []).length === 0) return <>{empty ?? <EmptyState title={`No ${what} yet`} />}</>;
 
   const activate = (r: T) => onRowClick?.(r);
-  const from = sorted.length === 0 ? 0 : cur * size + 1;
-  const to = paged ? Math.min(sorted.length, cur * size + size) : sorted.length;
-  const showPager = paged && sorted.length > Math.min(...sizes);
-  const total = (rows ?? []).length;
+  const from = count === 0 ? 0 : cur * size + 1;
+  const to = paged ? Math.min(count, cur * size + size) : count;
+  const showPager = paged && count > Math.min(...sizes);
+  const total = server ? props.total! : (rows ?? []).length;
+  const clientFiltered = !server && (!!q || !!rowFilter);
+  const noun = typeof countNoun === 'function' ? countNoun(count) : countNoun;
 
   return (
     <div className={`dt${className ? ' ' + className : ''}`}>
       <div className={`table-wrap${stickyHeader ? ' dt-scroll' : ''}`}>
-        <table className="t" aria-label={label} aria-rowcount={sorted.length + 1}>
+        <table className="t" aria-label={label} aria-rowcount={count + 1}>
           <thead>
             <tr>
               {columns.map((c) => {
@@ -244,11 +293,12 @@ export function DataTable<T>(props: DataTableProps<T>) {
           </tbody>
         </table>
       </div>
-      {(showPager || footerExtra || q) && (
+      {(showPager || footerExtra || footNote || clientFiltered) && (
         <div className="dt-foot">
           <span className="dt-range" aria-live="polite">
-            {sorted.length === 0 ? `0 of ${total.toLocaleString('en-US')}${countNoun ? ' ' + countNoun : ''}` : `${from.toLocaleString('en-US')}–${to.toLocaleString('en-US')} of ${sorted.length.toLocaleString('en-US')}${countNoun ? ' ' + countNoun : ''}`}
-            {q && sorted.length !== total ? <span className="muted"> · filtered from {total.toLocaleString('en-US')}</span> : null}
+            {count === 0 ? `0 of ${total.toLocaleString('en-US')}${noun ? ' ' + noun : ''}` : `${from.toLocaleString('en-US')}–${to.toLocaleString('en-US')} of ${count.toLocaleString('en-US')}${noun ? ' ' + noun : ''}`}
+            {clientFiltered && sorted.length !== total ? <span className="muted"> · filtered from {total.toLocaleString('en-US')}</span> : null}
+            {footNote ? <> · {footNote}</> : null}
           </span>
           <div className="dt-controls">
             {footerExtra}

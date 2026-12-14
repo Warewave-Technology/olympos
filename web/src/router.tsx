@@ -1,4 +1,4 @@
-import { createRootRoute, createRoute, createRouter, Outlet } from '@tanstack/react-router';
+import { createRootRoute, createRoute, createRouter, Outlet, redirect } from '@tanstack/react-router';
 import { AppLayout } from './shell/AppLayout';
 import { NotFoundPage } from './shell/NotFound';
 import { LoginPage } from './pages/Login';
@@ -10,8 +10,11 @@ import { BackupsPage } from './pages/Backups';
 import { RestoreTestsPage } from './pages/RestoreTests';
 import type { RestoreTestStatus } from './api/types';
 import { BackupWizardPage } from './pages/BackupWizard';
-import { VaultsPage } from './pages/Vaults';
+import { VaultsIndex } from './pages/vaults/VaultsIndex';
+import { VaultPage } from './pages/vaults/VaultPage';
+import { SecretPage } from './pages/vaults/SecretPage';
 import { ApprovalsPage } from './pages/Approvals';
+import { ApproveRequestPage } from './pages/ApproveRequest';
 import { AuditPage } from './pages/Audit';
 import { ActivityPage } from './pages/Activity';
 import { SecurityPage } from './pages/Security';
@@ -92,20 +95,91 @@ export const backupWizardRoute = createRoute({
   component: BackupWizardPage,
 });
 
+/** Quick filters of the vaults index: needs attention, has waiting requests (env=production is the third). */
+export const VAULT_ATTENTION = ['needs', 'waiting'] as const;
 export const vaultsRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/vaults',
-  validateSearch: opt((s) => ({ vault: str(s.vault), mount: str(s.mount), path: str(s.path), cluster: str(s.cluster) })),
-  component: VaultsPage,
+  validateSearch: opt((s) => ({ vault: str(s.vault), mount: str(s.mount), path: str(s.path), cluster: str(s.cluster), q: str(s.q), env: pick(s.env, ['production'] as const), attention: pick(s.attention, VAULT_ATTENTION) })),
+  // vault, mount and path (cluster is ignored) belong to the old two-pane page: those links open the new screens.
+  beforeLoad: ({ search }) => {
+    const { vault, mount, path } = search as { vault?: string; mount?: string; path?: string }; // beforeLoad types search as {}
+    if (!vault) return;
+    if (mount && path) throw redirect({ to: '/vaults/$vaultId/secret', params: { vaultId: vault }, search: { mount, path }, replace: true });
+    throw redirect({ to: '/vaults/$vaultId', params: { vaultId: vault }, replace: true });
+  },
+  component: VaultsIndex,
+});
+
+/** The sections of one vault; without tab a configured vault opens on secrets, any other on connection. */
+export const VAULT_TABS = ['secrets', 'requests', 'connection'] as const;
+/** GET /vaults/{id}/secrets: status filter and sort columns (docs/openapi.yaml). */
+export const SECRET_STATUSES = ['waiting', 'drift', 'never_changed'] as const;
+export const SECRET_SORTS = ['path', 'keys', 'version', 'changed', 'written_by', 'status'] as const;
+/** One vault (docs/design/vaults-v2-browse.html): tab, plus the secrets list params, named as the API names them. */
+export const vaultRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/vaults/$vaultId',
+  validateSearch: opt((s) => ({
+    tab: pick(s.tab, VAULT_TABS),
+    q: str(s.q),
+    mount: str(s.mount),
+    folder: str(s.folder),
+    status: pick(s.status, SECRET_STATUSES),
+    changed_after: str(s.changed_after),
+    changed_before: str(s.changed_before),
+    sort: pick(s.sort, SECRET_SORTS),
+    order: pick(s.order, ['asc', 'desc'] as const),
+    page: str(s.page),
+    per_page: str(s.per_page),
+  })),
+  component: VaultPage,
+});
+
+/** The keys table of a secret: Changed presets and the Written by values that are not a person. */
+export const KEY_CHANGED = ['last', '7d', '30d', '90d', '180d'] as const;
+export const VERSION_STATES = ['kept', 'soft_deleted', 'destroyed'] as const;
+/**
+ * One secret (docs/design/vaults-v2-secret.html): mount and path, or mount and new=1 for the draft of a new secret.
+ * The keys table keeps its state under k_, the versions table under v_ (filters, sort, page and per_page).
+ */
+export const secretRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/vaults/$vaultId/secret',
+  validateSearch: opt((s) => ({
+    mount: str(s.mount),
+    path: str(s.path),
+    new: s.new === true || s.new === 1 || s.new === '1' ? ('1' as const) : undefined,
+    k_q: str(s.k_q),
+    k_changed: pick(s.k_changed, KEY_CHANGED),
+    k_version: str(s.k_version),
+    k_by: str(s.k_by),
+    k_sort: pick(s.k_sort, ['key', 'version', 'changed', 'request'] as const),
+    k_order: pick(s.k_order, ['asc', 'desc'] as const),
+    k_page: str(s.k_page),
+    k_per_page: str(s.k_per_page),
+    v_q: str(s.v_q),
+    v_by: str(s.v_by),
+    v_state: pick(s.v_state, VERSION_STATES),
+    v_sort: pick(s.v_sort, ['version', 'written', 'request', 'writer', 'keys_changed', 'state'] as const),
+    v_order: pick(s.v_order, ['asc', 'desc'] as const),
+    v_page: str(s.v_page),
+    v_per_page: str(s.v_per_page),
+  })),
+  component: SecretPage,
 });
 
 export const APPROVAL_VIEWS = ['waiting', 'mine', 'all'] as const;
 export const approvalsRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/approvals',
+  // cr: an old link to a change request, which opens /approvals/$crId instead; restore: the restore request shown
   validateSearch: opt((s) => ({ view: pick(s.view, APPROVAL_VIEWS), cr: str(s.cr), restore: str(s.restore) })),
   component: ApprovalsPage,
 });
+
+/** One change request (docs/design/vaults-v2-approve.html), the page notifications link to. */
+export const approveRoute = createRoute({ getParentRoute: () => appRoute, path: '/approvals/$crId', component: ApproveRequestPage });
 
 export const auditRoute = createRoute({
   getParentRoute: () => appRoute,
@@ -231,7 +305,10 @@ export const routeTree = rootRoute.addChildren([
     restoreTestsRoute,
     backupWizardRoute,
     vaultsRoute,
+    vaultRoute,
+    secretRoute,
     approvalsRoute,
+    approveRoute,
     auditRoute,
     activityRoute,
     securityRoute,

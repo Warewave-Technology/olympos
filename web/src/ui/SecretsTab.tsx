@@ -3,7 +3,7 @@
 // shows or deletes a Secret's value.
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api/client';
-import type { SecretInventory, SecretRow } from '../api/types';
+import type { K8sSecretRow, SecretInventory } from '../api/types';
 import { age, relDateTime } from '../lib/format';
 import { DataTable, type Column } from './DataTable';
 import { Badge, EmptyState } from './kit';
@@ -35,7 +35,7 @@ function EnableHelp() {
 
 export function SecretsTab({ q, oneCluster }: { q: ReturnType<typeof useSecretInventory>; oneCluster: boolean }) {
   const enabled = (q.data?.clusters ?? []).filter((c) => c.enabled);
-  const columns: Column<SecretRow>[] = [
+  const columns: Column<K8sSecretRow>[] = [
     { id: 'cluster', header: 'Cluster', hidden: oneCluster, sortValue: (s) => s.cluster_name, cell: (s) => <span className="mono">{s.cluster_name}</span> },
     { id: 'ns', header: 'Namespace', sortValue: (s) => s.namespace, cell: (s) => <span className="mono">{s.namespace}</span> },
     {

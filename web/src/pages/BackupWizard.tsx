@@ -1277,7 +1277,7 @@ function VaultCredentialStep({ vault, target, loading, error, onRetry }: { vault
       {vault?.last_error && <div className="mono small" style={{ marginTop: 6 }}>{vault.last_error}</div>}
       <div style={{ marginTop: 8 }}>
         {vault ? (
-          <Link to="/vaults" search={{ vault: vault.id }}>
+          <Link to="/vaults/$vaultId" params={{ vaultId: vault.id }}>
             Open Vaults › Configure
           </Link>
         ) : (

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { ChangeRequest, Me, Permissions } from '../api/types';
-import { approveControl, can, isSelf, primaryRole, rejectControl } from '../auth/permissions';
+import type { Me, Permissions } from '../api/types';
+import { can, isSelf, primaryRole } from '../auth/permissions';
 
 const TENANT = 't-1';
 function me(perms: Partial<Permissions>, oid = 'me-oid', roles: Me['roles'] = ['viewer']): Me {
@@ -14,29 +14,6 @@ function me(perms: Partial<Permissions>, oid = 'me-oid', roles: Me['roles'] = ['
     auth_mode: 'entra',
   };
 }
-function cr(makerOid: string, p: Partial<ChangeRequest> = {}): ChangeRequest {
-  return {
-    id: 'cr1',
-    vault: { id: 'v', name: 'vault', cluster_name: 'c', provider: 'hashicorp' },
-    maker: { id: makerOid, issuer: `entra:${TENANT}`, subject: makerOid, tenant_id: TENANT, object_id: makerOid, upn: '', display_name: '', user_type: '', account_enabled: true },
-    checker: null,
-    justification: '',
-    status: 'pending',
-    created_at: '',
-    expires_at: '',
-    decided_at: null,
-    decision_comment: '',
-    applied_at: null,
-    failure: '',
-    can_approve: true,
-    approve_disabled_reason: '',
-    can_cancel: false,
-    items: [],
-    events: [],
-    ...p,
-  };
-}
-
 describe('permission gating', () => {
   it('can() is false for unknown users and missing permissions', () => {
     expect(can(null, 'admin')).toBe(false);
@@ -60,36 +37,5 @@ describe('permission gating', () => {
     expect(isSelf(me({}, 'p-1'), { id: 'p-1' })).toBe(true);
     expect(isSelf(me({}, 'p-1'), { id: 'p-2' })).toBe(false);
     expect(isSelf(me({}, 'p-1'), { id: '' })).toBe(false);
-  });
-
-  it('Approve is hidden for users without vault-approver', () => {
-    expect(approveControl(me({ vault_make: true }), cr('someone-else'))).toEqual({ visible: false });
-    expect(rejectControl(me({ vault_make: true }), cr('someone-else'))).toBe(false);
-  });
-
-  it('Approve is enabled for an approver on someone else’s request', () => {
-    expect(approveControl(me({ vault_approve: true }), cr('someone-else'))).toEqual({ visible: true, enabled: true });
-    expect(rejectControl(me({ vault_approve: true }), cr('someone-else'))).toBe(true);
-  });
-
-  it('Approve on one’s own request is shown DISABLED with the reason — even for admins', () => {
-    const own = cr('me-oid', { can_approve: false, approve_disabled_reason: 'You opened this request' });
-    const admin = me({ vault_approve: true, admin: true, admin_global: true }, 'me-oid', ['admin', 'vault-approver']);
-    expect(approveControl(admin, own)).toEqual({ visible: true, enabled: false, reason: 'You opened this request' });
-    expect(rejectControl(admin, own)).toBe(false);
-    // even if the server wrongly says can_approve, the UI never enables it for the maker
-    expect(approveControl(admin, { ...own, can_approve: true })).toMatchObject({ visible: true, enabled: false });
-  });
-
-  it('Approve is hidden once the request is decided', () => {
-    expect(approveControl(me({ vault_approve: true }), cr('x', { status: 'applied' }))).toEqual({ visible: false });
-  });
-
-  it('server-side refusal with a reason is shown disabled', () => {
-    expect(approveControl(me({ vault_approve: true }), cr('x', { can_approve: false, approve_disabled_reason: 'Out of your scope' }))).toEqual({
-      visible: true,
-      enabled: false,
-      reason: 'Out of your scope',
-    });
   });
 });

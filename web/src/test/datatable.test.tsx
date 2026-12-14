@@ -115,3 +115,58 @@ describe('joinPath', () => {
     expect(joinPath(undefined, '/')).toBe('');
   });
 });
+
+describe('DataTable server mode', () => {
+  const pageRows = rows.slice(25, 50);
+  it('shows the server range, reports sort and page changes and never reorders rows itself', async () => {
+    const user = userEvent.setup();
+    const onSortChange = vi.fn();
+    const onPageChange = vi.fn();
+    render(
+      <DataTable label="Things" rows={pageRows} columns={columns} rowKey={(r) => r.id} total={142} size={25} page={1} sort={{ id: 'name', dir: 'asc' }} onSortChange={onSortChange} onPageChange={onPageChange} onSizeChange={vi.fn()} />,
+    );
+    expect(screen.getByText('26–50 of 142')).toBeInTheDocument();
+    expect(screen.getByText('Page 2 of 6')).toBeInTheDocument();
+    expect(bodyRows()).toHaveLength(25);
+    expect(firstCell()).toBe('item-25');
+    const [nameTh] = screen.getAllByRole('columnheader');
+    expect(nameTh).toHaveAttribute('aria-sort', 'ascending');
+    await user.click(within(nameTh).getByRole('button', { name: 'Name' }));
+    expect(onSortChange).toHaveBeenCalledWith({ id: 'name', dir: 'desc' });
+    expect(firstCell()).toBe('item-25');
+    expect(nameTh).toHaveAttribute('aria-sort', 'ascending');
+    await user.click(screen.getByRole('button', { name: 'Next page' }));
+    expect(onPageChange).toHaveBeenCalledWith(2);
+    await user.click(screen.getByRole('button', { name: 'Previous page' }));
+    expect(onPageChange).toHaveBeenCalledWith(0);
+  });
+
+  it('ignores the client filter in server mode and reports a new page size', async () => {
+    const user = userEvent.setup();
+    const onSizeChange = vi.fn();
+    render(<DataTable label="Things" rows={pageRows} columns={columns} rowKey={(r) => r.id} total={142} size={25} page={0} filterText="zzz" onSizeChange={onSizeChange} />);
+    expect(bodyRows()).toHaveLength(25);
+    await user.click(screen.getByRole('combobox', { name: 'Rows per page' }));
+    await user.click(screen.getByRole('option', { name: '50' }));
+    expect(onSizeChange).toHaveBeenCalledWith(50);
+  });
+});
+
+describe('DataTable server mode, empty and stale pages', () => {
+  it('shows the empty state for total 0 and the table with noMatch when filtered', () => {
+    const { rerender } = render(<DataTable label="Things" rows={[]} columns={columns} rowKey={(r) => r.id} total={0} empty={<p>No things yet</p>} noMatch={<p>No thing matches</p>} />);
+    expect(screen.getByText('No things yet')).toBeInTheDocument();
+    expect(screen.queryByRole('table')).toBeNull();
+    rerender(<DataTable label="Things" rows={[]} columns={columns} rowKey={(r) => r.id} total={0} filtered empty={<p>No things yet</p>} noMatch={<p>No thing matches</p>} />);
+    expect(screen.queryByText('No things yet')).toBeNull();
+    expect(screen.getByRole('table')).toBeInTheDocument();
+    expect(screen.getByText('No thing matches')).toBeInTheDocument();
+  });
+
+  it('asks for the last page once when the controlled page is past the end', () => {
+    const onPageChange = vi.fn();
+    render(<DataTable label="Things" rows={[]} columns={columns} rowKey={(r) => r.id} total={142} size={25} page={99} onPageChange={onPageChange} />);
+    expect(onPageChange).toHaveBeenCalledTimes(1);
+    expect(onPageChange).toHaveBeenCalledWith(5);
+  });
+});

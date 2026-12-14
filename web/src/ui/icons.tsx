@@ -128,3 +128,18 @@ export const IconArrowDown = (p: P) => (
     <path d="M8 3v10M3.5 8.5 8 13l4.5-4.5" />
   </Svg>
 );
+/** An eye: show a hidden value (the draft of a secret). */
+export const IconEye = (p: P) => (
+  <Svg viewBox="0 0 16 16" strokeWidth="1.5" {...p}>
+    <path d="M1 8s2.6-5 7-5 7 5 7 5-2.6 5-7 5-7-5-7-5Z" />
+    <circle cx="8" cy="8" r="2" />
+  </Svg>
+);
+/** A struck eye: hide a shown value again. */
+export const IconEyeOff = (p: P) => (
+  <Svg viewBox="0 0 16 16" strokeWidth="1.5" {...p}>
+    <path d="M1 8s2.6-5 7-5 7 5 7 5-2.6 5-7 5-7-5-7-5Z" />
+    <circle cx="8" cy="8" r="2" />
+    <path d="M2 14 14 2" />
+  </Svg>
+);
