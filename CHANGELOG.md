@@ -6,6 +6,36 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Native ClickHouse restores rebuild `Replicated` databases ([design](docs/design/clickhouse-replicated-databases.md)).
+  A request has two forms, `native_form` in the API and *How the restore lays it out* in the dialog:
+  - **as in the backup** (the default) rebuilds the system the backup was taken from: every database and table as
+    the backup has it, `Replicated` ones on their own Keeper paths. The check refuses it, on that field, when a
+    selected database exists on the target or a Keeper path the restore would use exists on the target's Keeper
+    (a target that shares the live source's Keeper would join its replica sets); the restore checks again right
+    before its `RESTORE` and reads the paths again after it;
+  - **next to the source**, today's layout: `Atomic` databases and every Replicated table on Olympos's own Keeper
+    path. A `Replicated` database of the backup is restored into an `Atomic` one.
+
+  The request page shows the checker the form and the databases that are `Replicated` in the backup
+  ([Restore › A native backup](docs/restore.md#a-native-backup)).
+
+### Fixed
+- A restore test of a native ClickHouse backup that holds a `Replicated` database always failed with *the backup
+  cannot be restored on the test server: a native restore cannot create these databases …*. A test now restores
+  as in the backup, as a disaster recovery would, onto its server's own Keeper.
+- A logical ClickHouse restore restores a `Replicated` database of the backup into an `Atomic` one, with a note,
+  instead of refusing it. The native refusal no longer advises the logical method, which refused it too.
+
+### Upgrade notes
+- No migration and no configuration change.
+- A native ClickHouse request without `native_form` is now **as in the backup**. Its check refuses a target where
+  a selected database exists (before, an existing empty database was restored into) or that shares a Keeper path
+  of the backup with another system; send `native_form: next_to_source` for today's layout. A request opened
+  before the upgrade keeps its layout.
+- As in the backup, the request's ClickHouse credential needs `SELECT` on `system.zookeeper`, `system.macros` and
+  `system.server_settings` on the target, and the target the `{shard}` and `{replica}` macros the paths use.
+
 ## [0.7.1] - 2026-12-14
 
 A restore test of a PostgreSQL backup failed every time when the backup's `pg_dump` was newer than its server:

@@ -174,12 +174,16 @@ the two are restored differently. The run's details say which one a run is.
   expressions (an `ORDER BY tuple()` would merge
   their rows differently), and tables with a column type outside the supported list. Restore their data by
   hand from the backup ([Restore by hand](#clickhouse)).
-- **The whole request fails before anything is written:** a database with the `Replicated` engine (its
-  Keeper path could collide with the source's), a database whose engine is a proxy for another system
-  (`MySQL`, `PostgreSQL`, `MaterializedPostgreSQL`, `SQLite`, …), and a database that already exists on the
-  target with tables, views or dictionaries in it. The result names the database and the reason; the other
+- **The whole request fails before anything is written:** a database whose engine is a proxy for another
+  system (`MySQL`, `PostgreSQL`, `MaterializedPostgreSQL`, `SQLite`, …), a database that already exists on the
+  target with tables, views or dictionaries in it, and one that exists there with the `Replicated` engine (a
+  statement in it would reach its other replicas). The result names the database and the reason; the other
   databases of the request are listed as *Skipped*. Leave such a database out of the selection. Other
   database engines (`Ordinary`, `Lazy`, `Memory`) are created as `Atomic`, and the result notes it.
+- **A `Replicated` database** of the backup is restored into an `Atomic` one, and the result notes it: its
+  Replicated tables get Olympos's Keeper path (below), never the source's or the database's. To make it a
+  `Replicated` database again, create one and move the tables, as the ClickHouse documentation describes for an
+  `Atomic` database. A native backup can rebuild it as it was ([A native backup](#a-native-backup)).
 - **Materialized views:** the data of a view without `TO` is restored into a table named
   `<view>__restored_data`; recreate the view with `TO` that table. A view with `TO` needs only to be
   recreated: its target is a table of the backup.
@@ -202,8 +206,8 @@ on the target, so Olympos first decides, object by object, what may be created, 
 
 **Before you start.** The target is ClickHouse 24.8 or later, reaches the server's ingest endpoint and trusts
 its certificate, as a server that takes native backups does
-([install](install.md#5-native-clickhouse-backups-optional)); for Replicated tables it needs Keeper and the
-`{replica}` macro. The Olympos server needs `ingest.url`: the restore reads the backup through it. A copy can be
+([install](install.md#5-native-clickhouse-backups-optional)); for Replicated databases and tables it needs Keeper
+and the `{shard}` and `{replica}` macros their paths use. The Olympos server needs `ingest.url`: the restore reads the backup through it. A copy can be
 restored when every run of its chain (the full and the incrementals it is based on) has a succeeded copy on the
 same destination.
 
@@ -280,9 +284,39 @@ that kind reads from. Create the user on the target (with `SELECT` on what the v
 materialized view, `INSERT` on its `TO` table), or re-create the view with `SQL SECURITY INVOKER` or another
 definer. A view without `DEFINER` needs nothing.
 
-**Atomic databases only.** The restore creates its databases as `Atomic`. A selected database that is another
-engine in the backup (`Replicated`, `Lazy`, …) is refused at the check, with the reason: leave it out of the
-selection.
+**Two forms: as in the backup, or next to the source.** The request says how the restore lays out what it
+restores (*How the restore lays it out* in the dialog, `native_form` in the API;
+[design](design/clickhouse-replicated-databases.md)):
+
+- **As in the backup** (the default) rebuilds the system the backup was taken from: every database and object
+  comes back as the backup has it. A `Replicated` database is `Replicated` again, on its own Keeper path, and a
+  Replicated table is on its own path. This is the restore after a disaster, onto a new server or cluster, and
+  what a [restore test](#restore-tests) does. Because the restore uses the backup's Keeper paths, it is allowed
+  only where no live system uses them:
+  - every selected database must be new on the target: the restore creates it;
+  - no Keeper path the restore will use may exist on the target's Keeper: each `Replicated` database's, and each
+    Replicated table's that names one, expanded with the target's own macros. A table whose path holds `{uuid}`,
+    and the tables of a `Replicated` database whose engine names no path, get a new path: `RESTORE` gives each
+    table a new UUID, which the restore checks after it ran;
+  - no path may be on an auxiliary Keeper (`<name>:/path`), and every macro a path uses must exist on the target.
+
+  The check looks with the request's credential, which needs `SELECT` on `system.zookeeper`, and the restore
+  looks again right before its `RESTORE`. A path it finds is named: *the Keeper path of database prod,
+  /clickhouse/databases/prod, exists on the target's Keeper: the target shares it with a system that uses this
+  path …*. On such a target, restore next to the source, or onto a target with its own Keeper. A target that
+  shared the source's Keeper would otherwise join the source's replica sets and copy its data.
+- **Next to the source** is for a target that shares a Keeper with the live source, for example to take data
+  back beside it. Every database is created as `Atomic` (an existing empty `Atomic` one is used); a `Replicated`
+  database of the backup is restored into an `Atomic` one, and the request says so. Every Replicated table is
+  created by Olympos on a Keeper path of its own (step 3 below), so nothing is shared with the source.
+
+The rest of the cluster after a rebuild: the restore rebuilds one server. Each other server of the new cluster
+creates the `Replicated` database with the same `ENGINE = Replicated(…)` statement (`SHOW CREATE DATABASE` on the
+restored server shows it), and the database gives it the tables, whose data then replicates.
+
+A selected database whose engine in the backup is neither `Atomic` nor `Replicated` (`Lazy`, …), or whose
+`Replicated` definition holds more than its path, shard and replica, is refused at the check, with the reason:
+leave it out of the selection.
 
 **The checker approves the list.** The request records the databases and every object it leaves out, with the
 reason, and the request page shows the list to the checker. When the restore starts, the server checks the chain
@@ -302,11 +336,15 @@ request was approved: …*): open a new request.
    refused, `403`). A file whose bytes are those of a file the restore reads is served, whatever its name:
    ClickHouse reads a file of a backup by its size and checksum. The `.backup` files list every file of the
    backup with its size, so the target learns the names of what it does not restore, not their contents.
-2. It creates the selected databases (`ENGINE = Atomic`), or uses an existing empty one.
-3. It creates every allowed Replicated table itself, from the backup's own `CREATE TABLE`, with only the
-   engine's Keeper path and replica changed to `/olympos-restore/<request id>/<db>/<table>` and `{replica}` and
-   the backup's `UUID` removed, so the table shares nothing in Keeper with the source. A table whose path and
-   replica cannot be found exactly in its definition is left out at the check.
+2. Next to the source, it creates the selected databases (`ENGINE = Atomic`), or uses an existing empty one. As
+   in the backup, it checks the Keeper paths again and creates an empty session database of its own
+   (`_olympos_restore_<request id>`, dropped when the restore ends); `RESTORE` creates the databases.
+3. Next to the source, it creates every allowed Replicated table itself, from the backup's own `CREATE TABLE`,
+   with only the engine's Keeper path and replica changed to `/olympos-restore/<request id>/<db>/<table>` and
+   `{replica}` (put in front of the engine's own arguments for a table of a `Replicated` database whose engine
+   names none) and the backup's `UUID` removed, so the table shares nothing in Keeper with the source. A table
+   whose path and replica cannot be found exactly in its definition is left out at the check. As in the backup,
+   `RESTORE` creates every table as the backup has it.
 4. It runs `RESTORE DATABASE … EXCEPT TABLES <what is left out> FROM S3('<ingest.url>/olympos/<run id>/', …)`,
    in the first restored database (the default database of its session, which held nothing before the restore).
    ClickHouse reads the backup through the endpoint, which serves only the objects the verified manifests list,
@@ -556,8 +594,10 @@ version line (`line`), the default first; the wizard's image choice reads it.
    memory, at most 8 GiB and within `cap_memory_bytes`; half its CPUs. With `restoreTests.perRunner` above 1, the
    tests of a runner share that half. It must be ready within 5 minutes.
 4. **Olympos restores the copy into it** with the code a restore request uses. A logical copy is verified first
-   (its SHA-256 and its manifest). A native ClickHouse test creates the tables, stops merges, then restores the
-   data, so that tables of merging engines (Replacing, Collapsing, …) are counted before any merge.
+   (its SHA-256 and its manifest). A native ClickHouse test restores **as in the backup**, as a disaster recovery
+   would ([two forms](#a-native-backup)): `Replicated` databases and tables come back `Replicated`, on the test
+   server's own Keeper. It creates the tables, stops merges, then restores the data, so that tables of merging
+   engines (Replacing, Collapsing, …) are counted before any merge.
 5. **Olympos checks what was restored:**
    - ClickHouse: every table's rows against the backup's manifest. A table whose rows differ fails the test.
    - PostgreSQL: every table of the dump's table of contents is on the server, and every table, partitioned table
