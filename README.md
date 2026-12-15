@@ -23,7 +23,7 @@ stolen agent token could read values ([trade-offs](docs/security-review-v0.1.md#
 > ClickHouse backups, v0.3's synthetic monitoring and v0.2's restore from the UI, on one server instance with
 > Azure Key Vault. v0.7.1 fixes the restore test of a PostgreSQL backup that a newer `pg_dump` wrote. v0.7.2
 > rebuilds `Replicated` databases from a native ClickHouse backup, in a restore and in a restore test.
-> v0.8.0-rc.1, Vaults v2 (one change request per secret, written as one version, with new Vaults screens), is in
+> v0.8.0-rc.2, Vaults v2 (one change request per secret, written as one version, with new Vaults screens), is in
 > testing.
 > Changes are in [CHANGELOG.md](CHANGELOG.md), what comes next under [Roadmap](#roadmap).
 

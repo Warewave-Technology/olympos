@@ -15,7 +15,10 @@ confirms a change to a production secret; a value the maker wrote before needs a
 sees any value written before; fingerprints are shown only to a request's maker and deciders while it is open.
 The Vaults screens are new: a vaults table, a vault's secrets as a data table, a secret's key and version
 history, a draft kept only in the browser, review, and an approve page. `docs/security-model.md` changed, so the
-release goes through an independent security review and v0.8.0-rc.1 is tested in the lab before the final tag.
+release goes through an independent security review and is tested in the lab before the final tag. v0.8.0-rc.2
+adds the fixes of v0.8.0-rc.1's lab test and v0.7.2: rebuilding `Replicated` databases from a native ClickHouse
+backup, and a ClickHouse that hangs up after sending a backup's file no longer stops the backup
+([0.7.2](#072---2026-12-15)).
 
 ### Added
 - `GET /api/v1/vaults/{id}/secrets` lists a vault's secrets one page at a time, filtered and sorted on the server
