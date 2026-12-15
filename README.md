@@ -23,7 +23,8 @@ stolen agent token could read values ([trade-offs](docs/security-review-v0.1.md#
 > on a restore runner and check what came back, v0.6's scheduled reports for leadership, v0.5's local accounts and
 > runtime detection with Falco, v0.4's native ClickHouse backups, v0.3's synthetic monitoring and v0.2's restore
 > from the UI, on one server instance with Azure Key Vault. v0.7.2 rebuilds `Replicated` databases from a native
-> ClickHouse backup, in a restore and in a restore test.
+> ClickHouse backup, in a restore and in a restore test. v0.8.1-rc.1 is the release candidate for v0.8.1: native
+> ClickHouse backups of `Replicated` tables that were altered no longer fail while their manifest is built.
 > Changes are in [CHANGELOG.md](CHANGELOG.md), what comes next under [Roadmap](#roadmap).
 
 ## Is it for you?
