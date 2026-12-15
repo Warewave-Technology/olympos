@@ -11,6 +11,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -219,6 +220,166 @@ func TestNativeSinkClientGoneBeforeEOF(t *testing.T) {
 	}
 	if !errors.Is(err, context.Canceled) || len(w.objs) != 0 {
 		t.Fatalf("put: %v, stored %v; want the object dropped with context.Canceled", err, w.objs)
+	}
+}
+
+// storeWriter is a destination a test can read back.
+type storeWriter interface {
+	blob.Writer
+	Download(ctx context.Context, path string, max int64) ([]byte, error)
+}
+
+// watchWriter reports its upload's context and each Read of the body,
+// before the Read waits for the next bytes.
+type watchWriter struct {
+	storeWriter
+	ctxs  chan context.Context
+	reads chan struct{}
+}
+
+type readWatch struct {
+	r     io.Reader
+	reads chan struct{}
+}
+
+func (w readWatch) Read(p []byte) (int, error) {
+	w.reads <- struct{}{}
+	return w.r.Read(p)
+}
+
+func (w *watchWriter) Upload(ctx context.Context, path string, r io.Reader, ct string, tags map[string]string) (blob.UploadResult, error) {
+	w.ctxs <- ctx
+	return w.storeWriter.Upload(ctx, path, readWatch{r, w.reads}, ct, tags)
+}
+
+// clientGoneBeforeEOFStored: the client hangs up after its body, while the
+// destination's upload waits in a Read for more of it. The object is
+// dropped, nothing of it is stored, and the PUT the client sends again
+// stores it.
+func clientGoneBeforeEOFStored(t *testing.T, inner storeWriter, dir string) {
+	w := &watchWriter{storeWriter: inner, ctxs: make(chan context.Context, 4), reads: make(chan struct{}, 64)}
+	d := &nativeDest{ref: destRef{Name: "dest"}, w: w, dir: dir, tier: "daily"}
+	s := newNativeSink(context.Background(), sinkRun, []*nativeDest{d})
+	defer s.close()
+	ctx, cancel := context.WithCancel(context.Background())
+	pr, pw := io.Pipe()
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.Put(ctx, sinkRun+"/data/x.bin", pr)
+		done <- err
+	}()
+	uctx := <-w.ctxs
+	<-w.reads // waits for the body
+	// The handler read the whole body.
+	if _, err := pw.Write([]byte("whole")); err != nil {
+		t.Fatal(err)
+	}
+	<-w.reads // the upload took it and waits in its next Read
+	cancel()  // the client hangs up
+	<-uctx.Done()
+	_ = pw.Close() // the handler ends the body
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("put: %v; want the object dropped with context.Canceled", err)
+	}
+	if d.failed() != nil {
+		t.Fatalf("a client that hung up detached the destination: %v", d.failed())
+	}
+	if b, err := inner.Download(context.Background(), dir+"/data/x.bin", 100); err == nil {
+		t.Fatalf("a dropped object was written: %q", b)
+	}
+	// The PUT the client sends again stores it.
+	if _, err := s.Put(context.Background(), sinkRun+"/data/x.bin", strings.NewReader("whole")); err != nil || d.failed() != nil {
+		t.Fatalf("put sent again: %v, detached %v", err, d.failed())
+	}
+	if b, err := inner.Download(context.Background(), dir+"/data/x.bin", 100); err != nil || string(b) != "whole" {
+		t.Fatalf("stored %q, %v", b, err)
+	}
+}
+
+// On NFS, an upload looks at its context only before it reads: when the
+// request's end cut it, it is already waiting in a Read, and the body's end
+// must not reach it as an EOF it would commit. A file written there would
+// make the PUT the client sends again fail as "already exists", and detach
+// the destination.
+func TestNativeSinkClientGoneBeforeEOFOnFS(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(root+"/nas/olympos", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := blob.OpenFS(blob.FSTarget{Name: "nas", Path: root + "/nas/olympos/backups"}, blob.StorageOptions{NFSRoot: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientGoneBeforeEOFStored(t, fs, "run")
+}
+
+// The same on S3 (MinIO).
+func TestNativeSinkClientGoneBeforeEOFOnS3(t *testing.T) {
+	srv := testutil.MinIO(t)
+	bucket := "b-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
+	srv.MC(t, nil, "mb", "local/"+bucket)
+	w, err := blob.OpenS3(blob.S3Target{Name: "s3", Bucket: bucket, EndpointOverride: srv.Endpoint, PathStyle: true,
+		AccessKeyID: srv.RootUser, SecretKey: srv.RootPassword}, blob.StorageOptions{S3PartSize: 5 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientGoneBeforeEOFStored(t, w, "run")
+}
+
+// gateWriter fails, without reading, once open is closed.
+type gateWriter struct {
+	*memWriter
+	open chan struct{}
+	err  error
+}
+
+func (g *gateWriter) Upload(ctx context.Context, path string, r io.Reader, ct string, tags map[string]string) (blob.UploadResult, error) {
+	<-g.open
+	return blob.UploadResult{}, g.err
+}
+
+// A destination that failed before the request's end cut the uploads is
+// still a failed destination: it is detached, not taken for the client
+// that went away. One that failed after the cut is not: what failed it is
+// not told apart from the cut.
+func TestNativeSinkClientGoneAfterADestinationFailed(t *testing.T) {
+	for _, only := range []bool{true, false} {
+		name := map[bool]string{true: "the only destination", false: "one of two"}[only]
+		t.Run(name, func(t *testing.T) {
+			bad := &gateWriter{memWriter: newMemWriter(), open: make(chan struct{}), err: errors.New("503 ServerBusy")}
+			ds := []*nativeDest{{ref: destRef{Name: "bad"}, w: bad, dir: "p/run", tier: "daily"}}
+			var good *eofWriter
+			if !only {
+				good = &eofWriter{memWriter: newMemWriter(), started: make(chan context.Context, 2)}
+				ds = append(ds, &nativeDest{i: 1, ref: destRef{Name: "good"}, w: good, dir: "p/run", tier: "daily"})
+			}
+			s := newNativeSink(context.Background(), sinkRun, ds)
+			defer s.close()
+			ctx, cancel := context.WithCancel(context.Background())
+			pr, pw := io.Pipe()
+			done := make(chan error, 1)
+			go func() {
+				_, err := s.Put(ctx, sinkRun+"/data/x.bin", pr)
+				done <- err
+			}()
+			close(bad.open) // the destination fails
+			if _, err := pw.Write([]byte("x")); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(100 * time.Millisecond) // the upload's failure is in
+			cancel()                           // then the client hangs up
+			_ = pw.CloseWithError(context.Canceled)
+			err := <-done
+			if err == nil {
+				t.Fatal("put succeeded")
+			}
+			if f := ds[0].failed(); f == nil || !strings.Contains(f.Error(), "503 ServerBusy") {
+				t.Fatalf("the failed destination: detached %v; put %v", f, err)
+			}
+			if !only && ds[1].failed() != nil {
+				t.Fatalf("the destination the client's end cut was detached: %v", ds[1].failed())
+			}
+		})
 	}
 }
 

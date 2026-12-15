@@ -3,7 +3,8 @@
 Independent review of the changes from v0.7.1 to v0.7.2-rc.1 (`git diff v0.7.1 v0.7.2-rc.1`, PRs #217, #219, #221),
 read against [`security-model.md`](security-model.md). [Releases](development.md#releases) requires it before the final
 tag. The reviewer did not write the code. It was done on 2026-12-15, before the final v0.7.2 tag. Images and
-`web/dist` were left out of the diff. v0.7.2 gives a native ClickHouse restore two forms
+`web/dist` were left out of the diff. #223, which came after this review, had a review of its own:
+[The cut upload (#223)](#the-cut-upload-223). v0.7.2 gives a native ClickHouse restore two forms
 ([design](design/clickhouse-replicated-databases.md)):
 
 - **As in the backup** (`as_in_backup`, the default of a request and always the form of a restore test): `RESTORE`
@@ -159,3 +160,61 @@ described in the model as it is. The Info findings fail closed or concern only t
 holds as stated: form A is refused where a selected database or path exists, the check runs again right before the
 first `RESTORE`, the checker's approval binds the form and the list, a restore test keeps to its own Keeper, and the
 allowlist and the comparison after the `RESTORE` decide what stays.
+
+## The cut upload (#223)
+
+A second independent review read #223 (`git diff dcfb129 baa752d`, in v0.7.2-rc.2) against the model's native
+ClickHouse sections on 2026-12-15. #223 is on the security-model list (the ingest endpoint and the native sink). A
+native backup failed with *upload data/…: upload …: context canceled* when ClickHouse closed a PUT's connection
+after its whole body and before the endpoint answered: the endpoint took the cut upload for a failed destination,
+detached it and stopped the run. #223 makes the native sink decide once, per object, whether the request's end cut
+the uploads or the body was whole first (`nativeSink.Put`); a cut object is dropped with `context.Canceled`, and
+the endpoint answers *RequestTimeout* without stopping the run, so the PUT that ClickHouse sends again stores it.
+
+**Method.** The reviewer read the diff and the code around it: `internal/backup/native.go` (`nativeSink.Put`),
+`fanout.go`, `internal/blob/fs.go`, `internal/ingest/{handler.go, multipart.go, native_manifest.go}`. It ran the
+ingest and native sink tests, and a test against a real `blob.FS` in a scratch copy.
+
+### Findings
+
+| # | Severity | Finding | Status |
+|---|---|---|---|
+| 1 | Medium | **On NFS, the dropped object is still written, so the PUT sent again fails and stops the run.** When the request's end cut the uploads, `Put` still closed the branches' pipes with a plain EOF (`fo.Close(nil)`). An NFS upload checks its context only before each `Read` (`blob.FS`'s `ctxReader`); it is usually already waiting in that `Read` when the cut comes, so it gets the EOF, syncs the file and publishes it. `Put` returns `context.Canceled` and the object is not recorded. ClickHouse sends the PUT again, `writeExclusive` refuses it (*x.bin already exists; refusing to overwrite*), the destination is detached and the run stops: #223's bug, on NFS, with another message. **Verified:** in a scratch copy, against a real `blob.FS`. No integrity loss: the file holds the verified body, is not in a manifest, and the run fails closed. | Fixed |
+| 2 | Low | **A destination that really failed is reported as a client that went away.** When every destination fails while the body arrives, the state stayed *reading*; a client that hangs up then (ClickHouse's own timeout, which a slow destination causes) turned it into a cut: nothing was detached, the endpoint answered *RequestTimeout*, and the destination was never named. Each retry could do the same until ClickHouse gave up. Fails closed, within the run's time limit and byte quota. | Fixed |
+| 3 | Low | **The client-gone paths had no failure tests:** a client gone with another sink error, `context.Canceled` with the request still live, and a multipart upload's object must all still stop the run; and the sink's tests had no destination that ignores its context while it reads (finding 1). | Fixed |
+| 4 | Info | **The RC's test plan predates #223.** The focused plan of v0.7.2-rc.2 was written in #224, before #223 was merged; the plan of the next RC must test a client that hangs up after its body, on NFS and on object storage. | Fixed |
+
+### Resolution
+
+The owner decided on 2026-12-15 to fix all four in v0.7.2-rc.3. The fixes were written by Claude Code, not by the
+reviewer, each test first.
+
+| # | Resolution |
+|---|---|
+| 1 | **Fixed.** When the body's end comes after the request's end cut the uploads, `Put` closes the branches' pipes with `context.Canceled`, not with EOF, so no upload commits what it read and the NFS upload removes its `.partial`. Test: `TestNativeSinkClientGoneBeforeEOFOnFS`, against a real `blob.FS` whose upload waits in a `Read` when the client hangs up: nothing is written, nothing is detached, and the PUT sent again stores the object. It failed before the fix (*a dropped object was written*). `TestNativeSinkClientGoneBeforeEOFOnS3` runs the same against MinIO; it passed before the fix too, as the review said. |
+| 2 | **Fixed.** A destination whose upload failed while the body was still being read, before any cut, is detached as before, with its own error, even when the client then hangs up (`early`); one that failed after the cut is not told apart from the cut and is not detached. When every destination failed before the cut, the cut can no longer happen (state *failed*): the object goes the old way, *no destination took*, and the run stops. Test: `TestNativeSinkClientGoneAfterADestinationFailed` (the only destination, and one of two); the second failed before the fix (*detached <nil>*). A destination that is only slow, under the fan-out's stall limit, is still not named when ClickHouse hangs up on it: it did not fail. |
+| 3 | **Fixed.** `TestHandlerClientGoneFailures`: a client gone while the sink fails with another error, a sink canceled while the client is still there, and a multipart upload whose client goes away during *CompleteMultipartUpload* each stop the run as a failed destination. Each of the three conditions of `clientGone` was removed in turn, and each time one of the three cases failed. |
+| 4 | **Fixed.** The focused test plan of v0.7.2-rc.3 tests a client that hangs up after its body on NFS and on object storage, as Docker tests on the runner VM's Linux too, besides M10 and M15 again. ClickHouse cannot be made to hang up on cue in the lab, so the hang-up itself is tested at the sink with real destinations. |
+
+### Checked and found sound
+
+- **The decision is made once.** One compare-and-swap per object, local to that `Put`: *cut* implies that the
+  request's context is done, and an object found *whole* is never cancelled by the request.
+- **EOF only after verification.** The sink sees EOF only after the handler read the body to its end and its digest
+  matched (SHA-256, or a signed Content-MD5). A short body, with or without a matching `Content-Length`, or a broken
+  chunked body fails as a lost body or a digest error, so it is never taken as whole.
+- **No false success.** A dropped object is never recorded and the client never gets a 200 for it. A run whose
+  `.backup` names an object that was not stored fails (`native_manifest.go`).
+- **Concurrent and repeated PUTs of one key** go through `claimPut`; one after a recorded PUT compares size and SHA.
+- **Who can reach it.** Only a request with a valid SigV4 signature of a live run's credential: a stolen credential
+  gains nothing it could not already do to its own run's prefix.
+- **Logs.** The new warning goes through the same scrubbing as the existing ones; the info line carries the run and
+  the key only.
+- **Cleanup.** An object stored but not recorded stays tagged incomplete and is in no signed manifest, so restores
+  and retention do not trust it.
+
+### Verdict
+
+No Critical or High finding, and no way to record an object that a destination did not store whole. Finding 1 meant
+that #223 did not fix its bug on NFS; with the fixes, a cut object is stored nowhere and the PUT sent again stores it
+on every kind of destination.
