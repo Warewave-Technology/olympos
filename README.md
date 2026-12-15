@@ -23,6 +23,8 @@ stolen agent token could read values ([trade-offs](docs/security-review-v0.1.md#
 > ClickHouse backups, v0.3's synthetic monitoring and v0.2's restore from the UI, on one server instance with
 > Azure Key Vault. v0.7.1 fixes the restore test of a PostgreSQL backup that a newer `pg_dump` wrote. v0.7.2
 > rebuilds `Replicated` databases from a native ClickHouse backup, in a restore and in a restore test.
+> v0.7.3-rc.1 is the release candidate for v0.7.3: native ClickHouse backups of `Replicated` tables that were
+> altered no longer fail while their manifest is built.
 > Changes are in [CHANGELOG.md](CHANGELOG.md), what comes next under [Roadmap](#roadmap).
 
 ## Is it for you?
