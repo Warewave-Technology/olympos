@@ -426,6 +426,27 @@ func TestExecuteCRCError(t *testing.T) {
 	}
 }
 
+// A restore's progress write that the database runs after a newer one (its
+// client gave up on it: the heartbeat stopped, or the write timed out)
+// leaves the newer progress, which lists the databases created so far for
+// the reaper.
+func TestStaleRestoreProgressWriteLoses(t *testing.T) {
+	x := newXEnv(t)
+	id := x.approved(x.pgTarget)
+	x.claim(id)
+	restore.CheckStaleProgressWriteForTest(t, x.ex, id)
+	// The fields that order the writes stay out of the API.
+	var got struct {
+		Progress json.RawMessage `json:"progress"`
+	}
+	if code := x.do(x.checker, "GET", "/api/v1/restores/"+id.String(), nil, &got); code != 200 {
+		t.Fatalf("get: %d", code)
+	}
+	if s := string(got.Progress); !strings.Contains(s, `"remove"`) || strings.Contains(s, `"writer"`) || strings.Contains(s, `"seq"`) {
+		t.Fatalf("progress in the API: %s", s)
+	}
+}
+
 // Review Focus 4: a request left running by a stopped server is failed by
 // the reaper with the databases created so far, and the target is free.
 func TestReapStale(t *testing.T) {

@@ -26,7 +26,7 @@ const requestSelect = `SELECT rr.id, rr.status, rr.engine, rr.source_run_id, rr.
 	t.id, tc.id, tc.name, tc.labels, t.namespace, t.service, t.port, t.vault_provider,
 	rr.databases, rr.options, cr.kind, cr.keyvault_name, cr.secret_name, cr.username, rr.sealed_token IS NOT NULL,
 	rr.maker_principal_id, rr.checker_principal_id, rr.justification, rr.break_glass, rr.created_at, rr.expires_at,
-	rr.decided_at, rr.decision_comment, rr.approved_expires_at, rr.started_at, rr.finished_at, rr.progress, rr.result, rr.error
+	rr.decided_at, rr.decision_comment, rr.approved_expires_at, rr.started_at, rr.finished_at, rr.progress - ` + progressFields + `, rr.result, rr.error
 	FROM restore_requests rr
 	JOIN backup_runs r ON r.id = rr.source_run_id JOIN backup_jobs j ON j.id = r.job_id
 	JOIN targets st ON st.id = j.target_id JOIN clusters sc ON sc.id = st.cluster_id

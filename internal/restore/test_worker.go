@@ -902,7 +902,8 @@ func lostConnection(msg string) bool {
 func (w *TestWorker) progressConf() progressConf {
 	stale := w.staleAfter()
 	return progressConf{db: w.DB, log: w.Log, idKey: "restore_test_run_id",
-		write:     `UPDATE restore_test_runs SET progress = $2, heartbeat_at = now() WHERE id = $1 AND status IN ('starting', 'running')`,
+		write: `UPDATE restore_test_runs SET ` + progressSet + `, heartbeat_at = now()
+			WHERE id = $1 AND status IN ('starting', 'running')`,
 		heartbeat: w.heartbeat(), every: dflt(w.ProgressEvery, 2*time.Second), lease: stale - stale/5}
 }
 
