@@ -167,6 +167,61 @@ func TestNativeSinkClientGoneAfterBody(t *testing.T) {
 	}
 }
 
+// eofWriter is a destination that sends nothing before the body's end, as
+// Azure Blob does with a body smaller than a block: it buffers the body and
+// its one request goes out at EOF, under the upload's context. started
+// gets that context.
+type eofWriter struct {
+	*memWriter
+	started chan context.Context
+}
+
+func (e *eofWriter) Upload(ctx context.Context, path string, r io.Reader, ct string, tags map[string]string) (blob.UploadResult, error) {
+	e.started <- ctx
+	b, err := io.ReadAll(r)
+	if err != nil {
+		return blob.UploadResult{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return blob.UploadResult{}, err
+	}
+	return e.memWriter.Upload(ctx, path, bytes.NewReader(b), ct, tags)
+}
+
+// The handler has read the whole body, and Go's server cancels the
+// request's context as soon as the client then closes its connection: the
+// client hangs up before the sink read the body's end. The request's end
+// cut the uploads, so the object is dropped, and no destination is to blame
+// for it: a destination detached here fails the whole copy with "upload
+// ...: context canceled".
+func TestNativeSinkClientGoneBeforeEOF(t *testing.T) {
+	w := &eofWriter{memWriter: newMemWriter(), started: make(chan context.Context, 1)}
+	d := &nativeDest{ref: destRef{Name: "a"}, w: w, dir: "p/run", tier: "daily"}
+	s := newNativeSink(context.Background(), sinkRun, []*nativeDest{d})
+	defer s.close()
+	ctx, cancel := context.WithCancel(context.Background())
+	pr, pw := io.Pipe()
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.Put(ctx, sinkRun+"/data/x.bin", pr)
+		done <- err
+	}()
+	uctx := <-w.started
+	if _, err := pw.Write([]byte("whole")); err != nil { // the handler read the whole body
+		t.Fatal(err)
+	}
+	cancel() // the client hangs up
+	<-uctx.Done()
+	_ = pw.Close() // the handler ends the body
+	err := <-done
+	if d.failed() != nil {
+		t.Fatalf("a client that hung up detached the destination: %v", d.failed())
+	}
+	if !errors.Is(err, context.Canceled) || len(w.objs) != 0 {
+		t.Fatalf("put: %v, stored %v; want the object dropped with context.Canceled", err, w.objs)
+	}
+}
+
 func TestNativeSinkClosed(t *testing.T) {
 	a := newMemWriter()
 	a.hold = make(chan struct{})
