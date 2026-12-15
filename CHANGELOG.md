@@ -172,6 +172,10 @@ release goes through an independent security review and v0.8.0-rc.1 is tested in
     after the `RESTORE`; a database with a `{uuid}` path that kept the backup's UUID fails it (finding 4);
   - next to the source, with a `Replicated` database in the backup, an existing database that is not `Atomic` is
     not restored into (finding 5).
+- The independent review of #223 (the cut upload, in v0.7.2-rc.2) found that on NFS the dropped object was still
+  written, so the PUT sent again failed as *already exists* and stopped the run (Medium), and that a destination
+  that failed while the client hung up was not named (Low). Both are fixed in v0.7.2-rc.3, with the failure paths'
+  tests: [docs/security-review-v0.7.2.md](docs/security-review-v0.7.2.md#the-cut-upload-223).
 
 ### Upgrade notes
 - Migration 00047 adds `fingerprint_version` to `change_items`. Rows written before it are version 1 and keep
