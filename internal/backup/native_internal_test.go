@@ -326,14 +326,16 @@ func TestNativeSinkClientGoneBeforeEOFOnS3(t *testing.T) {
 	clientGoneBeforeEOFStored(t, w, "run")
 }
 
-// gateWriter fails, without reading, once open is closed.
+// gateWriter fails, without reading, once open is closed; returned is
+// closed as it returns.
 type gateWriter struct {
 	*memWriter
-	open chan struct{}
-	err  error
+	open, returned chan struct{}
+	err            error
 }
 
 func (g *gateWriter) Upload(ctx context.Context, path string, r io.Reader, ct string, tags map[string]string) (blob.UploadResult, error) {
+	defer close(g.returned)
 	<-g.open
 	return blob.UploadResult{}, g.err
 }
@@ -346,7 +348,7 @@ func TestNativeSinkClientGoneAfterADestinationFailed(t *testing.T) {
 	for _, only := range []bool{true, false} {
 		name := map[bool]string{true: "the only destination", false: "one of two"}[only]
 		t.Run(name, func(t *testing.T) {
-			bad := &gateWriter{memWriter: newMemWriter(), open: make(chan struct{}), err: errors.New("503 ServerBusy")}
+			bad := &gateWriter{memWriter: newMemWriter(), open: make(chan struct{}), returned: make(chan struct{}), err: errors.New("503 ServerBusy")}
 			ds := []*nativeDest{{ref: destRef{Name: "bad"}, w: bad, dir: "p/run", tier: "daily"}}
 			var good *eofWriter
 			if !only {
@@ -362,12 +364,20 @@ func TestNativeSinkClientGoneAfterADestinationFailed(t *testing.T) {
 				_, err := s.Put(ctx, sinkRun+"/data/x.bin", pr)
 				done <- err
 			}()
+			var uctx context.Context
+			if good != nil {
+				uctx = <-good.started
+			}
 			close(bad.open) // the destination fails
 			if _, err := pw.Write([]byte("x")); err != nil {
 				t.Fatal(err)
 			}
-			time.Sleep(100 * time.Millisecond) // the upload's failure is in
-			cancel()                           // then the client hangs up
+			<-bad.returned
+			time.Sleep(50 * time.Millisecond) // the sink saw it fail
+			cancel()                          // then the client hangs up
+			if uctx != nil {
+				<-uctx.Done() // the request's end cut the uploads
+			}
 			_ = pw.CloseWithError(context.Canceled)
 			err := <-done
 			if err == nil {
