@@ -356,6 +356,8 @@ func TestCaptureLimits(t *testing.T) {
 		{run + "metadata/db1/events.sql", mib, mib, true},
 		{run + "data/db1/events/all_1_1_0/count.txt", 64, 6, true},
 		{run + "data/db1/events/all_2_2_0/count.txt", 64, 64, true},
+		{run + "data/db1/events/all_1_1_0/metadata_version.txt", 64, 1, true},
+		{run + "data/db1/events/all_2_2_0/metadata_version.txt", 64, 64, true},
 
 		{run + ".backup.tmp", 0, 10, false},
 		{run + "data/db1/events/all_1_1_0/data.bin", 0, 10, false},
@@ -398,11 +400,12 @@ func TestCaptureLimits(t *testing.T) {
 		rel  string
 		size int
 	}{
-		"backup over 64 MiB":    {{".backup", 64*mib + 1}},
-		"metadata over 1 MiB":   {{"metadata/db1/huge.sql", mib + 1}},
-		"count.txt over 64 B":   {{"data/db1/t/all_1_1_0/count.txt", 65}},
-		"total over 64 MiB":     {{".backup", 63 * mib}, {"metadata/db1.sql", mib}, {"metadata/db2.sql", 1}},
-		"total over at .backup": {{"metadata/db1.sql", mib}, {".backup", 64 * mib}},
+		"backup over 64 MiB":             {{".backup", 64*mib + 1}},
+		"metadata over 1 MiB":            {{"metadata/db1/huge.sql", mib + 1}},
+		"count.txt over 64 B":            {{"data/db1/t/all_1_1_0/count.txt", 65}},
+		"metadata_version.txt over 64 B": {{"data/db1/t/all_1_1_0/metadata_version.txt", 65}},
+		"total over 64 MiB":              {{".backup", 63 * mib}, {"metadata/db1.sql", mib}, {"metadata/db2.sql", 1}},
+		"total over at .backup":          {{"metadata/db1.sql", mib}, {".backup", 64 * mib}},
 	} {
 		s, _ := open(t, reg, backupOptions())
 		run := s.RunID().String() + "/"

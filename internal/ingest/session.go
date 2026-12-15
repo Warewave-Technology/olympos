@@ -54,8 +54,8 @@ const (
 
 const (
 	// The capture limits: a kept .backup (it lists every file of the
-	// backup), a metadata/*.sql, a count.txt, and all kept bodies of one
-	// session together.
+	// backup), a metadata/*.sql, a count.txt or a metadata_version.txt, and
+	// all kept bodies of one session together.
 	maxCaptureBackup = 64 << 20
 	maxCaptureMeta   = 1 << 20
 	maxCaptureCount  = 64
@@ -78,8 +78,8 @@ var (
 type Scope struct {
 	// Write is a backup's own run prefix, "<run-id>/", which it may write
 	// and list. Of its own objects it reads back only its .lock and the
-	// bodies the session keeps (.backup, metadata, count.txt). It is empty
-	// for a restore.
+	// bodies the session keeps (.backup, metadata, count.txt,
+	// metadata_version.txt). It is empty for a restore.
 	Write string `json:"write,omitempty"`
 	// Read are the other prefixes it may read and list: a backup's base
 	// chain, a restore's chain.
@@ -775,8 +775,11 @@ func (s *Session) Objects() []ObjectRecord {
 // CaptureLimit returns how many bytes of key's body the session keeps, or 0
 // when it keeps none. key is bucket-relative ("<run-id>/.backup"). Under the
 // run's own prefix it keeps the bodies the manifest is built from: .backup (up
-// to 64 MiB), metadata/*.sql (up to 1 MiB each) and data/.../count.txt (up to
-// 64 bytes), and at most 64 MiB of them in all. The handler copies at most
+// to 64 MiB), metadata/*.sql (up to 1 MiB each), data/.../count.txt and
+// data/.../metadata_version.txt (up to 64 bytes each), and at most 64 MiB of
+// them in all. A part's metadata_version.txt is a decimal number as its
+// count.txt is, so a count.txt can have its bytes: ClickHouse then stores the
+// count.txt as that file (data_file), and the manifest reads the rows there. The handler copies at most
 // this much, and one byte more so that Capture sees a body that is too large,
 // while the body streams.
 func (s *Session) CaptureLimit(key string) int64 {
@@ -791,7 +794,7 @@ func (s *Session) CaptureLimit(key string) int64 {
 		return maxCaptureBackup
 	case strings.HasPrefix(rel, "metadata/") && strings.HasSuffix(rel, ".sql"):
 		return maxCaptureMeta
-	case strings.HasPrefix(rel, "data/") && path.Base(rel) == "count.txt":
+	case strings.HasPrefix(rel, "data/") && (path.Base(rel) == "count.txt" || path.Base(rel) == "metadata_version.txt"):
 		return maxCaptureCount
 	}
 	return 0

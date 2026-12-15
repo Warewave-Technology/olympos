@@ -6,13 +6,43 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.8.1] - Unreleased
+
+A native ClickHouse backup of a `Replicated` table that had been altered could fail while its manifest was built,
+and a restore's progress could go back to an older write.
+
 ### Fixed
+- A native ClickHouse backup failed with *native manifest: clickhouse: native backup metadata not read:
+  "…/data/\<db\>/\<table\>/\<part\>/metadata_version.txt" was not kept*. A part's `metadata_version.txt` holds
+  the table's metadata version as a number, which each `ALTER` of a `Replicated` table raises. A part whose row
+  count is that number has a `count.txt` with the same bytes, and ClickHouse stores identical files of a backup
+  once: the `count.txt` became a reference to the `metadata_version.txt`, whose body the endpoint did not keep, so
+  the rows of that part could not be counted and the run failed. The endpoint now keeps each part's
+  `metadata_version.txt` (a few bytes), as it keeps its `count.txt`. Since v0.4.0.
+- An incremental of such a table failed with *"…/count.txt" is in the base, and the base has no rows for a
+  count.txt of its size and checksum* when a new part's row count matched a `metadata_version.txt` of the base and
+  no `count.txt` there: ClickHouse takes the bytes from the base, and the manifest now reads them from the base
+  copy that holds them. Since v0.4.0.
 - Restore tests and restores: an older progress write no longer overwrites a newer one. When the server stops
   waiting for a progress write (the heartbeat stops before the last write, or a write times out), the database
   can still run that write, after a later one. A restore test that failed fast could then show phase `start` and
   no failed phase, so the UI did not mark the step that failed (its status and error were right). A restore's
-  progress could likewise go back to an older phase or fewer created databases (its result was right). Each write now carries its writer and its number, and a write older
-  than the progress already there leaves that progress. The API does not show these two fields.
+  progress could likewise go back to an older phase or fewer created databases (its result was right). Each write
+  now carries its writer and its number, and a write older than the progress already there leaves that progress.
+  The API does not show these two fields (#233).
+
+### Security
+- `internal/ingest` and the native manifest changed: the endpoint keeps the body of a run's own
+  `data/…/metadata_version.txt` (64 bytes at most, as a `count.txt`), which ClickHouse may read back with the run's
+  credential as its other kept bodies; an incremental's manifest reads, from the verified base chain, the object of
+  the base that holds a `count.txt`'s bytes when no `count.txt` of the base has them (64 bytes at most, an object the
+  base's signed manifest lists, a file the base wrote whole). The independent security review:
+  [docs/security-review-v0.8.1.md](docs/security-review-v0.8.1.md).
+
+### Upgrade notes
+- No migration and no configuration change.
+- A job whose runs failed with these errors succeeds on its next run, full or incremental. An incremental on a base
+  taken before the upgrade works too: the base's bytes are read from its copy.
 
 ## [0.8.0] - 2026-12-15
 
@@ -1359,6 +1389,7 @@ For anyone testing the release candidates. Nothing here needs action when upgrad
 - Findings of the independent review fixed or accepted: [docs/security-review-v0.1.md](docs/security-review-v0.1.md).
 
 [Unreleased]: https://github.com/Warewave-Technology/olympos/compare/v0.8.0...HEAD
+[0.8.1]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.8.1
 [0.8.0]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.8.0
 [0.7.2]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.7.2
 [0.7.1]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.7.1
