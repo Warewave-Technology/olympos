@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- Restore tests and restores: an older progress write no longer overwrites a newer one. When the server stops
+  waiting for a progress write (the heartbeat stops before the last write, or a write times out), the database
+  can still run that write, after a later one. A restore test that failed fast could then show phase `start` and
+  no failed phase, so the UI did not mark the step that failed (its status and error were right). A restore's
+  progress could likewise go back to an older phase or fewer created databases (its result was right). Each write now carries its writer and its number, and a write older
+  than the progress already there leaves that progress. The API does not show these two fields.
+
 ## [0.8.0] - 2026-12-15
 
 Vaults v2 ([#203](https://github.com/Warewave-Technology/olympos/issues/203), [design](docs/design/vaults-v2.md)):

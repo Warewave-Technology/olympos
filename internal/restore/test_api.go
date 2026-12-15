@@ -80,7 +80,7 @@ type TestRun struct {
 const testRunSelect = `SELECT x.id, x.job_id, c.id, c.name, c.labels, t.namespace, t.service, t.engine, x.trigger, x.triggered_by,
 	COALESCE(p.display_name_snapshot, ''), x.scheduled_for, x.status, x.partly_tested, x.backup_run_id, x.copy_run_id, x.destination_id,
 	COALESCE(d.name, ''), COALESCE(cr.started_at, br.started_at), x.runner_name, x.image, x.server_version, x.line, x.estimate_bytes,
-	x.started_at, x.finished_at, x.progress, x.result, x.error, x.cleanup, x.cleanup_state, x.created_at
+	x.started_at, x.finished_at, x.progress - ` + progressFields + `, x.result, x.error, x.cleanup, x.cleanup_state, x.created_at
 	FROM restore_test_runs x JOIN backup_jobs j ON j.id = x.job_id JOIN targets t ON t.id = j.target_id JOIN clusters c ON c.id = t.cluster_id
 	LEFT JOIN principals p ON p.id = x.triggered_by LEFT JOIN destinations d ON d.id = x.destination_id
 	LEFT JOIN backup_runs br ON br.id = x.backup_run_id LEFT JOIN backup_runs cr ON cr.id = x.copy_run_id`

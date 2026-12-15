@@ -41,3 +41,10 @@ func (w *TestWorker) SetRestorerForTest(f func(engine string) (backup.Restorer, 
 func (w *TestWorker) SetInspectorForTest(f func(engine string) (TargetInspector, bool)) {
 	w.inspectorFor = f
 }
+
+// CheckStaleProgressWriteForTest is checkStaleProgressWrite for the
+// running request id of x: an older progress write that runs after a
+// newer one leaves the newer progress.
+func CheckStaleProgressWriteForTest(t *testing.T, x *Executor, id uuid.UUID) {
+	checkStaleProgressWrite(t, x.DB, "restore_requests", x.progressConf(), id, false)
+}

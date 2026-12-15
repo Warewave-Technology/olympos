@@ -727,8 +727,9 @@ type progressConf struct {
 	log *slog.Logger
 	// idKey names the id in log lines.
 	idKey string
-	// write updates the progress ($2) of the row $1 while it is active; it
-	// matches no row once the row ended elsewhere.
+	// write updates the progress ($2, from writer $3, its write $4) of
+	// the row $1 while it is active (progressSet); it matches no row once
+	// the row ended elsewhere.
 	write string
 	// heartbeat, every and lease are the Executor's Heartbeat,
 	// ProgressEvery and lease().
@@ -742,9 +743,26 @@ func (x *Executor) progressConf() progressConf {
 		every = 2 * time.Second
 	}
 	return progressConf{db: x.DB, log: x.Log, idKey: "restore_id",
-		write:     `UPDATE restore_requests SET progress = $2 WHERE id = $1 AND status = 'running'`,
+		write:     `UPDATE restore_requests SET ` + progressSet + ` WHERE id = $1 AND status = 'running'`,
 		heartbeat: x.heartbeat(), every: every, lease: x.lease()}
 }
+
+// progressSet is the SET of a progress write: the record ($2) replaces
+// the progress unless the progress there is a later write ($4 is the
+// write's number) of the same writer ($3). A write the client gave up on
+// (the heartbeat stopped, or the write timed out) still runs in the
+// database: pgx only stops waiting, and the cancel request it then sends
+// races the statement. Such a write can run after a later one, which it
+// must not undo (a failed restore test showed the phase "start" and no
+// failed phase). The row still counts the write as a heartbeat. Another
+// writer's record (the run went back to the queue and was claimed again,
+// or a server of an earlier version wrote it) is replaced.
+const progressSet = `progress = CASE WHEN progress->>'writer' IS DISTINCT FROM $3::text OR (progress->>'seq')::bigint < $4::bigint
+		THEN $2::jsonb ELSE progress END`
+
+// progressFields are the fields of a progress record that order the
+// writes (progressSet): a progress read for the API leaves them out.
+const progressFields = `'{writer,seq}'::text[]`
 
 // progressWriter keeps a request's latest progress and writes it: at most
 // every ProgressEvery, at least every Heartbeat (the heartbeat the reaper
@@ -777,19 +795,26 @@ type progressWriter struct {
 	// when a later phase replaces cur.
 	failedIn string
 
+	// writer and seq order this writer's writes (progressSet): seq is the
+	// number of the last write, under writeMu.
+	writer  uuid.UUID
 	writeMu sync.Mutex
+	seq     int64
 }
 
 // progressRecord is what a progressWriter writes: the progress, and for a
 // restore test that failed, failed_phase, the phase it failed in. The
 // worker removes the server after a failure, so phase then says "remove".
+// Writer and Seq order the writes (progressSet); the API leaves them out.
 type progressRecord struct {
 	backup.Progress
-	FailedPhase string `json:"failed_phase,omitempty"`
+	FailedPhase string    `json:"failed_phase,omitempty"`
+	Writer      uuid.UUID `json:"writer"`
+	Seq         int64     `json:"seq"`
 }
 
 func newProgressWriter(c progressConf, id uuid.UUID, stop context.CancelCauseFunc) *progressWriter {
-	return &progressWriter{c: c, id: id, stop: stop, kick: make(chan struct{}, 1), lastOK: time.Now()}
+	return &progressWriter{c: c, id: id, stop: stop, kick: make(chan struct{}, 1), lastOK: time.Now(), writer: uuid.New()}
 }
 
 func (p *progressWriter) poke() {
@@ -887,6 +912,8 @@ const (
 // flush writes the progress, within the heartbeat (at least 1 s, at most
 // 10 s) so that a database that does not answer does not hold the writer.
 // A write that finds the request no longer running stops the restore.
+// Each write has the next number (seq): one the database runs after a
+// later one leaves the later progress (progressSet).
 func (p *progressWriter) flush(ctx context.Context) writeResult {
 	p.writeMu.Lock()
 	defer p.writeMu.Unlock()
@@ -897,14 +924,15 @@ func (p *progressWriter) flush(ctx context.Context) writeResult {
 	failedIn := p.failedIn
 	p.last = time.Now()
 	p.mu.Unlock()
-	b, err := json.Marshal(progressRecord{Progress: snap, FailedPhase: failedIn})
+	p.seq++
+	b, err := json.Marshal(progressRecord{Progress: snap, FailedPhase: failedIn, Writer: p.writer, Seq: p.seq})
 	if err != nil {
 		return writeFail
 	}
 	sent := time.Now()
 	wctx, cancel := context.WithTimeout(ctx, min(max(p.c.heartbeat, time.Second), 10*time.Second))
 	defer cancel()
-	tag, err := p.c.db.Exec(wctx, p.c.write, p.id, b)
+	tag, err := p.c.db.Exec(wctx, p.c.write, p.id, b, p.writer.String(), p.seq)
 	if err != nil {
 		if ctx.Err() == nil {
 			p.c.log.Warn("restore progress", p.c.idKey, p.id, "err", err.Error())
