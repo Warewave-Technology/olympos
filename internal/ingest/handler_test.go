@@ -293,8 +293,14 @@ type fakeSink struct {
 	stallOnce      sync.Once
 	// cut, when set, makes the next Put that read its body wait for the
 	// request's end and fail with its error, as the native sink does when
-	// the request's end cut its uploads before the body was whole.
-	cut bool
+	// the request's end cut its uploads before the body was whole; with
+	// cutWith, it fails with that error instead.
+	cut     bool
+	cutWith error
+	// failWith, when set, fails every Put that read its body with it.
+	failWith error
+	// held, when not nil, is closed when a Put waits for hold.
+	held chan struct{}
 
 	mu      sync.Mutex
 	puts    []sinkPut
@@ -344,6 +350,9 @@ func (f *fakeSink) Put(ctx context.Context, key string, r io.Reader) (ingest.Obj
 		}
 	}
 	if err == nil && f.hold != nil {
+		if f.held != nil {
+			close(f.held)
+		}
 		<-f.hold
 	}
 	f.mu.Lock()
@@ -353,6 +362,12 @@ func (f *fakeSink) Put(ctx context.Context, key string, r io.Reader) (ingest.Obj
 	if err == nil && cut {
 		<-ctx.Done()
 		err = ctx.Err()
+		if f.cutWith != nil {
+			err = f.cutWith
+		}
+	}
+	if err == nil && f.failWith != nil {
+		err = f.failWith
 	}
 	f.record(sinkPut{key: key, body: buf.Bytes(), err: err})
 	if err != nil {
@@ -2468,4 +2483,70 @@ func TestHandlerClientGoneBeforeStored(t *testing.T) {
 		t.Fatalf("objects after the PUT was sent again: %+v", o)
 	}
 	notStopped(t, a.s)
+}
+
+// A client that went away does not spare the run on its own: the sink must
+// have dropped the object because the request's end cut its uploads. A
+// destination that failed while the client went away, a sink canceled while
+// its request is still there, and a multipart upload's object (the run's,
+// not one request's) stop the run as a failed destination.
+func TestHandlerClientGoneFailures(t *testing.T) {
+	e := newEnv(t)
+	t.Run("client gone, destination failed", func(t *testing.T) {
+		a := e.backup(t)
+		a.sink.cut, a.sink.cutWith, a.sink.first = true, errNoDestination, make(chan struct{})
+		body := "the marks of a column"
+		key := a.prefix + "data/db/t/all_1_1_0/c.cmrk2"
+		req, err := http.NewRequest(http.MethodPut, e.srv.URL+"/olympos/"+key, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Amz-Content-Sha256", hexSHA256(body))
+		conn, err := net.Dial("tcp", e.srv.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := signer.SignV4(*req, a.cred.AccessKey, a.cred.Secret, "", testRegion).Write(conn); err != nil {
+			t.Fatal(err)
+		}
+		<-a.sink.first
+		_ = conn.Close()
+		if got := stopReason(t, a.s); got != ingest.ReasonDestination {
+			t.Errorf("stop reason %q", got)
+		}
+		if o := a.s.Objects(); len(o) != 0 {
+			t.Errorf("objects %+v", o)
+		}
+	})
+	t.Run("canceled, client still there", func(t *testing.T) {
+		a := e.backup(t)
+		a.sink.failWith = context.Canceled
+		r := e.do(t, a.cred, http.MethodPut, "/olympos/"+a.prefix+"data/x.bin", "abc")
+		wantRefused(t, r, http.StatusForbidden, "AccessDenied")
+		if got := stopReason(t, a.s); got != ingest.ReasonDestination {
+			t.Errorf("stop reason %q", got)
+		}
+	})
+	t.Run("multipart, client gone", func(t *testing.T) {
+		a := e.backup(t)
+		m := e.createUpload(t, a, a.prefix+"data/big.bin")
+		part := "the only part"
+		tag := etagOf(t, m.part(t, 1, part))
+		a.sink.hold, a.sink.held, a.sink.failWith = make(chan struct{}), make(chan struct{}), context.Canceled
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() {
+			body := `<CompleteMultipartUpload xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Part><PartNumber>1</PartNumber><ETag>` + tag + `</ETag></Part></CompleteMultipartUpload>`
+			_, err := e.tryDo(a.cred, http.MethodPost, "/olympos/"+m.key+"?uploadId="+m.id, body, func(r *http.Request) { *r = *r.WithContext(ctx) })
+			done <- err
+		}()
+		<-a.sink.held
+		cancel() // the client goes away while the object is stored
+		<-done
+		time.Sleep(200 * time.Millisecond) // the server sees the connection close
+		close(a.sink.hold)
+		if got := stopReason(t, a.s); got != ingest.ReasonDestination {
+			t.Errorf("stop reason %q", got)
+		}
+	})
 }

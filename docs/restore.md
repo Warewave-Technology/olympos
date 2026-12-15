@@ -297,17 +297,26 @@ restores (*How the restore lays it out* in the dialog, `native_form` in the API;
   - no Keeper path the restore will use may exist on the target's Keeper: each `Replicated` database's, and each
     Replicated table's that names one, expanded with the target's own macros. A table whose path holds `{uuid}`,
     and the tables of a `Replicated` database whose engine names no path, get a new path: `RESTORE` gives each
-    table a new UUID, which the restore checks after it ran;
-  - no path may be on an auxiliary Keeper (`<name>:/path`), and every macro a path uses must exist on the target.
+    table and database a new UUID, which the restore checks after it ran;
+  - no path may lie inside the Keeper node of a live replicated table or database on the target (a path such as
+    `/clickhouse/tables/live/replicas/x`): there the restored object would be one more replica of that table or
+    database;
+  - no path may be on an auxiliary Keeper (`<name>:/path`), every macro a path uses must exist on the target, and
+    a path that names `{database}`, `{table}` or `{uuid}` is refused on a target that defines a macro of that name
+    (ClickHouse would put that macro there instead).
 
   The check looks with the request's credential, which needs `SELECT` on `system.zookeeper`, and the restore
-  looks again right before its `RESTORE`. A path it finds is named: *the Keeper path of database prod,
+  looks again right before its `RESTORE` (and before each later `RESTORE` when it runs several, for that one's
+  databases and paths). A path it finds is named: *the Keeper path of database prod,
   "/clickhouse/databases/prod", exists on the target's Keeper: the target shares it with a system that uses this
-  path …*. On such a target, restore next to the source, or onto a target with its own Keeper. A target that
-  shared the source's Keeper would otherwise join the source's replica sets and copy its data.
+  path …*, or *… is inside "/clickhouse/tables/live", the Keeper node of a replicated table or database on the
+  target's Keeper …*. On such a target, restore next to the source, or onto a target with its own Keeper. A target
+  that shared the source's Keeper would otherwise join the source's replica sets and copy its data.
 - **Next to the source** is for a target that shares a Keeper with the live source, for example to take data
   back beside it. Every database is created as `Atomic` (an existing empty `Atomic` one is used); a `Replicated`
-  database of the backup is restored into an `Atomic` one, and the request says so. Every Replicated table is
+  database of the backup is restored into an `Atomic` one, and the request says so. When the backup has a
+  `Replicated` database, a selected database that exists on the target with another engine (`Ordinary`, `Memory`,
+  …) is refused before anything is written. Every Replicated table is
   created by Olympos on a Keeper path of its own (step 3 below), so nothing is shared with the source.
 
 The rest of the cluster after a rebuild: the restore rebuilds one server. Each other server of the new cluster

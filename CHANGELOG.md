@@ -33,15 +33,6 @@ release goes through an independent security review and v0.8.0-rc.1 is tested in
   secret also carries its environment and the open change request on it (`open_request_id`).
 - Vaults carry their environment, from the cluster label `env`, and the number of open change requests on them
   (`waiting`); vault search also finds a secret by a key name, and its hits carry the environment too.
-- Native ClickHouse restores rebuild `Replicated` databases ([design](docs/design/clickhouse-replicated-databases.md)).
-  A request has two forms, `native_form` in the API and *How the restore lays it out* in the dialog:
-  - **as in the backup** (the default) rebuilds the system the backup was taken from: every database and table as
-    the backup has it, `Replicated` ones on their own Keeper paths. The check refuses it, on that field, when a
-    selected database exists on the target or a Keeper path the restore would use exists on the target's Keeper
-    (a target that shares the live source's Keeper would join its replica sets); the restore checks again right
-    before its `RESTORE` and reads the paths again after it;
-  - **next to the source**, today's layout: `Atomic` databases and every Replicated table on Olympos's own Keeper
-    path. A `Replicated` database of the backup is restored into an `Atomic` one.
 
   The request page shows the checker the form and the databases that are `Replicated` in the backup
   ([Restore › A native backup](docs/restore.md#a-native-backup)).
@@ -110,26 +101,10 @@ release goes through an independent security review and v0.8.0-rc.1 is tested in
   removed in the next one.
 
 ### Fixed
-- A native ClickHouse backup could fail with *upload data/…: upload …: context canceled* when ClickHouse closed a
-  PUT's connection after sending its whole body and before Olympos answered (its own S3 request timeout, then a
-  retry; its BACKUP ending): the endpoint took the cut upload for a failed destination, detached it and stopped
-  the run. Such an object is now dropped, the run goes on, and the PUT ClickHouse sends again stores it. When a
-  run does stop because no destination took an object, the server log keeps what the target's backup said. Since
-  v0.4.0.
 - Restore tests: a test run records the version line it ran, `line` (`restore_test_runs.line`, and `line` in the
   API's test run). v0.7.1 already runs a PostgreSQL backup on its `pg_dump`'s line, but records only the backup's
   `server_version`. The result now names the test server's line, and the job's image list
   (`GET …/restore-test/images`) follows the line its latest test ran, not the backup server's.
-- A restore test of a native ClickHouse backup that holds a `Replicated` database always failed with *the backup
-  cannot be restored on the test server: a native restore cannot create these databases …*. A test now restores
-  as in the backup, as a disaster recovery would, onto its server's own Keeper.
-- A logical ClickHouse restore restores a `Replicated` database of the backup into an `Atomic` one, with a note,
-  instead of refusing it. The native refusal no longer advises the logical method, which refused it too.
-- A native ClickHouse restore (or restore test) of several databases failed with *RESTORE refused: Code 62
-  SYNTAX_ERROR* when a database other than the last left objects out: ClickHouse takes an `EXCEPT TABLES` list on
-  the last `DATABASE` of a statement only. The restore now runs the databases that leave nothing out with the
-  first one that does, and each other such database in a `RESTORE` of its own (ids `<request id>-2`, …, in
-  `system.backups`). Since v0.4.0.
 - Found in the v0.8.0-rc.1 lab test: the maker's reuse check said *No fingerprint matches a value Olympos wrote
   on these keys before* while it compares only the maker's own values; it now says so. The approve page's *Secret
   is still at vN* says it is Olympos's last read of the vault (approving reads Vault itself). The vault and secret
@@ -173,6 +148,69 @@ release goes through an independent security review and v0.8.0-rc.1 is tested in
   check-and-set of the write still guards it); it is decided or expires within the TTL (72 hours by default).
   Its fingerprints stay in the old form, so during that time a reuse warning between it and a v0.8 request on
   one of its paths can be missed; nothing is disclosed.
+
+## [0.7.2] - 2026-12-15
+
+Native ClickHouse restores rebuild the system a backup was taken from, `Replicated` databases included, and a
+restore test does so on its test server. A native backup no longer fails when ClickHouse hangs up after a PUT's
+body. The independent security reviews of v0.7.2-rc.1 and of the native upload fix, and the resolution of every
+finding, are in [docs/security-review-v0.7.2.md](docs/security-review-v0.7.2.md).
+
+### Added
+- Native ClickHouse restores rebuild `Replicated` databases ([design](docs/design/clickhouse-replicated-databases.md)).
+  A request has two forms, `native_form` in the API and *How the restore lays it out* in the dialog:
+  - **as in the backup** (the default) rebuilds the system the backup was taken from: every database and table as
+    the backup has it, `Replicated` ones on their own Keeper paths. The check refuses it, on that field, when a
+    selected database exists on the target or a Keeper path the restore would use exists on the target's Keeper
+    (a target that shares the live source's Keeper would join its replica sets); the restore checks again right
+    before its `RESTORE` and reads the paths again after it;
+  - **next to the source**, today's layout: `Atomic` databases and every Replicated table on Olympos's own Keeper
+    path. A `Replicated` database of the backup is restored into an `Atomic` one.
+
+  The request page shows the checker the form and the databases that are `Replicated` in the backup
+  ([Restore › A native backup](docs/restore.md#a-native-backup)).
+
+### Fixed
+- A native ClickHouse backup could fail with *upload data/…: upload …: context canceled* when ClickHouse closed a
+  PUT's connection after sending its whole body and before Olympos answered (its own S3 request timeout, then a
+  retry; its BACKUP ending): the endpoint took the cut upload for a failed destination, detached it and stopped
+  the run. Such an object is now dropped on every kind of destination, NFS included, the run goes on, and the PUT
+  ClickHouse sends again stores it. A destination that failed before the client hung up is still detached and
+  named. When a run does stop because no destination took an object, the server log keeps what the target's
+  backup said. Since v0.4.0.
+- A restore test of a native ClickHouse backup that holds a `Replicated` database always failed with *the backup
+  cannot be restored on the test server: a native restore cannot create these databases …*. A test now restores
+  as in the backup, as a disaster recovery would, onto its server's own Keeper.
+- A logical ClickHouse restore restores a `Replicated` database of the backup into an `Atomic` one, with a note,
+  instead of refusing it. The native refusal no longer advises the logical method, which refused it too.
+- A native ClickHouse restore (or restore test) of several databases failed with *RESTORE refused: Code 62
+  SYNTAX_ERROR* when a database other than the last left objects out: ClickHouse takes an `EXCEPT TABLES` list on
+  the last `DATABASE` of a statement only. The restore now runs the databases that leave nothing out with the
+  first one that does, and each other such database in a `RESTORE` of its own (ids `<request id>-2`, …, in
+  `system.backups`). Since v0.4.0.
+
+### Security
+- The independent security review of v0.7.2-rc.1 and the resolution of each of its five findings:
+  [docs/security-review-v0.7.2.md](docs/security-review-v0.7.2.md). All five are fixed in v0.7.2-rc.2:
+  - as in the backup, a Keeper path that lies inside the node of a live replicated table or database on the
+    target's Keeper (for example `/clickhouse/tables/live/replicas/x`) is refused, as one that exists is: the
+    restored object would have been one more, dead, replica of that live object (finding 1, Medium);
+  - a path that names `{database}`, `{table}` or `{uuid}` is refused on a target that defines a macro of that
+    name, which ClickHouse would put there instead (finding 2);
+  - a restore that runs several `RESTORE` statements checks the databases and Keeper paths of each later one again
+    right before it, and when that check refuses, a database that appeared meanwhile keeps what is in it
+    (finding 3);
+  - a `Replicated` database whose path holds macros or `{uuid}` is restored as in the backup and passes the checks
+    after the `RESTORE`; a database with a `{uuid}` path that kept the backup's UUID fails it (finding 4);
+  - next to the source, with a `Replicated` database in the backup, an existing database that is not `Atomic` is
+    not restored into (finding 5).
+- The independent review of #223 (the cut upload, in v0.7.2-rc.2) found that on NFS the dropped object was still
+  written, so the PUT sent again failed as *already exists* and stopped the run (Medium), and that a destination
+  that failed while the client hung up was not named (Low). Both are fixed in v0.7.2-rc.3, with the failure paths'
+  tests: [docs/security-review-v0.7.2.md](docs/security-review-v0.7.2.md#the-cut-upload-223).
+
+### Upgrade notes
+- No migration and no configuration change.
 - A native ClickHouse request without `native_form` is now **as in the backup**. Its check refuses a target where
   a selected database exists (before, an existing empty database was restored into) or that shares a Keeper path
   of the backup with another system; send `native_form: next_to_source` for today's layout. A request opened
@@ -1308,7 +1346,8 @@ For anyone testing the release candidates. Nothing here needs action when upgrad
   referenceable.
 - Findings of the independent review fixed or accepted: [docs/security-review-v0.1.md](docs/security-review-v0.1.md).
 
-[Unreleased]: https://github.com/Warewave-Technology/olympos/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/Warewave-Technology/olympos/compare/v0.7.2...HEAD
+[0.7.2]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.7.2
 [0.7.1]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.7.1
 [0.7.0]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.7.0
 [0.6.3]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.6.3

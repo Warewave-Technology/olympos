@@ -18,6 +18,7 @@ It builds `olympos-server:e2e` / `olympos-agent:e2e` / `olympos-probe:e2e` / `ol
 | `lab` | `legacy-pg` (PostgreSQL 15, TLS, a fixture table `legacy.public.invoices`; [manifests/legacy-pg.yaml](manifests/legacy-pg.yaml)), only once `TestM14RestoreTests` has run: the test applies it, every reset deletes it | a PostgreSQL 15 that the lab server's `pg_dump` 16 dumps (it has 16 and 17 only): its restore test runs PostgreSQL 16 though an image is approved for 15, and a second test, with the job pinned to that image, fails as *not approved for PostgreSQL 16* |
 | `lab` | `native-ch` (ClickHouse 24.8, embedded Keeper, the Olympos CA in `config.d`, a least-privilege `backup` user) | native ClickHouse backups through the server's ingest endpoint (`TestM10ClickHouseNative`, the docs tour) |
 | `lab` | `restore-pg` (PostgreSQL 16, TLS), `restore-ch`, `restore-native-ch` (shares `native-ch`'s Keeper), `restore-vault` (TLS, raft, not configured in Olympos) | new, empty servers that `TestM8Restores`, `TestM10ClickHouseNative` and the docs tour restore backups into (emptied by every reset) |
+| `lab` | `rebuild-a` (ClickHouse 24.8 with its own Keeper) and `rebuild-b` (on `rebuild-a`'s Keeper), `nomacro-ch` (its own Keeper, no `{shard}` macro), `macro-ch` (its own Keeper, a `{uuid}` macro) ([manifests/replicated-ch.yaml](manifests/replicated-ch.yaml)), only once `TestM15ReplicatedRestore` has run: the test applies them, every reset deletes them | a native backup of `native-ch`'s `Replicated` database restored as in the backup onto a system with its own Keeper, which `rebuild-b` then joins; `nomacro-ch` refuses it for its missing macro and, with a live `Replicated` database on `/clickhouse/databases`, for a path inside it; `macro-ch` for its `{uuid}` macro |
 | `lab` | `synth-web` ([cmd/synth-web](cmd/synth-web), [manifests/synthetic.yaml](manifests/synthetic.yaml)), reachable from the probes only | the synthetic monitoring target: CoreDNS answers every `*.olympos-lab.test` name with it and `metadata.olympos-lab.test` with `169.254.169.254` (`lib.sh` `patch_coredns`); `/synth-web toggle ok\|500\|slow` switches it (reset to `ok` by every reset) |
 | `olympos-b` | a second agent and probe release (`TestM9SyntheticMonitoring`) | Olympos cluster `lab-b`, so a scenario runs on two clusters and can go critical |
 | OrbStack machine `$E2E_RUNNER_MACHINE` (not in kind) | `olympos-runner`, installed from its `.deb` and enrolled as [docs/install-runner.md](../../docs/install-runner.md) §3–§4 say ([runner.sh](runner.sh)), named `lab-runner`; it reaches the gateway through a port-forward the test starts (`E2E_GATEWAY_PORT`, 28443 by default), as `host.orb.internal` | restore tests of the M2 jobs and of `legacy-pg` (`TestM14RestoreTests`, skipped without `E2E_RUNNER_MACHINE`); `run.sh down` and every reset wipe and purge the runner (§9) |
@@ -44,6 +45,9 @@ E2E_RUN='^(TestM1EnrollInventoryDiscovery|TestM9SyntheticMonitoring)$' ./test/e2
 E2E_RUN='^(TestM1EnrollInventoryDiscovery|TestM12RuntimeDetection)$' ./test/e2e/run.sh
 # restore tests on an installed runner (M14 needs the enrolled lab cluster and M2's jobs; see "The restore runner" below)
 E2E_RUNNER_MACHINE=olympos-runner-lab E2E_RUN='^(TestM1EnrollInventoryDiscovery|TestM2BackupsPostgresAndClickHouse|TestM14RestoreTests)$' ./test/e2e/run.sh
+# Replicated databases, native restores in both forms and a restore test (M15 uses M10's MinIO destination and
+# M14's runner; without E2E_RUNNER_MACHINE its restore test skips)
+E2E_RUNNER_MACHINE=olympos-runner-lab E2E_RUN='^(TestM1EnrollInventoryDiscovery|TestM10ClickHouseNative|TestM14RestoreTests|TestM15ReplicatedRestore)$' ./test/e2e/run.sh
 # scheduled reports (M13 needs the enrolled lab cluster; the rest of the suite gives the reports their data)
 E2E_RUN='^(TestM1EnrollInventoryDiscovery|TestM13ScheduledReports)$' ./test/e2e/run.sh
 E2E_CPUS=4 ./test/e2e/run.sh     # nodes limited to 4 CPUs, like a GitHub runner
@@ -73,6 +77,12 @@ The test builds the runner's `.deb` for the machine's architecture (`OLYMPOS_PAC
 the token of the install command on standard input. Every command in the machine runs as root through `orb -u
 root`, so the machine's user needs no `sudo`. The runner pulls the images of `deploy/runner-images.env` from
 Docker Hub the first time.
+
+`TestM15ReplicatedRestore` runs a **native** ClickHouse restore test on that runner. The lab server's `ingest.url` is
+its in-cluster name, `olympos-ingest.olympos.svc:9444`, so the test gives the runner what
+[docs/install-runner.md](../../docs/install-runner.md) calls `ingest.host` and `ingest.port`: it adds them to
+`runner.yaml` (and restarts the runner), maps the name to `host.orb.internal` in the machine's `/etc/hosts`, and
+forwards the Mac's port 9444 to the ingest Service while the test runs.
 
 The test leaves the runner and its results in place for the restore tests tour; it stops only its port-forward, so
 `lab-runner` shows as offline a minute later. `./test/e2e/run.sh down` and every reset with `E2E_RUNNER_MACHINE` set
