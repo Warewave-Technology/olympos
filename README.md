@@ -17,14 +17,13 @@ stolen agent token could read values ([trade-offs](docs/security-review-v0.1.md#
 
 ![Fleet overview](docs/images/dashboard.png)
 
-> **Status:** v0.7.2 is the latest release: v0.7.0's restore tests, which restore a job's latest backup on a schedule into
-> a throwaway PostgreSQL or ClickHouse server on a restore runner and check what came back. They come on top of
-> v0.6's scheduled reports for leadership, v0.5's local accounts and runtime detection with Falco, v0.4's native
-> ClickHouse backups, v0.3's synthetic monitoring and v0.2's restore from the UI, on one server instance with
-> Azure Key Vault. v0.7.1 fixes the restore test of a PostgreSQL backup that a newer `pg_dump` wrote. v0.7.2
-> rebuilds `Replicated` databases from a native ClickHouse backup, in a restore and in a restore test.
-> v0.8.0-rc.2, Vaults v2 (one change request per secret, written as one version, with new Vaults screens), is in
-> testing.
+> **Status:** v0.8.0 is the latest release: Vaults v2, where one change request changes one secret, all of its keys
+> written as one new version, with new Vaults screens to draft, review and approve it. It comes on top of v0.7's
+> restore tests, which restore a job's latest backup on a schedule into a throwaway PostgreSQL or ClickHouse server
+> on a restore runner and check what came back, v0.6's scheduled reports for leadership, v0.5's local accounts and
+> runtime detection with Falco, v0.4's native ClickHouse backups, v0.3's synthetic monitoring and v0.2's restore
+> from the UI, on one server instance with Azure Key Vault. v0.7.2 rebuilds `Replicated` databases from a native
+> ClickHouse backup, in a restore and in a restore test.
 > Changes are in [CHANGELOG.md](CHANGELOG.md), what comes next under [Roadmap](#roadmap).
 
 ## Is it for you?
@@ -103,12 +102,12 @@ scans, with a screenshot for every step. `./test/e2e/env.sh down` removes the la
 
 ## Roadmap
 
-Planned for v0.8:
+Released in v0.8 ([all roadmap issues](https://github.com/Warewave-Technology/olympos/issues?q=is%3Aissue+label%3Aroadmap)):
 
 - Vaults v2: one request changes several keys of a secret, the secret is locked while it waits, and new screens
   to draft, review and approve it ([#203](https://github.com/Warewave-Technology/olympos/issues/203), [Getting started](docs/getting-started.md#8-change-a-secret-with-approval))
 
-Released in v0.7 ([all roadmap issues](https://github.com/Warewave-Technology/olympos/issues?q=is%3Aissue+label%3Aroadmap)):
+Released in v0.7:
 
 - Restore tests: the latest backup restored on a schedule into a throwaway server on a restore runner, and checked
   ([#182](https://github.com/Warewave-Technology/olympos/issues/182), [Restore tests](docs/restore.md#restore-tests))
