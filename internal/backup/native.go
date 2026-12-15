@@ -363,6 +363,14 @@ type nativeSink struct {
 
 var errSinkClosed = errors.New("the native run has ended")
 
+// The states of one Put's body: being read, then whole, or cut by the
+// request's end before it was.
+const (
+	putReading int32 = iota
+	putWhole
+	putCut
+)
+
 func newNativeSink(ctx context.Context, runID string, dests []*nativeDest) *nativeSink {
 	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	return &nativeSink{runID: runID, dests: dests, ctx: ctx, cancel: cancel}
@@ -395,12 +403,16 @@ func (s *nativeSink) Put(ctx context.Context, key string, r io.Reader) (ingest.O
 	// The uploads run under the run's context, not the request's: once the
 	// body is whole, a client that hangs up does not cancel what is being
 	// stored, so its disconnect is not taken for a failed destination.
-	// Before that, the request's end ends them.
+	// Before that, the request's end ends them. Go's server ends a request
+	// whose client hangs up only once the handler read its body to the end,
+	// which may still be on its way here: whether the request's end cut the
+	// uploads or the body was whole first is decided once (state), so an
+	// upload cut that way is never taken for a failed destination.
 	uctx, cancel := context.WithCancel(s.ctx)
 	defer cancel()
-	var whole atomic.Bool
+	var state atomic.Int32 // putReading, then putWhole or putCut
 	defer context.AfterFunc(ctx, func() {
-		if !whole.Load() {
+		if state.CompareAndSwap(putReading, putCut) {
 			cancel()
 		}
 	})()
@@ -424,7 +436,8 @@ func (s *nativeSink) Put(ctx context.Context, key string, r io.Reader) (ingest.O
 			_, _ = h.Write(buf[:n])
 		}
 		if err == io.EOF {
-			whole.Store(true)
+			// Fails when the request's end cut the uploads first.
+			state.CompareAndSwap(putReading, putWhole)
 			break
 		}
 		if err != nil {
@@ -433,12 +446,13 @@ func (s *nativeSink) Put(ctx context.Context, key string, r io.Reader) (ingest.O
 		}
 	}
 	results := fo.Close(readErr)
-	if readErr == nil && !whole.Load() && (ctx.Err() != nil || s.ctx.Err() != nil) {
+	if readErr == nil && state.Load() != putWhole && (ctx.Err() != nil || s.ctx.Err() != nil) {
 		readErr = context.Canceled
 	}
 	if readErr != nil {
-		// The body did not arrive whole: the object is dropped everywhere,
-		// and no destination answers for it.
+		// The body did not arrive whole, or the request's end cut the
+		// uploads before it did: the object is dropped everywhere, and no
+		// destination answers for it.
 		return ingest.ObjectRecord{}, readErr
 	}
 	if s.ctx.Err() != nil {
@@ -640,6 +654,10 @@ func (w *Worker) runNative(ctx context.Context, r *runRow, job *Job, n nativeJob
 		}
 		if reason == ingest.ReasonDestination {
 			// No destination took an object: each copy failed on its own.
+			// What the target said is kept in the log: when a destination
+			// failed because the target ended its backup first, it is the
+			// cause.
+			w.Log.Warn("native backup: no destination took an object; the target's backup ended", "run_id", r.id, "err", msg)
 			for _, d := range live {
 				copies[d.i].Err, copies[d.i].FinishedAt = nativeCopyError(d, n.scrub, "upload: no destination took an object"), time.Now().UTC()
 			}

@@ -110,6 +110,12 @@ release goes through an independent security review and v0.8.0-rc.1 is tested in
   removed in the next one.
 
 ### Fixed
+- A native ClickHouse backup could fail with *upload data/…: upload …: context canceled* when ClickHouse closed a
+  PUT's connection after sending its whole body and before Olympos answered (its own S3 request timeout, then a
+  retry; its BACKUP ending): the endpoint took the cut upload for a failed destination, detached it and stopped
+  the run. Such an object is now dropped, the run goes on, and the PUT ClickHouse sends again stores it. When a
+  run does stop because no destination took an object, the server log keeps what the target's backup said. Since
+  v0.4.0.
 - Restore tests: a test run records the version line it ran, `line` (`restore_test_runs.line`, and `line` in the
   API's test run). v0.7.1 already runs a PostgreSQL backup on its `pg_dump`'s line, but records only the backup's
   `server_version`. The result now names the test server's line, and the job's image list

@@ -362,9 +362,10 @@ func (q *request) finish() {
 		case q.s == nil:
 			// Refused before any session was found: anyone can send these,
 			// so they are counted but not logged above Debug.
-		case q.failed.status == http.StatusNotFound, q.failed.code == errSlowDown.code:
+		case q.failed.status == http.StatusNotFound, q.failed.code == errSlowDown.code, q.failed == errClientGone:
 			// A 503 SlowDown (the rate, the spill budget) is back-pressure
-			// the client retries, not a refusal.
+			// the client retries, not a refusal; nor is the answer to a
+			// client that went away (clientGone).
 			level = slog.LevelInfo
 		default:
 			level = slog.LevelWarn
@@ -760,9 +761,27 @@ func (q *request) objectFailed(err error, abort func(error) error) *s3Error {
 	if !q.s.live(q.h.reg.now()) {
 		return errStopped
 	}
+	if q.clientGone(sinkErr) {
+		return errClientGone
+	}
 	q.h.log.Warn("ingest: no destination took an object", "run", q.s.RunID().String(), "key", q.key, "err", sinkErr)
 	q.stop(ReasonDestination)
 	return denied("No destination took the object.")
+}
+
+// clientGone reports whether the sink dropped a PutObject's object because
+// the request ended before the object was stored: its client hung up after
+// the body (its own request timeout, its BACKUP ending), and the request's
+// end cut the uploads (backup.nativeSink.Put). No destination failed, so the
+// run goes on: the object is not recorded, and a client that sends the PUT
+// again writes it.
+func (q *request) clientGone(sinkErr error) bool {
+	if q.op != opPutObject || q.r.Context().Err() == nil || !errors.Is(sinkErr, context.Canceled) {
+		return false
+	}
+	q.h.log.Info("ingest: the client went away before the object was stored; it was dropped",
+		"run", q.s.RunID().String(), "key", q.key)
+	return true
 }
 
 // stored records an object the sink took and keeps its body when the
@@ -862,6 +881,9 @@ func (q *request) finishObject(obj *objectStream) (ObjectRecord, *s3Error) {
 	if err != nil {
 		if !q.s.live(q.h.reg.now()) {
 			return ObjectRecord{}, errStopped
+		}
+		if q.clientGone(err) {
+			return ObjectRecord{}, errClientGone
 		}
 		q.h.log.Warn("ingest: no destination took an object", "run", q.s.RunID().String(), "key", q.key, "err", err)
 		q.stop(ReasonDestination)
