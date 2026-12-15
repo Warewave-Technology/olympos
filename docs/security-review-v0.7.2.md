@@ -171,30 +171,50 @@ detached it and stopped the run. #223 makes the native sink decide once, per obj
 the uploads or the body was whole first (`nativeSink.Put`); a cut object is dropped with `context.Canceled`, and
 the endpoint answers *RequestTimeout* without stopping the run, so the PUT that ClickHouse sends again stores it.
 
-**Method.** The reviewer read the diff and the code around it: `internal/backup/native.go` (`nativeSink.Put`),
-`fanout.go`, `internal/blob/fs.go`, `internal/ingest/{handler.go, multipart.go, native_manifest.go}`. It ran the
-ingest and native sink tests, and a test against a real `blob.FS` in a scratch copy.
+**Method.** The reviewer read the diff and the code around it: `internal/backup/{native.go, fanout.go}`
+(`nativeSink.Put`), `internal/blob/fs.go`, `internal/ingest/{handler.go, multipart.go}` and
+`internal/backup/engines/clickhouse/native_manifest.go`. It ran the ingest and native sink tests, and a test
+against a real `blob.FS` in a scratch copy.
 
 ### Findings
 
 | # | Severity | Finding | Status |
 |---|---|---|---|
 | 1 | Medium | **On NFS, the dropped object is still written, so the PUT sent again fails and stops the run.** When the request's end cut the uploads, `Put` still closed the branches' pipes with a plain EOF (`fo.Close(nil)`). An NFS upload checks its context only before each `Read` (`blob.FS`'s `ctxReader`); it is usually already waiting in that `Read` when the cut comes, so it gets the EOF, syncs the file and publishes it. `Put` returns `context.Canceled` and the object is not recorded. ClickHouse sends the PUT again, `writeExclusive` refuses it (*x.bin already exists; refusing to overwrite*), the destination is detached and the run stops: #223's bug, on NFS, with another message. **Verified:** in a scratch copy, against a real `blob.FS`. No integrity loss: the file holds the verified body, is not in a manifest, and the run fails closed. | Fixed |
-| 2 | Low | **A destination that really failed is reported as a client that went away.** When every destination fails while the body arrives, the state stayed *reading*; a client that hangs up then (ClickHouse's own timeout, which a slow destination causes) turned it into a cut: nothing was detached, the endpoint answered *RequestTimeout*, and the destination was never named. Each retry could do the same until ClickHouse gave up. Fails closed, within the run's time limit and byte quota. | Fixed |
+| 2 | Low | **A destination that really failed is reported as a client that went away.** When every destination fails while the body arrives, the state stayed *reading*; a client that hangs up then (ClickHouse's own timeout, which a slow destination causes) turned it into a cut: nothing was detached, the endpoint answered *RequestTimeout*, and the destination was never named. Each retry could do the same until ClickHouse gave up. Fails closed, within the run's time limit and byte quota. | Fixed in part; a slow destination accepted |
 | 3 | Low | **The client-gone paths had no failure tests:** a client gone with another sink error, `context.Canceled` with the request still live, and a multipart upload's object must all still stop the run; and the sink's tests had no destination that ignores its context while it reads (finding 1). | Fixed |
 | 4 | Info | **The RC's test plan predates #223.** The focused plan of v0.7.2-rc.2 was written in #224, before #223 was merged; the plan of the next RC must test a client that hangs up after its body, on NFS and on object storage. | Fixed |
 
 ### Resolution
 
 The owner decided on 2026-12-15 to fix all four in v0.7.2-rc.3. The fixes were written by Claude Code, not by the
-reviewer, each test first.
+reviewer, each test first. The reviewer then read the fixes: all four close their findings, finding 2 for a
+destination that fails, not for one that is only slow. That review found one new problem, in the fix of finding 2,
+and one more case of what finding 2 accepts; both are below the table.
 
 | # | Resolution |
 |---|---|
 | 1 | **Fixed.** When the body's end comes after the request's end cut the uploads, `Put` closes the branches' pipes with `context.Canceled`, not with EOF, so no upload commits what it read and the NFS upload removes its `.partial`. Test: `TestNativeSinkClientGoneBeforeEOFOnFS`, against a real `blob.FS` whose upload waits in a `Read` when the client hangs up: nothing is written, nothing is detached, and the PUT sent again stores the object. It failed before the fix (*a dropped object was written*). `TestNativeSinkClientGoneBeforeEOFOnS3` runs the same against MinIO; it passed before the fix too, as the review said. |
-| 2 | **Fixed.** A destination whose upload failed while the body was still being read, before any cut, is detached as before, with its own error, even when the client then hangs up (`early`); one that failed after the cut is not told apart from the cut and is not detached. When every destination failed before the cut, the cut can no longer happen (state *failed*): the object goes the old way, *no destination took*, and the run stops. Test: `TestNativeSinkClientGoneAfterADestinationFailed` (the only destination, and one of two); the second failed before the fix (*detached <nil>*). A destination that is only slow, under the fan-out's stall limit, is still not named when ClickHouse hangs up on it: it did not fail. |
+| 2 | **Fixed.** A destination whose upload failed while the body was still being read, before any cut, is detached as before, with its own error, even when the client then hangs up (`early`); one that failed after the cut is not told apart from the cut and is not detached. When every destination failed before the cut, the cut can no longer happen (state *failed*): the object goes the old way, *no destination took*, and the run stops. Test: `TestNativeSinkClientGoneAfterADestinationFailed`: its case *one of two* checks the detaching of a destination that failed before the cut (it failed before the fix, *detached <nil>*); its case *the only destination* checks the state *failed*. **Accepted:** a destination that is only slow, under the fan-out's stall limit, is still not named when ClickHouse hangs up on it: it did not fail. |
 | 3 | **Fixed.** `TestHandlerClientGoneFailures`: a client gone while the sink fails with another error, a sink canceled while the client is still there, and a multipart upload whose client goes away during *CompleteMultipartUpload* each stop the run as a failed destination. Each of the three conditions of `clientGone` was removed in turn, and each time one of the three cases failed. |
 | 4 | **Fixed.** The focused test plan of v0.7.2-rc.3 tests a client that hangs up after its body on NFS and on object storage, as Docker tests on the runner VM's Linux too, besides M10 and M15 again. ClickHouse cannot be made to hang up on cue in the lab, so the hang-up itself is tested at the sink with real destinations. |
+
+**The review of the fixes** found:
+
+- **A. Low, fixed: a healthy destination could be detached when an object was aborted.** When the body ended with
+  an error, the state stayed *reading*. When the handler aborts an object, it closes the body with the error and
+  then ends the object's context. An upload that failed on that error before the context ended was marked as
+  failed before a cut, and the context's end then counted as a cut. The destination was detached with the abort's
+  error. That matters for a multipart upload that ClickHouse starts again for the same key (*replaced*): it does
+  not stop the run, so a destination detached that way would stop the next upload when it was the only one. The
+  reviewer reproduced it in 6 to 20 runs of 20,000. **Fix:** a body that ends with an error moves the state to
+  *aborted* before the uploads are closed, so no cut can follow. Test: `TestNativeSinkAbortedThenRequestEnds`
+  orders the two events, so it fails every time without the fix (*an aborted object detached destination a:
+  upload data/x.bin: replaced*).
+- **B. Info, accepted: whether a stalled destination is named depends on when its upload returns.** The fan-out
+  detaches a destination that made no progress for its stall limit. Its upload may return only after a later cut,
+  and is then not detached by the sink. This is the slow-destination case of finding 2: it fails closed, and the
+  next object's upload meets the same destination.
 
 ### Checked and found sound
 
@@ -216,5 +236,6 @@ reviewer, each test first.
 ### Verdict
 
 No Critical or High finding, and no way to record an object that a destination did not store whole. Finding 1 meant
-that #223 did not fix its bug on NFS; with the fixes, a cut object is stored nowhere and the PUT sent again stores it
-on every kind of destination.
+that #223 did not fix its bug on NFS; with the fixes, a cut object is stored nowhere and the PUT sent again stores it.
+Tests show this on NFS (`blob.FS`) and on S3 (MinIO). For Azure Blob it rests on reasoning and on a model of its
+writer (`eofWriter`), not on a test against Azure.

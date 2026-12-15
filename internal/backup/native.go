@@ -364,12 +364,14 @@ type nativeSink struct {
 var errSinkClosed = errors.New("the native run has ended")
 
 // The states of one Put's body: being read, then whole, cut by the
-// request's end before it was, or failed by every destination first.
+// request's end before it was, failed by every destination first, or
+// aborted (it ended with an error).
 const (
 	putReading int32 = iota
 	putWhole
 	putCut
 	putFailed
+	putAborted
 )
 
 func newNativeSink(ctx context.Context, runID string, dests []*nativeDest) *nativeSink {
@@ -412,7 +414,7 @@ func (s *nativeSink) Put(ctx context.Context, key string, r io.Reader) (ingest.O
 	// failed before the cut (early) still is.
 	uctx, cancel := context.WithCancel(s.ctx)
 	defer cancel()
-	var state atomic.Int32 // putReading, then putWhole, putCut or putFailed
+	var state atomic.Int32 // putReading, then putWhole, putCut, putFailed or putAborted
 	defer context.AfterFunc(ctx, func() {
 		if state.CompareAndSwap(putReading, putCut) {
 			cancel()
@@ -457,6 +459,10 @@ func (s *nativeSink) Put(ctx context.Context, key string, r io.Reader) (ingest.O
 		}
 		if err != nil {
 			readErr = err
+			// The uploads fail on the body's error: that is no
+			// destination's failure, nor a cut when the request then ends
+			// (an aborted object's context ends after its body).
+			state.CompareAndSwap(putReading, putAborted)
 			break
 		}
 	}

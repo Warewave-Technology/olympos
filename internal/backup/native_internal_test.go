@@ -393,6 +393,68 @@ func TestNativeSinkClientGoneAfterADestinationFailed(t *testing.T) {
 	}
 }
 
+// signalWriter is a destination whose upload reads its body and fails as
+// the body does. returned is closed as it returns; with wait, it then waits
+// for its context to end, at most a while.
+type signalWriter struct {
+	*memWriter
+	wait     bool
+	returned chan struct{}
+}
+
+func (w *signalWriter) Upload(ctx context.Context, path string, r io.Reader, ct string, tags map[string]string) (blob.UploadResult, error) {
+	defer close(w.returned)
+	_, err := io.ReadAll(r)
+	if w.wait {
+		select {
+		case <-ctx.Done():
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+	if err == nil {
+		err = errors.New("no error from the body")
+	}
+	return blob.UploadResult{}, err
+}
+
+// A body that ends with an error (the handler aborted the object: a
+// multipart upload replaced by a new one of its key, a bad digest) is no
+// destination's failure, also when the request ends while the uploads stop:
+// that is no cut. A replaced upload does not stop the run, so a destination
+// detached here would stop the next one.
+func TestNativeSinkAbortedThenRequestEnds(t *testing.T) {
+	a := &signalWriter{memWriter: newMemWriter(), returned: make(chan struct{})}
+	b := &signalWriter{memWriter: newMemWriter(), wait: true, returned: make(chan struct{})}
+	ds := []*nativeDest{
+		{ref: destRef{Name: "a"}, w: a, dir: "p/run", tier: "daily"},
+		{i: 1, ref: destRef{Name: "b"}, w: b, dir: "p/run", tier: "daily"},
+	}
+	s := newNativeSink(context.Background(), sinkRun, ds)
+	defer s.close()
+	ctx, cancel := context.WithCancel(context.Background())
+	pr, pw := io.Pipe()
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.Put(ctx, sinkRun+"/data/x.bin", pr)
+		done <- err
+	}()
+	if _, err := pw.Write([]byte("part")); err != nil {
+		t.Fatal(err)
+	}
+	replaced := errors.New("replaced")
+	_ = pw.CloseWithError(replaced) // the handler aborts the object
+	<-a.returned                    // one upload failed on it
+	cancel()                        // then the object's context ends
+	if err := <-done; !errors.Is(err, replaced) {
+		t.Fatalf("put: %v", err)
+	}
+	for _, d := range ds {
+		if d.failed() != nil {
+			t.Fatalf("an aborted object detached destination %s: %v", d.ref.Name, d.failed())
+		}
+	}
+}
+
 func TestNativeSinkClosed(t *testing.T) {
 	a := newMemWriter()
 	a.hold = make(chan struct{})
