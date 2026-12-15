@@ -6,7 +6,7 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-## [0.8.0] - unreleased
+## [0.8.0] - 2026-12-15
 
 Vaults v2 ([#203](https://github.com/Warewave-Technology/olympos/issues/203), [design](docs/design/vaults-v2.md)):
 a change request changes one secret, and all of its keys are written as one new version; at most one request is
@@ -15,10 +15,11 @@ confirms a change to a production secret; a value the maker wrote before needs a
 sees any value written before; fingerprints are shown only to a request's maker and deciders while it is open.
 The Vaults screens are new: a vaults table, a vault's secrets as a data table, a secret's key and version
 history, a draft kept only in the browser, review, and an approve page. `docs/security-model.md` changed, so the
-release goes through an independent security review and is tested in the lab before the final tag. v0.8.0-rc.2
-adds the fixes of v0.8.0-rc.1's lab test and v0.7.2: rebuilding `Replicated` databases from a native ClickHouse
-backup, and a ClickHouse that hangs up after sending a backup's file no longer stops the backup
-([0.7.2](#072---2026-12-15)).
+release went through an independent security review ([docs/security-review-v0.8.md](docs/security-review-v0.8.md))
+and two release candidates tested in the lab: v0.8.0-rc.1, and v0.8.0-rc.2 with the fixes of rc.1's lab test and
+v0.7.2 (rebuilding `Replicated` databases from a native ClickHouse backup, and a ClickHouse that hangs up after
+sending a backup's file no longer stops the backup; [0.7.2](#072---2026-12-15)), tested after an upgrade from
+v0.7.2.
 
 ### Added
 - `GET /api/v1/vaults/{id}/secrets` lists a vault's secrets one page at a time, filtered and sorted on the server
@@ -1349,7 +1350,8 @@ For anyone testing the release candidates. Nothing here needs action when upgrad
   referenceable.
 - Findings of the independent review fixed or accepted: [docs/security-review-v0.1.md](docs/security-review-v0.1.md).
 
-[Unreleased]: https://github.com/Warewave-Technology/olympos/compare/v0.7.2...HEAD
+[Unreleased]: https://github.com/Warewave-Technology/olympos/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.8.0
 [0.7.2]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.7.2
 [0.7.1]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.7.1
 [0.7.0]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.7.0
