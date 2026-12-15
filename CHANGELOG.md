@@ -6,6 +6,42 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.7.3] - Unreleased
+
+A native ClickHouse backup of a `Replicated` table that had been altered could fail while its manifest was built.
+The fix is v0.8.1's ([#234](https://github.com/Warewave-Technology/olympos/pull/234)).
+
+### Fixed
+- A native ClickHouse backup failed with *native manifest: clickhouse: native backup metadata not read:
+  "…/data/\<db\>/\<table\>/\<part\>/metadata_version.txt" was not kept*. A part's `metadata_version.txt` holds
+  the table's metadata version as a number, which each `ALTER` of a `Replicated` table raises. A part whose row
+  count is that number has a `count.txt` with the same bytes, and ClickHouse stores identical files of a backup
+  once: the `count.txt` became a reference to the `metadata_version.txt`, whose body the endpoint did not keep, so
+  the rows of that part could not be counted and the run failed. The endpoint now keeps each part's
+  `metadata_version.txt` (a few bytes), as it keeps its `count.txt`. Since v0.4.0.
+- An incremental of such a table failed with *"…/count.txt" is in the base, and the base has no rows for a
+  count.txt of its size and checksum* when a new part's row count matched a `metadata_version.txt` of the base and
+  no `count.txt` there: ClickHouse takes the bytes from the base, and the manifest now reads them from the base
+  copy that holds them. Since v0.4.0.
+
+### Security
+- `internal/ingest` and the native manifest changed: the endpoint keeps the body of a run's own
+  `data/…/metadata_version.txt` (64 bytes at most, as a `count.txt`), which ClickHouse may read back with the run's
+  credential as its other kept bodies; an incremental's manifest reads, from the verified base chain, the object of
+  the base that holds a `count.txt`'s bytes when they are not a `count.txt` of the base (64 bytes at most, a data
+  file the base's signed manifest lists and wrote whole).
+- The independent security review of the change, shared with v0.8.1, found three issues, all fixed before
+  v0.7.3-rc.1 ([docs/security-review-v0.8.1.md](docs/security-review-v0.8.1.md)): the manifest now reads a
+  `count.txt`'s bytes where ClickHouse reads them, the first file of a run listed with its size and checksum, so a
+  crafted `.backup` cannot make it sign rows that `RESTORE` does not give (finding 1, Low, partly there since
+  v0.4.0); each size and checksum is resolved and read once (finding 2, Low); and only a data file is read as a
+  count, at most 64 bytes, and its bytes are never quoted in an error (finding 3).
+
+### Upgrade notes
+- No migration and no configuration change.
+- A job whose runs failed with these errors succeeds on its next run, full or incremental. An incremental on a base
+  taken before the upgrade works too: the base's bytes are read from its copy.
+
 ## [0.7.2] - 2026-12-15
 
 Native ClickHouse restores rebuild the system a backup was taken from, `Replicated` databases included, and a
@@ -1204,6 +1240,7 @@ For anyone testing the release candidates. Nothing here needs action when upgrad
 - Findings of the independent review fixed or accepted: [docs/security-review-v0.1.md](docs/security-review-v0.1.md).
 
 [Unreleased]: https://github.com/Warewave-Technology/olympos/compare/v0.7.2...HEAD
+[0.7.3]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.7.3
 [0.7.2]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.7.2
 [0.7.1]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.7.1
 [0.7.0]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.7.0

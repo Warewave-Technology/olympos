@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -330,6 +331,108 @@ INSERT INTO spike.applog_copy SELECT 100 + number, 'grown' FROM numbers(18);`)
 		t.Logf("requests of the chain:\n%s", in.rec.summary())
 		in.rec.checkR13(t)
 		in.checkNoSecret(t, last, engineLogs)
+	})
+
+	// A part's metadata_version.txt is its table's metadata version in
+	// decimal, as a count.txt is a row count; an ALTER of a Replicated
+	// table raises it (a MergeTree's stays 0). In mvdb.t, altered twice, a
+	// part of 2 rows has the bytes of the parts' metadata_version.txt "2":
+	// ClickHouse stores its count.txt as the metadata_version.txt listed
+	// before it (data_file), which the endpoint keeps. mvdb.u, altered three
+	// times, has no part of 3 rows in the full; the incremental's new part
+	// of 3 rows takes its count.txt from the full's metadata_version.txt
+	// "3" (use_base), read from the full. Both manifests sign, with the rows.
+	t.Run("metadata version", func(t *testing.T) {
+		chk := startNativeKeeperCH(t, image, wantServer, "olympos-mv-"+randHex(t, 4), keeperXML, "bridge")
+		chk.query(t, `CREATE DATABASE mvdb;
+CREATE TABLE mvdb.t (id UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/{table}', '{replica}') ORDER BY id;
+CREATE TABLE mvdb.u (id UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/{table}', '{replica}') ORDER BY id;
+SYSTEM STOP MERGES mvdb.t;
+SYSTEM STOP MERGES mvdb.u;
+ALTER TABLE mvdb.t ADD COLUMN a UInt8;
+ALTER TABLE mvdb.t ADD COLUMN b UInt8;
+ALTER TABLE mvdb.u ADD COLUMN a UInt8;
+ALTER TABLE mvdb.u ADD COLUMN b UInt8;
+ALTER TABLE mvdb.u ADD COLUMN c UInt8;
+INSERT INTO mvdb.t (id) SELECT number FROM numbers(5);
+INSERT INTO mvdb.t (id) SELECT 100 + number FROM numbers(2);
+INSERT INTO mvdb.u (id) SELECT number FROM numbers(5);`)
+		st := newDirStore(t, 0)
+		in := newIngest(t, db)
+		kv := newFakeVault()
+		sign := func(r *nativeTestRun, base *backup.NativeManifestBase) (*NativeManifest, []byte) {
+			t.Helper()
+			res, err := Engine{}.SignNativeManifest(context.Background(), backup.NativeManifestInput{KV: kv, KeyName: testManifestKey,
+				RunID: r.id, ServerVersion: wantServer, Objects: r.s.Objects(), Captured: r.s.Captured, Base: base})
+			if err != nil {
+				t.Fatalf("manifest of %s: %v", r.id, err)
+			}
+			m, err := VerifySigned(context.Background(), kv, testManifestKey, r.id, res.Signed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return m, res.Signed
+		}
+		dataFiles := func(r *nativeTestRun) (deduped, inBase []string) {
+			raw, _ := r.s.Captured(r.id + "/.backup")
+			meta, err := ParseBackupMeta(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, f := range meta.Files {
+				switch {
+				case path.Base(f.Name) != "count.txt":
+				case path.Base(f.DataFile) == "metadata_version.txt":
+					deduped = append(deduped, f.Name)
+				case f.UseBase && f.BaseSize == f.Size && strings.HasPrefix(f.Name, "data/mvdb/u/all_1_1_0/"):
+					inBase = append(inBase, f.Name)
+				}
+			}
+			return deduped, inBase
+		}
+
+		full := in.open(t, st, nil)
+		if _, err := runNative(t, chk, full, nil, "mvdb"); err != nil {
+			t.Fatalf("RunNative: %v", err)
+		}
+		chk.wantStatus(t, full.id, statusCreated)
+		full.s.Revoke("run ended")
+		if deduped, _ := dataFiles(full); !slices.Contains(deduped, "data/mvdb/t/all_1_1_0/count.txt") {
+			t.Fatalf("the full stored no count.txt as a metadata_version.txt: %v", deduped)
+		}
+		mFull, signedFull := sign(full, nil)
+		if rowsOf(t, mFull, "mvdb", "t") != 7 || rowsOf(t, mFull, "mvdb", "u") != 5 {
+			t.Fatalf("the full's rows: %v", mFull.PartRows)
+		}
+
+		chk.query(t, `INSERT INTO mvdb.u (id) SELECT 100 + number FROM numbers(3);`)
+		incr := in.openWith(t, st, wholeStore{st}, []string{full.id + "/"})
+		base := &NativeBase{URL: in.url + "/olympos/" + full.id + "/", RunID: full.id}
+		if _, err := runNative(t, chk, incr, base, "mvdb"); err != nil {
+			t.Fatalf("RunNative on the full: %v", err)
+		}
+		chk.wantStatus(t, incr.id, statusCreated)
+		incr.s.Revoke("run ended")
+		if _, inBase := dataFiles(incr); len(inBase) != 1 {
+			t.Fatalf("the incremental took no new count.txt from the base: %v", inBase)
+		}
+		var read []string
+		mIncr, _ := sign(incr, &backup.NativeManifestBase{RunID: full.id, URL: base.URL, Signed: [][]byte{signedFull},
+			Read: func(_ context.Context, key string, limit int64) ([]byte, error) {
+				read = append(read, key)
+				b, err := os.ReadFile(st.path(key))
+				if err == nil && int64(len(b)) > limit {
+					err = fmt.Errorf("%s: over %d bytes", key, limit)
+				}
+				return b, err
+			}})
+		if rowsOf(t, mIncr, "mvdb", "t") != 7 || rowsOf(t, mIncr, "mvdb", "u") != 8 {
+			t.Fatalf("the incremental's rows: %v", mIncr.PartRows)
+		}
+		if !slices.Contains(read, full.id+"/data/mvdb/u/all_0_0_0/metadata_version.txt") {
+			t.Fatalf("read of the base: %v", read)
+		}
+		in.checkNoSecret(t, incr, engineLogs)
 	})
 
 	t.Run("stop kills", func(t *testing.T) {

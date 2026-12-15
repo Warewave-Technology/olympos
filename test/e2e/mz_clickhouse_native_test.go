@@ -59,6 +59,14 @@ var nativeGrants = []string{
 // defaults, skip indexes, a dictionary, a view, a materialized view feeding
 // an aggregate, a ReplicatedMergeTree), a view with a DEFINER that does not
 // exist on the target, and a table the restore allowlist leaves out (URL).
+//
+// And two Replicated tables whose parts' metadata_version.txt (the table's
+// metadata version, raised by each ALTER) has the bytes of a count.txt:
+// altered, altered twice, has a part of 2 rows, whose count.txt ClickHouse
+// stores as the metadata_version.txt "2" listed before it; altered_more,
+// altered four times, gets a part of 4 rows before the incremental
+// (nativeAlteredMore), whose count.txt is the full's metadata_version.txt
+// "4". Merges are stopped, so the parts stay as inserted.
 var nativeSchema = []string{
 	"DROP DATABASE IF EXISTS m10 SYNC",
 	"CREATE DATABASE m10 ENGINE = Atomic",
@@ -79,7 +87,24 @@ var nativeSchema = []string{
 		SOURCE(CLICKHOUSE(TABLE 'services')) LIFETIME(0) LAYOUT(COMPLEX_KEY_HASHED())`,
 	"CREATE TABLE m10.feed (line String) ENGINE = URL('http://synth-web.lab.svc/health', 'LineAsString')",
 	"INSERT INTO m10.services VALUES ('api', 'platform'), ('web', 'storefront'), ('worker', 'platform')",
+	"CREATE TABLE m10.altered (k UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{shard}/m10/altered', '{replica}') ORDER BY k",
+	"CREATE TABLE m10.altered_more (k UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{shard}/m10/altered_more', '{replica}') ORDER BY k",
+	"SYSTEM STOP MERGES m10.altered",
+	"SYSTEM STOP MERGES m10.altered_more",
+	"ALTER TABLE m10.altered ADD COLUMN a UInt8 DEFAULT 1",
+	"ALTER TABLE m10.altered ADD COLUMN b UInt8 DEFAULT 2",
+	"ALTER TABLE m10.altered_more ADD COLUMN a UInt8 DEFAULT 1",
+	"ALTER TABLE m10.altered_more ADD COLUMN b UInt8 DEFAULT 2",
+	"ALTER TABLE m10.altered_more ADD COLUMN c UInt8 DEFAULT 3",
+	"ALTER TABLE m10.altered_more ADD COLUMN e UInt8 DEFAULT 4",
+	"INSERT INTO m10.altered (k) SELECT number FROM numbers(5)",
+	"INSERT INTO m10.altered (k) SELECT 100 + number FROM numbers(2)",
+	"INSERT INTO m10.altered_more (k) SELECT number FROM numbers(5)",
 }
+
+// nativeAlteredMore is the part of 4 rows of altered_more (nativeSchema),
+// inserted before the incremental.
+const nativeAlteredMore = "INSERT INTO m10.altered_more (k) SELECT 100 + number FROM numbers(4)"
 
 // nativeInsert adds n rows to the source's tables from day off on.
 func nativeInsert(t *testing.T, off, n int) {
@@ -96,9 +121,11 @@ func nativeInsert(t *testing.T, off, n int) {
 func nativeState(t *testing.T, deploy, user, password string) map[string]string {
 	t.Helper()
 	qs := map[string]string{
-		"events":      "SELECT count(), sum(cityHash64(d, ts, service, v, note)) FROM m10.events",
-		"events_repl": "SELECT count(), sum(cityHash64(d, k, payload)) FROM m10.events_repl",
-		"services":    "SELECT count(), sum(cityHash64(service, team)) FROM m10.services",
+		"events":       "SELECT count(), sum(cityHash64(d, ts, service, v, note)) FROM m10.events",
+		"events_repl":  "SELECT count(), sum(cityHash64(d, k, payload)) FROM m10.events_repl",
+		"services":     "SELECT count(), sum(cityHash64(service, team)) FROM m10.services",
+		"altered":      "SELECT count(), sum(cityHash64(k, a, b)) FROM m10.altered",
+		"altered_more": "SELECT count(), sum(cityHash64(k, a, b, c, e)) FROM m10.altered_more",
 		"daily": "SELECT count(), sum(cityHash64(d, service, n, total)) FROM " +
 			"(SELECT d, service, countMerge(n) AS n, sumMerge(total) AS total FROM m10.daily GROUP BY d, service)",
 	}
@@ -448,6 +475,7 @@ spec:
 	})
 
 	nativeInsert(t, 30, 8000)
+	chQuery(t, nativeCH, "admin", nativeAdminPW, nativeAlteredMore)
 	incr := runAndWait(t, admin, job.ID.String(), "manual")
 	removeNP()
 	if incr.Method != "native" || len(incr.Copies) != 2 || incr.Copies[0].Status != "succeeded" || incr.Copies[1].Status != "succeeded" {
@@ -573,7 +601,8 @@ spec:
 			for _, o := range ck.Native.Objects {
 				decided[o.Name] = o
 			}
-			for _, name := range []string{"events", "daily", "daily_mv", "events_repl", "events_by_service", "events_definer", "services", "service_team"} {
+			for _, name := range []string{"events", "daily", "daily_mv", "events_repl", "events_by_service", "events_definer", "services", "service_team",
+				"altered", "altered_more"} {
 				if !decided[name].Allowed {
 					t.Errorf("%s left out: %+v", name, decided[name])
 				}
