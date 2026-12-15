@@ -796,3 +796,279 @@ func TestBuildNativeManifestByContent(t *testing.T) {
 		}
 	})
 }
+
+// A part's metadata_version.txt is the table's metadata version in decimal,
+// as a count.txt is a row count: in a Replicated table altered twice (an
+// ALTER of a MergeTree leaves it 0), a part of 2 rows
+// has the bytes of every part's metadata_version.txt ("2", checksum sumMV).
+// ClickHouse finds a file by size and checksum, so such a count.txt is
+// stored as the first metadata_version.txt listed with those bytes
+// (data_file), or, in an incremental whose base has no count.txt of 2 rows,
+// taken from the base's metadata_version.txt (use_base).
+const sumMV = "c81e728d9d4c2f636f067f89cc14862c"
+
+// mvDefs is partRun's definitions, written or (useBase) all in the base.
+func mvDefs(useBase string) string {
+	return fileXML("metadata/db.sql", len(partDB), "<checksum>"+sumMeta+"</checksum>"+useBase) +
+		fileXML("metadata/db/t.sql", len(partT), "<checksum>"+sumA+"</checksum>"+useBase) +
+		fileXML("metadata/db/u.sql", len(partU), "<checksum>"+sumB+"</checksum>"+useBase)
+}
+
+var mvBodies = map[string]string{"metadata/db.sql": partDB, "metadata/db/t.sql": partT, "metadata/db/u.sql": partU}
+
+// mvFull is a full run of db.t: part all_1_1_0 of 7 rows written with its
+// metadata_version.txt "2", and the files of more parts.
+func mvFull(t *testing.T, runID, more string, written map[string]string) nativeRunData {
+	t.Helper()
+	w := map[string]string{"data/db/t/all_1_1_0/count.txt": "7", "data/db/t/all_1_1_0/metadata_version.txt": "2"}
+	maps.Copy(w, mvBodies)
+	maps.Copy(w, written)
+	return partRun(t, runID, "", mvDefs("")+
+		fileXML("data/db/t/all_1_1_0/count.txt", 1, "<checksum>"+sumC+"</checksum>")+
+		fileXML("data/db/t/all_1_1_0/metadata_version.txt", 1, "<checksum>"+sumMV+"</checksum>")+more, w)
+}
+
+// mvIncr is an incremental on base whose definitions and part all_1_1_0 are
+// all in the base, with the files of more parts, and the bodies of the base
+// chain's runs, which SignNativeManifest reads from the chain.
+func mvIncr(t *testing.T, runID, base, more string, written map[string]string, chain ...nativeRunData) nativeRunData {
+	t.Helper()
+	ub := "<use_base>true</use_base>"
+	d := partRun(t, runID, `<base_backup>S3('http://h/olympos/`+base+`/')</base_backup>`+
+		`<base_backup_uuid>62c08f3c-f80a-4c02-aabb-255897f0c3fc</base_backup_uuid>`, mvDefs(ub)+
+		fileXML("data/db/t/all_1_1_0/count.txt", 1, "<checksum>"+sumC+"</checksum>"+ub)+
+		fileXML("data/db/t/all_1_1_0/metadata_version.txt", 1, "<checksum>"+sumMV+"</checksum>"+ub)+more, written)
+	for _, c := range chain {
+		maps.Copy(d.bodies, c.bodies)
+	}
+	return d
+}
+
+// TestBuildNativeManifestMetadataVersion: a count.txt with the bytes of a
+// part's metadata_version.txt counts its rows from that file, in the run
+// (the endpoint keeps a metadata_version.txt's body as it keeps a
+// count.txt's) or in the base chain (read from the run that stored it).
+func TestBuildNativeManifestMetadataVersion(t *testing.T) {
+	t.Run("data_file in the run", func(t *testing.T) {
+		d := mvFull(t, testRunID, fileXML("data/db/t/all_2_2_0/count.txt", 1,
+			"<checksum>"+sumMV+"</checksum><data_file>data/db/t/all_1_1_0/metadata_version.txt</data_file>"), nil)
+		m, err := d.build(testRunID, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m.PartRows["data/db/t/all_2_2_0/count.txt"] != 2 || rowsOf(t, m, "db", "t") != 9 {
+			t.Fatalf("part rows %v", m.PartRows)
+		}
+		// Without that body the manifest is not built, and the error names
+		// the count.txt and the file ClickHouse stored it as.
+		delete(d.bodies, testRunID+"/data/db/t/all_1_1_0/metadata_version.txt")
+		_, err = d.build(testRunID, nil)
+		if !errors.Is(err, ErrNativeMeta) || !strings.Contains(err.Error(), "all_2_2_0/count.txt") ||
+			!strings.Contains(err.Error(), "all_1_1_0/metadata_version.txt") {
+			t.Fatalf("without the body: %v", err)
+		}
+	})
+
+	full := mvFull(t, testBaseRunID, "", nil)
+	fullM, err := full.build(testBaseRunID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newPart := fileXML("data/db/t/all_2_2_0/count.txt", 1, "<checksum>"+sumMV+"</checksum><use_base>true</use_base>") +
+		fileXML("data/db/t/all_2_2_0/metadata_version.txt", 1, "<checksum>"+sumMV+"</checksum><use_base>true</use_base>")
+
+	t.Run("use_base on the base", func(t *testing.T) {
+		d := mvIncr(t, testRunID, testBaseRunID, newPart, nil, full)
+		m, err := d.build(testRunID, []*NativeManifest{fullM})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m.PartRows["data/db/t/all_2_2_0/count.txt"] != 2 || m.PartRows["data/db/t/all_1_1_0/count.txt"] != 7 || rowsOf(t, m, "db", "t") != 9 {
+			t.Fatalf("part rows %v", m.PartRows)
+		}
+	})
+
+	t.Run("use_base down the chain", func(t *testing.T) {
+		// The middle run takes its metadata_version.txt from the full: the
+		// bytes are read from the full, which stored them.
+		mid := mvIncr(t, testOtherRunID, testBaseRunID, "", nil, full)
+		midM, err := mid.build(testOtherRunID, []*NativeManifest{fullM})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var read []string
+		last := mvIncr(t, testRunID, testOtherRunID, newPart, nil, mid)
+		body := last.body
+		m, err := BuildNativeManifest(NativeBuild{RunID: testRunID, ServerVersion: "25.8.33.6", Settings: map[string]string{"id": testRunID},
+			Objects: last.objects, BaseURL: last.meta.BaseBackup, Base: []*NativeManifest{fullM, midM},
+			Body: func(key string) ([]byte, bool) { read = append(read, key); return body(key) }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m.PartRows["data/db/t/all_2_2_0/count.txt"] != 2 || rowsOf(t, m, "db", "t") != 9 {
+			t.Fatalf("part rows %v", m.PartRows)
+		}
+		if !slices.Contains(read, testBaseRunID+"/data/db/t/all_1_1_0/metadata_version.txt") {
+			t.Fatalf("read %v", read)
+		}
+	})
+
+	t.Run("partly in the base", func(t *testing.T) {
+		// A Log table's count.txt that grew from 2 to 23 rows, whose "2" the
+		// base holds only as a metadata_version.txt.
+		d := mvIncr(t, testRunID, testBaseRunID, fileXML("data/db/u/count.txt", 2, fmt.Sprintf(
+			"<checksum>%s</checksum><use_base>true</use_base><base_size>1</base_size><base_checksum>%s</base_checksum>", sumD, sumMV)),
+			map[string]string{"data/db/u/count.txt": "3"}, full)
+		m, err := d.build(testRunID, []*NativeManifest{fullM})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m.PartRows["data/db/u/count.txt"] != 23 || rowsOf(t, m, "db", "u") != 23 {
+			t.Fatalf("part rows %v", m.PartRows)
+		}
+	})
+
+	t.Run("refused", func(t *testing.T) {
+		// The base's file of those bytes is no row count.
+		notCount := mvFull(t, testBaseRunID, "", map[string]string{"data/db/t/all_1_1_0/metadata_version.txt": "x"})
+		notCountM, err := notCount.build(testBaseRunID, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The base's file of those bytes, no count.txt, is the part after
+		// its own base's bytes (an append), which Olympos does not read.
+		appended := mvIncr(t, testOtherRunID, testBaseRunID, fileXML("data/db/u/data.bin", 2, fmt.Sprintf(
+			"<checksum>%s</checksum><use_base>true</use_base><base_size>1</base_size><base_checksum>%s</base_checksum>", sumD, sumMV)),
+			map[string]string{"data/db/u/data.bin": "3"}, full)
+		appendedM, err := appended.build(testOtherRunID, []*NativeManifest{fullM})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The chain cannot read the object that has the bytes.
+		unread := mvFull(t, testBaseRunID, "", nil)
+		delete(unread.bodies, testBaseRunID+"/data/db/t/all_1_1_0/metadata_version.txt")
+		// A base file of 65 bytes, longer than a count.txt, is not read.
+		long := mvFull(t, testBaseRunID, fileXML("data/db/t/all_1_1_0/columns.txt", 65, "<checksum>"+sumD+"</checksum>"),
+			map[string]string{"data/db/t/all_1_1_0/columns.txt": strings.Repeat("1", 65)})
+		longM, err := long.build(testBaseRunID, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The base's manifest does not hold the object that has the bytes.
+		unsigned := *fullM
+		unsigned.Objects = slices.DeleteFunc(slices.Clone(fullM.Objects), func(o ingest.ObjectRecord) bool {
+			return strings.HasSuffix(o.Key, "/metadata_version.txt")
+		})
+		for name, c := range map[string]struct {
+			d    nativeRunData
+			base []*NativeManifest
+		}{
+			"no row count":   {mvIncr(t, testRunID, testBaseRunID, newPart, nil, notCount), []*NativeManifest{notCountM}},
+			"not signed":     {mvIncr(t, testRunID, testBaseRunID, newPart, nil, full), []*NativeManifest{&unsigned}},
+			"unread":         {mvIncr(t, testRunID, testBaseRunID, newPart, nil, unread), []*NativeManifest{fullM}},
+			"appended there": {mvIncr(t, testRunID, testOtherRunID, fileXML("data/db/v/count.txt", 2, "<checksum>"+sumD+"</checksum><use_base>true</use_base>"), nil, full, appended), []*NativeManifest{fullM, appendedM}},
+			"too long": {mvIncr(t, testRunID, testBaseRunID, fileXML("data/db/t/all_2_2_0/count.txt", 65,
+				"<checksum>"+sumD+"</checksum><use_base>true</use_base>"), nil, long), []*NativeManifest{longM}},
+		} {
+			if _, err := c.d.build(testRunID, c.base); !errors.Is(err, ErrNativeMeta) {
+				t.Errorf("%s: %v", name, err)
+			} else {
+				t.Logf("%s: %v", name, err)
+			}
+		}
+	})
+
+	// Security review v0.8.1: the bytes are read where ClickHouse reads
+	// them, the first file of a run listed with them, once per size and
+	// checksum, and only from a data file, whose bytes no error quotes.
+	t.Run("first holder", func(t *testing.T) {
+		ub := "<use_base>true</use_base>"
+		// A run lists the metadata_version.txt "2" it takes from the full
+		// first, then a count.txt of its own with those size and checksum
+		// and other bytes: ClickHouse reads the full's "2".
+		own := mvIncr(t, testOtherRunID, testBaseRunID, fileXML("data/db/t/all_3_3_0/count.txt", 1, "<checksum>"+sumMV+"</checksum>"),
+			map[string]string{"data/db/t/all_3_3_0/count.txt": "9"}, full)
+		ownM, err := own.build(testOtherRunID, []*NativeManifest{fullM})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ownM.PartRows["data/db/t/all_3_3_0/count.txt"] != 2 {
+			t.Fatalf("a run's count.txt after a holder in the base: %v", ownM.PartRows)
+		}
+		// The middle run lists it first too, then a file of its own with
+		// those size and checksum and other bytes: the next run's count.txt
+		// of those bytes counts the full's "2".
+		mid := mvIncr(t, testOtherRunID, testBaseRunID, fileXML("data/db/t/all_1_1_0/columns.txt", 1, "<checksum>"+sumMV+"</checksum>"),
+			map[string]string{"data/db/t/all_1_1_0/columns.txt": "9"}, full)
+		midM, err := mid.build(testOtherRunID, []*NativeManifest{fullM})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var read []string
+		last := mvIncr(t, testRunID, testOtherRunID, newPart+
+			fileXML("data/db/t/all_4_4_0/count.txt", 1, "<checksum>"+sumMV+"</checksum>"+ub), nil, mid)
+		body := last.body
+		m, err := BuildNativeManifest(NativeBuild{RunID: testRunID, ServerVersion: "25.8.33.6", Settings: map[string]string{"id": testRunID},
+			Objects: last.objects, BaseURL: last.meta.BaseBackup, Base: []*NativeManifest{fullM, midM},
+			Body: func(key string) ([]byte, bool) { read = append(read, key); return body(key) }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m.PartRows["data/db/t/all_2_2_0/count.txt"] != 2 || m.PartRows["data/db/t/all_4_4_0/count.txt"] != 2 {
+			t.Fatalf("part rows %v", m.PartRows)
+		}
+		reads := 0
+		for _, k := range read {
+			if strings.HasSuffix(k, "/metadata_version.txt") || strings.HasSuffix(k, "/columns.txt") {
+				reads++
+			}
+		}
+		if reads != 1 {
+			t.Fatalf("the bytes of one size and checksum read %d times: %v", reads, read)
+		}
+
+		// The middle run lists, first, a file whose bytes follow its
+		// base's (an append), then one of the same size and checksum all
+		// in the base: the append is what ClickHouse reads, and it is not
+		// read here.
+		appendFirst := mvIncr(t, testOtherRunID, testBaseRunID, fileXML("data/db/u/data.bin", 2, fmt.Sprintf(
+			"<checksum>%s</checksum>%s<base_size>1</base_size><base_checksum>%s</base_checksum>", sumD, ub, sumMV))+
+			fileXML("data/db/t/all_1_1_0/primary.idx", 2, "<checksum>"+sumD+"</checksum>"+ub),
+			map[string]string{"data/db/u/data.bin": "3"}, full)
+		fullD := mvFull(t, testBaseRunID, fileXML("data/db/t/all_1_1_0/primary.idx", 2, "<checksum>"+sumD+"</checksum>"),
+			map[string]string{"data/db/t/all_1_1_0/primary.idx": "55"})
+		fullDM, err := fullD.build(testBaseRunID, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		maps.Copy(appendFirst.bodies, fullD.bodies)
+		appendFirstM, err := appendFirst.build(testOtherRunID, []*NativeManifest{fullDM})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := mvIncr(t, testRunID, testOtherRunID, fileXML("data/db/t/all_2_2_0/count.txt", 2, "<checksum>"+sumD+"</checksum>"+ub),
+			nil, fullD, appendFirst)
+		if _, err := d.build(testRunID, []*NativeManifest{fullDM, appendFirstM}); !errors.Is(err, ErrNativeMeta) {
+			t.Errorf("an append listed first: %v", err)
+		}
+
+		// A count.txt with the bytes of a definition of the base: refused,
+		// and the definition is not quoted.
+		def := mvIncr(t, testRunID, testBaseRunID, fileXML("data/db/t/all_2_2_0/count.txt", len(partDB),
+			"<checksum>"+sumMeta+"</checksum>"+ub), nil, full)
+		_, err = def.build(testRunID, []*NativeManifest{fullM})
+		if !errors.Is(err, ErrNativeMeta) || strings.Contains(err.Error(), "CREATE") {
+			t.Errorf("a definition's bytes: %v", err)
+		}
+		// Nor are the bytes of a data file that is no row count.
+		notCount := mvFull(t, testBaseRunID, "", map[string]string{"data/db/t/all_1_1_0/metadata_version.txt": "#"})
+		notCountM, err := notCount.build(testBaseRunID, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = mvIncr(t, testRunID, testBaseRunID, newPart, nil, notCount).build(testRunID, []*NativeManifest{notCountM})
+		if !errors.Is(err, ErrNativeMeta) || strings.Contains(err.Error(), `"#"`) {
+			t.Errorf("a data file that is no row count: %v", err)
+		}
+	})
+}
