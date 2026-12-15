@@ -103,8 +103,20 @@ first release); renumbering is not needed. Rules:
 
 ## Releases
 
-A release is a `v*` tag on `main`, pushed by a maintainer (ruleset *release tags* below); `release.yml`
-builds, signs and publishes it. Release candidates are `vX.Y.Z-rc.N`.
+A release is a `v*` tag, pushed by a maintainer (ruleset *release tags* below); `release.yml` builds, signs and
+publishes it. Release candidates are `vX.Y.Z-rc.N`. A minor or major release is tagged on `main`.
+
+A patch release of an older line is tagged on its maintenance branch, `release/vX.Y.x`, which starts at that
+line's `.0` tag. v0.7.1 and v0.7.2 were tagged on `release/v0.7.x` while v0.8 was being built on `main`.
+- **Fixes:**
+  - A fix goes to `main` first and is backported to the maintenance branch in its own pull request.
+  - When a fix has to start on the branch, it is forward-ported to `main` before the next release from `main`,
+    as #227 did for v0.7.2.
+- **CHANGELOG:**
+  - Each branch's `CHANGELOG.md` gets the patch release's section.
+  - `main`'s gets it too, so the history is complete there.
+- **The rule below applies per line:** a patch release's RC must contain the security-model commits since that
+  line's previous final release.
 
 **Security-model changes ship a release candidate first** (#60, `docs/design/rc-rule.md`). A release changes
 the security model when a commit since the previous final release touches one of the files that
