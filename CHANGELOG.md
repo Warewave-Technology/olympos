@@ -35,9 +35,14 @@ and a restore's progress could go back to an older write.
 - `internal/ingest` and the native manifest changed: the endpoint keeps the body of a run's own
   `data/…/metadata_version.txt` (64 bytes at most, as a `count.txt`), which ClickHouse may read back with the run's
   credential as its other kept bodies; an incremental's manifest reads, from the verified base chain, the object of
-  the base that holds a `count.txt`'s bytes when no `count.txt` of the base has them (64 bytes at most, an object the
-  base's signed manifest lists, a file the base wrote whole). The independent security review:
-  [docs/security-review-v0.8.1.md](docs/security-review-v0.8.1.md).
+  the base that holds a `count.txt`'s bytes when they are not a `count.txt` of the base (64 bytes at most, a data
+  file the base's signed manifest lists and wrote whole).
+- The independent security review of the change found three issues, all fixed before v0.8.1-rc.1
+  ([docs/security-review-v0.8.1.md](docs/security-review-v0.8.1.md)): the manifest now reads a `count.txt`'s
+  bytes where ClickHouse reads them, the first file of a run listed with its size and checksum, so a crafted
+  `.backup` cannot make it sign rows that `RESTORE` does not give (finding 1, Low, partly there since v0.4.0);
+  each size and checksum is resolved and read once (finding 2, Low); and only a data file is read as a count,
+  at most 64 bytes, and its bytes are never quoted in an error (finding 3).
 
 ### Upgrade notes
 - No migration and no configuration change.

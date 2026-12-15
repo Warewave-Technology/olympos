@@ -219,7 +219,8 @@ know. The error of a run that may have left one, and the restart error, name the
     manifest. It also keeps every part's `metadata_version.txt`: the table's metadata version as a number, which
     an `ALTER` of a `Replicated` table raises, has the bytes of a `count.txt` of as many rows, and ClickHouse
     stores such a `count.txt` as that file (`data_file`) or takes it from the base's (`use_base`). A `count.txt`
-    whose bytes no `count.txt` of the base has is read from the base chain's object that holds them. This is the count of the `BACKUP` snapshot itself, so the post-restore check compares like with
+    whose bytes the base has in another file is read where ClickHouse reads it: the first file of a run's
+    `.backup` with that size and checksum, followed down the chain while it is in its own base. This is the count of the `BACKUP` snapshot itself, so the post-restore check compares like with
     like.
 - **Signature.** A new Key Vault key `keyVault.manifestKeyName` (default `olympos-manifest`, EC P-256, sign and
   verify only) signs the manifest's canonical JSON (ES256). The sidecar carries `signature` and `key_id` (the
