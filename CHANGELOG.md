@@ -6,11 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-## [0.7.2] - unreleased
+## [0.7.2] - 2026-12-15
 
 Native ClickHouse restores rebuild the system a backup was taken from, `Replicated` databases included, and a
-restore test does so on its test server. Release candidate: v0.7.2-rc.3 (the Keeper path checks and the native
-ingest are on the security-model list), with the fixes of the independent reviews of v0.7.2-rc.1 and of #223.
+restore test does so on its test server. A native backup no longer fails when ClickHouse hangs up after a PUT's
+body. The independent security reviews of v0.7.2-rc.1 and of the native upload fix, and the resolution of every
+finding, are in [docs/security-review-v0.7.2.md](docs/security-review-v0.7.2.md).
 
 ### Added
 - Native ClickHouse restores rebuild `Replicated` databases ([design](docs/design/clickhouse-replicated-databases.md)).
@@ -1202,7 +1203,8 @@ For anyone testing the release candidates. Nothing here needs action when upgrad
   referenceable.
 - Findings of the independent review fixed or accepted: [docs/security-review-v0.1.md](docs/security-review-v0.1.md).
 
-[Unreleased]: https://github.com/Warewave-Technology/olympos/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/Warewave-Technology/olympos/compare/v0.7.2...HEAD
+[0.7.2]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.7.2
 [0.7.1]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.7.1
 [0.7.0]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.7.0
 [0.6.3]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.6.3
