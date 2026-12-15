@@ -6,10 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-## [0.8.1] - Unreleased
+## [0.8.1] - unreleased
 
 A native ClickHouse backup of a `Replicated` table that had been altered could fail while its manifest was built,
-and a restore's progress could go back to an older write.
+and a restore's progress could go back to an older write. Release candidate: v0.8.1-rc.1 (the ingest endpoint and
+the native manifest are on the security-model list).
 
 ### Fixed
 - A native ClickHouse backup failed with *native manifest: clickhouse: native backup metadata not read:
