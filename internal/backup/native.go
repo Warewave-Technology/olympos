@@ -363,12 +363,15 @@ type nativeSink struct {
 
 var errSinkClosed = errors.New("the native run has ended")
 
-// The states of one Put's body: being read, then whole, or cut by the
-// request's end before it was.
+// The states of one Put's body: being read, then whole, cut by the
+// request's end before it was, failed by every destination first, or
+// aborted (it ended with an error).
 const (
 	putReading int32 = iota
 	putWhole
 	putCut
+	putFailed
+	putAborted
 )
 
 func newNativeSink(ctx context.Context, runID string, dests []*nativeDest) *nativeSink {
@@ -407,19 +410,24 @@ func (s *nativeSink) Put(ctx context.Context, key string, r io.Reader) (ingest.O
 	// whose client hangs up only once the handler read its body to the end,
 	// which may still be on its way here: whether the request's end cut the
 	// uploads or the body was whole first is decided once (state), so an
-	// upload cut that way is never taken for a failed destination.
+	// upload cut that way is never taken for a failed destination. One that
+	// failed before the cut (early) still is.
 	uctx, cancel := context.WithCancel(s.ctx)
 	defer cancel()
-	var state atomic.Int32 // putReading, then putWhole or putCut
+	var state atomic.Int32 // putReading, then putWhole, putCut, putFailed or putAborted
 	defer context.AfterFunc(ctx, func() {
 		if state.CompareAndSwap(putReading, putCut) {
 			cancel()
 		}
 	})()
 	branches := make([]Branch, len(live))
+	early := make([]atomic.Bool, len(live))
 	for i, d := range live {
 		branches[i] = Branch{Name: d.ref.Name, Upload: func(ctx context.Context, r io.Reader) error {
 			_, err := blob.UploadUntil(ctx, d.w, d.dir+"/"+rel, r, "application/octet-stream", d.tags(StateIncomplete), d.incompleteUntil())
+			if err != nil && state.Load() == putReading {
+				early[i].Store(true)
+			}
 			return err
 		}}
 	}
@@ -431,28 +439,49 @@ func (s *nativeSink) Put(ctx context.Context, key string, r io.Reader) (ingest.O
 		n, err := r.Read(buf)
 		if n > 0 {
 			if _, writeErr = fo.Write(buf[:n]); writeErr != nil {
+				// Every destination failed while the body arrived: they
+				// answer for it, unless the request's end cut them first.
+				state.CompareAndSwap(putReading, putFailed)
 				break
 			}
 			_, _ = h.Write(buf[:n])
 		}
 		if err == io.EOF {
-			// Fails when the request's end cut the uploads first.
-			state.CompareAndSwap(putReading, putWhole)
+			if !state.CompareAndSwap(putReading, putWhole) {
+				// The request's end cut the uploads first. The body's end
+				// must not reach them as an EOF: an upload that does not
+				// look at its context while it reads (NFS) would commit
+				// the object, and the PUT the client sends again would
+				// find it there.
+				readErr = context.Canceled
+			}
 			break
 		}
 		if err != nil {
 			readErr = err
+			// The uploads fail on the body's error: that is no
+			// destination's failure, nor a cut when the request then ends
+			// (an aborted object's context ends after its body).
+			state.CompareAndSwap(putReading, putAborted)
 			break
 		}
 	}
 	results := fo.Close(readErr)
-	if readErr == nil && state.Load() != putWhole && (ctx.Err() != nil || s.ctx.Err() != nil) {
+	cut := state.Load() == putCut
+	if readErr == nil && cut {
 		readErr = context.Canceled
 	}
 	if readErr != nil {
 		// The body did not arrive whole, or the request's end cut the
 		// uploads before it did: the object is dropped everywhere, and no
-		// destination answers for it.
+		// destination answers for it, but one that failed before the cut.
+		if cut && s.ctx.Err() == nil { // the run's end cut them: not theirs either
+			for i, res := range results {
+				if res.Err != nil && early[i].Load() {
+					live[i].detach(fmt.Errorf("upload %s: %w", rel, res.Err))
+				}
+			}
+		}
 		return ingest.ObjectRecord{}, readErr
 	}
 	if s.ctx.Err() != nil {

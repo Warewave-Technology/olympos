@@ -9,8 +9,8 @@ All notable changes to this project are documented here. The format follows
 ## [0.7.2] - unreleased
 
 Native ClickHouse restores rebuild the system a backup was taken from, `Replicated` databases included, and a
-restore test does so on its test server. Release candidate: v0.7.2-rc.2 (the Keeper path checks are on the
-security-model list), with the fixes of the independent review of v0.7.2-rc.1.
+restore test does so on its test server. Release candidate: v0.7.2-rc.3 (the Keeper path checks and the native
+ingest are on the security-model list), with the fixes of the independent reviews of v0.7.2-rc.1 and of #223.
 
 ### Added
 - Native ClickHouse restores rebuild `Replicated` databases ([design](docs/design/clickhouse-replicated-databases.md)).
@@ -30,9 +30,10 @@ security-model list), with the fixes of the independent review of v0.7.2-rc.1.
 - A native ClickHouse backup could fail with *upload data/…: upload …: context canceled* when ClickHouse closed a
   PUT's connection after sending its whole body and before Olympos answered (its own S3 request timeout, then a
   retry; its BACKUP ending): the endpoint took the cut upload for a failed destination, detached it and stopped
-  the run. Such an object is now dropped, the run goes on, and the PUT ClickHouse sends again stores it. When a
-  run does stop because no destination took an object, the server log keeps what the target's backup said. Since
-  v0.4.0.
+  the run. Such an object is now dropped on every kind of destination, NFS included, the run goes on, and the PUT
+  ClickHouse sends again stores it. A destination that failed before the client hung up is still detached and
+  named. When a run does stop because no destination took an object, the server log keeps what the target's
+  backup said. Since v0.4.0.
 - A restore test of a native ClickHouse backup that holds a `Replicated` database always failed with *the backup
   cannot be restored on the test server: a native restore cannot create these databases …*. A test now restores
   as in the backup, as a disaster recovery would, onto its server's own Keeper.
@@ -59,6 +60,10 @@ security-model list), with the fixes of the independent review of v0.7.2-rc.1.
     after the `RESTORE`; a database with a `{uuid}` path that kept the backup's UUID fails it (finding 4);
   - next to the source, with a `Replicated` database in the backup, an existing database that is not `Atomic` is
     not restored into (finding 5).
+- The independent review of #223 (the cut upload, in v0.7.2-rc.2) found that on NFS the dropped object was still
+  written, so the PUT sent again failed as *already exists* and stopped the run (Medium), and that a destination
+  that failed while the client hung up was not named (Low). Both are fixed in v0.7.2-rc.3, with the failure paths'
+  tests: [docs/security-review-v0.7.2.md](docs/security-review-v0.7.2.md#the-cut-upload-223).
 
 ### Upgrade notes
 - No migration and no configuration change.
