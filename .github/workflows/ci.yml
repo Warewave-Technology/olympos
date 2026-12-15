@@ -125,6 +125,8 @@ jobs:
         run: ./scripts/check-docs.sh
       - name: The security-model release rule (#60)
         run: ./scripts/test-security-model-paths.sh
+      - name: Which release is GitHub's Latest
+        run: ./scripts/test-release-latest.sh
       - name: gitleaks (full history)
         run: go run github.com/zricethezav/gitleaks/v8@v8.30.1 git --config .gitleaks.toml --redact --no-banner --exit-code 1 .
 
