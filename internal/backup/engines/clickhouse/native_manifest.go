@@ -664,7 +664,8 @@ func BuildNativeManifest(b NativeBuild) (*NativeManifest, error) {
 		return nil, err
 	}
 
-	inBase := baseCounts(b.Base, baseMeta)
+	inBase := baseCounts(chain)
+	first := meta.holders()
 	for _, f := range meta.Files {
 		if !strings.HasPrefix(f.Name, "data/") || path.Base(f.Name) != "count.txt" {
 			continue
@@ -672,7 +673,7 @@ func BuildNativeManifest(b NativeBuild) (*NativeManifest, error) {
 		if !isCountPath(f.Name) {
 			return nil, metaErr("%s is not a part's count.txt", clip(f.Name))
 		}
-		if m.PartRows[f.Name], err = partRows(b.RunID, byName, f, body, inBase); err != nil {
+		if m.PartRows[f.Name], err = partRows(b.RunID, meta, first, byName, f, body, inBase); err != nil {
 			return nil, err
 		}
 	}
@@ -725,16 +726,19 @@ func sameContentSameBytes(meta *BackupMeta, objects []ingest.ObjectRecord, run s
 type chainMeta struct {
 	base  []*NativeManifest
 	metas []*BackupMeta
-	// holders and objects are each run's, made when it is first read.
+	// holders, names and objects are each run's, made when it is first
+	// read: its files by content (the first listed) and by name, and the
+	// keys its manifest signed.
 	holders []map[contentKey]int
+	names   []map[string]int
 	objects []map[string]bool
 	body    func(string) ([]byte, error)
 }
 
 func baseChainMeta(b NativeBuild, last *BackupMeta, body func(string) ([]byte, error)) *chainMeta {
 	n := len(b.Base)
-	c := &chainMeta{base: b.Base, metas: make([]*BackupMeta, n), holders: make([]map[contentKey]int, n), objects: make([]map[string]bool, n),
-		body: body}
+	c := &chainMeta{base: b.Base, metas: make([]*BackupMeta, n), holders: make([]map[contentKey]int, n), names: make([]map[string]int, n),
+		objects: make([]map[string]bool, n), body: body}
 	if n > 0 {
 		c.metas[n-1] = last
 	}
@@ -757,6 +761,10 @@ func (c *chainMeta) meta(k int) (*BackupMeta, error) {
 	}
 	if c.holders[k] == nil {
 		c.holders[k] = c.metas[k].holders()
+		c.names[k] = make(map[string]int, len(c.metas[k].Files))
+		for i, f := range c.metas[k].Files {
+			c.names[k][f.Name] = i
+		}
 		c.objects[k] = make(map[string]bool, len(c.base[k].Objects))
 		for _, o := range c.base[k].Objects {
 			c.objects[k][o.Key] = true
@@ -796,6 +804,47 @@ func (c *chainMeta) definition(f MetaFile, k int) (string, error) {
 		}
 	}
 	return "", metaErr("%s is in the base, and no run of the base chain stored it", clip(f.Name))
+}
+
+// stored is the key of the object that holds the bytes of size and
+// checksum content, all of a file, from base run k back, where ClickHouse
+// reads them: the first file of the run's .backup with those bytes, which
+// the run wrote whole (or its data_file) and its manifest signed; when the
+// run took that file from its own base, that base's. A file that holds them
+// only after its own base's bytes (an append), or one that is no data file
+// (a definition), is not read. name is for errors.
+func (c *chainMeta) stored(content contentKey, name string, k int) (string, error) {
+	for ; k >= 0; k-- {
+		m, err := c.meta(k)
+		if err != nil {
+			return "", err
+		}
+		run := c.base[k].RunID
+		i, ok := c.holders[k][content]
+		if !ok {
+			return "", metaErr("%s is in the base, and base run %s has no file of its size and checksum", clip(name), run)
+		}
+		h := m.Files[i]
+		switch {
+		case h.UseBase && h.BaseSize == h.Size:
+			continue
+		case h.UseBase:
+			return "", metaErr("%s: base run %s holds its bytes partly in its own base, which Olympos does not read", clip(name), run)
+		case h.DataFile != "":
+			// ParseBackupMeta checked that the data file is a written file
+			// of the same size, checksum and base.
+			h = m.Files[c.names[k][h.DataFile]]
+		}
+		if !strings.HasPrefix(h.Name, "data/") {
+			return "", metaErr("%s: ClickHouse reads its bytes from base run %s's %s, which is no data file", clip(name), run, clip(h.Name))
+		}
+		key := run + "/" + h.Name
+		if !c.objects[k][key] {
+			return "", metaErr("%s is in the base, and base run %s did not store %s", clip(name), run, clip(h.Name))
+		}
+		return key, nil
+	}
+	return "", metaErr("%s is in the base, and no run of the base chain stored it", clip(name))
 }
 
 // boundToBase reads the base's .backup (the last of b.Base) and checks that
@@ -840,73 +889,114 @@ func boundToBase(b NativeBuild, meta *BackupMeta, body func(string) ([]byte, err
 }
 
 // baseCounts returns the rows of a count.txt of the base by its size and
-// checksum, from the base's .backup (baseMeta) and its manifest's part
-// rows. name, the file of the run that takes those bytes from the base, is
-// for errors. Without a base it finds nothing.
-func baseCounts(base []*NativeManifest, baseMeta *BackupMeta) func(name string, size uint64, checksum string) (uint64, error) {
-	byContent := map[[2]string]uint64{}
-	if len(base) > 0 && baseMeta != nil {
-		last := base[len(base)-1]
-		for _, bf := range baseMeta.Files {
-			k := [2]string{strconv.FormatUint(bf.Size, 10), bf.Checksum}
-			if _, seen := byContent[k]; seen {
-				continue // ClickHouse reads the first file of a size and checksum
-			}
-			if n, ok := last.PartRows[bf.Name]; ok && path.Base(bf.Name) == "count.txt" {
-				byContent[k] = n
-			}
-		}
-	}
+// checksum, where ClickHouse reads them: the first file of the base's .backup
+// (the chain's last) with those bytes. When it is a count.txt, its rows are
+// the base manifest's part rows, a count.txt the base did not count is not
+// counted. Another file can have them: a part's metadata_version.txt, the
+// table's metadata version in decimal, has the bytes of a count.txt of as
+// many rows. Those bytes, at most maxCountBytes, are read from the run of
+// the chain that stored them (chainMeta.stored) and must be a row count.
+// Each size and checksum is resolved once. name, the file of the run that
+// takes those bytes from the base, is for errors. Without a base it finds
+// nothing.
+func baseCounts(c *chainMeta) func(name string, size uint64, checksum string) (uint64, error) {
+	rows := map[contentKey]uint64{}
 	return func(name string, size uint64, checksum string) (uint64, error) {
-		if len(base) == 0 {
+		k := len(c.base) - 1
+		if k < 0 {
 			return 0, metaErr("%s is in the base, and the run has none", clip(name))
 		}
-		n, ok := byContent[[2]string{strconv.FormatUint(size, 10), checksum}]
-		if !ok {
+		content := contentKey{size, checksum}
+		if n, ok := rows[content]; ok {
+			return n, nil
+		}
+		m, err := c.meta(k)
+		if err != nil {
+			return 0, err
+		}
+		i, ok := c.holders[k][content]
+		if !ok || size > maxCountBytes {
 			return 0, metaErr("%s is in the base, and the base has no rows for a count.txt of its size and checksum", clip(name))
 		}
+		var n uint64
+		if h := m.Files[i]; path.Base(h.Name) == "count.txt" {
+			if n, ok = c.base[k].PartRows[h.Name]; !ok {
+				return 0, metaErr("%s is in the base, and the base has no rows for a count.txt of its size and checksum", clip(name))
+			}
+		} else {
+			key, err := c.stored(content, name, k)
+			if err != nil {
+				return 0, err
+			}
+			raw, err := c.body(key)
+			if err != nil {
+				return 0, err
+			}
+			// The bytes are not quoted: they can be any data file's.
+			if n, err = ParseCount(raw); err != nil {
+				return 0, metaErr("%s: its bytes in the base, %s, are not a row count", clip(name), clip(key))
+			}
+		}
+		rows[content] = n
 		return n, nil
 	}
 }
 
 // partRows is the row count of the part whose count.txt is f, a file of run.
-// A count.txt partly in the base (a Log table that grew from 7 to 73 rows:
-// ClickHouse takes "7" from the base and writes "3") is the base's bytes,
-// the base's count.txt of size BaseSize and checksum BaseChecksum, followed
-// by the bytes the run stored. A count.txt is a row count in decimal and
-// nothing else (ParseCount), so the base's bytes are its rows in decimal.
-func partRows(run string, byName map[string]MetaFile, f MetaFile, body func(string) ([]byte, error),
-	inBase func(name string, size uint64, checksum string) (uint64, error)) (uint64, error) {
-	switch {
-	case f.Size == 0:
+// ClickHouse reads a file's bytes from the first file of the backup listed
+// with its size and checksum (first, the run's holders): f itself, or
+// another file with those bytes, of which the run stored the object (its own
+// or its data_file's) or the base holds all or the first bytes. That file is
+// read: a count.txt, or another data file with a count.txt's bytes (a part's
+// metadata_version.txt, which the ingest endpoint keeps too). A count.txt
+// partly in the base (a Log table that grew from 7 to 73 rows: ClickHouse
+// takes "7" from the base and writes "3") is the base's bytes, the base's
+// file of size BaseSize and checksum BaseChecksum, followed by the bytes the
+// run stored. A count.txt is a row count in decimal and nothing else
+// (ParseCount), so the base's bytes are its rows in decimal.
+func partRows(run string, meta *BackupMeta, first map[contentKey]int, byName map[string]MetaFile, f MetaFile,
+	body func(string) ([]byte, error), inBase func(name string, size uint64, checksum string) (uint64, error)) (uint64, error) {
+	if f.Size == 0 {
 		return 0, metaErr("%s: the rows of an empty count.txt cannot be read", clip(f.Name))
-	case f.UseBase && f.BaseSize == f.Size:
-		return inBase(f.Name, f.Size, f.Checksum)
 	}
-	name := f.Name
-	if f.DataFile != "" {
+	h := meta.Files[first[f.content()]]
+	switch {
+	case h.UseBase && h.BaseSize == h.Size:
+		return inBase(f.Name, f.Size, f.Checksum)
+	case !strings.HasPrefix(h.Name, "data/"):
+		return 0, metaErr("%s: ClickHouse reads its bytes from %s, which is no data file", clip(f.Name), clip(h.Name))
+	}
+	name := h.Name
+	if h.DataFile != "" {
 		// ParseBackupMeta checked that the data file is a written file of
 		// the same size, checksum and base: the same bytes.
-		name = byName[f.DataFile].Name
+		name = byName[h.DataFile].Name
 	}
 	raw, err := body(run + "/" + name)
 	if err != nil {
+		if name != f.Name {
+			return 0, fmt.Errorf("%s, which ClickHouse reads from %s: %w", clip(f.Name), clip(name), err)
+		}
 		return 0, err
 	}
-	if f.UseBase {
-		n, err := inBase(f.Name, f.BaseSize, f.BaseChecksum)
+	if h.UseBase {
+		n, err := inBase(f.Name, h.BaseSize, h.BaseChecksum)
 		if err != nil {
 			return 0, err
 		}
 		head := strconv.FormatUint(n, 10)
-		if uint64(len(head)) != f.BaseSize {
-			return 0, metaErr("%s: its first %d bytes are in the base, whose count.txt of that size and checksum holds %d rows",
-				clip(f.Name), f.BaseSize, n)
+		if uint64(len(head)) != h.BaseSize {
+			return 0, metaErr("%s: its first %d bytes are in the base, whose file of that size and checksum holds %d rows",
+				clip(f.Name), h.BaseSize, n)
 		}
 		raw = append([]byte(head), raw...)
 	}
 	n, err := ParseCount(raw)
-	if err != nil {
+	switch {
+	case err != nil && name != f.Name:
+		// The bytes are not quoted: they are another data file's.
+		return 0, metaErr("%s: ClickHouse reads its bytes from %s, which are not a row count", clip(f.Name), clip(name))
+	case err != nil:
 		return 0, fmt.Errorf("%s: %w", clip(f.Name), err)
 	}
 	return n, nil
@@ -958,7 +1048,7 @@ func (Engine) SignNativeManifest(ctx context.Context, in backup.NativeManifestIn
 			if !inChain[run] {
 				return nil, false
 			}
-			body, err := in.Base.Read(ctx, key, MaxBackupMetaBytes)
+			body, err := in.Base.Read(ctx, key, chainReadLimit(key))
 			if err != nil {
 				readErr = errors.Join(readErr, err)
 				return nil, false
@@ -1339,4 +1429,17 @@ func isSHA256Hex(s string) bool {
 		}
 	}
 	return true
+}
+
+// chainReadLimit is how much of an object of the base chain the manifest
+// reads: a .backup, a definition, or the bytes of a count.txt.
+func chainReadLimit(key string) int64 {
+	_, rel, _ := strings.Cut(key, "/")
+	switch {
+	case rel == ".backup":
+		return MaxBackupMetaBytes
+	case isMetadataFile(rel):
+		return maxSchemaEntry
+	}
+	return maxCountBytes
 }

@@ -39,6 +39,7 @@ screenshot, no Azure account needed.
 | [Security review v0.1](security-review-v0.1.md) | Findings of the independent review and the accepted trade-offs |
 | [Security review v0.7](security-review-v0.7.md) | The review of restore runners and restore tests, and how each finding was resolved |
 | [Security review v0.8](security-review-v0.8.md) | The review of Vaults v2 (change requests, fingerprints, the read API), and how each finding was resolved |
+| [Security review v0.8.1](security-review-v0.8.1.md) | The review of the native ClickHouse fix for `metadata_version.txt` (what the ingest endpoint keeps, how a manifest counts rows from its base), and how each finding was resolved |
 | [SPEC.md](../SPEC.md) | The specification: what Olympos must do, and why |
 | [Changes to the specification](spec-changes.md) | Decisions that changed or extended a requirement |
 | [REST API](openapi.yaml) | OpenAPI description of `/api/v1` |
