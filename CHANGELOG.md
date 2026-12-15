@@ -6,11 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-## [0.7.3] - unreleased
+## [0.7.3] - 2026-12-15
 
 A native ClickHouse backup of a `Replicated` table that had been altered could fail while its manifest was built.
-The fix is v0.8.1's ([#234](https://github.com/Warewave-Technology/olympos/pull/234)). Release candidate:
-v0.7.3-rc.1 (the ingest endpoint and the native manifest are on the security-model list).
+The fix is v0.8.1's ([#234](https://github.com/Warewave-Technology/olympos/pull/234)). The independent security
+review of the fix, and the resolution of its three findings, are in
+[docs/security-review-v0.8.1.md](docs/security-review-v0.8.1.md); v0.7.3-rc.1 was tested in the lab.
 
 ### Fixed
 - A native ClickHouse backup failed with *native manifest: clickhouse: native backup metadata not read:
@@ -1240,7 +1241,7 @@ For anyone testing the release candidates. Nothing here needs action when upgrad
   referenceable.
 - Findings of the independent review fixed or accepted: [docs/security-review-v0.1.md](docs/security-review-v0.1.md).
 
-[Unreleased]: https://github.com/Warewave-Technology/olympos/compare/v0.7.2...HEAD
+[Unreleased]: https://github.com/Warewave-Technology/olympos/compare/v0.7.3...HEAD
 [0.7.3]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.7.3
 [0.7.2]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.7.2
 [0.7.1]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.7.1
