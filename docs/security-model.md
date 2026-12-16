@@ -1190,19 +1190,40 @@ gateway and leafnode URLs appear as `host:port` only.
   and every field, opened and resolved) carry names and numbers only, never a client IP
   (`TestMessagesCarryNoClientIP` runs every rule with client IPs in the snapshot); a finding's detail, shown
   on the page only, may name a client's IP.
-- **How much (since the v0.9 review).** The 8 MiB cap bounds an answer's bytes, not what it names: a few bytes
-  of JSON such as `{"name":"s1"}` decode into a struct many times their size, and a pod answers many reads. So
-  a collection has limits per NATS cluster, 5,000 streams, 20,000 consumers, 500 accounts and 10,000
-  connections by default (`queues.maxStreams` and the others, [configuration](configuration.md#queues)), which
-  bound the rows it writes; and byte bounds, whatever the limits: 64 MiB of answers read per pod and 256 MiB per
-  collection, 128 MiB held once decoded per collection and 256 MiB for all the collections under way on one
-  server. Streams and consumers are decoded one at a time and kept only within the limits; every other list in
-  an answer is decoded up to a fixed number of elements and the rest skipped without being decoded; the
-  strings of `/varz` and `/healthz`, always read, are cut at once. What is over is left out and the cluster
-  shows *Partly collected* in *Needs attention*. The collector applies the limits to every snapshot again
-  before storing it, whatever the provider read. A panic in one cluster's collection is recorded as a failed
-  collection, and the leader goes on. `internal/queues/nats/limits_test.go` replays the review's hostile
-  answers and bounds the heap they cost; `TestCollectorHostileAnswerBounded` bounds the rows.
+- **How much (since the v0.9 review and its fix verification).** The 8 MiB cap bounds an answer's bytes, not
+  what it names or what is built from it. So one collection is bounded at every step, whatever its answers:
+  - **Objects.** Limits per NATS cluster, 5,000 streams, 20,000 consumers, 500 accounts and 10,000 connections
+    by default (`queues.maxStreams` and the others, [configuration](configuration.md#queues)), bound the
+    samples it writes: at most `maxStreams` + `maxConsumers` rows, plus one per server.
+  - **Answers read:** 64 MiB per pod and 256 MiB per collection.
+  - **Decoded:** 128 MiB held per collection. Streams and consumers are decoded one at a time and kept only within
+    the limits; every other list in an answer is decoded up to a fixed number of elements and the rest skipped
+    without being decoded; the strings of `/varz` and `/healthz`, always read, are cut at once.
+  - **The snapshot built from it:** at most **32 MiB as JSON**, `queue_snapshots.data` and `clients` together,
+    measured element by element as it is built, so nothing over it is built whole. Each list in a stream's,
+    consumer's or server's details (subjects, sources, filter subjects, route peers, gateways) keeps at most
+    8 KiB of text; a push consumer names at most 32 clients, each connection once, and all of them together at
+    most 10,000. It is encoded **without HTML escaping**, so a character costs at most two bytes (`\"`, `\\`)
+    instead of six for `<`, `>` and `&`; this changes nothing a browser runs, because PostgreSQL stores `jsonb`
+    without those escapes anyway, and every Queues answer is `application/json` with `nosniff`, read by `fetch`
+    and rendered by React as text.
+  - **The server as a whole:** what the collections under way hold, the decoded answers and then each snapshot
+    until it is stored, counts against 256 MiB together; at most 8 collections run at once.
+  - **Matching connections to push consumers** is linear: each deliver subject's consumers are indexed, a
+    connection is matched at most once per subject and with at most 64 subscriptions, and the matching stops
+    when the collection's 90 s run out.
+  - **Pages.** The overview reads a summary of each cluster's snapshot (counts and names, one cluster at a time),
+    not the whole of each; a cluster's pages read its one snapshot, at most 32 MiB.
+
+  What is over a bound is left out and the cluster shows *Partly collected* in *Needs attention*. The collector
+  applies the limits and the 32 MiB bound to every snapshot again before storing it, whatever the provider
+  read. A panic in one cluster's collection is recorded as a failed collection, and the leader goes on.
+  Measured with the hostile answers of the review and of its fix verification
+  (`internal/queues/nats/limits_test.go`, `snapshot_bound_test.go`, and through PostgreSQL
+  `TestHostileSnapshotIntoPostgres`): one collection grows the heap by at most about 160 MiB and stores at most
+  32 MiB (31 MiB measured at the bound); a page that reads a cluster's snapshot at the bound grows it by about
+  70 MiB, the overview by about 65 MiB; matching 10,000 connections of 64 subscriptions each against 20,000
+  push consumers on one subject takes about 30 ms (31.5 s before, for half as many connections).
 
 ### The pod address index
 
@@ -1248,17 +1269,26 @@ alerts are ordinary outbox events.
   are never read.
 - **A monitoring answer is trusted for its numbers.** A NATS server that lies about its state makes the
   Queues pages and alerts wrong, not Olympos unsafe: the parser keeps only its own list of fields, and the
-  limits and byte bounds above (not the 8 MiB cap alone) bound what one collection costs. A pod that answers
-  up to them costs that much every collection: within the limits it can still fill the database with samples
-  of objects it invents, up to `maxStreams` + `maxConsumers` rows per collection.
+  limits and bounds above (not the 8 MiB cap alone) bound what one collection costs, from the answers read to
+  the row stored. A pod that answers up to them costs that much every collection: about 160 MiB of the
+  server's memory while it runs and a 32 MiB row rewritten each time (its TOAST and WAL every interval),
+  and within the limits it can still fill the database with samples of objects it invents, up to
+  `maxStreams` + `maxConsumers` rows per collection. The bounds cut the hostile cluster's own snapshot first,
+  so what it shows is incomplete, and says so.
 - **The annotation is self-service.** Anyone who can create or annotate a Deployment or StatefulSet in any
   namespace of a connected cluster starts collection of it, and makes the agent send the cluster-wide pod
   address index, without an Olympos role; the annotation is the only opt-in (the agent keeps at most 500 such
   workloads per cluster). The limits bound what each costs, but they add up over workloads: restrict who may
   annotate with the cluster's RBAC or an admission policy where it matters.
-- **While an answer is decoded** the server holds it (up to 8 MiB) and the element being decoded besides what
-  the byte bounds count; at most 2 pods per Kubernetes cluster are read at once and at most 8 collections run
-  at once on a server.
+- **While an answer is decoded** the server holds it (up to 8 MiB) and the whole decoded answer before it is
+  measured and kept or dropped (a list of at most its fixed number of elements, or one stream or consumer of
+  `/jsz` at a time); encoding a snapshot holds about its size again. At most 2 pods per Kubernetes cluster are
+  read at once and at most 8 collections run at once on a server, so these add at most a few hundred MiB to the
+  256 MiB the collections hold together.
+- **Reading a snapshot costs memory per request.** A page of one cluster decodes its snapshot, at most 32 MiB,
+  for about 70 MiB of heap while the request runs; viewers who load the pages of a hostile cluster at the same
+  moment (auto-refresh included) each cost that. The overview holds one cluster's snapshot at a time. Every
+  reader needs `read` on the cluster.
 - **A pod's IP comes from its status** in the agent's cache. The agent refuses a pod that is not running and
   one whose IP another live pod holds, but a cache that is behind by a moment can still name an IP that changed
   hands within it; the reads are allowlisted `GET`s either way. Addresses outside loopback, link-local,

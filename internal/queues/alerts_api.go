@@ -138,7 +138,7 @@ func (a *API) getAlertSettings(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, a.Log, err)
 		return
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"alerts": out, "can_edit": httpx.Subject(r).CanGlobal(authz.PermOperate)})
+	writeJSON(w, http.StatusOK, map[string]any{"alerts": out, "can_edit": httpx.Subject(r).CanGlobal(authz.PermOperate)})
 }
 
 // AlertInput changes an alert: on or off, thresholds, and the channels
@@ -252,7 +252,7 @@ func (a *API) putAlertSetting(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, a.Log, err)
 		return
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"alerts": out, "can_edit": true})
+	writeJSON(w, http.StatusOK, map[string]any{"alerts": out, "can_edit": true})
 }
 
 func settingAudit(s AlertSetting) map[string]any {
@@ -397,7 +397,7 @@ func (a *API) getClusterAlerts(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, a.Log, err)
 		return
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"open": open, "recent": recent, "rules": rules,
+	writeJSON(w, http.StatusOK, map[string]any{"open": open, "recent": recent, "rules": rules,
 		"can_edit": httpx.Subject(r).Can(authz.PermOperate, l.Labels)})
 }
 
@@ -488,7 +488,7 @@ func (a *API) putOverride(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, a.Log, err)
 		return
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"rules": out})
+	writeJSON(w, http.StatusOK, map[string]any{"rules": out})
 }
 
 func (a *API) deleteOverride(w http.ResponseWriter, r *http.Request) {
@@ -515,7 +515,7 @@ func (a *API) deleteOverride(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, a.Log, err)
 		return
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"rules": out})
+	writeJSON(w, http.StatusOK, map[string]any{"rules": out})
 }
 
 // CollectionView is the collection settings in Settings › Queues.
@@ -560,7 +560,7 @@ func (a *API) getCollection(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, a.Log, err)
 		return
 	}
-	httpx.JSON(w, http.StatusOK, v)
+	writeJSON(w, http.StatusOK, v)
 }
 
 func (a *API) putCollection(w http.ResponseWriter, r *http.Request) {
@@ -628,5 +628,5 @@ func (a *API) putCollection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.Settings.Forget()
-	httpx.JSON(w, http.StatusOK, out)
+	writeJSON(w, http.StatusOK, out)
 }

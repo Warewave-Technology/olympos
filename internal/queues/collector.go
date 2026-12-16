@@ -309,6 +309,9 @@ func (c *Collector) collect(ctx context.Context, t target) error {
 		case err != nil:
 			o.FailKind, o.Err = FailError, err.Error()
 		default:
+			// What the snapshot holds is given back once it is stored and
+			// the diagnoses have read it (findings 1 and 10).
+			defer s.Held.Release()
 			s.CollectedAt = start
 			c.Limits.Apply(s)
 			o.Snapshot = s

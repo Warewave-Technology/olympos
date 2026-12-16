@@ -34,7 +34,14 @@ type readEnv struct {
 // collected once, and the read API.
 func newReadEnv(t *testing.T) *readEnv {
 	t.Helper()
-	r := &readEnv{g: &fakeGateway{pods: goldenPods(t, "nats-2.11-cluster", "n1", "n2", "n3")}, now: time.Now().UTC()}
+	return newReadEnvWith(t, goldenPods(t, "nats-2.11-cluster", "n1", "n2", "n3"))
+}
+
+// newReadEnvWith is newReadEnv with pods n1, n2 and n3 answering as pods
+// says.
+func newReadEnvWith(t *testing.T, pods map[string]http.Handler) *readEnv {
+	t.Helper()
+	r := &readEnv{g: &fakeGateway{pods: pods}, now: time.Now().UTC()}
 	r.e = apitest.New(t, apitest.Options{Modules: func(e *apitest.Env) []server.Module {
 		r.col = newCollector(e.DB, r.g, quiet(), func() time.Time { return r.now })
 		providers := map[string]queues.QueueProvider{nats.Broker: &nats.Provider{}}

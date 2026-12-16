@@ -54,6 +54,73 @@ type loaded struct {
 	OpenAlerts     int
 	OpenAlertFirst string
 	OpenAlertAt    time.Time
+	// Sum is what the overview shows of the streams and consumers
+	// (summarize).
+	Sum        summary
+	summarized bool
+}
+
+// summary is what the overview shows of a cluster's streams and
+// consumers.
+type summary struct {
+	Streams, StreamsR3, StreamsNearLimit, Consumers int
+	ConsumersPending                                int64
+	// Names: a stream's or consumer's name contains the overview's text
+	// filter.
+	Names bool
+}
+
+// add counts one stream.
+func (m *summary) add(d Destination, firstTS *time.Time, now time.Time) {
+	m.Streams++
+	if d.Replicas >= 3 {
+		m.StreamsR3++
+	}
+	if p, _ := limitPct(d, firstTS, now); p != nil && *p >= NearLimitPct {
+		m.StreamsNearLimit++
+	}
+}
+
+// summarize computes l.Sum from the snapshot, if load did not.
+func (l *loaded) summarize(now time.Time) {
+	if l.summarized {
+		return
+	}
+	l.summarized = true
+	for _, d := range l.Snap.Destinations {
+		l.Sum.add(d, decode[natsStream](d.Details).FirstTS, now)
+	}
+	for _, r := range l.Snap.Readers {
+		l.Sum.Consumers++
+		l.Sum.ConsumersPending += r.Backlog
+	}
+}
+
+// overviewSnapshot is the part of queue_snapshots.data the overview reads:
+// of each stream its numbers and first time, of each consumer its name and
+// backlog. The rest of the row is skipped, not copied.
+type overviewSnapshot struct {
+	Cluster      Cluster `json:"cluster"`
+	Nodes        []Node  `json:"nodes"`
+	Destinations []struct {
+		Destination
+		Details struct {
+			FirstTS *time.Time `json:"first_ts"`
+		} `json:"details"`
+	} `json:"destinations"`
+	Readers []struct {
+		Name    string `json:"name"`
+		Backlog int64  `json:"backlog"`
+	} `json:"readers"`
+}
+
+// overview says that load reads for the overview: it summarizes each
+// snapshot as it reads it and keeps only its cluster and servers, so that
+// one load holds at most one cluster's snapshot at a time, however many
+// clusters the caller may read (docs/security-review-v0.9.md finding 10).
+type overview struct {
+	q   string
+	now time.Time
 }
 
 const loadSelect = `SELECT q.id, q.broker, q.cluster_id, c.name, c.labels, q.namespace, q.kind, q.name, q.display_name, q.queue_id,
@@ -67,6 +134,11 @@ const loadSelect = `SELECT q.id, q.broker, q.cluster_id, c.name, c.labels, q.nam
 // load reads the monitored workloads (one when id is set) that the subject
 // may read. withClients also reads the connections.
 func (a *API) load(ctx context.Context, sub *authz.Subject, id *uuid.UUID, withClients bool) ([]*loaded, error) {
+	return a.loadRows(ctx, sub, id, withClients, nil)
+}
+
+// loadRows is load; with ov, for the overview.
+func (a *API) loadRows(ctx context.Context, sub *authz.Subject, id *uuid.UUID, withClients bool, ov *overview) ([]*loaded, error) {
 	q := loadSelect
 	args := []any{}
 	if id != nil {
@@ -105,7 +177,27 @@ func (a *API) load(ctx context.Context, sub *authz.Subject, id *uuid.UUID, withC
 			l.Pods = append(l.Pods, p.Name)
 		}
 		sort.Strings(l.Pods)
-		if data != nil {
+		switch {
+		case data == nil:
+		case ov != nil:
+			l.HasSnapshot = true
+			var o overviewSnapshot
+			if err := json.Unmarshal(data, &o); err != nil {
+				return nil, err
+			}
+			l.Snap = storedSnapshot{Cluster: o.Cluster, Nodes: o.Nodes}
+			l.summarized = true
+			has := func(s string) bool { return ov.q != "" && strings.Contains(strings.ToLower(s), ov.q) }
+			for _, d := range o.Destinations {
+				l.Sum.add(d.Destination, d.Details.FirstTS, ov.now)
+				l.Sum.Names = l.Sum.Names || has(d.Name)
+			}
+			for _, r := range o.Readers {
+				l.Sum.Consumers++
+				l.Sum.ConsumersPending += r.Backlog
+				l.Sum.Names = l.Sum.Names || has(r.Name)
+			}
+		default:
 			l.HasSnapshot = true
 			if err := json.Unmarshal(data, &l.Snap); err != nil {
 				return nil, err
@@ -271,22 +363,11 @@ func (a *API) row(l *loaded, st map[string]*serverStat, now time.Time) ClusterRo
 		row.ServersExpected = l.Snap.Cluster.ServersExpected
 	}
 	row.JetStream = cd.JetStream
-	row.Streams = len(l.Snap.Destinations)
-	row.Consumers = len(l.Snap.Readers)
+	l.summarize(now)
+	row.Streams, row.StreamsR3, row.StreamsNearLimit = l.Sum.Streams, l.Sum.StreamsR3, l.Sum.StreamsNearLimit
+	row.Consumers, row.ConsumersPending = l.Sum.Consumers, l.Sum.ConsumersPending
 	row.Connections = l.ClientsTotal
 	row.Accounts = len(cd.Accounts)
-	for _, d := range l.Snap.Destinations {
-		if d.Replicas >= 3 {
-			row.StreamsR3++
-		}
-		sd := decode[natsStream](d.Details)
-		if p, _ := limitPct(d, sd.FirstTS, now); p != nil && *p >= NearLimitPct {
-			row.StreamsNearLimit++
-		}
-	}
-	for _, r := range l.Snap.Readers {
-		row.ConsumersPending += r.Backlog
-	}
 	for _, n := range l.Snap.Nodes {
 		if n.Up && n.StorageMax > 0 {
 			p := float64(n.StorageUsed) / float64(n.StorageMax) * 100
@@ -323,26 +404,14 @@ func nodeName(n Node) string {
 var healthValues = map[string]bool{"healthy": true, "degraded": true, "down": true, "unknown": true}
 
 // matchesText: the overview's text filter matches the cluster, the
-// workload, and the names of its streams and consumers.
+// workload, and the names of its streams and consumers (Sum.Names, which
+// the overview's load computes with q).
 func matchesText(l *loaded, q string) bool {
 	if q == "" {
 		return true
 	}
 	has := func(s string) bool { return strings.Contains(strings.ToLower(s), q) }
-	if has(l.DisplayName) || has(l.Name) || has(l.ClusterName) || has(l.Namespace) {
-		return true
-	}
-	for _, d := range l.Snap.Destinations {
-		if has(d.Name) {
-			return true
-		}
-	}
-	for _, r := range l.Snap.Readers {
-		if has(r.Name) {
-			return true
-		}
-	}
-	return false
+	return has(l.DisplayName) || has(l.Name) || has(l.ClusterName) || has(l.Namespace) || l.Sum.Names
 }
 
 func (a *API) listClusters(w http.ResponseWriter, r *http.Request) {
@@ -361,12 +430,12 @@ func (a *API) listClusters(w http.ResponseWriter, r *http.Request) {
 		httpx.FieldErrors(w, "Invalid filter.", fields)
 		return
 	}
-	ls, err := a.load(ctx, httpx.Subject(r), nil, false)
+	now := a.now()
+	ls, err := a.loadRows(ctx, httpx.Subject(r), nil, false, &overview{q: q, now: now})
 	if err != nil {
 		httpx.Internal(w, r, a.Log, err)
 		return
 	}
-	now := a.now()
 	stats, err := a.serverStats(ctx, ids(ls), now)
 	if err != nil {
 		httpx.Internal(w, r, a.Log, err)
@@ -410,7 +479,7 @@ func (a *API) listClusters(w http.ResponseWriter, r *http.Request) {
 		sum.MsgsInPerS, sum.MsgsOutPerS = f64(in), f64(out)
 	}
 	sum.ConsumersLagGrowing = len(lagging)
-	httpx.JSON(w, http.StatusOK, map[string]any{"summary": sum, "items": items})
+	writeJSON(w, http.StatusOK, map[string]any{"summary": sum, "items": items})
 }
 
 func consumerOf(qc uuid.UUID, x Attention) string {
@@ -482,7 +551,7 @@ func (a *API) getCluster(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	httpx.JSON(w, http.StatusOK, d)
+	writeJSON(w, http.StatusOK, d)
 }
 
 var streamKinds = map[string]bool{"stream": true, "kv": true, "object": true}
@@ -530,7 +599,7 @@ func (a *API) listStreams(w http.ResponseWriter, r *http.Request) {
 		s.Attention = attention(streamFindings(l.Findings, d.Account, d.Name))
 		items = append(items, s)
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"items": items, "collected_at": l.CollectedAt})
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "collected_at": l.CollectedAt})
 }
 
 func anyContains(xs []string, q string) bool {
@@ -619,7 +688,7 @@ func (a *API) getStream(w http.ResponseWriter, r *http.Request) {
 			out.ConsumerList = append(out.ConsumerList, c)
 		}
 	}
-	httpx.JSON(w, http.StatusOK, out)
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (a *API) listConsumers(w http.ResponseWriter, r *http.Request) {
@@ -656,7 +725,7 @@ func (a *API) listConsumers(w http.ResponseWriter, r *http.Request) {
 		}
 		items = append(items, c)
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"items": items, "collected_at": l.CollectedAt})
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "collected_at": l.CollectedAt})
 }
 
 func (a *API) listAccounts(w http.ResponseWriter, r *http.Request) {
@@ -689,7 +758,7 @@ func (a *API) listAccounts(w http.ResponseWriter, r *http.Request) {
 			acc.Consumers++
 		}
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"items": items, "collected_at": l.CollectedAt})
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "collected_at": l.CollectedAt})
 }
 
 // podIndex maps a client IP to its pod in the cluster (the agent's pod
@@ -854,7 +923,7 @@ func (a *API) listConnections(w http.ResponseWriter, r *http.Request) {
 	total := len(all)
 	from := min((page-1)*perPage, total)
 	to := min(from+perPage, total)
-	httpx.JSON(w, http.StatusOK, map[string]any{"items": all[from:to], "total": total, "clients_total": l.ClientsTotal,
+	writeJSON(w, http.StatusOK, map[string]any{"items": all[from:to], "total": total, "clients_total": l.ClientsTotal,
 		"collected_at": l.CollectedAt})
 }
 
@@ -949,5 +1018,22 @@ func (a *API) listSubjects(w http.ResponseWriter, r *http.Request) {
 		}
 		return out[i].Subject < out[j].Subject
 	})
-	httpx.JSON(w, http.StatusOK, map[string]any{"items": out, "collected_at": l.CollectedAt, "per_connection": MaxClientSubjects})
+	writeJSON(w, http.StatusOK, map[string]any{"items": out, "collected_at": l.CollectedAt, "per_connection": MaxClientSubjects})
+}
+
+// writeJSON is httpx.JSON without HTML escaping, for the answers that
+// carry text read from a monitoring answer: escaping would write each <, >
+// and & of a name or subject as six bytes (docs/security-review-v0.9.md
+// finding 10). It changes nothing a browser could run: every answer is
+// application/json with nosniff, read by fetch and rendered by React as
+// text, never inlined in HTML.
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(code)
+	if v != nil {
+		enc := json.NewEncoder(w)
+		enc.SetEscapeHTML(false)
+		_ = enc.Encode(v)
+	}
 }

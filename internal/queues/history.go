@@ -202,7 +202,7 @@ func (a *API) history(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, a.Log, err)
 		return
 	}
-	httpx.JSON(w, http.StatusOK, h)
+	writeJSON(w, http.StatusOK, h)
 }
 
 var errNoSeries = fmt.Errorf("no such series")

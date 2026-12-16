@@ -380,16 +380,32 @@ left out (the first ones by account and name are kept), not sampled and not diag
 | Answers read from one pod in one collection (every read but `/varz` and `/healthz`) | 64 MiB |
 | Answers read in one collection | 256 MiB |
 | What one collection holds once decoded (its structs, lists and strings) | 128 MiB |
-| What all the collections under way on one server hold together | 256 MiB |
+| The snapshot one collection stores, as JSON (`queue_snapshots.data` and `clients` together) | 32 MiB |
+| What all the collections under way on one server hold together: the decoded answers, then each snapshot until it is stored | 256 MiB |
 | Streams and consumers decoded per collection, every server's copies included | 5 × `maxStreams` and 5 × `maxConsumers` (NATS keeps at most 5 replicas) |
 | Elements of any other list in an answer (routes, gateways, peers, subjects, subscriptions, closed connections) | a fixed number each, from 8 to 4,096; the rest are skipped, not decoded |
+| Text kept per list in a stream's, consumer's or server's details (subjects, sources, filter subjects, route peers, gateways) | 8 KiB |
+| Clients a push consumer names | 32, each connection once; 10,000 for all consumers together |
+| Subscriptions per connection matched against the push consumers | 64 |
 | Failed reads a server lists | 32 |
 
-A read that would go over a byte bound is not made (or its answer is dropped), and the collection says so in the
-same finding. These hold when a pod answers with anything at all: with them, the review's hostile answers (one
-`/jsz` of 163,454 streams, and 40 accounts of 8 MiB each) made a collection's heap grow by at most about 35 MiB, and
-eight such collections at once by about 150 MiB. A NATS cluster near the limits with three replicas can reach the
-byte bounds before the limits; the finding says which.
+A read that would go over a byte bound is not made (or its answer is dropped), and what does not fit in the
+snapshot is not built; the collection says so in the same finding. The snapshot is stored without HTML escaping,
+so a name or subject costs at most twice its length as JSON, not six times. These hold when a pod answers with
+anything at all. Measured with the hostile answers of the review and of its fix verification:
+
+| Hostile answers | Heap of one collection | Stored |
+|---|---|---|
+| One `/jsz` of 163,454 streams | +18 MiB | 5,000 streams |
+| One `/jsz` of 163,453 push consumers on one subject, and 32 connections named with 255 `<` | +36 MiB (was +2,940 MiB to encode) | 9 MiB; 10,000 client names |
+| 40 accounts of 8 MiB of streams with subjects and names of `>`, `<` and `&`, from 3 pods, into PostgreSQL | +156 MiB (was +1,951 MiB) | 21 MiB (was 63 MiB) |
+| The same with lists that fill their 8 KiB | +96 MiB | 31 MiB: the 32 MiB bound cut it |
+| 20,000 push consumers on one subject and 5,120 connections subscribed 64 times to it | +46 MiB, 0.15 s (was 31.5 s of CPU) | 5,120 connections |
+| Eight collections of 40 accounts of 8 MiB at once | +192 MiB together | 5,000 streams each |
+
+A page that reads a cluster's snapshot at the 32 MiB bound grows the heap by about 70 MiB while it runs; the
+overview, which reads a summary of each cluster one at a time, by about 65 MiB. A NATS cluster near the limits
+with three replicas, or with long subjects, can reach the byte bounds before the limits; the finding says which.
 
 **Database size.** Almost all of it is consumer samples: about **0.37 MiB per consumer per day** at `30s`
 (about 135 bytes per sample, index included), half that at `1m`. Measured with

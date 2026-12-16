@@ -123,7 +123,7 @@ func clip(s string, n int) string {
 	return s[:n]
 }
 
-// storedSnapshot is queue_snapshots.data.
+// storedSnapshot is queue_snapshots.data (written by MarshalSnapshot).
 type storedSnapshot struct {
 	Cluster      Cluster        `json:"cluster"`
 	Nodes        []Node         `json:"nodes"`
@@ -134,16 +134,8 @@ type storedSnapshot struct {
 
 func writeSnapshot(ctx context.Context, tx pgx.Tx, o Outcome, at time.Time) error {
 	s := o.Snapshot
-	data, err := json.Marshal(storedSnapshot{Cluster: s.Cluster, Nodes: s.Nodes, Destinations: s.Destinations, Readers: s.Readers,
-		SlowClients: s.SlowClients})
-	if err != nil {
-		return err
-	}
-	clients := s.Clients
-	if clients == nil {
-		clients = []Client{}
-	}
-	cj, err := json.Marshal(clients)
+	// Without HTML escaping, as fit measured it, and element by element.
+	data, cj, err := MarshalSnapshot(s)
 	if err != nil {
 		return err
 	}

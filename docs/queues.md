@@ -34,9 +34,10 @@ never connects to NATS as a client, holds no NATS credential and never shows mes
 - It keeps the **latest snapshot**, samples of servers, streams and consumers for **14 days**, and hourly values
   for **90 days** ([configuration](configuration.md)). Connections are kept as the latest snapshot only.
 - One collection keeps at most **5,000 streams, 20,000 consumers, 500 accounts and 10,000 connections** of a NATS
-  cluster (`queues.maxStreams`, `maxConsumers`, `maxAccounts`, `maxConnections`), and reads and holds a bounded
-  number of bytes whatever the limits ([configuration](configuration.md#queues)). What is over is left out, not
-  sampled and not diagnosed, and the cluster shows *Partly collected* in *Needs attention*.
+  cluster (`queues.maxStreams`, `maxConsumers`, `maxAccounts`, `maxConnections`), reads and holds a bounded
+  number of bytes whatever the limits, and stores a snapshot of at most 32 MiB
+  ([configuration](configuration.md#queues)). What is over is left out, not sampled and not diagnosed, and the
+  cluster shows *Partly collected* in *Needs attention*.
 - After each collection, deterministic **rules** look at what was stored and say what needs attention; some raise
   **alerts**, sent through *Settings › Notifications* with a resolved message each.
 - Every Queues page shows what the collector stored. Opening a page or pressing **Refresh** asks NATS nothing;
@@ -207,7 +208,7 @@ and numbers; the screens show a finding once its condition has held for its time
 | JetStream storage high | A server's JetStream store at 85 % of its maximum (critical from 95 %) | `queue.storage_high` |
 | Version skew | Servers of one cluster run different versions (information) | none |
 | Collection failed | No server answered 3 collections in a row that reached the agent | `queue.collection_failed` |
-| Partly collected | The last collection left something out to stay within its limits: more streams, consumers, accounts or connections than the limits, or more bytes than a collection may read or hold. Says what and how many | none |
+| Partly collected | The last collection left something out to stay within its limits: more streams, consumers, accounts or connections than the limits, or more bytes than a collection may read or hold, or a snapshot over 32 MiB. Says what and how many | none |
 
 The times and thresholds are the alerts' (below): the defaults, or the cluster's override. What a collection cannot
 judge keeps its finding: when no server answered, only *server down* and *collection failed* are judged again; a

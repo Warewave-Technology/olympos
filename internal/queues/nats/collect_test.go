@@ -24,6 +24,7 @@ func collect(t *testing.T, pods []string, expected int, gs map[string]*golden) (
 	if err != nil {
 		t.Fatal(err)
 	}
+	s.Held.Release() // as the collector does once it is stored
 	if m.maxOpen > 2 {
 		t.Fatalf("%d pods open at once, want at most 2", m.maxOpen)
 	}

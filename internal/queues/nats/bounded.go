@@ -8,7 +8,6 @@ import (
 	"reflect"
 	"strings"
 	"sync"
-	"sync/atomic"
 
 	"github.com/Warewave-Technology/olympos/internal/queues"
 )
@@ -108,15 +107,17 @@ func (c *accountNameList) UnmarshalJSON(b []byte) error {
 func (c *accStatList) UnmarshalJSON(b []byte) error {
 	return decodeList(b, queues.CeilingAccounts, &c.Items, &c.Total)
 }
-func (c *connList) UnmarshalJSON(b []byte) error      { return decodeList(b, ConnzPage, &c.Items, &c.Total) }
-func (c *subDetailList) UnmarshalJSON(b []byte) error { return decodeList(b, 64, &c.Items, &c.Total) }
-func (c *closedList) UnmarshalJSON(b []byte) error    { return decodeList(b, 64, &c.Items, &c.Total) }
-func (c *metaPeerList) UnmarshalJSON(b []byte) error  { return decodeList(b, 256, &c.Items, &c.Total) }
-func (c *peerList) UnmarshalJSON(b []byte) error      { return decodeList(b, 8, &c.Items, &c.Total) }
-func (c *subjectList) UnmarshalJSON(b []byte) error   { return decodeList(b, 64, &c.Items, &c.Total) }
-func (c *sourceList) UnmarshalJSON(b []byte) error    { return decodeList(b, 64, &c.Items, &c.Total) }
-func (c *filterList) UnmarshalJSON(b []byte) error    { return decodeList(b, 16, &c.Items, &c.Total) }
-func (c *subszList) UnmarshalJSON(b []byte) error     { return decodeList(b, 1024, &c.Items, &c.Total) }
+func (c *connList) UnmarshalJSON(b []byte) error { return decodeList(b, ConnzPage, &c.Items, &c.Total) }
+func (c *subDetailList) UnmarshalJSON(b []byte) error {
+	return decodeList(b, maxConnSubs, &c.Items, &c.Total)
+}
+func (c *closedList) UnmarshalJSON(b []byte) error   { return decodeList(b, 64, &c.Items, &c.Total) }
+func (c *metaPeerList) UnmarshalJSON(b []byte) error { return decodeList(b, 256, &c.Items, &c.Total) }
+func (c *peerList) UnmarshalJSON(b []byte) error     { return decodeList(b, 8, &c.Items, &c.Total) }
+func (c *subjectList) UnmarshalJSON(b []byte) error  { return decodeList(b, 64, &c.Items, &c.Total) }
+func (c *sourceList) UnmarshalJSON(b []byte) error   { return decodeList(b, 64, &c.Items, &c.Total) }
+func (c *filterList) UnmarshalJSON(b []byte) error   { return decodeList(b, 16, &c.Items, &c.Total) }
+func (c *subszList) UnmarshalJSON(b []byte) error    { return decodeList(b, 1024, &c.Items, &c.Total) }
 func (c *gatewayRemoteMap) UnmarshalJSON(b []byte) error {
 	return decodeMap(b, 256, &c.Items, &c.Total)
 }
@@ -218,9 +219,11 @@ type budget struct {
 
 	mu sync.Mutex
 	// bytes: the answers' bytes read; held: the decoded size kept (also
-	// counted in serverHeld until release).
-	bytes int64
-	held  int64
+	// counted in server, against queues.MaxServerHeldBytes, until
+	// release).
+	bytes  int64
+	held   int64
+	server queues.Held
 	// streams and consumers decoded, distinct and in all (a stream is
 	// listed by each server that holds a replica of it, up to 5).
 	streams         map[streamKey]bool
@@ -242,10 +245,6 @@ func newBudget(l queues.Limits) *budget {
 	return &budget{lim: l.WithDefaults(), streams: map[streamKey]bool{}, consumers: map[consumerKey]bool{}}
 }
 
-// serverHeld is the decoded size kept by every collection under way in
-// this process.
-var serverHeld atomic.Int64
-
 // spent says whether r's pod or the collection has read all the bytes it
 // may, or the collection or the server holds all it may; the reads that
 // count (every one but /varz and /healthz) stop then.
@@ -260,7 +259,7 @@ func (b *budget) spent(r *podResult) bool {
 		b.bytesOver = true
 	case b.held >= queues.MaxCollectionHeldBytes:
 		b.heldOver = true
-	case serverHeld.Load() >= queues.MaxServerHeldBytes:
+	case queues.ServerHeld() >= queues.MaxServerHeldBytes:
 		b.serverOver = true
 	default:
 		return false
@@ -281,8 +280,7 @@ func (b *budget) keep(n int64) bool {
 		b.heldOver = true
 		return false
 	}
-	if serverHeld.Add(n) > queues.MaxServerHeldBytes {
-		serverHeld.Add(-n)
+	if !b.server.Take(n) {
 		b.serverOver = true
 		return false
 	}
@@ -290,11 +288,11 @@ func (b *budget) keep(n int64) bool {
 	return true
 }
 
-// release gives the server back what the collection held, once its
-// snapshot is made.
+// release gives the server back the decoded answers the collection held,
+// once its snapshot is made (the snapshot holds its own part: snapBudget).
 func (b *budget) release() {
 	b.mu.Lock()
-	serverHeld.Add(-b.held)
+	b.server.Release()
 	b.held = 0
 	b.mu.Unlock()
 }

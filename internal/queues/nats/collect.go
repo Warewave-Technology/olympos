@@ -59,8 +59,19 @@ func (p *Provider) Collect(ctx context.Context, t queues.Target, m queues.Monito
 		g.Go(func() { results[i] = readPod(ctx, m, pod, b) })
 	}
 	g.Wait()
-	s := merge(t, results, start, b.lim)
+	// The snapshot holds its part of the server's budget until the
+	// collector has stored it (Snapshot.Held); here only if merge panics.
+	sb := newSnapBudget()
+	kept := false
+	defer func() {
+		if !kept {
+			sb.held.Release()
+		}
+	}()
+	s := merge(ctx, t, results, start, b.lim, sb)
 	b.notes(s)
+	sb.notes(s)
+	s.Held, kept = sb.held, true
 	return s, nil
 }
 
@@ -120,16 +131,91 @@ const (
 	maxSubject = 512
 	// maxStreamSubjects bounds the subjects kept per stream.
 	maxStreamSubjects = 64
-	// maxReaderClients bounds the clients named per push consumer.
+	// maxReaderClients bounds the clients named per push consumer, and
+	// maxClientRefs the clients named by all of them together (each names
+	// a connection again: findings 10 and 11).
 	maxReaderClients = 32
+	maxClientRefs    = 10000
+	// maxListBytes bounds the text of each list in a stream's, consumer's
+	// or server's details (subjects, sources, filter subjects, route
+	// peers, gateways), whatever its number of entries (finding 10).
+	maxListBytes = 8 << 10
+	// maxConnSubs bounds the subscriptions decoded, and so matched against
+	// the push consumers, per connection (finding 11).
+	maxConnSubs = 64
 )
 
+// appendText appends s to list while it holds fewer than n entries and at
+// most maxListBytes of text (used counts it); false when s did not fit.
+func appendText(list []string, s string, n int, used *int) ([]string, bool) {
+	if len(list) >= n || *used+len(s) > maxListBytes {
+		return list, false
+	}
+	*used += len(s)
+	return append(list, s), true
+}
+
+// raw encodes a Details part without HTML escaping (queues.Marshal).
 func raw(v any) json.RawMessage {
-	b, err := json.Marshal(v)
+	b, err := queues.Marshal(v)
 	if err != nil {
 		return nil
 	}
 	return b
+}
+
+// snapBudget is what the snapshot under construction may still take, as
+// JSON: queues.MaxSnapshotBytes less what is set aside for the cluster's
+// details, which are made last and always kept. Each byte is also held
+// against queues.MaxServerHeldBytes until the collector has stored the
+// snapshot. It keeps what merge needs to say what it left out.
+type snapBudget struct {
+	b          *queues.SnapshotBudget
+	held       *queues.Held
+	serverOver bool
+	// kept: "N of M <what>" for each list that was cut.
+	kept []string
+}
+
+// clusterReserve is set aside for the cluster's details: at most 1,000
+// accounts and 256 meta peers, each with names of at most 255 bytes.
+const clusterReserve = 1 << 20
+
+func newSnapBudget() *snapBudget {
+	return &snapBudget{b: queues.NewSnapshotBudget(queues.MaxSnapshotBytes - clusterReserve), held: &queues.Held{}}
+}
+
+// take counts v; false, and nothing counted, when it does not fit in the
+// snapshot or the server holds all it may.
+func (sb *snapBudget) take(v any) bool {
+	n := queues.JSONSize(v) + 1
+	if n <= 0 || !sb.b.TakeN(n) {
+		return false
+	}
+	if !sb.held.Take(n) {
+		sb.b.TakeN(-n) // gives the bytes back
+		sb.serverOver = true
+		return false
+	}
+	return true
+}
+
+// cut records that only i of n entries of what were kept.
+func (sb *snapBudget) cut(i, n int, what string) {
+	sb.kept = append(sb.kept, fmt.Sprintf("%s of %s %s", thousands(i), thousands(n), what))
+}
+
+// notes says what the snapshot left out, for Snapshot.Truncated.
+func (sb *snapBudget) notes(s *queues.Snapshot) {
+	if len(sb.kept) == 0 {
+		return
+	}
+	if sb.serverOver {
+		s.Note(fmt.Sprintf("memory: the collections under way on this server held %d MiB; kept %s",
+			queues.MaxServerHeldBytes>>20, strings.Join(sb.kept, ", ")))
+		return
+	}
+	s.Note(queues.SnapshotNote(sb.kept))
 }
 
 func dur(ns int64) string {
@@ -296,8 +382,11 @@ type ReaderDetails struct {
 	Peers             []Peer     `json:"peers,omitempty"`
 }
 
-// merge builds the snapshot of one collection.
-func merge(t queues.Target, rs []*podResult, at time.Time, lim queues.Limits) *queues.Snapshot {
+// merge builds the snapshot of one collection within sb: the servers
+// always, then the slow clients, streams, consumers, the clients each push
+// consumer names, and the connections, each while it fits (sb notes what
+// did not). It stops matching connections when ctx ends.
+func merge(ctx context.Context, t queues.Target, rs []*podResult, at time.Time, lim queues.Limits, sb *snapBudget) *queues.Snapshot {
 	lim = lim.WithDefaults()
 	s := &queues.Snapshot{Broker: Broker, CollectedAt: at, Destinations: []queues.Destination{}, Readers: []queues.Reader{},
 		Nodes: make([]queues.Node, 0, len(rs))}
@@ -351,6 +440,7 @@ func merge(t queues.Target, rs []*podResult, at time.Time, lim queues.Limits) *q
 			healthyAll = false
 		}
 		n.Details = raw(nd)
+		sb.take(n) // counted, and kept whatever it weighs
 		s.Nodes = append(s.Nodes, n)
 	}
 	if s.Cluster.Name == "" && len(byServer) == 1 {
@@ -377,21 +467,29 @@ func merge(t queues.Target, rs []*podResult, at time.Time, lim queues.Limits) *q
 		s.Health = queues.HealthHealthy
 	}
 
-	mergeStreams(s, rs)
+	s.SlowClients = slowClients(rs, sb)
+	push := mergeStreams(s, rs, sb)
 	cd.Streams = len(s.Destinations)
 	cd.Consumers = len(s.Readers)
 	cd.Accounts = accounts(rs, cd.SystemAccount, s.Destinations, lim.Accounts)
-	cd.ClientsTruncated = mergeClients(s, rs, lim.Connections)
-	s.SlowClients = slowClients(rs)
+	cd.ClientsTruncated = mergeClients(ctx, s, rs, push, lim.Connections, sb)
 	s.Cluster.Details = raw(cd)
 	return s
 }
 
 // slowClients are the connections each server closed as a slow consumer
 // (reason "Slow Consumer (Pending Bytes)" or "(Write Deadline)"), at most
-// queues.MaxSlowClients per server.
-func slowClients(rs []*podResult) []queues.ClosedClient {
+// queues.MaxSlowClients per server, while they fit in sb.
+func slowClients(rs []*podResult, sb *snapBudget) []queues.ClosedClient {
 	var out []queues.ClosedClient
+	total := 0
+	for _, r := range rs {
+		for _, c := range r.closed {
+			if strings.HasPrefix(clean(c.Reason, 64), "Slow Consumer") {
+				total++
+			}
+		}
+	}
 	for _, r := range rs {
 		n := 0
 		for _, c := range r.closed {
@@ -400,9 +498,14 @@ func slowClients(rs []*podResult) []queues.ClosedClient {
 				continue
 			}
 			n++
-			out = append(out, queues.ClosedClient{Node: r.pod, CID: c.CID, Kind: clean(c.Kind, 32), Name: clean(c.Name, maxName),
+			cc := queues.ClosedClient{Node: r.pod, CID: c.CID, Kind: clean(c.Kind, 32), Name: clean(c.Name, maxName),
 				IP: clean(c.IP, 64), Port: c.Port, Lang: clean(c.Lang, 32), Version: clean(c.Version, 64), Start: utc(c.Start),
-				Stop: utc(c.Stop), Reason: reason, PendingBytes: c.PendingBytes, InMsgs: c.InMsgs, OutMsgs: c.OutMsgs, Subs: c.Subs})
+				Stop: utc(c.Stop), Reason: reason, PendingBytes: c.PendingBytes, InMsgs: c.InMsgs, OutMsgs: c.OutMsgs, Subs: c.Subs}
+			if !sb.take(cc) {
+				sb.cut(len(out), total, "slow clients")
+				return out
+			}
+			out = append(out, cc)
 		}
 	}
 	return out
@@ -452,19 +555,24 @@ func node(r *podResult) (queues.Node, NodeDetails) {
 	}
 	if r.routez != nil {
 		seen := map[string]bool{}
+		used := 0
 		for _, rt := range r.routez.Routes.Items {
 			if p := clean(rt.RemoteName, maxName); p != "" && !seen[p] {
 				seen[p] = true
-				nd.RoutePeers = append(nd.RoutePeers, p)
+				var ok bool
+				if nd.RoutePeers, ok = appendText(nd.RoutePeers, p, len(r.routez.Routes.Items), &used); !ok {
+					break
+				}
 			}
 		}
 		sort.Strings(nd.RoutePeers)
 		nd.Routes = r.routez.NumRoutes
 	}
 	if r.gatewayz != nil {
-		for name, g := range r.gatewayz.Outbound.Items {
-			nd.GatewaysOutbound = append(nd.GatewaysOutbound, clean(name, maxName))
-			if g.Connection != nil {
+		used := 0
+		for _, name := range slices.Sorted(maps.Keys(r.gatewayz.Outbound.Items)) {
+			nd.GatewaysOutbound, _ = appendText(nd.GatewaysOutbound, clean(name, maxName), len(r.gatewayz.Outbound.Items), &used)
+			if r.gatewayz.Outbound.Items[name].Connection != nil {
 				nd.GatewaysConnected++
 			}
 		}
@@ -580,8 +688,14 @@ func pick[T any](views []view[T]) (view[T], bool) {
 type streamKey struct{ account, stream string }
 type consumerKey struct{ account, stream, consumer string }
 
-// mergeStreams takes each stream and each consumer from its leader.
-func mergeStreams(s *queues.Snapshot, rs []*podResult) {
+// deliverKey is where a push consumer delivers: its account, deliver
+// subject and deliver group ("" for none).
+type deliverKey struct{ account, subject, group string }
+
+// mergeStreams takes each stream and each consumer from its leader, while
+// they fit in sb, and returns the push consumers kept by where they
+// deliver (indexes into s.Readers).
+func mergeStreams(s *queues.Snapshot, rs []*podResult, sb *snapBudget) map[deliverKey][]int {
 	streams := map[streamKey][]view[streamInf]{}
 	consumers := map[consumerKey][]view[consumerInf]{}
 	var skeys []streamKey
@@ -638,18 +752,37 @@ func mergeStreams(s *queues.Snapshot, rs []*podResult) {
 	})
 	perStream := map[streamKey]int{}
 	for _, k := range ckeys {
-		v, fromLeader := pick(consumers[k])
-		s.Readers = append(s.Readers, reader(k, v, fromLeader))
 		perStream[streamKey{k.account, k.stream}]++
 	}
-	for _, k := range skeys {
+	// Each is built and measured on its own, so that what is left out is
+	// never built whole.
+	for i, k := range skeys {
 		v, fromLeader := pick(streams[k])
 		d := destination(k, v, fromLeader)
 		if d.Readers < perStream[k] {
 			d.Readers = perStream[k]
 		}
+		if !sb.take(d) {
+			sb.cut(i, len(skeys), "streams")
+			break
+		}
 		s.Destinations = append(s.Destinations, d)
 	}
+	push := map[deliverKey][]int{}
+	for i, k := range ckeys {
+		v, fromLeader := pick(consumers[k])
+		r, rd := reader(k, v, fromLeader)
+		if !sb.take(r) {
+			sb.cut(i, len(ckeys), "consumers")
+			break
+		}
+		if rd.DeliverSubject != "" {
+			dk := deliverKey{k.account, rd.DeliverSubject, rd.DeliverGroup}
+			push[dk] = append(push[dk], len(s.Readers))
+		}
+		s.Readers = append(s.Readers, r)
+	}
+	return push
 }
 
 func destination(k streamKey, v view[streamInf], fromLeader bool) queues.Destination {
@@ -673,12 +806,13 @@ func destination(k streamKey, v view[streamInf], fromLeader bool) queues.Destina
 			d.MaxAge = time.Duration(c.MaxAge)
 		}
 		dd.SubjectsTotal = c.Subjects.Total
+		used := 0
 		for _, sub := range c.Subjects.Items {
-			if len(dd.Subjects) == maxStreamSubjects {
-				break
-			}
 			if sub = clean(sub, maxSubject); sub != "" {
-				dd.Subjects = append(dd.Subjects, sub)
+				var ok bool
+				if dd.Subjects, ok = appendText(dd.Subjects, sub, maxStreamSubjects, &used); !ok {
+					break
+				}
 			}
 		}
 		dd.Retention, dd.Discard, dd.Storage = clean(c.Retention, 32), clean(c.Discard, 32), clean(c.Storage, 32)
@@ -689,11 +823,12 @@ func destination(k streamKey, v view[streamInf], fromLeader bool) queues.Destina
 		if c.Mirror != nil {
 			dd.Mirror = clean(c.Mirror.Name, maxName)
 		}
+		used = 0
 		for _, src := range c.Sources.Items {
-			if len(dd.Sources) == maxStreamSubjects {
+			var ok bool
+			if dd.Sources, ok = appendText(dd.Sources, clean(src.Name, maxName), maxStreamSubjects, &used); !ok {
 				break
 			}
-			dd.Sources = append(dd.Sources, clean(src.Name, maxName))
 		}
 		d.Kind, dd.Bucket = kind(k.stream, c.Subjects.Items)
 	}
@@ -735,7 +870,7 @@ func kind(name string, subjects []string) (string, string) {
 	return "stream", ""
 }
 
-func reader(k consumerKey, v view[consumerInf], fromLeader bool) queues.Reader {
+func reader(k consumerKey, v view[consumerInf], fromLeader bool) (queues.Reader, ReaderDetails) {
 	c := v.v
 	r := queues.Reader{Account: k.account, Destination: k.stream, Name: k.consumer, Leader: v.leader, FromLeader: fromLeader,
 		Backlog: c.NumPending, InFlight: c.NumAckPending, Redelivered: c.NumRedelivered, Waiting: c.NumWaiting,
@@ -751,14 +886,15 @@ func reader(k consumerKey, v view[consumerInf], fromLeader bool) queues.Reader {
 		rd.AckPolicy, rd.DeliverPolicy, rd.ReplayPolicy = clean(cfg.AckPolicy, 32), clean(cfg.DeliverPolicy, 32), clean(cfg.ReplayPolicy, 32)
 		rd.AckWait = dur(cfg.AckWait)
 		rd.MaxDeliver, rd.MaxWaiting = positive(cfg.MaxDeliver), positive(cfg.MaxWaiting)
+		used := 0
 		if cfg.FilterSubject != "" {
-			rd.FilterSubjects = append(rd.FilterSubjects, clean(cfg.FilterSubject, maxSubject))
+			rd.FilterSubjects, _ = appendText(rd.FilterSubjects, clean(cfg.FilterSubject, maxSubject), maxStreamSubjects, &used)
 		}
 		for _, f := range cfg.FilterSubjects.Items {
-			if len(rd.FilterSubjects) == maxStreamSubjects {
+			var ok bool
+			if rd.FilterSubjects, ok = appendText(rd.FilterSubjects, clean(f, maxSubject), maxStreamSubjects, &used); !ok {
 				break
 			}
-			rd.FilterSubjects = append(rd.FilterSubjects, clean(f, maxSubject))
 		}
 		rd.DeliverSubject, rd.DeliverGroup = clean(cfg.DeliverSubject, maxSubject), clean(cfg.DeliverGroup, maxName)
 		rd.InactiveThreshold = dur(cfg.InactiveThreshold)
@@ -771,7 +907,7 @@ func reader(k consumerKey, v view[consumerInf], fromLeader bool) queues.Reader {
 		}
 	}
 	r.Details = raw(rd)
-	return r
+	return r, rd
 }
 
 // accounts sums /accstatz over the servers, for the accounts /accountz
@@ -835,51 +971,90 @@ func accounts(rs []*podResult, system string, ds []queues.Destination, limit int
 	return out
 }
 
-// mergeClients collects the connections of every server, at most limit,
-// names the clients of each push consumer (the subscribers of its deliver
-// subject, in its deliver group if it has one) and reports whether
-// connections were left out.
-func mergeClients(s *queues.Snapshot, rs []*podResult, limit int) bool {
-	type deliver struct{ account, subject string }
-	push := map[deliver][]int{}
-	groups := map[int]string{}
-	for i, r := range s.Readers {
-		var rd ReaderDetails
-		if json.Unmarshal(r.Details, &rd) != nil || rd.DeliverSubject == "" {
-			continue
-		}
-		k := deliver{r.Account, rd.DeliverSubject}
-		push[k] = append(push[k], i)
-		groups[i] = rd.DeliverGroup
-	}
-	truncated := false
+// mergeClients collects the connections of every server, at most limit
+// and while they fit in sb, names the clients of each push consumer (the
+// subscribers of its deliver subject, in its deliver group if it has one)
+// and reports whether connections were left out.
+//
+// It is linear in the subscriptions (finding 11): push holds the readers
+// of each deliver subject; a reader that names maxReaderClients clients
+// leaves it, each connection is matched at most once per subject, and no
+// more than maxClientRefs clients are named in all. It stops when ctx
+// ends: the connections not matched yet are left out.
+func mergeClients(ctx context.Context, s *queues.Snapshot, rs []*podResult, push map[deliverKey][]int, limit int, sb *snapBudget) bool {
+	total := 0
 	for _, r := range rs {
 		s.ClientsTotal += r.connsTotal
+		total += len(r.conns)
+	}
+	// matched: the connection that was last matched against each subject
+	// (its number in the loop, from 1).
+	matched := map[deliverKey]int{}
+	refs, refsOver, keepOver := 0, false, false
+	truncated, seq := false, 0
+	name := func(k deliverKey, ref queues.ClientRef) {
+		open := push[k]
+		if len(open) == 0 || matched[k] == seq {
+			return
+		}
+		matched[k] = seq
+		j := 0
+		for n, i := range open {
+			if refs >= maxClientRefs || !sb.take(ref) {
+				refsOver = true
+				j += copy(open[j:], open[n:])
+				break
+			}
+			refs++
+			s.Readers[i].Clients = append(s.Readers[i].Clients, ref)
+			if len(s.Readers[i].Clients) < maxReaderClients {
+				open[j] = i
+				j++
+			}
+		}
+		push[k] = open[:j]
+	}
+	for _, r := range rs {
 		for _, c := range r.conns {
+			seq++
+			if seq%256 == 0 && ctx.Err() != nil {
+				s.Note(fmt.Sprintf("connections: the collection's time ran out; %s of %s matched", thousands(seq-1), thousands(total)))
+				return true
+			}
 			cl := queues.Client{Node: r.pod, Account: c.account, CID: c.CID, Kind: clean(c.Kind, 32), Name: clean(c.Name, maxName),
 				IP: clean(c.IP, 64), Port: c.Port, Lang: clean(c.Lang, 32), Version: clean(c.Version, 64), Start: utc(c.Start),
 				LastActivity: utc(c.LastActivity), RTT: clean(c.RTT, 32), PendingBytes: c.PendingBytes, InMsgs: c.InMsgs,
 				OutMsgs: c.OutMsgs, InBytes: c.InBytes, OutBytes: c.OutBytes, Subs: c.Subs}
-			for _, sub := range c.SubsDetail.Items {
+			ref := queues.ClientRef{Node: r.pod, CID: c.CID, Name: cl.Name, IP: cl.IP}
+			for _, sub := range c.SubsDetail.Items[:min(len(c.SubsDetail.Items), maxConnSubs)] {
 				subj, q := clean(sub.Subject, maxSubject), clean(sub.Queue, maxName)
-				for _, i := range push[deliver{c.account, subj}] {
-					if g := groups[i]; g != "" && g != q {
-						continue
-					}
-					if len(s.Readers[i].Clients) < maxReaderClients {
-						s.Readers[i].Clients = append(s.Readers[i].Clients, queues.ClientRef{Node: r.pod, CID: c.CID, Name: cl.Name, IP: cl.IP})
+				if !refsOver {
+					// Readers without a deliver group take any subscriber;
+					// those with one, only its members.
+					name(deliverKey{c.account, subj, ""}, ref)
+					if q != "" {
+						name(deliverKey{c.account, subj, q}, ref)
 					}
 				}
 				if len(cl.Subjects) < queues.MaxClientSubjects {
 					cl.Subjects = append(cl.Subjects, queues.Subscription{Subject: subj, Queue: q})
 				}
 			}
-			if len(s.Clients) >= limit {
+			if len(s.Clients) >= limit || keepOver {
 				truncated = true
+				continue
+			}
+			if !sb.take(cl) {
+				keepOver = true
+				truncated = true
+				sb.cut(len(s.Clients), total, "connections")
 				continue
 			}
 			s.Clients = append(s.Clients, cl)
 		}
+	}
+	if refsOver {
+		s.Note(fmt.Sprintf("consumer clients: %s named, the rest left out", thousands(refs)))
 	}
 	return truncated
 }
