@@ -36,7 +36,12 @@ type Maintenance struct {
 	Log             *slog.Logger
 	SampleRetention time.Duration
 	HourlyRetention time.Duration
-	Now             func() time.Time
+	// Settings, when set, gives the retentions an admin chose.
+	Settings *Settings
+	// Alerts resolves the alerts of workloads no longer monitored (nil:
+	// not done).
+	Alerts *Alerts
+	Now    func() time.Time
 }
 
 func (m *Maintenance) now() time.Time {
@@ -70,6 +75,10 @@ func (m *Maintenance) Maintain(ctx context.Context) error {
 	now := m.now()
 	sampleRet := orDefault(m.SampleRetention, DefaultSampleRetention)
 	hourlyRet := orDefault(m.HourlyRetention, DefaultHourlyRetention)
+	if m.Settings != nil {
+		c := m.Settings.Get(ctx)
+		sampleRet, hourlyRet = c.SampleRetention, c.HourlyRetention
+	}
 	keepFrom := dayOf(now).Add(-sampleRet) // the oldest kept day
 	boundary := now.Truncate(time.Hour)    // the current hour is not finished
 	hourlyCut := now.Add(-hourlyRet).Truncate(time.Hour)
@@ -105,6 +114,15 @@ func (m *Maintenance) Maintain(ctx context.Context) error {
 	} {
 		if _, err := m.DB.Exec(ctx, q, hourlyCut); err != nil {
 			errs = append(errs, err)
+		}
+	}
+	// Resolved alerts go after the hourly retention.
+	if _, err := m.DB.Exec(ctx, `DELETE FROM queue_alerts WHERE state = 'resolved' AND resolved_at < $1`, hourlyCut); err != nil {
+		errs = append(errs, err)
+	}
+	if m.Alerts != nil {
+		if err := m.Alerts.ResolveUnmonitored(ctx); err != nil {
+			errs = append(errs, fmt.Errorf("resolve alerts of workloads no longer monitored: %w", err))
 		}
 	}
 	return errors.Join(errs...)

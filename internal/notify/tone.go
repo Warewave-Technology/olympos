@@ -98,6 +98,25 @@ var tones = map[string]Tone{
 	RestoreTestCleanupFailed:    ToneFailure,
 	RestoreTestCleanupAbandoned: ToneFailure,
 	RestoreTestCleanedUp:        ToneSuccess,
+
+	QueueConsumerLag:              ToneWarning,
+	QueueConsumerLagResolved:      ToneSuccess,
+	QueueConsumerStuck:            ToneFailure,
+	QueueConsumerStuckResolved:    ToneSuccess,
+	QueueStreamLimit:              ToneWarning,
+	QueueStreamLimitResolved:      ToneSuccess,
+	QueueSlowConsumer:             ToneWarning,
+	QueueSlowConsumerResolved:     ToneSuccess,
+	QueueServerDown:               ToneFailure,
+	QueueServerDownResolved:       ToneSuccess,
+	QueueRouteDown:                ToneWarning,
+	QueueRouteDownResolved:        ToneSuccess,
+	QueueReplicaBehind:            ToneWarning,
+	QueueReplicaBehindResolved:    ToneSuccess,
+	QueueStorageHigh:              ToneWarning,
+	QueueStorageHighResolved:      ToneSuccess,
+	QueueCollectionFailed:         ToneFailure,
+	QueueCollectionFailedResolved: ToneSuccess,
 }
 
 // ToneOf returns an event type's tone; an event outside the Catalog is info.

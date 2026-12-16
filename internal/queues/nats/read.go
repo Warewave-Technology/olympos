@@ -22,6 +22,10 @@ const (
 	MaxConnzPages = 20
 	// maxAccounts bounds the accounts read per pod.
 	maxAccounts = 1000
+	// connzClosed reads the newest closed connections (NATS sorts by stop
+	// time, newest first), only on a server that counts slow consumers:
+	// the slow-consumer rule names the clients it closed.
+	connzClosed = "/connz?state=closed&sort=stop&limit=64"
 )
 
 // podResult is what one pod answered.
@@ -39,6 +43,9 @@ type podResult struct {
 	accounts *accountz
 	accstatz *accstatz
 	conns    []acctConn
+	// closed are the newest closed connections, read only when /varz
+	// counts slow consumers.
+	closed []closedInfo
 	// connsTotal is how many connections the pod reported in the accounts
 	// it was asked about, read or not.
 	connsTotal int
@@ -91,6 +98,11 @@ func readPod(ctx context.Context, m queues.Monitor, pod string) *podResult {
 	r.accstatz = readInto[accstatz](ctx, pm, r, "/accstatz")
 	r.jsz = readJSZ(ctx, pm, r)
 	readConnz(ctx, pm, r)
+	if v.SlowConsumers > 0 {
+		if c := readInto[closedConnz](ctx, pm, r, connzClosed); c != nil {
+			r.closed = c.Connections
+		}
+	}
 	return r
 }
 

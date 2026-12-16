@@ -36,12 +36,26 @@ All notable changes to this project are documented here. The format follows
   streams, consumers, JetStream storage and slow consumers, with KPIs; Kafka and RabbitMQ are shown as *later*. A
   cluster's page has Overview (servers per pod with role, uptime, CPU, memory, connections, msgs/s, JetStream store
   and routes; the JetStream card), Streams (KV buckets and object stores included, with limits and quick filters),
-  Consumers, Connections (each client IP matched to its pod), Subjects, Accounts, and Alerts, which says alerts come
-  later. A stream's page charts a consumer's pending and ack pending over the chosen range (1 h to 90 days) with
+  Consumers, Connections (each client IP matched to its pod), Subjects, Accounts, and Alerts.
+  A stream's page charts a consumer's pending and ack pending over the chosen range (1 h to 90 days) with
   markers for ack pending at its maximum, leader changes and server restarts. **Who receives a subject?** asks every
   NATS server which subscriptions receive a literal subject, and lists the streams that store it; nothing is
   published, and a user may make 10 lookups a minute. Every Queues page re-reads every 30 s by default. Reads need
   `viewer`, scoped by cluster labels.
+- Queues, diagnoses and alerts (#245, `docs/queues.md`): after each collection, rules find a consumer stuck on
+  acks, a growing lag, an inactive consumer, a redelivery storm, a stream near a limit (and its oldest messages
+  dropped), replicas behind or without a quorum, R1 streams, slow consumers (naming the clients the server
+  closed), a server or route down, a restart within a day, high JetStream storage, version skew and a collection
+  that failed. They fill a cluster's **Needs attention**, the overview's **Attention** column and **Open alerts**
+  KPI, the streams' Attention column and each consumer's **State**; the Connections tab has a *slow consumer*
+  filter. Nine of them raise alerts (`queue.consumer_lag`, `queue.consumer_stuck`, `queue.stream_limit`,
+  `queue.slow_consumer`, `queue.server_down`, `queue.route_down`, `queue.replica_behind`, `queue.storage_high`,
+  `queue.collection_failed`), each with its own `_resolved` message, names and numbers only.
+  `queue.collection_failed` is not sent while the agent is offline (`agent.offline` covers it). **Settings ›
+  Queues** has the default alerts (thresholds, on or off, channels; operator with scope all), and a cluster's
+  **Alerts** tab its open and resolved alerts and per-cluster overrides (operator on the cluster). No alert is
+  routed until an operator picks a channel. The collection interval and retentions can now be changed there by
+  an admin; the `queues.*` config values are the defaults.
 
 ### Changed
 - Pages no longer re-read their data every 30 s on their own (Dashboard, Approvals, Backups runs and the Olympos

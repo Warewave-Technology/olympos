@@ -13,6 +13,7 @@ import (
 	"github.com/Warewave-Technology/olympos/internal/authz"
 	"github.com/Warewave-Technology/olympos/internal/environment"
 	"github.com/Warewave-Technology/olympos/internal/httpx"
+	"github.com/Warewave-Technology/olympos/internal/store"
 )
 
 // The read API of Queues (SPEC §21.6, milestone Q3): the overview, a
@@ -47,6 +48,12 @@ type loaded struct {
 	ErrorKind    string
 	LastError    string
 	LastAttempt  *time.Time
+	// Findings are the diagnoses' findings (active or not); OpenAlerts
+	// the firing alerts, OpenAlertFirst the newest one's title.
+	Findings       []Finding
+	OpenAlerts     int
+	OpenAlertFirst string
+	OpenAlertAt    time.Time
 }
 
 const loadSelect = `SELECT q.id, q.broker, q.cluster_id, c.name, c.labels, q.namespace, q.kind, q.name, q.display_name, q.queue_id,
@@ -113,7 +120,69 @@ func (a *API) load(ctx context.Context, sub *authz.Subject, id *uuid.UUID, withC
 		}
 		out = append(out, &l)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	if err := a.loadDiagnoses(ctx, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// loadDiagnoses reads the findings and the firing alerts of the clusters.
+func (a *API) loadDiagnoses(ctx context.Context, ls []*loaded) error {
+	if len(ls) == 0 {
+		return nil
+	}
+	by := map[uuid.UUID]*loaded{}
+	for _, l := range ls {
+		by[l.ID] = l
+	}
+	rows, err := a.DB.Query(ctx, `SELECT queue_cluster_id, `+findingCols+` FROM queue_findings WHERE queue_cluster_id = ANY($1)`, ids(ls))
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var id uuid.UUID
+		var f Finding
+		if err := rows.Scan(&id, &f.Rule, &f.Key, &f.Severity, &f.Active, &f.Title, &f.Detail, &f.Slack, &f.Object, &f.Account, &f.Stream,
+			&f.Consumer, &f.Server, &f.FirstSeen); err != nil {
+			rows.Close()
+			return err
+		}
+		if l := by[id]; l != nil {
+			l.Findings = append(l.Findings, f)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, l := range ls {
+		SortFindings(l.Findings)
+	}
+	rows, err = a.DB.Query(ctx, `SELECT queue_cluster_id, title, opened_at FROM queue_alerts
+		WHERE queue_cluster_id = ANY($1) AND state = 'firing'`, ids(ls))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id uuid.UUID
+		var title string
+		var at time.Time
+		if err := rows.Scan(&id, &title, &at); err != nil {
+			return err
+		}
+		if l := by[id]; l != nil {
+			l.OpenAlerts++
+			if at.After(l.OpenAlertAt) {
+				l.OpenAlertAt, l.OpenAlertFirst = at, title
+			}
+		}
+	}
+	return rows.Err()
 }
 
 // one loads the cluster named by {id}, answering 404 when it does not exist,
@@ -190,8 +259,8 @@ func (a *API) row(l *loaded, st map[string]*serverStat, now time.Time) ClusterRo
 	cd := decode[natsCluster](l.Snap.Cluster.Details)
 	row := ClusterRow{ID: l.ID, Broker: l.Broker, Name: l.DisplayName, Versions: splitVersions(l.Snap.Cluster.Version),
 		ClusterID: l.ClusterID, ClusterName: l.ClusterName, Namespace: l.Namespace, WorkloadKind: l.Kind, WorkloadName: l.Name,
-		Environment: environment.Classify(l.Labels), ServersExpected: l.Replicas, Attention: []Attention{},
-		LastAttemptAt: l.LastAttempt, CollectionFailures: l.Failures}
+		Environment: environment.Classify(l.Labels), ServersExpected: l.Replicas, Attention: attention(l.Findings),
+		OpenAlerts: l.OpenAlerts, LastAttemptAt: l.LastAttempt, CollectionFailures: l.Failures}
 	row.Health, row.CollectionError, row.CollectionDetail = l.health()
 	if !l.HasSnapshot {
 		return row
@@ -305,6 +374,8 @@ func (a *API) listClusters(w http.ResponseWriter, r *http.Request) {
 	}
 	items := []ClusterRow{}
 	sum := Summary{}
+	var firstAt time.Time
+	lagging := map[string]bool{}
 	var in, out float64
 	rated := false
 	for _, l := range ls {
@@ -321,6 +392,15 @@ func (a *API) listClusters(w http.ResponseWriter, r *http.Request) {
 		sum.Consumers += row.Consumers
 		sum.ConsumersPending += row.ConsumersPending
 		sum.SlowConsumers1h += row.SlowConsumers1h
+		sum.OpenAlerts += row.OpenAlerts
+		if l.OpenAlerts > 0 && (sum.OpenAlertFirst == "" || l.OpenAlertAt.After(firstAt)) {
+			sum.OpenAlertFirst, firstAt = l.OpenAlertFirst, l.OpenAlertAt
+		}
+		for _, x := range row.Attention {
+			if x.Rule == RuleConsumerLag || x.Rule == RuleConsumerStuck {
+				lagging[consumerOf(l.ID, x)] = true
+			}
+		}
 		if row.MsgsInPerS != nil {
 			rated = true
 			in, out = in+*row.MsgsInPerS, out+*row.MsgsOutPerS
@@ -329,7 +409,12 @@ func (a *API) listClusters(w http.ResponseWriter, r *http.Request) {
 	if rated {
 		sum.MsgsInPerS, sum.MsgsOutPerS = f64(in), f64(out)
 	}
+	sum.ConsumersLagGrowing = len(lagging)
 	httpx.JSON(w, http.StatusOK, map[string]any{"summary": sum, "items": items})
+}
+
+func consumerOf(qc uuid.UUID, x Attention) string {
+	return qc.String() + "\x00" + x.Account + "\x00" + x.Stream + "\x00" + x.Consumer
 }
 
 func ids(ls []*loaded) []uuid.UUID {
@@ -442,6 +527,7 @@ func (a *API) listStreams(w http.ResponseWriter, r *http.Request) {
 				s.Dropped1h = &v
 			}
 		}
+		s.Attention = attention(streamFindings(l.Findings, d.Account, d.Name))
 		items = append(items, s)
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"items": items, "collected_at": l.CollectedAt})
@@ -459,11 +545,14 @@ func anyContains(xs []string, q string) bool {
 // dropped1h is how far the first sequence of each stream moved in the last
 // hour (messages a "discard old" stream dropped, or that expired).
 func (a *API) dropped1h(ctx context.Context, l *loaded) (map[destKey]int64, error) {
-	now := a.now()
-	rows, err := a.DB.Query(ctx, `SELECT d.account, d.name, max(s.first_seq) - min(s.first_seq)
+	return dropped1h(ctx, a.DB, l.ID, a.now())
+}
+
+func dropped1h(ctx context.Context, q store.Querier, qc uuid.UUID, now time.Time) (map[destKey]int64, error) {
+	rows, err := q.Query(ctx, `SELECT d.account, d.name, max(s.first_seq) - min(s.first_seq)
 		FROM queue_stream_samples s JOIN queue_destinations d ON d.id = s.destination_id
 		WHERE d.queue_cluster_id = $1 AND s.ts > $2 AND s.ts <= $3
-		GROUP BY d.account, d.name`, l.ID, now.Add(-time.Hour), now)
+		GROUP BY d.account, d.name`, qc, now.Add(-time.Hour), now)
 	if err != nil {
 		return nil, err
 	}
@@ -507,6 +596,7 @@ func (a *API) getStream(w http.ResponseWriter, r *http.Request) {
 	if out.Peers == nil {
 		out.Peers = []Peer{}
 	}
+	out.Attention = attention(streamFindings(l.Findings, account, name))
 	if out.Discard == "old" {
 		dropped, err := a.dropped1h(r.Context(), l)
 		if err != nil {
@@ -524,7 +614,9 @@ func (a *API) getStream(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, rd := range l.Snap.Readers {
 		if rd.Account == account && rd.Destination == name {
-			out.ConsumerList = append(out.ConsumerList, consumerView(rd, pods, l.serverOf))
+			c := consumerView(rd, pods, l.serverOf)
+			withConsumerFindings(&c, l.Findings)
+			out.ConsumerList = append(out.ConsumerList, c)
 		}
 	}
 	httpx.JSON(w, http.StatusOK, out)
@@ -537,9 +629,13 @@ func (a *API) listConsumers(w http.ResponseWriter, r *http.Request) {
 	}
 	qv := r.URL.Query()
 	q := strings.ToLower(strings.TrimSpace(qv.Get("q")))
-	account, stream, kind := qv.Get("account"), qv.Get("stream"), qv.Get("kind")
+	account, stream, kind, state := qv.Get("account"), qv.Get("stream"), qv.Get("kind"), qv.Get("state")
 	if kind != "" && kind != "pull" && kind != "push" {
 		httpx.FieldErrors(w, "Invalid filter.", map[string]string{"kind": "One of pull, push."})
+		return
+	}
+	if state != "" && !consumerStates[state] {
+		httpx.FieldErrors(w, "Invalid filter.", map[string]string{"state": "One of ok, stuck, redelivery, lag, inactive, unknown."})
 		return
 	}
 	pods, err := a.podIndex(r.Context(), l.ClusterID)
@@ -550,7 +646,9 @@ func (a *API) listConsumers(w http.ResponseWriter, r *http.Request) {
 	items := []Consumer{}
 	for _, rd := range l.Snap.Readers {
 		c := consumerView(rd, pods, l.serverOf)
-		if account != "" && c.Account != account || stream != "" && c.Stream != stream || kind != "" && c.Kind != kind {
+		withConsumerFindings(&c, l.Findings)
+		if account != "" && c.Account != account || stream != "" && c.Stream != stream || kind != "" && c.Kind != kind ||
+			state != "" && c.State != state {
 			continue
 		}
 		if q != "" && !strings.Contains(strings.ToLower(c.Name), q) && !strings.Contains(strings.ToLower(c.Stream), q) {
@@ -597,7 +695,11 @@ func (a *API) listAccounts(w http.ResponseWriter, r *http.Request) {
 // podIndex maps a client IP to its pod in the cluster (the agent's pod
 // address index); nil when the IP is not a pod there.
 func (a *API) podIndex(ctx context.Context, clusterID uuid.UUID) (func(ip string) *PodRef, error) {
-	rows, err := a.DB.Query(ctx, `SELECT host(ip), namespace, pod, owner_kind, owner_name FROM queue_pod_addresses WHERE cluster_id = $1`, clusterID)
+	return podIndex(ctx, a.DB, clusterID)
+}
+
+func podIndex(ctx context.Context, q store.Querier, clusterID uuid.UUID) (func(ip string) *PodRef, error) {
+	rows, err := q.Query(ctx, `SELECT host(ip), namespace, pod, owner_kind, owner_name FROM queue_pod_addresses WHERE cluster_id = $1`, clusterID)
 	if err != nil {
 		return nil, err
 	}
@@ -617,7 +719,9 @@ func (a *API) podIndex(ctx context.Context, clusterID uuid.UUID) (func(ip string
 var connSorts = map[string]bool{"name": true, "ip": true, "pod": true, "account": true, "server": true, "subscriptions": true,
 	"pending_bytes": true, "in_msgs": true, "out_msgs": true}
 
-var connStates = map[string]bool{"": true, "any": true, "pending": true, "unnamed": true}
+var connStates = map[string]bool{"": true, "any": true, "pending": true, "unnamed": true, "slow": true}
+
+var consumerStates = map[string]bool{"ok": true, "stuck": true, "redelivery": true, "lag": true, "inactive": true, "unknown": true}
 
 func (a *API) listConnections(w http.ResponseWriter, r *http.Request) {
 	l, ok := a.one(w, r, true)
@@ -646,7 +750,7 @@ func (a *API) listConnections(w http.ResponseWriter, r *http.Request) {
 		fields["order"] = "asc or desc."
 	}
 	if !connStates[state] {
-		fields["state"] = "One of any, pending, unnamed."
+		fields["state"] = "One of any, pending, unnamed, slow."
 	}
 	if page < 1 {
 		fields["page"] = "From 1."
@@ -671,6 +775,14 @@ func (a *API) listConnections(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	names := l.serverNames()
+	// The connections the servers closed as slow consumers are listed
+	// only by the slow filter, without an account (closed connections are
+	// read without one).
+	for _, c := range l.Snap.SlowClients {
+		clients = append(clients, Client{Node: c.Node, CID: c.CID, Kind: c.Kind, Name: c.Name, IP: c.IP, Port: c.Port, Lang: c.Lang,
+			Version: c.Version, Start: c.Start, PendingBytes: c.PendingBytes, InMsgs: c.InMsgs, OutMsgs: c.OutMsgs, Subs: c.Subs,
+			Closed: true, Reason: c.Reason, Stop: c.Stop})
+	}
 	all := []Connection{}
 	for _, c := range clients {
 		srv := names[c.Node]
@@ -679,11 +791,16 @@ func (a *API) listConnections(w http.ResponseWriter, r *http.Request) {
 		}
 		x := Connection{Server: srv, ServerPod: c.Node, CID: c.CID, Name: c.Name, IP: c.IP, Pod: pods(c.IP), Account: c.Account,
 			Subscriptions: c.Subs, PendingBytes: c.PendingBytes, InMsgs: c.InMsgs, OutMsgs: c.OutMsgs, InBytes: c.InBytes,
-			OutBytes: c.OutBytes, Lang: c.Lang, Version: c.Version, Start: c.Start, LastActivity: c.LastActivity, RTT: c.RTT}
+			OutBytes: c.OutBytes, Lang: c.Lang, Version: c.Version, Start: c.Start, LastActivity: c.LastActivity, RTT: c.RTT,
+			State: "open"}
+		if c.Closed {
+			x.State, x.Reason, x.ClosedAt = "closed", c.Reason, c.Stop
+		}
 		if account != "" && x.Account != account || server != "" && x.Server != server && x.ServerPod != server {
 			continue
 		}
-		if state == "pending" && x.PendingBytes == 0 || state == "unnamed" && x.Name != "" {
+		if state == "pending" && x.PendingBytes == 0 || state == "unnamed" && x.Name != "" || state == "slow" && !c.Closed ||
+			state != "slow" && c.Closed {
 			continue
 		}
 		if q != "" {

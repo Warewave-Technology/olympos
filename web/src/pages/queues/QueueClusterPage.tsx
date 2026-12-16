@@ -9,11 +9,12 @@ import { queueClusterRoute, type QueueTab } from '../../router';
 import { DataTable, type Column } from '../../ui/DataTable';
 import { EnvBadge } from '../../ui/EnvBadge';
 import { Badge, EmptyState, ErrorState, Loading, useNow } from '../../ui/kit';
-import { collectionProblem, count, pct, placeText, QUEUE_RANGES, QueueHealthBadge, RANGE_LABEL, rate, storeText, type QueueRange } from '../../ui/queues';
+import { AttentionList, collectionProblem, count, pct, placeText, QUEUE_RANGES, QueueHealthBadge, RANGE_LABEL, rate, storeText, type QueueRange } from '../../ui/queues';
 import { RefreshControl, type RefreshKeys } from '../../ui/RefreshControl';
 import { Select } from '../../ui/Select';
 import { QUEUES_AUTO } from './QueuesOverview';
 import { AccountsTab, SubjectsTab } from './AccountsSubjects';
+import { AlertsTab } from './AlertsTab';
 import { ConnectionsTab } from './ConnectionsTab';
 import { ConsumersTab } from './ConsumersTab';
 import { StreamDetail } from './StreamDetail';
@@ -78,13 +79,13 @@ export function QueueClusterPage() {
         <>
           <ClusterTabs c={c!} active={tab} range={search.range} />
           <CollectionNote c={c!} />
-          {tab === 'overview' && <OverviewTab c={c!} />}
+          {tab === 'overview' && <OverviewTab c={c!} range={search.range} />}
           {tab === 'streams' && (search.stream !== undefined ? <StreamDetail c={c!} account={search.account ?? ''} name={search.stream} range={range} /> : <StreamsTab c={c!} />)}
           {tab === 'consumers' && <ConsumersTab c={c!} />}
           {tab === 'connections' && <ConnectionsTab c={c!} />}
           {tab === 'subjects' && <SubjectsTab c={c!} />}
           {tab === 'accounts' && <AccountsTab c={c!} />}
-          {tab === 'alerts' && <AlertsTab />}
+          {tab === 'alerts' && <AlertsTab c={c!} />}
         </>
       )}
     </>
@@ -99,7 +100,7 @@ function ClusterTabs({ c, active, range }: { c: QueueCluster; active: QueueTab; 
     { id: 'connections', label: `Connections · ${count(c.connections)}` },
     { id: 'subjects', label: 'Subjects' },
     { id: 'accounts', label: `Accounts · ${c.accounts}` },
-    { id: 'alerts', label: 'Alerts' },
+    { id: 'alerts', label: c.open_alerts ? `Alerts · ${c.open_alerts}` : 'Alerts' },
   ];
   return (
     <nav className="tabs" aria-label="NATS cluster sections">
@@ -138,7 +139,7 @@ function roleBadge(s: QueueServer) {
   return <Badge tone="ok">{s.role === 'standalone' ? 'Standalone' : 'OK'}</Badge>;
 }
 
-function OverviewTab({ c }: { c: QueueCluster }) {
+function OverviewTab({ c, range }: { c: QueueCluster; range: QueueRange | undefined }) {
   const now = useNow(60_000);
   const bytesPerS = c.bytes_in_per_s !== null && c.bytes_out_per_s !== null ? `${bytes(c.bytes_in_per_s + c.bytes_out_per_s)}/s` : null;
   const columns: Column<QueueServer>[] = [
@@ -232,12 +233,19 @@ function OverviewTab({ c }: { c: QueueCluster }) {
         <DataTable label="Servers" what="servers" rows={c.servers} columns={columns} rowKey={(s) => s.pod} pageSize={false} initialSort={{ id: 'name', dir: 'asc' }} empty={<EmptyState title="No servers read yet">The first collection lists one server per pod.</EmptyState>} />
       </section>
 
-      <section className="card pad">
-        <h2 className="section-title">Needs attention</h2>
-        <p className="muted" style={{ margin: 0 }}>
-          Diagnoses are not here yet. They come with alerts in a coming version: a consumer stuck on acks, lag growing, a stream near a limit, a slow consumer, a server or route down. Until then the tabs show the numbers they
-          will use, and Health above says when a server does not answer.
-        </p>
+      <section className="card pad" aria-labelledby="qa-attention">
+        <h2 className="section-title" id="qa-attention">
+          Needs attention
+        </h2>
+        {c.attention.length > 0 ? (
+          <AttentionList clusterId={c.id} items={c.attention} range={range} />
+        ) : (
+          <p className="muted" style={{ margin: 0 }}>
+            {c.collected_at
+              ? 'Nothing: no consumer is stuck or lagging, no stream is near a limit, every server and route is up. The rules run after each collection.'
+              : 'The rules run after the first collection.'}
+          </p>
+        )}
       </section>
 
       <section className="card pad">
@@ -269,16 +277,5 @@ function OverviewTab({ c }: { c: QueueCluster }) {
         </p>
       </section>
     </>
-  );
-}
-
-function AlertsTab() {
-  return (
-    <section className="card">
-      <EmptyState title="No alerts here yet">
-        Alerts on this cluster, with thresholds you can change, come with the diagnoses in a coming version of Queues: a consumer stuck on acks or lagging, a stream near a limit, a slow consumer, a server or route down, high JetStream
-        storage. They will go out through Settings › Notifications like the other alerts, each with its own resolved message.
-      </EmptyState>
-    </section>
   );
 }

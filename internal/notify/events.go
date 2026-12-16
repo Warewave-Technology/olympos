@@ -112,6 +112,28 @@ const (
 	RestoreTestCleanupAbandoned = "restore_test.cleanup_abandoned"
 	RestoreTestCleanedUp        = "restore_test.cleaned_up"
 
+	// Queues (docs/design/queues-nats.md › Alerts, SPEC §21.5): each alert
+	// with its own resolved event. No default route: Settings › Queues
+	// writes the routes of an alert and its resolved event together.
+	QueueConsumerLag              = "queue.consumer_lag"
+	QueueConsumerLagResolved      = "queue.consumer_lag_resolved"
+	QueueConsumerStuck            = "queue.consumer_stuck"
+	QueueConsumerStuckResolved    = "queue.consumer_stuck_resolved"
+	QueueStreamLimit              = "queue.stream_limit"
+	QueueStreamLimitResolved      = "queue.stream_limit_resolved"
+	QueueSlowConsumer             = "queue.slow_consumer"
+	QueueSlowConsumerResolved     = "queue.slow_consumer_resolved"
+	QueueServerDown               = "queue.server_down"
+	QueueServerDownResolved       = "queue.server_down_resolved"
+	QueueRouteDown                = "queue.route_down"
+	QueueRouteDownResolved        = "queue.route_down_resolved"
+	QueueReplicaBehind            = "queue.replica_behind"
+	QueueReplicaBehindResolved    = "queue.replica_behind_resolved"
+	QueueStorageHigh              = "queue.storage_high"
+	QueueStorageHighResolved      = "queue.storage_high_resolved"
+	QueueCollectionFailed         = "queue.collection_failed"
+	QueueCollectionFailedResolved = "queue.collection_failed_resolved"
+
 	// ReportDelivery is not in the catalog and never routed: it is the work
 	// of delivering one report run to one channel, done by a Handler.
 	ReportDelivery = "report.delivery"
@@ -131,6 +153,10 @@ var Catalog = []string{
 	ReportArchiveFailed, ReportVerificationFailed, ReportScopeRefused, ReportSent, ReportFailed, SMTPConfigChanged,
 	RestoreRunnerOffline, RestoreRunnerOnline, RestoreRunnerDuplicate,
 	RestoreTestSucceeded, RestoreTestFailed, RestoreTestCleanupFailed, RestoreTestCleanupAbandoned, RestoreTestCleanedUp,
+	QueueConsumerLag, QueueConsumerLagResolved, QueueConsumerStuck, QueueConsumerStuckResolved, QueueStreamLimit, QueueStreamLimitResolved,
+	QueueSlowConsumer, QueueSlowConsumerResolved, QueueServerDown, QueueServerDownResolved, QueueRouteDown, QueueRouteDownResolved,
+	QueueReplicaBehind, QueueReplicaBehindResolved, QueueStorageHigh, QueueStorageHighResolved, QueueCollectionFailed,
+	QueueCollectionFailedResolved,
 }
 
 // Event is what modules emit. Payload MUST NOT contain secret values or

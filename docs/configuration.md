@@ -353,7 +353,9 @@ Test runs are kept for 7 days and alerts forever; neither is configurable.
 ### `queues`
 
 [Queues](design/queues-nats.md) (v0.9): how often Olympos reads each monitored NATS cluster through its agent,
-and how long it keeps what it read. Unset or zero uses the default.
+and how long it keeps what it read. Unset or zero uses the default. These are the **defaults**: an admin can change
+all three in *Settings › Queues* › Collection (interval 15 s – 5 min, full detail 1 – 30 days, hourly values up to
+400 days), which is stored in the database and wins over the file until changed again ([Queues](queues.md#settings--queues)).
 
 | Key | Type | Default | Required | Description |
 |---|---|---|---|---|

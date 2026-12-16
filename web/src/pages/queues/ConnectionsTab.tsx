@@ -5,10 +5,10 @@ import { useState, type FormEvent } from 'react';
 import { keepPreviousData, useMutation, useQuery } from '@tanstack/react-query';
 import { api, ApiError, errorMessage } from '../../api/client';
 import type { ItemList, QueueAccount, QueueCluster, QueueConnection, QueueConnectionPage, QueueSubjectLookup } from '../../api/types';
-import { ibytes, plural } from '../../lib/format';
+import { age, ibytes, plural } from '../../lib/format';
 import { queueClusterRoute } from '../../router';
 import { DataTable, type Column } from '../../ui/DataTable';
-import { Badge, EmptyState, sentence } from '../../ui/kit';
+import { Badge, EmptyState, sentence, useNow } from '../../ui/kit';
 import { count, KIND_LABEL, PodCell } from '../../ui/queues';
 import { Select } from '../../ui/Select';
 import { TABLE_SIZES, useSetSearch, useTableUrlState } from '../../ui/tableState';
@@ -162,12 +162,14 @@ const STATES = [
   { value: '', label: 'any' },
   { value: 'pending', label: 'pending bytes' },
   { value: 'unnamed', label: 'no client name' },
+  { value: 'slow', label: 'slow consumer' },
 ];
 
 export function ConnectionsTab({ c }: { c: QueueCluster }) {
   const search = queueClusterRoute.useSearch();
   const set = useSetSearch();
   const t = useTableUrlState('', DEFAULTS);
+  const now = useNow(30_000);
   const accountsQ = useAccounts(c.id);
   const params = { q: search.q, account: search.account, server: search.server, state: search.state, sort: t.sort, order: t.dir, page: t.page + 1, per_page: t.size };
   const q = useQuery({
@@ -199,15 +201,22 @@ export function ConnectionsTab({ c }: { c: QueueCluster }) {
     {
       id: 'state',
       header: 'State',
-      cell: (x) => (
-        <span className="inline-sm wrap-gap">
-          {x.pending_bytes > 0 && <Badge tone="warn">Pending bytes</Badge>}
-          {!x.name && <Badge tone="mute">No client name</Badge>}
-        </span>
-      ),
+      cell: (x) =>
+        x.state === 'closed' ? (
+          <span title={x.reason}>
+            <Badge tone="crit">Slow consumer</Badge>
+            <div className="muted small">closed {x.closed_at ? `${age(x.closed_at, now)} ago` : ''}</div>
+          </span>
+        ) : (
+          <span className="inline-sm wrap-gap">
+            {x.pending_bytes > 0 && <Badge tone="warn">Pending bytes</Badge>}
+            {!x.name && <Badge tone="mute">No client name</Badge>}
+          </span>
+        ),
     },
   ];
   const d = q.data;
+  const slow = search.state === 'slow';
   return (
     <>
       <SubjectLookup c={c} />
@@ -249,11 +258,18 @@ export function ConnectionsTab({ c }: { c: QueueCluster }) {
           onSizeChange={t.setSize}
           pageSizes={TABLE_SIZES}
           empty={<EmptyState title="No connections">No client is connected to these servers in the latest collection.</EmptyState>}
-          noMatch={<EmptyState title="No connection matches">Clear the filter or choose any.</EmptyState>}
+          noMatch={
+            slow ? (
+              <EmptyState title="No slow consumer">No server closed a connection as a slow consumer among its recently closed ones.</EmptyState>
+            ) : (
+              <EmptyState title="No connection matches">Clear the filter or choose any.</EmptyState>
+            )
+          }
           footNote={d && d.clients_total > d.total && !(search.q || search.account || search.server || search.state) ? `Olympos keeps ${count(d.total)} of ${count(d.clients_total)} connections` : undefined}
         />
         <div className="card-foot">
           Pod comes from matching the client IP to the pods the agent knows in this cluster. Ack pending belongs to consumers and is on the stream page. Usernames, JWTs and authorized subjects are never read.
+          {slow && ' Slow consumer: connections a server closed because the client did not read fast enough, from its recently closed connections (read without an account).'}
         </div>
       </section>
     </>

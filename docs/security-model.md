@@ -1166,9 +1166,16 @@ gateway and leafnode URLs appear as `host:port` only.
   operator-mode server includes for an account.
 - **Never stored from `/connz`:** with `auth` never requested, NATS sends no usernames, JWTs, issuer keys,
   tags or peer certificates; the parser ignores them should they appear.
+- **Closed connections (Q4):** a server whose `/varz` counts slow consumers is also asked
+  `/connz?state=closed&sort=stop&limit=64` (allowlisted since Q1; no `acc`, never `auth`), so that the
+  slow-consumer diagnosis can name the client. Of its answer only the connections NATS closed as a slow
+  consumer (`reason` *Slow Consumer (Pending Bytes)* or *(Write Deadline)*) are kept, at most 64 per server,
+  with the same fields as an open connection plus `reason` and `stop`; they have no account.
 - **Stored:** server, stream, consumer and account names and numbers; subjects and queue group names;
   client names and IPs, and the pod a client IP belongs to. Connections are kept as the latest snapshot
-  only; servers, streams and consumers as samples (14 days) and hourly values (90 days).
+  only; servers, streams and consumers as samples (14 days) and hourly values (90 days). The diagnoses
+  (Q4) store one line per finding and alert built from these names and numbers; alert messages carry names
+  and numbers only, never a client IP.
 
 ### The pod address index
 
@@ -1191,8 +1198,13 @@ most 255 characters, and an account the last collection listed for that cluster 
 `/subsz?subs=true&test=<subject>&acc=<account>` to each pod of the workload, through the same monitor tunnels as
 the collector (at most 2 per cluster at once), and joins the answers to the connections already stored; a lookup
 refused before NATS, or one no server answered, does not count against the limit. Every other Queues page reads
-only what the collector stored. Operators set alert thresholds; admins set collection. No role or
-`internal/authz` change.
+only what the collector stored.
+
+Alerts (Q4): the default alerts and their channels are changed by `operator` with scope all (the channels are
+notification routes, which are global); a cluster's overrides, and an override's own channel, by `operator` on
+that cluster's labels; the collection interval and retentions by `admin` with scope all. Each change is in the
+activity log. No role or `internal/authz` change, and no change to the dispatcher or the Slack sink: queue
+alerts are ordinary outbox events.
 
 ### Residual risks
 

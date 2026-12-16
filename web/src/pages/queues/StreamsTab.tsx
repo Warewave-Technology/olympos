@@ -9,7 +9,7 @@ import { ibytes } from '../../lib/format';
 import { QUEUE_QUICK, queueClusterRoute } from '../../router';
 import { DataTable, type Column } from '../../ui/DataTable';
 import { Badge, EmptyState } from '../../ui/kit';
-import { count, KIND_LABEL, maxAge, pct } from '../../ui/queues';
+import { AttentionBadges, count, KIND_LABEL, maxAge, pct } from '../../ui/queues';
 import { Select } from '../../ui/Select';
 import { useSetSearch, useTableUrlState } from '../../ui/tableState';
 import { UrlFilterInput } from '../vaults/KeysTable';
@@ -114,6 +114,14 @@ export function StreamsTab({ c }: { c: QueueCluster }) {
     },
     { id: 'retention', header: 'Retention · max age', className: 'muted', sortValue: (s) => s.max_age_seconds, cell: retentionText },
     { id: 'consumers', header: 'Consumers', align: 'num', className: 'mono', defaultDir: 'desc', sortValue: (s) => s.consumers, cell: (s) => s.consumers },
+    {
+      id: 'attention',
+      header: 'Attention',
+      defaultDir: 'desc',
+      sortValue: (s) => s.attention.filter((a) => a.severity !== 'info').length,
+      searchText: (s) => s.attention.map((a) => a.title).join(' '),
+      cell: (s) => <AttentionBadges items={s.attention} />,
+    },
   ];
 
   const open = (s: QueueStream) => void navigate({ search: (p) => ({ tab: 'streams', range: p.range, stream: s.name, account: s.account }) });

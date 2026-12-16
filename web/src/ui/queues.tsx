@@ -1,6 +1,9 @@
 // Shared pieces of the Queues pages (docs/design/queues-*.html, SPEC §21).
-import type { QueueClusterRow, QueueConsumer, QueueHealth, QueuePodRef, QueueStream } from '../api/types';
+import { Link } from '@tanstack/react-router';
+import type { QueueAttention, QueueClusterRow, QueueConsumer, QueueConsumerState, QueueHealth, QueuePodRef, QueueRule, QueueStream } from '../api/types';
 import { age, duration, ibytes } from '../lib/format';
+import type { QueueTab } from '../router';
+import { CheckIcon } from './icons';
 import { Badge, type Tone } from './kit';
 
 const HEALTH: Record<QueueHealth, { label: string; tone: Tone; title: string }> = {
@@ -132,3 +135,136 @@ export const RANGE_MS: Record<QueueRange, number> = {
   '30d': 30 * 86400_000,
   '90d': 90 * 86400_000,
 };
+
+// ---------------------------------------------------------------- diagnoses (SPEC §21.5)
+
+const SEV_RANK = { crit: 0, warn: 1, info: 2 } as const;
+const SEV_TONE: Record<QueueAttention['severity'], Tone> = { crit: 'crit', warn: 'warn', info: 'info' };
+
+/** A rule's findings in a few words, for a badge: "2 stuck on acks", "R1". */
+const SHORT: Record<QueueRule, (n: number) => string> = {
+  consumer_stuck: (n) => `${n} stuck on acks`,
+  consumer_lag: (n) => `${n} growing lag`,
+  consumer_inactive: (n) => `${n} inactive`,
+  redelivery_storm: (n) => `${n} redelivery storm${n === 1 ? '' : 's'}`,
+  stream_limit: (n) => `${n} near a limit`,
+  replica_behind: (n) => `${n} lagging replica${n === 1 ? '' : 's'}`,
+  stream_r1: () => 'R1 streams',
+  slow_consumer: (n) => `slow consumers on ${n} server${n === 1 ? '' : 's'}`,
+  server_down: () => 'servers down',
+  route_down: () => 'routes down',
+  server_restart: (n) => `${n} restarted`,
+  storage_high: (n) => `storage high on ${n}`,
+  version_skew: () => 'version skew',
+  collection_failed: () => 'not collected',
+};
+
+/** The findings grouped by rule, worst first: one badge each. */
+export function attentionGroups(items: QueueAttention[], withInfo = true): { rule: QueueRule; severity: QueueAttention['severity']; n: number; text: string; titles: string }[] {
+  const by = new Map<QueueRule, { severity: QueueAttention['severity']; n: number; titles: string[] }>();
+  for (const a of items) {
+    if (!withInfo && a.severity === 'info') continue;
+    const g = by.get(a.rule) ?? { severity: a.severity, n: 0, titles: [] };
+    g.n++;
+    if (SEV_RANK[a.severity] < SEV_RANK[g.severity]) g.severity = a.severity;
+    if (g.titles.length < 5) g.titles.push(a.title);
+    by.set(a.rule, g);
+  }
+  return [...by.entries()]
+    .map(([rule, g]) => ({ rule, severity: g.severity, n: g.n, text: (SHORT[rule] ?? ((x: number) => `${x} ${rule}`))(g.n), titles: g.titles.join('\n') }))
+    .sort((a, b) => SEV_RANK[a.severity] - SEV_RANK[b.severity] || b.n - a.n);
+}
+
+/** The Attention column: a badge per rule, worst first; "—" when there is none. */
+export function AttentionBadges({ items, max = 2, withInfo = false }: { items: QueueAttention[]; max?: number; withInfo?: boolean }) {
+  const groups = attentionGroups(items, withInfo);
+  if (groups.length === 0) return <span className="muted">—</span>;
+  const shown = groups.slice(0, max);
+  const more = groups.slice(max);
+  return (
+    <span className="inline wrap-gap">
+      {shown.map((g) => (
+        <Badge key={g.rule} tone={SEV_TONE[g.severity]} title={g.titles}>
+          {g.text}
+        </Badge>
+      ))}
+      {more.length > 0 && (
+        <span className="muted small" title={more.map((g) => g.text).join(', ')}>
+          +{more.length}
+        </span>
+      )}
+    </span>
+  );
+}
+
+/** Where a finding is about, as the cluster page's search (none for the cluster as a whole). */
+export function attentionSearch(a: QueueAttention): { tab: QueueTab; stream?: string; account?: string; consumer?: string; state?: string } | null {
+  if (a.consumer) return { tab: 'streams', stream: a.stream, account: a.account, consumer: a.consumer };
+  if (a.stream) return { tab: 'streams', stream: a.stream, account: a.account };
+  if (a.rule === 'slow_consumer') return { tab: 'connections', state: 'slow' };
+  return null;
+}
+
+/** Needs attention: one line per finding with its detail and a link to what it is about. */
+export function AttentionList({ clusterId, items, range }: { clusterId: string; items: QueueAttention[]; range?: string }) {
+  const sorted = [...items].sort((a, b) => SEV_RANK[a.severity] - SEV_RANK[b.severity]);
+  return (
+    <div>
+      {sorted.map((a, i) => {
+        const to = attentionSearch(a);
+        return (
+          <div className="ck" key={`${a.rule}/${a.account}/${a.stream}/${a.consumer}/${a.server}/${i}`}>
+            {a.severity === 'crit' ? (
+              <Badge tone="crit" className="ico" title="Critical">
+                !
+              </Badge>
+            ) : (
+              <CheckIcon ok={a.severity === 'info'} warn={a.severity === 'warn'} label={a.severity === 'warn' ? 'Warning' : 'For information'} />
+            )}
+            <div>
+              <div>
+                {to ? (
+                  <Link to="/queues/$id" params={{ id: clusterId }} search={{ ...to, range: range as never }}>
+                    {a.title}
+                  </Link>
+                ) : (
+                  a.title
+                )}
+                {a.alert && a.severity !== 'info' && <span className="muted small"> · alert</span>}
+              </div>
+              {a.detail && <div className="d">{a.detail}</div>}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+const CONSUMER_STATE: Record<QueueConsumerState, { label: string; tone: Tone; title: string }> = {
+  ok: { label: 'OK', tone: 'ok', title: 'No diagnosis.' },
+  stuck: { label: 'Stuck on acks', tone: 'crit', title: 'Ack pending at its max, and no ack for as long.' },
+  redelivery: { label: 'Redelivery storm', tone: 'warn', title: 'Redelivered grows by more than 10 % of the deliveries.' },
+  lag: { label: 'Lag growing', tone: 'warn', title: 'Pending grows and is above the lag alert’s threshold.' },
+  inactive: { label: 'Inactive', tone: 'mute', title: 'Pending messages and no delivery for longer than its inactive threshold, or a day.' },
+  unknown: { label: 'Unknown', tone: 'mute', title: 'Its leader did not answer: its numbers come from a follower and are not judged.' },
+};
+
+export const CONSUMER_STATES = ['ok', 'stuck', 'redelivery', 'lag', 'inactive', 'unknown'] as const satisfies readonly QueueConsumerState[];
+export const consumerStateLabel = (s: QueueConsumerState) => (CONSUMER_STATE[s] ?? CONSUMER_STATE.ok).label;
+
+/** A consumer's state: OK, Stuck on acks, Redelivery storm, Lag growing, Inactive · 2 d. */
+export function ConsumerStateBadge({ c, now }: { c: QueueConsumer; now: number }) {
+  const st = CONSUMER_STATE[c.state] ?? CONSUMER_STATE.ok;
+  const finding = c.attention.find((a) => a.rule !== 'consumer_lag' || c.state === 'lag');
+  let label = st.label;
+  if (c.state === 'inactive') {
+    const last = c.last_delivery ?? c.created;
+    if (last) label += ` · ${age(last, now)}`;
+  }
+  return (
+    <Badge tone={st.tone} title={finding?.detail ?? st.title}>
+      {label}
+    </Badge>
+  );
+}

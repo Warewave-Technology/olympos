@@ -2315,7 +2315,7 @@ paths:
     parameters: [{$ref: "#/components/parameters/id"}]
     get:
       tags: [queues]
-      summary: "A NATS cluster: its servers (one per pod) and the JetStream card. Needs attention (diagnoses) comes with milestone Q4."
+      summary: "A NATS cluster: its servers (one per pod), the JetStream card, and Needs attention (attention: the active findings of the diagnoses, SPEC §21.5)."
       responses:
         "200": {description: NATS cluster, content: {application/json: {schema: {$ref: "#/components/schemas/QueueCluster"}}}}
         "404": {description: "Not found, gone, or its cluster is outside the caller's scope"}
@@ -2362,6 +2362,7 @@ paths:
         - {name: account, in: query, schema: {type: string}}
         - {name: stream, in: query, schema: {type: string}}
         - {name: kind, in: query, schema: {type: string, enum: [pull, push]}}
+        - {name: state, in: query, schema: {type: string, enum: [ok, stuck, redelivery, lag, inactive, unknown]}, description: The consumer's state from the diagnoses}
       responses:
         "200":
           description: Consumers
@@ -2386,7 +2387,7 @@ paths:
         - {name: q, in: query, schema: {type: string, maxLength: 200}, description: "Matches client name, IP, and the pod and workload of the IP"}
         - {name: account, in: query, schema: {type: string}}
         - {name: server, in: query, schema: {type: string}, description: The NATS server's name or pod}
-        - {name: state, in: query, schema: {type: string, enum: [any, pending, unnamed]}, description: "pending: pending bytes above 0; unnamed: no client name"}
+        - {name: state, in: query, schema: {type: string, enum: [any, pending, unnamed, slow]}, description: "pending: pending bytes above 0; unnamed: no client name; slow: the connections the servers recently closed as slow consumers (read from /connz?state=closed on a server that counts slow consumers; without an account), instead of the open ones"}
         - {name: sort, in: query, schema: {type: string, enum: [name, ip, pod, account, server, subscriptions, pending_bytes, in_msgs, out_msgs], default: pending_bytes}}
         - {name: order, in: query, schema: {type: string, enum: [asc, desc], default: desc}}
         - {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}
@@ -2456,6 +2457,129 @@ paths:
         "200": {description: Series, content: {application/json: {schema: {$ref: "#/components/schemas/QueueHistory"}}}}
         "404": {description: "No such server, stream or consumer, or outside the caller's scope"}
         "422": {description: "Invalid kind or range (from after to, or older than the hourly retention)", content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
+  /queues/clusters/{id}/alerts:
+    parameters: [{$ref: "#/components/parameters/id"}]
+    get:
+      tags: [queues]
+      summary: >-
+        The cluster's Alerts tab (SPEC §21.5): the firing alerts, the last 50 resolved ones, and each alert's setting on
+        this cluster (the default, or this cluster's override). Read (viewer and up), scoped by cluster labels; can_edit
+        says whether the caller may change the overrides (operator on the cluster).
+      responses:
+        "200":
+          description: Alerts
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  open: {type: array, items: {$ref: "#/components/schemas/QueueAlert"}}
+                  recent: {type: array, items: {$ref: "#/components/schemas/QueueAlert"}}
+                  rules: {type: array, items: {$ref: "#/components/schemas/QueueClusterAlertRule"}}
+                  can_edit: {type: boolean}
+        "404": {description: Not found, or outside the caller's scope}
+  /queues/clusters/{id}/alerts/{alert}:
+    parameters:
+      - {$ref: "#/components/parameters/id"}
+      - {$ref: "#/components/parameters/queueAlert"}
+    put:
+      tags: [queues]
+      summary: >-
+        Override an alert on this cluster: on or off, its thresholds (missing ones take their defaults), and a channel
+        of its own (channel_id; null: the event's routes). Operator on the cluster. Applies from the next collection: a
+        firing alert turned off resolves then, with its resolved message. Recorded in the activity log
+        (queue.alert_override.set).
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/QueueAlertInput"}}}
+      responses:
+        "200":
+          description: The cluster's alert settings
+          content: {application/json: {schema: {type: object, properties: {rules: {type: array, items: {$ref: "#/components/schemas/QueueClusterAlertRule"}}}}}}
+        "403": {description: Not an operator on the cluster}
+        "404": {description: "No such cluster or alert, or outside the caller's scope"}
+        "422": {description: "Invalid: enabled missing, a threshold unknown or out of its bounds, channel_ids given, or an unknown channel", content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
+    delete:
+      tags: [queues]
+      summary: Remove the cluster's override of an alert (the default applies again). Operator on the cluster; recorded as queue.alert_override.removed.
+      responses:
+        "200":
+          description: The cluster's alert settings
+          content: {application/json: {schema: {type: object, properties: {rules: {type: array, items: {$ref: "#/components/schemas/QueueClusterAlertRule"}}}}}}
+        "403": {description: Not an operator on the cluster}
+        "404": {description: "No such cluster or alert, or outside the caller's scope"}
+  /queues/alert-settings:
+    get:
+      tags: [queues]
+      summary: >-
+        Settings › Queues, default alerts: each alert with its thresholds, whether it is on, and the channels its event
+        is routed to (and those of its resolved event). Read by every role; can_edit says whether the caller may change
+        them (operator with scope all). No route exists until an operator picks channels.
+      responses:
+        "200":
+          description: Default alerts
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  alerts: {type: array, items: {$ref: "#/components/schemas/QueueAlertSetting"}}
+                  can_edit: {type: boolean}
+  /queues/alert-settings/{alert}:
+    parameters: [{$ref: "#/components/parameters/queueAlert"}]
+    put:
+      tags: [queues]
+      summary: >-
+        Change a default alert: on or off, its thresholds, and its channels (channel_ids). The channels replace the
+        notification routes of the alert's event and of its resolved event both, so a resolution goes where its alert
+        went. Operator with scope all (routes are global). Recorded in the activity log (queue.alert_default.updated).
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/QueueAlertInput"}}}
+      responses:
+        "200":
+          description: Default alerts
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  alerts: {type: array, items: {$ref: "#/components/schemas/QueueAlertSetting"}}
+                  can_edit: {type: boolean}
+        "403": {description: Not an operator with scope all}
+        "404": {description: No such alert}
+        "422": {description: "Invalid: enabled missing, a threshold unknown or out of its bounds, channel_id given, or an unknown channel", content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
+  /queues/collection:
+    get:
+      tags: [queues]
+      summary: >-
+        Settings › Queues, collection: the collection interval and the retentions in force, and their defaults (the
+        server's queues.interval, queues.sampleRetention and queues.hourlyRetention). Read by every role; can_edit for
+        admin with scope all.
+      responses:
+        "200": {description: Collection settings, content: {application/json: {schema: {$ref: "#/components/schemas/QueueCollection"}}}}
+    put:
+      tags: [queues]
+      summary: >-
+        Change the collection interval (15 – 300 s) and the retentions (full detail 1 – 30 days; hourly values at least
+        as long, at most 400 days). Admin with scope all. The collector and the maintenance loop read them within
+        seconds; a shorter retention drops the older samples at the next maintenance (every 10 minutes), after they are
+        rolled up. Recorded in the activity log (queue.collection.updated).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [interval_seconds, sample_retention_days, hourly_retention_days]
+              properties:
+                interval_seconds: {type: integer, minimum: 15, maximum: 300}
+                sample_retention_days: {type: integer, minimum: 1, maximum: 30}
+                hourly_retention_days: {type: integer, maximum: 400, description: At least sample_retention_days}
+      responses:
+        "200": {description: Collection settings, content: {application/json: {schema: {$ref: "#/components/schemas/QueueCollection"}}}}
+        "403": {description: Not an admin with scope all}
+        "422": {description: Out of bounds, content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
   /queues/clusters/{id}/subject-lookup:
     parameters: [{$ref: "#/components/parameters/id"}]
     post:
@@ -2482,6 +2606,7 @@ paths:
 components:
   parameters:
     id: {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    queueAlert: {name: alert, in: path, required: true, schema: {$ref: "#/components/schemas/QueueAlertName"}}
 
   schemas:
     Role: {type: string, enum: [viewer, operator, vault-maker, vault-approver, admin, synthetic-editor, security-admin, report-admin]}
@@ -4520,12 +4645,16 @@ components:
     QueueHealth: {type: string, enum: [healthy, degraded, down, unknown], description: "unknown: not collected yet, not read (a refused monitor port), or the agent is offline"}
     QueueAttention:
       type: object
-      description: A diagnosis (docs/design/queues-nats.md › Diagnoses). Names and numbers only. The rules come in milestone Q4; until then every list is empty.
+      description: >-
+        An active finding of the diagnoses (docs/design/queues-nats.md › Diagnoses, SPEC §21.5): one line with names and
+        numbers, worked out after each collection. At most 100 per rule and cluster.
       properties:
         rule:
           type: string
-          enum: [consumer_stuck, consumer_lag, consumer_inactive, redelivery_storm, stream_limit, replica_behind, slow_consumer, server_down, route_down, storage_high, version_skew, server_restarted]
+          description: "stream_r1: the streams with one replica on a cluster of several servers (once per cluster); server_restart: a server that restarted within a day"
+          enum: [consumer_stuck, consumer_lag, consumer_inactive, redelivery_storm, stream_limit, replica_behind, stream_r1, slow_consumer, server_down, route_down, server_restart, storage_high, version_skew, collection_failed]
         severity: {type: string, enum: [crit, warn, info]}
+        alert: {type: string, description: "The alert the finding raises when the alert is on (empty: none)"}
         title: {type: string}
         detail: {type: string}
         account: {type: string}
@@ -4533,6 +4662,98 @@ components:
         consumer: {type: string}
         server: {type: string}
         since: {type: string, format: date-time}
+    QueueAlertName:
+      type: string
+      enum: [consumer_lag, consumer_stuck, stream_limit, slow_consumer, server_down, route_down, replica_behind, storage_high, collection_failed]
+      description: "The alert's event is queue.<alert>, its resolved event queue.<alert>_resolved (SPEC §14)"
+    QueueAlertParamSpec:
+      type: object
+      properties:
+        key: {type: string, enum: [minutes, pending, percent, attempts]}
+        label: {type: string}
+        unit: {type: string}
+        min: {type: number}
+        max: {type: number}
+        default: {type: number}
+    QueueAlertDef:
+      type: object
+      properties:
+        alert: {$ref: "#/components/schemas/QueueAlertName"}
+        label: {type: string}
+        when: {type: string, description: "The condition, with {key} where a threshold goes"}
+        params: {type: array, items: {$ref: "#/components/schemas/QueueAlertParamSpec"}}
+        rule: {type: string, description: The diagnosis whose active findings raise it}
+    QueueAlertSetting:
+      allOf:
+        - {$ref: "#/components/schemas/QueueAlertDef"}
+        - type: object
+          properties:
+            event: {type: string}
+            resolved_event: {type: string}
+            enabled: {type: boolean}
+            values: {type: object, additionalProperties: {type: number}, description: The thresholds in force}
+            defaults: {type: object, additionalProperties: {type: number}, description: The built-in thresholds}
+            when_text: {type: string, description: The condition with the thresholds in force}
+            channel_ids: {type: array, items: {type: string, format: uuid}, description: Channels the event is routed to}
+            resolved_channel_ids: {type: array, items: {type: string, format: uuid}, description: "Channels the resolved event is routed to (the same unless changed in Settings › Notifications)"}
+    QueueClusterAlertRule:
+      allOf:
+        - {$ref: "#/components/schemas/QueueAlertDef"}
+        - type: object
+          properties:
+            event: {type: string}
+            enabled: {type: boolean}
+            values: {type: object, additionalProperties: {type: number}}
+            when_text: {type: string}
+            overridden: {type: boolean}
+            channel_id: {type: [string, "null"], format: uuid, description: "The override's channel; null: the event's routes"}
+            default:
+              type: object
+              properties:
+                enabled: {type: boolean}
+                values: {type: object, additionalProperties: {type: number}}
+                when_text: {type: string}
+    QueueAlertInput:
+      type: object
+      required: [enabled]
+      properties:
+        enabled: {type: boolean}
+        params: {type: object, additionalProperties: {type: number}, description: "Thresholds by key (missing ones take their defaults); whole numbers, but for percent"}
+        channel_ids: {type: array, items: {type: string, format: uuid}, description: "Defaults only: the channels of the alert and its resolved event"}
+        channel_id: {type: [string, "null"], format: uuid, description: "Overrides only: a channel of the cluster's own; null for the event's routes"}
+    QueueAlert:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        alert: {$ref: "#/components/schemas/QueueAlertName"}
+        label: {type: string}
+        key: {type: string, description: "What it is about: account/stream/consumer, account/stream, a pod, or empty for the cluster"}
+        state: {type: string, enum: [firing, resolved]}
+        severity: {type: string, enum: [crit, warn, info]}
+        title: {type: string}
+        detail: {type: string}
+        object: {type: string}
+        account: {type: string}
+        stream: {type: string}
+        consumer: {type: string}
+        server: {type: string}
+        resolution: {type: string, enum: ["", cleared, turned_off, not_monitored]}
+        opened_at: {type: string, format: date-time}
+        resolved_at: {type: [string, "null"], format: date-time}
+    QueueCollection:
+      type: object
+      properties:
+        interval_seconds: {type: integer}
+        sample_retention_days: {type: integer}
+        hourly_retention_days: {type: integer}
+        set: {type: boolean, description: "An admin set them; false: the server's defaults"}
+        defaults:
+          type: object
+          properties:
+            interval_seconds: {type: integer}
+            sample_retention_days: {type: integer}
+            hourly_retention_days: {type: integer}
+        can_edit: {type: boolean}
     QueueSummary:
       type: object
       properties:
@@ -4546,6 +4767,9 @@ components:
         slow_consumers_1h: {type: integer}
         msgs_in_per_s: {type: [number, "null"], description: "Over the last two samples; null before there are two"}
         msgs_out_per_s: {type: [number, "null"]}
+        consumers_lag_growing: {type: integer, description: Consumers whose lag grows or that are stuck on acks}
+        open_alerts: {type: integer, description: Firing alerts}
+        open_alert_first: {type: string, description: The newest firing alert's title}
     QueueClusterRow:
       type: object
       properties:
@@ -4573,6 +4797,7 @@ components:
         js_storage_max_pct: {type: [number, "null"], description: The highest JetStream store use of a server, in percent}
         js_storage_max_server: {type: string}
         attention: {type: array, items: {$ref: "#/components/schemas/QueueAttention"}}
+        open_alerts: {type: integer, description: Firing alerts of the cluster}
         slow_consumers_1h: {type: integer, description: Increase of the servers' slow consumer counters in the last hour}
         msgs_in_per_s: {type: [number, "null"]}
         msgs_out_per_s: {type: [number, "null"]}
@@ -4698,6 +4923,8 @@ components:
         replicas: {type: integer}
         created: {type: [string, "null"], format: date-time}
         inactive_threshold_seconds: {type: integer}
+        state: {type: string, enum: [ok, stuck, redelivery, lag, inactive, unknown], description: "From the active findings, the first of stuck (on acks), redelivery (storm), lag (growing), inactive; unknown when its numbers are not from its leader"}
+        attention: {type: array, items: {$ref: "#/components/schemas/QueueAttention"}}
     QueueStreamDetail:
       allOf:
         - {$ref: "#/components/schemas/QueueStream"}
@@ -4758,6 +4985,9 @@ components:
         start: {type: [string, "null"], format: date-time}
         last_activity: {type: [string, "null"], format: date-time}
         rtt: {type: string}
+        state: {type: string, enum: [open, closed], description: "closed: a connection the server closed as a slow consumer (state=slow); its account is empty"}
+        reason: {type: string, description: "closed: the server's reason, Slow Consumer (Pending Bytes) or (Write Deadline)"}
+        closed_at: {type: [string, "null"], format: date-time}
     QueueConnectionPage:
       type: object
       properties:

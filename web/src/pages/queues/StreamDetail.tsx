@@ -4,7 +4,7 @@ import { useMemo } from 'react';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../../api/client';
-import type { QueueCluster, QueueConsumer, QueueHistory, QueueStreamDetail } from '../../api/types';
+import type { QueueAttention, QueueCluster, QueueConsumer, QueueHistory, QueueStreamDetail } from '../../api/types';
 import { age, dateTime, ibytes } from '../../lib/format';
 import { queueClusterRoute } from '../../router';
 import { DataTable } from '../../ui/DataTable';
@@ -53,6 +53,7 @@ export function StreamDetail({ c, account, name, range }: { c: QueueCluster; acc
         <ErrorState what={`stream ${name}`} error={q.error} onRetry={() => void q.refetch()} />
       ) : (
         <>
+          <Diagnoses items={s!.attention.filter((a) => !a.consumer)} />
           <HistoryCard c={c} s={s!} consumer={chosen} range={range} now={now} />
           <section className="card pad">
             <h2 className="section-title inline wrap-gap">
@@ -233,11 +234,26 @@ function HistoryCard({ c, s, consumer, range, now }: { c: QueueCluster; s: Queue
         />
       )}
       {consumer && <ConsumerFacts x={consumer} now={now} hourly={h.data?.resolution === 'hourly'} />}
+      {consumer && <Diagnoses items={consumer.attention} />}
     </section>
   );
 }
 
-/** What the numbers say now, without a diagnosis (the rules come later). */
+/** The findings of the diagnoses about the stream or the charted consumer, one note each. */
+function Diagnoses({ items }: { items: QueueAttention[] }) {
+  if (items.length === 0) return null;
+  return (
+    <>
+      {items.map((a) => (
+        <p key={`${a.rule}/${a.consumer ?? ''}`} className={`note${a.severity === 'crit' ? ' crit' : a.severity === 'warn' ? ' warn' : ''}`} role="status" style={{ marginBottom: 0 }}>
+          <b>{a.title}.</b> {a.detail}
+        </p>
+      ))}
+    </>
+  );
+}
+
+/** What the numbers say now, then what the diagnoses conclude from them. */
 function ConsumerFacts({ x, now, hourly }: { x: QueueConsumer; now: number; hourly: boolean }) {
   const parts = [
     `Ack pending ${count(x.ack_pending)}${x.max_ack_pending ? ` of max ${count(x.max_ack_pending)}${x.max_ack_pending && x.ack_pending >= x.max_ack_pending ? ' (at the max: NATS sends nothing new until some are acked or time out)' : ''}` : ''}`,

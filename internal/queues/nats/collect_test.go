@@ -119,6 +119,12 @@ func TestCollectCluster211(t *testing.T) {
 	if s.Nodes[0].SlowConsumers != 2 {
 		t.Fatalf("n1 slow consumers %d", s.Nodes[0].SlowConsumers)
 	}
+	// The connections n1 closed as slow consumers (only n1 counts any):
+	// the slow-reader, with NATS's reason; other closed ones are left out.
+	if len(s.SlowClients) != 1 || s.SlowClients[0].Node != "n1" || s.SlowClients[0].Name != "slow-reader" ||
+		s.SlowClients[0].Reason != "Slow Consumer (Pending Bytes)" || s.SlowClients[0].Stop == nil || s.SlowClients[0].PendingBytes == 0 {
+		t.Fatalf("slow clients %+v", s.SlowClients)
+	}
 
 	// Every stream, each from its leader.
 	var names []string
@@ -206,6 +212,11 @@ func TestCollectCluster211(t *testing.T) {
 	for _, pod := range want3 {
 		if !slices.Contains(m.requests, pod+" "+jszFull) {
 			t.Fatalf("%s: /jsz not read; requests %v", pod, m.requests)
+		}
+		// Closed connections only from the server that counts slow
+		// consumers.
+		if slices.Contains(m.requests, pod+" "+connzClosed) != (pod == "n1") {
+			t.Fatalf("%s: closed connections; requests %v", pod, m.requests)
 		}
 	}
 }

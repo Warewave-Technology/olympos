@@ -2300,12 +2300,121 @@ export interface QueueWorkload {
 // ---------------------------------------------------------------- Queues (v0.9, SPEC §21, docs/openapi.yaml › Queue*)
 export type QueueHealth = 'healthy' | 'degraded' | 'down' | 'unknown';
 
-/** A diagnosis; the rules come in a later milestone, until then every list is empty. */
+/** An active finding of the diagnoses (SPEC §21.5): one line with names and numbers. */
+export type QueueRule =
+  | 'consumer_stuck'
+  | 'consumer_lag'
+  | 'consumer_inactive'
+  | 'redelivery_storm'
+  | 'stream_limit'
+  | 'replica_behind'
+  | 'stream_r1'
+  | 'slow_consumer'
+  | 'server_down'
+  | 'route_down'
+  | 'server_restart'
+  | 'storage_high'
+  | 'version_skew'
+  | 'collection_failed';
+
 export interface QueueAttention {
-  rule: string;
+  rule: QueueRule;
   severity: 'crit' | 'warn' | 'info';
+  /** The alert the finding raises when the alert is on; absent for none. */
+  alert?: QueueAlertName;
   title: string;
   detail?: string;
+  account?: string;
+  stream?: string;
+  consumer?: string;
+  server?: string;
+  since?: string;
+}
+
+export type QueueAlertName =
+  | 'consumer_lag'
+  | 'consumer_stuck'
+  | 'stream_limit'
+  | 'slow_consumer'
+  | 'server_down'
+  | 'route_down'
+  | 'replica_behind'
+  | 'storage_high'
+  | 'collection_failed';
+
+export interface QueueAlertParamSpec {
+  key: 'minutes' | 'pending' | 'percent' | 'attempts';
+  label: string;
+  unit: string;
+  min: number;
+  max: number;
+  default: number;
+}
+
+export interface QueueAlertDef {
+  alert: QueueAlertName;
+  label: string;
+  when: string;
+  params: QueueAlertParamSpec[];
+  rule: QueueRule;
+}
+
+/** Settings › Queues: a default alert. */
+export interface QueueAlertSetting extends QueueAlertDef {
+  event: string;
+  resolved_event: string;
+  enabled: boolean;
+  values: Record<string, number>;
+  defaults: Record<string, number>;
+  when_text: string;
+  channel_ids: string[];
+  resolved_channel_ids: string[];
+}
+
+/** A cluster's Alerts tab: an alert's setting on the cluster. */
+export interface QueueClusterAlertRule extends QueueAlertDef {
+  event: string;
+  enabled: boolean;
+  values: Record<string, number>;
+  when_text: string;
+  overridden: boolean;
+  channel_id: string | null;
+  default: { enabled: boolean; values: Record<string, number>; when_text: string };
+}
+
+export interface QueueAlert {
+  id: string;
+  alert: QueueAlertName;
+  label: string;
+  key: string;
+  state: 'firing' | 'resolved';
+  severity: 'crit' | 'warn' | 'info';
+  title: string;
+  detail: string;
+  object: string;
+  account: string;
+  stream: string;
+  consumer: string;
+  server: string;
+  resolution: '' | 'cleared' | 'turned_off' | 'not_monitored';
+  opened_at: string;
+  resolved_at: string | null;
+}
+
+export interface QueueClusterAlerts {
+  open: QueueAlert[];
+  recent: QueueAlert[];
+  rules: QueueClusterAlertRule[];
+  can_edit: boolean;
+}
+
+export interface QueueCollection {
+  interval_seconds: number;
+  sample_retention_days: number;
+  hourly_retention_days: number;
+  set: boolean;
+  defaults: { interval_seconds: number; sample_retention_days: number; hourly_retention_days: number };
+  can_edit: boolean;
 }
 
 export interface QueueClusterRow {
@@ -2333,6 +2442,7 @@ export interface QueueClusterRow {
   js_storage_max_pct: number | null;
   js_storage_max_server?: string;
   attention: QueueAttention[];
+  open_alerts: number;
   slow_consumers_1h: number;
   msgs_in_per_s: number | null;
   msgs_out_per_s: number | null;
@@ -2357,6 +2467,9 @@ export interface QueueSummary {
   slow_consumers_1h: number;
   msgs_in_per_s: number | null;
   msgs_out_per_s: number | null;
+  consumers_lag_growing: number;
+  open_alerts: number;
+  open_alert_first?: string;
 }
 
 export interface QueueClusterList {
@@ -2468,7 +2581,12 @@ export interface QueueConsumer {
   replicas: number;
   created: string | null;
   inactive_threshold_seconds: number;
+  state: QueueConsumerState;
+  attention: QueueAttention[];
 }
+
+/** A consumer's state from the diagnoses; unknown when its numbers are not from its leader. */
+export type QueueConsumerState = 'ok' | 'stuck' | 'redelivery' | 'lag' | 'inactive' | 'unknown';
 
 export interface QueuePeer {
   name: string;
@@ -2515,6 +2633,10 @@ export interface QueueConnection {
   start: string | null;
   last_activity: string | null;
   rtt: string;
+  /** closed: a connection the server closed as a slow consumer (the slow filter). */
+  state: 'open' | 'closed';
+  reason?: string;
+  closed_at?: string | null;
 }
 
 export interface QueueConnectionPage {

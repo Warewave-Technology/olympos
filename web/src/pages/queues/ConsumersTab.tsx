@@ -8,11 +8,14 @@ import type { ItemList, QueueCluster, QueueConsumer } from '../../api/types';
 import { queueClusterRoute } from '../../router';
 import { DataTable, type Column } from '../../ui/DataTable';
 import { Badge, EmptyState, useNow } from '../../ui/kit';
-import { clientsOrWaiting, consumerType, count, since } from '../../ui/queues';
+import { clientsOrWaiting, CONSUMER_STATES, ConsumerStateBadge, consumerStateLabel, consumerType, count, since } from '../../ui/queues';
 import { Select } from '../../ui/Select';
 import { useSetSearch, useTableUrlState } from '../../ui/tableState';
 import { UrlFilterInput } from '../vaults/KeysTable';
 import { queueClusterKey } from './QueueClusterPage';
+
+/** Worst first when sorted down: stuck, redelivery storm, lag, inactive, unknown, OK. */
+const STATE_RANK: Record<QueueConsumer['state'], number> = { stuck: 5, redelivery: 4, lag: 3, inactive: 2, unknown: 1, ok: 0 };
 
 /** The consumer columns of the stream page and of the Consumers tab. */
 export function consumerColumns(now: number, withStream: boolean): Column<QueueConsumer>[] {
@@ -72,6 +75,14 @@ export function consumerColumns(now: number, withStream: boolean): Column<QueueC
         </span>
       ),
     },
+    {
+      id: 'state',
+      header: 'State',
+      defaultDir: 'desc',
+      sortValue: (c) => STATE_RANK[c.state] ?? 0,
+      searchText: (c) => consumerStateLabel(c.state),
+      cell: (c) => <ConsumerStateBadge c={c} now={now} />,
+    },
   ];
 }
 
@@ -88,10 +99,14 @@ export function ConsumersTab({ c }: { c: QueueCluster }) {
   const streams = useMemo(() => [...new Set((rows ?? []).map((x) => x.stream))].sort(), [rows]);
   const accounts = useMemo(() => [...new Set((rows ?? []).map((x) => x.account))].sort(), [rows]);
   const kind = search.kind === 'pull' || search.kind === 'push' ? search.kind : undefined;
-  const filtering = !!(search.account || search.stream || kind);
+  const state = CONSUMER_STATES.find((s) => s === search.state);
+  const filtering = !!(search.account || search.stream || kind || state);
   const rowFilter = useMemo(
-    () => (filtering ? (x: QueueConsumer) => (!search.account || x.account === search.account) && (!search.stream || x.stream === search.stream) && (!kind || x.kind === kind) : undefined),
-    [filtering, search.account, search.stream, kind],
+    () =>
+      filtering
+        ? (x: QueueConsumer) => (!search.account || x.account === search.account) && (!search.stream || x.stream === search.stream) && (!kind || x.kind === kind) && (!state || x.state === state)
+        : undefined,
+    [filtering, search.account, search.stream, kind, state],
   );
   return (
     <section className="card">
@@ -115,6 +130,16 @@ export function ConsumersTab({ c }: { c: QueueCluster }) {
           ]}
           onChange={(v) => set({ kind: v || undefined, page: undefined })}
         />
+        <Select
+          size="sm"
+          inline
+          prefix="State"
+          aria-label="State"
+          className={state ? 'act' : undefined}
+          value={state ?? ''}
+          options={[{ value: '', label: 'any' }, ...CONSUMER_STATES.map((s) => ({ value: s, label: consumerStateLabel(s) }))]}
+          onChange={(v) => set({ state: v || undefined, page: undefined })}
+        />
       </div>
       <DataTable
         label="Consumers"
@@ -133,7 +158,7 @@ export function ConsumersTab({ c }: { c: QueueCluster }) {
         onPageChange={t.setPage}
         size={t.size}
         onSizeChange={t.setSize}
-        resetKey={`${search.account}|${search.stream}|${kind}`}
+        resetKey={`${search.account}|${search.stream}|${kind}|${state}`}
         onRowClick={(x) => void navigate({ search: (p) => ({ tab: 'streams', range: p.range, stream: x.stream, account: x.account, consumer: x.name }) })}
         rowLabel={(x) => `Open ${x.name} on stream ${x.stream}`}
         empty={<EmptyState title="No consumers">No stream of this cluster has a consumer.</EmptyState>}
