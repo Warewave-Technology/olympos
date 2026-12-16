@@ -1,0 +1,38 @@
+# Docker Hub images that CI pulls, mirrored to ghcr.io/warewave-technology/mirror
+# by scripts/mirror-images.sh (.github/workflows/mirror.yml, daily and on
+# changes). See docs/development.md › The CI image mirror.
+#
+# One image reference per line, as Docker Hub knows it: "postgres:16-alpine",
+# "clickhouse/clickhouse-server:24.8", or by digest, "repo@sha256:<64 hex>".
+# A tag is a floating entry: the mirror follows upstream on every run. A
+# digest is a pinned entry: copied once, to the tag pin-<first 12 hex>.
+#
+# The script adds two lists of its own at run time, so that a change there
+# needs no change here:
+#   - the Docker Hub base images of deploy/docker/*.Dockerfile (FROM lines),
+#     floating, so Dependabot's tag bumps are followed;
+#   - the digests of internal/restorerunner/runner_images.env and of
+#     captureImages in internal/backup/engines/clickhouse/backupmeta_capture_test.go,
+#     pinned.
+
+# The PostgreSQL service container of ci.yml (go-test, go-release) and
+# internal/backup/engines/postgres/postgres_test.go.
+postgres:16-alpine
+# internal/backup/engines/postgres/restore_dev_test.go.
+postgres:17-alpine
+
+# BuildKit, as docker/setup-buildx-action runs it: buildx's own default image
+# (driver/bkimage.DefaultImage), which the workflows name through the mirror.
+moby/buildkit:buildx-stable-1
+# QEMU for the multi-arch release build: docker/setup-qemu-action's default.
+tonistiigi/binfmt:latest
+
+# The Docker-backed Go tests that run an image by tag.
+# internal/backup/engines/clickhouse/integration_test.go (chImage).
+clickhouse/clickhouse-server:24.8
+# internal/vaults/e2e_test.go.
+hashicorp/vault:1.18
+openbao/openbao:latest
+# internal/backup/engines/vault/restore_integration_test.go.
+hashicorp/vault:1.20
+openbao/openbao:2.4.1

@@ -178,6 +178,46 @@ CI labels such pull requests `security-model`. Such a release:
 A file that should be on the list goes into `scripts/security-model-paths.sh` (and its test,
 `scripts/test-security-model-paths.sh`, which CI runs).
 
+## The CI image mirror
+
+The Docker Hub images that the workflows pull are copied to our own registry,
+`ghcr.io/warewave-technology/mirror/<Docker Hub path>`, where an official image gets `library/`:
+`postgres:16-alpine` is `ghcr.io/warewave-technology/mirror/library/postgres:16-alpine`. On 2026-12-16 CI failed
+twice before any of our steps ran: the runners' own Docker Hub access answered "incorrect username or password",
+then "too many failed login attempts", while pulling `postgres:16-alpine` and `moby/buildkit`. Our workflows never
+log in to Docker Hub, so nothing on our side could fix it. A mirror moves that failure into one job that can
+retry, while CI keeps pulling what the mirror already holds.
+
+What is mirrored (`scripts/mirror-images.sh list` prints each entry as `upstream -> mirror`):
+
+- `deploy/mirror/images.txt`: the PostgreSQL service container, BuildKit and QEMU of the image builds, and every
+  image that a Docker-backed Go test runs by tag.
+- The Docker Hub bases in the `FROM` lines of `deploy/docker/*.Dockerfile`, read when the script runs, so
+  Dependabot's tag bumps need no change to the list. gcr.io's distroless images are not mirrored.
+- The digests of `internal/restorerunner/runner_images.env` and of `captureImages` in
+  `internal/backup/engines/clickhouse/backupmeta_capture_test.go`, also read when the script runs.
+
+A tag follows upstream: every run compares the upstream digest with the mirror's and copies the tag again when it
+moved, so a mirrored tag means what it means on Docker Hub, a day late at most. A digest is copied once, to the
+tag `pin-<first 12 hex of the digest>`. Copies keep the digest (`cosign copy`, then a check with
+`docker buildx imagetools inspect`), so a reference by digest works unchanged against the mirror.
+
+`.github/workflows/mirror.yml` runs `scripts/mirror-images.sh mirror` daily, by hand (`workflow_dispatch`), and on
+`main` when the list, the script, the workflow, the Dockerfiles or the pinned digests change. Each copy is tried
+three times; the job ends with a summary and fails when a copy failed. `scripts/mirror-images.sh check` tells
+whether every entry is in the mirror (a pinned entry: with its digest). `MIRROR=<registry>/<path>` points either at
+another mirror root.
+
+To add an image, add its Docker Hub reference to `deploy/mirror/images.txt`, with a comment that names who pulls
+it. The pull request that starts using the image must merge after the mirror has it: merge the list change first,
+and check that the mirror run on `main` copied it.
+
+**The packages must be public.** A package that the workflow creates on ghcr.io is private at first. Open it under
+the organization's Packages (`mirror/<path>`), *Package settings* › *Change visibility* › *Public*, once per new
+image. `scripts/mirror-images.sh check` with a Docker config that holds no login shows whether everyone can pull
+it: point `DOCKER_CONFIG` at an empty directory (on Docker Desktop, with a `config.json` whose
+`cliPluginsExtraDirs` names `~/.docker/cli-plugins`, so that buildx is found).
+
 ## Lab
 
 Kind runs on OrbStack's Docker. **Never touch other kube contexts**: e2e uses its own kubeconfig
