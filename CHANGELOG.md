@@ -16,6 +16,13 @@ All notable changes to this project are documented here. The format follows
   Backups, Restore tests, Vaults (index, vault, secret), Approvals (list and request), Audit, Security (every
   tab, a Kyverno policy, a namespace's NetworkPolicies, runtime incidents and sensors), Monitoring (overview and
   scenario), Reports, the Activity log and Settings › Clusters & agents.
+- Queues, first part (#245, `docs/design/queues-nats.md`): the agent finds NATS. A StatefulSet or Deployment
+  annotated `olympos.io/queue: nats` is listed as *Monitored* in the new **Settings › Queues**, and one that runs
+  a `nats` image with a monitoring port but no annotation as *Not monitored*, with **Show annotation**. The agent
+  can read a monitored pod's NATS monitoring port through a new read-only tunnel: `GET` on ten paths with
+  listed parameters only, never `auth`, never ports 4222, 6222 or 7422 (`docs/security-model.md`). Nothing is
+  collected yet; the Queues pages follow. `docs/install.md` has the annotation and a NetworkPolicy for the
+  monitoring port.
 
 ### Changed
 - Pages no longer re-read their data every 30 s on their own (Dashboard, Approvals, Backups runs and the Olympos

@@ -455,6 +455,73 @@ probe*. `probe.networkPolicy.egressCIDRs` restricts its egress at the network le
 Annotate Services to be discovered (`olympos.io/backup`, `olympos.io/vault`, `olympos.io/port`,
 `olympos.io/tls-server-name`, see SPEC §5).
 
+### NATS for Queues
+
+Queues (v0.9, SPEC §21) reads NATS's HTTP monitoring port, through the agent, from every pod of a
+StatefulSet or Deployment annotated `olympos.io/queue: nats`. The annotation goes on the **workload**, not
+on a Service and not on the pod template. For a NATS cluster installed from raw manifests:
+
+```yaml
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: nats
+  namespace: messaging
+  annotations:
+    olympos.io/queue: nats
+    olympos.io/queue-monitor-port: "8222"   # optional, default 8222
+    olympos.io/queue-name: orders-bus      # optional, the name shown in Olympos
+spec:
+  serviceName: nats
+  replicas: 3
+  selector: {matchLabels: {app: nats}}
+  template:
+    metadata: {labels: {app: nats}}
+    spec:
+      containers:
+        - name: nats
+          image: nats:2.11
+          args: ["--config", "/etc/nats/nats.conf"]   # with http_port: 8222 (or -m 8222)
+          ports:
+            - {name: client, containerPort: 4222}
+            - {name: cluster, containerPort: 6222}
+            - {name: monitor, containerPort: 8222}
+```
+
+Or on a running workload: `kubectl -n messaging annotate statefulset nats olympos.io/queue=nats`. The agent
+picks it up within a minute and *Settings › Queues* lists it as *Monitored*. A workload that runs an image
+named `nats` and declares a port named `monitor` or numbered 8222, but carries no annotation, is listed as
+*Not monitored* with the annotation to add; Olympos never reads it.
+
+- **No authentication, by design.** NATS serves its monitoring port without authentication and read-only.
+  Olympos reads it only from inside the cluster, through the agent, and never exposes it. It never connects
+  to NATS as a client (4222), route (6222), leafnode (7422) or gateway, holds no NATS credential, and never
+  asks for `auth=true`. The agent forwards only `GET` on ten monitoring paths with listed parameters
+  ([security model](security-model.md#queues-the-nats-monitoring-port-v09)). Ports 4222, 6222 and 7422 are
+  refused even when the annotation names one.
+- **Not supported in v0.9:** `http_base_path`, a monitoring port served over HTTPS only, and NATS pods on the
+  host network.
+- **NetworkPolicy.** If the NATS pods restrict ingress, allow the agent's namespace to the monitoring port, and
+  to nothing else: never 4222, 6222 or 7422. Policies add up, so this one can sit next to the policies that
+  let your clients in:
+
+  ```yaml
+  apiVersion: networking.k8s.io/v1
+  kind: NetworkPolicy
+  metadata: {name: nats-monitor-from-olympos, namespace: messaging}
+  spec:
+    podSelector: {matchLabels: {app: nats}}
+    policyTypes: [Ingress]
+    ingress:
+      - from:
+          - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: olympos-system}}
+            podSelector: {matchLabels: {app.kubernetes.io/name: olympos-agent}}
+        ports:
+          - {protocol: TCP, port: 8222}
+  ```
+
+  The agent itself needs no change: its RBAC already reads pods, Deployments and StatefulSets.
+
 ### Install with Argo CD or Flux
 
 Argo CD, and any pipeline that renders the charts with `helm template` (a Flux `Kustomization` of rendered

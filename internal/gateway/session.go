@@ -30,6 +30,8 @@ type session struct {
 	mu      sync.Mutex
 	pending map[string]*pendingTunnel
 	open    int
+	// monitors counts open queue monitor tunnels (also in open).
+	monitors int
 
 	// Inventory generation of this session (dispatch goroutine only).
 	gen        uint64
@@ -38,6 +40,7 @@ type session struct {
 
 type pendingTunnel struct {
 	compressed bool
+	monitor    bool
 	ready      chan Conn
 	rejected   chan string
 	attached   bool
@@ -49,7 +52,7 @@ func (s *session) send(m *pb.ServerMessage) error {
 	return s.stream.Send(m)
 }
 
-func (s *session) reserve(id string, max int, compressed bool) (*pendingTunnel, error) {
+func (s *session) reserve(id string, max int, compressed, monitor bool) (*pendingTunnel, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.caps != nil && s.caps.MaxTunnels > 0 && int(s.caps.MaxTunnels) < max {
@@ -58,18 +61,27 @@ func (s *session) reserve(id string, max int, compressed bool) (*pendingTunnel, 
 	if s.open >= max {
 		return nil, ErrTooManyTunnels
 	}
-	p := &pendingTunnel{compressed: compressed, ready: make(chan Conn, 1), rejected: make(chan string, 1)}
+	if monitor && s.monitors >= MaxQueueMonitors {
+		return nil, ErrTooManyQueueMonitors
+	}
+	p := &pendingTunnel{compressed: compressed, monitor: monitor, ready: make(chan Conn, 1), rejected: make(chan string, 1)}
 	s.pending[id] = p
 	s.open++
+	if monitor {
+		s.monitors++
+	}
 	return p, nil
 }
 
 func (s *session) release(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.pending[id]; ok {
+	if p, ok := s.pending[id]; ok {
 		delete(s.pending, id)
 		s.open--
+		if p.monitor {
+			s.monitors--
+		}
 	}
 }
 
@@ -284,6 +296,14 @@ func (g *Gateway) dispatch(ctx context.Context, s *session, m *pb.AgentMessage) 
 	case *pb.AgentMessage_BaselineDelta:
 		if g.Hooks.BaselineDelta != nil {
 			err = g.Hooks.BaselineDelta(ctx, id, v.BaselineDelta)
+		}
+	case *pb.AgentMessage_QueueWorkloads:
+		if g.Hooks.QueueWorkloads != nil {
+			err = g.Hooks.QueueWorkloads(ctx, id, v.QueueWorkloads)
+		}
+	case *pb.AgentMessage_PodAddresses:
+		if g.Hooks.PodAddresses != nil {
+			err = g.Hooks.PodAddresses(ctx, id, v.PodAddresses)
 		}
 	case *pb.AgentMessage_Pong, *pb.AgentMessage_Hello:
 	}

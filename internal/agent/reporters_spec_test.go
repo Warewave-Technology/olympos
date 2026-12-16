@@ -189,11 +189,17 @@ func TestNetpolReporterSpecsLabelsWorkloads(t *testing.T) {
 			t.Errorf("%q in report", canary)
 		}
 	}
-	// Workloads are stripped before they enter the cache.
+	// Workloads are stripped before they enter the cache. Deployments and
+	// StatefulSets keep their images for Queues (SPEC §21.2: an image named
+	// nats makes a candidate); DaemonSets do not.
 	for _, i := range []cache.SharedIndexInformer{inf.deploys, inf.sts, inf.ds} {
+		canaries := []string{canaryEnv, canarySecRef, canaryCMRef, canaryVol}
+		if i == inf.ds {
+			canaries = append(canaries, canaryImage)
+		}
 		for _, o := range i.GetStore().List() {
 			b, _ := json.Marshal(o)
-			for _, canary := range []string{canaryEnv, canarySecRef, canaryCMRef, canaryVol, canaryImage} {
+			for _, canary := range canaries {
 				if strings.Contains(string(b), canary) {
 					t.Errorf("%q cached: %s", canary, b)
 				}

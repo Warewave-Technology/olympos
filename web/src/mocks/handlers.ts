@@ -10,6 +10,7 @@ import { localUserRoutes } from './localUsers';
 import { reportRoutes } from './reports';
 import { restoreRunnerRoutes } from './restoreRunners';
 import { applyRestoreTest, restoreTestRoutes } from './restoreTests';
+import { queueRoutes } from './queues';
 
 export interface MockReq {
   method: string;
@@ -439,6 +440,7 @@ const routes: [string, string, Handler][] = [
   ...restoreRunnerRoutes,
   ...restoreTestRoutes,
   ...reportRoutes,
+  ...queueRoutes,
   ['GET', '/me', () => ok(db.me())],
   ['GET', '/dashboard', () => ok(dashboard())],
   ['GET', '/clusters', () => items(liveClusters())],

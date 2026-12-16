@@ -1,0 +1,127 @@
+package queues
+
+import (
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+
+	"github.com/Warewave-Technology/olympos/internal/authz"
+	"github.com/Warewave-Technology/olympos/internal/httpx"
+	"github.com/Warewave-Technology/olympos/internal/store"
+)
+
+// API serves /queues/* (Q1: /queues/workloads). Read, scoped by cluster
+// labels: viewer and up.
+type API struct {
+	DB  *store.DB
+	Log *slog.Logger
+}
+
+// Routes mounts the module under /api/v1.
+func (a *API) Routes(r chi.Router) {
+	r.Get("/queues/workloads", a.listWorkloads)
+}
+
+// Workload is a NATS workload on Settings › Queues: monitored (annotated)
+// or not monitored (a candidate, never read).
+type Workload struct {
+	ClusterID      uuid.UUID  `json:"cluster_id"`
+	ClusterName    string     `json:"cluster_name"`
+	Namespace      string     `json:"namespace"`
+	Kind           string     `json:"kind"`
+	Name           string     `json:"name"`
+	Status         string     `json:"status"` // monitored | not_monitored
+	Image          string     `json:"image"`
+	Replicas       int        `json:"replicas"`
+	MonitorPort    int        `json:"monitor_port"`
+	DisplayName    string     `json:"display_name"`
+	QueueClusterID *uuid.UUID `json:"queue_cluster_id"`
+	// Monitored only: the pods the agent found, and how many are ready.
+	Pods      int `json:"pods"`
+	PodsReady int `json:"pods_ready"`
+	// Why Olympos cannot read a monitored workload (a refused or invalid
+	// monitor port); empty otherwise.
+	Problem string `json:"problem,omitempty"`
+	// The annotation to add, for a workload that is not monitored.
+	Annotation string    `json:"annotation,omitempty"`
+	UpdatedAt  time.Time `json:"updated_at"`
+}
+
+// AnnotationFor is the snippet to put on a candidate.
+func AnnotationFor(port int) string {
+	s := "metadata:\n  annotations:\n    olympos.io/queue: nats\n"
+	if port != DefaultMonitorPort && port > 0 && !ForbiddenMonitorPort(int32(port)) {
+		s += "    olympos.io/queue-monitor-port: \"" + strconv.Itoa(port) + "\"\n"
+	}
+	return s
+}
+
+// Problem says why a monitored workload cannot be read, or "".
+func Problem(port int) string {
+	switch {
+	case port == 0:
+		return "olympos.io/queue-monitor-port is not a port number: nothing is read."
+	case ForbiddenMonitorPort(int32(port)):
+		return fmt.Sprintf("Port %d is a NATS client, route or leafnode port, which Olympos never reads. Annotate the monitoring port (8222 by default).", port)
+	}
+	return ""
+}
+
+func (a *API) listWorkloads(w http.ResponseWriter, r *http.Request) {
+	ids, err := httpx.ScopedClusters(r.Context(), a.DB, httpx.Subject(r), authz.PermRead)
+	if err != nil {
+		httpx.Internal(w, r, a.Log, err)
+		return
+	}
+	rows, err := a.DB.Query(r.Context(), `
+		SELECT q.cluster_id, c.name, q.namespace, q.kind, q.name, 'monitored', q.image, q.replicas, q.monitor_port, q.display_name,
+		       q.id, q.pods, q.updated_at
+		FROM queue_clusters q JOIN clusters c ON c.id = q.cluster_id
+		WHERE q.cluster_id = ANY($1) AND q.status = 'present' AND c.status <> 'revoked'
+		UNION ALL
+		SELECT q.cluster_id, c.name, q.namespace, q.kind, q.name, 'not_monitored', q.image, q.replicas, q.monitor_port, q.name,
+		       NULL, '[]'::jsonb, q.updated_at
+		FROM queue_candidates q JOIN clusters c ON c.id = q.cluster_id
+		WHERE q.cluster_id = ANY($1) AND c.status <> 'revoked'
+		ORDER BY 2, 3, 5, 4`, ids)
+	if err != nil {
+		httpx.Internal(w, r, a.Log, err)
+		return
+	}
+	defer rows.Close()
+	out := []Workload{}
+	for rows.Next() {
+		var x Workload
+		var pods []byte
+		if err := rows.Scan(&x.ClusterID, &x.ClusterName, &x.Namespace, &x.Kind, &x.Name, &x.Status, &x.Image, &x.Replicas, &x.MonitorPort,
+			&x.DisplayName, &x.QueueClusterID, &pods, &x.UpdatedAt); err != nil {
+			httpx.Internal(w, r, a.Log, err)
+			return
+		}
+		if x.Status == "monitored" {
+			var ps []podJSON
+			_ = json.Unmarshal(pods, &ps)
+			x.Pods = len(ps)
+			for _, p := range ps {
+				if p.Ready {
+					x.PodsReady++
+				}
+			}
+			x.Problem = Problem(x.MonitorPort)
+		} else {
+			x.Annotation = AnnotationFor(x.MonitorPort)
+		}
+		out = append(out, x)
+	}
+	if err := rows.Err(); err != nil {
+		httpx.Internal(w, r, a.Log, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"items": out})
+}

@@ -51,6 +51,7 @@ func init() {
 	registerExtender(func(a *Agent, cfg Config, rc *rest.Config) {
 		shared := newKubeInformers(a.kube)
 		a.shared = shared
+		a.queues = newQueueDiscovery(shared, a.log, a.disc.clusterID)
 		a.Reporters = append(a.Reporters,
 			newNetpolReporter(shared, a.log),
 			newImageReporter(shared, a.log),
@@ -127,17 +128,26 @@ func newKubeInformers(kube kubernetes.Interface) *kubeInformers {
 }
 
 // stripWorkload reduces a Deployment, StatefulSet or DaemonSet to its name,
-// pod template labels and container names/ports. Env, volumes, secret and
-// ConfigMap references, images and everything else are dropped before the
-// object enters the cache.
+// pod template labels and container names and ports. Deployments and
+// StatefulSets also keep spec.replicas, container images and the
+// olympos.io/queue* annotations (Queues, SPEC §21.2); every other
+// annotation, env, volumes, secret and ConfigMap references and everything
+// else are dropped before the object enters the cache.
 func stripWorkload(obj any) (any, error) {
-	meta := func(m metav1.ObjectMeta) metav1.ObjectMeta {
-		return metav1.ObjectMeta{Name: m.Name, Namespace: m.Namespace, UID: m.UID, ResourceVersion: m.ResourceVersion}
+	meta := func(m metav1.ObjectMeta, queue bool) metav1.ObjectMeta {
+		out := metav1.ObjectMeta{Name: m.Name, Namespace: m.Namespace, UID: m.UID, ResourceVersion: m.ResourceVersion}
+		if queue {
+			out.Annotations = queueAnnotations(m.Annotations)
+		}
+		return out
 	}
-	tmpl := func(t corev1.PodTemplateSpec) corev1.PodTemplateSpec {
+	tmpl := func(t corev1.PodTemplateSpec, queue bool) corev1.PodTemplateSpec {
 		out := corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: t.Labels}}
 		for _, c := range t.Spec.Containers {
 			cc := corev1.Container{Name: c.Name}
+			if queue {
+				cc.Image = c.Image
+			}
 			for _, p := range c.Ports {
 				cc.Ports = append(cc.Ports, corev1.ContainerPort{Name: p.Name, ContainerPort: p.ContainerPort, Protocol: p.Protocol})
 			}
@@ -147,11 +157,13 @@ func stripWorkload(obj any) (any, error) {
 	}
 	switch w := obj.(type) {
 	case *appsv1.Deployment:
-		return &appsv1.Deployment{TypeMeta: w.TypeMeta, ObjectMeta: meta(w.ObjectMeta), Spec: appsv1.DeploymentSpec{Template: tmpl(w.Spec.Template)}}, nil
+		return &appsv1.Deployment{TypeMeta: w.TypeMeta, ObjectMeta: meta(w.ObjectMeta, true),
+			Spec: appsv1.DeploymentSpec{Replicas: w.Spec.Replicas, Template: tmpl(w.Spec.Template, true)}}, nil
 	case *appsv1.StatefulSet:
-		return &appsv1.StatefulSet{TypeMeta: w.TypeMeta, ObjectMeta: meta(w.ObjectMeta), Spec: appsv1.StatefulSetSpec{Template: tmpl(w.Spec.Template)}}, nil
+		return &appsv1.StatefulSet{TypeMeta: w.TypeMeta, ObjectMeta: meta(w.ObjectMeta, true),
+			Spec: appsv1.StatefulSetSpec{Replicas: w.Spec.Replicas, Template: tmpl(w.Spec.Template, true)}}, nil
 	case *appsv1.DaemonSet:
-		return &appsv1.DaemonSet{TypeMeta: w.TypeMeta, ObjectMeta: meta(w.ObjectMeta), Spec: appsv1.DaemonSetSpec{Template: tmpl(w.Spec.Template)}}, nil
+		return &appsv1.DaemonSet{TypeMeta: w.TypeMeta, ObjectMeta: meta(w.ObjectMeta, false), Spec: appsv1.DaemonSetSpec{Template: tmpl(w.Spec.Template, false)}}, nil
 	}
 	return obj, nil
 }
@@ -179,8 +191,10 @@ func (k *kubeInformers) start(ctx context.Context) error {
 	}
 }
 
-// stripPod reduces a Pod to metadata, its node, container names/images and
-// container statuses (names, images, IDs). Everything else (env, volumes, imagePullSecrets, ...) is dropped.
+// stripPod reduces a Pod to metadata, its node, container names/images,
+// container statuses (names, images, IDs) and, for Queues (SPEC §21), its
+// IP, host-network flag, start time and Ready condition. Everything else
+// (env, volumes, imagePullSecrets, ...) is dropped.
 func stripPod(obj any) (any, error) {
 	p, ok := obj.(*corev1.Pod)
 	if !ok {
@@ -211,6 +225,16 @@ func stripPod(obj any) (any, error) {
 		out.Spec.InitContainers = append(out.Spec.InitContainers, corev1.Container{Name: c.Name, Image: c.Image})
 	}
 	out.Status.Phase = p.Status.Phase
+	// Queues: the monitor tunnel dials the pod's IP; the pod address index
+	// maps client IPs to pods.
+	out.Spec.HostNetwork = p.Spec.HostNetwork
+	out.Status.PodIP = p.Status.PodIP
+	out.Status.StartTime = p.Status.StartTime
+	for _, c := range p.Status.Conditions {
+		if c.Type == corev1.PodReady {
+			out.Status.Conditions = []corev1.PodCondition{{Type: c.Type, Status: c.Status}}
+		}
+	}
 	// The node and the container IDs map runtime events to pods.
 	out.Spec.NodeName = p.Spec.NodeName
 	status := func(s corev1.ContainerStatus) corev1.ContainerStatus {

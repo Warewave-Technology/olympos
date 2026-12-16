@@ -2284,10 +2284,23 @@ paths:
         "404": {description: "No such run, outside the caller's scope, or archived without a PDF"}
         "409": {description: "The run is not archived (yet), or its archive does not verify; nothing of it is sent"}
         "503": {description: The archive destination or Key Vault could not be read}
+  # Queues (v0.9, SPEC §21): Q1 routes /queues/workloads; the rest are under x-planned-paths until Q3.
+  /queues/workloads:
+    get:
+      tags: [queues]
+      summary: >-
+        Settings › Queues: the NATS workloads the agents discovered on the clusters the caller reads. Monitored
+        (annotated olympos.io/queue: nats) and not monitored (candidates: image nats and a monitor port, never read),
+        with the annotation to add. Read (viewer and up), scoped by cluster labels; workloads of revoked clusters and
+        workloads whose annotation went are not listed.
+      responses:
+        "200":
+          description: Workloads
+          content: {application/json: {schema: {type: object, properties: {items: {type: array, items: {$ref: "#/components/schemas/QueueWorkload"}}}}}}
 
 x-planned-paths:
   # Operations designed but not routed yet: Queues (v0.9, SPEC §21, docs/design/queues-nats.md). Each moves
-  # into `paths` in the milestone that adds its route (Q1: /queues/workloads; Q3: the rest), because
+  # into `paths` in the milestone that adds its route (Q1 moved /queues/workloads; Q3: the rest), because
   # TestOpenAPIListsEveryRoute (internal/app/openapi_test.go) requires every operation in `paths` to be routed.
   /queues/clusters:
     get:
@@ -2423,17 +2436,6 @@ x-planned-paths:
         "429":
           description: More than 10 lookups in a minute; Retry-After is the seconds until the next one is allowed
           headers: {Retry-After: {schema: {type: integer}}}
-  /queues/workloads:
-    get:
-      tags: [queues]
-      summary: >-
-        Settings › Queues: the NATS workloads the agents discovered on the clusters the caller reads. Monitored
-        (annotated olympos.io/queue: nats) and not monitored (candidates: image nats and a monitor port, never read),
-        with the annotation to add.
-      responses:
-        "200":
-          description: Workloads
-          content: {application/json: {schema: {type: object, properties: {items: {type: array, items: {$ref: "#/components/schemas/QueueWorkload"}}}}}}
 components:
   parameters:
     id: {name: id, in: path, required: true, schema: {type: string, format: uuid}}
@@ -4740,4 +4742,8 @@ components:
         monitor_port: {type: integer}
         display_name: {type: string}
         queue_cluster_id: {type: [string, "null"], format: uuid, description: Set when monitored}
+        pods: {type: integer, description: "Monitored only: the workload's pods the agent found"}
+        pods_ready: {type: integer, description: "Monitored only: how many of them are ready"}
+        problem: {type: string, description: "Monitored only, when set: why nothing is read (a monitor port that is not a number, or NATS's port 4222, 6222 or 7422)"}
         annotation: {type: string, description: The annotation to add (YAML), for a workload that is not monitored}
+        updated_at: {type: string, format: date-time, description: When the agent last reported it}

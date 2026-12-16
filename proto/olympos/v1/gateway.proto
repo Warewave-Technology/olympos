@@ -74,6 +74,9 @@ message AgentMessage {
     RuntimeEventBatch runtime_events = 20;
     SensorStatusReport sensor_status = 21;
     BaselineDelta baseline_delta = 22;
+    // Queues (SPEC §21, docs/design/queues-nats.md).
+    QueueWorkloads queue_workloads = 30;
+    PodAddresses pod_addresses = 31;
   }
 }
 
@@ -84,6 +87,7 @@ message ServerMessage {
     RunBench run_bench = 3;
     RequestResync resync = 4;
     Ping ping = 5;
+    OpenQueueMonitor open_queue_monitor = 6;
   }
 }
 
@@ -327,6 +331,17 @@ message OpenAPIProxy {
   string tunnel_id = 1;
 }
 
+// OpenQueueMonitor opens a read-only HTTP tunnel to one pod of a NATS
+// workload the agent itself found annotated olympos.io/queue: nats (SPEC
+// §21.3). The server names the workload and the pod, never an address or a
+// port; the agent resolves the pod's IP from its own cache and forwards only
+// GET on the allowlisted monitoring paths (docs/security-model.md).
+message OpenQueueMonitor {
+  string tunnel_id = 1;
+  string queue_id = 2; // QueueWorkload.queue_id
+  string pod = 3;      // a pod name of that workload
+}
+
 message TunnelAccepted {
   string tunnel_id = 1;
 }
@@ -491,4 +506,54 @@ message Ping {
 
 message Pong {
   int64 unix_nano = 1;
+}
+
+// ---- queues (SPEC §21.2) ----
+
+// QueueWorkloads is the full set of NATS workloads in the cluster: those
+// annotated olympos.io/queue: nats (monitored) and candidates (an image
+// named nats and a monitor port, no annotation; never read). It replaces
+// what the server held. No labels, other annotations, environment or
+// addresses.
+message QueueWorkloads {
+  repeated QueueWorkload workloads = 1;
+}
+
+message QueueWorkload {
+  // hex(sha256(cluster_uuid|namespace|kind|name)[:16]); empty for a
+  // candidate.
+  string queue_id = 1;
+  string namespace = 2;
+  string kind = 3; // StatefulSet | Deployment
+  string name = 4;
+  int32 replicas = 5;
+  string image = 6; // the NATS container's image name and tag, no registry
+  // olympos.io/queue-monitor-port (default 8222); for a candidate the port
+  // named monitor, else 8222. 0 when the annotation is not a port number.
+  int32 monitor_port = 7;
+  string display_name = 8; // olympos.io/queue-name, default the name
+  bool annotated = 9;
+  repeated QueuePod pods = 10; // annotated workloads only
+}
+
+message QueuePod {
+  string name = 1;
+  bool ready = 2;
+  int64 started_unix = 3; // status.startTime; 0 before the pod started
+}
+
+// PodAddresses maps pod IPs to pods, to show which pod a NATS client
+// connects from. Full replacement; sent only while the cluster has an
+// annotated NATS workload, empty once it has none. Host-network pods are
+// left out (their IP is the node's).
+message PodAddresses {
+  repeated PodAddress addresses = 1;
+}
+
+message PodAddress {
+  string ip = 1;
+  string namespace = 2;
+  string pod = 3;
+  string owner_kind = 4;
+  string owner_name = 5;
 }

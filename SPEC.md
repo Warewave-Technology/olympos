@@ -583,6 +583,17 @@ report_deliveries(id, run_id, channel[email|slack], recipient, status[pending|ac
 email_settings(host, port, encryption[starttls|tls], auth[password|none], username, password_credential_id null,
                from_name, from_address, reply_to, allowed_domains text[], ca_pem, max_attachment_bytes)
                                                        -- one row (Settings › Email); the config file's email block wins
+
+-- Queues (§21, v0.9); Q1: what the agents discover. Full replacements per cluster.
+queue_clusters(id, cluster_id, queue_id /*the agent's id: sha256(cluster|ns|kind|name)[:16]*/, broker[nats], namespace,
+               kind[StatefulSet|Deployment], name, display_name, image, replicas, monitor_port /*0: not a number*/,
+               pods jsonb /*[{name, ready, started_at}]*/, status[present|gone], first_seen_at, updated_at, gone_at)
+                                                       -- unique (cluster_id, queue_id); a workload whose annotation goes
+                                                       -- is kept gone and keeps its id when it comes back
+queue_candidates(cluster_id, namespace, kind, name pk, image, replicas, monitor_port, first_seen_at, updated_at)
+                                                       -- never read; listed with the annotation to add
+queue_pod_addresses(cluster_id, ip inet pk, namespace, pod, owner_kind, owner_name)
+                                                       -- only while the cluster has an annotated workload
 ```
 
 ---
@@ -1115,12 +1126,13 @@ The design, its decisions and the field check of real NATS output are in `docs/d
 - A StatefulSet or Deployment annotated `olympos.io/queue: nats` is a NATS cluster, one server per pod; the expected server count is its `spec.replicas` (§5).
 - **Candidates**: workloads with an image named `nats` (any registry, any tag) and a container port named `monitor` or numbered 8222, without the annotation. They are listed as *Not monitored* with the annotation to add, and never read.
 - `QueueWorkloads` (full replacement) carries, per workload: namespace, kind, name, replicas, image name and tag, monitor port, display name, annotated or candidate, and its pods (name, ready, started). No labels, other annotations, environment or addresses.
-- `PodAddresses` (full replacement): each pod IP with the pod's namespace, name and owner workload. Sent **only while the cluster has an annotated NATS workload**, empty afterwards (the server then deletes what it held). Used only to show which pod a client connection comes from.
+- `PodAddresses` (full replacement): each pod IP with the pod's namespace, name and owner workload; pods on the host network, pods that ended and loopback or link-local addresses are left out. Sent **only while the cluster has an annotated NATS workload**, empty afterwards (the server then deletes what it held, and drops an index from a cluster where it holds no annotated workload). Used only to show which pod a client connection comes from.
+- The server stores them in `queue_clusters`, `queue_candidates` and `queue_pod_addresses` (§8) and checks each annotated workload's `queue_id` against its own computation. *Settings › Queues* (`GET /queues/workloads`, read, scoped) lists the monitored workloads and the candidates, with *Show annotation*.
 
 ### 21.3 The monitor tunnel (agent)
-- `OpenQueueMonitor{tunnel_id, queue_id, pod}` (§7). The agent refuses an unknown `queue_id`, a candidate, a pod that is not that workload's, a pod without an IP, loopback, link-local, unspecified and multicast addresses, and ports 4222, 6222 and 7422 even when the annotation names one.
-- The agent terminates HTTP/1.1 per tunnel and forwards only `GET` on `/varz /connz /routez /gatewayz /leafz /subsz /accountz /accstatz /jsz /healthz` with the query parameters of the allowlist in `docs/security-model.md`, each at most once and of a fixed shape. Never `auth`, `callback`, `user` or `mqtt_client`. A response over **8 MiB** fails, each request has **10 s**, no redirect is followed, and the status and JSON body go back as data.
-- A monitor tunnel counts against the agent's tunnel limit (§7); the collector keeps at most 2 open per cluster at once.
+- `OpenQueueMonitor{tunnel_id, queue_id, pod}` (§7). The agent refuses an unknown `queue_id`, a candidate, a pod that is not that workload's (its controller chain matched by name and UID), a pod on the host network, a pod without an IP, loopback, link-local, unspecified and multicast addresses, and ports 4222, 6222 and 7422 even when the annotation names one. It checks again on every request in the tunnel.
+- The agent terminates HTTP/1.1 per tunnel and forwards only `GET` on `/varz /connz /routez /gatewayz /leafz /subsz /accountz /accstatz /jsz /healthz` with the query parameters of the allowlist in `docs/security-model.md`, each at most once and of a fixed shape. Never `auth`, `callback`, `user` or `mqtt_client`. A response over **8 MiB** fails, each request has **10 s**, no redirect is followed, and the status and body go back as data, with no header of the pod's (`Content-Type` `application/json`, or `text/plain` for NATS's error text); the agent's own refusals and failures carry `X-Olympos-Queue-Monitor`.
+- A monitor tunnel counts against the agent's tunnel limit (§7); at most 2 are open per cluster at once (the agent refuses a third, and so does `Gateway.DialQueueMonitor`).
 - Tests: allowlist tables and `FuzzQueueMonitor` (paths, encodings, methods, headers, parameters, ports).
 
 ### 21.4 Collection and storage (server)
@@ -1130,7 +1142,7 @@ The design, its decisions and the field check of real NATS output are in `docs/d
   - `/accountz`, then `/connz?acc=<account>&subs=detail&limit=256&offset=…` per account, paged, from every pod.
 - A pod that does not answer makes the cluster *Degraded*; what the other pods answered is still stored.
 - The parsers keep a positive list of fields per path. The `/varz` and `/accountz` fields that hold or may hold credentials or identity material are never stored (`docs/security-model.md`).
-- Kept: the latest snapshot per cluster; samples of servers (CPU, memory, connections, messages and bytes in and out, slow consumers), streams (messages, bytes, first and last sequence) and consumers (pending, ack pending, redelivered, waiting pulls, last delivery, last ack) for **14 days**; hourly values for **90 days**. Connections are kept as the latest snapshot only. New tables (§8, Q2): `queue_clusters`, `queue_candidates`, `queue_snapshots`, daily-partitioned sample tables, hourly tables; `queue_alerts` (Q4).
+- Kept: the latest snapshot per cluster; samples of servers (CPU, memory, connections, messages and bytes in and out, slow consumers), streams (messages, bytes, first and last sequence) and consumers (pending, ack pending, redelivered, waiting pulls, last delivery, last ack) for **14 days**; hourly values for **90 days**. Connections are kept as the latest snapshot only. Tables (§8): `queue_clusters`, `queue_candidates` and `queue_pod_addresses` (Q1); `queue_snapshots`, daily-partitioned sample tables, hourly tables; `queue_alerts` (Q4).
 - The environment of a NATS cluster is its Kubernetes cluster's, from `environment.Classify` (the `env` label), as for Vaults.
 
 ### 21.5 Diagnoses and alerts

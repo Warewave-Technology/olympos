@@ -35,6 +35,7 @@ import { ClustersSettingsPage } from './pages/settings/Clusters';
 import { SyntheticSettingsPage } from './pages/settings/Synthetic';
 import { EmailSettingsPage } from './pages/settings/Email';
 import { RestoreRunnersPage } from './pages/settings/RestoreRunners';
+import { QueuesSettingsPage } from './pages/settings/Queues';
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v !== '' ? v : typeof v === 'number' ? String(v) : undefined);
 /** A positive integer, kept a number: as a string the router writes it to the URL quoted (page="2"). */
@@ -293,6 +294,7 @@ export const clustersSettingsRoute = createRoute({
   validateSearch: opt((s) => ({ cluster: str(s.cluster) })),
   component: ClustersSettingsPage,
 });
+export const queuesSettingsRoute = createRoute({ getParentRoute: () => appRoute, path: '/settings/queues', component: QueuesSettingsPage });
 
 export const syntheticSettingsRoute = createRoute({
   getParentRoute: () => appRoute,
@@ -334,6 +336,7 @@ export const routeTree = rootRoute.addChildren([
     destinationsRoute,
     registriesRoute,
     clustersSettingsRoute,
+    queuesSettingsRoute,
     syntheticSettingsRoute,
     restoreRunnersRoute,
   ]),
