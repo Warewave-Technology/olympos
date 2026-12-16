@@ -594,6 +594,33 @@ queue_candidates(cluster_id, namespace, kind, name pk, image, replicas, monitor_
                                                        -- never read; listed with the annotation to add
 queue_pod_addresses(cluster_id, ip inet pk, namespace, pod, owner_kind, owner_name)
                                                        -- only while the cluster has an annotated workload
+-- Q2: what the collector reads (§21.4). Everything goes with its queue_clusters row.
+queue_snapshots(queue_cluster_id pk, collected_at, health[healthy|degraded|down], servers_up, servers_expected, version,
+                duration_ms, data jsonb /*cluster, nodes, destinations, readers*/, clients jsonb, clients_total)
+                                                       -- the latest collection in which a server answered;
+                                                       -- connections are kept here only
+queue_collection_state(queue_cluster_id pk, last_attempt_at, last_success_at, health, failures, failing_since,
+                       error_kind[agent_offline|no_server|error], last_error)
+                                                       -- failures: attempts in a row in which no server answered
+queue_destinations(id bigint pk, queue_cluster_id, account, name, kind, first_seen_at, last_seen_at)
+queue_readers(id bigint pk, destination_id, name, first_seen_at, last_seen_at)
+                                                       -- numbers for the samples; unique by name; last_seen_at moves
+                                                       -- at most hourly; deleted after the hourly retention unseen
+queue_server_samples(queue_cluster_id, server /*pod*/, ts, up, healthy, started_at, cpu, mem_bytes, connections, in_msgs,
+                     out_msgs, in_bytes, out_bytes, slow_consumers, storage_used, storage_max, js_api_errors)
+queue_stream_samples(destination_id, ts, messages, bytes, first_seq, last_seq, leader)
+queue_consumer_samples(reader_id, ts, pending, ack_pending, waiting, redelivered, delivered, last_delivery, last_ack)
+                                                       -- one row per collection, 14 days; partitioned by range on ts,
+                                                       -- one partition per UTC day, dropped whole (the first
+                                                       -- partitioned tables: DELETE of ~3 million rows a day would
+                                                       -- rewrite and vacuum them); no default partition
+queue_server_hourly(queue_cluster_id, server, hour pk, samples, up_samples, restarts, cpu_avg, cpu_max, mem_max,
+                    connections_max, in_msgs, out_msgs, in_bytes, out_bytes, slow_consumers, js_api_errors,
+                    storage_used_max, storage_max)
+queue_stream_hourly(destination_id, hour pk, samples, messages_avg, messages_max, bytes_max, first_seq, last_seq, stored)
+queue_consumer_hourly(reader_id, hour pk, samples, pending_avg, pending_max, ack_pending_max, waiting_max,
+                      redelivered_max, delivered, last_delivery, last_ack)
+                                                       -- 90 days; counters as their increase in the hour
 ```
 
 ---
@@ -1136,13 +1163,18 @@ The design, its decisions and the field check of real NATS output are in `docs/d
 - Tests: allowlist tables and `FuzzQueueMonitor` (paths, encodings, methods, headers, parameters, ports).
 
 ### 21.4 Collection and storage (server)
-- A leader job (`schedule.RunLeader`) collects each NATS cluster every **30 s** with a per-cluster jitter; admins set 15 s – 5 min. Each collection reads:
+- A leader job (`schedule.LockQueuesCollector`) collects each NATS cluster every **30 s** with a per-cluster jitter; admins set 15 s – 5 min. Each collection reads:
   - `/varz`, `/routez`, `/gatewayz`, `/leafz` and `/healthz` from every pod;
   - `/jsz?accounts=true&streams=true&consumers=true&config=true` from every pod: each stream from its leader, each consumer from its leader, and the meta cluster from the meta leader (`meta_cluster.leader`);
   - `/accountz`, then `/connz?acc=<account>&subs=detail&limit=256&offset=…` per account, paged, from every pod.
-- A pod that does not answer makes the cluster *Degraded*; what the other pods answered is still stored.
+- An account that `/accstatz` shows without connections on a pod is not paged there. A pod's reads share one monitor tunnel, at most 2 pods of a cluster are read at once, each request has 12 s on the server's side (the agent's 10 s, and 8 MiB), and a collection 90 s. A tunnel refused as one over the limit of 2 is tried again for a few seconds: a tunnel the collection just closed is counted until the agent's end of it has gone. When the agent cannot read a pod's full `/jsz` (an answer over 8 MiB), it is read again one account at a time (`acc=`).
+- Each stream and consumer is taken from the server that says it leads it. During a leader change, the leader most servers name wins, then the newest answer; when the leader did not answer, a follower's entry stands in, marked as not from the leader. The meta leader is chosen the same way.
+- A pod that does not answer makes the cluster *Degraded*, and so does a server whose `/healthz` is not `ok` or fewer servers than the workload's replicas; what the other pods answered is still stored. No pod answering makes it *Down*.
 - The parsers keep a positive list of fields per path. The `/varz` and `/accountz` fields that hold or may hold credentials or identity material are never stored (`docs/security-model.md`).
-- Kept: the latest snapshot per cluster; samples of servers (CPU, memory, connections, messages and bytes in and out, slow consumers), streams (messages, bytes, first and last sequence) and consumers (pending, ack pending, redelivered, waiting pulls, last delivery, last ack) for **14 days**; hourly values for **90 days**. Connections are kept as the latest snapshot only. Tables (§8): `queue_clusters`, `queue_candidates` and `queue_pod_addresses` (Q1); `queue_snapshots`, daily-partitioned sample tables, hourly tables; `queue_alerts` (Q4).
+- Kept: the latest snapshot per cluster; samples of servers (CPU, memory, connections, messages and bytes in and out, slow consumers), streams (messages, bytes, first and last sequence) and consumers (pending, ack pending, redelivered, waiting pulls, last delivery, last ack) for **14 days**; hourly values for **90 days** (`queues.sampleRetention`, `queues.hourlyRetention`). Connections are kept as the latest snapshot only. Tables (§8): `queue_clusters`, `queue_candidates` and `queue_pod_addresses` (Q1); `queue_snapshots`, `queue_collection_state`, daily-partitioned sample tables, hourly tables (Q2); `queue_alerts` (Q4).
+- A leader job (`schedule.LockQueuesMaintenance`, every 10 min) rolls the finished hours up, creates the partitions of today and the next two days, rolls up and drops each day past the sample retention, and deletes hourly rows, streams and consumers past the hourly retention.
+- Every attempt updates `queue_collection_state`: an attempt in which no server answered (the agent offline included, with its own `error_kind`) adds one to `failures`, an attempt in which one did resets it. `queue.collection_failed` (Q4) fires at 3.
+- The collector runs on the leader, and a monitor tunnel opens only on the server replica the agent is connected to: with `experimental.multiReplica`, a cluster whose agent is connected to another replica counts as `agent_offline`.
 - The environment of a NATS cluster is its Kubernetes cluster's, from `environment.Classify` (the `env` label), as for Vaults.
 
 ### 21.5 Diagnoses and alerts

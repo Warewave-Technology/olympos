@@ -98,6 +98,13 @@ first release); renumbering is not needed. Rules:
   what goes with what it drops, such as a sealed credential.
 - The server refuses to start on a schema newer than the binary (no downgrades); restore the dump taken
   before the upgrade instead.
+- **Partitioned tables** (since 00049): the Queues sample tables are range-partitioned by UTC day, because
+  dropping a day's partition is the only cheap way to expire millions of rows a day. The migration creates
+  only the parents; code creates and drops the partitions (`internal/queues/partitions.go`,
+  `queue_<kind>_samples_pYYYYMMDD`), under a transaction-scoped advisory lock, ahead of the days written.
+  There is no default partition. A primary key or unique index on a partitioned table must include the
+  partition key (`ts`). Use one only where retention would otherwise delete a large share of a table every
+  day.
 - Upgrade test (`e2e.yml`, job `upgrade`): install the latest `v*` release, create data, upgrade to `HEAD`,
   run the smoke tests.
 
@@ -151,7 +158,9 @@ what it posts, `handler.go` and `dispatcher.go`; migrations `00041_report_delive
 admin password of each throwaway server (`cmd/olympos-runner/`, `internal/runner/`, `internal/runnerwire/`, which
 seals the password and carries the tunnel, `deploy/runner/`, its package and systemd unit, and on the server
 `internal/restorerunner/`, enrollment, images and the dialer, and `internal/gateway/runner.go` and
-`runner_tunnel.go`, its stream).
+`runner_tunnel.go`, its stream), and what Queues takes from a NATS monitoring port (`internal/queues/discovery.go`,
+the agents' reports; `internal/queues/monitor.go`, the server's reads through the monitor tunnel;
+`internal/queues/nats/wire.go`, the positive list of fields kept, and `collect.go`, what of them is stored).
 CI labels such pull requests `security-model`. Such a release:
 
 1. ships at least one release candidate, and its latest RC contains every one of those commits. `release.yml`

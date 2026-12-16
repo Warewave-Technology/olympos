@@ -39,6 +39,47 @@ func TestSyntheticYAML(t *testing.T) {
 	}
 }
 
+func TestQueuesConfig(t *testing.T) {
+	c := &Server{}
+	c.defaults()
+	if want := (Queues{Interval: 30 * time.Second, SampleRetention: 336 * time.Hour, HourlyRetention: 2160 * time.Hour}); c.Queues != want {
+		t.Fatalf("defaults %+v, want %+v", c.Queues, want)
+	}
+	if errs := c.Queues.validate(); len(errs) != 0 {
+		t.Fatalf("defaults invalid: %v", errs)
+	}
+	c = &Server{}
+	if err := yaml.Unmarshal([]byte("queues:\n  interval: 1m\n  sampleRetention: 168h\n"), c); err != nil {
+		t.Fatal(err)
+	}
+	c.defaults()
+	if c.Queues.Interval != time.Minute || c.Queues.SampleRetention != 168*time.Hour || c.Queues.HourlyRetention != 2160*time.Hour {
+		t.Fatalf("parsed %+v", c.Queues)
+	}
+	for _, tc := range []struct {
+		q    Queues
+		want string
+	}{
+		{Queues{Interval: 10 * time.Second}, "queues.interval"},
+		{Queues{Interval: 6 * time.Minute}, "queues.interval"},
+		{Queues{SampleRetention: 36 * time.Hour}, "queues.sampleRetention"},
+		{Queues{SampleRetention: time.Hour}, "queues.sampleRetention"},
+		{Queues{SampleRetention: 720 * time.Hour, HourlyRetention: 336 * time.Hour}, "queues.hourlyRetention"},
+	} {
+		q := tc.q
+		q.defaults()
+		errs := q.validate()
+		if len(errs) != 1 || !strings.HasPrefix(errs[0], tc.want) {
+			t.Errorf("%+v: %v", tc.q, errs)
+		}
+	}
+	q := Queues{Interval: 15 * time.Second}
+	q.defaults()
+	if errs := q.validate(); len(errs) != 0 {
+		t.Fatalf("15s: %v", errs)
+	}
+}
+
 func TestRestoreRunnersConfig(t *testing.T) {
 	c := &Server{}
 	c.defaults()

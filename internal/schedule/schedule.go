@@ -143,13 +143,24 @@ const (
 	LockRunnerRecords int64 = 0x4f4c59c1
 	// LockRestoreTests: the scheduler that queues scheduled restore tests.
 	LockRestoreTests int64 = 0x4f4c59d0
+	// LockQueuesCollector: the collector of the NATS monitoring ports
+	// (SPEC §21.4).
+	LockQueuesCollector int64 = 0x4f4c59e0
+	// LockQueuesMaintenance: the hourly rollup, the sample partitions and
+	// the retention of Queues.
+	LockQueuesMaintenance int64 = 0x4f4c59e1
+	// LockQueuesPartitions (transaction-scoped): creating the partitions of
+	// the Queues sample tables, which the collector and the maintenance
+	// loop both do.
+	LockQueuesPartitions int64 = 0x4f4c59e2
 )
 
 // AllLocks lists every key (for the uniqueness test, which also checks that
 // every Lock constant above is in it).
 var AllLocks = []int64{LockBackupScheduler, LockAuditScheduler, LockMaintenance, LockSASExpiry, LockBackupClaim, LockVaults, LockScanner, LockSelfBackup, LockRestores,
 	LockSyntheticScheduler, LockSyntheticAlerts, LockSyntheticMaintenance, LockRuntimeMaintenance, LockLocalUsers, LockReportsRollup,
-	LockReportsScheduler, LockRunnerAlerts, LockRunnerRecords, LockRestoreTests}
+	LockReportsScheduler, LockRunnerAlerts, LockRunnerRecords, LockRestoreTests, LockQueuesCollector, LockQueuesMaintenance,
+	LockQueuesPartitions}
 
 // RunLeader runs tick every interval while holding the advisory lock. Only
 // one replica holds it at a time; others retry each interval.

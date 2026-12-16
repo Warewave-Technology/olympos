@@ -23,6 +23,14 @@ All notable changes to this project are documented here. The format follows
   listed parameters only, never `auth`, never ports 4222, 6222 or 7422 (`docs/security-model.md`). Nothing is
   collected yet; the Queues pages follow. `docs/install.md` has the annotation and a NetworkPolicy for the
   monitoring port.
+- Queues, second part (#245): the server collects each monitored NATS cluster every 30 s through that tunnel
+  (`queues.interval`, 15 s to 5 min): every pod's `/varz`, `/routez`, `/gatewayz`, `/leafz`, `/healthz` and
+  `/jsz`, each stream and consumer from the server that leads it, and the connections per account. A pod that
+  does not answer leaves the cluster *Degraded* and the rest is still stored. It keeps the latest snapshot,
+  samples of servers, streams and consumers for 14 days (`queues.sampleRetention`) and hourly values for 90
+  days (`queues.hourlyRetention`). Only a listed set of fields is stored, never an operator JWT or a URL's
+  credentials. 50 streams with 20 consumers each on 3 servers take about 5.7 GiB of database at the defaults
+  (`docs/configuration.md` › `queues`). The pages that show it follow.
 
 ### Changed
 - Pages no longer re-read their data every 30 s on their own (Dashboard, Approvals, Backups runs and the Olympos

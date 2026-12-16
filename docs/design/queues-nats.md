@@ -88,6 +88,13 @@ Made in Q0 (2026-12-16). Items 1–5 are the plan's differences 1–4 and 6, whi
 7. **Connections are read per account.** Without `auth`, `/connz` leaves out each connection's `account`, and subscription details leave it out too. Since `auth` is never requested, the collector pages `/connz?acc=<account>` once per account.
 8. **Route counts are per peer.** `/routez` counts pooled routes (3 per peer by default) and per-account routes: `num_routes` was 8 for 2 peers. "Routes up / expected" counts distinct `remote_name`.
 
+Made in Q2 (2026-12-16), by the collector; they change how data is read, not what is read or shown:
+
+9. **Connections only where there are some.** Before it pages `/connz?acc=` on a pod, the collector reads `/accstatz` (allowlisted) and skips the accounts that have no connection on that pod. Without `/accstatz` it pages every account `/accountz` lists. On a server with many accounts this saves most requests.
+10. **A `/jsz` too large for the tunnel is read per account.** When the agent cannot read a pod's full `/jsz` (over 8 MiB), the collector reads it again with `acc=` for each account.
+11. **A leader change during a collection.** A stream or consumer is taken from the server that says it leads it; when two say so, the one most servers name wins, then the newest answer. When the leader did not answer, a follower's entry is kept and marked *not from the leader*: its numbers may be behind (Field check, items 1 and 3).
+12. **Collection state.** Every attempt is recorded (`queue_collection_state`). Attempts in a row in which no server answered are counted, the agent being offline among them with its own kind, so that Q4 can decide whether `queue.collection_failed` adds to `agent.offline` or not.
+
 The header of every Queues mockup follows the refresh control on `main` (#244): `Auto:` with a colon, and Retry in place of Refresh after a failed read.
 
 ## Field check (Q0)

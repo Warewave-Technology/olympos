@@ -1,0 +1,349 @@
+package queues
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/Warewave-Technology/olympos/internal/store"
+)
+
+// Kinds of a failed collection (queue_collection_state.error_kind).
+const (
+	FailAgentOffline = "agent_offline"
+	FailNoServer     = "no_server"
+	FailError        = "error"
+)
+
+// seenEvery is how often last_seen_at of a destination or reader moves:
+// at most once an hour, so that a collection does not rewrite every row.
+const seenEvery = time.Hour
+
+// Outcome is one collection attempt of one cluster.
+type Outcome struct {
+	QueueClusterID uuid.UUID
+	At             time.Time
+	Duration       time.Duration
+	// Snapshot is nil when nothing was read (the agent was offline, or the
+	// collection failed).
+	Snapshot *Snapshot
+	// FailKind and Err say why no server answered ("" when one did).
+	FailKind string
+	Err      string
+}
+
+// WriteOutcome stores one attempt in one transaction (SPEC §21.4):
+//   - always the collection state (failures counts the attempts in a row
+//     in which no server answered);
+//   - with a snapshot, the server samples (a server that did not answer as
+//     a sample that is not up);
+//   - when a server answered, the latest snapshot and the stream and
+//     consumer samples.
+//
+// It returns the attempts in a row that have now failed (0 after one that
+// worked).
+func WriteOutcome(ctx context.Context, db *store.DB, o Outcome) (int, error) {
+	failed := o.Snapshot == nil || o.Snapshot.Health == HealthDown
+	if failed && o.FailKind == "" {
+		o.FailKind = FailNoServer
+		if o.Err == "" {
+			o.Err = "no server answered"
+		}
+	}
+	health := HealthDown
+	if o.Snapshot != nil {
+		health = o.Snapshot.Health
+	}
+	at := o.At.UTC()
+	failures := 0
+	err := store.Tx(ctx, db, func(tx pgx.Tx) error {
+		if failed {
+			if err := tx.QueryRow(ctx, `INSERT INTO queue_collection_state AS s (queue_cluster_id, last_attempt_at, health, failures,
+					failing_since, error_kind, last_error)
+				VALUES ($1, $2, 'down', 1, $2, $3, $4)
+				ON CONFLICT (queue_cluster_id) DO UPDATE SET last_attempt_at = EXCLUDED.last_attempt_at, health = 'down',
+				  failures = s.failures + 1, failing_since = COALESCE(s.failing_since, EXCLUDED.failing_since),
+				  error_kind = EXCLUDED.error_kind, last_error = EXCLUDED.last_error
+				RETURNING failures`,
+				o.QueueClusterID, at, o.FailKind, clip(o.Err, 500)).Scan(&failures); err != nil {
+				return err
+			}
+		} else {
+			if _, err := tx.Exec(ctx, `INSERT INTO queue_collection_state (queue_cluster_id, last_attempt_at, last_success_at, health, failures)
+				VALUES ($1, $2, $2, $3, 0)
+				ON CONFLICT (queue_cluster_id) DO UPDATE SET last_attempt_at = EXCLUDED.last_attempt_at,
+				  last_success_at = EXCLUDED.last_success_at, health = EXCLUDED.health, failures = 0, failing_since = NULL,
+				  error_kind = '', last_error = ''`,
+				o.QueueClusterID, at, string(health)); err != nil {
+				return err
+			}
+		}
+		if o.Snapshot == nil {
+			return nil
+		}
+		if err := writeServerSamples(ctx, tx, o.QueueClusterID, at, o.Snapshot); err != nil {
+			return err
+		}
+		if failed {
+			return nil
+		}
+		if err := writeSnapshot(ctx, tx, o, at); err != nil {
+			return err
+		}
+		return writeDestinationSamples(ctx, tx, o.QueueClusterID, at, o.Snapshot)
+	})
+	return failures, err
+}
+
+func clip(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n]
+}
+
+// storedSnapshot is queue_snapshots.data.
+type storedSnapshot struct {
+	Cluster      Cluster       `json:"cluster"`
+	Nodes        []Node        `json:"nodes"`
+	Destinations []Destination `json:"destinations"`
+	Readers      []Reader      `json:"readers"`
+}
+
+func writeSnapshot(ctx context.Context, tx pgx.Tx, o Outcome, at time.Time) error {
+	s := o.Snapshot
+	data, err := json.Marshal(storedSnapshot{Cluster: s.Cluster, Nodes: s.Nodes, Destinations: s.Destinations, Readers: s.Readers})
+	if err != nil {
+		return err
+	}
+	clients := s.Clients
+	if clients == nil {
+		clients = []Client{}
+	}
+	cj, err := json.Marshal(clients)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO queue_snapshots (queue_cluster_id, collected_at, health, servers_up, servers_expected, version,
+			duration_ms, data, clients, clients_total)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+		ON CONFLICT (queue_cluster_id) DO UPDATE SET collected_at = EXCLUDED.collected_at, health = EXCLUDED.health,
+		  servers_up = EXCLUDED.servers_up, servers_expected = EXCLUDED.servers_expected, version = EXCLUDED.version,
+		  duration_ms = EXCLUDED.duration_ms, data = EXCLUDED.data, clients = EXCLUDED.clients, clients_total = EXCLUDED.clients_total`,
+		o.QueueClusterID, at, string(s.Health), s.Cluster.ServersUp, s.Cluster.ServersExpected, s.Cluster.Version,
+		o.Duration.Milliseconds(), data, cj, s.ClientsTotal)
+	return err
+}
+
+func nilIf[T comparable](up bool, v T) any {
+	if !up {
+		return nil
+	}
+	return v
+}
+
+func writeServerSamples(ctx context.Context, tx pgx.Tx, qc uuid.UUID, at time.Time, s *Snapshot) error {
+	rows := make([][]any, 0, len(s.Nodes))
+	seen := map[string]bool{}
+	for _, n := range s.Nodes {
+		if seen[n.Pod] {
+			continue
+		}
+		seen[n.Pod] = true
+		var apiErrors any
+		if n.Up {
+			var d struct {
+				JSAPIErrors *int64 `json:"js_api_errors"`
+			}
+			if json.Unmarshal(n.Details, &d) == nil && d.JSAPIErrors != nil {
+				apiErrors = *d.JSAPIErrors
+			}
+		}
+		var started any
+		if n.Up && n.StartedAt != nil {
+			started = *n.StartedAt
+		}
+		rows = append(rows, []any{qc, at, started, nilIf(n.Up, n.MemoryBytes), nilIf(n.Up, n.InMsgs), nilIf(n.Up, n.OutMsgs),
+			nilIf(n.Up, n.InBytes), nilIf(n.Up, n.OutBytes), nilIf(n.Up, n.SlowConsumers), nilIf(n.Up, n.StorageUsed),
+			nilIf(n.Up, n.StorageMax), apiErrors, nilIf(n.Up, float32(n.CPU)), nilIf(n.Up, int32(min(n.Connections, 1<<31-1))),
+			n.Up, n.Healthy, n.Pod})
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	_, err := tx.CopyFrom(ctx, pgx.Identifier{"queue_server_samples"},
+		[]string{"queue_cluster_id", "ts", "started_at", "mem_bytes", "in_msgs", "out_msgs", "in_bytes", "out_bytes", "slow_consumers",
+			"storage_used", "storage_max", "js_api_errors", "cpu", "connections", "up", "healthy", "server"},
+		pgx.CopyFromRows(rows))
+	if err != nil {
+		return fmt.Errorf("server samples: %w", err)
+	}
+	return nil
+}
+
+type destKey struct{ account, name string }
+type readerKey struct {
+	dest int64
+	name string
+}
+
+// writeDestinationSamples numbers the streams and consumers it has not
+// seen yet and writes one sample of each.
+func writeDestinationSamples(ctx context.Context, tx pgx.Tx, qc uuid.UUID, at time.Time, s *Snapshot) error {
+	dests, stale, err := internDestinations(ctx, tx, qc, at, s.Destinations)
+	if err != nil {
+		return err
+	}
+	// A consumer whose stream is not in the snapshot (its stream's servers
+	// did not answer) still gets its stream's number.
+	var extra []Destination
+	for _, r := range s.Readers {
+		if _, ok := dests[destKey{r.Account, r.Destination}]; !ok {
+			extra = append(extra, Destination{Account: r.Account, Name: r.Destination, Kind: "stream"})
+			dests[destKey{r.Account, r.Destination}] = 0
+		}
+	}
+	if len(extra) > 0 {
+		more, moreStale, err := internDestinations(ctx, tx, qc, at, extra)
+		if err != nil {
+			return err
+		}
+		for k, v := range more {
+			dests[k] = v
+		}
+		stale = append(stale, moreStale...)
+	}
+	if len(stale) > 0 {
+		if _, err := tx.Exec(ctx, `UPDATE queue_destinations SET last_seen_at = $2 WHERE id = ANY($1)`, stale, at); err != nil {
+			return err
+		}
+	}
+	readers, err := internReaders(ctx, tx, at, s.Readers, dests)
+	if err != nil {
+		return err
+	}
+
+	srows := make([][]any, 0, len(s.Destinations))
+	for _, d := range s.Destinations {
+		id := dests[destKey{d.Account, d.Name}]
+		srows = append(srows, []any{id, at, d.Messages, d.Bytes, d.FirstSeq, d.LastSeq, d.Leader})
+	}
+	if len(srows) > 0 {
+		if _, err := tx.CopyFrom(ctx, pgx.Identifier{"queue_stream_samples"},
+			[]string{"destination_id", "ts", "messages", "bytes", "first_seq", "last_seq", "leader"}, pgx.CopyFromRows(srows)); err != nil {
+			return fmt.Errorf("stream samples: %w", err)
+		}
+	}
+	crows := make([][]any, 0, len(s.Readers))
+	for _, r := range s.Readers {
+		id := readers[readerKey{dests[destKey{r.Account, r.Destination}], r.Name}]
+		var ld, la any
+		if r.LastDelivery != nil {
+			ld = *r.LastDelivery
+		}
+		if r.LastAck != nil {
+			la = *r.LastAck
+		}
+		crows = append(crows, []any{id, at, r.Backlog, r.Redelivered, r.Delivered, ld, la,
+			int32(min(r.InFlight, 1<<31-1)), int32(min(r.Waiting, 1<<31-1))})
+	}
+	if len(crows) > 0 {
+		if _, err := tx.CopyFrom(ctx, pgx.Identifier{"queue_consumer_samples"},
+			[]string{"reader_id", "ts", "pending", "redelivered", "delivered", "last_delivery", "last_ack", "ack_pending", "waiting"},
+			pgx.CopyFromRows(crows)); err != nil {
+			return fmt.Errorf("consumer samples: %w", err)
+		}
+	}
+	return nil
+}
+
+// internDestinations returns the number of each destination, adding those
+// not numbered yet, and those whose last_seen_at is older than seenEvery.
+func internDestinations(ctx context.Context, tx pgx.Tx, qc uuid.UUID, at time.Time, ds []Destination) (map[destKey]int64, []int64, error) {
+	out := map[destKey]int64{}
+	var stale []int64
+	if len(ds) == 0 {
+		return out, nil, nil
+	}
+	accs, names, kinds := make([]string, 0, len(ds)), make([]string, 0, len(ds)), make([]string, 0, len(ds))
+	for _, d := range ds {
+		accs, names, kinds = append(accs, d.Account), append(names, d.Name), append(kinds, d.Kind)
+	}
+	// Add the missing ones; a row that exists is left alone.
+	if _, err := tx.Exec(ctx, `INSERT INTO queue_destinations (queue_cluster_id, account, name, kind, first_seen_at, last_seen_at)
+		SELECT $1, a, n, k, $2, $2 FROM unnest($3::text[], $4::text[], $5::text[]) AS t(a, n, k)
+		ORDER BY a, n
+		ON CONFLICT (queue_cluster_id, account, name) DO NOTHING`, qc, at, accs, names, kinds); err != nil {
+		return nil, nil, err
+	}
+	rows, err := tx.Query(ctx, `SELECT d.id, d.account, d.name, d.last_seen_at FROM queue_destinations d
+		JOIN unnest($2::text[], $3::text[]) AS t(a, n) ON d.account = t.a AND d.name = t.n
+		WHERE d.queue_cluster_id = $1`, qc, accs, names)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var k destKey
+		var seen time.Time
+		if err := rows.Scan(&id, &k.account, &k.name, &seen); err != nil {
+			return nil, nil, err
+		}
+		out[k] = id
+		if at.Sub(seen) >= seenEvery {
+			stale = append(stale, id)
+		}
+	}
+	return out, stale, rows.Err()
+}
+
+func internReaders(ctx context.Context, tx pgx.Tx, at time.Time, rs []Reader, dests map[destKey]int64) (map[readerKey]int64, error) {
+	out := map[readerKey]int64{}
+	if len(rs) == 0 {
+		return out, nil
+	}
+	ids, names := make([]int64, 0, len(rs)), make([]string, 0, len(rs))
+	for _, r := range rs {
+		ids, names = append(ids, dests[destKey{r.Account, r.Destination}]), append(names, r.Name)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO queue_readers (destination_id, name, first_seen_at, last_seen_at)
+		SELECT d, n, $1, $1 FROM unnest($2::bigint[], $3::text[]) AS t(d, n)
+		ORDER BY d, n
+		ON CONFLICT (destination_id, name) DO NOTHING`, at, ids, names); err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, `SELECT r.id, r.destination_id, r.name, r.last_seen_at FROM queue_readers r
+		JOIN unnest($1::bigint[], $2::text[]) AS t(d, n) ON r.destination_id = t.d AND r.name = t.n`, ids, names)
+	if err != nil {
+		return nil, err
+	}
+	var stale []int64
+	for rows.Next() {
+		var id int64
+		var k readerKey
+		var seen time.Time
+		if err := rows.Scan(&id, &k.dest, &k.name, &seen); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		out[k] = id
+		if at.Sub(seen) >= seenEvery {
+			stale = append(stale, id)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(stale) > 0 {
+		if _, err := tx.Exec(ctx, `UPDATE queue_readers SET last_seen_at = $2 WHERE id = ANY($1)`, stale, at); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
