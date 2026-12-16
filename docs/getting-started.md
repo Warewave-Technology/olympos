@@ -80,6 +80,20 @@ kube-bench**, and run its command in the `kind-olympos-lab` context. The Dashboa
 
 ![Fleet overview](images/dashboard.png)
 
+Every page that shows data collected over time has a refresh control at the right of its header:
+*updated 12 s ago*, **Refresh** and **Auto: off**. **Refresh** (or the `R` key, outside a text field) reads the
+page's data again without reloading the page, so your filters, sort, open panes and anything you typed stay as
+they are, and the old data stays on screen until the new arrives. If the read fails, the control says
+*update failed* and the button becomes **Retry**; the data you had stays. **Auto** re-reads every 15 s, 30 s,
+1 min or 5 min. It is off until you pick an interval, and the browser remembers your choice per page. Auto
+refresh waits while the tab is hidden, while a dialog is open and while a secret's draft holds a change; during
+a draft **Refresh** waits too.
+
+![The refresh control in a page header](images/refresh-control.png)
+
+**Refresh** re-reads what Olympos already has; it does not ask a cluster or a vault for anything. Actions that
+collect new data stay separate, such as *Scan now* on Security or **Refresh index** on a vault.
+
 In a real installation the command installs the agent chart from `oci://ghcr.io/warewave-technology/charts`;
 the lab installs the chart from the repository and the locally built image.
 
@@ -281,7 +295,9 @@ The vault's page now opens on **Secrets**: every path with its number of keys, i
 who wrote it and its status. Olympos shows paths and key names, never the values, not even to admins.
 **Requests** lists the vault's change requests, and **Connection** says how Olympos reaches the vault: the
 Service, the managed mounts, when the AppRole's secret was rotated and when the vault was last indexed.
-**Refresh** next to *indexed … ago* reads the vault again.
+*indexed … ago* says when Olympos last read the vault's paths and keys, and **Refresh index** next to it reads
+them from the vault now (operators, vault-makers and vault-approvers). The page's **Refresh** button, before it,
+only re-reads what Olympos already holds.
 
 The environment comes from the cluster label `env`. The lab cluster is labelled `env=lab`, so every screen of
 this vault shows *Lab*.

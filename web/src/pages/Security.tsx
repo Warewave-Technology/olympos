@@ -14,6 +14,7 @@ import { ClusterOverview, ScopeCrumbs, ClusterOfflineNote, findCluster, resolveS
 import { DataTable, type Column } from '../ui/DataTable';
 import { Badge, EmptyState, Modal, QueryView, Tabs, sentence, useToast } from '../ui/kit';
 import { Select } from '../ui/Select';
+import type { RefreshKeys } from '../ui/RefreshControl';
 import { PageHead, SeverityBadge } from '../ui/status';
 
 type Tab = 'images' | 'kyverno' | 'netpol' | 'sensitive' | 'secrets' | 'runtime';
@@ -223,6 +224,11 @@ export function SecurityPage() {
 
 // ------------------------------------------------------------ cluster overview
 
+/** What Refresh re-reads on Security: the summary by cluster and runtime security per cluster. */
+export const SECURITY_REFRESH_KEYS = [['security-clusters'], ['runtime'], ['clusters']] as const satisfies RefreshKeys;
+/** One cluster or all, every tab: images (the open image too), Kyverno, NetworkPolicies, sensitive data, secrets, runtime. */
+export const SECURITY_DETAIL_REFRESH_KEYS = [['images'], ['kyverno'], ['netpol'], ['findings'], ['security-secrets'], ['runtime'], ['clusters']] as const satisfies RefreshKeys;
+
 function SecurityOverview({ clusters, clustersLoading }: { clusters: ClusterInfo[]; clustersLoading: boolean }) {
   const navigate = useNavigate({ from: '/security' });
   const canOperate = useCan('operate');
@@ -316,7 +322,12 @@ function SecurityOverview({ clusters, clustersLoading }: { clusters: ClusterInfo
   ];
   return (
     <>
-      <PageHead title="Security" sub="Images by digest, Kyverno policies and NetworkPolicies, per cluster." actions={canOperate && <ScanActions scanAll={scanAll} nothingToScan={!!q.data && sum((r) => r.images) === 0} />} />
+      <PageHead
+        title="Security"
+        sub="Images by digest, Kyverno policies and NetworkPolicies, per cluster."
+        refresh={{ queryKeys: SECURITY_REFRESH_KEYS, pageId: 'security' }}
+        actions={canOperate && <ScanActions scanAll={scanAll} nothingToScan={!!q.data && sum((r) => r.images) === 0} />}
+      />
       <ScanWarning scanAll={scanAll} />
       <section className="stats four" aria-label="Security totals">
         <button type="button" className="card stat" onClick={() => open('all')}>
@@ -406,6 +417,7 @@ function SecurityDetail({ scope, clusters }: { scope: Exclude<Scope, { mode: 'ov
         crumbs={<ScopeCrumbs area="Security" to="/security" scope={scope} cluster={cluster} />}
         title={one ? <span className="mono">{cluster?.name ?? scope.id}</span> : 'All clusters'}
         sub={`Images are deduplicated by digest${one ? '' : ' across clusters'}${lastScan ? ` · last scan ${age(lastScan)} ago` : ''}`}
+        refresh={{ queryKeys: SECURITY_DETAIL_REFRESH_KEYS, pageId: 'security-detail' }}
         actions={canOperate && <ScanActions scanAll={scanAll} nothingToScan={nothingToScan} />}
       />
       <ClusterOfflineNote cluster={one ? cluster : undefined} />

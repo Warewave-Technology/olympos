@@ -15,6 +15,7 @@ import { approveRoute } from '../router';
 import { EnvBadge, envTone } from '../ui/EnvBadge';
 import { CheckIcon } from '../ui/icons';
 import { Badge, EmptyState, ErrorState, Field, FormError, Loading, aria, fieldError, useNow } from '../ui/kit';
+import { RefreshControl, type RefreshKeys } from '../ui/RefreshControl';
 import { CrStatusBadge, crLabel } from '../ui/status';
 import { providerName } from '../ui/vault';
 import { secretOf } from './vaults/RequestsTab';
@@ -23,6 +24,8 @@ import { refusalMessage, refusalOf } from './vaults/refusals';
 import { secretKey } from './vaults/SecretPage';
 
 const crKey = (id: string) => ['change-requests', id] as const;
+/** What Refresh re-reads on a change request: the request and the secret it changes. */
+export const approveRefreshKeys = (crId: string, vaultId: string) => [crKey(crId), ['vaults', vaultId]] as const satisfies RefreshKeys;
 
 export function ApproveRequestPage() {
   const { crId } = approveRoute.useParams();
@@ -153,6 +156,7 @@ function Request({ cr }: { cr: ChangeRequest }) {
             {decides ? <Badge tone="warn">Waiting for you</Badge> : <CrStatusBadge cr={cr} />}
           </div>
           <div className="inline">
+            <RefreshControl queryKeys={approveRefreshKeys(cr.id, cr.vault.id)} pageId="approval" />
             {pending && <span className="muted small">{expiresIn(cr.expires_at, now)}</span>}
             {cr.can_cancel && (
               <button type="button" className="btn danger" disabled={busy} onClick={() => withdraw.mutate()}>

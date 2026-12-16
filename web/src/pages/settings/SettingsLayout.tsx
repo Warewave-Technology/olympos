@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useMaybeMe } from '../../auth/me';
+import type { RefreshControlProps } from '../../ui/RefreshControl';
 import { PageHead } from '../../ui/status';
 
 const SECTIONS = [
@@ -20,12 +21,13 @@ const SECTIONS = [
 
 export type SettingsSection = (typeof SECTIONS)[number]['key'];
 
-export function SettingsLayout({ current, sub, actions, children }: { current: SettingsSection; sub: ReactNode; actions?: ReactNode; children: ReactNode }) {
+/** `refresh`: only sections that show collected data (Clusters & agents), never a pure settings form. */
+export function SettingsLayout({ current, sub, actions, refresh, children }: { current: SettingsSection; sub: ReactNode; actions?: ReactNode; refresh?: RefreshControlProps; children: ReactNode }) {
   const me = useMaybeMe();
   const sections = SECTIONS.filter((s) => (s.key !== 'users' || me?.auth_mode === 'local') && ((s.key !== 'email' && s.key !== 'runners') || !!me?.permissions.admin_global));
   return (
     <>
-      <PageHead title="Settings" sub={sub} actions={actions} />
+      <PageHead title="Settings" sub={sub} actions={actions} refresh={refresh} />
       <div className="settings-grid">
         <nav className="side card" aria-label="Settings sections">
           {sections.map((s) => (

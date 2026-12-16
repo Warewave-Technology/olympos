@@ -8,6 +8,7 @@ import { describeCron, formatInZone, normalize } from '../lib/cron';
 import { age, between, bytes, dateTime, duration, engineLabel, money, plural, relDateTime, shortText } from '../lib/format';
 import { backupsRoute } from '../router';
 import { Badge, EmptyState, QueryView, Tabs, useToast } from '../ui/kit';
+import type { RefreshKeys } from '../ui/RefreshControl';
 import { PageHead, RunBadge, TlsBadge } from '../ui/status';
 import { Select } from '../ui/Select';
 import { DataTable, type Column } from '../ui/DataTable';
@@ -45,6 +46,11 @@ function jobStatus(j: BackupJob) {
   if (j.last_run?.status === 'partial') return <Badge tone="warn">Last run partial</Badge>;
   return <Badge tone="ok">{describeCron(j.cron)}</Badge>;
 }
+
+/** What Refresh re-reads on Backups: the overview by cluster, with the Olympos database card and TLS name changes. */
+export const BACKUPS_REFRESH_KEYS = [['backup-clusters'], ['backup-runs'], ['backup-self'], ['targets'], ['backup-jobs'], ['clusters']] as const satisfies RefreshKeys;
+/** One cluster or all: candidates, jobs and runs (tabs of the same page). */
+export const BACKUPS_DETAIL_REFRESH_KEYS = [['backup-jobs'], ['targets'], ['backup-runs'], ['clusters']] as const satisfies RefreshKeys;
 
 export function BackupsPage() {
   const { tab, cluster, self, tls } = backupsRoute.useSearch();
@@ -112,7 +118,12 @@ function BackupsOverview({ clusters, clustersLoading, focusSelf, focusTLS }: { c
   ];
   return (
     <>
-      <PageHead title="Backups" sub="Jobs run on the server and reach targets through the agent tunnel. Credentials are never stored in a cluster or sent to the agent." actions={<DestinationsLink />} />
+      <PageHead
+        title="Backups"
+        sub="Jobs run on the server and reach targets through the agent tunnel. Credentials are never stored in a cluster or sent to the agent."
+        refresh={{ queryKeys: BACKUPS_REFRESH_KEYS, pageId: 'backups' }}
+        actions={<DestinationsLink />}
+      />
       {failing > 0 && (
         <div className="note crit" role="note">
           <b>{plural(failing, 'cluster')} with failed or missed runs in the last 24 hours.</b> Open a cluster to see its runs.
@@ -177,6 +188,7 @@ function BackupsDetail({ scope, clusters }: { scope: Exclude<Scope, { mode: 'ove
         crumbs={<ScopeCrumbs area="Backups" to="/backups" scope={scope} cluster={info} />}
         title={one ? <span className="mono">{info?.name ?? scope.id}</span> : 'All clusters'}
         sub="Jobs run on the server and reach targets through the agent tunnel. Credentials are never stored in a cluster or sent to the agent."
+        refresh={{ queryKeys: BACKUPS_DETAIL_REFRESH_KEYS, pageId: 'backups-detail' }}
         actions={<DestinationsLink />}
       />
       <ClusterOfflineNote cluster={one ? info : undefined} />
@@ -582,7 +594,6 @@ function RunsTable({ limit, status = '', compact, clusterName, show, showCluster
   const q = useQuery({
     queryKey: ['backup-runs', { limit, status }],
     queryFn: () => api.get<ItemList<BackupRun>>('/backup/runs', { limit, status }),
-    refetchInterval: 30_000,
   });
   // A run's job targets a group: shared with the Jobs tab (same query), for runs that wrote no copy.
   const jobsQ = useQuery({ queryKey: ['backup-jobs'], queryFn: () => api.get<ItemList<BackupJob>>('/backup/jobs') });

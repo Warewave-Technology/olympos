@@ -25,7 +25,7 @@ import { RequestLink, useVaultRequests } from './RequestsTab';
 import { ReviewStep, type Sent } from './ReviewStep';
 import { SubmittedBanner } from './SubmittedBanner';
 import { useDraftGuards } from './useDraftGuards';
-import { IndexedNote, ProviderBadge, vaultKey, vaultWhere } from './VaultPage';
+import { ProviderBadge, VaultHeadActions, vaultKey, vaultWhere } from './VaultPage';
 import { VersionsTable } from './VersionsTable';
 
 export const secretKey = (vaultId: string, mount: string, path: string) => [...vaultKey(vaultId), 'secret', mount, path] as const;
@@ -386,7 +386,7 @@ function SecretHead({ vault, title, crumb = title, environment }: { vault: Vault
           {environment ?? <EnvBadge environment={vault.environment} />}
           <ProviderBadge vault={vault} />
         </div>
-        <IndexedNote vault={vault} />
+        <VaultHeadActions vault={vault} pageId="vault-secret" />
       </header>
     </div>
   );

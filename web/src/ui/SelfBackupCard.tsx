@@ -30,7 +30,8 @@ export function SelfBackupCard({ focus }: { focus?: boolean }) {
   const q = useQuery({
     queryKey: ['backup-self'],
     queryFn: () => api.get<SelfBackup>('/backup/self'),
-    refetchInterval: (query) => (query.state.data?.runs.some(active) ? 3_000 : 30_000),
+    // until a running backup or restore is done; otherwise the page's refresh control reads it again
+    refetchInterval: (query) => (query.state.data?.runs.some(active) ? 3_000 : false),
   });
   const destQ = useQuery({
     queryKey: ['destinations'],

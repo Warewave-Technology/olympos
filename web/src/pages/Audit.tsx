@@ -12,6 +12,7 @@ import { AuditRunDialog, FailedRunButton } from '../ui/AuditRunDialog';
 import { BenchNodeDialog } from '../ui/BenchNodeDialog';
 import { CLUSTER_LABEL, ClusterOverview, ScopeCrumbs, ClusterOfflineNote, findCluster, resolveScope, useClusterList, type ClusterInfo, type OverviewRow, type Scope } from '../ui/clusterScope';
 import { Badge, EmptyState, Field, FormError, Modal, QueryView, aria, fieldError, useToast } from '../ui/kit';
+import type { RefreshKeys } from '../ui/RefreshControl';
 import { PageHead, SeverityBadge } from '../ui/status';
 import { Select } from '../ui/Select';
 import { ScopeInput } from '../ui/TagInput';
@@ -180,6 +181,11 @@ export function AuditPage() {
     </>
   );
 }
+
+/** What Refresh re-reads on Audit: the summary by cluster, schedules, runs (the open run too) and findings. */
+export const AUDIT_REFRESH_KEYS = [['audit-clusters'], ['audit-schedules'], ['audit-runs'], ['audit-run'], ['findings'], ['clusters']] as const satisfies RefreshKeys;
+/** One cluster or all: its runs first. */
+export const AUDIT_DETAIL_REFRESH_KEYS = [['audit-runs'], ['audit-schedules'], ['audit-run'], ['audit-clusters'], ['findings'], ['clusters']] as const satisfies RefreshKeys;
 
 function useAuditBasics() {
   const qc = useQueryClient();
@@ -421,7 +427,12 @@ function AuditOverview({ clusters, clustersLoading, openRun }: { clusters: Clust
   const failed = (q.data?.items ?? []).filter((r) => r.last_runs.some((x) => x.status === 'failed')).length;
   return (
     <>
-      <PageHead title="Audit" sub="Scheduled checks with full history, per cluster. What matters is what changed since the last run." actions={canOperate && <NewScheduleAction onClick={() => setCreating(true)} />} />
+      <PageHead
+        title="Audit"
+        sub="Scheduled checks with full history, per cluster. What matters is what changed since the last run."
+        refresh={{ queryKeys: AUDIT_REFRESH_KEYS, pageId: 'audit' }}
+        actions={canOperate && <NewScheduleAction onClick={() => setCreating(true)} />}
+      />
       {failed > 0 && (
         <div className="note crit" role="note">
           <b>{plural(failed, 'cluster')} with a failed last run.</b> Open “Failed” to see the reason and the tool’s log.
@@ -501,6 +512,7 @@ function AuditDetail({ scope, clusters, openRun }: { scope: Exclude<Scope, { mod
         sub={
           one ? `${info ? `${info.provider_label || info.provider} · ` : ''}Scheduled checks of this cluster with full history.` : 'Scheduled checks with full history. What matters is what changed since the last run.'
         }
+        refresh={{ queryKeys: AUDIT_DETAIL_REFRESH_KEYS, pageId: 'audit-detail' }}
         actions={canOperate && (!one || pinName) && <NewScheduleAction onClick={() => setCreating(true)} />}
       />
       <ClusterOfflineNote cluster={one ? info : undefined} />

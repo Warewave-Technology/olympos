@@ -9,6 +9,7 @@ import { between, dateTime, duration, shortText } from '../lib/format';
 import { restoreTestsRoute } from '../router';
 import { DataTable, type Column } from '../ui/DataTable';
 import { EmptyState, ErrorState, Loading, Modal, useToast } from '../ui/kit';
+import type { RefreshKeys } from '../ui/RefreshControl';
 import { PageHead } from '../ui/status';
 import { RestoreTestBadge, backupAge } from '../ui/restoreTest';
 import { RestoreTestResult } from '../ui/RestoreTestResult';
@@ -22,6 +23,9 @@ function reason(r: RestoreTestRun): string {
   if (r.status === 'failed' || r.status === 'missed' || r.partly_tested) return shortText(r.error.replace(PARTLY, ''));
   return '';
 }
+
+/** What Refresh re-reads on Restore tests: the runs, and the job when one is chosen. */
+export const RESTORE_TESTS_REFRESH_KEYS = [['restore-test-runs'], ['backup-jobs']] as const satisfies RefreshKeys;
 
 export function RestoreTestsPage() {
   const { job: jobId, run: runId, status } = restoreTestsRoute.useSearch();
@@ -110,6 +114,7 @@ export function RestoreTestsPage() {
           </>
         }
         sub={job ? <span className="mono">{`${job.target.cluster_name} / ${job.target.namespace}`}</span> : undefined}
+        refresh={{ queryKeys: RESTORE_TESTS_REFRESH_KEYS, pageId: 'restore-tests' }}
         actions={
           canOperate && job?.restore_test ? (
             <button type="button" className="btn" onClick={() => runTest.mutate(job.id)} disabled={runTest.isPending || !!blocked} title={blocked}>

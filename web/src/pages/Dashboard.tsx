@@ -8,6 +8,7 @@ import { age, ibytes, plural, vcpu } from '../lib/format';
 import { dashboardRoute } from '../router';
 import { Badge, EmptyState, ErrorState, Loading, useNow } from '../ui/kit';
 import { SpaLink } from '../ui/SpaLink';
+import type { RefreshKeys } from '../ui/RefreshControl';
 import { Select } from '../ui/Select';
 import { ClusterStatusBadge, PageHead } from '../ui/status';
 import { AddClusterDialog } from './AddClusterDialog';
@@ -33,12 +34,15 @@ function providerCell(c: Cluster) {
   return <>{c.provider_label || c.provider}</>;
 }
 
+/** What Refresh re-reads on the dashboard. */
+export const DASHBOARD_REFRESH_KEYS = [['dashboard']] as const satisfies RefreshKeys;
+
 export function DashboardPage() {
   const search = dashboardRoute.useSearch();
   const navigate = useNavigate({ from: '/' });
   const canAdd = useCan('admin_global');
   const now = useNow(10_000);
-  const q = useQuery({ queryKey: ['dashboard'], queryFn: () => api.get<Dashboard>('/dashboard'), refetchInterval: 30_000 });
+  const q = useQuery({ queryKey: ['dashboard'], queryFn: () => api.get<Dashboard>('/dashboard') });
   const d = q.data;
 
   const setSearch = (patch: Partial<typeof search>) => navigate({ search: (s) => ({ ...s, ...patch }), replace: true });
@@ -86,6 +90,7 @@ export function DashboardPage() {
   return (
     <>
       <PageHead
+        refresh={{ queryKeys: DASHBOARD_REFRESH_KEYS, pageId: 'dashboard' }}
         title="Fleet overview"
         sub={
           total ? (

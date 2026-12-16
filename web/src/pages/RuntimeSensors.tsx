@@ -9,8 +9,12 @@ import { DataTable, type Column } from '../ui/DataTable';
 import { Badge, CopyButton, EmptyState } from '../ui/kit';
 import { BaselineBadge, ENABLE_RUNTIME_COMMAND, SensorBadge, sensorHelp, useRuntimeClusters, useRuntimeSensors } from '../ui/runtime';
 import { BaselinesCard } from '../ui/RuntimeBaselines';
+import type { RefreshKeys } from '../ui/RefreshControl';
 import { PageHead } from '../ui/status';
 import { ExceptionsCard } from '../ui/runtimeExceptions';
+
+/** What Refresh re-reads on Sensors and exceptions: the sensors, then the rest of runtime security (exceptions, clusters). */
+export const RUNTIME_SENSORS_REFRESH_KEYS = [['runtime', 'sensors'], ['runtime']] as const satisfies RefreshKeys;
 
 export function RuntimeSensorsPage() {
   const { cluster } = runtimeSensorsRoute.useSearch();
@@ -119,6 +123,7 @@ export function RuntimeSensorsPage() {
           </>
         }
         title="Sensors and exceptions"
+        refresh={{ queryKeys: RUNTIME_SENSORS_REFRESH_KEYS, pageId: 'runtime-sensors' }}
         sub={
           <>
             Falco runs per node in <span className="mono">olympos-runtime</span>, an opt-in like kube-bench. The cluster’s Helm values turn it on, and Olympos shows its state.

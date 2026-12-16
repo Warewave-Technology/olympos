@@ -10,6 +10,7 @@ import { Highlight } from '../../ui/Highlight';
 import { IconSearch } from '../../ui/icons';
 import { Badge, EmptyState, Loading } from '../../ui/kit';
 import { PageHead } from '../../ui/status';
+import type { RefreshKeys } from '../../ui/RefreshControl';
 import { SpaLink } from '../../ui/SpaLink';
 import { useUrlParam } from '../../ui/tableState';
 import { VaultStatusBadge } from '../../ui/vault';
@@ -32,6 +33,9 @@ function secretLink(h: VaultSearchHit): string {
   const q = new URLSearchParams({ mount: h.mount ?? '', path: h.path ?? '' });
   return `/vaults/${encodeURIComponent(h.vault_id)}/secret?${q.toString()}`;
 }
+
+/** What Refresh re-reads on the vaults index: the vaults and the cross-vault search. */
+export const VAULTS_REFRESH_KEYS = [['vaults'], ['vault-search']] as const satisfies RefreshKeys;
 
 export function VaultsIndex() {
   const navigate = useNavigate();
@@ -131,6 +135,7 @@ export function VaultsIndex() {
       <PageHead
         title="Vaults"
         sub="Keys are visible, values never. Every change is one request on one secret, approved by a second person."
+        refresh={{ queryKeys: VAULTS_REFRESH_KEYS, pageId: 'vaults' }}
         actions={
           <div style={{ position: 'relative', width: 420, maxWidth: '100%' }}>
             <input

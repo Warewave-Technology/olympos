@@ -10,6 +10,7 @@ import { can, isSelf } from '../auth/permissions';
 import { personName, timeLeft } from '../lib/format';
 import { approvalsRoute } from '../router';
 import { Badge, DetailPlaceholder, EmptyState, ErrorState, Loading, useNow } from '../ui/kit';
+import type { RefreshKeys } from '../ui/RefreshControl';
 import { RestoreStatusBadge, restoreEngineName } from '../ui/restore';
 import { RestoreDetail } from './RestoreDetail';
 import { CrStatusBadge, PageHead, crLabel, opLabel } from '../ui/status';
@@ -58,6 +59,9 @@ function restoreScope(rq: RestoreRequest): string {
   return rq.databases.length <= 2 ? rq.databases.join(', ') : `${rq.databases.length} databases`;
 }
 
+/** What Refresh re-reads on Approvals: change requests, restore requests (the open one in the pane too) and vault names. */
+export const APPROVALS_REFRESH_KEYS = [['change-requests'], ['restores'], ['vaults']] as const satisfies RefreshKeys;
+
 export function ApprovalsPage() {
   const me = useMe();
   const search = approvalsRoute.useSearch();
@@ -67,8 +71,8 @@ export function ApprovalsPage() {
   const view: View = search.view ?? (canApprove ? 'waiting' : 'mine');
   const now = useNow(30_000);
   const params = view === 'waiting' ? { waiting_for_me: true, status: 'pending' } : view === 'mine' ? { mine: true } : {};
-  const listQ = useQuery({ queryKey: ['change-requests', params], queryFn: () => api.get<ItemList<ChangeRequest>>('/change-requests', params), refetchInterval: 30_000 });
-  const restoresQ = useQuery({ queryKey: ['restores', params], queryFn: () => api.get<ItemList<RestoreRequest>>('/restores', params), refetchInterval: 30_000 });
+  const listQ = useQuery({ queryKey: ['change-requests', params], queryFn: () => api.get<ItemList<ChangeRequest>>('/change-requests', params) });
+  const restoresQ = useQuery({ queryKey: ['restores', params], queryFn: () => api.get<ItemList<RestoreRequest>>('/restores', params) });
   const entries: Entry[] = [
     ...(listQ.data?.items ?? []).map((cr) => ({ kind: 'vault' as const, id: cr.id, created_at: cr.created_at, cr })),
     ...(restoresQ.data?.items ?? []).map((rq) => ({ kind: 'restore' as const, id: rq.id, created_at: rq.created_at, rq })),
@@ -86,7 +90,11 @@ export function ApprovalsPage() {
 
   return (
     <>
-      <PageHead title="Approvals" sub="Vault changes and restores wait here for a second person. You cannot approve a request you opened." />
+      <PageHead
+        title="Approvals"
+        sub="Vault changes and restores wait here for a second person. You cannot approve a request you opened."
+        refresh={{ queryKeys: APPROVALS_REFRESH_KEYS, pageId: 'approvals' }}
+      />
       <div className="split">
         <aside className="card split-list" aria-label="Requests">
           <div className="pills" role="group" aria-label="Show" style={{ padding: '4px 4px 10px' }}>

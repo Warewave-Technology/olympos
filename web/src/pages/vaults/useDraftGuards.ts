@@ -3,6 +3,7 @@
 // search params of the same secret (paging or filtering the draft's keys) does not ask.
 import { useCallback, useEffect, useRef, type RefObject } from 'react';
 import { useBlocker } from '@tanstack/react-router';
+import { holdDraft } from '../../lib/openDrafts';
 
 type Loc = { pathname: string; search: Record<string, unknown> };
 /** The same secret: same page, same mount, path and new flag (table params may differ). */
@@ -12,6 +13,9 @@ const sameSecret = (a: Loc, b: Loc) => a.pathname === b.pathname && (['mount', '
 export function useDraftGuards(active: boolean, path: string) {
   const text = useRef('');
   text.current = `You have unsent changes to ${path}. Leave and discard them?`;
+
+  // the page's refresh control waits while a draft is open
+  useEffect(() => (active ? holdDraft() : undefined), [active]);
 
   useEffect(() => {
     if (!active) return;
