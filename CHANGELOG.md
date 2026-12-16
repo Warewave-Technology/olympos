@@ -77,6 +77,19 @@ in the lab before the final tag.
   restores in progress, a change request that is applying, the install dialogs, the waiting-for-me badges).
 - A vault's **Refresh** link, which reads the vault's paths and keys from the vault, is now **Refresh index**.
 
+### Upgrade notes
+- Migrations 00048 to 00050 add the Queues tables. The 14-day samples (`queue_server_samples`,
+  `queue_stream_samples`, `queue_consumer_samples`) are the first tables partitioned by day; the server creates
+  the next days' partitions and drops the oldest day whole. Nothing is stored until a NATS workload is annotated.
+- Plan the database size for Queues before annotating a large NATS cluster: 50 streams with 20 consumers each on
+  3 servers take about 5.7 GiB at the defaults (`docs/configuration.md` › `queues`).
+- Queues needs the v0.9 agent: an older agent neither finds NATS nor opens the monitoring tunnel. If the NATS pods
+  restrict ingress, allow the agent's namespace to the monitoring port only (`docs/install.md`).
+- No `queue.*` event is routed after the upgrade. An operator picks the channels in *Settings › Queues*; that
+  routes each alert and its `_resolved` message.
+- Pages no longer re-read their data every 30 s on their own. Users who relied on that pick an **Auto** interval
+  in the refresh control; the choice is kept per page in the browser.
+
 ## [0.8.1] - 2026-12-15
 
 A native ClickHouse backup of a `Replicated` table that had been altered could fail while its manifest was built,
