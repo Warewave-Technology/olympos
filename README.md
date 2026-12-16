@@ -25,6 +25,8 @@ stolen agent token could read values ([trade-offs](docs/security-review-v0.1.md#
 > v0.2's restore from the UI, on one server instance with Azure Key Vault. v0.7.2 rebuilds `Replicated` databases
 > from a native ClickHouse backup, in a restore and in a restore test. v0.8.1 and v0.7.3 fix native ClickHouse
 > backups of `Replicated` tables that were altered, which failed while their manifest was built.
+> v0.9.0-rc.1, Queues (a read-only view of NATS streams, consumers and connections, with alerts) and a refresh
+> control on every data page, is in testing.
 > Changes are in [CHANGELOG.md](CHANGELOG.md), what comes next under [Roadmap](#roadmap).
 
 ## Is it for you?

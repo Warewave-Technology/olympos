@@ -6,6 +6,19 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.9.0] - unreleased
+
+Queues ([#245](https://github.com/Warewave-Technology/olympos/issues/245), [design](docs/design/queues-nats.md),
+[guide](docs/queues.md)): a read-only view of NATS with JetStream in your clusters. The agent finds NATS by an
+annotation on its StatefulSet or Deployment and reads each pod's monitoring port through a new tunnel that
+allows `GET` on ten monitoring paths only. Olympos never connects to NATS as a client, holds no NATS credentials
+and never shows message contents. The server keeps health, streams, consumers and connections with 14 days of
+samples and 90 days of hourly values, finds problems such as a consumer stuck on acks, and sends alerts with
+resolved messages. Every data page also gets a refresh control
+([#244](https://github.com/Warewave-Technology/olympos/issues/244)). The new agent tunnel changes
+`docs/security-model.md`, so the release goes through an independent security review and v0.9.0-rc.1 is tested
+in the lab before the final tag.
+
 ### Added
 - A refresh control in the header of every data page (`docs/design/ui-refresh.md`, #244): *updated 12 s ago*,
   **Refresh** and **Auto: off**. **Refresh** (or `R` outside a text field) reads the page's data again without
