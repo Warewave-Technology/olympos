@@ -31,6 +31,17 @@ All notable changes to this project are documented here. The format follows
   days (`queues.hourlyRetention`). Only a listed set of fields is stored, never an operator JWT or a URL's
   credentials. 50 streams with 20 consumers each on 3 servers take about 5.7 GiB of database at the defaults
   (`docs/configuration.md` › `queues`). The pages that show it follow.
+- Queues, third part (#245, `docs/queues.md`): **Queues** in the navigation, after Monitoring. The overview lists
+  the NATS clusters you can read with their health (Healthy, Degraded, Down, Unknown), servers up of expected,
+  streams, consumers, JetStream storage and slow consumers, with KPIs; Kafka and RabbitMQ are shown as *later*. A
+  cluster's page has Overview (servers per pod with role, uptime, CPU, memory, connections, msgs/s, JetStream store
+  and routes; the JetStream card), Streams (KV buckets and object stores included, with limits and quick filters),
+  Consumers, Connections (each client IP matched to its pod), Subjects, Accounts, and Alerts, which says alerts come
+  later. A stream's page charts a consumer's pending and ack pending over the chosen range (1 h to 90 days) with
+  markers for ack pending at its maximum, leader changes and server restarts. **Who receives a subject?** asks every
+  NATS server which subscriptions receive a literal subject, and lists the streams that store it; nothing is
+  published, and a user may make 10 lookups a minute. Every Queues page re-reads every 30 s by default. Reads need
+  `viewer`, scoped by cluster labels.
 
 ### Changed
 - Pages no longer re-read their data every 30 s on their own (Dashboard, Approvals, Backups runs and the Olympos

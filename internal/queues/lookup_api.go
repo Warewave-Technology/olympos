@@ -18,7 +18,7 @@ import (
 	"github.com/Warewave-Technology/olympos/internal/httpx"
 )
 
-// "Who receives a subject?" (SPEC §21.6): POST …/subject-lookup asks every
+// "Who receives a subject?" (SPEC §21.7): POST …/subject-lookup asks every
 // pod of the NATS cluster, through the agent, which of its subscriptions in
 // the account receive a literal subject, and adds the streams whose subjects
 // match. Nothing is published or received.

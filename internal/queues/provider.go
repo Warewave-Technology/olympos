@@ -275,7 +275,7 @@ type SubjectAnswer struct {
 }
 
 // SubjectLooker is a QueueProvider that can say which subscriptions
-// receive a literal subject ("Who receives a subject?", SPEC §21.6). It
+// receive a literal subject ("Who receives a subject?", SPEC §21.7). It
 // asks every node, because each knows only its own subscriptions. Nothing
 // is published.
 type SubjectLooker interface {

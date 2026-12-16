@@ -17,7 +17,7 @@ import (
 )
 
 // API serves /queues/*. Read, scoped by cluster labels: viewer and up
-// (SPEC §21.6).
+// (SPEC §21.6, §21.7).
 type API struct {
 	DB  *store.DB
 	Log *slog.Logger
