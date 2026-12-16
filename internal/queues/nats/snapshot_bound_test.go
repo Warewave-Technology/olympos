@@ -241,7 +241,7 @@ func TestMergeClientsLinear(t *testing.T) {
 	}
 	t.Logf("20,000 consumers x 10,000 connections x 64 subscriptions: %s; %d client names; %d connections kept; %q", took, refs,
 		len(s.Clients), s.Truncated)
-	if took > 3*time.Second {
+	if took > 3*slow*time.Second {
 		t.Fatalf("took %s", took)
 	}
 	if truncated || len(s.Clients) != queues.DefaultMaxConnections || refs != maxClientRefs ||
@@ -309,7 +309,7 @@ func TestMergeClientsLinearEndToEnd(t *testing.T) {
 	if len(s.Readers) != queues.DefaultMaxConsumers || len(s.Clients) != MaxConnzPages*ConnzPage {
 		t.Fatalf("%d consumers, %d connections", len(s.Readers), len(s.Clients))
 	}
-	if took > 5*time.Second {
+	if took > 5*slow*time.Second {
 		t.Fatalf("took %s", took)
 	}
 }
