@@ -396,12 +396,12 @@ anything at all. Measured with the hostile answers of the review and of its fix 
 
 | Hostile answers | Heap of one collection | Stored |
 |---|---|---|
-| One `/jsz` of 163,454 streams | +18 MiB | 5,000 streams |
+| One `/jsz` of 163,454 streams | +17 MiB | 5,000 streams |
 | One `/jsz` of 163,453 push consumers on one subject, and 32 connections named with 255 `<` | +36 MiB (was +2,940 MiB to encode) | 9 MiB; 10,000 client names |
 | 40 accounts of 8 MiB of streams with subjects and names of `>`, `<` and `&`, from 3 pods, into PostgreSQL | +156 MiB (was +1,951 MiB) | 21 MiB (was 63 MiB) |
 | The same with lists that fill their 8 KiB | +96 MiB | 31 MiB: the 32 MiB bound cut it |
 | 20,000 push consumers on one subject and 5,120 connections subscribed 64 times to it | +46 MiB, 0.15 s (was 31.5 s of CPU) | 5,120 connections |
-| Eight collections of 40 accounts of 8 MiB at once | +192 MiB together | 5,000 streams each |
+| Eight collections of 40 accounts of 8 MiB at once | about +180 MiB together | 5,000 streams each |
 
 A page that reads a cluster's snapshot at the 32 MiB bound grows the heap by about 70 MiB while it runs; the
 overview, which reads a summary of each cluster one at a time, by about 65 MiB. A NATS cluster near the limits
