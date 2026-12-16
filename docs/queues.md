@@ -128,6 +128,8 @@ hour). A gap in the line is a time with no sample: the leader did not answer, or
 
 ## Consumers
 
+![Consumers of every stream](images/queues-06-consumers.png)
+
 **Consumers** lists the consumers of every stream with the same columns and the stream. Filter by text, account,
 stream and type; a row opens the stream with that consumer on the chart.
 
@@ -153,7 +155,8 @@ Usernames, JWTs and authorized subjects are never read. Olympos keeps at most 10
 
 **Subjects** lists, from the latest collection, each stream's subjects and the subjects connections subscribe to,
 with the queue group, how many connections and some of their names. At most 32 subscriptions are kept per
-connection. To see who receives one subject, use *Who receives a subject?*.
+connection. Reply inboxes (`_INBOX.…`, which clients subscribe to for their requests) are hidden until you choose
+**Show reply inboxes**. To see who receives one subject, use *Who receives a subject?*.
 
 **Accounts** lists the NATS accounts with their connections, subscriptions, streams and consumers, the bytes of
 their file and memory streams, messages sent and received, and slow consumers. The system account is marked.

@@ -92,6 +92,7 @@ export function StreamsTab({ c }: { c: QueueCluster }) {
         <>
           <div className="mono strong">{s.name}</div>
           <div className="mono muted small">
+            {accounts.length > 1 && `${s.account} · `}
             {s.subjects.slice(0, 3).join(', ')}
             {s.subjects_total > 3 && ` +${s.subjects_total - 3}`}
           </div>
@@ -99,7 +100,6 @@ export function StreamsTab({ c }: { c: QueueCluster }) {
         </>
       ),
     },
-    { id: 'account', header: 'Account', className: 'mono', sortValue: (s) => s.account, cell: (s) => s.account, hidden: accounts.length < 2 },
     { id: 'replicas', header: 'Replicas · storage', className: 'mono', sortValue: (s) => s.replicas, defaultDir: 'desc', cell: (s) => <span title={s.leader ? `leader ${s.leader}` : undefined}>{`R${s.replicas} · ${s.storage || '—'}`}</span> },
     { id: 'messages', header: 'Messages', align: 'num', className: 'mono', defaultDir: 'desc', sortValue: (s) => s.messages, cell: (s) => count(s.messages) },
     { id: 'bytes', header: 'Size', align: 'num', className: 'mono', defaultDir: 'desc', sortValue: (s) => s.bytes, cell: (s) => ibytes(s.bytes) },

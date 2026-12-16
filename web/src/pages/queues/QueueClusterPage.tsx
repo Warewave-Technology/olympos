@@ -40,7 +40,10 @@ export function QueueClusterPage() {
       <header className="page-head">
         <div>
           <div className="crumbs">
-            <Link to="/queues">Queues</Link> / NATS {c && <>/ <span className="mono">{placeText(c)} › {c.workload_name}</span></>}
+            <Link to="/queues" activeOptions={{ exact: true }}>
+              Queues
+            </Link>{' '}
+            / NATS {c && <>/ <span className="mono">{placeText(c)} › {c.workload_name}</span></>}
           </div>
           <h1 style={{ marginTop: 6 }} className="inline wrap-gap">
             <span>{c?.name ?? 'NATS cluster'}</span>
@@ -101,7 +104,14 @@ function ClusterTabs({ c, active, range }: { c: QueueCluster; active: QueueTab; 
   return (
     <nav className="tabs" aria-label="NATS cluster sections">
       {tabs.map((t) => (
-        <Link key={t.id} to="/queues/$id" params={{ id: c.id }} search={{ tab: t.id === 'overview' ? undefined : t.id, range }} className={t.id === active ? 'on' : undefined} aria-current={t.id === active ? 'page' : undefined}>
+        <Link
+          key={t.id}
+          to="/queues/$id"
+          params={{ id: c.id }}
+          search={{ tab: t.id === 'overview' ? undefined : t.id, range }}
+          // the router's own match ignores tab (every tab is the same path): this one is exact, ours decides
+          activeOptions={{ exact: true, includeSearch: true }}
+          className={t.id === active ? 'on' : undefined} aria-current={t.id === active ? 'page' : undefined}>
           {t.label}
         </Link>
       ))}

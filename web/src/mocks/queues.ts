@@ -457,6 +457,7 @@ export const queueRoutes: [string, string, Handler][] = [
       const items: QueueSubject[] = f.streams.flatMap((s) => s.subjects.map((sub) => ({ account: s.account, subject: sub, kind: 'stream' as const, stream: s.name, connections: 0, clients: [] })));
       items.push({ account: 'APP', subject: 'orders.created.*', kind: 'subscription', queue_group: 'audit', connections: 2, clients: ['audit-sink', 'audit-sink'] });
       items.push({ account: 'APP', subject: 'orders.*.eu', kind: 'subscription', connections: 1, clients: ['reporting-api'] });
+      items.push({ account: 'APP', subject: '_INBOX.k3Jx9TQ2Lw.*', kind: 'subscription', connections: 1, clients: ['orders-worker'] });
       return { status: 200, body: { items, collected_at: f.row.collected_at, per_connection: 32 } };
     },
   ],

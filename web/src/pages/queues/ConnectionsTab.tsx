@@ -31,7 +31,8 @@ export function subjectProblem(s: string): string | null {
 
 function SubjectLookup({ c }: { c: QueueCluster }) {
   const accountsQ = useAccounts(c.id);
-  const accounts = (accountsQ.data?.items ?? []).filter((a) => !a.system);
+  // The account with the most connections first: the one a lookup most likely means.
+  const accounts = (accountsQ.data?.items ?? []).filter((a) => !a.system).sort((a, b) => b.connections - a.connections || a.name.localeCompare(b.name));
   const [subject, setSubject] = useState('');
   const [account, setAccount] = useState('');
   const [problem, setProblem] = useState<string | null>(null);

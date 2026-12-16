@@ -123,6 +123,10 @@ describe('Consumers, Subjects and Accounts', () => {
     const table = await screen.findByRole('table', { name: 'Subjects' }, T);
     expect(within(table).getByText('orders.created.*')).toBeTruthy();
     expect(within(table).queryByText('orders.>')).toBeNull();
+    // reply inboxes only when asked for
+    expect(within(table).queryByText(/^_INBOX\./)).toBeNull();
+    await userEvent.setup().click(screen.getByRole('button', { name: /^Show reply inboxes · 1/ }));
+    expect(await within(table).findByText(/^_INBOX\./, {}, T)).toBeTruthy();
   });
 
   it('lists accounts with the system account marked', async () => {
