@@ -16,6 +16,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Warewave-Technology/olympos/internal/testutil"
 )
 
 // TestCaptureNativeTestdata writes testdata/native/<version>/ from real
@@ -173,6 +175,7 @@ func TestCaptureNativeTestdata(t *testing.T) {
 type captureKeys struct{ full, incr string }
 
 func captureVersion(t *testing.T, ver, image, wantServer, network, suffix string, keys captureKeys, secrets []string, mc *captureMC) {
+	image = testutil.Image(image)
 	ch := "olympos-capture-ch" + strings.ReplaceAll(ver, ".", "") + "-" + suffix
 	t.Cleanup(func() { _, _ = dockerT(t, time.Minute, "rm", "-f", "-v", ch) })
 	mustDocker(t, 2*time.Minute, "run", "-d", "--pull", "never", "--name", ch, "--network", network,

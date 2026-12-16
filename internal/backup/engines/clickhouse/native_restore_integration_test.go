@@ -728,6 +728,7 @@ func testRestoreNative(t *testing.T, db *store.DB, image, wantServer string) {
 // reachable as host.docker.internal), and waits until it reaches its Keeper.
 func startNativeKeeperCH(t *testing.T, image, wantServer, name, xml, network string) *nativeCH {
 	t.Helper()
+	image = testutil.Image(image)
 	pullMissing(t, image)
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "keeper.xml"), []byte(xml), 0o644); err != nil {

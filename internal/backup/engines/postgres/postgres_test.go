@@ -110,7 +110,7 @@ chmod 600 /var/lib/postgresql/server.key
 exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/var/lib/postgresql/server.crt -c ssl_key_file=/var/lib/postgresql/server.key`
 	out, err := exec.Command("docker", "run", "-d", "--name", container, "-e", "POSTGRES_PASSWORD="+superPW,
 		"-e", "SSL_CERT="+certPEM, "-e", "SSL_KEY="+keyPEM, "-p", "127.0.0.1::5432",
-		"--entrypoint", "sh", "postgres:16-alpine", "-c", script).CombinedOutput()
+		"--entrypoint", "sh", testutil.Image("postgres:16-alpine"), "-c", script).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("docker run: %v: %s", err, out)
 	}

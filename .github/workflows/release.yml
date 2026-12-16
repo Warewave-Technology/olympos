@@ -10,6 +10,10 @@ name: release
 # jobs as a dry run (version v0.0.0-dryrun): everything is built and checked,
 # nothing is pushed, signed or published. A release path that only runs on a
 # tag is a release path nobody has tested.
+#
+# BuildKit and QEMU come from our Docker Hub mirror on ghcr.io (mirror.yml,
+# docs/development.md › The CI image mirror). Dry runs take the Docker Hub
+# bases from it too; a tag push takes them fresh from Docker Hub.
 on:
   push:
     tags: ["v*"]
@@ -79,6 +83,12 @@ jobs:
   images:
     needs: [rc-rule]
     runs-on: ubuntu-24.04
+    env:
+      MIRROR: ghcr.io/warewave-technology/mirror
+      # BuildKit's registry mirror for docker.io, on dry runs.
+      DOCKER_IO_MIRROR: |
+        [registry."docker.io"]
+          mirrors = ["ghcr.io/warewave-technology/mirror"]
     steps:
       # Two architectures of the server image (tools, pg_dump) in the
       # buildx cache; see e2e.yml.
@@ -87,11 +97,24 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
           df -h /
       - uses: actions/checkout@v7
-      - uses: docker/setup-qemu-action@v4
-      - uses: docker/setup-buildx-action@v4
+      # Before QEMU and BuildKit, which come from the image mirror; on a tag
+      # push the same login pushes the images. A dry run only reads (a fork's
+      # token has packages: read at most).
       - uses: docker/login-action@v4
-        if: env.PUBLISH == 'true'
         with: {registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}"}
+      # QEMU and BuildKit run with the release's credentials, so they are
+      # pinned by digest (the mirror's tags follow upstream daily). To move
+      # them: `docker buildx imagetools inspect` the mirror tag, and take the
+      # new digest here.
+      - uses: docker/setup-qemu-action@v4
+        with: {image: "${{ env.MIRROR }}/tonistiigi/binfmt:latest@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0"}
+      - uses: docker/setup-buildx-action@v4
+        with:
+          driver-opts: image=${{ env.MIRROR }}/moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+          # Dry runs take the Docker Hub bases from the mirror (BuildKit falls
+          # back to Docker Hub for one it lacks); a tag push takes them fresh
+          # from Docker Hub.
+          buildkitd-config-inline: ${{ env.PUBLISH != 'true' && env.DOCKER_IO_MIRROR || '' }}
       # Also on dry runs: the Falco step verifies the upstream signature.
       - uses: sigstore/cosign-installer@v3
       - uses: anchore/sbom-action/download-syft@v0

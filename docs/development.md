@@ -205,10 +205,34 @@ tag `pin-<first 12 hex of the digest>`. Copies keep the digest (`cosign copy`, t
 `docker buildx imagetools inspect`), so a reference by digest works unchanged against the mirror.
 
 `.github/workflows/mirror.yml` runs `scripts/mirror-images.sh mirror` daily, by hand (`workflow_dispatch`), and on
-`main` when the list, the script, the workflow, the Dockerfiles or the pinned digests change. Each copy is tried
+`main` when the list, the script, the workflow, the Dockerfiles or the pinned digests change. It writes the mirror
+from `main` only (a dispatch on another branch skips the job), and its actions are pinned by commit, because the job
+holds `packages: write`. Each copy is tried
 three times; the job ends with a summary and fails when a copy failed. `scripts/mirror-images.sh check` tells
 whether every entry is in the mirror (a pinned entry: with its digest). `MIRROR=<registry>/<path>` points either at
 another mirror root.
+
+Who pulls from the mirror:
+
+- `ci.yml`: the PostgreSQL service containers of `go-test` and `go-release` (with the job's `GITHUB_TOKEN` as
+  credentials), and the Docker tests of `go-test`. Those run their images through `testutil.Image`, which turns a
+  Docker Hub reference into the mirror's when `OLYMPOS_TEST_IMAGE_MIRROR` is set (`go-test` sets
+  `ghcr.io/warewave-technology/mirror`) and leaves it alone otherwise, so a local `go test` pulls from Docker Hub
+  as before. A new Docker test runs its Docker Hub image through `testutil.Image` too, and the image goes on the
+  list.
+- `ci.yml` › *image build*: BuildKit, and the Docker Hub bases through BuildKit's registry mirror for `docker.io`.
+  BuildKit falls back to Docker Hub for a base the mirror lacks.
+- `release.yml` › `images`: QEMU and BuildKit always, pinned by digest, since they run with the release's
+  credentials. The two digests are pinned entries of the list too; to move them, read the mirror tag's digest with
+  `docker buildx imagetools inspect` and change both places. The bases come through the mirror on dry runs only; a tag
+  push takes them fresh from Docker Hub, so a release never builds on a copy up to a day old. The Falco and
+  kube-bench checks still read Docker Hub: they compare the pins with upstream, which a copy cannot answer.
+
+What still pulls from Docker Hub, as follow-ups: `e2e.yml` (main and nightly: kind's node image and the lab's
+images), the lab, and user installs. The restore runner's own choices are production code and stay on Docker
+Hub in tests too: its quota self-test image, and the image the server picks for a restore test from
+`runner_images.env` (the restore lab test, `internal/restore`). Those tests need a Docker daemon with user
+remapping, so they do not run in CI.
 
 To add an image, add its Docker Hub reference to `deploy/mirror/images.txt`, with a comment that names who pulls
 it. The pull request that starts using the image must merge after the mirror has it: merge the list change first,
