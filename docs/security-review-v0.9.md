@@ -85,7 +85,7 @@ changed and nothing was committed with this review. Every finding is open.
 ## Resolution
 
 The fixes were written by Claude Code, not by the reviewer, in one pull request after v0.9.0-rc.1, and ship in
-v0.9.0-rc.2: **PR_LINK**, squash-merged as **MERGE_COMMIT**. Every finding is fixed; where the fix differs from the
+v0.9.0-rc.2: [#253](https://github.com/Warewave-Technology/olympos/pull/253), one squash commit on `main`. Every finding is fixed; where the fix differs from the
 recommendation, the reason is given. The values of the limits and bounds, not requiring readiness (finding 2) and
 refusing only the default gateway and MQTT ports (finding 5) are Claude Code's choices, which the owner may overrule
 ([spec changes](spec-changes.md), row 56).
