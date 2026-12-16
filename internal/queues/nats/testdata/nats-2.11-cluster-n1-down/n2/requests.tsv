@@ -1,0 +1,7 @@
+n2	/varz	200	varz.json
+n2	/routez	200	routez.json
+n2	/jsz	200	jsz.json
+n2	/jsz?accounts=true&streams=true&consumers=true&config=true	200	jsz_full.json
+n2	/jsz?leader-only=true	200	jsz_leader_only.json
+n2	/healthz	200	healthz.json
+n2	/healthz?js-enabled-only=true	200	healthz_js_enabled_only.json

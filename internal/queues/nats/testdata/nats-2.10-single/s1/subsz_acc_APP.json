@@ -1,0 +1,261 @@
+{
+  "server_id": "NCRH3EJBUBMR3AXBJKUDXYI5KU2EKNQQCMVLSZUD45L4NFDISQV4CDVC",
+  "now": "2026-12-16T10:41:43.221715133Z",
+  "num_subscriptions": 34,
+  "num_cache": 97,
+  "num_inserts": 71,
+  "num_removes": 37,
+  "num_matches": 744,
+  "cache_hit_rate": 0.2271505376344086,
+  "max_fanout": 3,
+  "avg_fanout": 1.0515463917525774,
+  "total": 34,
+  "offset": 0,
+  "limit": 1024,
+  "subscriptions_list": [
+    {
+      "account": "APP",
+      "subject": "$JS.API.DIRECT.GET.KV_config",
+      "qgroup": "_sys_",
+      "sid": "2",
+      "msgs": 0,
+      "cid": 12
+    },
+    {
+      "account": "APP",
+      "subject": "$JS.API.DIRECT.GET.KV_config.\u003e",
+      "qgroup": "_sys_",
+      "sid": "3",
+      "msgs": 0,
+      "cid": 12
+    },
+    {
+      "account": "APP",
+      "subject": "$JS.API.DIRECT.GET.OBJ_artifacts",
+      "qgroup": "_sys_",
+      "sid": "3",
+      "msgs": 0,
+      "cid": 14
+    },
+    {
+      "account": "APP",
+      "subject": "$JS.API.DIRECT.GET.OBJ_artifacts.\u003e",
+      "qgroup": "_sys_",
+      "sid": "4",
+      "msgs": 1,
+      "cid": 14
+    },
+    {
+      "account": "APP",
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ORDERS.1Bw4ueoJ",
+      "sid": "2",
+      "msgs": 0,
+      "cid": 42
+    },
+    {
+      "account": "APP",
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ORDERS.audit",
+      "sid": "2",
+      "msgs": 0,
+      "cid": 18
+    },
+    {
+      "account": "APP",
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ORDERS.billing",
+      "sid": "2",
+      "msgs": 35,
+      "cid": 20
+    },
+    {
+      "account": "APP",
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ORDERS.reports",
+      "sid": "2",
+      "msgs": 0,
+      "cid": 22
+    },
+    {
+      "account": "APP",
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ORDERS.shipping",
+      "sid": "2",
+      "msgs": 0,
+      "cid": 24
+    },
+    {
+      "account": "APP",
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ORDERS.tjGaiY4G",
+      "sid": "2",
+      "msgs": 0,
+      "cid": 26
+    },
+    {
+      "account": "APP",
+      "subject": "$JS.API.\u003e",
+      "sid": "5",
+      "msgs": 48,
+      "cid": 5
+    },
+    {
+      "account": "APP",
+      "subject": "$JS.ACK.ORDERS.audit.*.*.*.*.*",
+      "sid": "1",
+      "msgs": 0,
+      "cid": 18
+    },
+    {
+      "account": "APP",
+      "subject": "$JS.ACK.ORDERS.billing.*.*.*.*.*",
+      "sid": "1",
+      "msgs": 34,
+      "cid": 20
+    },
+    {
+      "account": "APP",
+      "subject": "$JS.ACK.ORDERS.reports.*.*.*.*.*",
+      "sid": "1",
+      "msgs": 0,
+      "cid": 22
+    },
+    {
+      "account": "APP",
+      "subject": "$JS.ACK.ORDERS.shipping.*.*.*.*.*",
+      "sid": "1",
+      "msgs": 103,
+      "cid": 24
+    },
+    {
+      "account": "APP",
+      "subject": "$JS.ACK.ORDERS.tjGaiY4G.*.*.*.*.*",
+      "sid": "1",
+      "msgs": 0,
+      "cid": 26
+    },
+    {
+      "account": "APP",
+      "subject": "$JS.ACK.ORDERS.1Bw4ueoJ.*.*.*.*.*",
+      "sid": "1",
+      "msgs": 0,
+      "cid": 42
+    },
+    {
+      "account": "APP",
+      "subject": "$KV.config.\u003e",
+      "sid": "1",
+      "msgs": 1,
+      "cid": 12
+    },
+    {
+      "account": "APP",
+      "subject": "$O.artifacts.C.\u003e",
+      "sid": "1",
+      "msgs": 1,
+      "cid": 14
+    },
+    {
+      "account": "APP",
+      "subject": "$O.artifacts.M.\u003e",
+      "sid": "2",
+      "msgs": 1,
+      "cid": 14
+    },
+    {
+      "account": "APP",
+      "subject": "orders.created",
+      "sid": "2",
+      "msgs": 34,
+      "cid": 34
+    },
+    {
+      "account": "APP",
+      "subject": "orders.*",
+      "sid": "1",
+      "msgs": 102,
+      "cid": 34
+    },
+    {
+      "account": "APP",
+      "subject": "orders.\u003e",
+      "sid": "1",
+      "msgs": 103,
+      "cid": 16
+    },
+    {
+      "account": "APP",
+      "subject": "_INBOX.TVXl8Ij7Mlc0HggexPXXeg",
+      "sid": "243",
+      "msgs": 0,
+      "cid": 35
+    },
+    {
+      "account": "APP",
+      "subject": "_INBOX.9oLBIl0PFExMBcEyujXS83.*",
+      "sid": "1",
+      "msgs": 103,
+      "cid": 31
+    },
+    {
+      "account": "APP",
+      "subject": "_INBOX.TVXl8Ij7Mlc0HggexPXMpK.*",
+      "sid": "1",
+      "msgs": 0,
+      "cid": 35
+    },
+    {
+      "account": "APP",
+      "subject": "deliver.audit",
+      "sid": "1",
+      "msgs": 120,
+      "cid": 33
+    },
+    {
+      "account": "APP",
+      "subject": "deliver.shipping",
+      "qgroup": "shipping-workers",
+      "sid": "1",
+      "msgs": 57,
+      "cid": 36
+    },
+    {
+      "account": "APP",
+      "subject": "deliver.shipping",
+      "qgroup": "shipping-workers",
+      "sid": "1",
+      "msgs": 46,
+      "cid": 37
+    },
+    {
+      "account": "APP",
+      "subject": "events.\u003e",
+      "sid": "1",
+      "msgs": 250,
+      "cid": 39
+    },
+    {
+      "account": "APP",
+      "subject": "$SYS.REQ.USER.INFO",
+      "sid": "4",
+      "msgs": 0,
+      "cid": 5
+    },
+    {
+      "account": "APP",
+      "subject": "$SYS.REQ.ACCOUNT.PING.CONNZ",
+      "sid": "1",
+      "msgs": 0,
+      "cid": 5
+    },
+    {
+      "account": "APP",
+      "subject": "$SYS.REQ.ACCOUNT.PING.STATZ",
+      "sid": "3",
+      "msgs": 0,
+      "cid": 5
+    },
+    {
+      "account": "APP",
+      "subject": "$SYS.REQ.SERVER.PING.CONNZ",
+      "sid": "2",
+      "msgs": 0,
+      "cid": 5
+    }
+  ]
+}

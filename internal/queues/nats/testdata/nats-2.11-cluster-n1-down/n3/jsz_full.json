@@ -1,0 +1,623 @@
+{
+  "memory": 0,
+  "storage": 40879,
+  "reserved_memory": 0,
+  "reserved_storage": 0,
+  "accounts": 2,
+  "ha_assets": 9,
+  "api": {
+    "level": 1,
+    "total": 6,
+    "errors": 0
+  },
+  "server_id": "NAJHLQV7RQW4YDSOLIQHY6CZ5FN7D3WYPNH52HYAYLDLHPMSA6BGBVU7",
+  "now": "2026-12-16T10:42:08.828423226Z",
+  "config": {
+    "max_memory": 268435456,
+    "max_storage": 1073741824,
+    "store_dir": "/data/jetstream",
+    "sync_interval": 120000000000,
+    "compress_ok": true
+  },
+  "limits": {},
+  "streams": 4,
+  "consumers": 5,
+  "messages": 773,
+  "bytes": 40879,
+  "meta_cluster": {
+    "name": "olq0",
+    "leader": "n2",
+    "peer": "44jzkV9D",
+    "cluster_size": 3,
+    "pending": 0,
+    "snapshot": {
+      "pending_entries": 2,
+      "pending_size": 198,
+      "last_time": "2026-12-16T10:41:28.230287476Z",
+      "last_duration": 147571
+    }
+  },
+  "account_details": [
+    {
+      "name": "APP",
+      "id": "APP",
+      "memory": 2900,
+      "storage": 116960,
+      "reserved_memory": 18446744073709551615,
+      "reserved_storage": 18446744073709551615,
+      "accounts": 0,
+      "ha_assets": 0,
+      "api": {
+        "level": 0,
+        "total": 13,
+        "errors": 2
+      },
+      "stream_detail": [
+        {
+          "name": "ORDERS",
+          "created": "2026-12-16T10:36:19.584806955Z",
+          "cluster": {
+            "name": "olq0",
+            "raft_group": "S-R3F-76NpbsA8",
+            "leader": "n2",
+            "system_account": true,
+            "traffic_account": "SYS",
+            "replicas": [
+              {
+                "name": "n1",
+                "current": false,
+                "offline": true,
+                "active": 0,
+                "lag": 746,
+                "peer": "fjFyEjc1"
+              },
+              {
+                "name": "n2",
+                "current": true,
+                "active": 165663981,
+                "lag": 746,
+                "peer": "44jzkV9D"
+              }
+            ]
+          },
+          "config": {
+            "name": "ORDERS",
+            "subjects": [
+              "orders.\u003e"
+            ],
+            "retention": "limits",
+            "max_consumers": -1,
+            "max_msgs": 1000,
+            "max_bytes": -1,
+            "max_age": 86400000000000,
+            "max_msgs_per_subject": -1,
+            "max_msg_size": -1,
+            "discard": "old",
+            "storage": "file",
+            "num_replicas": 3,
+            "duplicate_window": 120000000000,
+            "compression": "none",
+            "allow_direct": false,
+            "mirror_direct": false,
+            "sealed": false,
+            "deny_delete": false,
+            "deny_purge": false,
+            "allow_rollup_hdrs": false,
+            "consumer_limits": {},
+            "allow_msg_ttl": false,
+            "metadata": {
+              "_nats.req.level": "0"
+            }
+          },
+          "state": {
+            "messages": 745,
+            "bytes": 39127,
+            "first_seq": 1,
+            "first_ts": "2026-12-16T10:36:21.316787037Z",
+            "last_seq": 745,
+            "last_ts": "2026-12-16T10:42:08.662299822Z",
+            "num_subjects": 3,
+            "consumer_count": 4
+          },
+          "consumer_detail": [
+            {
+              "stream_name": "ORDERS",
+              "name": "billing",
+              "created": "2026-12-16T10:36:19.738593Z",
+              "config": {
+                "durable_name": "billing",
+                "name": "billing",
+                "deliver_policy": "all",
+                "ack_policy": "explicit",
+                "ack_wait": 30000000000,
+                "max_deliver": -1,
+                "filter_subject": "orders.created",
+                "replay_policy": "instant",
+                "max_waiting": 512,
+                "max_ack_pending": 1000,
+                "num_replicas": 0,
+                "metadata": {
+                  "_nats.req.level": "0"
+                }
+              },
+              "delivered": {
+                "consumer_seq": 249,
+                "stream_seq": 745,
+                "last_active": "2026-12-16T10:42:08.66360887Z"
+              },
+              "ack_floor": {
+                "consumer_seq": 249,
+                "stream_seq": 745,
+                "last_active": "2026-12-16T10:42:08.664846112Z"
+              },
+              "num_ack_pending": 0,
+              "num_redelivered": 0,
+              "num_waiting": 1,
+              "num_pending": 0,
+              "cluster": {
+                "name": "olq0",
+                "raft_group": "C-R3F-vVewpOt8",
+                "leader": "n3",
+                "leader_since": "2026-12-16T10:36:19.809539254Z",
+                "system_account": true,
+                "traffic_account": "SYS",
+                "replicas": [
+                  {
+                    "name": "n1",
+                    "current": false,
+                    "offline": true,
+                    "active": 18199504949,
+                    "lag": 18,
+                    "peer": "fjFyEjc1"
+                  },
+                  {
+                    "name": "n2",
+                    "current": true,
+                    "active": 163650046,
+                    "peer": "44jzkV9D"
+                  }
+                ]
+              },
+              "ts": "2026-12-16T10:42:08.82848403Z"
+            },
+            {
+              "stream_name": "ORDERS",
+              "name": "shipping",
+              "created": "2026-12-16T10:36:19.810904406Z",
+              "config": {
+                "durable_name": "shipping",
+                "name": "shipping",
+                "deliver_policy": "all",
+                "ack_policy": "explicit",
+                "ack_wait": 30000000000,
+                "max_deliver": -1,
+                "replay_policy": "instant",
+                "max_ack_pending": 1000,
+                "deliver_subject": "deliver.shipping",
+                "deliver_group": "shipping-workers",
+                "num_replicas": 0,
+                "metadata": {
+                  "_nats.req.level": "0"
+                }
+              },
+              "delivered": {
+                "consumer_seq": 745,
+                "stream_seq": 745,
+                "last_active": "2026-12-16T10:42:08.663134361Z"
+              },
+              "ack_floor": {
+                "consumer_seq": 745,
+                "stream_seq": 745,
+                "last_active": "2026-12-16T10:42:08.664187275Z"
+              },
+              "num_ack_pending": 0,
+              "num_redelivered": 0,
+              "num_waiting": 0,
+              "num_pending": 0,
+              "cluster": {
+                "name": "olq0",
+                "raft_group": "C-R3F-XHUXSw4B",
+                "leader": "n2",
+                "system_account": true,
+                "traffic_account": "SYS",
+                "replicas": [
+                  {
+                    "name": "n1",
+                    "current": false,
+                    "offline": true,
+                    "active": 0,
+                    "lag": 1348,
+                    "peer": "fjFyEjc1"
+                  },
+                  {
+                    "name": "n2",
+                    "current": true,
+                    "active": 164334638,
+                    "lag": 1348,
+                    "peer": "44jzkV9D"
+                  }
+                ]
+              },
+              "push_bound": true,
+              "ts": "2026-12-16T10:42:08.828500992Z"
+            },
+            {
+              "stream_name": "ORDERS",
+              "name": "audit",
+              "created": "2026-12-16T10:36:19.891057392Z",
+              "config": {
+                "durable_name": "audit",
+                "name": "audit",
+                "deliver_policy": "all",
+                "ack_policy": "explicit",
+                "ack_wait": 20000000000,
+                "max_deliver": -1,
+                "replay_policy": "instant",
+                "max_ack_pending": 20,
+                "deliver_subject": "deliver.audit",
+                "num_replicas": 0,
+                "metadata": {
+                  "_nats.req.level": "0"
+                }
+              },
+              "delivered": {
+                "consumer_seq": 360,
+                "stream_seq": 20,
+                "last_active": "2026-12-16T10:42:02.497722937Z"
+              },
+              "ack_floor": {
+                "consumer_seq": 0,
+                "stream_seq": 0
+              },
+              "num_ack_pending": 20,
+              "num_redelivered": 20,
+              "num_waiting": 0,
+              "num_pending": 725,
+              "cluster": {
+                "name": "olq0",
+                "raft_group": "C-R3F-n5TnnOMU",
+                "leader": "n3",
+                "leader_since": "2026-12-16T10:36:19.967632001Z",
+                "system_account": true,
+                "traffic_account": "SYS",
+                "replicas": [
+                  {
+                    "name": "n1",
+                    "current": false,
+                    "offline": true,
+                    "active": 17860300322,
+                    "lag": 1,
+                    "peer": "fjFyEjc1"
+                  },
+                  {
+                    "name": "n2",
+                    "current": true,
+                    "active": 858318853,
+                    "peer": "44jzkV9D"
+                  }
+                ]
+              },
+              "push_bound": true,
+              "ts": "2026-12-16T10:42:08.828503075Z"
+            },
+            {
+              "stream_name": "ORDERS",
+              "name": "reports",
+              "created": "2026-12-16T10:36:19.969132443Z",
+              "config": {
+                "durable_name": "reports",
+                "name": "reports",
+                "deliver_policy": "all",
+                "ack_policy": "explicit",
+                "ack_wait": 30000000000,
+                "max_deliver": -1,
+                "replay_policy": "instant",
+                "max_ack_pending": 1000,
+                "deliver_subject": "deliver.reports",
+                "num_replicas": 0,
+                "metadata": {
+                  "_nats.req.level": "0"
+                }
+              },
+              "delivered": {
+                "consumer_seq": 0,
+                "stream_seq": 0
+              },
+              "ack_floor": {
+                "consumer_seq": 0,
+                "stream_seq": 0
+              },
+              "num_ack_pending": 0,
+              "num_redelivered": 0,
+              "num_waiting": 0,
+              "num_pending": 0,
+              "cluster": {
+                "name": "olq0",
+                "raft_group": "C-R3F-ErmYvjGp",
+                "leader": "n2",
+                "system_account": true,
+                "traffic_account": "SYS",
+                "replicas": [
+                  {
+                    "name": "n1",
+                    "current": false,
+                    "offline": true,
+                    "active": 0,
+                    "lag": 4,
+                    "peer": "fjFyEjc1"
+                  },
+                  {
+                    "name": "n2",
+                    "current": true,
+                    "active": 353680791,
+                    "lag": 4,
+                    "peer": "44jzkV9D"
+                  }
+                ]
+              },
+              "push_bound": true,
+              "ts": "2026-12-16T10:42:08.828504701Z"
+            }
+          ]
+        },
+        {
+          "name": "KV_config",
+          "created": "2026-12-16T10:36:19.661964558Z",
+          "cluster": {
+            "name": "olq0",
+            "raft_group": "S-R3F-PO6Ypq0r",
+            "leader": "n3",
+            "leader_since": "2026-12-16T10:36:19.731543828Z",
+            "system_account": true,
+            "traffic_account": "SYS",
+            "replicas": [
+              {
+                "name": "n1",
+                "current": false,
+                "offline": true,
+                "active": 18096263800,
+                "peer": "fjFyEjc1"
+              },
+              {
+                "name": "n2",
+                "current": true,
+                "active": 96479951,
+                "peer": "44jzkV9D"
+              }
+            ]
+          },
+          "config": {
+            "name": "KV_config",
+            "subjects": [
+              "$KV.config.\u003e"
+            ],
+            "retention": "limits",
+            "max_consumers": -1,
+            "max_msgs": -1,
+            "max_bytes": -1,
+            "max_age": 0,
+            "max_msgs_per_subject": 1,
+            "max_msg_size": -1,
+            "discard": "new",
+            "storage": "file",
+            "num_replicas": 3,
+            "duplicate_window": 120000000000,
+            "compression": "none",
+            "allow_direct": true,
+            "mirror_direct": false,
+            "sealed": false,
+            "deny_delete": true,
+            "deny_purge": false,
+            "allow_rollup_hdrs": true,
+            "consumer_limits": {},
+            "allow_msg_ttl": false,
+            "metadata": {
+              "_nats.req.level": "0"
+            }
+          },
+          "state": {
+            "messages": 1,
+            "bytes": 59,
+            "first_seq": 1,
+            "first_ts": "2026-12-16T10:36:19.735867988Z",
+            "last_seq": 1,
+            "last_ts": "2026-12-16T10:36:19.735867988Z",
+            "num_subjects": 1,
+            "consumer_count": 0
+          }
+        },
+        {
+          "name": "OBJ_artifacts",
+          "created": "2026-12-16T10:36:19.736775811Z",
+          "cluster": {
+            "name": "olq0",
+            "leader": "n3"
+          },
+          "config": {
+            "name": "OBJ_artifacts",
+            "subjects": [
+              "$O.artifacts.C.\u003e",
+              "$O.artifacts.M.\u003e"
+            ],
+            "retention": "limits",
+            "max_consumers": -1,
+            "max_msgs": -1,
+            "max_bytes": -1,
+            "max_age": 0,
+            "max_msgs_per_subject": -1,
+            "max_msg_size": -1,
+            "discard": "new",
+            "storage": "file",
+            "num_replicas": 1,
+            "duplicate_window": 120000000000,
+            "compression": "none",
+            "allow_direct": true,
+            "mirror_direct": false,
+            "sealed": false,
+            "deny_delete": false,
+            "deny_purge": false,
+            "allow_rollup_hdrs": true,
+            "consumer_limits": {},
+            "allow_msg_ttl": false,
+            "metadata": {
+              "_nats.req.level": "0"
+            }
+          },
+          "state": {
+            "messages": 2,
+            "bytes": 403,
+            "first_seq": 1,
+            "first_ts": "2026-12-16T10:36:19.737786967Z",
+            "last_seq": 2,
+            "last_ts": "2026-12-16T10:36:19.737795342Z",
+            "num_subjects": 2,
+            "consumer_count": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "OPS",
+      "id": "OPS",
+      "memory": 0,
+      "storage": 3870,
+      "reserved_memory": 18446744073709551615,
+      "reserved_storage": 18446744073709551615,
+      "accounts": 0,
+      "ha_assets": 0,
+      "api": {
+        "level": 0,
+        "total": 3,
+        "errors": 1
+      },
+      "stream_detail": [
+        {
+          "name": "AUDITLOG",
+          "created": "2026-12-16T10:36:20.049794923Z",
+          "cluster": {
+            "name": "olq0",
+            "raft_group": "S-R3F-R7OyGPjO",
+            "leader": "n2",
+            "system_account": true,
+            "traffic_account": "SYS",
+            "replicas": [
+              {
+                "name": "n1",
+                "current": false,
+                "offline": true,
+                "active": 0,
+                "lag": 28,
+                "peer": "fjFyEjc1"
+              },
+              {
+                "name": "n2",
+                "current": true,
+                "active": 353648660,
+                "lag": 28,
+                "peer": "44jzkV9D"
+              }
+            ]
+          },
+          "config": {
+            "name": "AUDITLOG",
+            "subjects": [
+              "auditlog.\u003e"
+            ],
+            "retention": "limits",
+            "max_consumers": -1,
+            "max_msgs": -1,
+            "max_bytes": -1,
+            "max_age": 0,
+            "max_msgs_per_subject": -1,
+            "max_msg_size": -1,
+            "discard": "old",
+            "storage": "file",
+            "num_replicas": 3,
+            "duplicate_window": 120000000000,
+            "compression": "none",
+            "allow_direct": false,
+            "mirror_direct": false,
+            "sealed": false,
+            "deny_delete": false,
+            "deny_purge": false,
+            "allow_rollup_hdrs": false,
+            "consumer_limits": {},
+            "allow_msg_ttl": false,
+            "metadata": {
+              "_nats.req.level": "0"
+            }
+          },
+          "state": {
+            "messages": 25,
+            "bytes": 1290,
+            "first_seq": 1,
+            "first_ts": "2026-12-16T10:36:20.122212828Z",
+            "last_seq": 25,
+            "last_ts": "2026-12-16T10:36:20.128703214Z",
+            "num_subjects": 1,
+            "consumer_count": 1
+          },
+          "consumer_detail": [
+            {
+              "stream_name": "AUDITLOG",
+              "name": "archiver",
+              "created": "2026-12-16T10:36:20.12892192Z",
+              "config": {
+                "durable_name": "archiver",
+                "name": "archiver",
+                "deliver_policy": "all",
+                "ack_policy": "explicit",
+                "ack_wait": 30000000000,
+                "max_deliver": -1,
+                "replay_policy": "instant",
+                "max_waiting": 512,
+                "max_ack_pending": 1000,
+                "num_replicas": 0,
+                "metadata": {
+                  "_nats.req.level": "0"
+                }
+              },
+              "delivered": {
+                "consumer_seq": 0,
+                "stream_seq": 0
+              },
+              "ack_floor": {
+                "consumer_seq": 0,
+                "stream_seq": 0
+              },
+              "num_ack_pending": 0,
+              "num_redelivered": 0,
+              "num_waiting": 0,
+              "num_pending": 25,
+              "cluster": {
+                "name": "olq0",
+                "raft_group": "C-R3F-AegmSSFb",
+                "leader": "n3",
+                "leader_since": "2026-12-16T10:36:20.205686944Z",
+                "system_account": true,
+                "traffic_account": "SYS",
+                "replicas": [
+                  {
+                    "name": "n1",
+                    "current": false,
+                    "offline": true,
+                    "active": 17623994110,
+                    "peer": "fjFyEjc1"
+                  },
+                  {
+                    "name": "n2",
+                    "current": true,
+                    "active": 623303644,
+                    "peer": "44jzkV9D"
+                  }
+                ]
+              },
+              "ts": "2026-12-16T10:42:08.828580257Z"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "total": 2
+}

@@ -207,11 +207,12 @@ runtime:
 
 ### 4.1 Responsibilities
 1. **Inventory**: cluster version, nodes (see §6), namespaces.
-2. **Discovery**: annotated Services (§5), Kyverno policies + PolicyReports, NetworkPolicies, workload images (from Pod `status.containerStatuses[].imageID`).
+2. **Discovery**: annotated Services (§5), annotated NATS workloads and their candidates (§5, §21, v0.9), Kyverno policies + PolicyReports, NetworkPolicies, workload images (from Pod `status.containerStatuses[].imageID`).
 3. **Tunnel endpoint**: L4 byte pipe to **discovered targets only**.
 4. **Read-only API proxy**: lets server-side tools (kubescape, polaris) talk to the kube-apiserver with the agent's identity, `GET/LIST/WATCH` only.
 5. **kube-bench runner** (opt-in, §12.3).
 6. **Runtime detection** (opt-in, §13.7): follows the logs of the Falco DaemonSet in `olympos-runtime`, maps each event to a pod on the emitting node, keeps an allowlist of fields, redacts command lines, collapses and caps, and sends batches; reports each node's sensor.
+7. **Queue monitor** (v0.9, §21): a read-only HTTP filter per `OpenQueueMonitor` tunnel to the NATS monitoring port of an annotated workload's pod (`GET`, 10 paths, known parameters), and the pod address index for those clusters.
 
 ### 4.2 RBAC (MUST be exactly this, plus bench extras when enabled, plus `secrets: [list, watch]` — never `get` — only with the opt-in Secret inventory, metadata-only, F3)
 
@@ -244,6 +245,7 @@ rules:
   verbs: [get, list, watch]      # needed by kubescape
 ```
 - **No `secrets`, no `configmaps` write, no `pods/exec`, no `create` anywhere** (except bench namespace, §12.3).
+- Queues (v0.9, §21) need no new rule: pods, Deployments, ReplicaSets and StatefulSets are already read.
 - With `runtime.enabled=true` only: a **Role in `olympos-runtime`** with `pods: [get, list, watch]` and `pods/log: [get]` (golden file in `deploy/helm/testdata/agent-runtime-role.golden.yaml`). The Falco ServiceAccount has no bindings and no token.
 - Kubescape and Polaris need a few more read-only resources (e.g. `serviceaccounts`, `configmaps` (read), `podsecuritypolicies` legacy, `mutating/validatingwebhookconfigurations`). Add read-only verbs for these; never Secrets.
 
@@ -289,19 +291,23 @@ The design and its decisions are in `docs/design/restore-tests.md`; the user doc
 
 ## 5. Discovery annotations
 
-Annotations go on the **Service** that fronts the workload.
+Backup and vault annotations go on the **Service** that fronts the workload. Queue annotations (v0.9, §21) go on the **workload** itself, a StatefulSet or a Deployment, never on a Service: NATS is read per pod.
 
-| Annotation | Values | Meaning |
-|---|---|---|
-| `olympos.io/backup` | `postgresql` \| `clickhouse` \| `vault` | Backup candidate |
-| `olympos.io/vault` | `hashicorp` \| `openbao` | Vault provider (Vaults page) |
-| `olympos.io/port` | port name or number | Which Service port to target (default: engine's well-known port) |
-| `olympos.io/tls-server-name` | hostname | SNI / cert name the server should verify (pinned at first sight; changes need admin acceptance) |
+| Annotation | On | Values | Meaning |
+|---|---|---|---|
+| `olympos.io/backup` | Service | `postgresql` \| `clickhouse` \| `vault` | Backup candidate |
+| `olympos.io/vault` | Service | `hashicorp` \| `openbao` | Vault provider (Vaults page) |
+| `olympos.io/port` | Service | port name or number | Which Service port to target (default: engine's well-known port) |
+| `olympos.io/tls-server-name` | Service | hostname | SNI / cert name the server should verify (pinned at first sight; changes need admin acceptance) |
+| `olympos.io/queue` | StatefulSet, Deployment | `nats` | A NATS cluster that Queues reads (§21); one server per pod |
+| `olympos.io/queue-monitor-port` | StatefulSet, Deployment | port number (default `8222`) | The pods' NATS monitoring port; `4222`, `6222` and `7422` are refused |
+| `olympos.io/queue-name` | StatefulSet, Deployment | text | Name shown in Olympos (default: the workload's name) |
 
 - A Vault Service can carry both `olympos.io/vault` and `olympos.io/backup: vault`.
 - **Target ID** = `sha256(cluster_uuid | namespace | service_name | port)` truncated to 16 bytes, hex. Stable across restarts.
 - Agent sends `TargetUpsert` / `TargetDelete` on changes. Server marks new targets as **candidates** (Backups › Candidates, Vaults › Discovered).
 - Targets that disappear → status `gone`; jobs referencing them pause and emit an event.
+- A workload that runs an image named `nats` (any registry, any tag) and declares a container port named `monitor` or numbered 8222, but has no `olympos.io/queue` annotation, is reported as a **queue candidate**: listed as *Not monitored* in *Settings › Queues* with the annotation to add, never read.
 
 ---
 
@@ -349,6 +355,8 @@ message AgentMessage {
     RuntimeEventBatch runtime_events = 20;  // §13.7: redacted events + counters, generation, seq
     SensorStatusReport sensor_status = 21;  // every node's sensor, full replacement
     BaselineDelta baseline_delta = 22;      // new (program, parent program) pairs per workload
+    QueueWorkloads queue_workloads = 30;    // §21: annotated NATS workloads and candidates, full replacement
+    PodAddresses pod_addresses = 31;        // §21: pod IP → namespace, pod, owner workload; only with an annotated NATS workload
   }
 }
 
@@ -359,6 +367,7 @@ message ServerMessage {
     RunBench run_bench = 3;          // { run_id, node_name, benchmark }
     RequestResync resync = 4;
     Ping ping = 5;
+    OpenQueueMonitor open_queue_monitor = 6; // §21 { tunnel_id, queue_id, pod } — never host:port; read-only HTTP filter
   }
 }
 
@@ -410,6 +419,7 @@ Rules:
   - `compressed` (opt-in): server connects to the target **without TLS**; agent ↔ target is plaintext inside the cluster; `TunnelFrame` payloads are zstd-compressed on the mTLS gRPC stream. Intended for clusters where egress is billed (e.g. AWS). Enabling it creates a `transfer.compressed_mode` finding on that cluster (agent can see backup data in this mode). UI shows the trade-off before enabling.
   - ClickHouse native protocol compression (zstd/LZ4) is used in both modes.
 - Each backup run records `wire_bytes` (bytes that crossed the tunnel). The UI shows an **estimated monthly transfer** per job (last runs × frequency) and, where a per-GB rate is configured for the cluster's provider, an estimated cost.
+- **Queue monitor** (v0.9, §21): `OpenQueueMonitor{tunnel_id, queue_id, pod}`. The agent looks up `queue_id` in its own annotated NATS workloads and the pod among that workload's pods, refuses anything else, terminates HTTP/1.1 per tunnel and forwards only `GET` on the 10 allowlisted paths with known parameters to the pod's monitoring port (never 4222, 6222 or 7422, never `auth`). A response over 8 MiB fails; each request has 10 s. The allowlist is in `docs/security-model.md`.
 - **API proxy**: agent terminates a local HTTP/1.1+2 proxy per tunnel, injects its own ServiceAccount token, forwards to the in-cluster apiserver, and rejects any verb other than `GET` (incl. `watch`). Paths under `/api/v1/namespaces/*/secrets` are rejected even for GET.
 - Limits: max concurrent tunnels per agent (default 16), idle timeout 5 min, max tunnel lifetime 6 h (long backups).
 - Heartbeat: Ping every 15 s; agent considered **offline** after 60 s without traffic.
@@ -863,7 +873,7 @@ Design and decisions: `docs/design/runtime-security.md`. Constraints (MUST):
 ## 14. Notifications
 
 - Slack app (bot token in Key Vault, `chat:write` scope, and `files:write` since v0.6 for the report PDFs). Channel objects defined once, reused by any module. A global admin marks the channels that may carry scheduled reports (v0.6), as the allowed recipient domains do for email; only such an admin changes the mark, or the Slack ID of a marked channel.
-- **Event catalog** (v1): `backup.failed`, `backup.partial`, `backup.missed`, `backup.succeeded` (opt-in), `cr.opened`, `cr.expiring` (v0.8: once per pending change request, 12 h before its `expires_at`, titled *Change request expires in N hours* with the hours left rounded up; none when the vault's cluster was revoked; routed like `cr.opened` on upgrade), `cr.approved`, `cr.rejected`, `cr.expired`, `cr.failed`, `restore.requested`, `restore.approved`, `restore.rejected`, `restore.started`, `restore.succeeded`, `restore.failed`, `restore.break_glass` (v0.2, §10.4), `vault.unmanaged_write`, `audit.new_findings`, `vuln.critical`, `agent.offline`, `agent.online`, `grant.changed`, `grant.stale`, `sas.expiring`, and for synthetic monitoring (v0.3, §4.6) `synthetic.failing`, `synthetic.critical`, `synthetic.recovered`, `probe.offline`, `probe.online`, `synthetic.credential_expiring` (14 and 3 days), `synthetic.credential_broken` and `synthetic.credential_restored` (one per credential that cannot be resolved, and when it resolves again; routed like `synthetic.credential_expiring` on upgrade), `synthetic.allowlist_changed` (routed like `grant.changed` on upgrade), for local accounts (v0.5, §3.0) `auth.login`, `auth.login_failed` (summed per username and 10 minutes), `auth.locked`, `auth.mode_changed`, `user.created`, `user.invite_reissued`, `user.password_reset`, `user.mfa_reset`, `user.disabled`, `user.enabled`, `user.unlocked`, `user.stale`, `user.recovery_codes_regenerated`, `user.recovery_code_used` (all routed like `grant.changed` on upgrade), and for runtime detection (v0.5, §13.7) `runtime.incident_opened` and `runtime.incident_escalated` (Critical and High only, one per incident and severity; routed like `vuln.critical` on upgrade), `runtime.sensor_degraded` and `runtime.sensor_recovered` (a node not running for 10 min or dropping; routed like `agent.offline`), `runtime.exception_changed` (routed like `grant.changed`), `runtime.baseline_ready` (one per cluster and day, not routed by default), and for scheduled reports (v0.6) `report.archive_failed` (a report not signed or archived after 10 attempts) and `report.verification_failed` (an archived report refused: changed, deleted or another run's; one per report and day), both routed like `backup.failed` on upgrade, `report.scope_refused` (a run not made because its owner no longer holds `report-admin` over its scope; routed like `backup.failed`), `report.failed` (a report not accepted for some or all of its recipients: a 5xx, a 4xx after 3 retries, or a Slack post that failed; with the count and reply codes, never an address; routed like `backup.failed`) and `report.sent` (every recipient accepted; no default route), and `smtp.config_changed` (Settings › Email changed; routed like `grant.changed`), for restore runners (v0.7, §4.7) `restore_runner.offline` and `restore_runner.duplicate_connection` (failure; routed like `backup.failed` on upgrade) and `restore_runner.online` (success), and for restore tests (v0.7, §10.4) `restore_test.succeeded` (success tone, also for a test that passed partly tested; opt-in: sent only for a job with `notify_on_success` and a route), `restore_test.failed`, `restore_test.cleanup_failed` and `restore_test.cleanup_abandoned` (all three failure tone, routed like `backup.failed` on upgrade) and `restore_test.cleaned_up` (success tone; no default route, only after a `restore_test.cleanup_failed` of the same test). Each links to the test's result in the job's history.
+- **Event catalog** (v1): `backup.failed`, `backup.partial`, `backup.missed`, `backup.succeeded` (opt-in), `cr.opened`, `cr.expiring` (v0.8: once per pending change request, 12 h before its `expires_at`, titled *Change request expires in N hours* with the hours left rounded up; none when the vault's cluster was revoked; routed like `cr.opened` on upgrade), `cr.approved`, `cr.rejected`, `cr.expired`, `cr.failed`, `restore.requested`, `restore.approved`, `restore.rejected`, `restore.started`, `restore.succeeded`, `restore.failed`, `restore.break_glass` (v0.2, §10.4), `vault.unmanaged_write`, `audit.new_findings`, `vuln.critical`, `agent.offline`, `agent.online`, `grant.changed`, `grant.stale`, `sas.expiring`, and for synthetic monitoring (v0.3, §4.6) `synthetic.failing`, `synthetic.critical`, `synthetic.recovered`, `probe.offline`, `probe.online`, `synthetic.credential_expiring` (14 and 3 days), `synthetic.credential_broken` and `synthetic.credential_restored` (one per credential that cannot be resolved, and when it resolves again; routed like `synthetic.credential_expiring` on upgrade), `synthetic.allowlist_changed` (routed like `grant.changed` on upgrade), for local accounts (v0.5, §3.0) `auth.login`, `auth.login_failed` (summed per username and 10 minutes), `auth.locked`, `auth.mode_changed`, `user.created`, `user.invite_reissued`, `user.password_reset`, `user.mfa_reset`, `user.disabled`, `user.enabled`, `user.unlocked`, `user.stale`, `user.recovery_codes_regenerated`, `user.recovery_code_used` (all routed like `grant.changed` on upgrade), and for runtime detection (v0.5, §13.7) `runtime.incident_opened` and `runtime.incident_escalated` (Critical and High only, one per incident and severity; routed like `vuln.critical` on upgrade), `runtime.sensor_degraded` and `runtime.sensor_recovered` (a node not running for 10 min or dropping; routed like `agent.offline`), `runtime.exception_changed` (routed like `grant.changed`), `runtime.baseline_ready` (one per cluster and day, not routed by default), and for scheduled reports (v0.6) `report.archive_failed` (a report not signed or archived after 10 attempts) and `report.verification_failed` (an archived report refused: changed, deleted or another run's; one per report and day), both routed like `backup.failed` on upgrade, `report.scope_refused` (a run not made because its owner no longer holds `report-admin` over its scope; routed like `backup.failed`), `report.failed` (a report not accepted for some or all of its recipients: a 5xx, a 4xx after 3 retries, or a Slack post that failed; with the count and reply codes, never an address; routed like `backup.failed`) and `report.sent` (every recipient accepted; no default route), and `smtp.config_changed` (Settings › Email changed; routed like `grant.changed`), for restore runners (v0.7, §4.7) `restore_runner.offline` and `restore_runner.duplicate_connection` (failure; routed like `backup.failed` on upgrade) and `restore_runner.online` (success), and for restore tests (v0.7, §10.4) `restore_test.succeeded` (success tone, also for a test that passed partly tested; opt-in: sent only for a job with `notify_on_success` and a route), `restore_test.failed`, `restore_test.cleanup_failed` and `restore_test.cleanup_abandoned` (all three failure tone, routed like `backup.failed` on upgrade) and `restore_test.cleaned_up` (success tone; no default route, only after a `restore_test.cleanup_failed` of the same test). Each links to the test's result in the job's history. For Queues (v0.9, §21) `queue.consumer_lag`, `queue.consumer_stuck`, `queue.stream_limit`, `queue.slow_consumer`, `queue.server_down`, `queue.route_down`, `queue.replica_behind`, `queue.storage_high` and `queue.collection_failed` (failure or warning tone; one per alert and cluster when its condition holds for its time), each paired with its own resolved event, `queue.consumer_lag_resolved`, `queue.consumer_stuck_resolved`, `queue.stream_limit_resolved`, `queue.slow_consumer_resolved`, `queue.server_down_resolved`, `queue.route_down_resolved`, `queue.replica_behind_resolved`, `queue.storage_high_resolved` and `queue.collection_failed_resolved` (success tone; only after its alert for the same condition). No default route: when an operator picks channels for a queue alert in *Settings › Queues*, Olympos writes routes for the alert and its resolved event both. Messages carry names and numbers only.
 - Synthetic alerts send one message when an alert opens and one when it resolves, grouped per scenario in one pass; a scenario can name its own channel and critical channel. Messages never carry a credential or a response body.
 - Routing: `notification_routes(event_type → channel)`; jobs/schedules can override with their own channel.
 - **Transactional outbox**: events written in the same DB transaction as the state change; a dispatcher delivers with retries + backoff. At-least-once; messages carry an idempotency key. An event type can have a handler instead of routes (v0.6, report deliveries): such events are not in the message batches; a loop of their own claims one at a time in a short transaction (the attempt counted, the event leased past the handler's timeout), calls the handler outside any transaction of the dispatcher, then records its result. The handler's own retry delays apply, and after 10 attempts the event fails.
@@ -919,6 +929,11 @@ Design and decisions: `docs/design/runtime-security.md`. Constraints (MUST):
 | `report-email.html` | The report email: the summary rows (area, status, one line), *Open in Olympos* (sign-in required), the archived PDF or, above the attachment limit, a note that it is in the archive | `docs/design/scheduled-reports.md` |
 | `settings-email.html` | Settings › Email (v0.6, global admins): SMTP server, STARTTLS or TLS, sign-in, from and reply-to, allowed recipient domains, private CA, attachment limit, *Send test* with the reply code; read-only when the config file sets it | `docs/design/scheduled-reports.md` decision 15 |
 | `report-executive.html`, `report-backups.html`, `report-security.html` | The archived report view: the server's page from the verified archive, in a sandboxed frame, with *Signature verified* and *Download PDF* | `docs/design/scheduled-reports.md` |
+| `queues-overview.html` | Queues (v0.9, after Monitoring): broker tabs (Kafka, RabbitMQ "later"), KPIs, clusters with health, servers up/expected, streams, storage, attention | §21 |
+| `queues-cluster.html` | A NATS cluster: servers per pod (meta leader, uptime, CPU, memory, conns, slow consumers, JetStream store, routes), Needs attention, JetStream card | §21 |
+| `queues-streams.html`, `queues-stream.html` | Streams with limits and attention; a stream's config, its consumers (ack pending, pending, redelivered, last delivery and ack, bound clients or waiting pulls) and the pending chart with markers | §21 |
+| `queues-connections.html` | *Who receives a subject?* and connections (client, IP, pod, account, subs, pending bytes, msgs in/out, state) | §21 |
+| `settings-queues.html` | Settings › Queues: discovered workloads and candidates, the annotation, the allowlist, default alerts, collection | §21 |
 | `logo.html` + `logo*.svg`, `app-icon.svg` | Brand sheet and logo files | §15 |
 
 - Mockups are **static visual references**: match layout, hierarchy, copy and tokens; sample data is illustrative. Build real components from the tokens below, not by copying mockup markup.
@@ -1005,7 +1020,12 @@ GET    /api/v1/reports/runs   GET /{id}   POST /{id}/retry-archive
 GET    /api/v1/reports/runs/{id}/view  (an archived report as HTML, from its verified archive only)   GET /{id}/pdf
 GET    /api/v1/reports/delivery-options   POST /api/v1/reports/send-test  (to the caller only)
 GET    /api/v1/settings/email   PUT   POST /test  (global admin; the password write-only)
+GET    /api/v1/queues/clusters?q=&env=&health=   GET /{id}   (v0.9, §21: read, scoped; out of scope 404)
+GET    /api/v1/queues/clusters/{id}/streams   /stream?account=&name=   /consumers   /connections (paged)   /accounts   /history
+POST   /api/v1/queues/clusters/{id}/subject-lookup  {subject, account}  (read; literal subject; 10/min per user: 429)
+GET    /api/v1/queues/workloads   (Settings › Queues: discovered NATS workloads and candidates, with the annotation to add)
 ```
+- The Queues operations are in `docs/openapi.yaml` under `x-planned-paths` until their routes exist (Q1 and Q3); alert thresholds (operate) and collection settings (admin) follow in Q4.
 - Backup jobs carry `restore_test` (the option, §10.4) and `last_restore_test` (the latest test, also after the option was turned off, with `cleanup_pending`).
 - Authorization enforced in middleware + per-handler scope checks (cluster labels). 403 responses never leak object existence outside scope.
 
@@ -1022,6 +1042,8 @@ GET    /api/v1/settings/email   PUT   POST /test  (global admin; the password wr
 ## 18. Security checklist (CI should enforce where possible)
 
 - [ ] Agent RBAC matches §4.2 exactly (golden-file test on rendered Helm templates).
+- [ ] Queue monitor (v0.9, §21): an unknown `queue_id`, a pod of another workload, a candidate, loopback and link-local addresses and ports 4222, 6222 and 7422 are refused before dialling; only `GET` on the 10 paths with the listed parameters passes, `auth`, `callback`, `user` and `mqtt_client` never do (allowlist tables and `FuzzQueueMonitor`); a response over 8 MiB fails; the proto has no NATS credential field (`TestProtoHasNoCredentialFields`).
+- [ ] Queues stores no credential: a canary `/varz` and `/accountz` with user info in URLs and operator JWTs reaches neither the database nor a log (Q2 canary test); the pod address index is sent only while an annotated NATS workload exists.
 - [ ] No code path sends a credential to the agent (review + test: agent proto has no credential fields).
 - [ ] Tunnel open with unknown target_id is rejected (unit + e2e test).
 - [ ] API proxy rejects non-GET and Secret paths (test).
@@ -1076,3 +1098,46 @@ Each milestone ends with an e2e test on kind (agent + server + Postgres + Vault 
 3. **Restore UI:** v0.1 shows ready-to-copy restore commands per successful run; v0.2 adds a UI restore to a **new** target only, with maker/checker (§10.4).
 4. **Intermittent links:** full resync on reconnect (state snapshots with a generation), no diff buffering; a bounded buffer only for result-bearing work (kube-bench results, report chunks).
 5. **Approvers:** one approver in v0.1 (maker ≠ checker); TTL 72 h. Multiple approvers per path: later.
+
+---
+
+## 21. Queues (v0.9)
+
+The design, its decisions and the field check of real NATS output are in `docs/design/queues-nats.md` ([#245](https://github.com/Warewave-Technology/olympos/issues/245)); the security contract in `docs/security-model.md` (*Queues: the NATS monitoring port*); golden responses in `internal/queues/nats/testdata/`. Built in milestones Q0–Q4. Nothing is read until a workload carries `olympos.io/queue: nats`.
+
+### 21.1 What it is, and what it never does
+- A top-level **Queues** panel (after Monitoring) shows NATS health, streams (KV buckets and object stores included), consumers, connections, subjects and accounts across clusters, with history, diagnoses and alerts. Kafka and RabbitMQ are shown as "later"; the code is written against a broker-neutral `QueueProvider` (`Cluster`, `Node`, `Destination`, `Reader`, `Client`) with NATS as the first implementation.
+- **Read-only.** No purge, consumer delete, replay or publish.
+- **Never a NATS client.** Olympos never connects to the client (4222), route (6222), leafnode (7422) or gateway ports and holds no NATS credential. Its one source is each pod's HTTP monitoring port (default 8222), through the agent.
+- **Never message contents.** Never usernames, NKEYs, JWTs, `authorized_user`, permissions or TLS peer certificates: `auth` is never requested. Client names and client IPs are shown.
+
+### 21.2 Discovery (agent)
+- A StatefulSet or Deployment annotated `olympos.io/queue: nats` is a NATS cluster, one server per pod; the expected server count is its `spec.replicas` (§5).
+- **Candidates**: workloads with an image named `nats` (any registry, any tag) and a container port named `monitor` or numbered 8222, without the annotation. They are listed as *Not monitored* with the annotation to add, and never read.
+- `QueueWorkloads` (full replacement) carries, per workload: namespace, kind, name, replicas, image name and tag, monitor port, display name, annotated or candidate, and its pods (name, ready, started). No labels, other annotations, environment or addresses.
+- `PodAddresses` (full replacement): each pod IP with the pod's namespace, name and owner workload. Sent **only while the cluster has an annotated NATS workload**, empty afterwards (the server then deletes what it held). Used only to show which pod a client connection comes from.
+
+### 21.3 The monitor tunnel (agent)
+- `OpenQueueMonitor{tunnel_id, queue_id, pod}` (§7). The agent refuses an unknown `queue_id`, a candidate, a pod that is not that workload's, a pod without an IP, loopback, link-local, unspecified and multicast addresses, and ports 4222, 6222 and 7422 even when the annotation names one.
+- The agent terminates HTTP/1.1 per tunnel and forwards only `GET` on `/varz /connz /routez /gatewayz /leafz /subsz /accountz /accstatz /jsz /healthz` with the query parameters of the allowlist in `docs/security-model.md`, each at most once and of a fixed shape. Never `auth`, `callback`, `user` or `mqtt_client`. A response over **8 MiB** fails, each request has **10 s**, no redirect is followed, and the status and JSON body go back as data.
+- A monitor tunnel counts against the agent's tunnel limit (§7); the collector keeps at most 2 open per cluster at once.
+- Tests: allowlist tables and `FuzzQueueMonitor` (paths, encodings, methods, headers, parameters, ports).
+
+### 21.4 Collection and storage (server)
+- A leader job (`schedule.RunLeader`) collects each NATS cluster every **30 s** with a per-cluster jitter; admins set 15 s – 5 min. Each collection reads:
+  - `/varz`, `/routez`, `/gatewayz`, `/leafz` and `/healthz` from every pod;
+  - `/jsz?accounts=true&streams=true&consumers=true&config=true` from every pod: each stream from its leader, each consumer from its leader, and the meta cluster from the meta leader (`meta_cluster.leader`);
+  - `/accountz`, then `/connz?acc=<account>&subs=detail&limit=256&offset=…` per account, paged, from every pod.
+- A pod that does not answer makes the cluster *Degraded*; what the other pods answered is still stored.
+- The parsers keep a positive list of fields per path. The `/varz` and `/accountz` fields that hold or may hold credentials or identity material are never stored (`docs/security-model.md`).
+- Kept: the latest snapshot per cluster; samples of servers (CPU, memory, connections, messages and bytes in and out, slow consumers), streams (messages, bytes, first and last sequence) and consumers (pending, ack pending, redelivered, waiting pulls, last delivery, last ack) for **14 days**; hourly values for **90 days**. Connections are kept as the latest snapshot only. New tables (§8, Q2): `queue_clusters`, `queue_candidates`, `queue_snapshots`, daily-partitioned sample tables, hourly tables; `queue_alerts` (Q4).
+- The environment of a NATS cluster is its Kubernetes cluster's, from `environment.Classify` (the `env` label), as for Vaults.
+
+### 21.5 Diagnoses and alerts
+- Deterministic rules, each with positive and negative fixtures: consumer stuck on acks, consumer lag growing, consumer inactive, redelivery storm, stream near a limit, replica behind or no quorum, slow consumer, server or route down, JetStream storage high, version skew. They show in the cluster's *Needs attention*.
+- Alerts follow the rules with default thresholds and channels in *Settings › Queues* (operators) and per-cluster overrides on the cluster's *Alerts* tab. Each alert opens once and sends its resolved event when its condition clears (§14). Messages carry names and numbers only.
+
+### 21.6 Access
+- Read: `viewer` and up, scoped by cluster labels; a NATS cluster outside the caller's scope answers 404.
+- *Who receives a subject?*: `viewer` and up; a literal subject (no `*` or `>`) and an account; asks `/subsz?subs=true&test=<subject>&acc=<account>` of every pod; at most **10 lookups a minute per user** (429 with `Retry-After`).
+- Alert thresholds and overrides: `operator`. Collection interval: `admin`. No change to roles or `internal/authz`.

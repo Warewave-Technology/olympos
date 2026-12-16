@@ -1,0 +1,44 @@
+{
+  "server_id": "NCVRYB6H7QV4DGOQUKNQBKL2JZITHP65LT4GSZ4K2HNL5VW4MMBVE27O",
+  "now": "2026-12-16T10:41:43.638351153Z",
+  "num_connections": 1,
+  "total": 1,
+  "offset": 0,
+  "limit": 256,
+  "connections": [
+    {
+      "cid": 5,
+      "kind": "Client",
+      "type": "nats",
+      "ip": "192.168.97.21",
+      "port": 37690,
+      "start": "2026-12-16T10:40:00.775196166Z",
+      "last_activity": "2026-12-16T10:40:00.775877583Z",
+      "rtt": "202µs",
+      "uptime": "1m42s",
+      "idle": "1m42s",
+      "pending_bytes": 0,
+      "in_msgs": 0,
+      "out_msgs": 0,
+      "in_bytes": 0,
+      "out_bytes": 0,
+      "subscriptions": 2,
+      "lang": "go",
+      "version": "1.56.0",
+      "subscriptions_list_detail": [
+        {
+          "subject": "orders.*",
+          "sid": "1",
+          "msgs": 0,
+          "cid": 5
+        },
+        {
+          "subject": "orders.created",
+          "sid": "2",
+          "msgs": 0,
+          "cid": 5
+        }
+      ]
+    }
+  ]
+}

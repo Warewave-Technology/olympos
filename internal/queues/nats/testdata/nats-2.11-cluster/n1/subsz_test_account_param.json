@@ -1,0 +1,10 @@
+{
+  "num_subscriptions": 377,
+  "num_cache": 405,
+  "num_inserts": 623,
+  "num_removes": 246,
+  "num_matches": 3490052,
+  "cache_hit_rate": 0.9996395469179256,
+  "max_fanout": 3,
+  "avg_fanout": 1.237037037037037
+}

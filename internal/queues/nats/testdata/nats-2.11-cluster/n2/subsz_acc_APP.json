@@ -1,0 +1,123 @@
+{
+  "server_id": "NBRQ2XTWZTV7EEOKCZE6YW4WFDOIPLPJDBITMG5VUMTCZQIKTKR3LHPK",
+  "now": "2026-12-16T10:41:42.311426658Z",
+  "num_subscriptions": 36,
+  "num_cache": 722,
+  "num_inserts": 280,
+  "num_removes": 244,
+  "num_matches": 1401,
+  "cache_hit_rate": 0.4846538187009279,
+  "max_fanout": 3,
+  "avg_fanout": 1.0041551246537397,
+  "total": 13,
+  "offset": 0,
+  "limit": 1024,
+  "subscriptions_list": [
+    {
+      "account": "APP",
+      "account_tag": "APP",
+      "subject": "$SYS.REQ.ACCOUNT.PING.CONNZ",
+      "sid": "1",
+      "msgs": 0,
+      "cid": 4
+    },
+    {
+      "account": "APP",
+      "account_tag": "APP",
+      "subject": "$SYS.REQ.ACCOUNT.PING.STATZ",
+      "sid": "3",
+      "msgs": 0,
+      "cid": 4
+    },
+    {
+      "account": "APP",
+      "account_tag": "APP",
+      "subject": "$SYS.REQ.SERVER.PING.CONNZ",
+      "sid": "2",
+      "msgs": 0,
+      "cid": 4
+    },
+    {
+      "account": "APP",
+      "account_tag": "APP",
+      "subject": "$SYS.REQ.USER.INFO",
+      "sid": "4",
+      "msgs": 0,
+      "cid": 4
+    },
+    {
+      "account": "APP",
+      "account_tag": "APP",
+      "subject": "$JS.API.DIRECT.GET.KV_config",
+      "qgroup": "_sys_",
+      "sid": "1",
+      "msgs": 0,
+      "cid": 27
+    },
+    {
+      "account": "APP",
+      "account_tag": "APP",
+      "subject": "$JS.API.DIRECT.GET.KV_config.\u003e",
+      "qgroup": "_sys_",
+      "sid": "2",
+      "msgs": 0,
+      "cid": 27
+    },
+    {
+      "account": "APP",
+      "account_tag": "APP",
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ORDERS.EfuIln7r",
+      "sid": "2",
+      "msgs": 0,
+      "cid": 42
+    },
+    {
+      "account": "APP",
+      "account_tag": "APP",
+      "subject": "$JS.API.\u003e",
+      "sid": "5",
+      "msgs": 0,
+      "cid": 4
+    },
+    {
+      "account": "APP",
+      "account_tag": "APP",
+      "subject": "$JS.ACK.ORDERS.EfuIln7r.*.*.*.*.*",
+      "sid": "1",
+      "msgs": 0,
+      "cid": 42
+    },
+    {
+      "account": "APP",
+      "account_tag": "APP",
+      "subject": "orders.created",
+      "sid": "2",
+      "msgs": 167,
+      "cid": 52
+    },
+    {
+      "account": "APP",
+      "account_tag": "APP",
+      "subject": "orders.*",
+      "sid": "1",
+      "msgs": 501,
+      "cid": 52
+    },
+    {
+      "account": "APP",
+      "account_tag": "APP",
+      "subject": "orders.\u003e",
+      "sid": "1",
+      "msgs": 718,
+      "cid": 23
+    },
+    {
+      "account": "APP",
+      "account_tag": "APP",
+      "subject": "_INBOX.Hh4RZakz0HfsqAlAShKRNE.*",
+      "sid": "1",
+      "msgs": 718,
+      "cid": 51
+    }
+  ]
+}

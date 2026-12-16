@@ -1,0 +1,9 @@
+{
+  "server_id": "NCVRYB6H7QV4DGOQUKNQBKL2JZITHP65LT4GSZ4K2HNL5VW4MMBVE27O",
+  "now": "2026-12-16T10:41:43.639828567Z",
+  "name": "olq0-plain",
+  "host": "192.168.97.6",
+  "port": 7222,
+  "outbound_gateways": {},
+  "inbound_gateways": {}
+}

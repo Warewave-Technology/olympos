@@ -1,0 +1,95 @@
+{
+  "server_id": "NCVRYB6H7QV4DGOQUKNQBKL2JZITHP65LT4GSZ4K2HNL5VW4MMBVE27O",
+  "server_name": "p1",
+  "version": "2.10.29",
+  "proto": 1,
+  "git_commit": "f91ddd8",
+  "go": "go1.24.2",
+  "host": "0.0.0.0",
+  "port": 4222,
+  "auth_required": true,
+  "max_connections": 65536,
+  "ping_interval": 120000000000,
+  "ping_max": 2,
+  "http_host": "0.0.0.0",
+  "http_port": 8222,
+  "http_base_path": "",
+  "https_port": 0,
+  "auth_timeout": 2,
+  "max_control_line": 4096,
+  "max_payload": 1048576,
+  "max_pending": 67108864,
+  "cluster": {
+    "name": "olq0-plain",
+    "addr": "0.0.0.0",
+    "cluster_port": 6222,
+    "auth_timeout": 2,
+    "urls": [
+      "peer.invalid:6222"
+    ],
+    "tls_timeout": 2,
+    "pool_size": 3
+  },
+  "gateway": {
+    "name": "olq0-plain",
+    "host": "0.0.0.0",
+    "port": 7222,
+    "auth_timeout": 2,
+    "tls_timeout": 2,
+    "gateways": [
+      {
+        "name": "olq0-remote",
+        "urls": [
+          "gateway.invalid:7222"
+        ]
+      }
+    ]
+  },
+  "leaf": {
+    "remotes": [
+      {
+        "local_account": "$G",
+        "urls": [
+          "leafhub.invalid:7422"
+        ]
+      }
+    ]
+  },
+  "mqtt": {},
+  "websocket": {},
+  "jetstream": {},
+  "tls_timeout": 2,
+  "write_deadline": 10000000000,
+  "start": "2026-12-16T10:39:58.841683095Z",
+  "now": "2026-12-16T10:41:43.637124288Z",
+  "uptime": "1m44s",
+  "mem": 8273920,
+  "cores": 18,
+  "gomaxprocs": 18,
+  "cpu": 0,
+  "connections": 1,
+  "total_connections": 1,
+  "routes": 0,
+  "remotes": 0,
+  "leafnodes": 0,
+  "in_msgs": 0,
+  "out_msgs": 0,
+  "in_bytes": 0,
+  "out_bytes": 0,
+  "slow_consumers": 0,
+  "subscriptions": 63,
+  "http_req_stats": {
+    "/connz": 1,
+    "/healthz": 1,
+    "/jsz": 2,
+    "/varz": 3
+  },
+  "config_load_time": "2026-12-16T10:39:58.841683095Z",
+  "system_account": "$SYS",
+  "slow_consumer_stats": {
+    "clients": 0,
+    "routes": 0,
+    "gateways": 0,
+    "leafs": 0
+  }
+}

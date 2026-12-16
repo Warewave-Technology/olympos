@@ -1,0 +1,104 @@
+{
+  "server_id": "NCDB5H33KXQ5AN75LVUVFHIMFLAKIVKQ3GMLECKMZXJYMOXIZHCGCCVM",
+  "now": "2026-12-16T10:41:41.827917769Z",
+  "num_connections": 3,
+  "total": 3,
+  "offset": 0,
+  "limit": 256,
+  "connections": [
+    {
+      "cid": 54,
+      "kind": "Client",
+      "type": "nats",
+      "ip": "192.168.97.8",
+      "port": 36346,
+      "start": "2026-12-16T10:36:21.560098297Z",
+      "last_activity": "2026-12-16T10:41:41.617803387Z",
+      "rtt": "105µs",
+      "uptime": "5m20s",
+      "idle": "0s",
+      "pending_bytes": 0,
+      "in_msgs": 482,
+      "out_msgs": 241,
+      "in_bytes": 15902,
+      "out_bytes": 3107,
+      "subscriptions": 2,
+      "name": "billing-worker",
+      "lang": "go",
+      "version": "1.56.0",
+      "subscriptions_list_detail": [
+        {
+          "subject": "_INBOX.ilegXkRldaKAFEcN9F7r9a.*",
+          "sid": "1",
+          "msgs": 1,
+          "cid": 54
+        },
+        {
+          "subject": "_INBOX.ilegXkRldaKAFEcN9F87SE",
+          "sid": "242",
+          "msgs": 0,
+          "cid": 54
+        }
+      ]
+    },
+    {
+      "cid": 55,
+      "kind": "Client",
+      "type": "nats",
+      "ip": "192.168.97.9",
+      "port": 58262,
+      "start": "2026-12-16T10:36:21.779497614Z",
+      "last_activity": "2026-12-16T10:41:41.617772964Z",
+      "rtt": "63µs",
+      "uptime": "5m20s",
+      "idle": "0s",
+      "pending_bytes": 0,
+      "in_msgs": 418,
+      "out_msgs": 418,
+      "in_bytes": 1672,
+      "out_bytes": 3652,
+      "subscriptions": 1,
+      "name": "shipping-worker-1",
+      "lang": "go",
+      "version": "1.56.0",
+      "subscriptions_list_detail": [
+        {
+          "subject": "deliver.shipping",
+          "qgroup": "shipping-workers",
+          "sid": "1",
+          "msgs": 418,
+          "cid": 55
+        }
+      ]
+    },
+    {
+      "cid": 56,
+      "kind": "Client",
+      "type": "nats",
+      "ip": "192.168.97.11",
+      "port": 38468,
+      "start": "2026-12-16T10:36:22.439741249Z",
+      "last_activity": "2026-12-16T10:41:22.49265421Z",
+      "rtt": "121µs",
+      "uptime": "5m19s",
+      "idle": "19s",
+      "pending_bytes": 0,
+      "in_msgs": 0,
+      "out_msgs": 320,
+      "in_bytes": 0,
+      "out_bytes": 2400,
+      "subscriptions": 1,
+      "name": "audit-worker",
+      "lang": "go",
+      "version": "1.56.0",
+      "subscriptions_list_detail": [
+        {
+          "subject": "deliver.audit",
+          "sid": "1",
+          "msgs": 320,
+          "cid": 56
+        }
+      ]
+    }
+  ]
+}

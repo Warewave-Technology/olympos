@@ -1,0 +1,158 @@
+{
+  "server_id": "NAJHLQV7RQW4YDSOLIQHY6CZ5FN7D3WYPNH52HYAYLDLHPMSA6BGBVU7",
+  "now": "2026-12-16T10:41:42.790705011Z",
+  "num_subscriptions": 36,
+  "num_cache": 544,
+  "num_inserts": 280,
+  "num_removes": 244,
+  "num_matches": 1508,
+  "cache_hit_rate": 0.5026525198938993,
+  "max_fanout": 2,
+  "avg_fanout": 1.0018382352941178,
+  "total": 17,
+  "offset": 0,
+  "limit": 1024,
+  "subscriptions_list": [
+    {
+      "account": "APP",
+      "account_tag": "APP",
+      "subject": "$JS.API.DIRECT.GET.KV_config",
+      "qgroup": "_sys_",
+      "sid": "2",
+      "msgs": 0,
+      "cid": 30
+    },
+    {
+      "account": "APP",
+      "account_tag": "APP",
+      "subject": "$JS.API.DIRECT.GET.KV_config.\u003e",
+      "qgroup": "_sys_",
+      "sid": "3",
+      "msgs": 0,
+      "cid": 30
+    },
+    {
+      "account": "APP",
+      "account_tag": "APP",
+      "subject": "$JS.API.DIRECT.GET.OBJ_artifacts",
+      "qgroup": "_sys_",
+      "sid": "3",
+      "msgs": 0,
+      "cid": 33
+    },
+    {
+      "account": "APP",
+      "account_tag": "APP",
+      "subject": "$JS.API.DIRECT.GET.OBJ_artifacts.\u003e",
+      "qgroup": "_sys_",
+      "sid": "4",
+      "msgs": 1,
+      "cid": 33
+    },
+    {
+      "account": "APP",
+      "account_tag": "APP",
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ORDERS.audit",
+      "sid": "2",
+      "msgs": 0,
+      "cid": 43
+    },
+    {
+      "account": "APP",
+      "account_tag": "APP",
+      "subject": "$JS.API.CONSUMER.MSG.NEXT.ORDERS.billing",
+      "sid": "2",
+      "msgs": 241,
+      "cid": 37
+    },
+    {
+      "account": "APP",
+      "account_tag": "APP",
+      "subject": "$JS.API.\u003e",
+      "sid": "5",
+      "msgs": 254,
+      "cid": 5
+    },
+    {
+      "account": "APP",
+      "account_tag": "APP",
+      "subject": "$JS.ACK.ORDERS.billing.*.*.*.*.*",
+      "sid": "1",
+      "msgs": 240,
+      "cid": 37
+    },
+    {
+      "account": "APP",
+      "account_tag": "APP",
+      "subject": "$JS.ACK.ORDERS.audit.*.*.*.*.*",
+      "sid": "1",
+      "msgs": 0,
+      "cid": 43
+    },
+    {
+      "account": "APP",
+      "account_tag": "APP",
+      "subject": "$O.artifacts.C.\u003e",
+      "sid": "1",
+      "msgs": 1,
+      "cid": 33
+    },
+    {
+      "account": "APP",
+      "account_tag": "APP",
+      "subject": "$O.artifacts.M.\u003e",
+      "sid": "2",
+      "msgs": 1,
+      "cid": 33
+    },
+    {
+      "account": "APP",
+      "account_tag": "APP",
+      "subject": "$KV.config.\u003e",
+      "sid": "1",
+      "msgs": 1,
+      "cid": 30
+    },
+    {
+      "account": "APP",
+      "account_tag": "APP",
+      "subject": "deliver.shipping",
+      "qgroup": "shipping-workers",
+      "sid": "1",
+      "msgs": 301,
+      "cid": 56
+    },
+    {
+      "account": "APP",
+      "account_tag": "APP",
+      "subject": "$SYS.REQ.USER.INFO",
+      "sid": "4",
+      "msgs": 0,
+      "cid": 5
+    },
+    {
+      "account": "APP",
+      "account_tag": "APP",
+      "subject": "$SYS.REQ.ACCOUNT.PING.CONNZ",
+      "sid": "1",
+      "msgs": 0,
+      "cid": 5
+    },
+    {
+      "account": "APP",
+      "account_tag": "APP",
+      "subject": "$SYS.REQ.ACCOUNT.PING.STATZ",
+      "sid": "3",
+      "msgs": 0,
+      "cid": 5
+    },
+    {
+      "account": "APP",
+      "account_tag": "APP",
+      "subject": "$SYS.REQ.SERVER.PING.CONNZ",
+      "sid": "2",
+      "msgs": 0,
+      "cid": 5
+    }
+  ]
+}

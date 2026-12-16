@@ -1,0 +1,41 @@
+{
+  "server_id": "NBRQ2XTWZTV7EEOKCZE6YW4WFDOIPLPJDBITMG5VUMTCZQIKTKR3LHPK",
+  "now": "2026-12-16T10:41:42.313598041Z",
+  "num_subscriptions": 377,
+  "num_cache": 799,
+  "num_inserts": 623,
+  "num_removes": 246,
+  "num_matches": 1708,
+  "cache_hit_rate": 0.5322014051522248,
+  "max_fanout": 3,
+  "avg_fanout": 1.1251564455569463,
+  "total": 3,
+  "offset": 0,
+  "limit": 1024,
+  "subscriptions_list": [
+    {
+      "account": "APP",
+      "account_tag": "APP",
+      "subject": "orders.created",
+      "sid": "2",
+      "msgs": 167,
+      "cid": 52
+    },
+    {
+      "account": "APP",
+      "account_tag": "APP",
+      "subject": "orders.*",
+      "sid": "1",
+      "msgs": 501,
+      "cid": 52
+    },
+    {
+      "account": "APP",
+      "account_tag": "APP",
+      "subject": "orders.\u003e",
+      "sid": "1",
+      "msgs": 718,
+      "cid": 23
+    }
+  ]
+}
