@@ -106,6 +106,11 @@ first release); renumbering is not needed. Rules:
 A release is a `v*` tag on `main`, pushed by a maintainer (ruleset *release tags* below); `release.yml`
 builds, signs and publishes it. Release candidates are `vX.Y.Z-rc.N`.
 
+GitHub's Latest release is the highest final version, whichever was published last: `release.yml` marks a patch
+release of an older line, tagged on its `release/vX.Y.x` branch, `--latest=false` (`scripts/release-latest.sh`).
+v0.7.3, published after v0.8.1, had been marked Latest by date and was moved back by hand. `main`'s
+`docs/development.md` describes maintenance branches in full.
+
 **Security-model changes ship a release candidate first** (#60, `docs/design/rc-rule.md`). A release changes
 the security model when a commit since the previous final release touches one of the files that
 `scripts/security-model-paths.sh` lists: `docs/security-model.md`, `proto/`, `internal/secrets/`,

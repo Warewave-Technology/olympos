@@ -286,5 +286,9 @@ jobs:
           set -euo pipefail
           ./scripts/release-notes.sh "$GITHUB_REF_NAME" > release-notes.md
           prerelease=$([[ "$GITHUB_REF_NAME" == *-* ]] && echo --prerelease || true)
+          # Latest only for the highest final version: a patch of an older line,
+          # tagged on its maintenance branch, is not (release-latest.sh).
+          latest=$(git ls-remote --tags --refs origin 'v*' | ./scripts/release-latest.sh "$GITHUB_REF_NAME")
+          echo "$GITHUB_REF_NAME: ${prerelease:-final}, ${latest:-no Latest flag}"
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" \
-            --notes-file release-notes.md $prerelease out/*
+            --notes-file release-notes.md $prerelease $latest out/*
