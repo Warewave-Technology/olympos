@@ -309,3 +309,14 @@ func (c *Collector) CollectNow(ctx context.Context) error {
 	wg.Wait()
 	return errors.Join(errs...)
 }
+
+// Connected reports whether the cluster's agent is connected to this server.
+func (c *Collector) Connected(clusterID uuid.UUID) bool { return c.Gateway.Connected(clusterID) }
+
+// Monitor opens readers of the pods of one workload, sharing the Kubernetes
+// cluster's monitor tunnels with the collections (at most
+// TunnelsPerCluster at once).
+func (c *Collector) Monitor(clusterID uuid.UUID, queueID string) Monitor {
+	c.init()
+	return newTunnelMonitor(c.Gateway, clusterID, queueID, c.clusterTunnels(clusterID))
+}

@@ -255,3 +255,29 @@ const (
 	// MaxClientSubjects is the most subscriptions kept per connection.
 	MaxClientSubjects = 32
 )
+
+// SubjectSubscription is a subscription that receives a looked-up subject,
+// as one node reports it.
+type SubjectSubscription struct {
+	// Node is the pod that answered; CID the connection on it.
+	Node    string
+	Subject string
+	Queue   string
+	CID     uint64
+	Msgs    int64
+}
+
+// SubjectAnswer is what the nodes said about one subject.
+type SubjectAnswer struct {
+	// Asked is how many nodes were asked, Answered how many answered.
+	Asked, Answered int
+	Subscriptions   []SubjectSubscription
+}
+
+// SubjectLooker is a QueueProvider that can say which subscriptions
+// receive a literal subject ("Who receives a subject?", SPEC §21.6). It
+// asks every node, because each knows only its own subscriptions. Nothing
+// is published.
+type SubjectLooker interface {
+	LookupSubject(ctx context.Context, t Target, m Monitor, account, subject string) (*SubjectAnswer, error)
+}

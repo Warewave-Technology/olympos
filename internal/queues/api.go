@@ -16,16 +16,37 @@ import (
 	"github.com/Warewave-Technology/olympos/internal/store"
 )
 
-// API serves /queues/* (Q1: /queues/workloads). Read, scoped by cluster
-// labels: viewer and up.
+// API serves /queues/*. Read, scoped by cluster labels: viewer and up
+// (SPEC §21.6).
 type API struct {
 	DB  *store.DB
 	Log *slog.Logger
+	// Providers by broker, and Monitors to reach the pods: the subject
+	// lookup only.
+	Providers map[string]QueueProvider
+	Monitors  Monitors
+	// SampleRetention and HourlyRetention choose the table a time series
+	// is read from (queues.sampleRetention, queues.hourlyRetention).
+	SampleRetention time.Duration
+	HourlyRetention time.Duration
+	Now             func() time.Time
+
+	lookups rateWindow
 }
 
 // Routes mounts the module under /api/v1.
 func (a *API) Routes(r chi.Router) {
 	r.Get("/queues/workloads", a.listWorkloads)
+	r.Get("/queues/clusters", a.listClusters)
+	r.Get("/queues/clusters/{id}", a.getCluster)
+	r.Get("/queues/clusters/{id}/streams", a.listStreams)
+	r.Get("/queues/clusters/{id}/stream", a.getStream)
+	r.Get("/queues/clusters/{id}/consumers", a.listConsumers)
+	r.Get("/queues/clusters/{id}/connections", a.listConnections)
+	r.Get("/queues/clusters/{id}/accounts", a.listAccounts)
+	r.Get("/queues/clusters/{id}/subjects", a.listSubjects)
+	r.Get("/queues/clusters/{id}/history", a.history)
+	r.Post("/queues/clusters/{id}/subject-lookup", a.subjectLookup)
 }
 
 // Workload is a NATS workload on Settings › Queues: monitored (annotated)
