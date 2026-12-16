@@ -36,6 +36,9 @@ import { SyntheticSettingsPage } from './pages/settings/Synthetic';
 import { EmailSettingsPage } from './pages/settings/Email';
 import { RestoreRunnersPage } from './pages/settings/RestoreRunners';
 import { QueuesSettingsPage } from './pages/settings/Queues';
+import { QueuesOverviewPage } from './pages/queues/QueuesOverview';
+import { QueueClusterPage } from './pages/queues/QueueClusterPage';
+import { QUEUE_RANGES } from './ui/queues';
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v !== '' ? v : typeof v === 'number' ? String(v) : undefined);
 /** A positive integer, kept a number: as a string the router writes it to the URL quoted (page="2"). */
@@ -254,6 +257,78 @@ export const monitoringEditorRoute = createRoute({
   component: ScenarioEditorPage,
 });
 
+/** Queues (v0.9, SPEC §21, docs/design/queues-overview.html): the NATS clusters, filters and table state in the URL. */
+export const QUEUE_HEALTHS = ['healthy', 'degraded', 'down', 'unknown'] as const;
+const tableSearch = (s: Record<string, unknown>, prefix = '') => ({
+  [`${prefix}sort`]: str(s[`${prefix}sort`]),
+  [`${prefix}order`]: pick(s[`${prefix}order`], ['asc', 'desc'] as const),
+  [`${prefix}page`]: int(s[`${prefix}page`]),
+  [`${prefix}per_page`]: int(s[`${prefix}per_page`]),
+});
+export const queuesRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/queues',
+  validateSearch: opt((s) => ({ q: str(s.q), env: str(s.env), health: pick(s.health, QUEUE_HEALTHS), ...tableSearch(s) }) as { q?: string; env?: string; health?: (typeof QUEUE_HEALTHS)[number]; sort?: string; order?: 'asc' | 'desc'; page?: number; per_page?: number }),
+  component: QueuesOverviewPage,
+});
+
+/** The tabs of a NATS cluster (docs/design/queues-cluster.html). */
+export const QUEUE_TABS = ['overview', 'streams', 'consumers', 'connections', 'subjects', 'accounts', 'alerts'] as const;
+export type QueueTab = (typeof QUEUE_TABS)[number];
+export const QUEUE_QUICK = ['near_limit', 'behind', 'r1', 'follower'] as const;
+/**
+ * One NATS cluster. tab and range; the tables' filters (q, account, kind, storage, quick, server, state, stream) and
+ * state (sort, order, page, per_page); on the stream page (tab streams with stream and account) the consumers table
+ * keeps its own under c_ and consumer names the consumer on the chart.
+ */
+export const queueClusterRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/queues/$id',
+  validateSearch: opt(
+    (s) =>
+      ({
+        tab: pick(s.tab, QUEUE_TABS),
+        range: pick(s.range, QUEUE_RANGES),
+        q: str(s.q),
+        account: str(s.account),
+        kind: str(s.kind),
+        storage: str(s.storage),
+        quick: pick(s.quick, QUEUE_QUICK),
+        server: str(s.server),
+        state: str(s.state),
+        stream: str(s.stream),
+        consumer: str(s.consumer),
+        c_q: str(s.c_q),
+        c_kind: str(s.c_kind),
+        ...tableSearch(s),
+        ...tableSearch(s, 'c_'),
+      }) as {
+        tab?: QueueTab;
+        range?: (typeof QUEUE_RANGES)[number];
+        q?: string;
+        account?: string;
+        kind?: string;
+        storage?: string;
+        quick?: (typeof QUEUE_QUICK)[number];
+        server?: string;
+        state?: string;
+        stream?: string;
+        consumer?: string;
+        c_q?: string;
+        c_kind?: string;
+        sort?: string;
+        order?: 'asc' | 'desc';
+        page?: number;
+        per_page?: number;
+        c_sort?: string;
+        c_order?: 'asc' | 'desc';
+        c_page?: number;
+        c_per_page?: number;
+      },
+  ),
+  component: QueueClusterPage,
+});
+
 /** Reports (docs/design/reports-list.html): Schedules and Archive. definition filters the archive to one definition's runs
  * (the link of report.scope_refused); run marks one run in it (the link of report.archive_failed). */
 export const REPORT_TABS = ['schedules', 'archive'] as const;
@@ -325,6 +400,8 @@ export const routeTree = rootRoute.addChildren([
     runtimeSensorsRoute,
     monitoringRoute,
     monitoringEditorRoute,
+    queuesRoute,
+    queueClusterRoute,
     reportsRoute,
     reportEditorRoute,
     reportViewRoute,

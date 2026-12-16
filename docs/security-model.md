@@ -1185,7 +1185,14 @@ for people who may read that cluster.
 
 Queues data is read with `viewer` and up, scoped by cluster labels like everything else; a cluster out of
 scope answers 404. *Who receives a subject?* is open to `viewer` and limited to 10 lookups a minute per
-user (429). Operators set alert thresholds; admins set collection. No role or `internal/authz` change.
+user and server process (429 with `Retry-After`). It is the only read API call that reaches NATS, and it checks
+before any tunnel opens: the caller's scope (404), a literal subject of printable ASCII without `*` or `>`, at
+most 255 characters, and an account the last collection listed for that cluster (422). It sends only
+`/subsz?subs=true&test=<subject>&acc=<account>` to each pod of the workload, through the same monitor tunnels as
+the collector (at most 2 per cluster at once), and joins the answers to the connections already stored; a lookup
+refused before NATS, or one no server answered, does not count against the limit. Every other Queues page reads
+only what the collector stored. Operators set alert thresholds; admins set collection. No role or
+`internal/authz` change.
 
 ### Residual risks
 

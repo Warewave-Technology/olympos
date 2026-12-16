@@ -14,7 +14,8 @@
     "local-auth-tour": "node scripts/local-auth-tour.mjs",
     "runtime-tour": "node scripts/runtime-tour.mjs",
     "reports-tour": "node scripts/reports-tour.mjs",
-    "restore-tests-tour": "node scripts/restore-tests-tour.mjs"
+    "restore-tests-tour": "node scripts/restore-tests-tour.mjs",
+    "queues-tour": "node scripts/queues-tour.mjs"
   },
   "dependencies": {
     "@fontsource/inter": "^5.3.0",

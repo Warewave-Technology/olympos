@@ -4434,3 +4434,90 @@ fieldset.opts.report-types {
 .warn-fg {
   color: var(--warn-fg);
 }
+
+/* ------------------------------------------------------------ queues (v0.9) */
+.stats.six {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+@media (max-width: 1320px) {
+  .stats.six {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+.tabs button:disabled {
+  color: var(--fg-muted);
+  opacity: 0.6;
+  cursor: default;
+}
+.warn-text {
+  color: var(--warn-fg);
+}
+.crit-text {
+  color: var(--crit-fg);
+}
+.usage {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.usage .bar {
+  width: 64px;
+}
+.bar > span.warn {
+  background: var(--warn-fg);
+}
+.bar > span.crit {
+  background: var(--crit-fg);
+}
+.chart {
+  margin: 12px 0 0;
+}
+.chart svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.chart-grid {
+  stroke: var(--border);
+  stroke-width: 1;
+}
+.chart-tick {
+  fill: var(--fg-muted);
+  font-size: 11px;
+  font-family: var(--font-mono, monospace);
+}
+.chart-marker line {
+  stroke: var(--fg-muted);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+.chart-marker.crit line {
+  stroke: var(--crit-fg);
+}
+.chart-marker-text {
+  fill: var(--fg-muted);
+  font-size: 11px;
+}
+.chart-marker.crit .chart-marker-text {
+  fill: var(--crit-fg);
+}
+.chart-legend {
+  display: inline-flex;
+  gap: 14px;
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+.chart-legend i {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  margin-right: 6px;
+  vertical-align: -1px;
+}
+.chart-legend i.dashed {
+  border-radius: 2px;
+  height: 3px;
+  width: 14px;
+  vertical-align: 3px;
+}

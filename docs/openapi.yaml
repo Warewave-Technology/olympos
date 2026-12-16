@@ -2284,7 +2284,7 @@ paths:
         "404": {description: "No such run, outside the caller's scope, or archived without a PDF"}
         "409": {description: "The run is not archived (yet), or its archive does not verify; nothing of it is sent"}
         "503": {description: The archive destination or Key Vault could not be read}
-  # Queues (v0.9, SPEC §21): Q1 routes /queues/workloads; the rest are under x-planned-paths until Q3.
+  # Queues (v0.9, SPEC §21): Settings › Queues (Q1), the read API, the time series and the subject lookup (Q3).
   /queues/workloads:
     get:
       tags: [queues]
@@ -2297,11 +2297,6 @@ paths:
         "200":
           description: Workloads
           content: {application/json: {schema: {type: object, properties: {items: {type: array, items: {$ref: "#/components/schemas/QueueWorkload"}}}}}}
-
-x-planned-paths:
-  # Operations designed but not routed yet: Queues (v0.9, SPEC §21, docs/design/queues-nats.md). Each moves
-  # into `paths` in the milestone that adds its route (Q1 moved /queues/workloads; Q3: the rest), because
-  # TestOpenAPIListsEveryRoute (internal/app/openapi_test.go) requires every operation in `paths` to be routed.
   /queues/clusters:
     get:
       tags: [queues]
@@ -2310,8 +2305,8 @@ x-planned-paths:
         the overview's KPIs over them. Read (viewer and up), scoped by cluster labels. Served from what the collector
         stored; nothing is read from NATS on this call.
       parameters:
-        - {name: q, in: query, schema: {type: string, maxLength: 200}, description: "Matches cluster, workload, stream and consumer names"}
-        - {name: env, in: query, schema: {type: string}, description: "The cluster's env label as classified (prod, staging, …)"}
+        - {name: q, in: query, schema: {type: string, maxLength: 200}, description: "Matches cluster, namespace, workload, stream and consumer names"}
+        - {name: env, in: query, schema: {type: string}, description: "The environment's label (Production, Staging, No env, …), case-insensitive"}
         - {name: health, in: query, schema: {type: string, enum: [healthy, degraded, down, unknown]}}
       responses:
         "200": {description: NATS clusters, content: {application/json: {schema: {$ref: "#/components/schemas/QueueClusterList"}}}}
@@ -2320,32 +2315,37 @@ x-planned-paths:
     parameters: [{$ref: "#/components/parameters/id"}]
     get:
       tags: [queues]
-      summary: "A NATS cluster: its servers (one per pod), the JetStream card and Needs attention."
+      summary: "A NATS cluster: its servers (one per pod) and the JetStream card. Needs attention (diagnoses) comes with milestone Q4."
       responses:
         "200": {description: NATS cluster, content: {application/json: {schema: {$ref: "#/components/schemas/QueueCluster"}}}}
-        "404": {description: Not found, or its cluster is outside the caller's scope}
+        "404": {description: "Not found, gone, or its cluster is outside the caller's scope"}
   /queues/clusters/{id}/streams:
     parameters: [{$ref: "#/components/parameters/id"}]
     get:
       tags: [queues]
-      summary: Streams of a NATS cluster, KV buckets and object stores included (with their kind).
+      summary: Streams of a NATS cluster, KV buckets and object stores included (with their kind), from the latest collection.
       parameters:
         - {name: q, in: query, schema: {type: string, maxLength: 200}, description: Matches stream names and subjects}
         - {name: account, in: query, schema: {type: string}}
         - {name: kind, in: query, schema: {type: string, enum: [stream, kv, object]}}
         - {name: storage, in: query, schema: {type: string, enum: [file, memory]}}
-        - {name: attention, in: query, schema: {type: boolean}, description: Only streams with a diagnosis}
       responses:
         "200":
           description: Streams
-          content: {application/json: {schema: {type: object, properties: {items: {type: array, items: {$ref: "#/components/schemas/QueueStream"}}}}}}
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: {type: array, items: {$ref: "#/components/schemas/QueueStream"}}
+                  collected_at: {type: [string, "null"], format: date-time}
         "404": {description: Not found, or outside the caller's scope}
         "422": {description: Invalid filter, content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
   /queues/clusters/{id}/stream:
     parameters: [{$ref: "#/components/parameters/id"}]
     get:
       tags: [queues]
-      summary: One stream with its configuration, its consumers and the diagnosis of the selected consumer.
+      summary: One stream with its configuration and its consumers.
       parameters:
         - {name: account, in: query, required: true, schema: {type: string}}
         - {name: name, in: query, required: true, schema: {type: string}}
@@ -2356,30 +2356,38 @@ x-planned-paths:
     parameters: [{$ref: "#/components/parameters/id"}]
     get:
       tags: [queues]
-      summary: Consumers of every stream of a NATS cluster.
+      summary: Consumers of every stream of a NATS cluster, from the latest collection.
       parameters:
-        - {name: q, in: query, schema: {type: string, maxLength: 200}}
+        - {name: q, in: query, schema: {type: string, maxLength: 200}, description: Matches consumer and stream names}
         - {name: account, in: query, schema: {type: string}}
         - {name: stream, in: query, schema: {type: string}}
-        - {name: state, in: query, schema: {type: string, enum: [ok, stuck, lagging, inactive, redelivering]}}
+        - {name: kind, in: query, schema: {type: string, enum: [pull, push]}}
       responses:
         "200":
           description: Consumers
-          content: {application/json: {schema: {type: object, properties: {items: {type: array, items: {$ref: "#/components/schemas/QueueConsumer"}}}}}}
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: {type: array, items: {$ref: "#/components/schemas/QueueConsumer"}}
+                  collected_at: {type: [string, "null"], format: date-time}
         "404": {description: Not found, or outside the caller's scope}
+        "422": {description: Invalid filter, content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
   /queues/clusters/{id}/connections:
     parameters: [{$ref: "#/components/parameters/id"}]
     get:
       tags: [queues]
       summary: >-
-        Client connections of a NATS cluster from the latest collection (connections have no history), paged on
-        the server. Usernames, JWTs and authorized subjects are never read or returned.
+        Client connections of a NATS cluster from the latest collection (connections have no history), filtered,
+        sorted and paged on the server. Each client IP is matched to the pods of the same Kubernetes cluster (the agent's
+        pod address index). Usernames, JWTs and authorized subjects are never read or returned.
       parameters:
-        - {name: q, in: query, schema: {type: string, maxLength: 200}, description: Matches client name, IP and pod}
+        - {name: q, in: query, schema: {type: string, maxLength: 200}, description: "Matches client name, IP, and the pod and workload of the IP"}
         - {name: account, in: query, schema: {type: string}}
-        - {name: server, in: query, schema: {type: string}}
-        - {name: state, in: query, schema: {type: string, enum: [any, slow, pending, unnamed]}}
-        - {name: sort, in: query, schema: {type: string, enum: [name, ip, pod, account, subscriptions, pending_bytes, in_msgs, out_msgs], default: pending_bytes}}
+        - {name: server, in: query, schema: {type: string}, description: The NATS server's name or pod}
+        - {name: state, in: query, schema: {type: string, enum: [any, pending, unnamed]}, description: "pending: pending bytes above 0; unnamed: no client name"}
+        - {name: sort, in: query, schema: {type: string, enum: [name, ip, pod, account, server, subscriptions, pending_bytes, in_msgs, out_msgs], default: pending_bytes}}
         - {name: order, in: query, schema: {type: string, enum: [asc, desc], default: desc}}
         - {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}
         - {name: per_page, in: query, schema: {type: integer, enum: [10, 25, 50, 100], default: 25}}
@@ -2391,22 +2399,54 @@ x-planned-paths:
     parameters: [{$ref: "#/components/parameters/id"}]
     get:
       tags: [queues]
-      summary: NATS accounts of the cluster with their connections, subscriptions and JetStream use.
+      summary: NATS accounts of the cluster with their connections, subscriptions, streams and consumers.
       responses:
         "200":
           description: Accounts
-          content: {application/json: {schema: {type: object, properties: {items: {type: array, items: {$ref: "#/components/schemas/QueueAccount"}}}}}}
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: {type: array, items: {$ref: "#/components/schemas/QueueAccount"}}
+                  collected_at: {type: [string, "null"], format: date-time}
         "404": {description: Not found, or outside the caller's scope}
+  /queues/clusters/{id}/subjects:
+    parameters: [{$ref: "#/components/parameters/id"}]
+    get:
+      tags: [queues]
+      summary: >-
+        The subjects of a NATS cluster in the latest collection: each stream's subjects, and the subjects connections
+        subscribe to (with the queue group, how many connections, and up to 5 client names). At most 32 subscriptions
+        are kept per connection (per_connection).
+      parameters:
+        - {name: q, in: query, schema: {type: string, maxLength: 200}, description: "Matches the subject, stream, queue group and client names"}
+        - {name: account, in: query, schema: {type: string}}
+        - {name: kind, in: query, schema: {type: string, enum: [stream, subscription]}}
+      responses:
+        "200":
+          description: Subjects
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: {type: array, items: {$ref: "#/components/schemas/QueueSubject"}}
+                  collected_at: {type: [string, "null"], format: date-time}
+                  per_connection: {type: integer, description: Subscriptions kept per connection}
+        "404": {description: Not found, or outside the caller's scope}
+        "422": {description: Invalid filter, content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
   /queues/clusters/{id}/history:
     parameters: [{$ref: "#/components/parameters/id"}]
     get:
       tags: [queues]
       summary: >-
-        Time series of one server, stream or consumer over a time range, with markers. Samples for ranges inside
-        the last 14 days, hourly values beyond (kept 90 days).
+        Time series of one server, stream or consumer over a time range, with markers, in about 240 buckets (the highest
+        value of each series in a bucket). Samples when the range starts inside the sample retention (14 days by default),
+        hourly values otherwise (kept 90 days).
       parameters:
         - {name: kind, in: query, required: true, schema: {type: string, enum: [server, stream, consumer]}}
-        - {name: server, in: query, schema: {type: string}, description: Server name (kind server)}
+        - {name: server, in: query, schema: {type: string}, description: "The server's name or pod (kind server)"}
         - {name: account, in: query, schema: {type: string}, description: Account (kinds stream and consumer)}
         - {name: stream, in: query, schema: {type: string}}
         - {name: consumer, in: query, schema: {type: string}}
@@ -2414,28 +2454,31 @@ x-planned-paths:
         - {name: to, in: query, schema: {type: string, format: date-time}, description: Default now}
       responses:
         "200": {description: Series, content: {application/json: {schema: {$ref: "#/components/schemas/QueueHistory"}}}}
-        "404": {description: Not found, or outside the caller's scope}
-        "422": {description: "Invalid kind, names or range (from after to, or older than 90 days)", content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
+        "404": {description: "No such server, stream or consumer, or outside the caller's scope"}
+        "422": {description: "Invalid kind or range (from after to, or older than the hourly retention)", content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
   /queues/clusters/{id}/subject-lookup:
     parameters: [{$ref: "#/components/parameters/id"}]
     post:
       tags: [queues]
       summary: >-
         "Who receives a subject?" Read (viewer and up) on the cluster. The server asks every pod of the NATS cluster,
-        through the agent, for /subsz?subs=true&test=<subject>&acc=<account> and joins each match to that server's
-        connections and to the streams whose subjects match. Nothing is published or received. At most 10 lookups
-        a minute per user and server process; a refused call does not count.
+        through the agent, for /subsz?subs=true&test=<subject>&acc=<account> and joins each match to the latest
+        collection's connections and pods, and to the streams whose subjects match. Nothing is published or received.
+        At most 10 lookups a minute per user and server process; a call refused before NATS is asked, or one no server
+        answered, does not count.
       requestBody:
         required: true
         content: {application/json: {schema: {$ref: "#/components/schemas/QueueSubjectLookupInput"}}}
       responses:
         "200": {description: Matches, content: {application/json: {schema: {$ref: "#/components/schemas/QueueSubjectLookup"}}}}
         "404": {description: Not found, or outside the caller's scope}
-        "409": {description: "The cluster's agent is offline"}
-        "422": {description: "fields.subject: empty, over 255 characters, an empty token, or a wildcard (* or >); fields.account: unknown on this cluster", content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
+        "409": {description: "The cluster's agent is offline, the cluster was not collected yet, or its monitor port is not read"}
+        "422": {description: "fields.subject: empty, over 255 characters, an empty token, a space or non-ASCII character, or a wildcard (* or >); fields.account: empty or not an account of the cluster", content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
         "429":
           description: More than 10 lookups in a minute; Retry-After is the seconds until the next one is allowed
           headers: {Retry-After: {schema: {type: integer}}}
+        "502": {description: No NATS server answered}
+
 components:
   parameters:
     id: {name: id, in: path, required: true, schema: {type: string, format: uuid}}
@@ -4474,10 +4517,10 @@ components:
               detail: {type: string}
               attempts: {type: integer}
               at: {type: [string, "null"], format: date-time}
-    QueueHealth: {type: string, enum: [healthy, degraded, down, unknown], description: "unknown: not collected yet, or the agent is offline"}
+    QueueHealth: {type: string, enum: [healthy, degraded, down, unknown], description: "unknown: not collected yet, not read (a refused monitor port), or the agent is offline"}
     QueueAttention:
       type: object
-      description: A diagnosis (docs/design/queues-nats.md › Diagnoses). Names and numbers only.
+      description: A diagnosis (docs/design/queues-nats.md › Diagnoses). Names and numbers only. The rules come in milestone Q4; until then every list is empty.
       properties:
         rule:
           type: string
@@ -4489,7 +4532,6 @@ components:
         stream: {type: string}
         consumer: {type: string}
         server: {type: string}
-        client: {type: string, description: Client name or IP, for slow_consumer}
         since: {type: string, format: date-time}
     QueueSummary:
       type: object
@@ -4498,13 +4540,12 @@ components:
         servers_up: {type: integer}
         servers_expected: {type: integer}
         streams: {type: integer}
-        streams_near_limit: {type: integer}
+        streams_near_limit: {type: integer, description: "Streams at 90 % or more of a limit (messages, bytes or age)"}
         consumers: {type: integer}
-        consumers_lag_growing: {type: integer}
+        consumers_pending: {type: integer, description: Messages not yet delivered, summed over the consumers}
         slow_consumers_1h: {type: integer}
-        msgs_in_per_s: {type: number}
-        msgs_out_per_s: {type: number}
-        open_alerts: {type: integer}
+        msgs_in_per_s: {type: [number, "null"], description: "Over the last two samples; null before there are two"}
+        msgs_out_per_s: {type: [number, "null"]}
     QueueClusterRow:
       type: object
       properties:
@@ -4517,18 +4558,31 @@ components:
         namespace: {type: string}
         workload_kind: {type: string, enum: [StatefulSet, Deployment]}
         workload_name: {type: string}
-        env: {type: string, description: "The cluster's environment (internal/environment, the env label)"}
+        environment: {$ref: "#/components/schemas/Environment"}
         health: {$ref: "#/components/schemas/QueueHealth"}
         servers_up: {type: integer}
         servers_expected: {type: integer, description: "The workload's spec.replicas"}
         jetstream: {type: boolean}
         streams: {type: integer}
         streams_r3: {type: integer, description: Streams with 3 or more replicas}
+        streams_near_limit: {type: integer}
+        consumers: {type: integer}
+        consumers_pending: {type: integer}
+        connections: {type: integer, description: Connections the servers reported}
+        accounts: {type: integer}
         js_storage_max_pct: {type: [number, "null"], description: The highest JetStream store use of a server, in percent}
+        js_storage_max_server: {type: string}
         attention: {type: array, items: {$ref: "#/components/schemas/QueueAttention"}}
-        slow_consumers_1h: {type: integer}
-        collected_at: {type: [string, "null"], format: date-time}
-        collection_error: {type: string, description: "Why the last collection failed, in Olympos's words (agent_offline, unreachable, too_large, timeout, refused); empty when it succeeded"}
+        slow_consumers_1h: {type: integer, description: Increase of the servers' slow consumer counters in the last hour}
+        msgs_in_per_s: {type: [number, "null"]}
+        msgs_out_per_s: {type: [number, "null"]}
+        bytes_in_per_s: {type: [number, "null"]}
+        bytes_out_per_s: {type: [number, "null"]}
+        collected_at: {type: [string, "null"], format: date-time, description: The latest collection in which a server answered}
+        collection_error: {type: string, enum: ["", agent_offline, no_server, error, not_read], description: "Why the last collection failed, or why the workload is not read; empty when the last one worked"}
+        collection_detail: {type: string, description: The same in words}
+        collection_failures: {type: integer, description: Collections in a row in which no server answered}
+        last_attempt_at: {type: [string, "null"], format: date-time}
     QueueClusterList:
       type: object
       properties:
@@ -4537,19 +4591,21 @@ components:
     QueueServer:
       type: object
       properties:
-        name: {type: string, description: "server_name"}
+        name: {type: string, description: "server_name (the pod when it did not answer)"}
         pod: {type: string}
         role: {type: string, enum: [meta_leader, member, standalone]}
         reachable: {type: boolean}
+        healthy: {type: boolean}
         error: {type: string}
         version: {type: string}
         started: {type: [string, "null"], format: date-time}
         cpu_pct: {type: number}
         mem_bytes: {type: integer}
         connections: {type: integer}
-        msgs_in_per_s: {type: number}
-        msgs_out_per_s: {type: number}
-        slow_consumers: {type: integer}
+        msgs_in_per_s: {type: [number, "null"]}
+        msgs_out_per_s: {type: [number, "null"]}
+        slow_consumers: {type: integer, description: Since the server started}
+        slow_consumers_1h: {type: integer}
         js_store_used_bytes: {type: integer}
         js_store_max_bytes: {type: integer}
         route_peers: {type: integer, description: Distinct remote servers with a route (pooled routes count once)}
@@ -4564,37 +4620,44 @@ components:
               type: object
               properties:
                 meta_leader: {type: string}
+                meta_from_leader: {type: boolean, description: "false: the meta leader did not answer, so its peers are not known"}
                 meta_peers: {type: integer}
                 meta_peers_current: {type: integer}
                 streams: {type: integer}
                 consumers: {type: integer}
-                api_calls_1h: {type: integer}
                 api_errors_1h: {type: integer}
                 domain: {type: string}
-            consumers_lag_growing: {type: integer}
-            open_alerts: {type: integer}
+            routes_up: {type: integer}
+            routes_expected: {type: integer}
+            gateways: {type: integer}
+            system_account: {type: string}
+            clients_truncated: {type: boolean, description: More connections than Olympos keeps (10,000)}
     QueueStream:
       type: object
       properties:
         account: {type: string}
         name: {type: string}
         kind: {type: string, enum: [stream, kv, object]}
-        subjects: {type: array, items: {type: string}}
+        bucket: {type: string, description: The KV bucket or object store name}
+        subjects: {type: array, items: {type: string}, description: At most 64}
+        subjects_total: {type: integer}
         replicas: {type: integer}
-        replicas_current: {type: integer, description: "As the stream's leader sees them"}
+        replicas_current: {type: [integer, "null"], description: "The leader and the replicas it sees as current; null when the leader did not answer"}
         leader: {type: string}
+        from_leader: {type: boolean, description: "false: the leader did not answer and a follower's numbers are shown (they may be behind)"}
         storage: {type: string, enum: [file, memory]}
         retention: {type: string, enum: [limits, interest, workqueue]}
         discard: {type: string, enum: [old, new]}
         messages: {type: integer}
         bytes: {type: integer}
-        max_msgs: {type: integer, description: "-1: no limit"}
-        max_bytes: {type: integer, description: "-1: no limit"}
+        max_msgs: {type: integer, description: "0: no limit"}
+        max_bytes: {type: integer, description: "0: no limit"}
         max_age_seconds: {type: integer, description: "0: no limit"}
-        limit_pct: {type: [number, "null"], description: The highest of messages, bytes and age against their limits}
+        limit_pct: {type: [number, "null"], description: "The highest of messages, bytes and age against their limits; null with no limit"}
+        limit_by: {type: string, enum: [messages, bytes, age]}
         first_seq: {type: integer}
         last_seq: {type: integer}
-        dropped_1h: {type: integer, description: "Messages dropped by discard old in the last hour (first-seq movement)"}
+        dropped_1h: {type: [integer, "null"], description: "discard old streams: how far the first sequence moved in the last hour"}
         consumers: {type: integer}
         attention: {type: array, items: {$ref: "#/components/schemas/QueueAttention"}}
     QueueConsumer:
@@ -4607,41 +4670,82 @@ components:
         durable: {type: boolean}
         ack_policy: {type: string, enum: [explicit, all, none]}
         ack_wait_seconds: {type: integer}
-        max_ack_pending: {type: integer, description: "-1: no limit"}
+        deliver_policy: {type: string}
+        max_ack_pending: {type: integer, description: "0: no limit"}
+        max_deliver: {type: integer}
+        filter_subjects: {type: array, items: {type: string}}
         ack_pending: {type: integer}
         pending: {type: integer}
         redelivered: {type: integer}
+        delivered: {type: integer}
         waiting: {type: [integer, "null"], description: "Pull consumers: waiting pull requests (num_waiting). null for push consumers"}
         bound_clients: {type: [integer, "null"], description: "Push consumers: subscribers of the deliver subject. null for pull consumers, for which NATS does not say"}
+        clients:
+          type: array
+          description: "Push consumers: the bound connections (at most 32)"
+          items:
+            type: object
+            properties:
+              server: {type: string}
+              cid: {type: integer}
+              name: {type: string}
+              ip: {type: string}
+              pod: {$ref: "#/components/schemas/QueuePodRef"}
         last_delivery: {type: [string, "null"], format: date-time}
         last_ack: {type: [string, "null"], format: date-time, description: "null: never acked"}
         leader: {type: string}
-        state: {type: string, enum: [ok, stuck, lagging, inactive, redelivering]}
+        from_leader: {type: boolean}
+        replicas: {type: integer}
+        created: {type: [string, "null"], format: date-time}
+        inactive_threshold_seconds: {type: integer}
     QueueStreamDetail:
       allOf:
         - {$ref: "#/components/schemas/QueueStream"}
         - type: object
           properties:
             dedup_window_seconds: {type: integer}
-            compression: {type: string, enum: [none, s2]}
             leader_since: {type: [string, "null"], format: date-time, description: NATS 2.11 and later}
+            created: {type: [string, "null"], format: date-time}
+            first_ts: {type: [string, "null"], format: date-time}
+            last_ts: {type: [string, "null"], format: date-time}
+            num_subjects: {type: integer}
+            num_deleted: {type: integer}
+            sealed: {type: boolean}
+            mirror: {type: string}
+            sources: {type: array, items: {type: string}}
+            max_msgs_per_subject: {type: integer}
+            max_msg_size: {type: integer}
+            max_consumers: {type: integer}
+            peers:
+              type: array
+              description: The replicas other than the leader, as the leader sees them
+              items:
+                type: object
+                properties:
+                  name: {type: string}
+                  current: {type: boolean}
+                  offline: {type: boolean}
+                  active_ms: {type: integer}
+                  lag: {type: integer}
             consumer_list: {type: array, items: {$ref: "#/components/schemas/QueueConsumer"}}
+    QueuePodRef:
+      type: [object, "null"]
+      description: "The pod with this IP in the same cluster; null: not a pod in this cluster"
+      properties:
+        namespace: {type: string}
+        name: {type: string}
+        workload_kind: {type: string}
+        workload_name: {type: string}
     QueueConnection:
       type: object
       description: One client connection. No username, JWT, issuer key, tag or certificate is read.
       properties:
-        server: {type: string}
+        server: {type: string, description: The NATS server's name}
+        server_pod: {type: string}
         cid: {type: integer}
         name: {type: string, description: "The client's name; empty when it set none"}
         ip: {type: string}
-        pod:
-          type: [object, "null"]
-          description: "The pod with this IP in the same cluster; null: not a pod in this cluster"
-          properties:
-            namespace: {type: string}
-            name: {type: string}
-            workload_kind: {type: string}
-            workload_name: {type: string}
+        pod: {$ref: "#/components/schemas/QueuePodRef"}
         account: {type: string}
         subscriptions: {type: integer}
         pending_bytes: {type: integer}
@@ -4651,15 +4755,15 @@ components:
         out_bytes: {type: integer}
         lang: {type: string}
         version: {type: string}
-        start: {type: string, format: date-time}
-        last_activity: {type: string, format: date-time}
+        start: {type: [string, "null"], format: date-time}
+        last_activity: {type: [string, "null"], format: date-time}
         rtt: {type: string}
-        slow_consumer: {type: boolean, description: A slow consumer event for this client in the last hour}
     QueueConnectionPage:
       type: object
       properties:
         items: {type: array, items: {$ref: "#/components/schemas/QueueConnection"}}
-        total: {type: integer}
+        total: {type: integer, description: Connections that match the filters}
+        clients_total: {type: integer, description: Connections the servers reported (Olympos keeps at most 10,000)}
         collected_at: {type: [string, "null"], format: date-time}
     QueueAccount:
       type: object
@@ -4667,26 +4771,41 @@ components:
         name: {type: string}
         system: {type: boolean}
         connections: {type: integer}
+        leafnodes: {type: integer}
         subscriptions: {type: integer}
-        jetstream: {type: boolean}
+        slow_consumers: {type: integer}
+        sent_msgs: {type: integer}
+        received_msgs: {type: integer}
         streams: {type: integer}
         consumers: {type: integer}
-        storage_bytes: {type: integer}
-        memory_bytes: {type: integer}
-        slow_consumers: {type: integer}
+        file_bytes: {type: integer, description: Bytes of the account's file streams}
+        memory_bytes: {type: integer, description: Bytes of the account's memory streams}
+    QueueSubject:
+      type: object
+      properties:
+        account: {type: string}
+        subject: {type: string}
+        kind: {type: string, enum: [stream, subscription]}
+        stream: {type: string, description: "kind stream: the stream"}
+        queue_group: {type: string}
+        connections: {type: integer, description: "kind subscription: connections that subscribe"}
+        clients: {type: array, items: {type: string}, description: "Up to 5 client names; empty for a client without one"}
     QueueHistory:
       type: object
       properties:
         resolution: {type: string, enum: [sample, hourly]}
+        step_seconds: {type: integer, description: The bucket size}
+        from: {type: string, format: date-time}
+        to: {type: string, format: date-time}
         points:
           type: array
           items:
             type: object
             properties:
-              at: {type: string, format: date-time}
+              at: {type: string, format: date-time, description: The bucket's start}
               values:
                 type: object
-                description: "By kind. server: cpu_pct, mem_bytes, connections, in_msgs, out_msgs, in_bytes, out_bytes, slow_consumers. stream: messages, bytes, first_seq, last_seq. consumer: pending, ack_pending, redelivered, waiting, last_delivery_age_s, last_ack_age_s"
+                description: "The highest value in the bucket, by kind. server: cpu_pct, mem_bytes, connections, storage_used. stream: messages, bytes, first_seq, last_seq. consumer: pending, ack_pending, redelivered, waiting"
                 additionalProperties: {type: number}
         markers:
           type: array
@@ -4700,7 +4819,7 @@ components:
       type: object
       required: [subject, account]
       properties:
-        subject: {type: string, maxLength: 255, description: "A literal subject: dot-separated tokens, no * or >"}
+        subject: {type: string, maxLength: 255, description: "A literal subject: dot-separated tokens of printable ASCII, no * or >"}
         account: {type: string, maxLength: 255}
     QueueSubjectLookup:
       type: object
@@ -4713,19 +4832,24 @@ components:
             type: object
             properties:
               name: {type: string}
+              kind: {type: string, enum: [stream, kv, object]}
               matched_by: {type: string, description: The stream subject that matches}
               consumers: {type: integer}
         subscriptions:
           type: array
+          description: "A stream's own subscription is left out (the stream is listed)"
           items:
             type: object
             properties:
               matched_by: {type: string, description: The subscription's subject}
               queue_group: {type: string}
               server: {type: string}
+              cid: {type: integer}
               client_name: {type: string}
               ip: {type: string}
-              pod: {type: [string, "null"], description: "namespace/name; null: not a pod in this cluster"}
+              pod: {$ref: "#/components/schemas/QueuePodRef"}
+              msgs: {type: integer, description: Messages the subscription received}
+              known: {type: boolean, description: "false: the connection is not in the latest collection (it connected since)"}
         servers_asked: {type: integer}
         servers_answered: {type: integer, description: Fewer than asked when a pod did not answer; the result may be incomplete}
     QueueWorkload:

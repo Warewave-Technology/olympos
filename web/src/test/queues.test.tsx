@@ -1,0 +1,195 @@
+// Queues (v0.9, SPEC §21, docs/design/queues-*.html): overview, a NATS cluster's tabs, the stream page with its chart,
+// connections with "Who receives a subject?".
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { fillLookups, queueFixtures, resetLookups } from '../mocks/queues';
+import { subjectProblem } from '../pages/queues/ConnectionsTab';
+import { niceMax, scaleFor } from '../ui/LineChart';
+import { count, rate } from '../ui/queues';
+import { renderApp } from './renderApp';
+import '../mocks/handlers';
+
+const T = { timeout: 4000 };
+const prod = () => queueFixtures[0].row;
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe('Queues overview', () => {
+  it('comes after Monitoring in the navigation, with NATS now and Kafka and RabbitMQ later', async () => {
+    await renderApp('/queues');
+    const nav = await screen.findByRole('navigation', { name: 'Main' }, T);
+    const labels = within(nav)
+      .getAllByRole('link')
+      .map((a) => a.textContent);
+    expect(labels.indexOf('Queues')).toBe(labels.indexOf('Monitoring') + 1);
+    const brokers = await screen.findByRole('navigation', { name: 'Brokers' }, T);
+    expect(within(brokers).getByRole('link', { name: /^NATS/ })).toBeTruthy();
+    for (const b of ['Kafka · later', 'RabbitMQ · later']) expect((within(brokers).getByRole('button', { name: b }) as HTMLButtonElement).disabled).toBe(true);
+    const table = await screen.findByRole('table', { name: 'NATS clusters' }, T);
+    expect(within(table).getByText('payments-bus')).toBeTruthy();
+    // The workload whose port is refused says why it is not read.
+    expect(within(table).getByText(/Port 4222 is a NATS client/)).toBeTruthy();
+    // One refresh control, Auto 30 s by default (SPEC §15).
+    expect(screen.getAllByRole('button', { name: /^Refresh/ })).toHaveLength(1);
+    expect(screen.getByRole('combobox', { name: 'Auto refresh' }).textContent).toContain('30 s');
+  });
+
+  it('filters by health from the URL', async () => {
+    await renderApp('/queues?health=degraded');
+    const table = await screen.findByRole('table', { name: 'NATS clusters' }, T);
+    await waitFor(() => expect(within(table).getAllByRole('row')).toHaveLength(2));
+    expect(within(table).getByText('payments-bus')).toBeTruthy();
+  });
+});
+
+describe('A NATS cluster', () => {
+  it('has the seven tabs, the servers, a Needs attention placeholder and the JetStream card', async () => {
+    await renderApp(`/queues/${prod().id}`);
+    const tabs = await screen.findByRole('navigation', { name: 'NATS cluster sections' }, T);
+    expect(within(tabs).getAllByRole('link').map((a) => a.textContent!.split(' ·')[0])).toEqual(['Overview', 'Streams', 'Consumers', 'Connections', 'Subjects', 'Accounts', 'Alerts']);
+    const servers = await screen.findByRole('table', { name: 'Servers' }, T);
+    expect(within(servers).getByText('Meta leader')).toBeTruthy();
+    expect(screen.getByText(/Diagnoses are not here yet/)).toBeTruthy();
+    expect(screen.getByText('3 peers, all current')).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: /^Refresh/ })).toHaveLength(1);
+    expect(screen.getByRole('combobox', { name: 'Auto refresh' }).textContent).toContain('30 s');
+  });
+
+  it('Alerts is a placeholder that says alerts come later, with no button', async () => {
+    await renderApp(`/queues/${prod().id}?tab=alerts`);
+    const empty = await screen.findByText('No alerts here yet', {}, T);
+    expect(within(empty.closest('.state')!).queryAllByRole('button')).toHaveLength(0);
+  });
+
+  it('a degraded cluster names the server that does not answer', async () => {
+    await renderApp(`/queues/${queueFixtures[1].row.id}`);
+    const servers = await screen.findByRole('table', { name: 'Servers' }, T);
+    expect(within(servers).getByText('Not answering')).toBeTruthy();
+    expect(within(servers).getByText(/did not open/)).toBeTruthy();
+  });
+
+  it('an unknown or out-of-scope cluster says it cannot be loaded', async () => {
+    await renderApp('/queues/00000000-0000-4000-8000-000000000000');
+    expect(await screen.findByText('Could not load the NATS cluster', {}, T)).toBeTruthy();
+  });
+});
+
+describe('Streams and the stream page', () => {
+  it('lists streams with quick filters and opens a stream', async () => {
+    const user = userEvent.setup();
+    await renderApp(`/queues/${prod().id}?tab=streams`);
+    const table = await screen.findByRole('table', { name: 'Streams' }, T);
+    expect(within(table).getByText('KV_feature-flags')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: /^Near a limit/ }));
+    await waitFor(() => expect(within(table).queryByText('ORDERS')).toBeNull());
+    expect(within(table).getByText('AUDIT_LOG')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: /^Near a limit/ }));
+    await user.click(await within(table).findByRole('row', { name: 'Open stream ORDERS' }));
+    expect(await screen.findByRole('table', { name: 'Consumers of the stream' }, T)).toBeTruthy();
+  });
+
+  it('charts the chosen consumer with its markers; pull consumers show waiting, push consumers clients', async () => {
+    await renderApp(`/queues/${prod().id}?tab=streams&stream=ORDERS&account=APP&consumer=orders-worker&range=24h`);
+    const chart = await screen.findByRole('img', { name: /Pending and ack pending of orders-worker, last 24 h/ }, T);
+    expect(chart.querySelectorAll('path').length).toBe(2);
+    const cap = chart.closest('figure')!.querySelector('figcaption')!.textContent!;
+    expect(cap).toContain('ack pending hits max (1000)');
+    expect(cap).toContain('nats-2 restarted');
+    // ack pending is scaled to show next to pending
+    expect(screen.getByText(/ack pending \(×\d+\)/)).toBeTruthy();
+    const table = screen.getByRole('table', { name: 'Consumers of the stream' });
+    expect(within(table).getByText('12 waiting')).toBeTruthy();
+    expect(within(table).getByText('1 client')).toBeTruthy();
+    expect(within(table).getByRole('row', { name: 'Chart orders-worker' }).getAttribute('aria-current')).toBe('true');
+    // The facts under the chart, without a diagnosis.
+    expect(screen.getByText(/at the max: NATS sends nothing new/)).toBeTruthy();
+  });
+});
+
+describe('Consumers, Subjects and Accounts', () => {
+  it('lists every consumer with its stream', async () => {
+    await renderApp(`/queues/${prod().id}?tab=consumers`);
+    const table = await screen.findByRole('table', { name: 'Consumers' }, T);
+    expect(within(table).getAllByRole('row')).toHaveLength(5);
+    expect(within(table).getAllByText('ORDERS').length).toBe(4);
+  });
+
+  it('lists stream subjects and subscriptions', async () => {
+    await renderApp(`/queues/${prod().id}?tab=subjects&kind=subscription`);
+    const table = await screen.findByRole('table', { name: 'Subjects' }, T);
+    expect(within(table).getByText('orders.created.*')).toBeTruthy();
+    expect(within(table).queryByText('orders.>')).toBeNull();
+    // reply inboxes only when asked for
+    expect(within(table).queryByText(/^_INBOX\./)).toBeNull();
+    await userEvent.setup().click(screen.getByRole('button', { name: /^Show reply inboxes · 1/ }));
+    expect(await within(table).findByText(/^_INBOX\./, {}, T)).toBeTruthy();
+  });
+
+  it('lists accounts with the system account marked', async () => {
+    await renderApp(`/queues/${prod().id}?tab=accounts`);
+    const table = await screen.findByRole('table', { name: 'Accounts' }, T);
+    expect(within(table).getByText('System')).toBeTruthy();
+    expect(within(table).getByText('PAYMENTS')).toBeTruthy();
+  });
+});
+
+describe('Connections and Who receives a subject?', () => {
+  it('maps client IPs to pods, has no ack-pending column, and looks up a literal subject', async () => {
+    resetLookups();
+    const user = userEvent.setup();
+    await renderApp(`/queues/${prod().id}?tab=connections`);
+    const table = await screen.findByRole('table', { name: 'Connections' }, T);
+    expect(within(table).getByText('— (not a pod in this cluster)')).toBeTruthy();
+    expect(within(table).getByText('orders-worker-6d9f8-xk2lp')).toBeTruthy();
+    expect(within(table).queryByRole('columnheader', { name: /ack pending/i })).toBeNull();
+
+    // A wildcard is refused before the server is asked.
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Look up' }) as HTMLButtonElement).disabled).toBe(false), T);
+    const fetchSpy = vi.spyOn(window, 'fetch');
+    await user.type(screen.getByRole('textbox', { name: 'Subject' }), 'orders.*');
+    await user.click(screen.getByRole('button', { name: 'Look up' }));
+    expect((await screen.findByRole('alert')).textContent).toMatch(/no \* or > wildcards/);
+    expect(fetchSpy.mock.calls.filter((c) => String(c[0]).includes('subject-lookup'))).toHaveLength(0);
+
+    await user.clear(screen.getByRole('textbox', { name: 'Subject' }));
+    await user.type(screen.getByRole('textbox', { name: 'Subject' }), 'orders.created.eu');
+    await user.click(screen.getByRole('button', { name: 'Look up' }));
+    const result = await screen.findByRole('table', { name: 'Who receives the subject' }, T);
+    expect(within(result).getByText('orders.>')).toBeTruthy();
+    expect(within(result).getAllByText('orders.created.*')).toHaveLength(2);
+    expect(within(result).getByText('reporting-api')).toBeTruthy();
+    expect(screen.getByText(/Asked 3 servers, all answered/)).toBeTruthy();
+  });
+
+  it('says when the lookups of the minute are used up', async () => {
+    fillLookups();
+    const user = userEvent.setup();
+    await renderApp(`/queues/${prod().id}?tab=connections`);
+    const box = await screen.findByRole('textbox', { name: 'Subject' }, T);
+    await user.type(box, 'orders.created.eu');
+    // the account comes with the accounts list
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Look up' }) as HTMLButtonElement).disabled).toBe(false), T);
+    await user.click(screen.getByRole('button', { name: 'Look up' }));
+    expect((await screen.findByRole('alert', {}, T)).textContent).toMatch(/At most 10 subject lookups a minute/);
+    resetLookups();
+  });
+});
+
+describe('Queues helpers', () => {
+  it('checks a subject like the server', () => {
+    expect(subjectProblem('orders.created')).toBeNull();
+    for (const bad of ['', 'orders.*', 'orders.>', '.orders', 'orders..x', 'orders x', 'ordérs']) expect(subjectProblem(bad)).not.toBeNull();
+  });
+  it('formats numbers and scales', () => {
+    expect(count(48_210)).toBe('48,210');
+    expect(count(8_390_000)).toBe('8.39M');
+    expect(rate(18_200)).toBe('18.2k');
+    expect(niceMax(48_210)).toBe(50_000);
+    expect(scaleFor(1000, 48_210)).toBe(20);
+    expect(scaleFor(1000, 2000)).toBe(1);
+  });
+});

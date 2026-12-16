@@ -46,13 +46,14 @@ describe('report schedule text', () => {
 });
 
 describe('Reports', () => {
-  it('sits after Monitoring in the sidebar, for report-admin and admin only', async () => {
+  it('sits after Monitoring and Queues in the sidebar, for report-admin and admin only', async () => {
     await renderApp('/');
     const nav = await screen.findByRole('navigation', { name: 'Main' }, T);
     const labels = within(nav)
       .getAllByRole('link')
       .map((l) => l.textContent?.trim());
-    expect(labels.indexOf('Reports')).toBe(labels.indexOf('Monitoring') + 1);
+    expect(labels.indexOf('Reports')).toBe(labels.indexOf('Queues') + 1);
+    expect(labels.indexOf('Queues')).toBe(labels.indexOf('Monitoring') + 1);
     cleanup();
     localStorage.setItem('olympos.mock.role', 'viewer');
     await renderApp('/');

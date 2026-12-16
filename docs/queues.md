@@ -1,0 +1,193 @@
+# Queues
+
+**Queues** shows the message brokers that run in your clusters: their health, streams, consumers,
+connections, subjects and accounts, with history. NATS (with JetStream) is the first broker; Kafka and
+RabbitMQ are shown as *later*. The panel is read-only: Olympos never publishes, purges, deletes or replays,
+never connects to NATS as a client, holds no NATS credential and never shows message contents.
+
+- [How it works](#how-it-works)
+- [Turn it on for a NATS cluster](#turn-it-on-for-a-nats-cluster)
+- [The overview](#the-overview)
+- [A NATS cluster](#a-nats-cluster)
+- [Streams and a stream](#streams-and-a-stream)
+- [Consumers](#consumers)
+- [Connections and "Who receives a subject?"](#connections-and-who-receives-a-subject)
+- [Subjects and accounts](#subjects-and-accounts)
+- [Alerts](#alerts)
+- [Refresh and time range](#refresh-and-time-range)
+- [Who can see what](#who-can-see-what)
+- [When something is missing](#when-something-is-missing)
+
+![Queues: the NATS clusters](images/queues-01-overview.png)
+
+## How it works
+
+- The **agent** finds NATS workloads (a StatefulSet or Deployment annotated `olympos.io/queue: nats`) and reads
+  each pod's HTTP monitoring port (8222 by default) through its own tunnel: `GET` on ten paths only, never
+  `auth`, never ports 4222, 6222 or 7422. The full list of paths and parameters is in
+  [the security model](security-model.md#queues-the-nats-monitoring-port-v09).
+- The **server** collects every monitored NATS cluster every 30 s (`queues.interval`). Each stream and consumer is
+  read from the server that leads it, so its numbers are current; the meta cluster from the meta leader.
+- It keeps the **latest snapshot**, samples of servers, streams and consumers for **14 days**, and hourly values
+  for **90 days** ([configuration](configuration.md)). Connections are kept as the latest snapshot only.
+- Every Queues page shows what the collector stored. Opening a page or pressing **Refresh** asks NATS nothing;
+  only *Who receives a subject?* does, on demand.
+
+## Turn it on for a NATS cluster
+
+Annotate the workload (see [install](install.md) for an example and the NetworkPolicy that lets the agent reach
+port 8222):
+
+```yaml
+metadata:
+  annotations:
+    olympos.io/queue: nats
+    olympos.io/queue-name: orders-bus     # optional: the name shown in Olympos
+    olympos.io/queue-monitor-port: "8222" # optional: the default
+```
+
+*Settings › Queues* lists the NATS workloads the agents found: *Monitored* ones, and *Not monitored* ones (a `nats`
+image with a monitoring port, without the annotation) with **Show annotation**. The first collection runs within one
+interval.
+
+## The overview
+
+**Queues** in the navigation, after Monitoring. The KPIs count the NATS clusters you can read: servers up of
+expected, streams (and how many are at 90 % or more of a limit), consumers with their pending messages, slow
+consumer events in the last hour, and messages per second in and out.
+
+The table has one row per NATS cluster: its name and versions, the Kubernetes cluster and namespace, the
+environment (from the cluster's `env` label, as on Vaults), servers up of expected (the workload's replicas),
+health, streams (and how many have three replicas or more), consumers, the highest JetStream storage use of a
+server, and slow consumer events in the last hour. Filter by text (it also matches stream and consumer names),
+environment and health; sort, page and filters are in the URL.
+
+Health is:
+
+| Health | Means |
+|---|---|
+| Healthy | Every expected server answered the last collection and says it is healthy (`/healthz`) |
+| Degraded | A server did not answer, says it is not healthy, or fewer servers run than the workload asks for. What the others answered is still shown |
+| Down | No server answered the last collection |
+| Unknown | Not collected yet, the agent is offline, or the monitor port is not read (an annotation naming port 4222, 6222 or 7422, which Olympos never reads) |
+
+When the last collection failed, the row and the cluster page say why, and what they show is from the last
+collection that worked.
+
+## A NATS cluster
+
+![A NATS cluster: servers and JetStream](images/queues-02-cluster.png)
+
+The header shows the name, environment, version, health and whether JetStream is on, the refresh control and the
+time range. Its tabs are **Overview**, **Streams**, **Consumers**, **Connections**, **Subjects**, **Accounts** and
+**Alerts**.
+
+**Overview** has the KPIs (servers and routes, connections, messages per second, slow consumers in the last hour,
+the highest JetStream storage use, consumer pending), then:
+
+- **Servers**, one per pod: its role (*Meta leader*, *OK*, *Not answering*, *Not healthy*), when it started, CPU,
+  memory, connections, messages per second in and out, slow consumer events in the last hour (the total since it
+  started on hover), JetStream store used of its maximum, and routes: distinct peers it has a route to, of the
+  expected (pooled routes count once).
+- **Needs attention** says that diagnoses are not here yet; they come with alerts in a coming version.
+- **JetStream**: the meta leader, how many meta peers it sees as current, streams, consumers, JetStream API errors
+  in the last hour, and the domain.
+
+## Streams and a stream
+
+![Streams of a NATS cluster](images/queues-03-streams.png)
+
+**Streams** lists streams, KV buckets and object stores (a KV bucket is a stream `KV_<bucket>`, an object store
+`OBJ_<store>`): subjects, replicas and storage, messages, size, **limit** (the highest of messages, bytes and age
+against the stream's maximums), retention and maximum age, and consumers. Under the name it notes what the data
+shows: replicas behind (as the leader sees them), *R1 · no replica* on a cluster of several servers, numbers *not
+from the leader* (the leader did not answer, so a follower's numbers stand in and may be behind), and *Dropping
+oldest* when a `discard old` stream's first sequence moved in the last hour. Filter by text, account, type and
+storage, or with the quick filters.
+
+A stream's page:
+
+![A stream: the chart, its configuration and its consumers](images/queues-04-stream.png)
+
+- The **chart** shows one consumer's *pending* (not yet delivered) and *ack pending* (delivered, not acknowledged)
+  over the time range. When ack pending is much smaller than pending, it is drawn scaled, and the legend says by
+  how much (*ack pending (×20)*). Markers show when ack pending reached the consumer's `max_ack_pending` (NATS then
+  sends nothing new to it until some are acknowledged or time out), a change of the stream's leader, and a server
+  restart. Choose the consumer with the selector or by clicking its row. A stream without consumers charts its
+  messages. Under the chart, the consumer's numbers now: ack pending of its maximum, pending, last delivery, last
+  ack, and its clients or waiting pull requests.
+- The **configuration**: subjects, account, replicas and leader, storage, retention and discard, messages and bytes
+  of their maximums, maximum age, the limit, first and last sequence, the duplicate window, a mirror or sources.
+- **Consumers**: type (pull or push, durable or ephemeral, ack policy and wait), ack pending of its maximum,
+  pending, redelivered, last delivery, last ack, and **clients · waiting**: a push consumer's bound clients (the
+  connections subscribed to its deliver subject), a pull consumer's waiting pull requests. NATS does not say which
+  connections serve a pull consumer, so Olympos does not guess.
+
+Ranges up to 14 days are drawn from the samples; longer ones from the hourly values (the highest value of each
+hour). A gap in the line is a time with no sample: the leader did not answer, or the collection failed.
+
+## Consumers
+
+![Consumers of every stream](images/queues-06-consumers.png)
+
+**Consumers** lists the consumers of every stream with the same columns and the stream. Filter by text, account,
+stream and type; a row opens the stream with that consumer on the chart.
+
+## Connections and "Who receives a subject?"
+
+![Connections and Who receives a subject?](images/queues-05-connections.png)
+
+**Who receives a subject?** takes a literal subject (no `*` or `>`) and an account. Olympos asks every server of the
+NATS cluster for its own subscriptions that match (`/subsz?subs=true&test=<subject>&acc=<account>`): each server
+knows only its own. The answer lists the streams whose subjects match, with their consumers, and the
+subscriptions: the subject they subscribed with, the queue group, the client, its pod and its server. When a
+server does not answer, the result says so and may be incomplete. Nothing is published or received. A user may
+make 10 lookups a minute; the next one waits.
+
+The **connections** table is from the latest collection: client name (or *unnamed*), IP and the server it is
+connected to, **pod**, account, subscriptions, pending bytes, and messages in and out. The pod comes from matching
+the client IP to the pods the agent knows in the same Kubernetes cluster; a client outside it shows *— (not a pod in
+this cluster)*. Filter by text (client, IP, pod), account, server and state (pending bytes, no client name); the
+table is paged and sorted on the server. There is no ack-pending column: ack pending belongs to consumers.
+Usernames, JWTs and authorized subjects are never read. Olympos keeps at most 10,000 connections per cluster.
+
+## Subjects and accounts
+
+**Subjects** lists, from the latest collection, each stream's subjects and the subjects connections subscribe to,
+with the queue group, how many connections and some of their names. At most 32 subscriptions are kept per
+connection. Reply inboxes (`_INBOX.…`, which clients subscribe to for their requests) are hidden until you choose
+**Show reply inboxes**. To see who receives one subject, use *Who receives a subject?*.
+
+**Accounts** lists the NATS accounts with their connections, subscriptions, streams and consumers, the bytes of
+their file and memory streams, messages sent and received, and slow consumers. The system account is marked.
+
+## Alerts
+
+The **Alerts** tab says that alerts are not here yet. They come with the diagnoses in a coming version: a consumer
+stuck on acks or lagging, a stream near a limit, a slow consumer, a server or route down, high JetStream storage,
+each sent through *Settings › Notifications* with its own resolved message.
+
+## Refresh and time range
+
+Every Queues page has the refresh control in its header (`docs/design/ui-refresh.md`): *updated 12 s ago*,
+**Refresh** and **Auto: 30 s**, which is the default on Queues. Refresh reads again what Olympos holds; it does not
+make the collector read NATS sooner. The cluster pages also have the **time range** of the chart (1 h to 90 d),
+kept in the URL.
+
+## Who can see what
+
+- Every Queues page, and *Who receives a subject?*, needs `viewer` or more on the Kubernetes cluster, scoped by its
+  labels like everything else. A NATS cluster outside your scope is not listed and its pages answer *not found*.
+- Alert thresholds (operators) and collection settings (admins) come with alerts.
+
+## When something is missing
+
+| You see | Check |
+|---|---|
+| No NATS clusters | The workload carries `olympos.io/queue: nats` (*Settings › Queues* lists it), and the agent is connected |
+| *Unknown*, the agent is not connected | *Settings › Clusters & agents*: the agent's status |
+| *Down*, no server answered | A NetworkPolicy lets the agent's namespace reach the pods on the monitoring port; the port is the one NATS serves its monitoring on (`http_port`, 8222 by default) |
+| *Unknown*, the port is not read | The annotation names port 4222, 6222 or 7422; set `olympos.io/queue-monitor-port` to the monitoring port |
+| *Not from the leader* | The stream's or consumer's leader did not answer the last collection; its numbers come from a follower and may be behind |
+| A pod is *— (not a pod in this cluster)* | The client runs outside this Kubernetes cluster, on the host network, or its pod has ended |
+| *Who receives a subject?* says the agent is offline | The agent must be connected (with several Olympos replicas, to the one that answered) |

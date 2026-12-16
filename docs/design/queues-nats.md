@@ -95,6 +95,14 @@ Made in Q2 (2026-12-16), by the collector; they change how data is read, not wha
 11. **A leader change during a collection.** A stream or consumer is taken from the server that says it leads it; when two say so, the one most servers name wins, then the newest answer. When the leader did not answer, a follower's entry is kept and marked *not from the leader*: its numbers may be behind (Field check, items 1 and 3).
 12. **Collection state.** Every attempt is recorded (`queue_collection_state`). Attempts in a row in which no server answered are counted, the agent being offline among them with its own kind, so that Q4 can decide whether `queue.collection_failed` adds to `agent.offline` or not.
 
+Made in Q3 (2026-12-16), by the read API and the screens:
+
+13. **No diagnosis before Q4.** The overview has no *Open alerts* KPI and no *Attention* column, the cluster's *Needs attention* and *Alerts* tab say that they come later, a consumer has no *State* column, and the API's `attention` lists are empty. The streams page's quick filters are facts of the data, not rules: near a limit (≥ 90 %, the stream_limit threshold), replicas behind as the leader sees them, R1, and numbers not from the leader. The text under the stream chart states the consumer's numbers without a conclusion.
+14. **The Subjects tab** (no mockup) lists each stream's subjects and the subjects connections subscribe to, with the queue group and how many connections (`GET …/subjects`; at most 32 subscriptions are kept per connection). *Who receives a subject?* stays on the Connections tab, as `queues-connections.html` draws it.
+15. **Connections have no slow-consumer state.** The collector does not attribute slow consumer events to connections (Q2 reads no closed connections), so the state filter is *pending bytes* or *no client name*; slow consumers are counted per server (`slow_consumers_1h`) and per account. Attributing them is for Q4's slow-consumer rule.
+16. **The environment is the shared object** (`label`, `tone`, `treated_as_production`) that Vaults uses, not a string, and the server's text filter on the overview also matches stream and consumer names.
+17. **A server's series** carries gauges only (CPU, memory, connections, JetStream store), which mean the same in samples and in hourly values; rates come from the last two samples.
+
 The header of every Queues mockup follows the refresh control on `main` (#244): `Auto:` with a colon, and Retry in place of Refresh after a failed read.
 
 ## Field check (Q0)

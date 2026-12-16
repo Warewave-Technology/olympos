@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, screen, within } from '@testing-library/react';
 import * as db from '../mocks/db';
 import * as synthetic from '../mocks/synthetic';
-import { queueWorkloads } from '../mocks/queues';
+import { queueFixtures, queueWorkloads } from '../mocks/queues';
 import { renderApp } from './renderApp';
 // The mock server's modules read the full lists when they load: load them before a test empties any.
 import '../mocks/handlers';
@@ -56,6 +56,16 @@ describe('empty states have no second action button', () => {
       await renderApp('/settings/queues');
       const empty = await screen.findByText('No NATS found yet', {}, T);
       expect(within(empty.closest('.empty') ?? empty.parentElement!).queryAllByRole('button')).toHaveLength(0);
+    });
+  });
+
+  it('Queues: no NATS clusters explains how to add one and has no button but the refresh', async () => {
+    await emptied([queueFixtures], async () => {
+      await renderApp('/queues');
+      const empty = await screen.findByText('No NATS clusters yet', {}, T);
+      expect(within(empty.closest('.state')!).queryAllByRole('button')).toHaveLength(0);
+      expect(within(empty.closest('.state')!).getByRole('link', { name: 'Settings › Queues' })).toBeTruthy();
+      expect(screen.getAllByRole('button', { name: /^Refresh/ })).toHaveLength(1);
     });
   });
 
