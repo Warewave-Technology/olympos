@@ -33,62 +33,120 @@ import (
 //   - the strings of /varz and /healthz, which are always read, are cut as
 //     soon as they are decoded.
 
-// bound is the most elements a capped list or map decodes.
-type bound interface{ max() int }
-
+// The capped lists and maps of the wire types: at most a fixed number of
+// elements is decoded into Items, Total counts every element, and the
+// others are skipped. They are concrete types over two generic functions
+// (a generic type with methods crashes govulncheck v1.4.0's call graph).
 type (
-	upTo8        struct{}
-	upTo16       struct{}
-	upTo64       struct{}
-	upTo256      struct{}
-	upTo1024     struct{}
-	upTo4096     struct{}
-	upToAccounts struct{}
+	routeList struct {
+		Items []route
+		Total int
+	}
+	gatewayRefList struct {
+		Items []gatewayRemoteRef
+		Total int
+	}
+	accountNameList struct {
+		Items []string
+		Total int
+	}
+	accStatList struct {
+		Items []accStat
+		Total int
+	}
+	connList struct {
+		Items []connInfo
+		Total int
+	}
+	subDetailList struct {
+		Items []subDetail
+		Total int
+	}
+	closedList struct {
+		Items []closedInfo
+		Total int
+	}
+	metaPeerList struct {
+		Items []peer
+		Total int
+	}
+	peerList struct {
+		Items []peer
+		Total int
+	}
+	subjectList struct {
+		Items []string
+		Total int
+	}
+	sourceList struct {
+		Items []source
+		Total int
+	}
+	filterList struct {
+		Items []string
+		Total int
+	}
+	subszList struct {
+		Items []subszEntry
+		Total int
+	}
+	gatewayRemoteMap struct {
+		Items map[string]gatewayRemote
+		Total int
+	}
+	gatewayInboundMap struct {
+		Items map[string]gatewayRefList
+		Total int
+	}
 )
 
-func (upTo8) max() int        { return 8 }
-func (upTo16) max() int       { return 16 }
-func (upTo64) max() int       { return 64 }
-func (upTo256) max() int      { return 256 }
-func (upTo1024) max() int     { return 1024 }
-func (upTo4096) max() int     { return 4096 }
-func (upToAccounts) max() int { return queues.CeilingAccounts }
-
-// capped is a JSON array of which at most L's bound of elements are
-// decoded into Items; Total counts every element. The others are skipped.
-type capped[T any, L bound] struct {
-	Items []T
-	Total int
+func (c *routeList) UnmarshalJSON(b []byte) error      { return decodeList(b, 4096, &c.Items, &c.Total) }
+func (c *gatewayRefList) UnmarshalJSON(b []byte) error { return decodeList(b, 256, &c.Items, &c.Total) }
+func (c *accountNameList) UnmarshalJSON(b []byte) error {
+	return decodeList(b, queues.CeilingAccounts, &c.Items, &c.Total)
+}
+func (c *accStatList) UnmarshalJSON(b []byte) error {
+	return decodeList(b, queues.CeilingAccounts, &c.Items, &c.Total)
+}
+func (c *connList) UnmarshalJSON(b []byte) error      { return decodeList(b, ConnzPage, &c.Items, &c.Total) }
+func (c *subDetailList) UnmarshalJSON(b []byte) error { return decodeList(b, 64, &c.Items, &c.Total) }
+func (c *closedList) UnmarshalJSON(b []byte) error    { return decodeList(b, 64, &c.Items, &c.Total) }
+func (c *metaPeerList) UnmarshalJSON(b []byte) error  { return decodeList(b, 256, &c.Items, &c.Total) }
+func (c *peerList) UnmarshalJSON(b []byte) error      { return decodeList(b, 8, &c.Items, &c.Total) }
+func (c *subjectList) UnmarshalJSON(b []byte) error   { return decodeList(b, 64, &c.Items, &c.Total) }
+func (c *sourceList) UnmarshalJSON(b []byte) error    { return decodeList(b, 64, &c.Items, &c.Total) }
+func (c *filterList) UnmarshalJSON(b []byte) error    { return decodeList(b, 16, &c.Items, &c.Total) }
+func (c *subszList) UnmarshalJSON(b []byte) error     { return decodeList(b, 1024, &c.Items, &c.Total) }
+func (c *gatewayRemoteMap) UnmarshalJSON(b []byte) error {
+	return decodeMap(b, 256, &c.Items, &c.Total)
+}
+func (c *gatewayInboundMap) UnmarshalJSON(b []byte) error {
+	return decodeMap(b, 256, &c.Items, &c.Total)
 }
 
-func (c *capped[T, L]) UnmarshalJSON(b []byte) error {
-	var l L
-	c.Items, c.Total = nil, 0
+// decodeList decodes the JSON array b: at most max elements into items,
+// the others skipped without being decoded; total counts them all.
+func decodeList[T any](b []byte, max int, items *[]T, total *int) error {
+	*items, *total = nil, 0
 	var skip json.RawMessage
 	return eachElement(b, func(dec *json.Decoder) error {
-		c.Total++
-		if len(c.Items) >= l.max() {
+		*total++
+		if len(*items) >= max {
 			return dec.Decode(&skip)
 		}
 		var v T
 		if err := dec.Decode(&v); err != nil {
 			return err
 		}
-		c.Items = append(c.Items, v)
+		*items = append(*items, v)
 		return nil
 	})
 }
 
-// cappedMap is a JSON object of which at most L's bound of members are
-// decoded into Items, each key cut to maxName; Total counts them all.
-type cappedMap[V any, L bound] struct {
-	Items map[string]V
-	Total int
-}
-
-func (c *cappedMap[V, L]) UnmarshalJSON(b []byte) error {
-	var l L
-	c.Items, c.Total = nil, 0
+// decodeMap decodes the JSON object b: at most max members into items,
+// each key cut to maxName; total counts them all.
+func decodeMap[V any](b []byte, max int, items *map[string]V, total *int) error {
+	*items, *total = nil, 0
 	b = bytes.TrimSpace(b)
 	if len(b) == 0 || string(b) == "null" {
 		return nil
@@ -106,8 +164,8 @@ func (c *cappedMap[V, L]) UnmarshalJSON(b []byte) error {
 			return err
 		}
 		k, _ := t.(string)
-		c.Total++
-		if len(c.Items) >= l.max() {
+		*total++
+		if len(*items) >= max {
 			if err := dec.Decode(&skip); err != nil {
 				return err
 			}
@@ -117,10 +175,10 @@ func (c *cappedMap[V, L]) UnmarshalJSON(b []byte) error {
 		if err := dec.Decode(&v); err != nil {
 			return err
 		}
-		if c.Items == nil {
-			c.Items = map[string]V{}
+		if *items == nil {
+			*items = map[string]V{}
 		}
-		c.Items[strings.Clone(clean(k, maxName))] = v
+		(*items)[strings.Clone(clean(k, maxName))] = v
 	}
 	_, err := dec.Token()
 	return err

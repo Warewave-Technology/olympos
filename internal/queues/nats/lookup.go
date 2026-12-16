@@ -13,8 +13,8 @@ import (
 // no match there is no list. NATS lists at most 1024 by default; no more
 // are decoded.
 type subsz struct {
-	Total int                          `json:"total"`
-	List  capped[subszEntry, upTo1024] `json:"subscriptions_list"`
+	Total int       `json:"total"`
+	List  subszList `json:"subscriptions_list"`
 }
 
 type subszEntry struct {
