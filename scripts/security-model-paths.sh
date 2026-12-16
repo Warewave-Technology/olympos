@@ -79,6 +79,9 @@ paths=(
   internal/gateway/runner.go
   internal/gateway/runner_tunnel.go
   internal/queues/discovery.go
+  internal/queues/nats/wire.go
+  internal/queues/nats/collect.go
+  internal/queues/monitor.go
   deploy/runner
   deploy/bicep/keyvault.bicep
 )

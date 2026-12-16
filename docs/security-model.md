@@ -1155,9 +1155,13 @@ in their configuration, show that no credential reaches any of the 10 paths in t
 gateway and leafnode URLs appear as `host:port` only.
 
 - **Never stored from `/varz`:** `trusted_operators_jwt` and `trusted_operators_claim` (operator mode), the
-  URLs of `cluster`, `gateway` and `leaf`, `connect_urls` and `ws_connect_urls`, `tags` and `metadata`. A
-  canary test (Q2) feeds a hand-made `/varz` with user info in those URLs and operator JWTs, and checks
-  that none of it reaches the database or a log.
+  URLs of `cluster`, `gateway` and `leaf`, `connect_urls` and `ws_connect_urls`, `tags` and `metadata`. The
+  positive list is the set of Go types in `internal/queues/nats/wire.go`: a field they do not name is never
+  decoded. `TestCredentialCanary` (`internal/queues/collector_test.go`) feeds a collection a hand-made `/varz`
+  with user info in those URLs, operator JWTs and claims, tags, metadata and a store directory, an
+  `/accountz` with an account's JWT, a `/connz` with what `auth=true` would add and a `/jsz` with
+  descriptions and metadata, then reads every Queues table (each partition included) and the log, and finds
+  none of it.
 - **Never stored from `/accountz`:** `jwt`, `decoded_jwt`, `issuer_key` and `revoked_user`, which an
   operator-mode server includes for an account.
 - **Never stored from `/connz`:** with `auth` never requested, NATS sends no usernames, JWTs, issuer keys,

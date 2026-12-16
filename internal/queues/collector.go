@@ -1,0 +1,311 @@
+package queues
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"hash/fnv"
+	"log/slog"
+	"sort"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/Warewave-Technology/olympos/internal/schedule"
+	"github.com/Warewave-Technology/olympos/internal/store"
+)
+
+// Collector timing (SPEC §21.4).
+const (
+	// TickInterval is how often the leader looks for clusters that are
+	// due.
+	TickInterval = 5 * time.Second
+	// CollectTimeout bounds one collection of one cluster.
+	CollectTimeout = 90 * time.Second
+	// MaxCollections is how many clusters are collected at once.
+	MaxCollections = 8
+	// DefaultInterval is queues.interval's default.
+	DefaultInterval = 30 * time.Second
+)
+
+// Collector reads every monitored NATS cluster every Interval, on the
+// leader of schedule.LockQueuesCollector. Each cluster has a fixed offset
+// within the interval (from its id), so clusters do not all start at once.
+// A cluster still being read when it is due again is skipped that time.
+type Collector struct {
+	DB        *store.DB
+	Gateway   Dialer
+	Providers map[string]QueueProvider
+	Log       *slog.Logger
+	Interval  time.Duration
+	Now       func() time.Time
+
+	mu      sync.Mutex
+	next    map[uuid.UUID]time.Time
+	running map[uuid.UUID]bool
+	slots   chan struct{}
+	// tunnels: the monitor tunnels of each Kubernetes cluster.
+	tunnels map[uuid.UUID]chan struct{}
+	wg      sync.WaitGroup
+	// partsUntil: the partitions exist up to this day (UTC).
+	partsUntil time.Time
+}
+
+func (c *Collector) now() time.Time {
+	if c.Now != nil {
+		return c.Now()
+	}
+	return time.Now()
+}
+
+func (c *Collector) interval() time.Duration {
+	if c.Interval > 0 {
+		return c.Interval
+	}
+	return DefaultInterval
+}
+
+func (c *Collector) init() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.next == nil {
+		c.next = map[uuid.UUID]time.Time{}
+		c.running = map[uuid.UUID]bool{}
+		c.slots = make(chan struct{}, MaxCollections)
+		c.tunnels = map[uuid.UUID]chan struct{}{}
+	}
+}
+
+// Run collects on the leader until ctx ends, then waits for the
+// collections under way.
+func (c *Collector) Run(ctx context.Context) {
+	c.init()
+	schedule.RunLeader(ctx, c.DB, schedule.LockQueuesCollector, TickInterval, c.Log.With("loop", "queues-collector"), c.Tick)
+	c.wg.Wait()
+}
+
+// offset is the cluster's fixed place within the interval.
+func offset(id uuid.UUID, iv time.Duration) time.Duration {
+	h := fnv.New64a()
+	_, _ = h.Write(id[:])
+	return time.Duration(h.Sum64() % uint64(iv))
+}
+
+// target is one monitored workload as queue_clusters holds it.
+type target struct {
+	Target
+	broker string
+}
+
+// targets lists the workloads to read: present, on a cluster that is not
+// revoked, with a monitor port that may be read.
+func targets(ctx context.Context, db *store.DB) ([]target, error) {
+	rows, err := db.Query(ctx, `SELECT q.id, q.cluster_id, q.queue_id, q.broker, q.display_name, q.replicas, q.monitor_port, q.pods
+		FROM queue_clusters q JOIN clusters c ON c.id = q.cluster_id
+		WHERE q.status = 'present' AND c.status <> 'revoked'
+		ORDER BY q.id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []target
+	for rows.Next() {
+		var t target
+		var port int
+		var pods []byte
+		if err := rows.Scan(&t.QueueClusterID, &t.ClusterID, &t.QueueID, &t.broker, &t.Name, &t.Expected, &port, &pods); err != nil {
+			return nil, err
+		}
+		if Problem(port) != "" {
+			continue
+		}
+		var ps []podJSON
+		_ = json.Unmarshal(pods, &ps)
+		for _, p := range ps {
+			t.Pods = append(t.Pods, p.Name)
+		}
+		sort.Strings(t.Pods)
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// Tick starts the collections that are due and returns without waiting for
+// them.
+func (c *Collector) Tick(ctx context.Context) error {
+	c.init()
+	now := c.now()
+	if err := c.ensureParts(ctx, now); err != nil {
+		return err
+	}
+	ts, err := targets(ctx, c.DB)
+	if err != nil {
+		return err
+	}
+	iv := c.interval()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	present := map[uuid.UUID]bool{}
+	for _, t := range ts {
+		present[t.QueueClusterID] = true
+		next, ok := c.next[t.QueueClusterID]
+		if !ok {
+			// First sight: the cluster's place in the current interval.
+			next = now.Truncate(iv).Add(offset(t.QueueClusterID, iv))
+			if next.Before(now) {
+				next = next.Add(iv)
+			}
+			c.next[t.QueueClusterID] = next
+		}
+		if now.Before(next) || c.running[t.QueueClusterID] {
+			continue
+		}
+		select {
+		case c.slots <- struct{}{}:
+		default:
+			continue // every slot is busy: tried again next tick
+		}
+		// The next time keeps the cluster's place; a missed one is skipped.
+		for !next.After(now) {
+			next = next.Add(iv)
+		}
+		c.next[t.QueueClusterID] = next
+		c.running[t.QueueClusterID] = true
+		c.wg.Add(1)
+		go func(t target) {
+			defer c.wg.Done()
+			defer func() {
+				<-c.slots
+				c.mu.Lock()
+				delete(c.running, t.QueueClusterID)
+				c.mu.Unlock()
+			}()
+			if err := c.collect(ctx, t); err != nil && ctx.Err() == nil {
+				c.Log.Error("queue collection", "queue_cluster_id", t.QueueClusterID, "err", err)
+			}
+		}(t)
+	}
+	for id := range c.next {
+		if !present[id] {
+			delete(c.next, id)
+		}
+	}
+	return nil
+}
+
+// ensureParts creates today's and tomorrow's partitions once a day.
+func (c *Collector) ensureParts(ctx context.Context, now time.Time) error {
+	c.mu.Lock()
+	until := c.partsUntil
+	c.mu.Unlock()
+	tomorrow := dayOf(now).Add(24 * time.Hour)
+	if !until.Before(tomorrow) {
+		return nil
+	}
+	if err := EnsurePartitions(ctx, c.DB, now, tomorrow); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	c.partsUntil = tomorrow
+	c.mu.Unlock()
+	return nil
+}
+
+// clusterTunnels is the semaphore of a Kubernetes cluster's tunnels.
+func (c *Collector) clusterTunnels(cluster uuid.UUID) chan struct{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	sem := c.tunnels[cluster]
+	if sem == nil {
+		sem = make(chan struct{}, TunnelsPerCluster)
+		c.tunnels[cluster] = sem
+	}
+	return sem
+}
+
+// collect reads one cluster and stores what it read.
+func (c *Collector) collect(ctx context.Context, t target) error {
+	start := c.now().UTC()
+	o := Outcome{QueueClusterID: t.QueueClusterID, At: start}
+	p := c.Providers[t.broker]
+	switch {
+	case p == nil:
+		o.FailKind, o.Err = FailError, "no provider for broker "+t.broker
+	case !c.Gateway.Connected(t.ClusterID):
+		o.FailKind, o.Err = FailAgentOffline, "the cluster's agent is not connected"
+	default:
+		cctx, cancel := context.WithTimeout(ctx, CollectTimeout)
+		s, err := p.Collect(cctx, t.Target, newTunnelMonitor(c.Gateway, t.ClusterID, t.QueueID, c.clusterTunnels(t.ClusterID)))
+		cancel()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		switch {
+		case errors.Is(err, ErrNoPods):
+			o.FailKind, o.Err = FailNoServer, err.Error()
+		case err != nil:
+			o.FailKind, o.Err = FailError, err.Error()
+		default:
+			s.CollectedAt = start
+			o.Snapshot = s
+			if s.Health == HealthDown {
+				o.FailKind, o.Err = FailNoServer, downText(s)
+			}
+		}
+	}
+	o.Duration = c.now().Sub(start)
+	failures, err := WriteOutcome(ctx, c.DB, o)
+	if err != nil {
+		return err
+	}
+	// A failure is logged when it starts and then once an hour or so, not
+	// at every attempt (a workload scaled to zero fails every time).
+	switch {
+	case o.FailKind == "" || failures != 1 && failures%failLogEvery != 0:
+	case o.FailKind == FailAgentOffline:
+		c.Log.Info("queue collection: agent not connected", "queue_cluster_id", t.QueueClusterID, "attempts", failures)
+	default:
+		c.Log.Warn("queue collection: no server answered", "queue_cluster_id", t.QueueClusterID, "kind", o.FailKind,
+			"attempts", failures, "err", o.Err)
+	}
+	return nil
+}
+
+// failLogEvery: a failure that goes on is logged again every this many
+// attempts.
+const failLogEvery = 120
+
+// downText says why no server answered: the first node's error.
+func downText(s *Snapshot) string {
+	for _, n := range s.Nodes {
+		if n.Error != "" {
+			return n.Error
+		}
+	}
+	return "no server answered"
+}
+
+// CollectNow reads every monitored cluster at once and waits for them all
+// (tests, and a manual refresh).
+func (c *Collector) CollectNow(ctx context.Context) error {
+	c.init()
+	if err := c.ensureParts(ctx, c.now()); err != nil {
+		return err
+	}
+	ts, err := targets(ctx, c.DB)
+	if err != nil {
+		return err
+	}
+	errs := make([]error, len(ts))
+	var wg sync.WaitGroup
+	for i, t := range ts {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = c.collect(ctx, t)
+		}()
+	}
+	wg.Wait()
+	return errors.Join(errs...)
+}

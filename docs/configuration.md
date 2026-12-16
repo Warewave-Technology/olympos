@@ -350,6 +350,38 @@ refused.
 
 Test runs are kept for 7 days and alerts forever; neither is configurable.
 
+### `queues`
+
+[Queues](design/queues-nats.md) (v0.9): how often Olympos reads each monitored NATS cluster through its agent,
+and how long it keeps what it read. Unset or zero uses the default.
+
+| Key | Type | Default | Required | Description |
+|---|---|---|---|---|
+| `queues.interval` | duration | `30s` | no | How often each NATS cluster is read, between `15s` and `5m`. Each cluster has its own fixed offset within the interval, so clusters are not all read at once. A cluster still being read when it is due again is skipped that time. |
+| `queues.sampleRetention` | duration | `336h` (14 days) | no | Keeps the samples of servers, streams and consumers (one per collection). Whole days, at least `24h`: the samples are stored in one partition per UTC day, and the oldest day is dropped whole. |
+| `queues.hourlyRetention` | duration | `2160h` (90 days) | no | Keeps the hourly values rolled up from the samples. At least `queues.sampleRetention`. Streams and consumers not seen for this long are forgotten. |
+
+The latest snapshot of each cluster (with its connections, which are never kept as history) is one row.
+
+**Database size.** Almost all of it is consumer samples: about **0.37 MiB per consumer per day** at `30s`
+(about 135 bytes per sample, index included), half that at `1m`. Measured with
+`OLYMPOS_QUEUES_LOAD=1 go test -run TestLoad14Days ./internal/queues/` (PostgreSQL 16) for **50 streams with 20
+consumers each on 3 servers, at 30 s, for 14 days**, plus 90 days of hourly values:
+
+| Table | Rows | Size |
+|---|---|---|
+| `queue_consumer_samples` (14 days) | 40.3 million | 5,179 MiB |
+| `queue_stream_samples` (14 days) | 2.0 million | 228 MiB |
+| `queue_server_samples` (14 days) | 121,000 | 25 MiB |
+| `queue_consumer_hourly` (90 days) | 2.2 million | 354 MiB |
+| `queue_stream_hourly`, `queue_server_hourly` (90 days) | 114,000 | 18 MiB |
+| `queue_snapshots` and the rest | 1,050 | 3 MiB |
+| **Total** | | **5.7 GiB** |
+
+Writing one collection of that cluster took 25 to 40 ms; the 10-minute maintenance pass, which rolls up the last
+hour, under half a second; reading one consumer's 14 days of samples, 5 ms. Plan the database's disk for the
+number of consumers you have, and lower `queues.sampleRetention` or raise `queues.interval` for a large one.
+
 ### `restoreRunners`
 
 [Restore runners](install-runner.md): VMs that run the throwaway servers of restore tests. Zero or unset uses the
@@ -431,6 +463,9 @@ Validation collects every problem and fails with `invalid config: <problem>; <pr
 | `backup.s3PartSizeMiB must be between 5 and 5120` | Fix the value. |
 | `set database.dsn or database.dsnRef, not both` | Remove one. `OLYMPOS_DATABASE_DSN` counts as `dsn`. |
 | `synthetic.<key> must not be negative` | Use a positive value, or leave the key out for the default. |
+| `queues.interval must be between 15s and 5m` | Fix the value, or leave the key out for 30 s. |
+| `queues.sampleRetention must be whole days (24h, 48h, ...), at least 24h` | Use a multiple of `24h`, or leave the key out for 14 days. |
+| `queues.hourlyRetention must be at least queues.sampleRetention` | Raise it, or leave the key out for 90 days. |
 | `reports.archiveRetentionYears must be between 1 and 100` | Fix the value, or leave the key out for 7 years. |
 | `reports.maxDefinitions and reports.maxDefinitionsPerOwner must be positive, the second at most the first` | Fix the values, or leave the keys out for 200 and 25. |
 | `email.<key>: …` (for example `email.smtp.encryption: starttls or tls: plain SMTP is not offered`) | Fix the key named. The block needs `email.smtp.host` and `email.smtp.from`; `auth: password` needs `username` and `passwordRef`. |

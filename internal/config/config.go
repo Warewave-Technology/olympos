@@ -190,6 +190,9 @@ type Server struct {
 
 	Synthetic Synthetic `yaml:"synthetic"`
 
+	// Queues: collection of the NATS monitoring ports (SPEC §21.4).
+	Queues Queues `yaml:"queues"`
+
 	// RestoreRunners: the restore runners' alert debounce
 	// (docs/design/restore-tests.md).
 	RestoreRunners struct {
@@ -429,6 +432,52 @@ func (s *Synthetic) validate() []string {
 	return errs
 }
 
+// Queues configures the collection of Queues (SPEC §21.4,
+// docs/design/queues-nats.md). Zero values take the defaults.
+type Queues struct {
+	// Interval: how often each NATS cluster is read (default 30s, 15s to
+	// 5m). Each cluster has its own fixed offset within the interval.
+	Interval time.Duration `yaml:"interval"`
+	// SampleRetention keeps the samples of servers, streams and consumers
+	// (default 336h, 14 days; whole days, at least 1).
+	SampleRetention time.Duration `yaml:"sampleRetention"`
+	// HourlyRetention keeps the hourly values (default 2160h, 90 days; at
+	// least SampleRetention).
+	HourlyRetention time.Duration `yaml:"hourlyRetention"`
+}
+
+// Bounds of queues.interval.
+const (
+	QueuesMinInterval = 15 * time.Second
+	QueuesMaxInterval = 5 * time.Minute
+)
+
+func (q *Queues) defaults() {
+	if q.Interval == 0 {
+		q.Interval = 30 * time.Second
+	}
+	if q.SampleRetention == 0 {
+		q.SampleRetention = 336 * time.Hour
+	}
+	if q.HourlyRetention == 0 {
+		q.HourlyRetention = 2160 * time.Hour
+	}
+}
+
+func (q *Queues) validate() []string {
+	var errs []string
+	if q.Interval < QueuesMinInterval || q.Interval > QueuesMaxInterval {
+		errs = append(errs, "queues.interval must be between 15s and 5m")
+	}
+	if q.SampleRetention < 24*time.Hour || q.SampleRetention%(24*time.Hour) != 0 {
+		errs = append(errs, "queues.sampleRetention must be whole days (24h, 48h, ...), at least 24h")
+	}
+	if q.HourlyRetention < q.SampleRetention {
+		errs = append(errs, "queues.hourlyRetention must be at least queues.sampleRetention")
+	}
+	return errs
+}
+
 // Load reads path (may be empty) and applies defaults and env overrides.
 func Load(path string) (*Server, error) {
 	c := &Server{}
@@ -559,6 +608,7 @@ func (c *Server) defaults() {
 		c.Security.SystemNamespaces = []string{"kube-system", "kube-public", "kube-node-lease", "olympos-system", "olympos-bench"}
 	}
 	c.Synthetic.defaults()
+	c.Queues.defaults()
 	if c.RestoreTests.StartWindow == 0 {
 		c.RestoreTests.StartWindow = 2 * time.Hour
 	}
@@ -677,6 +727,7 @@ func (c *Server) Validate() error {
 		errs = append(errs, "set database.dsn or database.dsnRef, not both")
 	}
 	errs = append(errs, c.Synthetic.validate()...)
+	errs = append(errs, c.Queues.validate()...)
 	if c.Auth.Mode == AuthLocal {
 		errs = append(errs, c.Auth.Local.validate()...)
 	}

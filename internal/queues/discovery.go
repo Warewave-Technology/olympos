@@ -1,7 +1,9 @@
 // Package queues is the server side of Queues (SPEC §21,
-// docs/design/queues-nats.md). Milestone Q1: what the agents discover (NATS
-// workloads, candidates and the pod address index) and Settings › Queues.
-// The collector, storage and screens follow in Q2–Q4.
+// docs/design/queues-nats.md): what the agents discover (NATS workloads,
+// candidates and the pod address index) and Settings › Queues (Q1); the
+// broker-neutral QueueProvider model, the collector, its storage, the
+// hourly rollup and retention (Q2). The NATS provider is
+// internal/queues/nats. Screens, diagnoses and alerts follow in Q3–Q4.
 package queues
 
 import (
