@@ -143,6 +143,17 @@ func TestRuleConsumerStuck(t *testing.T) {
 		t.Fatalf("push: %+v", f)
 	}
 
+	// Negative: deleted and created again with the same name 2 minutes
+	// ago. The samples (kept by name) and the finding of the earlier one
+	// do not count (found in the lab).
+	r = ordersWorker()
+	r.Details = js(natsReader{Type: "pull", Durable: true, Created: tp(t0.Add(-2 * time.Minute))})
+	in = withReader(r, atMax(17*time.Minute))
+	in.Prev = []Finding{{Rule: RuleConsumerStuck, Key: "APP/ORDERS/orders-worker", FirstSeen: t0.Add(-42 * time.Minute), Active: true}}
+	if f := find(Diagnose(in), RuleConsumerStuck); f == nil || f.Active || !f.FirstSeen.Equal(t0.Add(-2*time.Minute)) {
+		t.Fatalf("created again: %+v", f)
+	}
+
 	// Negative: at the maximum for 3 minutes only (found, not active yet).
 	fs := Diagnose(withReader(ordersWorker(), atMax(3*time.Minute)))
 	if f := find(fs, RuleConsumerStuck); f == nil || f.Active {

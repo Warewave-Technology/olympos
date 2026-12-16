@@ -703,6 +703,13 @@ func (d *diag) consumers() {
 		}
 		id := ReaderID{r.Account, r.Destination, r.Name}
 		ss := d.in.Consumers[id]
+		// A consumer deleted and created again with the same name keeps
+		// its samples (they are kept by name): only those since it was
+		// created count.
+		if c := decode[natsReader](r.Details).Created; c != nil {
+			i := sort.Search(len(ss), func(i int) bool { return !ss[i].TS.Before(*c) })
+			ss = ss[i:]
+		}
 		d.stuck(r, ss)
 		d.lag(r, ss)
 		d.redelivery(r, ss)
@@ -713,6 +720,15 @@ func (d *diag) consumers() {
 func consumerKey(r Reader) string { return r.Account + "/" + r.Destination + "/" + r.Name }
 func consumerObject(r Reader) string {
 	return r.Destination + " › " + r.Name
+}
+
+// sinceCreated is t, or the consumer's creation when that is later: a
+// finding of an earlier consumer of the same name does not carry over.
+func sinceCreated(r Reader, t time.Time) time.Time {
+	if c := decode[natsReader](r.Details).Created; c != nil && c.After(t) {
+		return *c
+	}
+	return t
 }
 
 func (d *diag) consumerFinding(rule, sev string, r Reader) Finding {
@@ -749,7 +765,7 @@ func (d *diag) stuck(r Reader, ss []ConsumerSample) {
 		return
 	}
 	f := d.consumerFinding(RuleConsumerStuck, SevCrit, r)
-	f.FirstSeen = d.first(f.Rule, f.Key, since)
+	f.FirstSeen = sinceCreated(r, d.first(f.Rule, f.Key, since))
 	at := span(d.in.Now.Sub(f.FirstSeen))
 	lastAck := "never acked"
 	slackAck := "no ack yet"
@@ -814,7 +830,7 @@ func (d *diag) lag(r Reader, ss []ConsumerSample) {
 		return
 	}
 	f := d.consumerFinding(RuleConsumerLag, SevWarn, r)
-	f.FirstSeen = d.first(f.Rule, f.Key, first.TS)
+	f.FirstSeen = sinceCreated(r, d.first(f.Rule, f.Key, first.TS))
 	grows := span(d.in.Now.Sub(f.FirstSeen))
 	f.Title = fmt.Sprintf("%s: pending grows for %s", consumerObject(r), grows)
 	delivery := "no delivery yet"
@@ -854,7 +870,7 @@ func (d *diag) redelivery(r Reader, ss []ConsumerSample) {
 		return
 	}
 	f := d.consumerFinding(RuleRedeliveryStorm, SevWarn, r)
-	f.FirstSeen = d.first(f.Rule, f.Key, first.TS)
+	f.FirstSeen = sinceCreated(r, d.first(f.Rule, f.Key, first.TS))
 	share := "every delivery"
 	if dd > 0 {
 		share = pct1(float64(dr)/float64(dd)*100) + " % of the deliveries"

@@ -1,5 +1,5 @@
 // Screenshots of the Queues pages for docs/queues.md, from the kind lab (test/e2e) with a NATS cluster annotated
-// olympos.io/queue: nats and collected at least a few minutes. Usage:
+// olympos.io/queue: nats and collected at least a few minutes (for 07–09, with findings and an open alert). Usage:
 //   OLYMPOS_URL=http://127.0.0.1:28080 node scripts/queues-tour.mjs
 // Needs Chrome (or CHROME=/path/to/chrome) and a server built with the dev tag (the dev sign-in).
 import { mkdirSync } from 'node:fs';
@@ -68,5 +68,24 @@ await shot('queues-05-connections', true);
 
 await page.goto(`${base}?tab=consumers`);
 await shot('queues-06-consumers');
+
+// Q4: Needs attention on the cluster's Overview, the Alerts tab, and the default alerts of Settings › Queues.
+await page.goto(base);
+await settle();
+await page.getByRole('region', { name: 'Needs attention' }).scrollIntoViewIfNeeded();
+await page.getByRole('region', { name: 'Needs attention' }).screenshot({ path: join(OUT, 'queues-07-needs-attention.png'), animations: 'disabled' });
+console.log('  queues-07-needs-attention.png');
+
+await page.goto(`${base}?tab=alerts`);
+await page.getByRole('table', { name: 'Alert settings' }).waitFor({ timeout: 30_000 });
+await shot('queues-08-alerts', true);
+
+await page.goto(`${URL}/settings/queues`);
+await page.getByRole('table', { name: 'Default alerts' }).waitFor({ timeout: 30_000 });
+await settle();
+const alerts = page.getByRole('region', { name: 'Default alerts' });
+await alerts.scrollIntoViewIfNeeded();
+await alerts.screenshot({ path: join(OUT, 'queues-09-settings-alerts.png'), animations: 'disabled' });
+console.log('  queues-09-settings-alerts.png');
 
 await browser.close();
