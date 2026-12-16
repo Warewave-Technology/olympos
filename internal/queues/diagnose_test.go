@@ -467,8 +467,8 @@ func TestRuleServerRestart(t *testing.T) {
 
 func TestRuleStorageHigh(t *testing.T) {
 	s := cluster3()
-	s.Nodes[1].StorageUsed = (40<<30)/100*87
-	s.Nodes[2].StorageUsed = (40<<30)/100*96
+	s.Nodes[1].StorageUsed = (40 << 30) / 100 * 87
+	s.Nodes[2].StorageUsed = (40 << 30) / 100 * 96
 	fs := Diagnose(input(s))
 	got := map[string]string{}
 	for _, f := range fs {
