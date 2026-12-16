@@ -38,6 +38,14 @@ export function consumerColumns(now: number, withStream: boolean): Column<QueueC
         </>
       ),
     },
+    {
+      id: 'state',
+      header: 'State',
+      defaultDir: 'desc',
+      sortValue: (c) => STATE_RANK[c.state] ?? 0,
+      searchText: (c) => consumerStateLabel(c.state),
+      cell: (c) => <ConsumerStateBadge c={c} now={now} />,
+    },
     { id: 'stream', header: 'Stream', className: 'mono', sortValue: (c) => c.stream, cell: (c) => c.stream, hidden: !withStream },
     {
       id: 'type',
@@ -74,14 +82,6 @@ export function consumerColumns(now: number, withStream: boolean): Column<QueueC
           {clientsOrWaiting(c)}
         </span>
       ),
-    },
-    {
-      id: 'state',
-      header: 'State',
-      defaultDir: 'desc',
-      sortValue: (c) => STATE_RANK[c.state] ?? 0,
-      searchText: (c) => consumerStateLabel(c.state),
-      cell: (c) => <ConsumerStateBadge c={c} now={now} />,
     },
   ];
 }

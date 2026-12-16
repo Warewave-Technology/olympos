@@ -3,7 +3,7 @@ import { Link } from '@tanstack/react-router';
 import type { QueueAttention, QueueClusterRow, QueueConsumer, QueueConsumerState, QueueHealth, QueuePodRef, QueueRule, QueueStream } from '../api/types';
 import { age, duration, ibytes } from '../lib/format';
 import type { QueueTab } from '../router';
-import { CheckIcon } from './icons';
+import { CheckIcon, IconInfo } from './icons';
 import { Badge, type Tone } from './kit';
 
 const HEALTH: Record<QueueHealth, { label: string; tone: Tone; title: string }> = {
@@ -218,8 +218,10 @@ export function AttentionList({ clusterId, items, range }: { clusterId: string; 
               <Badge tone="crit" className="ico" title="Critical">
                 !
               </Badge>
+            ) : a.severity === 'warn' || a.rule === 'server_restart' ? (
+              <CheckIcon ok={a.severity !== 'warn'} warn={a.severity === 'warn'} label={a.severity === 'warn' ? 'Warning' : 'Recovered'} />
             ) : (
-              <CheckIcon ok={a.severity === 'info'} warn={a.severity === 'warn'} label={a.severity === 'warn' ? 'Warning' : 'For information'} />
+              <IconInfo className="ico ico-muted" label="For information" />
             )}
             <div>
               <div>
