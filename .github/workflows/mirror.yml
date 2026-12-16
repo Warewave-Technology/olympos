@@ -1,0 +1,44 @@
+name: mirror
+
+# Copies the Docker Hub images that CI pulls to
+# ghcr.io/warewave-technology/mirror (scripts/mirror-images.sh,
+# deploy/mirror/images.txt): daily, so that the mirror's tags follow
+# upstream, and when the list or its sources change. CI pulls from the
+# mirror, so that a Docker Hub outage or rate limit fails this job, not CI
+# (docs/development.md › The CI image mirror).
+on:
+  schedule:
+    - cron: "41 3 * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - deploy/mirror/**
+      - scripts/mirror-images.sh
+      - .github/workflows/mirror.yml
+      - deploy/docker/**
+      - internal/restorerunner/runner_images.env
+      - internal/backup/engines/clickhouse/backupmeta_capture_test.go
+
+permissions:
+  contents: read
+  packages: write      # ghcr.io/warewave-technology/mirror/*
+
+concurrency:
+  group: mirror
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: sigstore/cosign-installer@v3
+      # No setup-buildx: it would pull BuildKit from Docker Hub. The script
+      # reads digests with the preinstalled buildx (imagetools needs no
+      # builder of its own).
+      - uses: docker/login-action@v4
+        with: {registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}"}
+      - name: Mirror (copies what is missing or moved upstream)
+        run: scripts/mirror-images.sh mirror
