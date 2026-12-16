@@ -116,6 +116,29 @@ type Snapshot struct {
 	// ClientsTotal is how many connections the nodes reported; Clients
 	// holds at most MaxClients of them.
 	ClientsTotal int `json:"clients_total"`
+	// SlowClients are connections the nodes closed as slow consumers, the
+	// newest of each node's recently closed connections (read only from a
+	// node that counts slow consumers).
+	SlowClients []ClosedClient `json:"slow_clients,omitempty"`
+}
+
+// ClosedClient is a connection a node closed, with the node's reason.
+type ClosedClient struct {
+	Node         string     `json:"node"`
+	CID          uint64     `json:"cid"`
+	Kind         string     `json:"kind,omitempty"`
+	Name         string     `json:"name,omitempty"`
+	IP           string     `json:"ip"`
+	Port         int        `json:"port"`
+	Lang         string     `json:"lang,omitempty"`
+	Version      string     `json:"version,omitempty"`
+	Start        *time.Time `json:"start,omitempty"`
+	Stop         *time.Time `json:"stop,omitempty"`
+	Reason       string     `json:"reason"`
+	PendingBytes int64      `json:"pending_bytes"`
+	InMsgs       int64      `json:"in_msgs"`
+	OutMsgs      int64      `json:"out_msgs"`
+	Subs         int64      `json:"subs"`
 }
 
 // Cluster is the cluster as a whole.
@@ -240,6 +263,11 @@ type Client struct {
 	Subs         int64      `json:"subs"`
 	// Subjects lists at most MaxClientSubjects of its subscriptions.
 	Subjects []Subscription `json:"subjects,omitempty"`
+	// Closed, Reason and Stop: only in the read API, for a connection the
+	// server closed (ClosedClient); never stored here.
+	Closed bool       `json:"-"`
+	Reason string     `json:"-"`
+	Stop   *time.Time `json:"-"`
 }
 
 // Subscription is a subscribed subject, with its queue group if any.
@@ -254,6 +282,8 @@ const (
 	MaxClients = 10000
 	// MaxClientSubjects is the most subscriptions kept per connection.
 	MaxClientSubjects = 32
+	// MaxSlowClients is the most slow-consumer connections kept per node.
+	MaxSlowClients = 64
 )
 
 // SubjectSubscription is a subscription that receives a looked-up subject,

@@ -123,8 +123,12 @@ const (
 	maxMarkers = 50
 )
 
-func (a *API) retention() (sample, hourly time.Duration) {
+func (a *API) retention(ctx context.Context) (sample, hourly time.Duration) {
 	sample, hourly = a.SampleRetention, a.HourlyRetention
+	if a.Settings != nil {
+		c := a.Settings.Get(ctx)
+		sample, hourly = c.SampleRetention, c.HourlyRetention
+	}
 	if sample <= 0 {
 		sample = DefaultSampleRetention
 	}
@@ -153,7 +157,7 @@ func (a *API) history(w http.ResponseWriter, r *http.Request) {
 			fields["to"] = "A time (RFC 3339)."
 		}
 	}
-	sampleRet, hourlyRet := a.retention()
+	sampleRet, hourlyRet := a.retention(r.Context())
 	if len(fields) == 0 {
 		switch {
 		case !from.Before(to):

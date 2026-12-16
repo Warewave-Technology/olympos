@@ -61,6 +61,11 @@ func newPodServer(t *testing.T, dir string) *podServer {
 		parts := strings.Split(sc.Text(), "\t")
 		if len(parts) == 4 {
 			p.files[norm(parts[1])] = [2]string{parts[2], parts[3]}
+			// The capture asked for closed connections without sort and
+			// limit; the provider asks for the newest by stop time.
+			if parts[1] == "/connz?state=closed" {
+				p.files[norm("/connz?state=closed&sort=stop&limit=64")] = [2]string{parts[2], parts[3]}
+			}
 		}
 	}
 	return p

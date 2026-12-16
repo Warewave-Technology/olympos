@@ -56,6 +56,11 @@ func loadGolden(t *testing.T, dir string) *golden {
 		}
 		st, _ := strconv.Atoi(parts[2])
 		g.files[normalize(parts[1])] = goldenEntry{status: st, file: parts[3]}
+		// The capture asked /connz?state=closed without sort and limit;
+		// the provider asks for the newest 64 by stop time.
+		if parts[1] == "/connz?state=closed" {
+			g.files[normalize(connzClosed)] = goldenEntry{status: st, file: parts[3]}
+		}
 	}
 	return g
 }

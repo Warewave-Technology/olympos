@@ -38,10 +38,18 @@ type Collector struct {
 	Gateway   Dialer
 	Providers map[string]QueueProvider
 	Log       *slog.Logger
-	Interval  time.Duration
-	Now       func() time.Time
+	// Interval is the fixed interval of tests; Settings, when set, gives
+	// the one an admin chose (SPEC §21.4).
+	Interval time.Duration
+	Settings *Settings
+	// Alerts evaluates the diagnoses and alerts after each collection
+	// (nil: none).
+	Alerts *Alerts
+	Now    func() time.Time
 
-	mu      sync.Mutex
+	mu sync.Mutex
+	// iv is the interval the clusters' places were computed for.
+	iv      time.Duration
 	next    map[uuid.UUID]time.Time
 	running map[uuid.UUID]bool
 	slots   chan struct{}
@@ -59,9 +67,12 @@ func (c *Collector) now() time.Time {
 	return time.Now()
 }
 
-func (c *Collector) interval() time.Duration {
+func (c *Collector) interval(ctx context.Context) time.Duration {
 	if c.Interval > 0 {
 		return c.Interval
+	}
+	if c.Settings != nil {
+		return c.Settings.Get(ctx).Interval
 	}
 	return DefaultInterval
 }
@@ -143,9 +154,15 @@ func (c *Collector) Tick(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	iv := c.interval()
+	iv := c.interval(ctx)
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if iv != c.iv {
+		// The interval changed: every cluster takes its place in the new
+		// one.
+		c.iv = iv
+		clear(c.next)
+	}
 	present := map[uuid.UUID]bool{}
 	for _, t := range ts {
 		present[t.QueueClusterID] = true
@@ -255,9 +272,19 @@ func (c *Collector) collect(ctx context.Context, t target) error {
 		}
 	}
 	o.Duration = c.now().Sub(start)
-	failures, err := WriteOutcome(ctx, c.DB, o)
+	streak, err := WriteOutcome(ctx, c.DB, o)
 	if err != nil {
 		return err
+	}
+	failures := streak.Failures
+	// The diagnoses and alerts, from what was just stored. While the agent
+	// is offline nothing new is known: agent.offline alerts for it, and
+	// what was found stays as it was.
+	if c.Alerts != nil && o.FailKind != FailAgentOffline {
+		if err := c.Alerts.Evaluate(ctx, Evaluation{Target: t.Target, Outcome: o, Unanswered: streak.Unanswered, Interval: c.interval(ctx)}); err != nil &&
+			ctx.Err() == nil {
+			c.Log.Error("queue diagnoses", "queue_cluster_id", t.QueueClusterID, "err", err)
+		}
 	}
 	// A failure is logged when it starts and then once an hour or so, not
 	// at every attempt (a workload scaled to zero fails every time).

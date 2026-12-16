@@ -29,7 +29,10 @@ type API struct {
 	// is read from (queues.sampleRetention, queues.hourlyRetention).
 	SampleRetention time.Duration
 	HourlyRetention time.Duration
-	Now             func() time.Time
+	// Settings, when set, gives the collection settings an admin chose
+	// (and is told when they change).
+	Settings *Settings
+	Now      func() time.Time
 
 	lookups rateWindow
 }
@@ -47,6 +50,13 @@ func (a *API) Routes(r chi.Router) {
 	r.Get("/queues/clusters/{id}/subjects", a.listSubjects)
 	r.Get("/queues/clusters/{id}/history", a.history)
 	r.Post("/queues/clusters/{id}/subject-lookup", a.subjectLookup)
+	r.Get("/queues/clusters/{id}/alerts", a.getClusterAlerts)
+	r.Put("/queues/clusters/{id}/alerts/{alert}", a.putOverride)
+	r.Delete("/queues/clusters/{id}/alerts/{alert}", a.deleteOverride)
+	r.Get("/queues/alert-settings", a.getAlertSettings)
+	r.Put("/queues/alert-settings/{alert}", a.putAlertSetting)
+	r.Get("/queues/collection", a.getCollection)
+	r.Put("/queues/collection", a.putCollection)
 }
 
 // Workload is a NATS workload on Settings › Queues: monitored (annotated)

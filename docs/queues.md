@@ -13,7 +13,9 @@ never connects to NATS as a client, holds no NATS credential and never shows mes
 - [Consumers](#consumers)
 - [Connections and "Who receives a subject?"](#connections-and-who-receives-a-subject)
 - [Subjects and accounts](#subjects-and-accounts)
+- [Diagnoses](#diagnoses)
 - [Alerts](#alerts)
+- [Settings › Queues](#settings--queues)
 - [Refresh and time range](#refresh-and-time-range)
 - [Who can see what](#who-can-see-what)
 - [When something is missing](#when-something-is-missing)
@@ -26,10 +28,13 @@ never connects to NATS as a client, holds no NATS credential and never shows mes
   each pod's HTTP monitoring port (8222 by default) through its own tunnel: `GET` on ten paths only, never
   `auth`, never ports 4222, 6222 or 7422. The full list of paths and parameters is in
   [the security model](security-model.md#queues-the-nats-monitoring-port-v09).
-- The **server** collects every monitored NATS cluster every 30 s (`queues.interval`). Each stream and consumer is
+- The **server** collects every monitored NATS cluster every 30 s (an admin changes it in *Settings › Queues*;
+  `queues.interval` is the default). Each stream and consumer is
   read from the server that leads it, so its numbers are current; the meta cluster from the meta leader.
 - It keeps the **latest snapshot**, samples of servers, streams and consumers for **14 days**, and hourly values
   for **90 days** ([configuration](configuration.md)). Connections are kept as the latest snapshot only.
+- After each collection, deterministic **rules** look at what was stored and say what needs attention; some raise
+  **alerts**, sent through *Settings › Notifications* with a resolved message each.
 - Every Queues page shows what the collector stored. Opening a page or pressing **Refresh** asks NATS nothing;
   only *Who receives a subject?* does, on demand.
 
@@ -53,13 +58,15 @@ interval.
 ## The overview
 
 **Queues** in the navigation, after Monitoring. The KPIs count the NATS clusters you can read: servers up of
-expected, streams (and how many are at 90 % or more of a limit), consumers with their pending messages, slow
-consumer events in the last hour, and messages per second in and out.
+expected, streams (and how many are at 90 % or more of a limit), consumers (and how many have a growing lag),
+slow consumer events in the last hour, messages per second in and out, and the **open alerts** with the newest
+one's title.
 
 The table has one row per NATS cluster: its name and versions, the Kubernetes cluster and namespace, the
 environment (from the cluster's `env` label, as on Vaults), servers up of expected (the workload's replicas),
 health, streams (and how many have three replicas or more), consumers, the highest JetStream storage use of a
-server, and slow consumer events in the last hour. Filter by text (it also matches stream and consumer names),
+server, **attention** (a badge per kind of finding, worst first: *1 stuck on acks*, *2 growing lag*, *3 lagging
+replicas*; findings that are only information are left out), and slow consumer events in the last hour. Filter by text (it also matches stream and consumer names),
 environment and health; sort, page and filters are in the URL.
 
 Health is:
@@ -78,6 +85,8 @@ collection that worked.
 
 ![A NATS cluster: servers and JetStream](images/queues-02-cluster.png)
 
+![Needs attention](images/queues-07-needs-attention.png)
+
 The header shows the name, environment, version, health and whether JetStream is on, the refresh control and the
 time range. Its tabs are **Overview**, **Streams**, **Consumers**, **Connections**, **Subjects**, **Accounts** and
 **Alerts**.
@@ -89,7 +98,8 @@ the highest JetStream storage use, consumer pending), then:
   memory, connections, messages per second in and out, slow consumer events in the last hour (the total since it
   started on hover), JetStream store used of its maximum, and routes: distinct peers it has a route to, of the
   expected (pooled routes count once).
-- **Needs attention** says that diagnoses are not here yet; they come with alerts in a coming version.
+- **Needs attention**: what the [diagnoses](#diagnoses) found, worst first, one line each with its numbers and a
+  link to the consumer, stream or connections it is about. *Alert* marks a finding that raises an alert.
 - **JetStream**: the meta leader, how many meta peers it sees as current, streams, consumers, JetStream API errors
   in the last hour, and the domain.
 
@@ -103,7 +113,7 @@ against the stream's maximums), retention and maximum age, and consumers. Under 
 shows: replicas behind (as the leader sees them), *R1 · no replica* on a cluster of several servers, numbers *not
 from the leader* (the leader did not answer, so a follower's numbers stand in and may be behind), and *Dropping
 oldest* when a `discard old` stream's first sequence moved in the last hour. Filter by text, account, type and
-storage, or with the quick filters.
+storage, or with the quick filters. The **Attention** column has the findings about the stream and its consumers.
 
 A stream's page:
 
@@ -115,13 +125,15 @@ A stream's page:
   sends nothing new to it until some are acknowledged or time out), a change of the stream's leader, and a server
   restart. Choose the consumer with the selector or by clicking its row. A stream without consumers charts its
   messages. Under the chart, the consumer's numbers now: ack pending of its maximum, pending, last delivery, last
-  ack, and its clients or waiting pull requests.
+  ack, and its clients or waiting pull requests; then, when there is one, the diagnosis (for example *orders-worker
+  is stuck on acks … Looks stuck on acks, not slow on delivery*).
 - The **configuration**: subjects, account, replicas and leader, storage, retention and discard, messages and bytes
   of their maximums, maximum age, the limit, first and last sequence, the duplicate window, a mirror or sources.
 - **Consumers**: type (pull or push, durable or ephemeral, ack policy and wait), ack pending of its maximum,
   pending, redelivered, last delivery, last ack, and **clients · waiting**: a push consumer's bound clients (the
   connections subscribed to its deliver subject), a pull consumer's waiting pull requests. NATS does not say which
-  connections serve a pull consumer, so Olympos does not guess.
+  connections serve a pull consumer, so Olympos does not guess. **State**: *OK*, *Stuck on acks*, *Redelivery
+  storm*, *Lag growing*, *Inactive · 2 days*, or *Unknown* when the numbers are not from the consumer's leader.
 
 Ranges up to 14 days are drawn from the samples; longer ones from the hourly values (the highest value of each
 hour). A gap in the line is a time with no sample: the leader did not answer, or the collection failed.
@@ -131,7 +143,7 @@ hour). A gap in the line is a time with no sample: the leader did not answer, or
 ![Consumers of every stream](images/queues-06-consumers.png)
 
 **Consumers** lists the consumers of every stream with the same columns and the stream. Filter by text, account,
-stream and type; a row opens the stream with that consumer on the chart.
+stream, type and state; a row opens the stream with that consumer on the chart.
 
 ## Connections and "Who receives a subject?"
 
@@ -147,9 +159,15 @@ make 10 lookups a minute; the next one waits.
 The **connections** table is from the latest collection: client name (or *unnamed*), IP and the server it is
 connected to, **pod**, account, subscriptions, pending bytes, and messages in and out. The pod comes from matching
 the client IP to the pods the agent knows in the same Kubernetes cluster; a client outside it shows *— (not a pod in
-this cluster)*. Filter by text (client, IP, pod), account, server and state (pending bytes, no client name); the
+this cluster)*. Filter by text (client, IP, pod), account, server and state (pending bytes, no client name, slow
+consumer); the
 table is paged and sorted on the server. There is no ack-pending column: ack pending belongs to consumers.
 Usernames, JWTs and authorized subjects are never read. Olympos keeps at most 10,000 connections per cluster.
+
+**Slow consumer** lists, instead of the open connections, the ones a server closed because the client did not read
+fast enough (NATS closes a slow consumer; its reason is *Pending Bytes* or *Write Deadline*). Olympos asks a server
+for its newest closed connections only when it counts slow consumers, and keeps at most 64 per server; they have no
+account.
 
 ## Subjects and accounts
 
@@ -161,11 +179,61 @@ connection. Reply inboxes (`_INBOX.…`, which clients subscribe to for their re
 **Accounts** lists the NATS accounts with their connections, subscriptions, streams and consumers, the bytes of
 their file and memory streams, messages sent and received, and slow consumers. The system account is marked.
 
+## Diagnoses
+
+The rules run after every collection that reached the agent, on what it stored. Each finding is one line with names
+and numbers; the screens show a finding once its condition has held for its time.
+
+| Finding | When | Alert |
+|---|---|---|
+| Consumer stuck on acks | Ack pending at the consumer's `max_ack_pending` for 5 min, and its last ack at least 5 min older than its last delivery (or it never acked). Names a push consumer's bound clients and their pods, or a pull consumer's waiting pull requests | `queue.consumer_stuck` |
+| Consumer lag growing | Pending rose in at least 80 % of the sample intervals of the last 15 min, is higher at the end, and is above 1,000 | `queue.consumer_lag` |
+| Consumer inactive | Pending messages and no delivery for longer than the consumer's `inactive_threshold`, or a day (often an ephemeral leftover) | none |
+| Redelivery storm | `redelivered` grows by more than 10 % of the deliveries in most intervals of the last 5 min | none |
+| Stream near a limit | Messages, bytes or age at 90 % of the stream's maximum; with `discard old`, how many of the oldest were dropped in the last hour | `queue.stream_limit` |
+| Replica behind / no quorum | A stream replica or a meta peer not current, as its leader sees it, for 5 min (critical without a quorum). Streams with one replica on a cluster of several servers are flagged once, as information | `queue.replica_behind` |
+| Slow consumer | A server's slow consumer count went up in the last 15 min; the clients it closed are named | `queue.slow_consumer` |
+| Server down | Fewer servers answer than the workload's replicas, for 2 min | `queue.server_down` |
+| Route down | A server that answers has no route to another that answers (routes counted by peer), for 2 min. A restart within a day is shown as information | `queue.route_down` |
+| JetStream storage high | A server's JetStream store at 85 % of its maximum (critical from 95 %) | `queue.storage_high` |
+| Version skew | Servers of one cluster run different versions (information) | none |
+| Collection failed | No server answered 3 collections in a row that reached the agent | `queue.collection_failed` |
+
+The times and thresholds are the alerts' (below): the defaults, or the cluster's override. What a collection cannot
+judge keeps its finding: when no server answered, only *server down* and *collection failed* are judged again; a
+consumer or stream missing from a degraded cluster, or read from a follower, keeps its finding. While the agent is
+offline nothing is judged (*Settings › Clusters & agents* and `agent.offline` say so).
+
 ## Alerts
 
-The **Alerts** tab says that alerts are not here yet. They come with the diagnoses in a coming version: a consumer
-stuck on acks or lagging, a stream near a limit, a slow consumer, a server or route down, high JetStream storage,
-each sent through *Settings › Notifications* with its own resolved message.
+![A NATS cluster's alerts](images/queues-08-alerts.png)
+
+An alert opens once per NATS cluster, alert and object (a consumer, a stream, a server, or the cluster) and sends
+its event; it **resolves** with its own resolved event (`queue.consumer_stuck_resolved` and so on) when the
+finding goes, when the alert is turned off, or when the workload is no longer monitored. The objects of one alert
+that open (or resolve) together share a message. Messages carry names and numbers only, never a client IP. A slow
+consumer alert resolves after 15 min without a new event. `queue.collection_failed` is not sent while the agent is
+offline: `agent.offline` covers that.
+
+The cluster's **Alerts** tab lists the alerts open now, the alerts' settings on this cluster, and the last 50
+resolved ones with how long they were open and why they resolved. An operator on the cluster can **Override** an
+alert for this cluster: turn it off, change its thresholds, or send it (and its resolution) to a channel of its own
+instead of the default channels. **Use default** removes the override. Changes apply from the next collection.
+
+## Settings › Queues
+
+![Settings › Queues: default alerts](images/queues-09-settings-alerts.png)
+
+Besides the NATS workloads the agents found, *Settings › Queues* has:
+
+- **Default alerts**: each alert's condition with its thresholds, where it is sent, and whether it is on. **Edit**
+  (operator with scope all) changes them and picks the channels; the alert and its resolved event are routed to the
+  same channels (*Settings › Notifications* shows these routes too). No alert is routed until someone picks a
+  channel: until then alerts show in Olympos only.
+- **Collection**: how often each NATS cluster is read (15 s to 5 min) and how long its history is kept (full detail
+  1 to 30 days, hourly values at least as long and at most 400 days). **Change collection** needs admin with scope
+  all; the config file's `queues.*` values are the defaults. A shorter retention drops older samples at the next
+  maintenance, after they are rolled up.
 
 ## Refresh and time range
 
@@ -178,7 +246,9 @@ kept in the URL.
 
 - Every Queues page, and *Who receives a subject?*, needs `viewer` or more on the Kubernetes cluster, scoped by its
   labels like everything else. A NATS cluster outside your scope is not listed and its pages answer *not found*.
-- Alert thresholds (operators) and collection settings (admins) come with alerts.
+- A cluster's alert overrides need `operator` on that cluster; the default alerts and their channels need
+  `operator` with scope all (channels are notification routes, which are global); the collection settings need
+  `admin` with scope all. Each change is in the activity log.
 
 ## When something is missing
 
@@ -190,4 +260,6 @@ kept in the URL.
 | *Unknown*, the port is not read | The annotation names port 4222, 6222 or 7422; set `olympos.io/queue-monitor-port` to the monitoring port |
 | *Not from the leader* | The stream's or consumer's leader did not answer the last collection; its numbers come from a follower and may be behind |
 | A pod is *— (not a pod in this cluster)* | The client runs outside this Kubernetes cluster, on the host network, or its pod has ended |
+| An alert fired but no message arrived | *Settings › Queues* › Default alerts: the alert has a channel; *Settings › Notifications*: Slack is configured and the channel's last delivery |
+| *Unknown* state on a consumer | Its leader did not answer: its numbers come from a follower and are not judged |
 | *Who receives a subject?* says the agent is offline | The agent must be connected (with several Olympos replicas, to the one that answered) |

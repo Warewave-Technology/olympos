@@ -174,6 +174,29 @@ type connInfo struct {
 	} `json:"subscriptions_list_detail"`
 }
 
+// closedConnz is /connz?state=closed: recently closed connections with the
+// server's reason (read only for slow consumers, SPEC §21.5).
+type closedConnz struct {
+	Connections []closedInfo `json:"connections"`
+}
+
+type closedInfo struct {
+	CID          uint64     `json:"cid"`
+	Kind         string     `json:"kind"`
+	IP           string     `json:"ip"`
+	Port         int        `json:"port"`
+	Start        *time.Time `json:"start"`
+	Stop         *time.Time `json:"stop"`
+	Reason       string     `json:"reason"`
+	PendingBytes int64      `json:"pending_bytes"`
+	InMsgs       int64      `json:"in_msgs"`
+	OutMsgs      int64      `json:"out_msgs"`
+	Subs         int64      `json:"subscriptions"`
+	Name         string     `json:"name"`
+	Lang         string     `json:"lang"`
+	Version      string     `json:"version"`
+}
+
 type jsz struct {
 	ServerID  string       `json:"server_id"`
 	Now       time.Time    `json:"now"`

@@ -10,7 +10,7 @@ import { QUEUE_HEALTHS, queuesRoute } from '../../router';
 import { DataTable, type Column } from '../../ui/DataTable';
 import { EnvBadge } from '../../ui/EnvBadge';
 import { EmptyState, ErrorState, Loading } from '../../ui/kit';
-import { count, collectionProblem, healthLabel, placeText, QueueHealthBadge, rate, UsageBar } from '../../ui/queues';
+import { AttentionBadges, count, collectionProblem, healthLabel, placeText, QueueHealthBadge, rate, UsageBar } from '../../ui/queues';
 import type { RefreshKeys } from '../../ui/RefreshControl';
 import { Select } from '../../ui/Select';
 import { PageHead } from '../../ui/status';
@@ -114,6 +114,14 @@ export function QueuesOverviewPage() {
       sortValue: (c) => c.js_storage_max_pct,
       cell: (c) => <UsageBar pct={c.js_storage_max_pct} label={c.js_storage_max_server ? `Highest: ${c.js_storage_max_server}` : 'Highest server'} />,
     },
+    {
+      id: 'attention',
+      header: 'Attention',
+      defaultDir: 'desc',
+      sortValue: (c) => c.attention.filter((a) => a.severity === 'crit').length * 1000 + c.attention.filter((a) => a.severity === 'warn').length,
+      searchText: (c) => c.attention.map((a) => a.title).join(' '),
+      cell: (c) => <AttentionBadges items={c.attention} />,
+    },
     { id: 'slow', header: 'Slow · 1 h', align: 'num', className: 'mono', defaultDir: 'desc', sortValue: (c) => c.slow_consumers_1h, cell: (c) => (c.collected_at ? c.slow_consumers_1h : '—') },
   ];
 
@@ -163,7 +171,7 @@ export function QueuesOverviewPage() {
               noMatch={<EmptyState title="No NATS cluster matches">Clear the filter or choose any.</EmptyState>}
             />
           </section>
-          <p className="muted small">Servers: up / expected (the workload's replicas). JetStream storage: the highest server. The filter also matches stream and consumer names.</p>
+          <p className="muted small">Servers: up / expected (the workload's replicas). JetStream storage: the highest server. Attention: what the diagnoses found, worst first. The filter also matches stream and consumer names.</p>
         </>
       )}
     </>
@@ -174,7 +182,7 @@ function Kpis({ d }: { d: QueueClusterList }) {
   const s = d.summary;
   const down = s.servers_expected - s.servers_up;
   return (
-    <section className="stats" aria-label="NATS totals">
+    <section className="stats six" aria-label="NATS totals">
       <div className="card stat">
         <div className="k">Clusters</div>
         <div className="v">{s.clusters}</div>
@@ -191,7 +199,7 @@ function Kpis({ d }: { d: QueueClusterList }) {
       <div className="card stat">
         <div className="k">Consumers</div>
         <div className="v">{count(s.consumers)}</div>
-        <div className="d">{count(s.consumers_pending)} pending</div>
+        <div className={`d${s.consumers_lag_growing ? ' warn-text' : ''}`}>{s.consumers_lag_growing ? `${s.consumers_lag_growing} with growing lag` : `${count(s.consumers_pending)} pending`}</div>
       </div>
       <div className="card stat">
         <div className="k">Slow consumers · 1 h</div>
@@ -202,6 +210,13 @@ function Kpis({ d }: { d: QueueClusterList }) {
         <div className="k">Msgs / s in · out</div>
         <div className="v">{rate(s.msgs_in_per_s)}</div>
         <div className="d">out {rate(s.msgs_out_per_s)}</div>
+      </div>
+      <div className="card stat">
+        <div className="k">Open alerts</div>
+        <div className={`v${s.open_alerts ? ' warn' : ''}`}>{s.open_alerts}</div>
+        <div className="d wrap" title={s.open_alert_first}>
+          {s.open_alert_first ? `${s.open_alert_first.split(' · ')[0]}${s.open_alerts > 1 ? ` +${s.open_alerts - 1}` : ''}` : 'none'}
+        </div>
       </div>
     </section>
   );

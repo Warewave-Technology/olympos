@@ -1,14 +1,18 @@
 import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../api/client';
-import type { ItemList, QueueWorkload } from '../../api/types';
-import { Badge, CopyButton, EmptyState, Modal } from '../../ui/kit';
+import type { Channel, ItemList, QueueAlertSetting, QueueCollection, QueueWorkload } from '../../api/types';
+import { aria, Badge, CopyButton, EmptyState, ErrorState, Field, fieldError, FormError, Loading, Modal } from '../../ui/kit';
 import type { RefreshKeys } from '../../ui/RefreshControl';
-import { DataTable } from '../../ui/DataTable';
+import { DataTable, type Column } from '../../ui/DataTable';
+import { AlertDialog, draftParams, useChannels, valuesDraft, type AlertDraft } from '../queues/AlertsTab';
 import { SettingsLayout } from './SettingsLayout';
 
-/** What Refresh re-reads on Settings › Queues: the workloads the agents found. */
-export const QUEUES_SETTINGS_REFRESH_KEYS = [['queue-workloads']] as const satisfies RefreshKeys;
+const alertSettingsKey = ['queue-alert-settings'] as const;
+const collectionKey = ['queue-collection'] as const;
+
+/** What Refresh re-reads on Settings › Queues: the workloads the agents found, the default alerts and the collection settings. */
+export const QUEUES_SETTINGS_REFRESH_KEYS = [['queue-workloads'], alertSettingsKey, collectionKey, ['channels']] as const satisfies RefreshKeys;
 
 /** The ten monitoring paths the agent reads (docs/security-model.md › Queues). */
 export const MONITOR_PATHS = ['/varz', '/connz', '/routez', '/gatewayz', '/leafz', '/subsz', '/accountz', '/accstatz', '/jsz', '/healthz'] as const;
@@ -194,7 +198,196 @@ export function QueuesSettingsPage() {
         </div>
       </section>
 
+      <DefaultAlerts />
+      <CollectionCard />
+
       <AnnotationDialog w={showing} onClose={() => setShowing(null)} />
     </SettingsLayout>
+  );
+}
+
+function channelNames(channels: Channel[] | undefined, ids: string[]): string {
+  return ids.map((id) => channels?.find((c) => c.id === id)?.name ?? 'a channel that no longer exists').join(', ');
+}
+
+/** Default alerts (settings-queues.html): thresholds and channels, changed by an operator with scope all. */
+function DefaultAlerts() {
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: alertSettingsKey, queryFn: () => api.get<{ alerts: QueueAlertSetting[]; can_edit: boolean }>('/queues/alert-settings') });
+  const channels = useChannels();
+  const [editing, setEditing] = useState<QueueAlertSetting | null>(null);
+  const save = useMutation({
+    mutationFn: ({ a, d }: { a: QueueAlertSetting; d: AlertDraft }) => api.put<{ alerts: QueueAlertSetting[] }>(`/queues/alert-settings/${a.alert}`, { enabled: d.enabled, params: draftParams(d), channel_ids: d.channel_ids }),
+    onSuccess: (r) => {
+      qc.setQueryData(alertSettingsKey, (old: { alerts: QueueAlertSetting[]; can_edit: boolean } | undefined) => ({ alerts: r.alerts, can_edit: old?.can_edit ?? true }));
+      void qc.invalidateQueries({ queryKey: ['channels'] });
+      setEditing(null);
+    },
+  });
+  const canEdit = q.data?.can_edit ?? false;
+  const columns: Column<QueueAlertSetting>[] = [
+    { id: 'alert', header: 'Alert', cell: (a) => a.label },
+    { id: 'when', header: 'When', className: 'wrap', cell: (a) => a.when_text },
+    {
+      id: 'to',
+      header: 'Send to',
+      className: 'wrap',
+      cell: (a) => (
+        <>
+          {a.channel_ids.length ? channelNames(channels.data?.items, a.channel_ids) : <span className="muted">no channel: shown in Olympos only</span>}
+          {a.resolved_channel_ids.join() !== a.channel_ids.join() && (
+            <div className="muted small" title="Changed in Settings › Notifications">
+              resolved messages: {a.resolved_channel_ids.length ? channelNames(channels.data?.items, a.resolved_channel_ids) : 'no channel'}
+            </div>
+          )}
+        </>
+      ),
+    },
+    { id: 'state', header: 'State', cell: (a) => <Badge tone={a.enabled ? 'ok' : 'mute'}>{a.enabled ? 'On' : 'Off'}</Badge> },
+    {
+      id: 'actions',
+      header: 'Actions',
+      srOnlyHeader: true,
+      align: 'actions',
+      hidden: !canEdit,
+      cell: (a) => (
+        <button type="button" className="btn sm" onClick={() => setEditing(a)} aria-label={`Edit the default alert ${a.label}`}>
+          Edit
+        </button>
+      ),
+    },
+  ];
+  return (
+    <section className="card" aria-labelledby="qd-t">
+      <div className="card-head">
+        <div>
+          <h2 id="qd-t">Default alerts</h2>
+          <div className="muted small">Each alert sends a message when it opens and another when it resolves, to the same channels. Names and numbers only.</div>
+        </div>
+      </div>
+      {q.isPending ? (
+        <Loading label="Loading the default alerts…" />
+      ) : q.isError && !q.data ? (
+        <ErrorState what="the default alerts" error={q.error} onRetry={() => void q.refetch()} />
+      ) : (
+        <DataTable label="Default alerts" what="alerts" rows={q.data!.alerts} columns={columns} rowKey={(a) => a.alert} pageSize={false} />
+      )}
+      <div className="card-foot">
+        Per-cluster overrides live on the cluster&rsquo;s Alerts tab. {canEdit ? '' : 'Changing the defaults needs the operator role with scope all: the channels are notification routes, which are global.'}
+      </div>
+      {editing && (
+        <AlertDialog
+          def={editing}
+          mode="default"
+          initial={{ enabled: editing.enabled, values: valuesDraft(editing.values), channel_ids: editing.channel_ids, channel_id: null }}
+          channels={channels.data?.items ?? []}
+          title="Default alert"
+          description={
+            <>
+              For every NATS cluster without an override. Events <span className="mono">{editing.event}</span> and <span className="mono">{editing.resolved_event}</span>.
+            </>
+          }
+          pending={save.isPending}
+          error={save.error}
+          onSave={(d) => save.mutate({ a: editing, d })}
+          onClose={() => {
+            save.reset();
+            setEditing(null);
+          }}
+        />
+      )}
+    </section>
+  );
+}
+
+const days = (n: number) => (n === 1 ? '1 day' : `${n} days`);
+const every = (s: number) => (s % 60 === 0 ? (s === 60 ? 'every minute' : `every ${s / 60} min`) : `every ${s} s`);
+
+/** Collection: how often each NATS cluster is read and how long its history is kept (admin with scope all). */
+function CollectionCard() {
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: collectionKey, queryFn: () => api.get<QueueCollection>('/queues/collection') });
+  const [open, setOpen] = useState(false);
+  const c = q.data;
+  return (
+    <section className="card pad-lg stack-sm" aria-labelledby="qc-t">
+      <div className="card-head" style={{ padding: 0 }}>
+        <h2 id="qc-t">Collection</h2>
+        {c?.can_edit && (
+          <button type="button" className="btn sm" onClick={() => setOpen(true)}>
+            Change collection
+          </button>
+        )}
+      </div>
+      {q.isPending ? (
+        <Loading label="Loading the collection settings…" />
+      ) : q.isError && !c ? (
+        <ErrorState what="the collection settings" error={q.error} onRetry={() => void q.refetch()} />
+      ) : (
+        <>
+          <p style={{ margin: 0 }}>
+            Collected {every(c!.interval_seconds)}; history kept {days(c!.sample_retention_days)} at full detail, then hourly for {days(c!.hourly_retention_days)}.
+            {!c!.set && <span className="muted"> These are the server&rsquo;s defaults (queues.interval, queues.sampleRetention, queues.hourlyRetention).</span>}
+          </p>
+          {!c!.can_edit && <div className="muted small">Changing them needs the admin role with scope all.</div>}
+        </>
+      )}
+      {open && c && (
+        <CollectionDialog
+          c={c}
+          onClose={() => setOpen(false)}
+          onSaved={(v) => {
+            qc.setQueryData(collectionKey, v);
+            setOpen(false);
+          }}
+        />
+      )}
+    </section>
+  );
+}
+
+function CollectionDialog({ c, onClose, onSaved }: { c: QueueCollection; onClose: () => void; onSaved: (v: QueueCollection) => void }) {
+  const [interval, setInterval_] = useState(String(c.interval_seconds));
+  const [sample, setSample] = useState(String(c.sample_retention_days));
+  const [hourly, setHourly] = useState(String(c.hourly_retention_days));
+  const save = useMutation({
+    mutationFn: () => api.put<QueueCollection>('/queues/collection', { interval_seconds: Number(interval), sample_retention_days: Number(sample), hourly_retention_days: Number(hourly) }),
+    onSuccess: onSaved,
+  });
+  const fe = (k: string) => fieldError(save.error, k);
+  return (
+    <Modal open onClose={onClose} eyebrow="Settings › Queues" title="Change collection" description="Applies to every NATS cluster within seconds. A shorter retention drops older samples at the next maintenance, after they are rolled up into hourly values." closeOnBackdrop={false}>
+      <form
+        noValidate
+        className="stack-sm"
+        style={{ gap: 14 }}
+        onSubmit={(e) => {
+          e.preventDefault();
+          save.mutate();
+        }}
+      >
+        <FormError error={save.error} />
+        <Field label="Interval (seconds)" htmlFor="qc-iv" error={fe('interval_seconds')} hint={`From 15 to 300; default ${c.defaults.interval_seconds}.`}>
+          <input className="in mono" type="number" min={15} max={300} step={1} {...aria('qc-iv', fe('interval_seconds'), true)} value={interval} onChange={(e) => setInterval_(e.target.value)} />
+        </Field>
+        <Field label="Full detail (days)" htmlFor="qc-sr" error={fe('sample_retention_days')} hint={`From 1 to 30; default ${c.defaults.sample_retention_days}. Each day of samples takes space: see docs/configuration.md.`}>
+          <input className="in mono" type="number" min={1} max={30} step={1} {...aria('qc-sr', fe('sample_retention_days'), true)} value={sample} onChange={(e) => setSample(e.target.value)} />
+        </Field>
+        <Field label="Hourly values (days)" htmlFor="qc-hr" error={fe('hourly_retention_days')} hint={`At least the full detail, at most 400; default ${c.defaults.hourly_retention_days}.`}>
+          <input className="in mono" type="number" min={1} max={400} step={1} {...aria('qc-hr', fe('hourly_retention_days'), true)} value={hourly} onChange={(e) => setHourly(e.target.value)} />
+        </Field>
+        <div className="foot-actions">
+          <span />
+          <div className="inline">
+            <button type="button" className="btn" onClick={onClose}>
+              Cancel
+            </button>
+            <button type="submit" className="btn primary" disabled={save.isPending}>
+              {save.isPending ? 'Saving…' : 'Save'}
+            </button>
+          </div>
+        </div>
+      </form>
+    </Modal>
   );
 }

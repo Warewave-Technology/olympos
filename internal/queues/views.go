@@ -15,11 +15,14 @@ import (
 // from what the collector stored; no read API call asks NATS, except the
 // subject lookup.
 
-// Attention is one diagnosis (docs/design/queues-nats.md › Diagnoses). The
-// rules come in milestone Q4; until then every list is empty.
+// Attention is one active finding of the diagnoses (docs/design/queues-nats.md
+// › Diagnoses, diagnose.go).
 type Attention struct {
-	Rule     string     `json:"rule"`
-	Severity string     `json:"severity"`
+	Rule     string `json:"rule"`
+	Severity string `json:"severity"`
+	// Alert is the alert the finding raises when it is on ("" for a
+	// finding without one).
+	Alert    string     `json:"alert,omitempty"`
 	Title    string     `json:"title"`
 	Detail   string     `json:"detail,omitempty"`
 	Account  string     `json:"account,omitempty"`
@@ -58,12 +61,14 @@ type ClusterRow struct {
 	// JSStorageMaxServer is the server with the highest JetStream store use.
 	JSStorageMaxServer string      `json:"js_storage_max_server,omitempty"`
 	Attention          []Attention `json:"attention"`
-	SlowConsumers1h    int64       `json:"slow_consumers_1h"`
-	MsgsInPerS         *float64    `json:"msgs_in_per_s"`
-	MsgsOutPerS        *float64    `json:"msgs_out_per_s"`
-	BytesInPerS        *float64    `json:"bytes_in_per_s"`
-	BytesOutPerS       *float64    `json:"bytes_out_per_s"`
-	CollectedAt        *time.Time  `json:"collected_at"`
+	// OpenAlerts counts the cluster's firing alerts.
+	OpenAlerts      int        `json:"open_alerts"`
+	SlowConsumers1h int64      `json:"slow_consumers_1h"`
+	MsgsInPerS      *float64   `json:"msgs_in_per_s"`
+	MsgsOutPerS     *float64   `json:"msgs_out_per_s"`
+	BytesInPerS     *float64   `json:"bytes_in_per_s"`
+	BytesOutPerS    *float64   `json:"bytes_out_per_s"`
+	CollectedAt     *time.Time `json:"collected_at"`
 	// CollectionError is why the last collection failed (agent_offline,
 	// no_server, error) or why the workload is not read (not_read); empty
 	// when the last one worked. CollectionDetail says it in words.
@@ -85,6 +90,12 @@ type Summary struct {
 	SlowConsumers1h  int64    `json:"slow_consumers_1h"`
 	MsgsInPerS       *float64 `json:"msgs_in_per_s"`
 	MsgsOutPerS      *float64 `json:"msgs_out_per_s"`
+	// ConsumersLagGrowing counts consumers whose lag grows (or that are
+	// stuck on acks); OpenAlerts the firing alerts, OpenAlertFirst the
+	// title of the newest.
+	ConsumersLagGrowing int    `json:"consumers_lag_growing"`
+	OpenAlerts          int    `json:"open_alerts"`
+	OpenAlertFirst      string `json:"open_alert_first,omitempty"`
 }
 
 // Server is one NATS server (one pod).
@@ -237,6 +248,11 @@ type Consumer struct {
 	Replicas        int              `json:"replicas"`
 	Created         *time.Time       `json:"created"`
 	InactiveSeconds int64            `json:"inactive_threshold_seconds"`
+	// State: ok, stuck (on acks), redelivery (storm), lag (growing) or
+	// inactive, from the active findings; unknown when its numbers are not
+	// from its leader.
+	State     string      `json:"state"`
+	Attention []Attention `json:"attention"`
 }
 
 // PodRef is the pod a client IP belongs to (the agent's pod address index).
@@ -268,6 +284,11 @@ type Connection struct {
 	Start         *time.Time `json:"start"`
 	LastActivity  *time.Time `json:"last_activity"`
 	RTT           string     `json:"rtt"`
+	// State is open, or closed for a connection the server closed as a
+	// slow consumer (the slow filter), with its reason and when.
+	State    string     `json:"state"`
+	Reason   string     `json:"reason,omitempty"`
+	ClosedAt *time.Time `json:"closed_at,omitempty"`
 }
 
 // Account is one NATS account of a cluster.
@@ -446,7 +467,10 @@ func consumerView(r Reader, pods func(ip string) *PodRef, serverOf func(pod stri
 		MaxDeliver: rd.MaxDeliver, FilterSubjects: rd.FilterSubjects, AckPending: r.InFlight, Pending: r.Backlog,
 		Redelivered: r.Redelivered, Delivered: r.Delivered, LastDelivery: r.LastDelivery, LastAck: r.LastAck, Leader: r.Leader,
 		FromLeader: r.FromLeader, Replicas: rd.Replicas, Created: rd.Created, InactiveSeconds: seconds(rd.InactiveThreshold),
-		Clients: []ConsumerClient{}}
+		Clients: []ConsumerClient{}, State: "ok", Attention: []Attention{}}
+	if !r.FromLeader {
+		c.State = "unknown"
+	}
 	if c.Kind == "" {
 		c.Kind = "pull"
 	}
@@ -475,6 +499,46 @@ func splitVersions(v string) []string {
 	for _, s := range strings.Split(v, ",") {
 		if s = strings.TrimSpace(s); s != "" {
 			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// attention turns active findings into the API's shape.
+func attention(fs []Finding) []Attention {
+	out := []Attention{}
+	for _, f := range fs {
+		if !f.Active {
+			continue
+		}
+		since := f.FirstSeen
+		out = append(out, Attention{Rule: f.Rule, Severity: f.Severity, Alert: AlertOfRule(f.Rule), Title: f.Title, Detail: f.Detail,
+			Account: f.Account, Stream: f.Stream, Consumer: f.Consumer, Server: f.Server, Since: &since})
+	}
+	return out
+}
+
+// withConsumerFindings sets a consumer's state and attention from the
+// cluster's findings.
+func withConsumerFindings(c *Consumer, fs []Finding) {
+	var mine []Finding
+	for _, f := range fs {
+		if f.Consumer != "" && f.Account == c.Account && f.Stream == c.Stream && f.Consumer == c.Name {
+			mine = append(mine, f)
+		}
+	}
+	c.Attention = attention(mine)
+	if st := ConsumerState(mine); st != "ok" || c.State != "unknown" {
+		c.State = st
+	}
+}
+
+// streamFindings are the findings about a stream and its consumers.
+func streamFindings(fs []Finding, account, name string) []Finding {
+	var out []Finding
+	for _, f := range fs {
+		if f.Stream == name && f.Account == account {
+			out = append(out, f)
 		}
 	}
 	return out

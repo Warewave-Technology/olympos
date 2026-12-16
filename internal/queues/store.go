@@ -46,7 +46,7 @@ type Outcome struct {
 //
 // It returns the attempts in a row that have now failed (0 after one that
 // worked).
-func WriteOutcome(ctx context.Context, db *store.DB, o Outcome) (int, error) {
+func WriteOutcome(ctx context.Context, db *store.DB, o Outcome) (Streak, error) {
 	failed := o.Snapshot == nil || o.Snapshot.Health == HealthDown
 	if failed && o.FailKind == "" {
 		o.FailKind = FailNoServer
@@ -59,25 +59,33 @@ func WriteOutcome(ctx context.Context, db *store.DB, o Outcome) (int, error) {
 		health = o.Snapshot.Health
 	}
 	at := o.At.UTC()
-	failures := 0
+	var st Streak
 	err := store.Tx(ctx, db, func(tx pgx.Tx) error {
 		if failed {
+			// unanswered counts only the attempts that reached the
+			// cluster's agent: one while the agent is offline neither
+			// counts nor resets it.
+			unanswered := 1
+			if o.FailKind == FailAgentOffline {
+				unanswered = 0
+			}
 			if err := tx.QueryRow(ctx, `INSERT INTO queue_collection_state AS s (queue_cluster_id, last_attempt_at, health, failures,
-					failing_since, error_kind, last_error)
-				VALUES ($1, $2, 'down', 1, $2, $3, $4)
+					unanswered, failing_since, error_kind, last_error)
+				VALUES ($1, $2, 'down', 1, $5, $2, $3, $4)
 				ON CONFLICT (queue_cluster_id) DO UPDATE SET last_attempt_at = EXCLUDED.last_attempt_at, health = 'down',
-				  failures = s.failures + 1, failing_since = COALESCE(s.failing_since, EXCLUDED.failing_since),
+				  failures = s.failures + 1, unanswered = s.unanswered + EXCLUDED.unanswered,
+				  failing_since = COALESCE(s.failing_since, EXCLUDED.failing_since),
 				  error_kind = EXCLUDED.error_kind, last_error = EXCLUDED.last_error
-				RETURNING failures`,
-				o.QueueClusterID, at, o.FailKind, clip(o.Err, 500)).Scan(&failures); err != nil {
+				RETURNING failures, unanswered`,
+				o.QueueClusterID, at, o.FailKind, clip(o.Err, 500), unanswered).Scan(&st.Failures, &st.Unanswered); err != nil {
 				return err
 			}
 		} else {
 			if _, err := tx.Exec(ctx, `INSERT INTO queue_collection_state (queue_cluster_id, last_attempt_at, last_success_at, health, failures)
 				VALUES ($1, $2, $2, $3, 0)
 				ON CONFLICT (queue_cluster_id) DO UPDATE SET last_attempt_at = EXCLUDED.last_attempt_at,
-				  last_success_at = EXCLUDED.last_success_at, health = EXCLUDED.health, failures = 0, failing_since = NULL,
-				  error_kind = '', last_error = ''`,
+				  last_success_at = EXCLUDED.last_success_at, health = EXCLUDED.health, failures = 0, unanswered = 0,
+				  failing_since = NULL, error_kind = '', last_error = ''`,
 				o.QueueClusterID, at, string(health)); err != nil {
 				return err
 			}
@@ -96,7 +104,16 @@ func WriteOutcome(ctx context.Context, db *store.DB, o Outcome) (int, error) {
 		}
 		return writeDestinationSamples(ctx, tx, o.QueueClusterID, at, o.Snapshot)
 	})
-	return failures, err
+	return st, err
+}
+
+// Streak is a cluster's run of failed collections: Failures counts every
+// attempt in a row in which no server answered, the agent being offline
+// included; Unanswered only those that reached the agent
+// (queue.collection_failed).
+type Streak struct {
+	Failures   int
+	Unanswered int
 }
 
 func clip(s string, n int) string {
@@ -108,15 +125,17 @@ func clip(s string, n int) string {
 
 // storedSnapshot is queue_snapshots.data.
 type storedSnapshot struct {
-	Cluster      Cluster       `json:"cluster"`
-	Nodes        []Node        `json:"nodes"`
-	Destinations []Destination `json:"destinations"`
-	Readers      []Reader      `json:"readers"`
+	Cluster      Cluster        `json:"cluster"`
+	Nodes        []Node         `json:"nodes"`
+	Destinations []Destination  `json:"destinations"`
+	Readers      []Reader       `json:"readers"`
+	SlowClients  []ClosedClient `json:"slow_clients,omitempty"`
 }
 
 func writeSnapshot(ctx context.Context, tx pgx.Tx, o Outcome, at time.Time) error {
 	s := o.Snapshot
-	data, err := json.Marshal(storedSnapshot{Cluster: s.Cluster, Nodes: s.Nodes, Destinations: s.Destinations, Readers: s.Readers})
+	data, err := json.Marshal(storedSnapshot{Cluster: s.Cluster, Nodes: s.Nodes, Destinations: s.Destinations, Readers: s.Readers,
+		SlowClients: s.SlowClients})
 	if err != nil {
 		return err
 	}

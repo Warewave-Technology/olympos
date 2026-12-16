@@ -255,7 +255,7 @@ func TestConnectionsAPI(t *testing.T) {
 	if all.Total > 10 && len(p.Items) != 10 {
 		t.Fatalf("page size %d", len(p.Items))
 	}
-	for _, bad := range []string{"?sort=password", "?per_page=7", "?state=slow", "?order=up", "?page=0"} {
+	for _, bad := range []string{"?sort=password", "?per_page=7", "?state=closed", "?order=up", "?page=0"} {
 		if code := viewer.Do("GET", r.path("/connections"+bad), nil, nil); code != 422 {
 			t.Fatalf("%s: %d", bad, code)
 		}

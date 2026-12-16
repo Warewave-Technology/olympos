@@ -47,22 +47,30 @@ describe('Queues overview', () => {
 });
 
 describe('A NATS cluster', () => {
-  it('has the seven tabs, the servers, a Needs attention placeholder and the JetStream card', async () => {
+  it('has the seven tabs, the servers, Needs attention and the JetStream card', async () => {
     await renderApp(`/queues/${prod().id}`);
     const tabs = await screen.findByRole('navigation', { name: 'NATS cluster sections' }, T);
     expect(within(tabs).getAllByRole('link').map((a) => a.textContent!.split(' ·')[0])).toEqual(['Overview', 'Streams', 'Consumers', 'Connections', 'Subjects', 'Accounts', 'Alerts']);
+    expect(within(tabs).getByRole('link', { name: 'Alerts · 4' })).toBeTruthy();
     const servers = await screen.findByRole('table', { name: 'Servers' }, T);
     expect(within(servers).getByText('Meta leader')).toBeTruthy();
-    expect(screen.getByText(/Diagnoses are not here yet/)).toBeTruthy();
+    // Needs attention: the mockup's findings, worst first, each linking to what it is about.
+    const attention = screen.getByRole('region', { name: 'Needs attention' });
+    const links = within(attention).getAllByRole('link');
+    expect(links[0].textContent).toBe('ORDERS › orders-worker is stuck on acks');
+    expect(links[0].getAttribute('href')).toContain('consumer=orders-worker');
+    expect(within(attention).getByText(/Looks stuck on acks, not slow on delivery/)).toBeTruthy();
+    expect(within(attention).getByRole('link', { name: '2 slow consumer events for reporting-api (10.20.4.33)' }).getAttribute('href')).toContain('state=slow');
+    expect(within(attention).getByText('nats-2 restarted 21 h ago')).toBeTruthy();
     expect(screen.getByText('3 peers, all current')).toBeTruthy();
     expect(screen.getAllByRole('button', { name: /^Refresh/ })).toHaveLength(1);
     expect(screen.getByRole('combobox', { name: 'Auto refresh' }).textContent).toContain('30 s');
   });
 
-  it('Alerts is a placeholder that says alerts come later, with no button', async () => {
-    await renderApp(`/queues/${prod().id}?tab=alerts`);
-    const empty = await screen.findByText('No alerts here yet', {}, T);
-    expect(within(empty.closest('.state')!).queryAllByRole('button')).toHaveLength(0);
+  it('a cluster with nothing to say says so in Needs attention', async () => {
+    await renderApp(`/queues/${queueFixtures[3].row.id}`);
+    const attention = await screen.findByRole('region', { name: 'Needs attention' }, T);
+    expect(within(attention).getByText(/^Nothing: no consumer is stuck/)).toBeTruthy();
   });
 
   it('a degraded cluster names the server that does not answer', async () => {

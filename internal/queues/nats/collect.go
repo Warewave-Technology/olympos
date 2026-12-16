@@ -344,8 +344,30 @@ func merge(t queues.Target, rs []*podResult, at time.Time) *queues.Snapshot {
 	cd.Consumers = len(s.Readers)
 	cd.Accounts = accounts(rs, cd.SystemAccount, s.Destinations)
 	cd.ClientsTruncated = mergeClients(s, rs)
+	s.SlowClients = slowClients(rs)
 	s.Cluster.Details = raw(cd)
 	return s
+}
+
+// slowClients are the connections each server closed as a slow consumer
+// (reason "Slow Consumer (Pending Bytes)" or "(Write Deadline)"), at most
+// queues.MaxSlowClients per server.
+func slowClients(rs []*podResult) []queues.ClosedClient {
+	var out []queues.ClosedClient
+	for _, r := range rs {
+		n := 0
+		for _, c := range r.closed {
+			reason := clean(c.Reason, 64)
+			if !strings.HasPrefix(reason, "Slow Consumer") || n == queues.MaxSlowClients {
+				continue
+			}
+			n++
+			out = append(out, queues.ClosedClient{Node: r.pod, CID: c.CID, Kind: clean(c.Kind, 32), Name: clean(c.Name, maxName),
+				IP: clean(c.IP, 64), Port: c.Port, Lang: clean(c.Lang, 32), Version: clean(c.Version, 64), Start: utc(c.Start),
+				Stop: utc(c.Stop), Reason: reason, PendingBytes: c.PendingBytes, InMsgs: c.InMsgs, OutMsgs: c.OutMsgs, Subs: c.Subs})
+		}
+	}
+	return out
 }
 
 // node turns one pod's answers into a Node.
