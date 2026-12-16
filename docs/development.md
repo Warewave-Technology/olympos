@@ -115,6 +115,9 @@ line's `.0` tag. v0.7.1 and v0.7.2 were tagged on `release/v0.7.x` while v0.8 wa
 - **CHANGELOG:**
   - Each branch's `CHANGELOG.md` gets the patch release's section.
   - `main`'s gets it too, so the history is complete there.
+- **GitHub's Latest release** is the highest final version, whichever was published last: `release.yml` marks a
+  patch release of an older line `--latest=false` (`scripts/release-latest.sh`). v0.7.3, published after v0.8.1,
+  had been marked Latest by date and was moved back by hand.
 - **The rule below applies per line:** a patch release's RC must contain the security-model commits since that
   line's previous final release.
 
