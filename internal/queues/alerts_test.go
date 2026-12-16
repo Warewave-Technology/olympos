@@ -132,7 +132,7 @@ func TestAlertStuckOnAcks(t *testing.T) {
 	ev := outbox(t, db, "queue.consumer_stuck")
 	if len(ev) != 1 || !strings.HasPrefix(ev[0].title, "ORDERS › audit is stuck on acks · NATS bus on lab") ||
 		!strings.HasPrefix(ev[0].key, "queue.consumer_stuck:") || !strings.Contains(ev[0].fields["found"], "ack pending 20/20") ||
-		ev[0].fields["cluster"] != "lab" || ev[0].fields["nats"] != "bus" {
+		ev[0].fields["cluster"] != "lab" || ev[0].fields["NATS cluster"] != "bus" {
 		t.Fatalf("message: %+v", ev)
 	}
 	for _, f := range ev[0].fields {

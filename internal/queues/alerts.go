@@ -458,7 +458,7 @@ func objectsWord(alert string, n int) string {
 func (c clusterInfo) where() string { return "NATS " + c.name + " on " + c.cluster }
 
 func (c clusterInfo) fields() map[string]string {
-	return map[string]string{"cluster": c.cluster, "nats": c.name, "namespace": c.namespace}
+	return map[string]string{"cluster": c.cluster, "NATS cluster": c.name, "namespace": c.namespace}
 }
 
 func openEvent(d AlertDef, c clusterInfo, items []alertItem, ch *uuid.UUID) notify.Event {
