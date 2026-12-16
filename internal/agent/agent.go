@@ -61,6 +61,7 @@ type Agent struct {
 	client  pb.AgentGatewayClient
 
 	tunnels   atomic.Int32
+	monitors  atomic.Int32 // open queue monitor tunnels (also in tunnels)
 	connected atomic.Bool
 
 	// life is the agent's lifetime context: work that outlives a control
@@ -74,6 +75,8 @@ type Agent struct {
 	// maps containers with their pods.
 	shared  *kubeInformers
 	runtime *runtimeCollector
+	// queues discovers NATS workloads and resolves monitor tunnels (SPEC §21).
+	queues *queueDiscovery
 }
 
 // New builds an agent from in-cluster config.
@@ -216,6 +219,13 @@ func (a *Agent) session(ctx context.Context) error {
 
 	go a.renewLoop(ctx, client)
 	go a.disc.publish(ctx)
+	if a.queues != nil {
+		go func() {
+			if err := a.queues.run(ctx, a.send); err != nil && ctx.Err() == nil {
+				a.log.Error("queue discovery stopped", "err", err)
+			}
+		}()
+	}
 	for _, r := range a.Reporters {
 		go func(r Reporter) {
 			if err := r.Run(ctx, func(rep *pb.ResourceReport) {
@@ -238,6 +248,8 @@ func (a *Agent) session(ctx context.Context) error {
 			go a.openTunnel(ctx, v.OpenTunnel)
 		case *pb.ServerMessage_OpenApiProxy:
 			go a.openAPIProxy(ctx, v.OpenApiProxy)
+		case *pb.ServerMessage_OpenQueueMonitor:
+			go a.openQueueMonitor(ctx, v.OpenQueueMonitor)
 		case *pb.ServerMessage_RunBench:
 			// Not the session context: the Job keeps running through a
 			// disconnect and its results are re-sent afterwards.

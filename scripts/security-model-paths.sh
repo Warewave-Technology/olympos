@@ -78,6 +78,7 @@ paths=(
   cmd/olympos-runner
   internal/gateway/runner.go
   internal/gateway/runner_tunnel.go
+  internal/queues/discovery.go
   deploy/runner
   deploy/bicep/keyvault.bicep
 )

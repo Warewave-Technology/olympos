@@ -153,6 +153,13 @@ func fakeAgent(t *testing.T, ctx context.Context, c pb.AgentGatewayClient, clust
 				return
 			}
 			ot := m.GetOpenTunnel()
+			if qm := m.GetOpenQueueMonitor(); qm != nil {
+				// A queue monitor: known queue and pod only, echoed like a target.
+				ot = &pb.OpenTunnel{TunnelId: qm.TunnelId}
+				if qm.QueueId+"/"+qm.Pod == "known-queue/nats-0" {
+					ot.TargetId = knownTarget
+				}
+			}
 			if ot == nil {
 				continue
 			}
@@ -544,5 +551,110 @@ func TestStopDoesNotRunDisconnectedHook(t *testing.T) {
 	case got := <-disconnected:
 		t.Fatalf("Disconnected ran for %s during a stop", got)
 	case <-time.After(300 * time.Millisecond):
+	}
+}
+
+// DialQueueMonitor names a workload and a pod, never an address; the agent
+// refuses what it does not know, and at most 2 monitor tunnels are open to
+// a cluster at once, each also counted against the tunnel limit.
+func TestDialQueueMonitor(t *testing.T) {
+	e := start(t)
+	id, token := e.newCluster(t)
+	cert, _, err := enroll(t, e.dial(t, nil), token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	fakeAgent(t, ctx, e.dial(t, cert), id.String(), "known-target")
+	waitConnected(t, e.gw, id)
+
+	var conns []gateway.Conn
+	for i := 0; i < 2; i++ {
+		c, err := e.gw.DialQueueMonitor(ctx, id, "known-queue", "nats-0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		conns = append(conns, c)
+	}
+	msg := []byte("GET /varz HTTP/1.1\r\n\r\n")
+	if _, err := conns[0].Write(msg); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, len(msg))
+	_ = conns[0].SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := io.ReadFull(conns[0], buf); err != nil || string(buf) != string(msg) {
+		t.Fatalf("echo: %q %v", buf, err)
+	}
+	if _, err := e.gw.DialQueueMonitor(ctx, id, "known-queue", "nats-0"); !errors.Is(err, gateway.ErrTooManyQueueMonitors) {
+		t.Fatalf("third monitor: %v", err)
+	}
+	// Other tunnels still open while monitors are at their limit (4 in all).
+	other, err := e.gw.Dial(ctx, id, "known-target", gateway.DialOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	conns[1].Close()
+	var again gateway.Conn
+	for i := 0; i < 100 && again == nil; i++ {
+		again, err = e.gw.DialQueueMonitor(ctx, id, "known-queue", "nats-0")
+		if err != nil {
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	if again == nil {
+		t.Fatalf("a closed monitor tunnel did not free its slot: %v", err)
+	}
+	again.Close()
+	conns[0].Close()
+
+	for _, x := range [][2]string{{"unknown-queue", "nats-0"}, {"known-queue", "other-pod"}, {"", ""}} {
+		_, err := e.gw.DialQueueMonitor(ctx, id, x[0], x[1])
+		for i := 0; i < 100 && errors.Is(err, gateway.ErrTooManyQueueMonitors); i++ { // closed tunnels end asynchronously
+			time.Sleep(20 * time.Millisecond)
+			_, err = e.gw.DialQueueMonitor(ctx, id, x[0], x[1])
+		}
+		if !errors.Is(err, gateway.ErrTunnelRejected) {
+			t.Fatalf("%v: %v", x, err)
+		}
+	}
+	if _, err := e.gw.DialQueueMonitor(ctx, uuid.New(), "known-queue", "nats-0"); !errors.Is(err, gateway.ErrAgentOffline) {
+		t.Fatalf("offline: %v", err)
+	}
+}
+
+// The queue reports reach their hooks.
+func TestQueueReportHooks(t *testing.T) {
+	e := start(t)
+	got := make(chan string, 4)
+	e.gw.Hooks.QueueWorkloads = func(_ context.Context, _ uuid.UUID, w *pb.QueueWorkloads) error {
+		got <- "workloads:" + w.Workloads[0].Name
+		return nil
+	}
+	e.gw.Hooks.PodAddresses = func(_ context.Context, _ uuid.UUID, a *pb.PodAddresses) error {
+		got <- "addresses:" + a.Addresses[0].Ip
+		return nil
+	}
+	id, token := e.newCluster(t)
+	cert, _, err := enroll(t, e.dial(t, nil), token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ctl := fakeAgent(t, ctx, e.dial(t, cert), id.String(), "")
+	waitConnected(t, e.gw, id)
+	_ = ctl.Send(&pb.AgentMessage{Msg: &pb.AgentMessage_QueueWorkloads{QueueWorkloads: &pb.QueueWorkloads{Workloads: []*pb.QueueWorkload{{Name: "nats"}}}}})
+	_ = ctl.Send(&pb.AgentMessage{Msg: &pb.AgentMessage_PodAddresses{PodAddresses: &pb.PodAddresses{Addresses: []*pb.PodAddress{{Ip: "10.0.0.1"}}}}})
+	for _, want := range []string{"workloads:nats", "addresses:10.0.0.1"} {
+		select {
+		case g := <-got:
+			if g != want {
+				t.Fatalf("got %s, want %s", g, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no %s", want)
+		}
 	}
 }

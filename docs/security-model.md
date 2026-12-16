@@ -1079,18 +1079,28 @@ exception.
   pods. The server never sends a host, an address or a port. Candidates (workloads that look like NATS
   but carry no annotation) are never read.
 - **What the agent checks before it dials:** the `queue_id` is in its own set of annotated workloads; the
-  pod is in its informer cache and is owned by that workload (through its ReplicaSet for a Deployment);
-  the pod has an IP; the address is not loopback, link-local, unspecified or multicast; and the port is
-  the workload's `olympos.io/queue-monitor-port` (default 8222), which may never be 4222, 6222 or 7422, even
-  when the annotation names one. Anything else ends in `TunnelRejected` and nothing is dialled.
+  pod is in its informer cache and is owned by that workload: its controller is the StatefulSet, or a
+  cached ReplicaSet whose controller is the Deployment, each matched by name **and UID** (a pod that only
+  claims the workload in its owner reference, with another UID, is refused); the pod is not on the host
+  network (its IP would be the node's); the pod has an IP; the address is not loopback, link-local,
+  unspecified or multicast; and the port is the workload's `olympos.io/queue-monitor-port` (default 8222),
+  which may never be 4222, 6222 or 7422, even when the annotation names one. Anything else ends in
+  `TunnelRejected` and nothing is dialled. The checks run again on **every request** in the tunnel, so a pod
+  that is deleted, loses its owner or changes its IP mid-tunnel is refused from then on, and the HTTP client
+  checks the address and port once more when it connects.
 - **How it reads:** the agent terminates HTTP/1.1 on the tunnel, as it does for the API proxy, and sends
-  each allowed request to `http://<pod IP>:<port>` with a client of its own. It follows no redirect, adds
-  no header of the caller's, and sends no body. A monitor tunnel counts against the agent's limit of
-  concurrent tunnels (16 by default), and the collector keeps at most 2 open per cluster at once.
+  each allowed request to `http://<pod IP>:<port>` with a client of its own: no proxy, no TLS, an IP literal
+  only. It follows no redirect, passes on no header of the caller's, and sends no body. The query it sends
+  is rebuilt from the checked values, never copied. A monitor tunnel counts against the agent's limit of
+  concurrent tunnels (16 by default); the agent keeps at most 2 monitor tunnels open at once and refuses a
+  third, and the server opens at most 2 per cluster (`Gateway.DialQueueMonitor`).
 - **Size and time:** a response body larger than **8 MiB** is cut off and answered with an error, never
   passed on in part. Each request has **10 s** (3 s to connect). The tunnel's idle timeout is the agent's
   usual one. The response's status and body go back as they are (`/healthz` answers 503 when a server is
-  unhealthy), with `Content-Type` `application/json` only. A server configured with `http_base_path` or an
+  unhealthy), with no header of the pod's: `Content-Type` is `application/json` when NATS said JSON and
+  `text/plain` otherwise (NATS's 400 answers are plain text, such as `filtered response: not leader`). An
+  answer the agent makes itself, a refusal (403) or a failure (502), carries `X-Olympos-Queue-Monitor:
+  refused` or `failed`, so it is never mistaken for NATS's. A server configured with `http_base_path` or an
   HTTPS-only monitoring port is not supported in v0.9: its reads fail and say so.
 
 ### The allowlist
@@ -1119,14 +1129,22 @@ on paths; this filter names what is allowed instead, and refuses everything else
   | `/jsz` | `acc`, `accounts`, `streams`, `consumers`, `config`, `offset`, `limit` (at most 1024), `leader-only`, `stream-leader-only` |
   | `/healthz` | `js-enabled-only`, `js-server-only` |
 
-  Booleans are `true`, `false`, `1` or `0`. Numbers are decimal, at most 7 digits. Names (`acc`,
+  Each name and value is percent-decoded once before it is checked. Booleans are `true`, `false`, `1` or `0`. Numbers are decimal, at most 7 digits. Names (`acc`,
   `gw_name`, `acc_name`) are 1–255 printable ASCII characters without spaces, `*` or `>`. `test` is a
   subject of dot-separated tokens with no wildcard and no empty token, at most 255 characters.
 - **Never, on any path:** `auth` (connection usernames, JWTs, tags and peer certificates), `callback` (it
   turns the answer into JSONP), `user` (a filter by username, which would let anyone test usernames) and
-  `mqtt_client`.
-- **Tests (Q1):** allowlist tables for every path and parameter, and `FuzzQueueMonitor` over paths, encodings,
-  methods, headers, parameters and ports, like `FuzzAPIProxy`.
+  `mqtt_client`, in any letter case.
+- **Tests (Q1):** allowlist tables for every path and parameter (`internal/agent/queue_monitor_test.go`, which also
+  checks this table against the code), `FuzzQueueMonitor` over request lines, encodings, methods, headers,
+  parameters and annotated ports, like `FuzzAPIProxy`, and `TestQueueMonitorAllowlist`: whatever workload and
+  pod the server names, only a pod of a workload the agent found annotated resolves, like `TestTunnelAllowlist`.
+
+**What the agent keeps in memory for this.** The informer transforms drop everything Queues does not need
+before an object enters the cache: of a Deployment or StatefulSet, the name, UID, replicas, container names,
+images and ports, and only the annotations `olympos.io/queue`, `olympos.io/queue-monitor-port` and
+`olympos.io/queue-name`; of a pod, besides what the other reporters keep, its IP, host-network flag, start
+time and `Ready` condition. No environment, volume, Secret reference or other annotation is cached.
 
 ### What is stored, and what never is
 
@@ -1152,9 +1170,11 @@ gateway and leafnode URLs appear as `host:port` only.
 
 To show which pod a client connection comes from, the agent sends `PodAddresses`: each pod IP with the
 pod's namespace and name and its owner workload's kind and name. Nothing else about the pod (no labels,
-annotations, images, environment or node). It is a full replacement, sent **only while the cluster has at
+annotations, images, environment or node). Pods on the host network, pods that ended and loopback or
+link-local addresses are left out; when two pods hold one IP, a running one wins. It is a full replacement, sent **only while the cluster has at
 least one workload annotated `olympos.io/queue: nats`**; when the last annotation goes, the agent sends an
-empty index and the server deletes what it held. It is used only to label connections on the Queues pages,
+empty index and the server deletes what it held. The server also drops an index from a cluster where it holds
+no annotated workload. It is used only to label connections on the Queues pages,
 for people who may read that cluster.
 
 ### Who can read it

@@ -2273,3 +2273,26 @@ export interface RestoreTestImages {
   line: string;
   images: { image: string; label: string; default: boolean }[];
 }
+
+/** Settings › Queues (v0.9, SPEC §21): a NATS workload an agent found. */
+export interface QueueWorkload {
+  cluster_id: string;
+  cluster_name: string;
+  namespace: string;
+  kind: 'StatefulSet' | 'Deployment';
+  name: string;
+  /** monitored: annotated olympos.io/queue: nats; not_monitored: a candidate (image nats and a monitor port), never read. */
+  status: 'monitored' | 'not_monitored';
+  image: string;
+  replicas: number;
+  monitor_port: number;
+  display_name: string;
+  queue_cluster_id: string | null;
+  pods: number;
+  pods_ready: number;
+  /** Why nothing is read from a monitored workload (a refused or invalid port). */
+  problem?: string;
+  /** The annotation to add, for a workload that is not monitored. */
+  annotation?: string;
+  updated_at: string;
+}

@@ -306,6 +306,8 @@ type AgentMessage struct {
 	//	*AgentMessage_RuntimeEvents
 	//	*AgentMessage_SensorStatus
 	//	*AgentMessage_BaselineDelta
+	//	*AgentMessage_QueueWorkloads
+	//	*AgentMessage_PodAddresses
 	Msg           isAgentMessage_Msg `protobuf_oneof:"msg"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -474,6 +476,24 @@ func (x *AgentMessage) GetBaselineDelta() *BaselineDelta {
 	return nil
 }
 
+func (x *AgentMessage) GetQueueWorkloads() *QueueWorkloads {
+	if x != nil {
+		if x, ok := x.Msg.(*AgentMessage_QueueWorkloads); ok {
+			return x.QueueWorkloads
+		}
+	}
+	return nil
+}
+
+func (x *AgentMessage) GetPodAddresses() *PodAddresses {
+	if x != nil {
+		if x, ok := x.Msg.(*AgentMessage_PodAddresses); ok {
+			return x.PodAddresses
+		}
+	}
+	return nil
+}
+
 type isAgentMessage_Msg interface {
 	isAgentMessage_Msg()
 }
@@ -535,6 +555,15 @@ type AgentMessage_BaselineDelta struct {
 	BaselineDelta *BaselineDelta `protobuf:"bytes,22,opt,name=baseline_delta,json=baselineDelta,proto3,oneof"`
 }
 
+type AgentMessage_QueueWorkloads struct {
+	// Queues (SPEC §21, docs/design/queues-nats.md).
+	QueueWorkloads *QueueWorkloads `protobuf:"bytes,30,opt,name=queue_workloads,json=queueWorkloads,proto3,oneof"`
+}
+
+type AgentMessage_PodAddresses struct {
+	PodAddresses *PodAddresses `protobuf:"bytes,31,opt,name=pod_addresses,json=podAddresses,proto3,oneof"`
+}
+
 func (*AgentMessage_Hello) isAgentMessage_Msg() {}
 
 func (*AgentMessage_Inventory) isAgentMessage_Msg() {}
@@ -563,6 +592,10 @@ func (*AgentMessage_SensorStatus) isAgentMessage_Msg() {}
 
 func (*AgentMessage_BaselineDelta) isAgentMessage_Msg() {}
 
+func (*AgentMessage_QueueWorkloads) isAgentMessage_Msg() {}
+
+func (*AgentMessage_PodAddresses) isAgentMessage_Msg() {}
+
 type ServerMessage struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Types that are valid to be assigned to Msg:
@@ -572,6 +605,7 @@ type ServerMessage struct {
 	//	*ServerMessage_RunBench
 	//	*ServerMessage_Resync
 	//	*ServerMessage_Ping
+	//	*ServerMessage_OpenQueueMonitor
 	Msg           isServerMessage_Msg `protobuf_oneof:"msg"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -659,6 +693,15 @@ func (x *ServerMessage) GetPing() *Ping {
 	return nil
 }
 
+func (x *ServerMessage) GetOpenQueueMonitor() *OpenQueueMonitor {
+	if x != nil {
+		if x, ok := x.Msg.(*ServerMessage_OpenQueueMonitor); ok {
+			return x.OpenQueueMonitor
+		}
+	}
+	return nil
+}
+
 type isServerMessage_Msg interface {
 	isServerMessage_Msg()
 }
@@ -683,6 +726,10 @@ type ServerMessage_Ping struct {
 	Ping *Ping `protobuf:"bytes,5,opt,name=ping,proto3,oneof"`
 }
 
+type ServerMessage_OpenQueueMonitor struct {
+	OpenQueueMonitor *OpenQueueMonitor `protobuf:"bytes,6,opt,name=open_queue_monitor,json=openQueueMonitor,proto3,oneof"`
+}
+
 func (*ServerMessage_OpenTunnel) isServerMessage_Msg() {}
 
 func (*ServerMessage_OpenApiProxy) isServerMessage_Msg() {}
@@ -692,6 +739,8 @@ func (*ServerMessage_RunBench) isServerMessage_Msg() {}
 func (*ServerMessage_Resync) isServerMessage_Msg() {}
 
 func (*ServerMessage_Ping) isServerMessage_Msg() {}
+
+func (*ServerMessage_OpenQueueMonitor) isServerMessage_Msg() {}
 
 type Hello struct {
 	state            protoimpl.MessageState `protogen:"open.v1"`
@@ -2661,6 +2710,71 @@ func (x *OpenAPIProxy) GetTunnelId() string {
 	return ""
 }
 
+// OpenQueueMonitor opens a read-only HTTP tunnel to one pod of a NATS
+// workload the agent itself found annotated olympos.io/queue: nats (SPEC
+// §21.3). The server names the workload and the pod, never an address or a
+// port; the agent resolves the pod's IP from its own cache and forwards only
+// GET on the allowlisted monitoring paths (docs/security-model.md).
+type OpenQueueMonitor struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TunnelId      string                 `protobuf:"bytes,1,opt,name=tunnel_id,json=tunnelId,proto3" json:"tunnel_id,omitempty"`
+	QueueId       string                 `protobuf:"bytes,2,opt,name=queue_id,json=queueId,proto3" json:"queue_id,omitempty"` // QueueWorkload.queue_id
+	Pod           string                 `protobuf:"bytes,3,opt,name=pod,proto3" json:"pod,omitempty"`                        // a pod name of that workload
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *OpenQueueMonitor) Reset() {
+	*x = OpenQueueMonitor{}
+	mi := &file_olympos_v1_gateway_proto_msgTypes[31]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OpenQueueMonitor) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OpenQueueMonitor) ProtoMessage() {}
+
+func (x *OpenQueueMonitor) ProtoReflect() protoreflect.Message {
+	mi := &file_olympos_v1_gateway_proto_msgTypes[31]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use OpenQueueMonitor.ProtoReflect.Descriptor instead.
+func (*OpenQueueMonitor) Descriptor() ([]byte, []int) {
+	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{31}
+}
+
+func (x *OpenQueueMonitor) GetTunnelId() string {
+	if x != nil {
+		return x.TunnelId
+	}
+	return ""
+}
+
+func (x *OpenQueueMonitor) GetQueueId() string {
+	if x != nil {
+		return x.QueueId
+	}
+	return ""
+}
+
+func (x *OpenQueueMonitor) GetPod() string {
+	if x != nil {
+		return x.Pod
+	}
+	return ""
+}
+
 type TunnelAccepted struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	TunnelId      string                 `protobuf:"bytes,1,opt,name=tunnel_id,json=tunnelId,proto3" json:"tunnel_id,omitempty"`
@@ -2670,7 +2784,7 @@ type TunnelAccepted struct {
 
 func (x *TunnelAccepted) Reset() {
 	*x = TunnelAccepted{}
-	mi := &file_olympos_v1_gateway_proto_msgTypes[31]
+	mi := &file_olympos_v1_gateway_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2682,7 +2796,7 @@ func (x *TunnelAccepted) String() string {
 func (*TunnelAccepted) ProtoMessage() {}
 
 func (x *TunnelAccepted) ProtoReflect() protoreflect.Message {
-	mi := &file_olympos_v1_gateway_proto_msgTypes[31]
+	mi := &file_olympos_v1_gateway_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2695,7 +2809,7 @@ func (x *TunnelAccepted) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TunnelAccepted.ProtoReflect.Descriptor instead.
 func (*TunnelAccepted) Descriptor() ([]byte, []int) {
-	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{31}
+	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *TunnelAccepted) GetTunnelId() string {
@@ -2715,7 +2829,7 @@ type TunnelRejected struct {
 
 func (x *TunnelRejected) Reset() {
 	*x = TunnelRejected{}
-	mi := &file_olympos_v1_gateway_proto_msgTypes[32]
+	mi := &file_olympos_v1_gateway_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2727,7 +2841,7 @@ func (x *TunnelRejected) String() string {
 func (*TunnelRejected) ProtoMessage() {}
 
 func (x *TunnelRejected) ProtoReflect() protoreflect.Message {
-	mi := &file_olympos_v1_gateway_proto_msgTypes[32]
+	mi := &file_olympos_v1_gateway_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2740,7 +2854,7 @@ func (x *TunnelRejected) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TunnelRejected.ProtoReflect.Descriptor instead.
 func (*TunnelRejected) Descriptor() ([]byte, []int) {
-	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{32}
+	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *TunnelRejected) GetTunnelId() string {
@@ -2768,7 +2882,7 @@ type TunnelFrame struct {
 
 func (x *TunnelFrame) Reset() {
 	*x = TunnelFrame{}
-	mi := &file_olympos_v1_gateway_proto_msgTypes[33]
+	mi := &file_olympos_v1_gateway_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2780,7 +2894,7 @@ func (x *TunnelFrame) String() string {
 func (*TunnelFrame) ProtoMessage() {}
 
 func (x *TunnelFrame) ProtoReflect() protoreflect.Message {
-	mi := &file_olympos_v1_gateway_proto_msgTypes[33]
+	mi := &file_olympos_v1_gateway_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2793,7 +2907,7 @@ func (x *TunnelFrame) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TunnelFrame.ProtoReflect.Descriptor instead.
 func (*TunnelFrame) Descriptor() ([]byte, []int) {
-	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{33}
+	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *TunnelFrame) GetTunnelId() string {
@@ -2828,7 +2942,7 @@ type RunBench struct {
 
 func (x *RunBench) Reset() {
 	*x = RunBench{}
-	mi := &file_olympos_v1_gateway_proto_msgTypes[34]
+	mi := &file_olympos_v1_gateway_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2840,7 +2954,7 @@ func (x *RunBench) String() string {
 func (*RunBench) ProtoMessage() {}
 
 func (x *RunBench) ProtoReflect() protoreflect.Message {
-	mi := &file_olympos_v1_gateway_proto_msgTypes[34]
+	mi := &file_olympos_v1_gateway_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2853,7 +2967,7 @@ func (x *RunBench) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunBench.ProtoReflect.Descriptor instead.
 func (*RunBench) Descriptor() ([]byte, []int) {
-	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{34}
+	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *RunBench) GetRunId() string {
@@ -2889,7 +3003,7 @@ type BenchStatus struct {
 
 func (x *BenchStatus) Reset() {
 	*x = BenchStatus{}
-	mi := &file_olympos_v1_gateway_proto_msgTypes[35]
+	mi := &file_olympos_v1_gateway_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2901,7 +3015,7 @@ func (x *BenchStatus) String() string {
 func (*BenchStatus) ProtoMessage() {}
 
 func (x *BenchStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_olympos_v1_gateway_proto_msgTypes[35]
+	mi := &file_olympos_v1_gateway_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2914,7 +3028,7 @@ func (x *BenchStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BenchStatus.ProtoReflect.Descriptor instead.
 func (*BenchStatus) Descriptor() ([]byte, []int) {
-	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{35}
+	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *BenchStatus) GetRunId() string {
@@ -2961,7 +3075,7 @@ type BenchResultChunk struct {
 
 func (x *BenchResultChunk) Reset() {
 	*x = BenchResultChunk{}
-	mi := &file_olympos_v1_gateway_proto_msgTypes[36]
+	mi := &file_olympos_v1_gateway_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2973,7 +3087,7 @@ func (x *BenchResultChunk) String() string {
 func (*BenchResultChunk) ProtoMessage() {}
 
 func (x *BenchResultChunk) ProtoReflect() protoreflect.Message {
-	mi := &file_olympos_v1_gateway_proto_msgTypes[36]
+	mi := &file_olympos_v1_gateway_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2986,7 +3100,7 @@ func (x *BenchResultChunk) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BenchResultChunk.ProtoReflect.Descriptor instead.
 func (*BenchResultChunk) Descriptor() ([]byte, []int) {
-	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{36}
+	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *BenchResultChunk) GetRunId() string {
@@ -3040,7 +3154,7 @@ type RuntimeProcess struct {
 
 func (x *RuntimeProcess) Reset() {
 	*x = RuntimeProcess{}
-	mi := &file_olympos_v1_gateway_proto_msgTypes[37]
+	mi := &file_olympos_v1_gateway_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3052,7 +3166,7 @@ func (x *RuntimeProcess) String() string {
 func (*RuntimeProcess) ProtoMessage() {}
 
 func (x *RuntimeProcess) ProtoReflect() protoreflect.Message {
-	mi := &file_olympos_v1_gateway_proto_msgTypes[37]
+	mi := &file_olympos_v1_gateway_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3065,7 +3179,7 @@ func (x *RuntimeProcess) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RuntimeProcess.ProtoReflect.Descriptor instead.
 func (*RuntimeProcess) Descriptor() ([]byte, []int) {
-	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{37}
+	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *RuntimeProcess) GetExePath() string {
@@ -3137,7 +3251,7 @@ type RuntimeAncestor struct {
 
 func (x *RuntimeAncestor) Reset() {
 	*x = RuntimeAncestor{}
-	mi := &file_olympos_v1_gateway_proto_msgTypes[38]
+	mi := &file_olympos_v1_gateway_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3149,7 +3263,7 @@ func (x *RuntimeAncestor) String() string {
 func (*RuntimeAncestor) ProtoMessage() {}
 
 func (x *RuntimeAncestor) ProtoReflect() protoreflect.Message {
-	mi := &file_olympos_v1_gateway_proto_msgTypes[38]
+	mi := &file_olympos_v1_gateway_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3162,7 +3276,7 @@ func (x *RuntimeAncestor) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RuntimeAncestor.ProtoReflect.Descriptor instead.
 func (*RuntimeAncestor) Descriptor() ([]byte, []int) {
-	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{38}
+	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *RuntimeAncestor) GetName() string {
@@ -3216,7 +3330,7 @@ type RuntimeEvent struct {
 
 func (x *RuntimeEvent) Reset() {
 	*x = RuntimeEvent{}
-	mi := &file_olympos_v1_gateway_proto_msgTypes[39]
+	mi := &file_olympos_v1_gateway_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3228,7 +3342,7 @@ func (x *RuntimeEvent) String() string {
 func (*RuntimeEvent) ProtoMessage() {}
 
 func (x *RuntimeEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_olympos_v1_gateway_proto_msgTypes[39]
+	mi := &file_olympos_v1_gateway_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3241,7 +3355,7 @@ func (x *RuntimeEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RuntimeEvent.ProtoReflect.Descriptor instead.
 func (*RuntimeEvent) Descriptor() ([]byte, []int) {
-	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{39}
+	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *RuntimeEvent) GetEventId() string {
@@ -3372,7 +3486,7 @@ type RuntimeCounters struct {
 
 func (x *RuntimeCounters) Reset() {
 	*x = RuntimeCounters{}
-	mi := &file_olympos_v1_gateway_proto_msgTypes[40]
+	mi := &file_olympos_v1_gateway_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3384,7 +3498,7 @@ func (x *RuntimeCounters) String() string {
 func (*RuntimeCounters) ProtoMessage() {}
 
 func (x *RuntimeCounters) ProtoReflect() protoreflect.Message {
-	mi := &file_olympos_v1_gateway_proto_msgTypes[40]
+	mi := &file_olympos_v1_gateway_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3397,7 +3511,7 @@ func (x *RuntimeCounters) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RuntimeCounters.ProtoReflect.Descriptor instead.
 func (*RuntimeCounters) Descriptor() ([]byte, []int) {
-	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{40}
+	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *RuntimeCounters) GetSent() uint64 {
@@ -3463,7 +3577,7 @@ type RuntimeEventBatch struct {
 
 func (x *RuntimeEventBatch) Reset() {
 	*x = RuntimeEventBatch{}
-	mi := &file_olympos_v1_gateway_proto_msgTypes[41]
+	mi := &file_olympos_v1_gateway_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3475,7 +3589,7 @@ func (x *RuntimeEventBatch) String() string {
 func (*RuntimeEventBatch) ProtoMessage() {}
 
 func (x *RuntimeEventBatch) ProtoReflect() protoreflect.Message {
-	mi := &file_olympos_v1_gateway_proto_msgTypes[41]
+	mi := &file_olympos_v1_gateway_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3488,7 +3602,7 @@ func (x *RuntimeEventBatch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RuntimeEventBatch.ProtoReflect.Descriptor instead.
 func (*RuntimeEventBatch) Descriptor() ([]byte, []int) {
-	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{41}
+	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *RuntimeEventBatch) GetGeneration() uint64 {
@@ -3529,7 +3643,7 @@ type RuntimeRuleLayer struct {
 
 func (x *RuntimeRuleLayer) Reset() {
 	*x = RuntimeRuleLayer{}
-	mi := &file_olympos_v1_gateway_proto_msgTypes[42]
+	mi := &file_olympos_v1_gateway_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3541,7 +3655,7 @@ func (x *RuntimeRuleLayer) String() string {
 func (*RuntimeRuleLayer) ProtoMessage() {}
 
 func (x *RuntimeRuleLayer) ProtoReflect() protoreflect.Message {
-	mi := &file_olympos_v1_gateway_proto_msgTypes[42]
+	mi := &file_olympos_v1_gateway_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3554,7 +3668,7 @@ func (x *RuntimeRuleLayer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RuntimeRuleLayer.ProtoReflect.Descriptor instead.
 func (*RuntimeRuleLayer) Descriptor() ([]byte, []int) {
-	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{42}
+	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *RuntimeRuleLayer) GetFile() string {
@@ -3587,7 +3701,7 @@ type SensorStatus struct {
 
 func (x *SensorStatus) Reset() {
 	*x = SensorStatus{}
-	mi := &file_olympos_v1_gateway_proto_msgTypes[43]
+	mi := &file_olympos_v1_gateway_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3599,7 +3713,7 @@ func (x *SensorStatus) String() string {
 func (*SensorStatus) ProtoMessage() {}
 
 func (x *SensorStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_olympos_v1_gateway_proto_msgTypes[43]
+	mi := &file_olympos_v1_gateway_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3612,7 +3726,7 @@ func (x *SensorStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SensorStatus.ProtoReflect.Descriptor instead.
 func (*SensorStatus) Descriptor() ([]byte, []int) {
-	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{43}
+	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *SensorStatus) GetNode() string {
@@ -3674,7 +3788,7 @@ type SensorStatusReport struct {
 
 func (x *SensorStatusReport) Reset() {
 	*x = SensorStatusReport{}
-	mi := &file_olympos_v1_gateway_proto_msgTypes[44]
+	mi := &file_olympos_v1_gateway_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3686,7 +3800,7 @@ func (x *SensorStatusReport) String() string {
 func (*SensorStatusReport) ProtoMessage() {}
 
 func (x *SensorStatusReport) ProtoReflect() protoreflect.Message {
-	mi := &file_olympos_v1_gateway_proto_msgTypes[44]
+	mi := &file_olympos_v1_gateway_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3699,7 +3813,7 @@ func (x *SensorStatusReport) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SensorStatusReport.ProtoReflect.Descriptor instead.
 func (*SensorStatusReport) Descriptor() ([]byte, []int) {
-	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{44}
+	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *SensorStatusReport) GetSensors() []*SensorStatus {
@@ -3734,7 +3848,7 @@ type BaselinePair struct {
 
 func (x *BaselinePair) Reset() {
 	*x = BaselinePair{}
-	mi := &file_olympos_v1_gateway_proto_msgTypes[45]
+	mi := &file_olympos_v1_gateway_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3746,7 +3860,7 @@ func (x *BaselinePair) String() string {
 func (*BaselinePair) ProtoMessage() {}
 
 func (x *BaselinePair) ProtoReflect() protoreflect.Message {
-	mi := &file_olympos_v1_gateway_proto_msgTypes[45]
+	mi := &file_olympos_v1_gateway_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3759,7 +3873,7 @@ func (x *BaselinePair) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BaselinePair.ProtoReflect.Descriptor instead.
 func (*BaselinePair) Descriptor() ([]byte, []int) {
-	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{45}
+	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *BaselinePair) GetNamespace() string {
@@ -3856,7 +3970,7 @@ type BaselineDelta struct {
 
 func (x *BaselineDelta) Reset() {
 	*x = BaselineDelta{}
-	mi := &file_olympos_v1_gateway_proto_msgTypes[46]
+	mi := &file_olympos_v1_gateway_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3868,7 +3982,7 @@ func (x *BaselineDelta) String() string {
 func (*BaselineDelta) ProtoMessage() {}
 
 func (x *BaselineDelta) ProtoReflect() protoreflect.Message {
-	mi := &file_olympos_v1_gateway_proto_msgTypes[46]
+	mi := &file_olympos_v1_gateway_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3881,7 +3995,7 @@ func (x *BaselineDelta) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BaselineDelta.ProtoReflect.Descriptor instead.
 func (*BaselineDelta) Descriptor() ([]byte, []int) {
-	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{46}
+	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *BaselineDelta) GetPairs() []*BaselinePair {
@@ -3906,7 +4020,7 @@ type RequestResync struct {
 
 func (x *RequestResync) Reset() {
 	*x = RequestResync{}
-	mi := &file_olympos_v1_gateway_proto_msgTypes[47]
+	mi := &file_olympos_v1_gateway_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3918,7 +4032,7 @@ func (x *RequestResync) String() string {
 func (*RequestResync) ProtoMessage() {}
 
 func (x *RequestResync) ProtoReflect() protoreflect.Message {
-	mi := &file_olympos_v1_gateway_proto_msgTypes[47]
+	mi := &file_olympos_v1_gateway_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3931,7 +4045,7 @@ func (x *RequestResync) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RequestResync.ProtoReflect.Descriptor instead.
 func (*RequestResync) Descriptor() ([]byte, []int) {
-	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{47}
+	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{48}
 }
 
 type Ping struct {
@@ -3943,7 +4057,7 @@ type Ping struct {
 
 func (x *Ping) Reset() {
 	*x = Ping{}
-	mi := &file_olympos_v1_gateway_proto_msgTypes[48]
+	mi := &file_olympos_v1_gateway_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3955,7 +4069,7 @@ func (x *Ping) String() string {
 func (*Ping) ProtoMessage() {}
 
 func (x *Ping) ProtoReflect() protoreflect.Message {
-	mi := &file_olympos_v1_gateway_proto_msgTypes[48]
+	mi := &file_olympos_v1_gateway_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3968,7 +4082,7 @@ func (x *Ping) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Ping.ProtoReflect.Descriptor instead.
 func (*Ping) Descriptor() ([]byte, []int) {
-	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{48}
+	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *Ping) GetUnixNano() int64 {
@@ -3987,7 +4101,7 @@ type Pong struct {
 
 func (x *Pong) Reset() {
 	*x = Pong{}
-	mi := &file_olympos_v1_gateway_proto_msgTypes[49]
+	mi := &file_olympos_v1_gateway_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3999,7 +4113,7 @@ func (x *Pong) String() string {
 func (*Pong) ProtoMessage() {}
 
 func (x *Pong) ProtoReflect() protoreflect.Message {
-	mi := &file_olympos_v1_gateway_proto_msgTypes[49]
+	mi := &file_olympos_v1_gateway_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4012,7 +4126,7 @@ func (x *Pong) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Pong.ProtoReflect.Descriptor instead.
 func (*Pong) Descriptor() ([]byte, []int) {
-	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{49}
+	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *Pong) GetUnixNano() int64 {
@@ -4020,6 +4134,359 @@ func (x *Pong) GetUnixNano() int64 {
 		return x.UnixNano
 	}
 	return 0
+}
+
+// QueueWorkloads is the full set of NATS workloads in the cluster: those
+// annotated olympos.io/queue: nats (monitored) and candidates (an image
+// named nats and a monitor port, no annotation; never read). It replaces
+// what the server held. No labels, other annotations, environment or
+// addresses.
+type QueueWorkloads struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Workloads     []*QueueWorkload       `protobuf:"bytes,1,rep,name=workloads,proto3" json:"workloads,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *QueueWorkloads) Reset() {
+	*x = QueueWorkloads{}
+	mi := &file_olympos_v1_gateway_proto_msgTypes[51]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *QueueWorkloads) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*QueueWorkloads) ProtoMessage() {}
+
+func (x *QueueWorkloads) ProtoReflect() protoreflect.Message {
+	mi := &file_olympos_v1_gateway_proto_msgTypes[51]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use QueueWorkloads.ProtoReflect.Descriptor instead.
+func (*QueueWorkloads) Descriptor() ([]byte, []int) {
+	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{51}
+}
+
+func (x *QueueWorkloads) GetWorkloads() []*QueueWorkload {
+	if x != nil {
+		return x.Workloads
+	}
+	return nil
+}
+
+type QueueWorkload struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// hex(sha256(cluster_uuid|namespace|kind|name)[:16]); empty for a
+	// candidate.
+	QueueId   string `protobuf:"bytes,1,opt,name=queue_id,json=queueId,proto3" json:"queue_id,omitempty"`
+	Namespace string `protobuf:"bytes,2,opt,name=namespace,proto3" json:"namespace,omitempty"`
+	Kind      string `protobuf:"bytes,3,opt,name=kind,proto3" json:"kind,omitempty"` // StatefulSet | Deployment
+	Name      string `protobuf:"bytes,4,opt,name=name,proto3" json:"name,omitempty"`
+	Replicas  int32  `protobuf:"varint,5,opt,name=replicas,proto3" json:"replicas,omitempty"`
+	Image     string `protobuf:"bytes,6,opt,name=image,proto3" json:"image,omitempty"` // the NATS container's image name and tag, no registry
+	// olympos.io/queue-monitor-port (default 8222); for a candidate the port
+	// named monitor, else 8222. 0 when the annotation is not a port number.
+	MonitorPort   int32       `protobuf:"varint,7,opt,name=monitor_port,json=monitorPort,proto3" json:"monitor_port,omitempty"`
+	DisplayName   string      `protobuf:"bytes,8,opt,name=display_name,json=displayName,proto3" json:"display_name,omitempty"` // olympos.io/queue-name, default the name
+	Annotated     bool        `protobuf:"varint,9,opt,name=annotated,proto3" json:"annotated,omitempty"`
+	Pods          []*QueuePod `protobuf:"bytes,10,rep,name=pods,proto3" json:"pods,omitempty"` // annotated workloads only
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *QueueWorkload) Reset() {
+	*x = QueueWorkload{}
+	mi := &file_olympos_v1_gateway_proto_msgTypes[52]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *QueueWorkload) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*QueueWorkload) ProtoMessage() {}
+
+func (x *QueueWorkload) ProtoReflect() protoreflect.Message {
+	mi := &file_olympos_v1_gateway_proto_msgTypes[52]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use QueueWorkload.ProtoReflect.Descriptor instead.
+func (*QueueWorkload) Descriptor() ([]byte, []int) {
+	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{52}
+}
+
+func (x *QueueWorkload) GetQueueId() string {
+	if x != nil {
+		return x.QueueId
+	}
+	return ""
+}
+
+func (x *QueueWorkload) GetNamespace() string {
+	if x != nil {
+		return x.Namespace
+	}
+	return ""
+}
+
+func (x *QueueWorkload) GetKind() string {
+	if x != nil {
+		return x.Kind
+	}
+	return ""
+}
+
+func (x *QueueWorkload) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *QueueWorkload) GetReplicas() int32 {
+	if x != nil {
+		return x.Replicas
+	}
+	return 0
+}
+
+func (x *QueueWorkload) GetImage() string {
+	if x != nil {
+		return x.Image
+	}
+	return ""
+}
+
+func (x *QueueWorkload) GetMonitorPort() int32 {
+	if x != nil {
+		return x.MonitorPort
+	}
+	return 0
+}
+
+func (x *QueueWorkload) GetDisplayName() string {
+	if x != nil {
+		return x.DisplayName
+	}
+	return ""
+}
+
+func (x *QueueWorkload) GetAnnotated() bool {
+	if x != nil {
+		return x.Annotated
+	}
+	return false
+}
+
+func (x *QueueWorkload) GetPods() []*QueuePod {
+	if x != nil {
+		return x.Pods
+	}
+	return nil
+}
+
+type QueuePod struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Ready         bool                   `protobuf:"varint,2,opt,name=ready,proto3" json:"ready,omitempty"`
+	StartedUnix   int64                  `protobuf:"varint,3,opt,name=started_unix,json=startedUnix,proto3" json:"started_unix,omitempty"` // status.startTime; 0 before the pod started
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *QueuePod) Reset() {
+	*x = QueuePod{}
+	mi := &file_olympos_v1_gateway_proto_msgTypes[53]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *QueuePod) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*QueuePod) ProtoMessage() {}
+
+func (x *QueuePod) ProtoReflect() protoreflect.Message {
+	mi := &file_olympos_v1_gateway_proto_msgTypes[53]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use QueuePod.ProtoReflect.Descriptor instead.
+func (*QueuePod) Descriptor() ([]byte, []int) {
+	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{53}
+}
+
+func (x *QueuePod) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *QueuePod) GetReady() bool {
+	if x != nil {
+		return x.Ready
+	}
+	return false
+}
+
+func (x *QueuePod) GetStartedUnix() int64 {
+	if x != nil {
+		return x.StartedUnix
+	}
+	return 0
+}
+
+// PodAddresses maps pod IPs to pods, to show which pod a NATS client
+// connects from. Full replacement; sent only while the cluster has an
+// annotated NATS workload, empty once it has none. Host-network pods are
+// left out (their IP is the node's).
+type PodAddresses struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Addresses     []*PodAddress          `protobuf:"bytes,1,rep,name=addresses,proto3" json:"addresses,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PodAddresses) Reset() {
+	*x = PodAddresses{}
+	mi := &file_olympos_v1_gateway_proto_msgTypes[54]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PodAddresses) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PodAddresses) ProtoMessage() {}
+
+func (x *PodAddresses) ProtoReflect() protoreflect.Message {
+	mi := &file_olympos_v1_gateway_proto_msgTypes[54]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PodAddresses.ProtoReflect.Descriptor instead.
+func (*PodAddresses) Descriptor() ([]byte, []int) {
+	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{54}
+}
+
+func (x *PodAddresses) GetAddresses() []*PodAddress {
+	if x != nil {
+		return x.Addresses
+	}
+	return nil
+}
+
+type PodAddress struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Ip            string                 `protobuf:"bytes,1,opt,name=ip,proto3" json:"ip,omitempty"`
+	Namespace     string                 `protobuf:"bytes,2,opt,name=namespace,proto3" json:"namespace,omitempty"`
+	Pod           string                 `protobuf:"bytes,3,opt,name=pod,proto3" json:"pod,omitempty"`
+	OwnerKind     string                 `protobuf:"bytes,4,opt,name=owner_kind,json=ownerKind,proto3" json:"owner_kind,omitempty"`
+	OwnerName     string                 `protobuf:"bytes,5,opt,name=owner_name,json=ownerName,proto3" json:"owner_name,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PodAddress) Reset() {
+	*x = PodAddress{}
+	mi := &file_olympos_v1_gateway_proto_msgTypes[55]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PodAddress) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PodAddress) ProtoMessage() {}
+
+func (x *PodAddress) ProtoReflect() protoreflect.Message {
+	mi := &file_olympos_v1_gateway_proto_msgTypes[55]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PodAddress.ProtoReflect.Descriptor instead.
+func (*PodAddress) Descriptor() ([]byte, []int) {
+	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{55}
+}
+
+func (x *PodAddress) GetIp() string {
+	if x != nil {
+		return x.Ip
+	}
+	return ""
+}
+
+func (x *PodAddress) GetNamespace() string {
+	if x != nil {
+		return x.Namespace
+	}
+	return ""
+}
+
+func (x *PodAddress) GetPod() string {
+	if x != nil {
+		return x.Pod
+	}
+	return ""
+}
+
+func (x *PodAddress) GetOwnerKind() string {
+	if x != nil {
+		return x.OwnerKind
+	}
+	return ""
+}
+
+func (x *PodAddress) GetOwnerName() string {
+	if x != nil {
+		return x.OwnerName
+	}
+	return ""
 }
 
 var File_olympos_v1_gateway_proto protoreflect.FileDescriptor
@@ -4041,7 +4508,7 @@ const file_olympos_v1_gateway_proto_rawDesc = "" +
 	"\x10RenewCertRequest\x12\x17\n" +
 	"\acsr_der\x18\x01 \x01(\fR\x06csrDer\".\n" +
 	"\x11RenewCertResponse\x12\x19\n" +
-	"\bcert_der\x18\x01 \x01(\fR\acertDer\"\x85\a\n" +
+	"\bcert_der\x18\x01 \x01(\fR\acertDer\"\x8d\b\n" +
 	"\fAgentMessage\x12)\n" +
 	"\x05hello\x18\x01 \x01(\v2\x11.olympos.v1.HelloH\x00R\x05hello\x12=\n" +
 	"\tinventory\x18\x02 \x01(\v2\x1d.olympos.v1.InventorySnapshotH\x00R\tinventory\x12B\n" +
@@ -4057,15 +4524,18 @@ const file_olympos_v1_gateway_proto_rawDesc = "" +
 	"\x04pong\x18\v \x01(\v2\x10.olympos.v1.PongH\x00R\x04pong\x12F\n" +
 	"\x0eruntime_events\x18\x14 \x01(\v2\x1d.olympos.v1.RuntimeEventBatchH\x00R\rruntimeEvents\x12E\n" +
 	"\rsensor_status\x18\x15 \x01(\v2\x1e.olympos.v1.SensorStatusReportH\x00R\fsensorStatus\x12B\n" +
-	"\x0ebaseline_delta\x18\x16 \x01(\v2\x19.olympos.v1.BaselineDeltaH\x00R\rbaselineDeltaB\x05\n" +
-	"\x03msg\"\xa5\x02\n" +
+	"\x0ebaseline_delta\x18\x16 \x01(\v2\x19.olympos.v1.BaselineDeltaH\x00R\rbaselineDelta\x12E\n" +
+	"\x0fqueue_workloads\x18\x1e \x01(\v2\x1a.olympos.v1.QueueWorkloadsH\x00R\x0equeueWorkloads\x12?\n" +
+	"\rpod_addresses\x18\x1f \x01(\v2\x18.olympos.v1.PodAddressesH\x00R\fpodAddressesB\x05\n" +
+	"\x03msg\"\xf3\x02\n" +
 	"\rServerMessage\x129\n" +
 	"\vopen_tunnel\x18\x01 \x01(\v2\x16.olympos.v1.OpenTunnelH\x00R\n" +
 	"openTunnel\x12@\n" +
 	"\x0eopen_api_proxy\x18\x02 \x01(\v2\x18.olympos.v1.OpenAPIProxyH\x00R\fopenApiProxy\x123\n" +
 	"\trun_bench\x18\x03 \x01(\v2\x14.olympos.v1.RunBenchH\x00R\brunBench\x123\n" +
 	"\x06resync\x18\x04 \x01(\v2\x19.olympos.v1.RequestResyncH\x00R\x06resync\x12&\n" +
-	"\x04ping\x18\x05 \x01(\v2\x10.olympos.v1.PingH\x00R\x04pingB\x05\n" +
+	"\x04ping\x18\x05 \x01(\v2\x10.olympos.v1.PingH\x00R\x04ping\x12L\n" +
+	"\x12open_queue_monitor\x18\x06 \x01(\v2\x1c.olympos.v1.OpenQueueMonitorH\x00R\x10openQueueMonitorB\x05\n" +
 	"\x03msg\"\xb6\x01\n" +
 	"\x05Hello\x12#\n" +
 	"\ragent_version\x18\x01 \x01(\tR\fagentVersion\x12\x1d\n" +
@@ -4251,7 +4721,11 @@ const file_olympos_v1_gateway_proto_rawDesc = "" +
 	"compressed\x18\x03 \x01(\bR\n" +
 	"compressed\"+\n" +
 	"\fOpenAPIProxy\x12\x1b\n" +
-	"\ttunnel_id\x18\x01 \x01(\tR\btunnelId\"-\n" +
+	"\ttunnel_id\x18\x01 \x01(\tR\btunnelId\"\\\n" +
+	"\x10OpenQueueMonitor\x12\x1b\n" +
+	"\ttunnel_id\x18\x01 \x01(\tR\btunnelId\x12\x19\n" +
+	"\bqueue_id\x18\x02 \x01(\tR\aqueueId\x12\x10\n" +
+	"\x03pod\x18\x03 \x01(\tR\x03pod\"-\n" +
 	"\x0eTunnelAccepted\x12\x1b\n" +
 	"\ttunnel_id\x18\x01 \x01(\tR\btunnelId\"E\n" +
 	"\x0eTunnelRejected\x12\x1b\n" +
@@ -4363,7 +4837,36 @@ const file_olympos_v1_gateway_proto_rawDesc = "" +
 	"\x04Ping\x12\x1b\n" +
 	"\tunix_nano\x18\x01 \x01(\x03R\bunixNano\"#\n" +
 	"\x04Pong\x12\x1b\n" +
-	"\tunix_nano\x18\x01 \x01(\x03R\bunixNano*:\n" +
+	"\tunix_nano\x18\x01 \x01(\x03R\bunixNano\"I\n" +
+	"\x0eQueueWorkloads\x127\n" +
+	"\tworkloads\x18\x01 \x03(\v2\x19.olympos.v1.QueueWorkloadR\tworkloads\"\xb0\x02\n" +
+	"\rQueueWorkload\x12\x19\n" +
+	"\bqueue_id\x18\x01 \x01(\tR\aqueueId\x12\x1c\n" +
+	"\tnamespace\x18\x02 \x01(\tR\tnamespace\x12\x12\n" +
+	"\x04kind\x18\x03 \x01(\tR\x04kind\x12\x12\n" +
+	"\x04name\x18\x04 \x01(\tR\x04name\x12\x1a\n" +
+	"\breplicas\x18\x05 \x01(\x05R\breplicas\x12\x14\n" +
+	"\x05image\x18\x06 \x01(\tR\x05image\x12!\n" +
+	"\fmonitor_port\x18\a \x01(\x05R\vmonitorPort\x12!\n" +
+	"\fdisplay_name\x18\b \x01(\tR\vdisplayName\x12\x1c\n" +
+	"\tannotated\x18\t \x01(\bR\tannotated\x12(\n" +
+	"\x04pods\x18\n" +
+	" \x03(\v2\x14.olympos.v1.QueuePodR\x04pods\"W\n" +
+	"\bQueuePod\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x14\n" +
+	"\x05ready\x18\x02 \x01(\bR\x05ready\x12!\n" +
+	"\fstarted_unix\x18\x03 \x01(\x03R\vstartedUnix\"D\n" +
+	"\fPodAddresses\x124\n" +
+	"\taddresses\x18\x01 \x03(\v2\x16.olympos.v1.PodAddressR\taddresses\"\x8a\x01\n" +
+	"\n" +
+	"PodAddress\x12\x0e\n" +
+	"\x02ip\x18\x01 \x01(\tR\x02ip\x12\x1c\n" +
+	"\tnamespace\x18\x02 \x01(\tR\tnamespace\x12\x10\n" +
+	"\x03pod\x18\x03 \x01(\tR\x03pod\x12\x1d\n" +
+	"\n" +
+	"owner_kind\x18\x04 \x01(\tR\townerKind\x12\x1d\n" +
+	"\n" +
+	"owner_name\x18\x05 \x01(\tR\townerName*:\n" +
 	"\n" +
 	"EnrollRole\x12\x15\n" +
 	"\x11ENROLL_ROLE_AGENT\x10\x00\x12\x15\n" +
@@ -4387,7 +4890,7 @@ func file_olympos_v1_gateway_proto_rawDescGZIP() []byte {
 }
 
 var file_olympos_v1_gateway_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_olympos_v1_gateway_proto_msgTypes = make([]protoimpl.MessageInfo, 55)
+var file_olympos_v1_gateway_proto_msgTypes = make([]protoimpl.MessageInfo, 61)
 var file_olympos_v1_gateway_proto_goTypes = []any{
 	(EnrollRole)(0),               // 0: olympos.v1.EnrollRole
 	(*EnrollRequest)(nil),         // 1: olympos.v1.EnrollRequest
@@ -4421,30 +4924,36 @@ var file_olympos_v1_gateway_proto_goTypes = []any{
 	(*ImageReport)(nil),           // 29: olympos.v1.ImageReport
 	(*OpenTunnel)(nil),            // 30: olympos.v1.OpenTunnel
 	(*OpenAPIProxy)(nil),          // 31: olympos.v1.OpenAPIProxy
-	(*TunnelAccepted)(nil),        // 32: olympos.v1.TunnelAccepted
-	(*TunnelRejected)(nil),        // 33: olympos.v1.TunnelRejected
-	(*TunnelFrame)(nil),           // 34: olympos.v1.TunnelFrame
-	(*RunBench)(nil),              // 35: olympos.v1.RunBench
-	(*BenchStatus)(nil),           // 36: olympos.v1.BenchStatus
-	(*BenchResultChunk)(nil),      // 37: olympos.v1.BenchResultChunk
-	(*RuntimeProcess)(nil),        // 38: olympos.v1.RuntimeProcess
-	(*RuntimeAncestor)(nil),       // 39: olympos.v1.RuntimeAncestor
-	(*RuntimeEvent)(nil),          // 40: olympos.v1.RuntimeEvent
-	(*RuntimeCounters)(nil),       // 41: olympos.v1.RuntimeCounters
-	(*RuntimeEventBatch)(nil),     // 42: olympos.v1.RuntimeEventBatch
-	(*RuntimeRuleLayer)(nil),      // 43: olympos.v1.RuntimeRuleLayer
-	(*SensorStatus)(nil),          // 44: olympos.v1.SensorStatus
-	(*SensorStatusReport)(nil),    // 45: olympos.v1.SensorStatusReport
-	(*BaselinePair)(nil),          // 46: olympos.v1.BaselinePair
-	(*BaselineDelta)(nil),         // 47: olympos.v1.BaselineDelta
-	(*RequestResync)(nil),         // 48: olympos.v1.RequestResync
-	(*Ping)(nil),                  // 49: olympos.v1.Ping
-	(*Pong)(nil),                  // 50: olympos.v1.Pong
-	nil,                           // 51: olympos.v1.K8sSecret.LabelsEntry
-	nil,                           // 52: olympos.v1.NamespaceLabels.LabelsEntry
-	nil,                           // 53: olympos.v1.Workload.LabelsEntry
-	nil,                           // 54: olympos.v1.RuntimeEvent.FieldsEntry
-	nil,                           // 55: olympos.v1.RuntimeCounters.DroppedByRuleEntry
+	(*OpenQueueMonitor)(nil),      // 32: olympos.v1.OpenQueueMonitor
+	(*TunnelAccepted)(nil),        // 33: olympos.v1.TunnelAccepted
+	(*TunnelRejected)(nil),        // 34: olympos.v1.TunnelRejected
+	(*TunnelFrame)(nil),           // 35: olympos.v1.TunnelFrame
+	(*RunBench)(nil),              // 36: olympos.v1.RunBench
+	(*BenchStatus)(nil),           // 37: olympos.v1.BenchStatus
+	(*BenchResultChunk)(nil),      // 38: olympos.v1.BenchResultChunk
+	(*RuntimeProcess)(nil),        // 39: olympos.v1.RuntimeProcess
+	(*RuntimeAncestor)(nil),       // 40: olympos.v1.RuntimeAncestor
+	(*RuntimeEvent)(nil),          // 41: olympos.v1.RuntimeEvent
+	(*RuntimeCounters)(nil),       // 42: olympos.v1.RuntimeCounters
+	(*RuntimeEventBatch)(nil),     // 43: olympos.v1.RuntimeEventBatch
+	(*RuntimeRuleLayer)(nil),      // 44: olympos.v1.RuntimeRuleLayer
+	(*SensorStatus)(nil),          // 45: olympos.v1.SensorStatus
+	(*SensorStatusReport)(nil),    // 46: olympos.v1.SensorStatusReport
+	(*BaselinePair)(nil),          // 47: olympos.v1.BaselinePair
+	(*BaselineDelta)(nil),         // 48: olympos.v1.BaselineDelta
+	(*RequestResync)(nil),         // 49: olympos.v1.RequestResync
+	(*Ping)(nil),                  // 50: olympos.v1.Ping
+	(*Pong)(nil),                  // 51: olympos.v1.Pong
+	(*QueueWorkloads)(nil),        // 52: olympos.v1.QueueWorkloads
+	(*QueueWorkload)(nil),         // 53: olympos.v1.QueueWorkload
+	(*QueuePod)(nil),              // 54: olympos.v1.QueuePod
+	(*PodAddresses)(nil),          // 55: olympos.v1.PodAddresses
+	(*PodAddress)(nil),            // 56: olympos.v1.PodAddress
+	nil,                           // 57: olympos.v1.K8sSecret.LabelsEntry
+	nil,                           // 58: olympos.v1.NamespaceLabels.LabelsEntry
+	nil,                           // 59: olympos.v1.Workload.LabelsEntry
+	nil,                           // 60: olympos.v1.RuntimeEvent.FieldsEntry
+	nil,                           // 61: olympos.v1.RuntimeCounters.DroppedByRuleEntry
 }
 var file_olympos_v1_gateway_proto_depIdxs = []int32{
 	0,  // 0: olympos.v1.EnrollRequest.role:type_name -> olympos.v1.EnrollRole
@@ -4454,63 +4963,69 @@ var file_olympos_v1_gateway_proto_depIdxs = []int32{
 	13, // 4: olympos.v1.AgentMessage.target_upsert:type_name -> olympos.v1.TargetUpsert
 	14, // 5: olympos.v1.AgentMessage.target_delete:type_name -> olympos.v1.TargetDelete
 	15, // 6: olympos.v1.AgentMessage.report:type_name -> olympos.v1.ResourceReport
-	32, // 7: olympos.v1.AgentMessage.tunnel_accepted:type_name -> olympos.v1.TunnelAccepted
-	33, // 8: olympos.v1.AgentMessage.tunnel_rejected:type_name -> olympos.v1.TunnelRejected
-	36, // 9: olympos.v1.AgentMessage.bench_status:type_name -> olympos.v1.BenchStatus
-	37, // 10: olympos.v1.AgentMessage.bench_result:type_name -> olympos.v1.BenchResultChunk
-	50, // 11: olympos.v1.AgentMessage.pong:type_name -> olympos.v1.Pong
-	42, // 12: olympos.v1.AgentMessage.runtime_events:type_name -> olympos.v1.RuntimeEventBatch
-	45, // 13: olympos.v1.AgentMessage.sensor_status:type_name -> olympos.v1.SensorStatusReport
-	47, // 14: olympos.v1.AgentMessage.baseline_delta:type_name -> olympos.v1.BaselineDelta
-	30, // 15: olympos.v1.ServerMessage.open_tunnel:type_name -> olympos.v1.OpenTunnel
-	31, // 16: olympos.v1.ServerMessage.open_api_proxy:type_name -> olympos.v1.OpenAPIProxy
-	35, // 17: olympos.v1.ServerMessage.run_bench:type_name -> olympos.v1.RunBench
-	48, // 18: olympos.v1.ServerMessage.resync:type_name -> olympos.v1.RequestResync
-	49, // 19: olympos.v1.ServerMessage.ping:type_name -> olympos.v1.Ping
-	8,  // 20: olympos.v1.Hello.capabilities:type_name -> olympos.v1.Capabilities
-	9,  // 21: olympos.v1.InventorySnapshot.nodes:type_name -> olympos.v1.Node
-	12, // 22: olympos.v1.InventorySnapshot.targets:type_name -> olympos.v1.Target
-	9,  // 23: olympos.v1.InventoryDiff.upserted_nodes:type_name -> olympos.v1.Node
-	12, // 24: olympos.v1.TargetUpsert.target:type_name -> olympos.v1.Target
-	23, // 25: olympos.v1.ResourceReport.kyverno:type_name -> olympos.v1.KyvernoReport
-	27, // 26: olympos.v1.ResourceReport.network_policies:type_name -> olympos.v1.NetworkPolicyReport
-	29, // 27: olympos.v1.ResourceReport.images:type_name -> olympos.v1.ImageReport
-	20, // 28: olympos.v1.ResourceReport.sensitive_data:type_name -> olympos.v1.SensitiveDataReport
-	18, // 29: olympos.v1.ResourceReport.secret_inventory:type_name -> olympos.v1.SecretInventoryReport
-	51, // 30: olympos.v1.K8sSecret.labels:type_name -> olympos.v1.K8sSecret.LabelsEntry
-	16, // 31: olympos.v1.K8sSecret.owners:type_name -> olympos.v1.ObjectOwner
-	17, // 32: olympos.v1.SecretInventoryReport.secrets:type_name -> olympos.v1.K8sSecret
-	19, // 33: olympos.v1.SensitiveDataReport.items:type_name -> olympos.v1.SensitiveDataItem
-	21, // 34: olympos.v1.KyvernoReport.policies:type_name -> olympos.v1.KyvernoPolicy
-	22, // 35: olympos.v1.KyvernoReport.results:type_name -> olympos.v1.KyvernoResult
-	52, // 36: olympos.v1.NamespaceLabels.labels:type_name -> olympos.v1.NamespaceLabels.LabelsEntry
-	53, // 37: olympos.v1.Workload.labels:type_name -> olympos.v1.Workload.LabelsEntry
-	24, // 38: olympos.v1.NetworkPolicyReport.policies:type_name -> olympos.v1.NetworkPolicy
-	25, // 39: olympos.v1.NetworkPolicyReport.namespace_labels:type_name -> olympos.v1.NamespaceLabels
-	26, // 40: olympos.v1.NetworkPolicyReport.workloads:type_name -> olympos.v1.Workload
-	28, // 41: olympos.v1.ImageReport.uses:type_name -> olympos.v1.ImageUse
-	38, // 42: olympos.v1.RuntimeEvent.process:type_name -> olympos.v1.RuntimeProcess
-	39, // 43: olympos.v1.RuntimeEvent.ancestors:type_name -> olympos.v1.RuntimeAncestor
-	54, // 44: olympos.v1.RuntimeEvent.fields:type_name -> olympos.v1.RuntimeEvent.FieldsEntry
-	55, // 45: olympos.v1.RuntimeCounters.dropped_by_rule:type_name -> olympos.v1.RuntimeCounters.DroppedByRuleEntry
-	40, // 46: olympos.v1.RuntimeEventBatch.events:type_name -> olympos.v1.RuntimeEvent
-	41, // 47: olympos.v1.RuntimeEventBatch.counters:type_name -> olympos.v1.RuntimeCounters
-	43, // 48: olympos.v1.SensorStatus.rule_layers:type_name -> olympos.v1.RuntimeRuleLayer
-	44, // 49: olympos.v1.SensorStatusReport.sensors:type_name -> olympos.v1.SensorStatus
-	46, // 50: olympos.v1.BaselineDelta.pairs:type_name -> olympos.v1.BaselinePair
-	1,  // 51: olympos.v1.AgentGateway.Enroll:input_type -> olympos.v1.EnrollRequest
-	5,  // 52: olympos.v1.AgentGateway.Control:input_type -> olympos.v1.AgentMessage
-	34, // 53: olympos.v1.AgentGateway.Tunnel:input_type -> olympos.v1.TunnelFrame
-	3,  // 54: olympos.v1.AgentGateway.RenewCert:input_type -> olympos.v1.RenewCertRequest
-	2,  // 55: olympos.v1.AgentGateway.Enroll:output_type -> olympos.v1.EnrollResponse
-	6,  // 56: olympos.v1.AgentGateway.Control:output_type -> olympos.v1.ServerMessage
-	34, // 57: olympos.v1.AgentGateway.Tunnel:output_type -> olympos.v1.TunnelFrame
-	4,  // 58: olympos.v1.AgentGateway.RenewCert:output_type -> olympos.v1.RenewCertResponse
-	55, // [55:59] is the sub-list for method output_type
-	51, // [51:55] is the sub-list for method input_type
-	51, // [51:51] is the sub-list for extension type_name
-	51, // [51:51] is the sub-list for extension extendee
-	0,  // [0:51] is the sub-list for field type_name
+	33, // 7: olympos.v1.AgentMessage.tunnel_accepted:type_name -> olympos.v1.TunnelAccepted
+	34, // 8: olympos.v1.AgentMessage.tunnel_rejected:type_name -> olympos.v1.TunnelRejected
+	37, // 9: olympos.v1.AgentMessage.bench_status:type_name -> olympos.v1.BenchStatus
+	38, // 10: olympos.v1.AgentMessage.bench_result:type_name -> olympos.v1.BenchResultChunk
+	51, // 11: olympos.v1.AgentMessage.pong:type_name -> olympos.v1.Pong
+	43, // 12: olympos.v1.AgentMessage.runtime_events:type_name -> olympos.v1.RuntimeEventBatch
+	46, // 13: olympos.v1.AgentMessage.sensor_status:type_name -> olympos.v1.SensorStatusReport
+	48, // 14: olympos.v1.AgentMessage.baseline_delta:type_name -> olympos.v1.BaselineDelta
+	52, // 15: olympos.v1.AgentMessage.queue_workloads:type_name -> olympos.v1.QueueWorkloads
+	55, // 16: olympos.v1.AgentMessage.pod_addresses:type_name -> olympos.v1.PodAddresses
+	30, // 17: olympos.v1.ServerMessage.open_tunnel:type_name -> olympos.v1.OpenTunnel
+	31, // 18: olympos.v1.ServerMessage.open_api_proxy:type_name -> olympos.v1.OpenAPIProxy
+	36, // 19: olympos.v1.ServerMessage.run_bench:type_name -> olympos.v1.RunBench
+	49, // 20: olympos.v1.ServerMessage.resync:type_name -> olympos.v1.RequestResync
+	50, // 21: olympos.v1.ServerMessage.ping:type_name -> olympos.v1.Ping
+	32, // 22: olympos.v1.ServerMessage.open_queue_monitor:type_name -> olympos.v1.OpenQueueMonitor
+	8,  // 23: olympos.v1.Hello.capabilities:type_name -> olympos.v1.Capabilities
+	9,  // 24: olympos.v1.InventorySnapshot.nodes:type_name -> olympos.v1.Node
+	12, // 25: olympos.v1.InventorySnapshot.targets:type_name -> olympos.v1.Target
+	9,  // 26: olympos.v1.InventoryDiff.upserted_nodes:type_name -> olympos.v1.Node
+	12, // 27: olympos.v1.TargetUpsert.target:type_name -> olympos.v1.Target
+	23, // 28: olympos.v1.ResourceReport.kyverno:type_name -> olympos.v1.KyvernoReport
+	27, // 29: olympos.v1.ResourceReport.network_policies:type_name -> olympos.v1.NetworkPolicyReport
+	29, // 30: olympos.v1.ResourceReport.images:type_name -> olympos.v1.ImageReport
+	20, // 31: olympos.v1.ResourceReport.sensitive_data:type_name -> olympos.v1.SensitiveDataReport
+	18, // 32: olympos.v1.ResourceReport.secret_inventory:type_name -> olympos.v1.SecretInventoryReport
+	57, // 33: olympos.v1.K8sSecret.labels:type_name -> olympos.v1.K8sSecret.LabelsEntry
+	16, // 34: olympos.v1.K8sSecret.owners:type_name -> olympos.v1.ObjectOwner
+	17, // 35: olympos.v1.SecretInventoryReport.secrets:type_name -> olympos.v1.K8sSecret
+	19, // 36: olympos.v1.SensitiveDataReport.items:type_name -> olympos.v1.SensitiveDataItem
+	21, // 37: olympos.v1.KyvernoReport.policies:type_name -> olympos.v1.KyvernoPolicy
+	22, // 38: olympos.v1.KyvernoReport.results:type_name -> olympos.v1.KyvernoResult
+	58, // 39: olympos.v1.NamespaceLabels.labels:type_name -> olympos.v1.NamespaceLabels.LabelsEntry
+	59, // 40: olympos.v1.Workload.labels:type_name -> olympos.v1.Workload.LabelsEntry
+	24, // 41: olympos.v1.NetworkPolicyReport.policies:type_name -> olympos.v1.NetworkPolicy
+	25, // 42: olympos.v1.NetworkPolicyReport.namespace_labels:type_name -> olympos.v1.NamespaceLabels
+	26, // 43: olympos.v1.NetworkPolicyReport.workloads:type_name -> olympos.v1.Workload
+	28, // 44: olympos.v1.ImageReport.uses:type_name -> olympos.v1.ImageUse
+	39, // 45: olympos.v1.RuntimeEvent.process:type_name -> olympos.v1.RuntimeProcess
+	40, // 46: olympos.v1.RuntimeEvent.ancestors:type_name -> olympos.v1.RuntimeAncestor
+	60, // 47: olympos.v1.RuntimeEvent.fields:type_name -> olympos.v1.RuntimeEvent.FieldsEntry
+	61, // 48: olympos.v1.RuntimeCounters.dropped_by_rule:type_name -> olympos.v1.RuntimeCounters.DroppedByRuleEntry
+	41, // 49: olympos.v1.RuntimeEventBatch.events:type_name -> olympos.v1.RuntimeEvent
+	42, // 50: olympos.v1.RuntimeEventBatch.counters:type_name -> olympos.v1.RuntimeCounters
+	44, // 51: olympos.v1.SensorStatus.rule_layers:type_name -> olympos.v1.RuntimeRuleLayer
+	45, // 52: olympos.v1.SensorStatusReport.sensors:type_name -> olympos.v1.SensorStatus
+	47, // 53: olympos.v1.BaselineDelta.pairs:type_name -> olympos.v1.BaselinePair
+	53, // 54: olympos.v1.QueueWorkloads.workloads:type_name -> olympos.v1.QueueWorkload
+	54, // 55: olympos.v1.QueueWorkload.pods:type_name -> olympos.v1.QueuePod
+	56, // 56: olympos.v1.PodAddresses.addresses:type_name -> olympos.v1.PodAddress
+	1,  // 57: olympos.v1.AgentGateway.Enroll:input_type -> olympos.v1.EnrollRequest
+	5,  // 58: olympos.v1.AgentGateway.Control:input_type -> olympos.v1.AgentMessage
+	35, // 59: olympos.v1.AgentGateway.Tunnel:input_type -> olympos.v1.TunnelFrame
+	3,  // 60: olympos.v1.AgentGateway.RenewCert:input_type -> olympos.v1.RenewCertRequest
+	2,  // 61: olympos.v1.AgentGateway.Enroll:output_type -> olympos.v1.EnrollResponse
+	6,  // 62: olympos.v1.AgentGateway.Control:output_type -> olympos.v1.ServerMessage
+	35, // 63: olympos.v1.AgentGateway.Tunnel:output_type -> olympos.v1.TunnelFrame
+	4,  // 64: olympos.v1.AgentGateway.RenewCert:output_type -> olympos.v1.RenewCertResponse
+	61, // [61:65] is the sub-list for method output_type
+	57, // [57:61] is the sub-list for method input_type
+	57, // [57:57] is the sub-list for extension type_name
+	57, // [57:57] is the sub-list for extension extendee
+	0,  // [0:57] is the sub-list for field type_name
 }
 
 func init() { file_olympos_v1_gateway_proto_init() }
@@ -4533,6 +5048,8 @@ func file_olympos_v1_gateway_proto_init() {
 		(*AgentMessage_RuntimeEvents)(nil),
 		(*AgentMessage_SensorStatus)(nil),
 		(*AgentMessage_BaselineDelta)(nil),
+		(*AgentMessage_QueueWorkloads)(nil),
+		(*AgentMessage_PodAddresses)(nil),
 	}
 	file_olympos_v1_gateway_proto_msgTypes[5].OneofWrappers = []any{
 		(*ServerMessage_OpenTunnel)(nil),
@@ -4540,6 +5057,7 @@ func file_olympos_v1_gateway_proto_init() {
 		(*ServerMessage_RunBench)(nil),
 		(*ServerMessage_Resync)(nil),
 		(*ServerMessage_Ping)(nil),
+		(*ServerMessage_OpenQueueMonitor)(nil),
 	}
 	file_olympos_v1_gateway_proto_msgTypes[14].OneofWrappers = []any{
 		(*ResourceReport_Kyverno)(nil),
@@ -4554,7 +5072,7 @@ func file_olympos_v1_gateway_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_olympos_v1_gateway_proto_rawDesc), len(file_olympos_v1_gateway_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   55,
+			NumMessages:   61,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

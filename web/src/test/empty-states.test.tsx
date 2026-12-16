@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, screen, within } from '@testing-library/react';
 import * as db from '../mocks/db';
 import * as synthetic from '../mocks/synthetic';
+import { queueWorkloads } from '../mocks/queues';
 import { renderApp } from './renderApp';
 // The mock server's modules read the full lists when they load: load them before a test empties any.
 import '../mocks/handlers';
@@ -47,6 +48,14 @@ describe('empty states have no second action button', () => {
       await renderApp('/');
       await screen.findByText('No clusters yet', {}, T);
       once('Add cluster');
+    });
+  });
+
+  it('Settings › Queues: an empty list explains and has no button', async () => {
+    await emptied([queueWorkloads], async () => {
+      await renderApp('/settings/queues');
+      const empty = await screen.findByText('No NATS found yet', {}, T);
+      expect(within(empty.closest('.empty') ?? empty.parentElement!).queryAllByRole('button')).toHaveLength(0);
     });
   });
 

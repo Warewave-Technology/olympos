@@ -51,7 +51,14 @@ var (
 	ErrAgentOffline   = errors.New("agent_offline")
 	ErrTunnelRejected = errors.New("tunnel rejected by agent")
 	ErrTooManyTunnels = errors.New("too many concurrent tunnels for this agent")
+	// ErrTooManyQueueMonitors: MaxQueueMonitors monitor tunnels are open to
+	// the cluster already.
+	ErrTooManyQueueMonitors = errors.New("too many concurrent queue monitor tunnels for this agent")
 )
+
+// MaxQueueMonitors is how many queue monitor tunnels the server keeps open
+// to one cluster at once (SPEC §21.3); the agent refuses a third as well.
+const MaxQueueMonitors = 2
 
 // Hooks connect the gateway to domain modules. Any hook may be nil.
 type Hooks struct {
@@ -68,6 +75,9 @@ type Hooks struct {
 	RuntimeEvents func(ctx context.Context, clusterID uuid.UUID, b *pb.RuntimeEventBatch) error
 	SensorStatus  func(ctx context.Context, clusterID uuid.UUID, r *pb.SensorStatusReport) error
 	BaselineDelta func(ctx context.Context, clusterID uuid.UUID, d *pb.BaselineDelta) error
+	// Queues (SPEC §21.2): full replacements.
+	QueueWorkloads func(ctx context.Context, clusterID uuid.UUID, w *pb.QueueWorkloads) error
+	PodAddresses   func(ctx context.Context, clusterID uuid.UUID, a *pb.PodAddresses) error
 	// Seen is called (throttled) whenever traffic arrives from an agent.
 	Seen func(ctx context.Context, clusterID uuid.UUID)
 }
@@ -477,6 +487,18 @@ func (g *Gateway) DialAPIProxy(ctx context.Context, clusterID uuid.UUID) (Conn, 
 	return g.open(ctx, clusterID, &pb.ServerMessage{Msg: &pb.ServerMessage_OpenApiProxy{OpenApiProxy: &pb.OpenAPIProxy{}}}, false)
 }
 
+// DialQueueMonitor opens a read-only HTTP tunnel to one pod of a NATS
+// workload (SPEC §21.3): plain HTTP/1.1 over the tunnel, in which the agent
+// forwards only GET on the allowlisted monitoring paths. queueID is the
+// workload's id as the agent reported it; the agent refuses a workload it
+// did not find annotated and a pod that is not that workload's. At most
+// MaxQueueMonitors are open per cluster; each counts against MaxTunnels.
+func (g *Gateway) DialQueueMonitor(ctx context.Context, clusterID uuid.UUID, queueID, pod string) (Conn, error) {
+	return g.open(ctx, clusterID, &pb.ServerMessage{Msg: &pb.ServerMessage_OpenQueueMonitor{OpenQueueMonitor: &pb.OpenQueueMonitor{
+		QueueId: queueID, Pod: pod,
+	}}}, false)
+}
+
 // Send delivers a control message (e.g. RunBench) to a connected agent.
 func (g *Gateway) Send(clusterID uuid.UUID, m *pb.ServerMessage) error {
 	g.mu.Lock()
@@ -521,8 +543,11 @@ func (g *Gateway) open(ctx context.Context, clusterID uuid.UUID, msg *pb.ServerM
 		m.OpenTunnel.TunnelId = tunnelID
 	case *pb.ServerMessage_OpenApiProxy:
 		m.OpenApiProxy.TunnelId = tunnelID
+	case *pb.ServerMessage_OpenQueueMonitor:
+		m.OpenQueueMonitor.TunnelId = tunnelID
 	}
-	p, err := s.reserve(tunnelID, g.Limits.MaxTunnels, compressed)
+	_, monitor := msg.Msg.(*pb.ServerMessage_OpenQueueMonitor)
+	p, err := s.reserve(tunnelID, g.Limits.MaxTunnels, compressed, monitor)
 	if err != nil {
 		return nil, err
 	}

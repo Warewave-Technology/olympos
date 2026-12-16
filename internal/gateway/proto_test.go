@@ -283,3 +283,38 @@ func TestRunnerProtoFields(t *testing.T) {
 		t.Fatalf("StartServer.credentials is %s, want SealedCredentials", c.Message().FullName())
 	}
 }
+
+// Queues (SPEC §21.2, docs/security-model.md › Queues): the discovery
+// reports carry no labels, other annotations, environment or bytes, and
+// OpenQueueMonitor names a workload and a pod, never an address or a port.
+// The messages have exactly these fields (a new field must be reviewed here).
+func TestQueueProtoFields(t *testing.T) {
+	want := map[string][]string{
+		"OpenQueueMonitor": {"tunnel_id", "queue_id", "pod"},
+		"QueueWorkloads":   {"workloads"},
+		"QueueWorkload":    {"queue_id", "namespace", "kind", "name", "replicas", "image", "monitor_port", "display_name", "annotated", "pods"},
+		"QueuePod":         {"name", "ready", "started_unix"},
+		"PodAddresses":     {"addresses"},
+		"PodAddress":       {"ip", "namespace", "pod", "owner_kind", "owner_name"},
+	}
+	fd := pb.File_olympos_v1_gateway_proto
+	for name, fields := range want {
+		m := fd.Messages().ByName(protoreflect.Name(name))
+		if m == nil {
+			t.Fatalf("%s missing", name)
+		}
+		fs := m.Fields()
+		if fs.Len() != len(fields) {
+			t.Fatalf("%s has %d fields, want %v", name, fs.Len(), fields)
+		}
+		for i, f := range fields {
+			fd := fs.Get(i)
+			if string(fd.Name()) != f {
+				t.Fatalf("%s field %d is %s, want %s", name, i, fd.Name(), f)
+			}
+			if fd.Kind() == protoreflect.BytesKind || fd.IsMap() {
+				t.Fatalf("%s.%s is bytes or a map", name, f)
+			}
+		}
+	}
+}
