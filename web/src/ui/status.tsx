@@ -2,8 +2,10 @@ import type { ReactNode } from 'react';
 import type { BackupRun, ChangeRequest, Cluster, Severity, Target } from '../api/types';
 import { age, capitalize, dateTime } from '../lib/format';
 import { Badge, type Tone } from './kit';
+import { RefreshControl, type RefreshControlProps } from './RefreshControl';
 
-export function PageHead({ title, sub, actions, crumbs }: { title: ReactNode; sub?: ReactNode; actions?: ReactNode; crumbs?: ReactNode }) {
+/** The page header; `refresh` puts the refresh control first in the actions, before the page's own controls. */
+export function PageHead({ title, sub, actions, crumbs, refresh }: { title: ReactNode; sub?: ReactNode; actions?: ReactNode; crumbs?: ReactNode; refresh?: RefreshControlProps }) {
   return (
     <header className="page-head">
       <div>
@@ -11,7 +13,12 @@ export function PageHead({ title, sub, actions, crumbs }: { title: ReactNode; su
         <h1 style={crumbs ? { marginTop: 6 } : undefined}>{title}</h1>
         {sub && <p className="sub">{sub}</p>}
       </div>
-      {actions && <div className="actions">{actions}</div>}
+      {(actions || refresh) && (
+        <div className="actions">
+          {refresh && <RefreshControl {...refresh} />}
+          {actions}
+        </div>
+      )}
     </header>
   );
 }

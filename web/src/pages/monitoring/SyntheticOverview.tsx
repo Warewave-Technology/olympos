@@ -13,7 +13,7 @@ import { CELL, CellLegend, MatrixCell, ScenarioStatusBadge, isCredentialCell, re
 export const overviewQueryKey = ['synthetic', 'overview'] as const;
 
 export function useSyntheticOverview() {
-  return useQuery({ queryKey: overviewQueryKey, queryFn: () => api.get<Overview>('/synthetic/overview'), refetchInterval: 30_000 });
+  return useQuery({ queryKey: overviewQueryKey, queryFn: () => api.get<Overview>('/synthetic/overview') });
 }
 
 type Status = (typeof MONITORING_STATUS)[number];

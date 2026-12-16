@@ -7,17 +7,20 @@ import { api, errorMessage } from '../../api/client';
 import type { CredentialResolveState, ItemList, Scenario, ScenarioClusterRow, ScenarioClusters, SyntheticAlert, TimelineBucket } from '../../api/types';
 import { clockTime, duration, plural } from '../../lib/format';
 import { Badge, ErrorState, FormError, Loading, Modal, QueryView, TypeToConfirm, useToast } from '../../ui/kit';
+import type { RefreshKeys } from '../../ui/RefreshControl';
 import { PageHead } from '../../ui/status';
 import { CRED_KIND_LABEL, HiddenNote, ScenarioStatusBadge, assertionsLine, clusterResult, credentialState, intervalText, isCredentialCell, reasonText, stepTitle, TYPE_LABEL, variableSource } from '../../ui/synthetic';
 import { ms, pct, useSyntheticOverview } from './SyntheticOverview';
 import { MonitoringTabs } from './MonitoringPage';
 
 export const scenarioKey = (id: string) => ['synthetic', 'scenario', id] as const;
+/** What Refresh re-reads on a scenario: the scenario with its clusters and alerts, then the overview row it shows. */
+export const SCENARIO_REFRESH_KEYS = [['synthetic', 'scenario'], ['synthetic']] as const satisfies RefreshKeys;
 
 
 export function ScenarioDetail({ id }: { id: string }) {
   const q = useQuery({ queryKey: scenarioKey(id), queryFn: () => api.get<Scenario>(`/synthetic/scenarios/${id}`) });
-  const clustersQ = useQuery({ queryKey: ['synthetic', 'scenario', id, 'clusters'], queryFn: () => api.get<ScenarioClusters>(`/synthetic/scenarios/${id}/clusters`), refetchInterval: 30_000 });
+  const clustersQ = useQuery({ queryKey: ['synthetic', 'scenario', id, 'clusters'], queryFn: () => api.get<ScenarioClusters>(`/synthetic/scenarios/${id}/clusters`) });
   const overviewQ = useSyntheticOverview();
   if (q.isPending) return <Loading label="Loading the scenario…" />;
   if (q.isError)
@@ -53,6 +56,7 @@ export function ScenarioDetail({ id }: { id: string }) {
           </span>
         }
         sub={sub.join(' · ')}
+        refresh={{ queryKeys: SCENARIO_REFRESH_KEYS, pageId: 'monitoring-scenario' }}
         actions={s.can_edit && <Actions s={s} />}
       />
       <MonitoringTabs active="synthetic" />

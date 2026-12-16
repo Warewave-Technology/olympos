@@ -26,9 +26,13 @@ import { netpolNamespaceRoute } from '../router';
 import { ScopeCrumbs, findCluster, resolveScope, scopeParam, useClusterList } from '../ui/clusterScope';
 import { Badge, EmptyState, Field, QueryView } from '../ui/kit';
 import { Select } from '../ui/Select';
+import type { RefreshKeys } from '../ui/RefreshControl';
 import { PageHead } from '../ui/status';
 import { TagInput } from '../ui/TagInput';
 import { YamlView } from '../ui/YamlView';
+
+/** What Refresh re-reads on a namespace's NetworkPolicies; the simulator keeps what was typed. */
+export const NETPOL_NAMESPACE_REFRESH_KEYS = [['netpol-namespace'], ['clusters']] as const satisfies RefreshKeys;
 
 export function NetpolNamespacePage() {
   const s = netpolNamespaceRoute.useSearch();
@@ -67,6 +71,7 @@ export function NetpolNamespacePage() {
       <PageHead
         crumbs={crumbs}
         title={<span className="mono">{s.namespace}</span>}
+        refresh={{ queryKeys: NETPOL_NAMESPACE_REFRESH_KEYS, pageId: 'netpol-namespace' }}
         sub={
           <span className="inline-sm">
             <span>NetworkPolicies on</span> <span className="mono">{cluster?.name ?? q.data?.cluster_name ?? s.cluster}</span>

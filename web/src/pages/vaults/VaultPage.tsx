@@ -10,6 +10,7 @@ import { age } from '../../lib/format';
 import { VAULT_TABS, vaultRoute } from '../../router';
 import { EnvBadge } from '../../ui/EnvBadge';
 import { Badge, EmptyState, ErrorState, Loading, useToast } from '../../ui/kit';
+import { RefreshControl, type RefreshKeys } from '../../ui/RefreshControl';
 import { providerName } from '../../ui/vault';
 import { VaultConfigureDialog } from '../VaultDialogs';
 import { ConnectionTab } from './ConnectionTab';
@@ -19,6 +20,8 @@ import { SecretsTab } from './SecretsTab';
 type Tab = (typeof VAULT_TABS)[number];
 
 export const vaultKey = (id: string) => ['vaults', id] as const;
+/** What Refresh re-reads on a vault and on its secrets: the vault (its secrets list and secrets under it) and its requests. */
+export const vaultRefreshKeys = (id: string) => [vaultKey(id), ['change-requests']] as const satisfies RefreshKeys;
 
 export function VaultPage() {
   const { vaultId } = vaultRoute.useParams();
@@ -121,7 +124,7 @@ function VaultHead({ vault: v, heading }: { vault: Vault; heading: React.RefObje
           <EnvBadge environment={v.environment} />
           <ProviderBadge vault={v} />
         </div>
-        <IndexedNote vault={v} />
+        <VaultHeadActions vault={v} pageId="vault" />
       </header>
     </div>
   );
@@ -139,7 +142,20 @@ export function ProviderBadge({ vault: v }: { vault: Vault }) {
   );
 }
 
-/** "indexed 4 min ago · Refresh" of a configured vault; Refresh for operator, vault-maker or vault-approver. */
+/** The refresh control, then when the vault was indexed: re-reading what Olympos has comes before a new index. */
+export function VaultHeadActions({ vault: v, pageId }: { vault: Vault; pageId: string }) {
+  return (
+    <div className="inline">
+      <RefreshControl queryKeys={vaultRefreshKeys(v.id)} pageId={pageId} />
+      <IndexedNote vault={v} />
+    </div>
+  );
+}
+
+/**
+ * "indexed 4 min ago · Refresh index" of a configured vault; Refresh index for operator, vault-maker or vault-approver.
+ * It starts a new index of the vault (POST /vaults/{id}/refresh), unlike the refresh control, which re-reads.
+ */
 export function IndexedNote({ vault: v }: { vault: Vault }) {
   // POST /vaults/{id}/refresh: operator, vault-maker or vault-approver in scope
   const canOperate = useCan('operate');
@@ -164,7 +180,7 @@ export function IndexedNote({ vault: v }: { vault: Vault }) {
         <>
           {' · '}
           <button type="button" className="link-btn" onClick={() => refresh.mutate()} disabled={refresh.isPending}>
-            Refresh
+            Refresh index
           </button>
         </>
       )}

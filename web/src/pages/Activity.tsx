@@ -7,6 +7,7 @@ import { dateTime } from '../lib/format';
 import { activityRoute } from '../router';
 import { Badge, EmptyState, type Tone } from '../ui/kit';
 import { DataTable, type Column } from '../ui/DataTable';
+import type { RefreshKeys } from '../ui/RefreshControl';
 import { PageHead } from '../ui/status';
 
 const PAGE = 50;
@@ -65,6 +66,9 @@ const COLUMNS: Column<ActivityEntry>[] = [
   { id: 'details', header: 'Details', className: 'muted wrap', cell: (e) => detailsText(e.details) || '—' },
 ];
 
+/** What Refresh re-reads on the activity log: every page loaded so far, with the search and filter kept. */
+export const ACTIVITY_REFRESH_KEYS = [['activity']] as const satisfies RefreshKeys;
+
 export function ActivityPage() {
   const search = activityRoute.useSearch();
   const navigate = useNavigate({ from: '/activity' });
@@ -99,6 +103,7 @@ export function ActivityPage() {
       <PageHead
         title="Activity log"
         sub="Every action on Olympos, append-only · retained 400 days"
+        refresh={{ queryKeys: ACTIVITY_REFRESH_KEYS, pageId: 'activity' }}
         actions={
           <button type="button" className="btn" onClick={exportCsv} disabled={rows.length === 0}>
             Export CSV

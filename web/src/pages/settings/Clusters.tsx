@@ -13,6 +13,7 @@ import { Select } from '../../ui/Select';
 import { TagInput } from '../../ui/TagInput';
 import { AddClusterDialog } from '../AddClusterDialog';
 import { InstallProbeDialog, ProbeBadge, ProbeLine, probeState, probeVersion } from '../../ui/InstallProbeDialog';
+import type { RefreshKeys } from '../../ui/RefreshControl';
 import { SettingsLayout } from './SettingsLayout';
 import { DataTable } from '../../ui/DataTable';
 
@@ -67,13 +68,16 @@ function probeText(c: Cluster, now: number): ReactNode {
   }
 }
 
+/** What Refresh re-reads on Settings › Clusters & agents: the clusters with their agents' state. */
+export const CLUSTERS_REFRESH_KEYS = [['clusters']] as const satisfies RefreshKeys;
+
 export function ClustersSettingsPage() {
   const { cluster: selectedId } = clustersSettingsRoute.useSearch();
   const navigate = useNavigate({ from: '/settings/clusters' });
   const canAdmin = useCan('admin_global');
   const [adding, setAdding] = useState(false);
   const now = useNow(30_000);
-  const q = useQuery({ queryKey: ['clusters'], queryFn: () => api.get<ItemList<Cluster>>('/clusters'), refetchInterval: 30_000 });
+  const q = useQuery({ queryKey: ['clusters'], queryFn: () => api.get<ItemList<Cluster>>('/clusters') });
   const list = q.data?.items ?? [];
   const selected = list.find((c) => c.id === selectedId) ?? list.find((c) => c.status !== 'revoked');
   const [text, setText] = useState('');
@@ -82,6 +86,7 @@ export function ClustersSettingsPage() {
     <SettingsLayout
       current="clusters"
       sub="Clusters & agents · labels drive access scopes and audit scopes"
+      refresh={{ queryKeys: CLUSTERS_REFRESH_KEYS, pageId: 'settings-clusters' }}
       actions={
         canAdmin && (
           <button type="button" className="btn pri" onClick={() => setAdding(true)}>

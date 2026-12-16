@@ -11,6 +11,7 @@ import { REPORT_TABS, reportsRoute } from '../../router';
 import { DataTable, type Column } from '../../ui/DataTable';
 import { ArchiveBadge, REPORT_TYPE_LABEL, deliveryState, deliverySummary, notMade, periodText, scheduleText } from '../../ui/reports';
 import { Badge, Chip, ClampedError, EmptyState, ForbiddenState, useAction, useToast } from '../../ui/kit';
+import type { RefreshKeys } from '../../ui/RefreshControl';
 import { PageHead } from '../../ui/status';
 
 export const reportKeys = {
@@ -47,6 +48,10 @@ export function ReportsTabs({ active }: { active: (typeof REPORT_TABS)[number] }
   );
 }
 
+/** What Refresh re-reads on Reports: the tab's list first (schedules or the archive), then the rest of Reports. */
+export const REPORTS_REFRESH_KEYS = [['reports', 'definitions'], ['reports']] as const satisfies RefreshKeys;
+export const REPORTS_ARCHIVE_REFRESH_KEYS = [['reports', 'runs'], ['reports']] as const satisfies RefreshKeys;
+
 export function ReportsPage() {
   const search = reportsRoute.useSearch();
   const canEdit = useCan('report_edit');
@@ -57,6 +62,7 @@ export function ReportsPage() {
       <PageHead
         title="Reports"
         sub="Scheduled summaries for leadership. Each report is a frozen, signed snapshot of its period, viewed from its archive."
+        refresh={{ queryKeys: tab === 'archive' ? REPORTS_ARCHIVE_REFRESH_KEYS : REPORTS_REFRESH_KEYS, pageId: `reports-${tab}` }}
         actions={
           <Link to="/reports/editor" className="btn pri">
             New report

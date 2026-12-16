@@ -3,6 +3,7 @@
 import { Link, useNavigate } from '@tanstack/react-router';
 import { useCan } from '../../auth/me';
 import { monitoringRoute } from '../../router';
+import type { RefreshKeys } from '../../ui/RefreshControl';
 import { PageHead } from '../../ui/status';
 import { RunDialog } from './RunDialog';
 import { ScenarioDetail } from './ScenarioDetail';
@@ -20,6 +21,9 @@ export function MonitoringTabs({ active }: { active: string }) {
   );
 }
 
+/** What Refresh re-reads on Monitoring: the scenario × cluster matrix, then the rest of synthetic monitoring. */
+export const MONITORING_REFRESH_KEYS = [['synthetic', 'overview'], ['synthetic']] as const satisfies RefreshKeys;
+
 export function MonitoringPage() {
   const search = monitoringRoute.useSearch();
   const navigate = useNavigate({ from: '/monitoring' });
@@ -35,6 +39,7 @@ export function MonitoringPage() {
           <PageHead
             title="Monitoring"
             sub="Synthetic scenarios run from inside every cluster, so you see what each cluster sees."
+            refresh={{ queryKeys: MONITORING_REFRESH_KEYS, pageId: 'monitoring' }}
             actions={
               tab.id === 'synthetic' &&
               canEdit && (

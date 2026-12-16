@@ -111,7 +111,6 @@ export function useRuntimeIncidents(state: IncidentFilter, cluster?: string) {
   return useQuery({
     queryKey: ['runtime', 'incidents', { state, cluster }],
     queryFn: () => api.get<{ incidents: RuntimeIncident[] }>('/security/runtime/incidents', { state, cluster }),
-    refetchInterval: 30_000,
   });
 }
 

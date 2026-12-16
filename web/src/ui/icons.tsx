@@ -70,6 +70,12 @@ export const IconClock = (p: P) => (
   </Svg>
 );
 
+export const IconRefresh = (p: P) => (
+  <Svg {...p}>
+    <path d="M20 12a8 8 0 1 1-2.5-5.8" />
+    <path d="M20 4v4.5h-4.5" />
+  </Svg>
+);
 export const IconChevronDown = (p: P) => (
   <Svg {...p}>
     <path d="M6 9l6 6 6-6" />

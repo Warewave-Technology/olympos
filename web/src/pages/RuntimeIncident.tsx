@@ -10,6 +10,7 @@ import { age, dateTime, plural, relDateTime } from '../lib/format';
 import { runtimeIncidentRoute } from '../router';
 import { DataTable, type Column } from '../ui/DataTable';
 import { CopyButton, ErrorState, Field, FormError, Loading, Modal, aria, fieldError, useAction, useToast } from '../ui/kit';
+import type { RefreshKeys } from '../ui/RefreshControl';
 import { PageHead } from '../ui/status';
 import { IncidentStateBadge, RedactedCommand, SeverityBadge, investigateCommands, workloadLabel } from '../ui/runtime';
 import { ExceptionDialog } from '../ui/runtimeExceptions';
@@ -85,6 +86,9 @@ function ActionDialog({ incident, action, onClose }: { incident: RuntimeIncident
   );
 }
 
+/** What Refresh re-reads on an incident: the incident with its events and notes, then the rest of runtime security. */
+export const RUNTIME_INCIDENT_REFRESH_KEYS = [['runtime', 'incident'], ['runtime']] as const satisfies RefreshKeys;
+
 export function RuntimeIncidentPage() {
   const { id } = runtimeIncidentRoute.useParams();
   const [action, setAction] = useState<Action | null>(null);
@@ -93,7 +97,6 @@ export function RuntimeIncidentPage() {
   const q = useQuery({
     queryKey: ['runtime', 'incident', id],
     queryFn: () => api.get<RuntimeIncidentDetail>(`/security/runtime/incidents/${id}`),
-    refetchInterval: 30_000,
   });
   if (q.isPending) return <Loading />;
   if (q.isError) return <ErrorState what="the incident" error={q.error} onRetry={() => q.refetch()} />;
@@ -130,6 +133,7 @@ export function RuntimeIncidentPage() {
             <SeverityBadge severity={i.severity} /> {i.rule} <IncidentStateBadge incident={i} />
           </span>
         }
+        refresh={{ queryKeys: RUNTIME_INCIDENT_REFRESH_KEYS, pageId: 'runtime-incident' }}
         sub={
           <>
             <span className="mono">{i.cluster_name}</span> · <span className="mono">{workloadLabel(i)}</span> · first seen {age(i.first_seen_at)} ago · last seen {age(i.last_seen_at)} ago ·{' '}

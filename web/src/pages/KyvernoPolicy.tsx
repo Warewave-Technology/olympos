@@ -9,10 +9,14 @@ import { kyvernoPolicyRoute } from '../router';
 import { ScopeCrumbs, findCluster, resolveScope, scopeParam, useClusterList } from '../ui/clusterScope';
 import { DataTable } from '../ui/DataTable';
 import { Badge, EmptyState, QueryView } from '../ui/kit';
+import type { RefreshKeys } from '../ui/RefreshControl';
 import { PageHead, SeverityBadge } from '../ui/status';
 import { YamlView } from '../ui/YamlView';
 
 const TYPE_LABEL: Record<RuleExplanation['type'], string> = { validate: 'Validate', mutate: 'Mutate', generate: 'Generate', verifyImages: 'Verify images', cel: 'CEL validation', other: 'Rule' };
+
+/** What Refresh re-reads on a Kyverno policy: the policy with its results. */
+export const KYVERNO_POLICY_REFRESH_KEYS = [['kyverno-policy'], ['clusters']] as const satisfies RefreshKeys;
 
 export function KyvernoPolicyPage() {
   const s = kyvernoPolicyRoute.useSearch();
@@ -56,6 +60,7 @@ export function KyvernoPolicyPage() {
       <PageHead
         crumbs={crumbs}
         title={<span className="mono">{s.name}</span>}
+        refresh={{ queryKeys: KYVERNO_POLICY_REFRESH_KEYS, pageId: 'kyverno-policy' }}
         sub={
           <span className="inline-sm">
             <span>{s.kind}</span>

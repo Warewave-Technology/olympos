@@ -6,6 +6,24 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- A refresh control in the header of every data page (`docs/design/ui-refresh.md`, #244): *updated 12 s ago*,
+  **Refresh** and **Auto: off**. **Refresh** (or `R` outside a text field) reads the page's data again without
+  reloading the page, so filters, sort, paging, open panes, the scroll position, typed text and drafts stay, and
+  the old data stays on screen; a failed read says *update failed* and keeps it. **Auto** re-reads every 15 s,
+  30 s, 1 min or 5 min, remembered per page in the browser once you pick one, and waits while the tab is hidden,
+  a dialog is open or a secret's draft holds a change (Refresh waits for the draft too). On the Dashboard,
+  Backups, Restore tests, Vaults (index, vault, secret), Approvals (list and request), Audit, Security (every
+  tab, a Kyverno policy, a namespace's NetworkPolicies, runtime incidents and sensors), Monitoring (overview and
+  scenario), Reports, the Activity log and Settings › Clusters & agents.
+
+### Changed
+- Pages no longer re-read their data every 30 s on their own (Dashboard, Approvals, Backups runs and the Olympos
+  database card, Monitoring, Runtime incidents, Settings › Clusters & agents): choose an **Auto** interval in the
+  refresh control for that. Polls that stop when something finishes are unchanged (runs, restore tests and
+  restores in progress, a change request that is applying, the install dialogs, the waiting-for-me badges).
+- A vault's **Refresh** link, which reads the vault's paths and keys from the vault, is now **Refresh index**.
+
 ## [0.8.1] - 2026-12-15
 
 A native ClickHouse backup of a `Replicated` table that had been altered could fail while its manifest was built,

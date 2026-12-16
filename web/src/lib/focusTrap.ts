@@ -15,6 +15,16 @@ export function focusableIn(root: HTMLElement): HTMLElement[] {
 
 /** Open traps, innermost last: only the top one reacts to keys and focus (nested dialogs). */
 const stack: object[] = [];
+const listeners = new Set<() => void>();
+const changed = () => listeners.forEach((fn) => fn());
+
+/** How many dialogs and drawers are open now (auto refresh waits while one is). */
+export const openDialogCount = () => stack.length;
+/** Calls `fn` when a dialog or drawer opens or closes; returns the unsubscribe. */
+export function subscribeDialogs(fn: () => void): () => void {
+  listeners.add(fn);
+  return () => void listeners.delete(fn);
+}
 
 /**
  * Traps Tab/Shift+Tab inside `ref`, closes on Escape, focuses the first field on open
@@ -40,6 +50,7 @@ export function useFocusTrap<T extends HTMLElement>(active: boolean, onEscape: (
     first.focus();
     const token = {};
     stack.push(token);
+    changed();
     const top = () => stack[stack.length - 1] === token;
 
     const onKey = (e: KeyboardEvent) => {
@@ -87,6 +98,7 @@ export function useFocusTrap<T extends HTMLElement>(active: boolean, onEscape: (
       document.body.style.overflow = prevOverflow;
       const i = stack.indexOf(token);
       if (i >= 0) stack.splice(i, 1);
+      changed();
       if (previous && document.contains(previous)) previous.focus();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
