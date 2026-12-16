@@ -2296,3 +2296,289 @@ export interface QueueWorkload {
   annotation?: string;
   updated_at: string;
 }
+
+// ---------------------------------------------------------------- Queues (v0.9, SPEC §21, docs/openapi.yaml › Queue*)
+export type QueueHealth = 'healthy' | 'degraded' | 'down' | 'unknown';
+
+/** A diagnosis; the rules come in a later milestone, until then every list is empty. */
+export interface QueueAttention {
+  rule: string;
+  severity: 'crit' | 'warn' | 'info';
+  title: string;
+  detail?: string;
+}
+
+export interface QueueClusterRow {
+  id: string;
+  broker: 'nats';
+  name: string;
+  versions: string[];
+  cluster_id: string;
+  cluster_name: string;
+  namespace: string;
+  workload_kind: 'StatefulSet' | 'Deployment';
+  workload_name: string;
+  environment: Environment;
+  health: QueueHealth;
+  servers_up: number;
+  servers_expected: number;
+  jetstream: boolean;
+  streams: number;
+  streams_r3: number;
+  streams_near_limit: number;
+  consumers: number;
+  consumers_pending: number;
+  connections: number;
+  accounts: number;
+  js_storage_max_pct: number | null;
+  js_storage_max_server?: string;
+  attention: QueueAttention[];
+  slow_consumers_1h: number;
+  msgs_in_per_s: number | null;
+  msgs_out_per_s: number | null;
+  bytes_in_per_s: number | null;
+  bytes_out_per_s: number | null;
+  collected_at: string | null;
+  /** Why the last collection failed, or why the workload is not read; '' when it worked. */
+  collection_error: '' | 'agent_offline' | 'no_server' | 'error' | 'not_read';
+  collection_detail?: string;
+  collection_failures: number;
+  last_attempt_at: string | null;
+}
+
+export interface QueueSummary {
+  clusters: number;
+  servers_up: number;
+  servers_expected: number;
+  streams: number;
+  streams_near_limit: number;
+  consumers: number;
+  consumers_pending: number;
+  slow_consumers_1h: number;
+  msgs_in_per_s: number | null;
+  msgs_out_per_s: number | null;
+}
+
+export interface QueueClusterList {
+  summary: QueueSummary;
+  items: QueueClusterRow[];
+}
+
+export interface QueueServer {
+  name: string;
+  pod: string;
+  role: 'meta_leader' | 'member' | 'standalone';
+  reachable: boolean;
+  healthy: boolean;
+  error?: string;
+  version: string;
+  started: string | null;
+  cpu_pct: number;
+  mem_bytes: number;
+  connections: number;
+  msgs_in_per_s: number | null;
+  msgs_out_per_s: number | null;
+  slow_consumers: number;
+  slow_consumers_1h: number;
+  js_store_used_bytes: number;
+  js_store_max_bytes: number;
+  route_peers: number;
+  route_peers_expected: number;
+}
+
+export interface QueueCluster extends QueueClusterRow {
+  servers: QueueServer[];
+  js: {
+    meta_leader: string;
+    meta_from_leader: boolean;
+    meta_peers: number;
+    meta_peers_current: number;
+    streams: number;
+    consumers: number;
+    api_errors_1h: number;
+    domain: string;
+  };
+  routes_up: number;
+  routes_expected: number;
+  gateways: number;
+  system_account?: string;
+  clients_truncated: boolean;
+}
+
+export interface QueueStream {
+  account: string;
+  name: string;
+  kind: 'stream' | 'kv' | 'object';
+  bucket?: string;
+  subjects: string[];
+  subjects_total: number;
+  replicas: number;
+  replicas_current: number | null;
+  leader: string;
+  from_leader: boolean;
+  storage: string;
+  retention: string;
+  discard: string;
+  messages: number;
+  bytes: number;
+  max_msgs: number;
+  max_bytes: number;
+  max_age_seconds: number;
+  limit_pct: number | null;
+  limit_by?: 'messages' | 'bytes' | 'age';
+  first_seq: number;
+  last_seq: number;
+  dropped_1h: number | null;
+  consumers: number;
+  attention: QueueAttention[];
+}
+
+export interface QueuePodRef {
+  namespace: string;
+  name: string;
+  workload_kind: string;
+  workload_name: string;
+}
+
+export interface QueueConsumer {
+  account: string;
+  stream: string;
+  name: string;
+  kind: 'pull' | 'push';
+  durable: boolean;
+  ack_policy: string;
+  ack_wait_seconds: number;
+  deliver_policy: string;
+  max_ack_pending: number;
+  max_deliver: number;
+  filter_subjects: string[];
+  ack_pending: number;
+  pending: number;
+  redelivered: number;
+  delivered: number;
+  /** Pull consumers: waiting pull requests; null for push consumers. */
+  waiting: number | null;
+  /** Push consumers: subscribers of the deliver subject; null for pull consumers. */
+  bound_clients: number | null;
+  clients: { server: string; cid: number; name: string; ip: string; pod: QueuePodRef | null }[];
+  last_delivery: string | null;
+  last_ack: string | null;
+  leader: string;
+  from_leader: boolean;
+  replicas: number;
+  created: string | null;
+  inactive_threshold_seconds: number;
+}
+
+export interface QueuePeer {
+  name: string;
+  current: boolean;
+  offline: boolean;
+  active_ms: number;
+  lag: number;
+}
+
+export interface QueueStreamDetail extends QueueStream {
+  dedup_window_seconds: number;
+  leader_since: string | null;
+  created: string | null;
+  first_ts: string | null;
+  last_ts: string | null;
+  num_subjects: number;
+  num_deleted: number;
+  sealed: boolean;
+  mirror?: string;
+  sources: string[];
+  max_msgs_per_subject: number;
+  max_msg_size: number;
+  max_consumers: number;
+  peers: QueuePeer[];
+  consumer_list: QueueConsumer[];
+}
+
+export interface QueueConnection {
+  server: string;
+  server_pod: string;
+  cid: number;
+  name: string;
+  ip: string;
+  pod: QueuePodRef | null;
+  account: string;
+  subscriptions: number;
+  pending_bytes: number;
+  in_msgs: number;
+  out_msgs: number;
+  in_bytes: number;
+  out_bytes: number;
+  lang: string;
+  version: string;
+  start: string | null;
+  last_activity: string | null;
+  rtt: string;
+}
+
+export interface QueueConnectionPage {
+  items: QueueConnection[];
+  total: number;
+  clients_total: number;
+  collected_at: string | null;
+}
+
+export interface QueueAccount {
+  name: string;
+  system: boolean;
+  connections: number;
+  leafnodes: number;
+  subscriptions: number;
+  slow_consumers: number;
+  sent_msgs: number;
+  received_msgs: number;
+  streams: number;
+  consumers: number;
+  file_bytes: number;
+  memory_bytes: number;
+}
+
+export interface QueueSubject {
+  account: string;
+  subject: string;
+  kind: 'stream' | 'subscription';
+  stream?: string;
+  queue_group?: string;
+  connections: number;
+  clients: string[];
+}
+
+export interface QueueHistoryMarker {
+  at: string;
+  kind: 'ack_pending_max' | 'leader_change' | 'server_restart';
+  text: string;
+}
+
+export interface QueueHistory {
+  resolution: 'sample' | 'hourly';
+  step_seconds: number;
+  from: string;
+  to: string;
+  points: { at: string; values: Record<string, number> }[];
+  markers: QueueHistoryMarker[];
+}
+
+export interface QueueSubjectLookup {
+  subject: string;
+  account: string;
+  streams: { name: string; kind: 'stream' | 'kv' | 'object'; matched_by: string; consumers: number }[];
+  subscriptions: {
+    matched_by: string;
+    queue_group: string;
+    server: string;
+    cid: number;
+    client_name: string;
+    ip: string;
+    pod: QueuePodRef | null;
+    msgs: number;
+    known: boolean;
+  }[];
+  servers_asked: number;
+  servers_answered: number;
+}

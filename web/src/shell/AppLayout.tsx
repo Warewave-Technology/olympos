@@ -18,6 +18,7 @@ const NAV = [
   { to: '/audit', label: 'Audit', also: '/activity' },
   { to: '/security', label: 'Security' },
   { to: '/monitoring', label: 'Monitoring' },
+  { to: '/queues', label: 'Queues' },
   // Everything under Reports needs report-admin (or admin), so the entry is shown only to them.
   { to: '/reports', label: 'Reports', perm: 'report_edit' },
   { to: '/settings', label: 'Settings' },
