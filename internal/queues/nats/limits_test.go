@@ -384,8 +384,9 @@ func TestLimitsManyClustersAtOnce(t *testing.T) {
 		}))
 	}
 	var peakHeld int64
-	stop := make(chan struct{})
+	stop, stopped := make(chan struct{}), make(chan struct{})
 	go func() {
+		defer close(stopped)
 		for {
 			peakHeld = max(peakHeld, serverHeld.Load())
 			select {
@@ -412,6 +413,7 @@ func TestLimitsManyClustersAtOnce(t *testing.T) {
 		wg.Wait()
 	})
 	close(stop)
+	<-stopped
 	notes := map[string]int{}
 	for _, s := range snaps {
 		for _, l := range s.Truncated {

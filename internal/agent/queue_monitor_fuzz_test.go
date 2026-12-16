@@ -235,8 +235,10 @@ func fuzzAddrAllowed(addr string) bool {
 		ip.IsUnspecified() || ip.IsMulticast() {
 		return false
 	}
+	// The port is a number ("01" is port 1, "04222" is 4222): the dialer
+	// hands the dial check a port it formatted itself.
 	n, err := strconv.Atoi(port)
-	return err == nil && fuzzPortAllowed(n) && strconv.Itoa(n) == port
+	return err == nil && fuzzPortAllowed(n)
 }
 
 // FuzzQueueMonitorResolve: whatever pod the server names and whatever the
@@ -259,6 +261,8 @@ func FuzzQueueMonitorResolve(f *testing.F) {
 	f.Add("msg", "StatefulSet", "nats", "sts-uid", "Running", false, "fd00::5", "7222", "[fd00::5]:7222")
 	f.Add("msg", "ReplicaSet", "web-5c6b8", "rs-uid", "Running", false, "10.0.0.53", "1883", "10.0.0.53:8883")
 	f.Add("shop", "StatefulSet", "nats", "sts-uid", "Running", false, "10.0.0.54", "", "nats.local:8222")
+	f.Add("0", "0", "0", "0", "0", false, "0", "", "0.0.0.1:01") // a port with a leading zero is its number
+	f.Add("msg", "StatefulSet", "nats", "sts-uid", "Running", false, "1::", " ", "0")
 	q, _ := startQueues(f, queueFixture()...)
 	natsID := targetid.QueueID(testCluster, "msg", "StatefulSet", "nats")
 	// The live pods of the fixture and their IPs: another pod's IP is never
@@ -299,8 +303,9 @@ func FuzzQueueMonitorResolve(f *testing.F) {
 			return
 		}
 		pip := net.ParseIP(ip)
+		// A blank annotation is the default port.
 		port, perr := strconv.Atoi(strings.TrimSpace(portAnn))
-		if portAnn == "" {
+		if strings.TrimSpace(portAnn) == "" {
 			port, perr = 8222, nil
 		}
 		switch {
