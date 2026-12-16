@@ -37,26 +37,36 @@ type API struct {
 	lookups rateWindow
 }
 
-// Routes mounts the module under /api/v1.
+// Routes mounts the module under /api/v1. Every route needs read on some
+// scope, like /notifications/* (docs/security-review-v0.9.md finding 8);
+// each handler then checks its own scope and role.
 func (a *API) Routes(r chi.Router) {
-	r.Get("/queues/workloads", a.listWorkloads)
-	r.Get("/queues/clusters", a.listClusters)
-	r.Get("/queues/clusters/{id}", a.getCluster)
-	r.Get("/queues/clusters/{id}/streams", a.listStreams)
-	r.Get("/queues/clusters/{id}/stream", a.getStream)
-	r.Get("/queues/clusters/{id}/consumers", a.listConsumers)
-	r.Get("/queues/clusters/{id}/connections", a.listConnections)
-	r.Get("/queues/clusters/{id}/accounts", a.listAccounts)
-	r.Get("/queues/clusters/{id}/subjects", a.listSubjects)
-	r.Get("/queues/clusters/{id}/history", a.history)
-	r.Post("/queues/clusters/{id}/subject-lookup", a.subjectLookup)
-	r.Get("/queues/clusters/{id}/alerts", a.getClusterAlerts)
-	r.Put("/queues/clusters/{id}/alerts/{alert}", a.putOverride)
-	r.Delete("/queues/clusters/{id}/alerts/{alert}", a.deleteOverride)
-	r.Get("/queues/alert-settings", a.getAlertSettings)
-	r.Put("/queues/alert-settings/{alert}", a.putAlertSetting)
-	r.Get("/queues/collection", a.getCollection)
-	r.Put("/queues/collection", a.putCollection)
+	r.Route("/queues", func(r chi.Router) {
+		r.Use(httpx.RequireAny(authz.PermRead))
+		a.routes(r)
+	})
+}
+
+// routes are the module's routes, under /queues.
+func (a *API) routes(r chi.Router) {
+	r.Get("/workloads", a.listWorkloads)
+	r.Get("/clusters", a.listClusters)
+	r.Get("/clusters/{id}", a.getCluster)
+	r.Get("/clusters/{id}/streams", a.listStreams)
+	r.Get("/clusters/{id}/stream", a.getStream)
+	r.Get("/clusters/{id}/consumers", a.listConsumers)
+	r.Get("/clusters/{id}/connections", a.listConnections)
+	r.Get("/clusters/{id}/accounts", a.listAccounts)
+	r.Get("/clusters/{id}/subjects", a.listSubjects)
+	r.Get("/clusters/{id}/history", a.history)
+	r.Post("/clusters/{id}/subject-lookup", a.subjectLookup)
+	r.Get("/clusters/{id}/alerts", a.getClusterAlerts)
+	r.Put("/clusters/{id}/alerts/{alert}", a.putOverride)
+	r.Delete("/clusters/{id}/alerts/{alert}", a.deleteOverride)
+	r.Get("/alert-settings", a.getAlertSettings)
+	r.Put("/alert-settings/{alert}", a.putAlertSetting)
+	r.Get("/collection", a.getCollection)
+	r.Put("/collection", a.putCollection)
 }
 
 // Workload is a NATS workload on Settings › Queues: monitored (annotated)
@@ -99,7 +109,7 @@ func Problem(port int) string {
 	case port == 0:
 		return "olympos.io/queue-monitor-port is not a port number: nothing is read."
 	case ForbiddenMonitorPort(int32(port)):
-		return fmt.Sprintf("Port %d is a NATS client, route or leafnode port, which Olympos never reads. Annotate the monitoring port (8222 by default).", port)
+		return fmt.Sprintf("Port %d is a NATS client, route, leafnode, gateway or MQTT port, which Olympos never reads. Annotate the monitoring port (8222 by default).", port)
 	}
 	return ""
 }

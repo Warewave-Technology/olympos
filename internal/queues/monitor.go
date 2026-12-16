@@ -27,6 +27,9 @@ const (
 	// TunnelsPerCluster is how many monitor tunnels a collection holds
 	// open at once (gateway.MaxQueueMonitors).
 	TunnelsPerCluster = gateway.MaxQueueMonitors
+	// LookupTunnelsPerCluster is how many of them subject lookups hold at
+	// once: one, so the collector always has one left.
+	LookupTunnelsPerCluster = 1
 	// monitorHeader marks the agent's own answers (refused or failed).
 	monitorHeader = "X-Olympos-Queue-Monitor"
 )
@@ -47,6 +50,8 @@ type tunnelMonitor struct {
 	cluster uuid.UUID
 	queueID string
 	sem     chan struct{}
+	// first, when set, is taken before sem (the lookups' share).
+	first chan struct{}
 }
 
 func newTunnelMonitor(d Dialer, cluster uuid.UUID, queueID string, sem chan struct{}) *tunnelMonitor {
@@ -56,9 +61,19 @@ func newTunnelMonitor(d Dialer, cluster uuid.UUID, queueID string, sem chan stru
 // Pod waits for a free tunnel and returns a reader of pod. The tunnel opens
 // with the first read.
 func (m *tunnelMonitor) Pod(ctx context.Context, pod string) (PodMonitor, error) {
+	if m.first != nil {
+		select {
+		case m.first <- struct{}{}:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	select {
 	case m.sem <- struct{}{}:
 	case <-ctx.Done():
+		if m.first != nil {
+			<-m.first
+		}
 		return nil, ctx.Err()
 	}
 	tr := &http.Transport{
@@ -77,7 +92,12 @@ func (m *tunnelMonitor) Pod(ctx context.Context, pod string) (PodMonitor, error)
 		Transport: tr,
 		// The agent follows no redirect; neither does the server.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}, release: func() { <-m.sem }}, nil
+	}, release: func() {
+		<-m.sem
+		if m.first != nil {
+			<-m.first
+		}
+	}}, nil
 }
 
 // Retries of a tunnel that the gateway or the agent refuses as one too

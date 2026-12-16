@@ -26,13 +26,17 @@ never connects to NATS as a client, holds no NATS credential and never shows mes
 
 - The **agent** finds NATS workloads (a StatefulSet or Deployment annotated `olympos.io/queue: nats`) and reads
   each pod's HTTP monitoring port (8222 by default) through its own tunnel: `GET` on ten paths only, never
-  `auth`, never ports 4222, 6222 or 7422. The full list of paths and parameters is in
+  `auth`, never ports 4222, 6222, 7422, 7222, 1883 or 8883. The full list of paths and parameters is in
   [the security model](security-model.md#queues-the-nats-monitoring-port-v09).
 - The **server** collects every monitored NATS cluster every 30 s (an admin changes it in *Settings › Queues*;
   `queues.interval` is the default). Each stream and consumer is
   read from the server that leads it, so its numbers are current; the meta cluster from the meta leader.
 - It keeps the **latest snapshot**, samples of servers, streams and consumers for **14 days**, and hourly values
   for **90 days** ([configuration](configuration.md)). Connections are kept as the latest snapshot only.
+- One collection keeps at most **5,000 streams, 20,000 consumers, 500 accounts and 10,000 connections** of a NATS
+  cluster (`queues.maxStreams`, `maxConsumers`, `maxAccounts`, `maxConnections`), and reads and holds a bounded
+  number of bytes whatever the limits ([configuration](configuration.md#queues)). What is over is left out, not
+  sampled and not diagnosed, and the cluster shows *Partly collected* in *Needs attention*.
 - After each collection, deterministic **rules** look at what was stored and say what needs attention; some raise
   **alerts**, sent through *Settings › Notifications* with a resolved message each.
 - Every Queues page shows what the collector stored. Opening a page or pressing **Refresh** asks NATS nothing;
@@ -55,6 +59,11 @@ metadata:
 image with a monitoring port, without the annotation) with **Show annotation**. The first collection runs within one
 interval.
 
+The annotation is the only opt-in: **anyone who can edit a Deployment or StatefulSet** in a connected cluster turns
+on collection of it, without an Olympos role, and Olympos reads whatever answers on its pods' monitoring port. The
+limits above bound what such a workload costs; restrict who may annotate workloads with your cluster's RBAC or an
+admission policy if that matters to you ([security model](security-model.md#residual-risks-5)).
+
 ## The overview
 
 **Queues** in the navigation, after Monitoring. The KPIs count the NATS clusters you can read: servers up of
@@ -76,7 +85,7 @@ Health is:
 | Healthy | Every expected server answered the last collection and says it is healthy (`/healthz`) |
 | Degraded | A server did not answer, says it is not healthy, or fewer servers run than the workload asks for. What the others answered is still shown |
 | Down | No server answered the last collection |
-| Unknown | Not collected yet, the agent is offline, or the monitor port is not read (an annotation naming port 4222, 6222 or 7422, which Olympos never reads) |
+| Unknown | Not collected yet, the agent is offline, or the monitor port is not read (an annotation naming port 4222, 6222, 7422, 7222, 1883 or 8883, which Olympos never reads) |
 
 When the last collection failed, the row and the cluster page say why, and what they show is from the last
 collection that worked.
@@ -198,6 +207,7 @@ and numbers; the screens show a finding once its condition has held for its time
 | JetStream storage high | A server's JetStream store at 85 % of its maximum (critical from 95 %) | `queue.storage_high` |
 | Version skew | Servers of one cluster run different versions (information) | none |
 | Collection failed | No server answered 3 collections in a row that reached the agent | `queue.collection_failed` |
+| Partly collected | The last collection left something out to stay within its limits: more streams, consumers, accounts or connections than the limits, or more bytes than a collection may read or hold. Says what and how many | none |
 
 The times and thresholds are the alerts' (below): the defaults, or the cluster's override. What a collection cannot
 judge keeps its finding: when no server answered, only *server down* and *collection failed* are judged again; a
@@ -257,9 +267,11 @@ kept in the URL.
 | No NATS clusters | The workload carries `olympos.io/queue: nats` (*Settings › Queues* lists it), and the agent is connected |
 | *Unknown*, the agent is not connected | *Settings › Clusters & agents*: the agent's status |
 | *Down*, no server answered | A NetworkPolicy lets the agent's namespace reach the pods on the monitoring port; the port is the one NATS serves its monitoring on (`http_port`, 8222 by default) |
-| *Unknown*, the port is not read | The annotation names port 4222, 6222 or 7422; set `olympos.io/queue-monitor-port` to the monitoring port |
+| *Unknown*, the port is not read | The annotation names port 4222, 6222, 7422, 7222, 1883 or 8883; set `olympos.io/queue-monitor-port` to the monitoring port |
 | *Not from the leader* | The stream's or consumer's leader did not answer the last collection; its numbers come from a follower and may be behind |
 | A pod is *— (not a pod in this cluster)* | The client runs outside this Kubernetes cluster, on the host network, or its pod has ended |
 | An alert fired but no message arrived | *Settings › Queues* › Default alerts: the alert has a channel; *Settings › Notifications*: Slack is configured and the channel's last delivery |
 | *Unknown* state on a consumer | Its leader did not answer: its numbers come from a follower and are not judged |
 | *Who receives a subject?* says the agent is offline | The agent must be connected (with several Olympos replicas, to the one that answered) |
+| *Partly collected* | The NATS cluster has more streams, consumers, accounts or connections than Olympos keeps; raise `queues.maxStreams` and the other limits ([configuration](configuration.md#queues)), or accept that the rest is not shown |
+| A pod is missing from a cluster's servers | It has ended (phase `Succeeded` or `Failed`): Olympos never reads a pod that ended, whose IP may already be another pod's. A pod that has not started yet is listed and shown as not answering |

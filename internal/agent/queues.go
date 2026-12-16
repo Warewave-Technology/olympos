@@ -45,9 +45,10 @@ const (
 	maxQueueNameLen   = 253
 )
 
-// forbiddenMonitorPorts are NATS's client, route and leafnode ports: the
-// monitor tunnel never dials them, whatever an annotation says.
-var forbiddenMonitorPorts = map[int32]bool{4222: true, 6222: true, 7422: true}
+// forbiddenMonitorPorts are NATS's default client (4222), route (6222),
+// leafnode (7422) and gateway (7222) ports and the default MQTT ports (1883,
+// 8883): the monitor tunnel never dials them, whatever an annotation says.
+var forbiddenMonitorPorts = map[int32]bool{4222: true, 6222: true, 7422: true, 7222: true, 1883: true, 8883: true}
 
 // MonitorPortAllowed reports whether the monitor tunnel may dial port.
 func MonitorPortAllowed(port int32) bool {
@@ -311,11 +312,14 @@ func (q *queueDiscovery) workloads() []queueWorkload {
 	return out
 }
 
+// podsOf lists the workload's pods that have not ended: a pod in phase
+// Succeeded or Failed keeps its last IP after its sandbox is gone, and the
+// network may have given that IP to another pod.
 func (q *queueDiscovery) podsOf(w queueWorkload) []*corev1.Pod {
 	objs, _ := q.inf.pods.GetIndexer().ByIndex(cache.NamespaceIndex, w.namespace)
 	var out []*corev1.Pod
 	for _, o := range objs {
-		if p, ok := o.(*corev1.Pod); ok && ownedBy(p, w, q.inf.rs.GetIndexer()) {
+		if p, ok := o.(*corev1.Pod); ok && !podEnded(p) && ownedBy(p, w, q.inf.rs.GetIndexer()) {
 			out = append(out, p)
 		}
 	}
@@ -371,7 +375,7 @@ func (q *queueDiscovery) podAddresses() []*pb.PodAddress {
 	rs := q.inf.rs.GetIndexer()
 	for _, o := range q.inf.pods.GetStore().List() {
 		p, ok := o.(*corev1.Pod)
-		if !ok || p.Spec.HostNetwork || p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed {
+		if !ok || p.Spec.HostNetwork || podEnded(p) {
 			continue
 		}
 		ip, ok := usableIP(p.Status.PodIP)
@@ -447,12 +451,39 @@ var (
 	errQueuePod       = errors.New("pod is not a pod of this workload")
 	errQueueHostNet   = errors.New("pod runs on the host network")
 	errQueuePodNoAddr = errors.New("pod has no usable address")
+	errQueuePodPhase  = errors.New("pod is not running")
+	errQueuePodIP     = errors.New("pod address is held by another pod")
 )
+
+// podEnded: the pod's containers have all stopped for good.
+func podEnded(p *corev1.Pod) bool {
+	return p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed
+}
+
+// ipHeldByOther reports whether a pod other than p, not ended and not on
+// the host network, has ip as its status.podIP (the one IP the informer
+// keeps): then p's IP is stale (p ended, or the cache is behind) and was
+// given to that pod.
+func (q *queueDiscovery) ipHeldByOther(p *corev1.Pod, ip net.IP) bool {
+	for _, o := range q.inf.pods.GetStore().List() {
+		x, ok := o.(*corev1.Pod)
+		if !ok || x.Namespace == p.Namespace && x.Name == p.Name || x.Spec.HostNetwork || podEnded(x) {
+			continue
+		}
+		if y := net.ParseIP(x.Status.PodIP); y != nil && y.Equal(ip) {
+			return true
+		}
+	}
+	return false
+}
 
 // resolveMonitor returns the address to read for OpenQueueMonitor, from
 // the agent's own cache only: the queue id must name a workload annotated
-// olympos.io/queue: nats, the pod must be owned by it, run off the host
-// network and have a usable IP, and the port must be allowed.
+// olympos.io/queue: nats, the pod must be owned by it, be running (not
+// pending, not ended), run off the host network and have a usable IP that
+// no other live pod holds, and the port must be allowed. Readiness is not
+// required: a NATS server that is running but not ready is what Queues
+// shows (its /healthz says why), and its IP is its own.
 func (q *queueDiscovery) resolveMonitor(queueID, pod string) (string, error) {
 	cid := q.clusterID()
 	var w queueWorkload
@@ -481,9 +512,15 @@ func (q *queueDiscovery) resolveMonitor(queueID, pod string) (string, error) {
 	if p.Spec.HostNetwork {
 		return "", errQueueHostNet
 	}
+	if p.Status.Phase != corev1.PodRunning {
+		return "", errQueuePodPhase
+	}
 	ip, ok := usableIP(p.Status.PodIP)
 	if !ok {
 		return "", errQueuePodNoAddr
+	}
+	if q.ipHeldByOther(p, ip) {
+		return "", errQueuePodIP
 	}
 	return net.JoinHostPort(ip.String(), strconv.Itoa(int(port))), nil
 }

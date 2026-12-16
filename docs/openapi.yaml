@@ -4652,7 +4652,7 @@ components:
         rule:
           type: string
           description: "stream_r1: the streams with one replica on a cluster of several servers (once per cluster); server_restart: a server that restarted within a day"
-          enum: [consumer_stuck, consumer_lag, consumer_inactive, redelivery_storm, stream_limit, replica_behind, stream_r1, slow_consumer, server_down, route_down, server_restart, storage_high, version_skew, collection_failed]
+          enum: [consumer_stuck, consumer_lag, consumer_inactive, redelivery_storm, stream_limit, replica_behind, stream_r1, slow_consumer, server_down, route_down, server_restart, storage_high, version_skew, collection_failed, collection_truncated]
         severity: {type: string, enum: [crit, warn, info]}
         alert: {type: string, description: "The alert the finding raises when the alert is on (empty: none)"}
         title: {type: string}
@@ -4856,7 +4856,7 @@ components:
             routes_expected: {type: integer}
             gateways: {type: integer}
             system_account: {type: string}
-            clients_truncated: {type: boolean, description: More connections than Olympos keeps (10,000)}
+            clients_truncated: {type: boolean, description: "More connections than Olympos keeps (queues.maxConnections, 10,000 by default)"}
     QueueStream:
       type: object
       properties:
@@ -5098,6 +5098,6 @@ components:
         queue_cluster_id: {type: [string, "null"], format: uuid, description: Set when monitored}
         pods: {type: integer, description: "Monitored only: the workload's pods the agent found"}
         pods_ready: {type: integer, description: "Monitored only: how many of them are ready"}
-        problem: {type: string, description: "Monitored only, when set: why nothing is read (a monitor port that is not a number, or NATS's port 4222, 6222 or 7422)"}
+        problem: {type: string, description: "Monitored only, when set: why nothing is read (a monitor port that is not a number, or one of NATS's default ports 4222, 6222, 7422, 7222, 1883 and 8883)"}
         annotation: {type: string, description: The annotation to add (YAML), for a workload that is not monitored}
         updated_at: {type: string, format: date-time, description: When the agent last reported it}

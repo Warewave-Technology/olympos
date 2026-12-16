@@ -42,7 +42,8 @@ func TestSyntheticYAML(t *testing.T) {
 func TestQueuesConfig(t *testing.T) {
 	c := &Server{}
 	c.defaults()
-	if want := (Queues{Interval: 30 * time.Second, SampleRetention: 336 * time.Hour, HourlyRetention: 2160 * time.Hour}); c.Queues != want {
+	if want := (Queues{Interval: 30 * time.Second, SampleRetention: 336 * time.Hour, HourlyRetention: 2160 * time.Hour,
+		MaxStreams: 5000, MaxConsumers: 20000, MaxAccounts: 500, MaxConnections: 10000}); c.Queues != want {
 		t.Fatalf("defaults %+v, want %+v", c.Queues, want)
 	}
 	if errs := c.Queues.validate(); len(errs) != 0 {
@@ -65,6 +66,11 @@ func TestQueuesConfig(t *testing.T) {
 		{Queues{SampleRetention: 36 * time.Hour}, "queues.sampleRetention"},
 		{Queues{SampleRetention: time.Hour}, "queues.sampleRetention"},
 		{Queues{SampleRetention: 720 * time.Hour, HourlyRetention: 336 * time.Hour}, "queues.hourlyRetention"},
+		{Queues{MaxStreams: -1}, "queues.maxStreams"},
+		{Queues{MaxStreams: 50001}, "queues.maxStreams"},
+		{Queues{MaxConsumers: 100001}, "queues.maxConsumers"},
+		{Queues{MaxAccounts: 1001}, "queues.maxAccounts"},
+		{Queues{MaxConnections: 50001}, "queues.maxConnections"},
 	} {
 		q := tc.q
 		q.defaults()

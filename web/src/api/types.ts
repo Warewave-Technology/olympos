@@ -2315,7 +2315,8 @@ export type QueueRule =
   | 'server_restart'
   | 'storage_high'
   | 'version_skew'
-  | 'collection_failed';
+  | 'collection_failed'
+  | 'collection_truncated';
 
 export interface QueueAttention {
   rule: QueueRule;

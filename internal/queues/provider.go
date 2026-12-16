@@ -114,12 +114,16 @@ type Snapshot struct {
 	// Clients are kept as the latest snapshot only, never as history.
 	Clients []Client `json:"-"`
 	// ClientsTotal is how many connections the nodes reported; Clients
-	// holds at most MaxClients of them.
+	// holds at most Limits.Connections of them.
 	ClientsTotal int `json:"clients_total"`
 	// SlowClients are connections the nodes closed as slow consumers, the
 	// newest of each node's recently closed connections (read only from a
 	// node that counts slow consumers).
 	SlowClients []ClosedClient `json:"slow_clients,omitempty"`
+	// Truncated says what this collection left out to stay within its
+	// Limits, one line each ("streams: more than 5,000; 5,000 kept").
+	// Empty when nothing was left out.
+	Truncated []string `json:"truncated,omitempty"`
 }
 
 // ClosedClient is a connection a node closed, with the node's reason.
@@ -278,8 +282,6 @@ type Subscription struct {
 
 // Bounds on what one collection stores.
 const (
-	// MaxClients is the most connections one snapshot keeps.
-	MaxClients = 10000
 	// MaxClientSubjects is the most subscriptions kept per connection.
 	MaxClientSubjects = 32
 	// MaxSlowClients is the most slow-consumer connections kept per node.

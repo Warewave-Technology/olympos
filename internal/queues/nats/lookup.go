@@ -4,23 +4,25 @@ import (
 	"context"
 	"net/url"
 	"sort"
-	"sync"
 
 	"github.com/Warewave-Technology/olympos/internal/queues"
 )
 
 // subsz is /subsz?subs=true&test=…: the subscriptions of that server that
 // match the subject (docs/design/queues-nats.md › Field check, item 6). With
-// no match there is no list.
+// no match there is no list. NATS lists at most 1024 by default; no more
+// are decoded.
 type subsz struct {
-	Total int `json:"total"`
-	List  []struct {
-		Account string `json:"account"`
-		Subject string `json:"subject"`
-		Queue   string `json:"qgroup"`
-		Msgs    int64  `json:"msgs"`
-		CID     uint64 `json:"cid"`
-	} `json:"subscriptions_list"`
+	Total int       `json:"total"`
+	List  subszList `json:"subscriptions_list"`
+}
+
+type subszEntry struct {
+	Account string `json:"account"`
+	Subject string `json:"subject"`
+	Queue   string `json:"qgroup"`
+	Msgs    int64  `json:"msgs"`
+	CID     uint64 `json:"cid"`
 }
 
 // LookupSubject asks every pod which of its subscriptions in account
@@ -38,11 +40,9 @@ func (p *Provider) LookupSubject(ctx context.Context, t queues.Target, m queues.
 		subs []queues.SubjectSubscription
 	}
 	results := make([]result, len(t.Pods))
-	var wg sync.WaitGroup
+	var g group
 	for i, pod := range t.Pods {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		g.Go(func() {
 			pm, err := m.Pod(ctx, pod)
 			if err != nil {
 				return
@@ -53,16 +53,16 @@ func (p *Provider) LookupSubject(ctx context.Context, t queues.Target, m queues.
 				return
 			}
 			results[i].ok = true
-			for _, e := range s.List {
+			for _, e := range s.List.Items {
 				if clean(e.Account, maxName) != account {
 					continue
 				}
 				results[i].subs = append(results[i].subs, queues.SubjectSubscription{Node: pod, Subject: clean(e.Subject, maxSubject),
 					Queue: clean(e.Queue, maxName), CID: e.CID, Msgs: e.Msgs})
 			}
-		}()
+		})
 	}
-	wg.Wait()
+	g.Wait()
 	out := &queues.SubjectAnswer{Asked: len(t.Pods), Subscriptions: []queues.SubjectSubscription{}}
 	for _, r := range results {
 		if r.ok {

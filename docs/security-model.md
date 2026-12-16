@@ -64,7 +64,7 @@ property. The SPEC (§0, §18) is normative; this is the rationale and the map t
    `privileged` namespace, with a Job spec compiled into the agent and a pinned image digest.
 4. **NATS monitoring reads** (v0.9, Queues): `OpenQueueMonitor` names an annotated NATS workload and one of
    its pods, never an address. The agent answers only `GET` on 10 monitoring paths with known parameters,
-   on that pod's monitoring port, and never ports 4222, 6222 or 7422
+   on that pod's monitoring port, and never ports 4222, 6222, 7422, 7222, 1883 or 8883
    ([below](#queues-the-nats-monitoring-port-v09)).
 5. **Read-only API proxy** for kubescape/polaris: the agent injects its own ServiceAccount token,
    accepts only `GET`, rejects upgrades, `exec/attach/portforward/proxy`, pod logs and any path under Secrets
@@ -1059,8 +1059,12 @@ tunnel to a **pod** rather than a discovered Service, and the second, after the 
 the agent reads and filters. This section is the contract that milestone Q1 implements and the release's
 security review checks.
 
-**What Olympos never does.** It never connects to NATS as a client: no connection to the client port (4222),
-the route port (6222) or the leafnode port (7422), and none to a gateway port. It holds **no NATS credential**
+**What Olympos never does.** It never connects to NATS as a client: it speaks only HTTP, and only to the port
+the workload's annotation names. The agent refuses NATS's default client (4222), route (6222), leafnode (7422)
+and gateway (7222) ports and the default MQTT ports (1883, 8883) even when the annotation names one. A port
+set to another number in a NATS configuration (a client, route, leafnode, gateway, websocket or MQTT port) is
+not known to the agent and is not refused: annotated, it is sent the same allowlisted `GET`, which a NATS
+protocol port answers with a protocol error before it closes, so the read fails. It holds **no NATS credential**
 of any kind (user, password, token, NKEY, JWT, creds file), so nothing in this feature can publish,
 subscribe, purge or change a NATS server. It never reads or stores **message contents**. It never requests
 `auth=true`, so usernames, `authorized_user`, JWTs, issuer keys, tags and TLS peer certificates of
@@ -1082,12 +1086,16 @@ exception.
   pod is in its informer cache and is owned by that workload: its controller is the StatefulSet, or a
   cached ReplicaSet whose controller is the Deployment, each matched by name **and UID** (a pod that only
   claims the workload in its owner reference, with another UID, is refused); the pod is not on the host
-  network (its IP would be the node's); the pod has an IP; the address is not loopback, link-local,
-  unspecified or multicast; and the port is the workload's `olympos.io/queue-monitor-port` (default 8222),
-  which may never be 4222, 6222 or 7422, even when the annotation names one. Anything else ends in
-  `TunnelRejected` and nothing is dialled. The checks run again on **every request** in the tunnel, so a pod
-  that is deleted, loses its owner or changes its IP mid-tunnel is refused from then on, and the HTTP client
-  checks the address and port once more when it connects.
+  network (its IP would be the node's); the pod is in phase `Running` (a pod that has not started, or has
+  ended, keeps no sandbox, and an ended pod's last IP may already be another pod's); the pod has an IP; no
+  other pod in the agent's cache that has not ended, and is not on the host network, holds that IP; the
+  address is not loopback, link-local, unspecified or multicast; and the port is the workload's
+  `olympos.io/queue-monitor-port` (default 8222), which may never be 4222, 6222, 7422, 7222, 1883 or 8883,
+  even when the annotation names one. Readiness is not required: a server that runs but is not ready is
+  what Queues is there to show, and its IP is its own. Anything else ends in `TunnelRejected` and nothing is
+  dialled. The checks run again on **every request** in the tunnel, so a pod that is deleted, ends, loses its
+  owner or changes its IP mid-tunnel is refused from then on, and the HTTP client checks the address and
+  port once more when it connects. The pods the agent reports for a workload leave out the ones that ended.
 - **How it reads:** the agent terminates HTTP/1.1 on the tunnel, as it does for the API proxy, and sends
   each allowed request to `http://<pod IP>:<port>` with a client of its own: no proxy, no TLS, an IP literal
   only. It follows no redirect, passes on no header of the caller's, and sends no body. The query it sends
@@ -1139,6 +1147,10 @@ on paths; this filter names what is allowed instead, and refuses everything else
   checks this table against the code), `FuzzQueueMonitor` over request lines, encodings, methods, headers,
   parameters and annotated ports, like `FuzzAPIProxy`, and `TestQueueMonitorAllowlist`: whatever workload and
   pod the server names, only a pod of a workload the agent found annotated resolves, like `TestTunnelAllowlist`.
+  Since the v0.9 review, `FuzzQueueMonitor` checks what reaches the pod against this table written out in the test,
+  not against the code's own list, and `FuzzQueueMonitorResolve` fuzzes the pod the server names and what the
+  agent's cache says of it (namespace, controller, UID, phase, host network, IP, port annotation) and the dial
+  check; `TestResolveMonitorPodLifecycle` covers ended, pending and stale-IP pods.
 
 **What the agent keeps in memory for this.** The informer transforms drop everything Queues does not need
 before an object enters the cache: of a Deployment or StatefulSet, the name, UID, replicas, container names,
@@ -1174,8 +1186,23 @@ gateway and leafnode URLs appear as `host:port` only.
 - **Stored:** server, stream, consumer and account names and numbers; subjects and queue group names;
   client names and IPs, and the pod a client IP belongs to. Connections are kept as the latest snapshot
   only; servers, streams and consumers as samples (14 days) and hourly values (90 days). The diagnoses
-  (Q4) store one line per finding and alert built from these names and numbers; alert messages carry names
-  and numbers only, never a client IP.
+  (Q4) store one line per finding and alert built from these names and numbers; alert messages (their title
+  and every field, opened and resolved) carry names and numbers only, never a client IP
+  (`TestMessagesCarryNoClientIP` runs every rule with client IPs in the snapshot); a finding's detail, shown
+  on the page only, may name a client's IP.
+- **How much (since the v0.9 review).** The 8 MiB cap bounds an answer's bytes, not what it names: a few bytes
+  of JSON such as `{"name":"s1"}` decode into a struct many times their size, and a pod answers many reads. So
+  a collection has limits per NATS cluster, 5,000 streams, 20,000 consumers, 500 accounts and 10,000
+  connections by default (`queues.maxStreams` and the others, [configuration](configuration.md#queues)), which
+  bound the rows it writes; and byte bounds, whatever the limits: 64 MiB of answers read per pod and 256 MiB per
+  collection, 128 MiB held once decoded per collection and 256 MiB for all the collections under way on one
+  server. Streams and consumers are decoded one at a time and kept only within the limits; every other list in
+  an answer is decoded up to a fixed number of elements and the rest skipped without being decoded; the
+  strings of `/varz` and `/healthz`, always read, are cut at once. What is over is left out and the cluster
+  shows *Partly collected* in *Needs attention*. The collector applies the limits to every snapshot again
+  before storing it, whatever the provider read. A panic in one cluster's collection is recorded as a failed
+  collection, and the leader goes on. `internal/queues/nats/limits_test.go` replays the review's hostile
+  answers and bounds the heap they cost; `TestCollectorHostileAnswerBounded` bounds the rows.
 
 ### The pod address index
 
@@ -1196,9 +1223,11 @@ user and server process (429 with `Retry-After`). It is the only read API call t
 before any tunnel opens: the caller's scope (404), a literal subject of printable ASCII without `*` or `>`, at
 most 255 characters, and an account the last collection listed for that cluster (422). It sends only
 `/subsz?subs=true&test=<subject>&acc=<account>` to each pod of the workload, through the same monitor tunnels as
-the collector (at most 2 per cluster at once), and joins the answers to the connections already stored; a lookup
-refused before NATS, or one no server answered, does not count against the limit. Every other Queues page reads
-only what the collector stored.
+the collector (at most 2 per cluster at once), of which lookups hold at most one, so a collection always has a
+tunnel and lookups cannot make it report servers down; it joins the answers to the connections already stored
+(at most 1,024 subscriptions per server are decoded). A lookup refused before NATS, or one no server answered,
+does not count against the limit. Every other Queues page reads only what the collector stored. Every Queues
+route also needs `read` on some scope before its handler runs, as `/notifications/*` does.
 
 Alerts (Q4): the default alerts and their channels are changed by `operator` with scope all (the channels are
 notification routes, which are global); a cluster's overrides, and an override's own channel, by `operator` on
@@ -1218,8 +1247,28 @@ alerts are ordinary outbox events.
   example). Olympos shows and stores them, as it shows namespaces and workload names. Message contents
   are never read.
 - **A monitoring answer is trusted for its numbers.** A NATS server that lies about its state makes the
-  Queues pages and alerts wrong, not Olympos unsafe: the parser keeps only its own list of fields, and
-  the 8 MiB cap bounds what one answer costs.
+  Queues pages and alerts wrong, not Olympos unsafe: the parser keeps only its own list of fields, and the
+  limits and byte bounds above (not the 8 MiB cap alone) bound what one collection costs. A pod that answers
+  up to them costs that much every collection: within the limits it can still fill the database with samples
+  of objects it invents, up to `maxStreams` + `maxConsumers` rows per collection.
+- **The annotation is self-service.** Anyone who can create or annotate a Deployment or StatefulSet in any
+  namespace of a connected cluster starts collection of it, and makes the agent send the cluster-wide pod
+  address index, without an Olympos role; the annotation is the only opt-in (the agent keeps at most 500 such
+  workloads per cluster). The limits bound what each costs, but they add up over workloads: restrict who may
+  annotate with the cluster's RBAC or an admission policy where it matters.
+- **While an answer is decoded** the server holds it (up to 8 MiB) and the element being decoded besides what
+  the byte bounds count; at most 2 pods per Kubernetes cluster are read at once and at most 8 collections run
+  at once on a server.
+- **A pod's IP comes from its status** in the agent's cache. The agent refuses a pod that is not running and
+  one whose IP another live pod holds, but a cache that is behind by a moment can still name an IP that changed
+  hands within it; the reads are allowlisted `GET`s either way. Addresses outside loopback, link-local,
+  unspecified and multicast (a ULA, a cloud's other metadata address) are not refused and are reachable only by
+  whoever can write a pod's status.
+- **Monitor tunnels cost the agent's tunnel budget:** 2 of its 16, held up to the tunnel's idle timeout of 5 min
+  by a server that keeps them open. A closed monitor tunnel is counted by the gateway until the agent's end of it
+  has gone (the collector retries a refusal for a few seconds): a delay, not a leak.
+- **A pod that invents names** writes up to the limits every collection, names included: a pod that answers new
+  stream and consumer names each time adds that many name rows, kept until the hourly retention forgets them.
 
 ## Residual risks / accepted trade-offs
 

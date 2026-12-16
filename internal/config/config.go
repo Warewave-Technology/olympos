@@ -444,7 +444,28 @@ type Queues struct {
 	// HourlyRetention keeps the hourly values (default 2160h, 90 days; at
 	// least SampleRetention).
 	HourlyRetention time.Duration `yaml:"hourlyRetention"`
+	// MaxStreams, MaxConsumers, MaxAccounts and MaxConnections bound what
+	// one collection of one NATS cluster keeps (defaults 5,000, 20,000,
+	// 500 and 10,000; at most 50,000, 100,000, 1,000 and 50,000). What is
+	// over is left out and the cluster says so.
+	MaxStreams     int `yaml:"maxStreams"`
+	MaxConsumers   int `yaml:"maxConsumers"`
+	MaxAccounts    int `yaml:"maxAccounts"`
+	MaxConnections int `yaml:"maxConnections"`
 }
+
+// Defaults and ceilings of the queues limits (the same as
+// internal/queues/limits.go, which config cannot import).
+const (
+	QueuesDefaultMaxStreams     = 5000
+	QueuesDefaultMaxConsumers   = 20000
+	QueuesDefaultMaxAccounts    = 500
+	QueuesDefaultMaxConnections = 10000
+	QueuesCeilingStreams        = 50000
+	QueuesCeilingConsumers      = 100000
+	QueuesCeilingAccounts       = 1000
+	QueuesCeilingConnections    = 50000
+)
 
 // Bounds of queues.interval.
 const (
@@ -462,6 +483,18 @@ func (q *Queues) defaults() {
 	if q.HourlyRetention == 0 {
 		q.HourlyRetention = 2160 * time.Hour
 	}
+	if q.MaxStreams == 0 {
+		q.MaxStreams = QueuesDefaultMaxStreams
+	}
+	if q.MaxConsumers == 0 {
+		q.MaxConsumers = QueuesDefaultMaxConsumers
+	}
+	if q.MaxAccounts == 0 {
+		q.MaxAccounts = QueuesDefaultMaxAccounts
+	}
+	if q.MaxConnections == 0 {
+		q.MaxConnections = QueuesDefaultMaxConnections
+	}
 }
 
 func (q *Queues) validate() []string {
@@ -474,6 +507,19 @@ func (q *Queues) validate() []string {
 	}
 	if q.HourlyRetention < q.SampleRetention {
 		errs = append(errs, "queues.hourlyRetention must be at least queues.sampleRetention")
+	}
+	for _, l := range []struct {
+		key     string
+		v, ceil int
+	}{
+		{"queues.maxStreams", q.MaxStreams, QueuesCeilingStreams},
+		{"queues.maxConsumers", q.MaxConsumers, QueuesCeilingConsumers},
+		{"queues.maxAccounts", q.MaxAccounts, QueuesCeilingAccounts},
+		{"queues.maxConnections", q.MaxConnections, QueuesCeilingConnections},
+	} {
+		if l.v < 1 || l.v > l.ceil {
+			errs = append(errs, fmt.Sprintf("%s must be between 1 and %d", l.key, l.ceil))
+		}
 	}
 	return errs
 }

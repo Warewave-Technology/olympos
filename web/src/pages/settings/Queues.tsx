@@ -194,7 +194,7 @@ export function QueuesSettingsPage() {
           {GENERIC_ANNOTATION}
         </pre>
         <div className="note" role="note">
-          The agent reads each pod’s monitoring port from inside the cluster: <b>GET only</b>, these 10 paths only (<span className="mono">{MONITOR_PATHS.join(' ')}</span>), never <span className="mono">auth</span>, never ports 4222, 6222 or 7422. Olympos never connects as a NATS client and holds no NATS credential. If NATS pods restrict ingress, allow the agent’s namespace to port 8222 only.
+          The agent reads each pod’s monitoring port from inside the cluster: <b>GET only</b>, these 10 paths only (<span className="mono">{MONITOR_PATHS.join(' ')}</span>), never <span className="mono">auth</span>, never ports 4222, 6222, 7422, 7222, 1883 or 8883. Olympos never connects as a NATS client and holds no NATS credential. If NATS pods restrict ingress, allow the agent’s namespace to port 8222 only.
         </div>
       </section>
 

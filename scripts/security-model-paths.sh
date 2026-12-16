@@ -78,10 +78,12 @@ paths=(
   cmd/olympos-runner
   internal/gateway/runner.go
   internal/gateway/runner_tunnel.go
-  internal/queues/discovery.go
-  internal/queues/nats/wire.go
-  internal/queues/nats/collect.go
-  internal/queues/monitor.go
+  internal/queues
+  internal/store/migrations/00048_queue_discovery.sql
+  internal/store/migrations/00049_queue_samples.sql
+  internal/store/migrations/00050_queue_alerts.sql
+  internal/gateway/session.go
+  internal/gateway/gateway.go
   deploy/runner
   deploy/bicep/keyvault.bicep
 )

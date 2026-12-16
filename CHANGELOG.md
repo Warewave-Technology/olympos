@@ -16,8 +16,9 @@ and never shows message contents. The server keeps health, streams, consumers an
 samples and 90 days of hourly values, finds problems such as a consumer stuck on acks, and sends alerts with
 resolved messages. Every data page also gets a refresh control
 ([#244](https://github.com/Warewave-Technology/olympos/issues/244)). The new agent tunnel changes
-`docs/security-model.md`, so the release goes through an independent security review and v0.9.0-rc.1 is tested
-in the lab before the final tag.
+`docs/security-model.md`, so the release went through an independent security review. The review of
+v0.9.0-rc.1, and the resolution of its nine findings, are in [docs/security-review-v0.9.md](docs/security-review-v0.9.md);
+v0.9.0-rc.2 carries the fixes and is the release candidate tested in the lab before the final tag.
 
 ### Added
 - A refresh control in the header of every data page (`docs/design/ui-refresh.md`, #244): *updated 12 s ago*,
@@ -33,7 +34,7 @@ in the lab before the final tag.
   annotated `olympos.io/queue: nats` is listed as *Monitored* in the new **Settings › Queues**, and one that runs
   a `nats` image with a monitoring port but no annotation as *Not monitored*, with **Show annotation**. The agent
   can read a monitored pod's NATS monitoring port through a new read-only tunnel: `GET` on ten paths with
-  listed parameters only, never `auth`, never ports 4222, 6222 or 7422 (`docs/security-model.md`). Nothing is
+  listed parameters only, never `auth`, never ports 4222, 6222, 7422, 7222, 1883 or 8883 (`docs/security-model.md`). Nothing is
   collected yet; the Queues pages follow. `docs/install.md` has the annotation and a NetworkPolicy for the
   monitoring port.
 - Queues, second part (#245): the server collects each monitored NATS cluster every 30 s through that tunnel
@@ -77,12 +78,37 @@ in the lab before the final tag.
   restores in progress, a change request that is applying, the install dialogs, the waiting-for-me badges).
 - A vault's **Refresh** link, which reads the vault's paths and keys from the vault, is now **Refresh index**.
 
+### Security
+- Queues, the fixes of the independent security review of v0.9.0-rc.1 (`docs/security-review-v0.9.md`), in
+  v0.9.0-rc.2:
+  - **A collection has limits** (High). An 8 MiB monitoring answer could name 163,454 streams, and 40 accounts of
+    8 MiB each made the collector hold 16.5 GiB and could write about 77 GiB of samples a day, from any pod of an
+    annotated workload. One collection now keeps at most 5,000 streams, 20,000 consumers, 500 accounts and 10,000
+    connections of a NATS cluster (`queues.maxStreams`, `maxConsumers`, `maxAccounts`, `maxConnections`), reads
+    at most 64 MiB of answers per pod and 256 MiB per collection, and holds at most 128 MiB once decoded, 256 MiB
+    for all collections under way on a server; streams and consumers are decoded one at a time and every other
+    list up to a fixed bound. What is left out shows as *Partly collected* in *Needs attention*. A panic in one
+    cluster's collection is recorded as a failed collection instead of stopping the server.
+  - **The agent reads only running pods** (Low): it no longer dials the last IP of a pod that has ended, which
+    the network may have given to another pod, nor an IP another live pod holds.
+  - **No client IP in alert messages** (Low): the slow-consumer alert's title, which became the Slack message and
+    the email subject, named clients with their IPs; it names them without (the page still shows the IPs).
+  - Subject lookups hold at most one of a cluster's two monitor tunnels, so they cannot make collections report
+    servers down; the agent also refuses NATS's default gateway port 7222 and the MQTT ports 1883 and 8883;
+    collection settings read from the database are checked against their bounds; every Queues route needs `read`;
+    the fuzz test checks the monitor filter against the written policy and now covers pod resolution; every
+    Queues file is on the security-model list.
+
 ### Upgrade notes
 - Migrations 00048 to 00050 add the Queues tables. The 14-day samples (`queue_server_samples`,
   `queue_stream_samples`, `queue_consumer_samples`) are the first tables partitioned by day; the server creates
   the next days' partitions and drops the oldest day whole. Nothing is stored until a NATS workload is annotated.
 - Plan the database size for Queues before annotating a large NATS cluster: 50 streams with 20 consumers each on
-  3 servers take about 5.7 GiB at the defaults (`docs/configuration.md` › `queues`).
+  3 servers take about 5.7 GiB at the defaults (`docs/configuration.md` › `queues`). A NATS cluster with more
+  than 5,000 streams, 20,000 consumers, 500 accounts or 10,000 connections is collected in part and says so; raise
+  `queues.maxStreams` and the other limits in the config file if it should be read whole.
+- Anyone who can annotate a Deployment or StatefulSet in a connected cluster turns on its collection; restrict
+  who may if that matters (`docs/security-model.md` › Queues › Residual risks).
 - Queues needs the v0.9 agent: an older agent neither finds NATS nor opens the monitoring tunnel. If the NATS pods
   restrict ingress, allow the agent's namespace to the monitoring port only (`docs/install.md`).
 - No `queue.*` event is routed after the upgrade. An operator picks the channels in *Settings › Queues*; that

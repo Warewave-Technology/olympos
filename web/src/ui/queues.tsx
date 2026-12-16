@@ -157,6 +157,7 @@ const SHORT: Record<QueueRule, (n: number) => string> = {
   storage_high: (n) => `storage high on ${n}`,
   version_skew: () => 'version skew',
   collection_failed: () => 'not collected',
+  collection_truncated: () => 'partly collected',
 };
 
 /** The findings grouped by rule, worst first: one badge each. */

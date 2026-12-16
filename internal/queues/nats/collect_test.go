@@ -1,6 +1,7 @@
 package nats
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -489,7 +490,16 @@ func TestGoldenFilesParse(t *testing.T) {
 		case strings.HasPrefix(base, "accstatz"):
 			v = &accstatz{}
 		case strings.HasPrefix(base, "jsz"):
-			v = &jsz{}
+			// The streams and consumers are decoded by decodeJSZ.
+			j, err := decodeJSZ(b, nil)
+			if err != nil {
+				t.Errorf("%s: %v", f, err)
+			}
+			if bytes.Contains(b, []byte(`"stream_detail"`)) && (j == nil || len(j.Accounts) == 0) {
+				t.Errorf("%s: no stream decoded", f)
+			}
+			n++
+			continue
 		case strings.HasPrefix(base, "healthz"):
 			v = &healthz{}
 		default:
