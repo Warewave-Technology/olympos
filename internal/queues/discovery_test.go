@@ -129,7 +129,7 @@ func TestAnnotationAndProblem(t *testing.T) {
 	if AnnotationFor(4222) != AnnotationFor(8222) {
 		t.Fatal("a refused port is never suggested")
 	}
-	for port, bad := range map[int]bool{8222: false, 9222: false, 0: true, 4222: true, 6222: true, 7422: true} {
+	for port, bad := range map[int]bool{8222: false, 9222: false, 0: true, 4222: true, 6222: true, 7422: true, 7222: true, 1883: true, 8883: true} {
 		if (Problem(port) != "") != bad {
 			t.Errorf("Problem(%d) = %q", port, Problem(port))
 		}

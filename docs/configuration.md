@@ -362,8 +362,34 @@ all three in *Settings › Queues* › Collection (interval 15 s – 5 min, full
 | `queues.interval` | duration | `30s` | no | How often each NATS cluster is read, between `15s` and `5m`. Each cluster has its own fixed offset within the interval, so clusters are not all read at once. A cluster still being read when it is due again is skipped that time. |
 | `queues.sampleRetention` | duration | `336h` (14 days) | no | Keeps the samples of servers, streams and consumers (one per collection). Whole days, at least `24h`: the samples are stored in one partition per UTC day, and the oldest day is dropped whole. |
 | `queues.hourlyRetention` | duration | `2160h` (90 days) | no | Keeps the hourly values rolled up from the samples. At least `queues.sampleRetention`. Streams and consumers not seen for this long are forgotten. |
+| `queues.maxStreams` | int | `5000` | no | The most streams (KV buckets and object stores included) one collection keeps of a NATS cluster, 1 to 50,000. |
+| `queues.maxConsumers` | int | `20000` | no | The most consumers one collection keeps of a NATS cluster, 1 to 100,000. |
+| `queues.maxAccounts` | int | `500` | no | The most accounts one collection reads and keeps of a NATS cluster, 1 to 1,000. Connections and, when the full `/jsz` is too large, streams are read per account, so this also bounds how many reads a collection makes. |
+| `queues.maxConnections` | int | `10000` | no | The most connections one collection reads and keeps of a NATS cluster, 1 to 50,000. |
 
 The latest snapshot of each cluster (with its connections, which are never kept as history) is one row.
+
+**What one collection may cost.** The agent cuts every monitoring answer at 8 MiB, but a small answer can name
+very many objects, so the four limits above bound what a collection keeps and writes: at most `maxStreams` stream
+samples and `maxConsumers` consumer samples per collection, whatever a NATS server answers. What is over a limit is
+left out (the first ones by account and name are kept), not sampled and not diagnosed, and the cluster shows
+*Partly collected* in *Needs attention*, saying what was left out. Besides the limits, which are not configurable:
+
+| Bound | Value |
+|---|---|
+| Answers read from one pod in one collection (every read but `/varz` and `/healthz`) | 64 MiB |
+| Answers read in one collection | 256 MiB |
+| What one collection holds once decoded (its structs, lists and strings) | 128 MiB |
+| What all the collections under way on one server hold together | 256 MiB |
+| Streams and consumers decoded per collection, every server's copies included | 5 × `maxStreams` and 5 × `maxConsumers` (NATS keeps at most 5 replicas) |
+| Elements of any other list in an answer (routes, gateways, peers, subjects, subscriptions, closed connections) | a fixed number each, from 8 to 4,096; the rest are skipped, not decoded |
+| Failed reads a server lists | 32 |
+
+A read that would go over a byte bound is not made (or its answer is dropped), and the collection says so in the
+same finding. These hold when a pod answers with anything at all: with them, the review's hostile answers (one
+`/jsz` of 163,454 streams, and 40 accounts of 8 MiB each) made a collection's heap grow by at most about 35 MiB, and
+eight such collections at once by about 150 MiB. A NATS cluster near the limits with three replicas can reach the
+byte bounds before the limits; the finding says which.
 
 **Database size.** Almost all of it is consumer samples: about **0.37 MiB per consumer per day** at `30s`
 (about 135 bytes per sample, index included), half that at `1m`. Measured with
@@ -382,7 +408,10 @@ consumers each on 3 servers, at 30 s, for 14 days**, plus 90 days of hourly valu
 
 Writing one collection of that cluster took 25 to 40 ms; the 10-minute maintenance pass, which rolls up the last
 hour, under half a second; reading one consumer's 14 days of samples, 5 ms. Plan the database's disk for the
-number of consumers you have, and lower `queues.sampleRetention` or raise `queues.interval` for a large one.
+number of consumers you have, and lower `queues.sampleRetention` or raise `queues.interval` for a large one. The
+limits bound the worst case: at the defaults and 30 s, one NATS cluster writes at most 5,000 stream and 20,000
+consumer samples per collection, about 9 GiB a day, so lower `queues.maxConsumers` if that is more than your
+database should take from one workload.
 
 ### `restoreRunners`
 
@@ -468,6 +497,7 @@ Validation collects every problem and fails with `invalid config: <problem>; <pr
 | `queues.interval must be between 15s and 5m` | Fix the value, or leave the key out for 30 s. |
 | `queues.sampleRetention must be whole days (24h, 48h, ...), at least 24h` | Use a multiple of `24h`, or leave the key out for 14 days. |
 | `queues.hourlyRetention must be at least queues.sampleRetention` | Raise it, or leave the key out for 90 days. |
+| `queues.maxStreams must be between 1 and 50000` (and `maxConsumers`, `maxAccounts`, `maxConnections` with their ceilings) | Fix the value, or leave the key out for the default. |
 | `reports.archiveRetentionYears must be between 1 and 100` | Fix the value, or leave the key out for 7 years. |
 | `reports.maxDefinitions and reports.maxDefinitionsPerOwner must be positive, the second at most the first` | Fix the values, or leave the keys out for 200 and 25. |
 | `email.<key>: …` (for example `email.smtp.encryption: starttls or tls: plain SMTP is not offered`) | Fix the key named. The block needs `email.smtp.host` and `email.smtp.from`; `auth: password` needs `username` and `passwordRef`. |

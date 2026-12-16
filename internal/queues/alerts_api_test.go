@@ -219,7 +219,7 @@ func TestCollectionSettingsAPI(t *testing.T) {
 		!v.Set || v.Defaults.IntervalSeconds != 30 {
 		t.Fatalf("put: %d %+v", code, v)
 	}
-	c, set, err := queues.ReadCollection(context.Background(), r.e.DB, queues.Collection{})
+	c, set, err := queues.ReadCollection(context.Background(), r.e.DB, queues.Collection{}, nil)
 	if err != nil || !set || c.Interval.Seconds() != 60 || c.HourlyRetention.Hours() != 30*24 {
 		t.Fatalf("stored %+v %v %v", c, set, err)
 	}
@@ -236,5 +236,52 @@ func TestCollectionSettingsAPI(t *testing.T) {
 	}
 	if n := count(t, r.e.DB, `SELECT count(*) FROM activity_log WHERE action = 'queue.collection.updated'`); n != 1 {
 		t.Fatal("audit")
+	}
+	// A principal without any grant reads neither the collection settings
+	// nor the alert settings (docs/security-review-v0.9.md finding 8): one
+	// signed in whose grants were then removed.
+	nadia := r.e.Principal("nadia", "Member", "viewer")
+	nobody := r.e.Login(nadia)
+	if code := nobody.Do("GET", "/api/v1/queues/collection", nil, nil); code != 200 {
+		t.Fatalf("viewer: %d", code)
+	}
+	if _, err := r.e.DB.Exec(context.Background(), `DELETE FROM grants WHERE principal_id = $1`, nadia.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"/api/v1/queues/collection", "/api/v1/queues/alert-settings", "/api/v1/queues/workloads",
+		"/api/v1/queues/clusters"} {
+		if code := nobody.Do("GET", p, nil, nil); code != 403 && code != 401 {
+			t.Fatalf("%s without a grant: %d", p, code)
+		}
+	}
+}
+
+// TestCollectionSettingsCheckedOnRead: a stored row out of the bounds (a
+// restored database, a manual fix) is not applied as it is: each value out
+// of its bounds takes its default (docs/security-review-v0.9.md finding 7).
+func TestCollectionSettingsCheckedOnRead(t *testing.T) {
+	r := newReadEnv(t)
+	ctx := context.Background()
+	def := queues.Collection{Interval: 30 * time.Second, SampleRetention: 14 * 24 * time.Hour, HourlyRetention: 90 * 24 * time.Hour}
+	for raw, want := range map[string]queues.Collection{
+		`{"interval_seconds":0,"sample_retention_days":0,"hourly_retention_days":0}`:     def,
+		`{"interval_seconds":-5,"sample_retention_days":31,"hourly_retention_days":401}`: def,
+		`{"interval_seconds":14,"sample_retention_days":7,"hourly_retention_days":3}`: {Interval: 30 * time.Second,
+			SampleRetention: 7 * 24 * time.Hour, HourlyRetention: 7 * 24 * time.Hour},
+		`{"interval_seconds":300,"sample_retention_days":30,"hourly_retention_days":400}`: {Interval: 5 * time.Minute,
+			SampleRetention: 30 * 24 * time.Hour, HourlyRetention: 400 * 24 * time.Hour},
+	} {
+		if _, err := r.e.DB.Exec(ctx, `INSERT INTO settings (key, value) VALUES ($1, $2)
+			ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, queues.CollectionSettingsKey, raw); err != nil {
+			t.Fatal(err)
+		}
+		got, set, err := queues.ReadCollection(ctx, r.e.DB, def, nil)
+		if err != nil || !set || got != want {
+			t.Errorf("%s: %+v, want %+v (%v)", raw, got, want, err)
+		}
+		s := &queues.Settings{DB: r.e.DB, Defaults: def}
+		if iv := s.Get(ctx).Interval; iv < queues.MinInterval || iv > queues.MaxInterval {
+			t.Errorf("%s: interval %s in force", raw, iv)
+		}
 	}
 }

@@ -89,7 +89,7 @@ func (s *Settings) Get(ctx context.Context) Collection {
 	if !s.at.IsZero() && time.Since(s.at) < settingsTTL {
 		return s.cur
 	}
-	c, _, err := ReadCollection(ctx, s.DB, s.defaults())
+	c, _, err := ReadCollection(ctx, s.DB, s.defaults(), s.Log)
 	if err != nil {
 		if s.Log != nil {
 			s.Log.Warn("queue collection settings", "err", err)
@@ -114,8 +114,12 @@ func (s *Settings) Forget() {
 }
 
 // ReadCollection reads the settings row over def; set says whether an
-// admin set anything.
-func ReadCollection(ctx context.Context, q store.Querier, def Collection) (Collection, bool, error) {
+// admin set anything. The API checks the bounds when the row is written;
+// they are checked again here, because the row may come from elsewhere (a
+// restored database, a manual fix): a value out of its bounds is replaced
+// by its default, with a warning on log (docs/security-review-v0.9.md
+// finding 7).
+func ReadCollection(ctx context.Context, q store.Querier, def Collection, log *slog.Logger) (Collection, bool, error) {
 	var raw []byte
 	err := q.QueryRow(ctx, `SELECT value FROM settings WHERE key = $1`, CollectionSettingsKey).Scan(&raw)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -129,14 +133,33 @@ func ReadCollection(ctx context.Context, q store.Querier, def Collection) (Colle
 		return def, false, err
 	}
 	c := def
-	if j.IntervalSeconds != nil {
-		c.Interval = time.Duration(*j.IntervalSeconds) * time.Second
+	var bad []string
+	if v := j.IntervalSeconds; v != nil {
+		if *v >= int(MinInterval/time.Second) && *v <= int(MaxInterval/time.Second) {
+			c.Interval = time.Duration(*v) * time.Second
+		} else {
+			bad = append(bad, "interval_seconds")
+		}
 	}
-	if j.SampleRetentionDays != nil {
-		c.SampleRetention = time.Duration(*j.SampleRetentionDays) * 24 * time.Hour
+	if v := j.SampleRetentionDays; v != nil {
+		if *v >= MinSampleRetentionDays && *v <= MaxSampleRetentionDays {
+			c.SampleRetention = time.Duration(*v) * 24 * time.Hour
+		} else {
+			bad = append(bad, "sample_retention_days")
+		}
 	}
-	if j.HourlyRetentionDays != nil {
-		c.HourlyRetention = time.Duration(*j.HourlyRetentionDays) * 24 * time.Hour
+	if v := j.HourlyRetentionDays; v != nil {
+		if *v >= MinSampleRetentionDays && *v <= MaxHourlyRetentionDays {
+			c.HourlyRetention = time.Duration(*v) * 24 * time.Hour
+		} else {
+			bad = append(bad, "hourly_retention_days")
+		}
+	}
+	if c.HourlyRetention < c.SampleRetention {
+		c.HourlyRetention = c.SampleRetention
+	}
+	if len(bad) > 0 && log != nil {
+		log.Warn("queue collection settings out of bounds; using the defaults for them", "key", CollectionSettingsKey, "fields", bad)
 	}
 	return c, true, nil
 }

@@ -386,8 +386,9 @@ func TestRuleSlowConsumer(t *testing.T) {
 	// Every 5 minutes: 1, 1, 1, 3 (two events in the last 5 minutes).
 	in.Servers["n2"] = slowSamples(1, 1, 1, 3)
 	f := active(Diagnose(in), RuleSlowConsumer)
-	if f == nil || f.Title != "2 slow consumer events for reporting-api (10.20.4.33)" || f.Server != "n2" ||
-		!strings.Contains(f.Detail, "pending bytes hit the server's limit") || strings.Contains(f.Slack, "10.20.4.33") {
+	if f == nil || f.Title != "2 slow consumer events for reporting-api" || f.Server != "n2" ||
+		!strings.Contains(f.Detail, "pending bytes hit the server's limit") || !strings.Contains(f.Detail, "reporting-api (10.20.4.33)") ||
+		strings.Contains(f.Slack, "10.20.4.33") {
 		t.Fatalf("slow: %+v", f)
 	}
 	// A restart (the counter went down) counts the new value.

@@ -542,7 +542,7 @@ func (a *API) collectionView(ctx context.Context, q store.Querier, r *http.Reque
 	if a.HourlyRetention > 0 && a.Settings == nil {
 		def.HourlyRetention = a.HourlyRetention
 	}
-	c, set, err := ReadCollection(ctx, q, def)
+	c, set, err := ReadCollection(ctx, q, def, a.Log)
 	if err != nil {
 		return CollectionView{}, err
 	}

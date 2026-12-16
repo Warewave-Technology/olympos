@@ -285,6 +285,17 @@ if printf 'internal/app/ingest_test.go\ninternal/blob/fs_test.go\ninternal/blob/
   echo "FAIL: --files matched a file next to the ingest listener or the NFS writer" >&2
   fail=1
 fi
+# Queues (security review v0.9, finding 9): everything under internal/queues,
+# its migrations, and the gateway's tunnel accounting and agent sign-in.
+if ! out=$(printf 'internal/queues/nats/read.go\ninternal/queues/lookup_api.go\ninternal/store/migrations/00050_queue_alerts.sql\ninternal/gateway/session.go\ninternal/gateway/gateway.go\ninternal/gateway/proxy.go\n' |
+  "$script" --files) || [ "$out" != "$(printf 'internal/queues/nats/read.go\ninternal/queues/lookup_api.go\ninternal/store/migrations/00050_queue_alerts.sql\ninternal/gateway/session.go\ninternal/gateway/gateway.go')" ]; then
+  echo "FAIL: --files with the Queues files: exit $?, output \"$out\"" >&2
+  fail=1
+fi
+if printf 'internal/queuesx/a.go\ninternal/store/migrations/00051_x.sql\ninternal/gateway/session_test.go\n' | "$script" --files >/dev/null; then
+  echo "FAIL: --files matched a file next to the Queues files" >&2
+  fail=1
+fi
 if printf 'web/src/x.ts\ndocs/install.md\n' | "$script" --files >/dev/null; then
   echo "FAIL: --files without a security-model file matched" >&2
   fail=1

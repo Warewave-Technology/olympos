@@ -14,9 +14,16 @@
 // name_tag, tags and tls_peer_certs (only sent with auth=true, which is never
 // requested); from /jsz the free-text description and metadata of streams
 // and consumers.
+//
+// Every list is a capped list or map (bounded.go): at most a fixed number
+// of its elements is decoded. The streams and consumers of /jsz are decoded
+// by decodeJSZ, within the collection's limits.
 package nats
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 type varz struct {
 	ServerID         string    `json:"server_id"`
@@ -88,20 +95,22 @@ type healthz struct {
 }
 
 type routez struct {
-	NumRoutes int `json:"num_routes"`
-	Routes    []struct {
-		RemoteName  string `json:"remote_name"`
-		RTT         string `json:"rtt"`
-		PendingSize int64  `json:"pending_size"`
-	} `json:"routes"`
+	NumRoutes int                     `json:"num_routes"`
+	Routes    capped[route, upTo4096] `json:"routes"`
+}
+
+type route struct {
+	RemoteName  string `json:"remote_name"`
+	RTT         string `json:"rtt"`
+	PendingSize int64  `json:"pending_size"`
 }
 
 // gatewayz keeps the gateway names; a remote counts as connected when NATS
 // shows a connection for it.
 type gatewayz struct {
-	Name     string                        `json:"name"`
-	Outbound map[string]gatewayRemote      `json:"outbound_gateways"`
-	Inbound  map[string][]gatewayRemoteRef `json:"inbound_gateways"`
+	Name     string                                                `json:"name"`
+	Outbound cappedMap[gatewayRemote, upTo256]                     `json:"outbound_gateways"`
+	Inbound  cappedMap[capped[gatewayRemoteRef, upTo256], upTo256] `json:"inbound_gateways"`
 }
 
 type gatewayRemote struct {
@@ -113,30 +122,29 @@ type gatewayRemoteRef struct {
 	Connection *struct{} `json:"connection"`
 }
 
+// leafz keeps the count only.
 type leafz struct {
 	Leafnodes int `json:"leafnodes"`
-	Leafs     []struct {
-		Name    string `json:"name"`
-		Account string `json:"account"`
-	} `json:"leafs"`
 }
 
 // accountz keeps the account names only, never an account's JWT.
 type accountz struct {
-	SystemAccount string   `json:"system_account"`
-	Accounts      []string `json:"accounts"`
+	SystemAccount string                       `json:"system_account"`
+	Accounts      capped[string, upToAccounts] `json:"accounts"`
 }
 
 type accstatz struct {
-	Accounts []struct {
-		Account       string `json:"acc"`
-		Conns         int64  `json:"conns"`
-		Leafnodes     int64  `json:"leafnodes"`
-		Subscriptions int64  `json:"num_subscriptions"`
-		SlowConsumers int64  `json:"slow_consumers"`
-		Sent          msgs   `json:"sent"`
-		Received      msgs   `json:"received"`
-	} `json:"account_statz"`
+	Accounts capped[accStat, upToAccounts] `json:"account_statz"`
+}
+
+type accStat struct {
+	Account       string `json:"acc"`
+	Conns         int64  `json:"conns"`
+	Leafnodes     int64  `json:"leafnodes"`
+	Subscriptions int64  `json:"num_subscriptions"`
+	SlowConsumers int64  `json:"slow_consumers"`
+	Sent          msgs   `json:"sent"`
+	Received      msgs   `json:"received"`
 }
 
 type msgs struct {
@@ -144,11 +152,12 @@ type msgs struct {
 	Bytes int64 `json:"bytes"`
 }
 
+// connz: a page holds at most ConnzPage connections, the limit asked.
 type connz struct {
-	Total       int        `json:"total"`
-	Offset      int        `json:"offset"`
-	Limit       int        `json:"limit"`
-	Connections []connInfo `json:"connections"`
+	Total       int                       `json:"total"`
+	Offset      int                       `json:"offset"`
+	Limit       int                       `json:"limit"`
+	Connections capped[connInfo, upTo256] `json:"connections"`
 }
 
 type connInfo struct {
@@ -168,16 +177,19 @@ type connInfo struct {
 	Name         string     `json:"name"`
 	Lang         string     `json:"lang"`
 	Version      string     `json:"version"`
-	SubsDetail   []struct {
-		Subject string `json:"subject"`
-		Queue   string `json:"qgroup"`
-	} `json:"subscriptions_list_detail"`
+	// SubsDetail: the first 64 subscriptions of the connection.
+	SubsDetail capped[subDetail, upTo64] `json:"subscriptions_list_detail"`
+}
+
+type subDetail struct {
+	Subject string `json:"subject"`
+	Queue   string `json:"qgroup"`
 }
 
 // closedConnz is /connz?state=closed: recently closed connections with the
 // server's reason (read only for slow consumers, SPEC §21.5).
 type closedConnz struct {
-	Connections []closedInfo `json:"connections"`
+	Connections capped[closedInfo, upTo64] `json:"connections"`
 }
 
 type closedInfo struct {
@@ -208,15 +220,16 @@ type jsz struct {
 	Streams   int64        `json:"streams"`
 	Consumers int64        `json:"consumers"`
 	Meta      *metaCluster `json:"meta_cluster"`
-	Accounts  []jszAccount `json:"account_details"`
+	// Accounts (account_details) is decoded by decodeJSZ.
+	Accounts []jszAccount `json:"-"`
 }
 
 type metaCluster struct {
-	Name        string `json:"name"`
-	Leader      string `json:"leader"`
-	ClusterSize int    `json:"cluster_size"`
-	Pending     int64  `json:"pending"`
-	Replicas    []peer `json:"replicas"`
+	Name        string                `json:"name"`
+	Leader      string                `json:"leader"`
+	ClusterSize int                   `json:"cluster_size"`
+	Pending     int64                 `json:"pending"`
+	Replicas    capped[peer, upTo256] `json:"replicas"`
 }
 
 type peer struct {
@@ -228,47 +241,51 @@ type peer struct {
 	Lag    int64 `json:"lag"`
 }
 
+// clusterInfo is a stream's or consumer's (at most 5 replicas).
 type clusterInfo struct {
-	Name        string     `json:"name"`
-	Leader      string     `json:"leader"`
-	LeaderSince *time.Time `json:"leader_since"`
-	Replicas    []peer     `json:"replicas"`
+	Name        string              `json:"name"`
+	Leader      string              `json:"leader"`
+	LeaderSince *time.Time          `json:"leader_since"`
+	Replicas    capped[peer, upTo8] `json:"replicas"`
 }
 
 type jszAccount struct {
-	Name    string      `json:"name"`
-	Streams []streamInf `json:"stream_detail"`
+	Name    string
+	Streams []streamInf
 }
 
 type streamInf struct {
-	Name      string        `json:"name"`
-	Created   *time.Time    `json:"created"`
-	Cluster   *clusterInfo  `json:"cluster"`
-	Config    *streamConfig `json:"config"`
-	State     streamState   `json:"state"`
-	Consumers []consumerInf `json:"consumer_detail"`
+	Name    string        `json:"name"`
+	Created *time.Time    `json:"created"`
+	Cluster *clusterInfo  `json:"cluster"`
+	Config  *streamConfig `json:"config"`
+	State   streamState   `json:"state"`
+	// Consumers (consumer_detail) is decoded by decodeJSZ.
+	Consumers []consumerInf `json:"-"`
 }
 
 type streamConfig struct {
-	Subjects          []string `json:"subjects"`
-	Retention         string   `json:"retention"`
-	MaxConsumers      int64    `json:"max_consumers"`
-	MaxMsgs           int64    `json:"max_msgs"`
-	MaxBytes          int64    `json:"max_bytes"`
-	MaxAge            int64    `json:"max_age"`
-	MaxMsgsPerSubject int64    `json:"max_msgs_per_subject"`
-	MaxMsgSize        int64    `json:"max_msg_size"`
-	Discard           string   `json:"discard"`
-	Storage           string   `json:"storage"`
-	NumReplicas       int      `json:"num_replicas"`
-	DuplicateWindow   int64    `json:"duplicate_window"`
-	Sealed            bool     `json:"sealed"`
+	Subjects          capped[string, upTo64] `json:"subjects"`
+	Retention         string                 `json:"retention"`
+	MaxConsumers      int64                  `json:"max_consumers"`
+	MaxMsgs           int64                  `json:"max_msgs"`
+	MaxBytes          int64                  `json:"max_bytes"`
+	MaxAge            int64                  `json:"max_age"`
+	MaxMsgsPerSubject int64                  `json:"max_msgs_per_subject"`
+	MaxMsgSize        int64                  `json:"max_msg_size"`
+	Discard           string                 `json:"discard"`
+	Storage           string                 `json:"storage"`
+	NumReplicas       int                    `json:"num_replicas"`
+	DuplicateWindow   int64                  `json:"duplicate_window"`
+	Sealed            bool                   `json:"sealed"`
 	Mirror            *struct {
 		Name string `json:"name"`
 	} `json:"mirror"`
-	Sources []struct {
-		Name string `json:"name"`
-	} `json:"sources"`
+	Sources capped[source, upTo64] `json:"sources"`
+}
+
+type source struct {
+	Name string `json:"name"`
 }
 
 type streamState struct {
@@ -298,24 +315,42 @@ type consumerInf struct {
 }
 
 type consumerConfig struct {
-	DurableName       string   `json:"durable_name"`
-	DeliverPolicy     string   `json:"deliver_policy"`
-	AckPolicy         string   `json:"ack_policy"`
-	AckWait           int64    `json:"ack_wait"`
-	MaxDeliver        int64    `json:"max_deliver"`
-	FilterSubject     string   `json:"filter_subject"`
-	FilterSubjects    []string `json:"filter_subjects"`
-	ReplayPolicy      string   `json:"replay_policy"`
-	MaxWaiting        int64    `json:"max_waiting"`
-	MaxAckPending     int64    `json:"max_ack_pending"`
-	DeliverSubject    string   `json:"deliver_subject"`
-	DeliverGroup      string   `json:"deliver_group"`
-	InactiveThreshold int64    `json:"inactive_threshold"`
-	NumReplicas       int      `json:"num_replicas"`
+	DurableName       string                 `json:"durable_name"`
+	DeliverPolicy     string                 `json:"deliver_policy"`
+	AckPolicy         string                 `json:"ack_policy"`
+	AckWait           int64                  `json:"ack_wait"`
+	MaxDeliver        int64                  `json:"max_deliver"`
+	FilterSubject     string                 `json:"filter_subject"`
+	FilterSubjects    capped[string, upTo16] `json:"filter_subjects"`
+	ReplayPolicy      string                 `json:"replay_policy"`
+	MaxWaiting        int64                  `json:"max_waiting"`
+	MaxAckPending     int64                  `json:"max_ack_pending"`
+	DeliverSubject    string                 `json:"deliver_subject"`
+	DeliverGroup      string                 `json:"deliver_group"`
+	InactiveThreshold int64                  `json:"inactive_threshold"`
+	NumReplicas       int                    `json:"num_replicas"`
 }
 
 type seqInfo struct {
 	ConsumerSeq int64      `json:"consumer_seq"`
 	StreamSeq   int64      `json:"stream_seq"`
 	LastActive  *time.Time `json:"last_active"`
+}
+
+// cut cuts the strings of /varz, which every pod answers and which is held
+// until the collection ends, to what is stored of them.
+func (v *varz) cut() {
+	c := func(s *string, n int) { *s = strings.Clone(clean(*s, n)) }
+	c(&v.ServerID, 64)
+	c(&v.ServerName, maxName)
+	c(&v.Version, 64)
+	c(&v.Cluster.Name, maxName)
+	c(&v.Gateway.Name, maxName)
+	c(&v.SystemAccount, maxName)
+	if v.JetStream.Config != nil {
+		c(&v.JetStream.Config.Domain, maxName)
+	}
+	if v.JetStream.Meta != nil {
+		c(&v.JetStream.Meta.Leader, maxName)
+	}
 }

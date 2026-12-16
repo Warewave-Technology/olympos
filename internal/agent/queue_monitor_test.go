@@ -284,7 +284,8 @@ func TestQueueMonitorLimits(t *testing.T) {
 func TestMonitorDialControl(t *testing.T) {
 	for addr, ok := range map[string]bool{
 		"10.0.0.10:8222": true, "[fd00::1]:8222": true, "10.0.0.10:9222": true,
-		"10.0.0.10:4222": false, "10.0.0.10:6222": false, "10.0.0.10:7422": false, "10.0.0.10:0": false,
+		"10.0.0.10:4222": false, "10.0.0.10:6222": false, "10.0.0.10:7422": false, "10.0.0.10:7222": false,
+		"10.0.0.10:1883": false, "10.0.0.10:8883": false, "10.0.0.10:0": false,
 		"127.0.0.1:8222": false, "[::1]:8222": false, "169.254.169.254:8222": false, "[fe80::1]:8222": false,
 		"0.0.0.0:8222": false, "224.0.0.1:8222": false, "nats.local:8222": false, "10.0.0.10": false,
 	} {

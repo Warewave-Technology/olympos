@@ -158,9 +158,11 @@ what it posts, `handler.go` and `dispatcher.go`; migrations `00041_report_delive
 admin password of each throwaway server (`cmd/olympos-runner/`, `internal/runner/`, `internal/runnerwire/`, which
 seals the password and carries the tunnel, `deploy/runner/`, its package and systemd unit, and on the server
 `internal/restorerunner/`, enrollment, images and the dialer, and `internal/gateway/runner.go` and
-`runner_tunnel.go`, its stream), and what Queues takes from a NATS monitoring port (`internal/queues/discovery.go`,
-the agents' reports; `internal/queues/monitor.go`, the server's reads through the monitor tunnel;
-`internal/queues/nats/wire.go`, the positive list of fields kept, and `collect.go`, what of them is stored).
+`runner_tunnel.go`, its stream), and Queues (`internal/queues/`: the agents' reports, the reads through the monitor
+tunnel, the positive list of fields kept and what of them is stored, the limits of a collection, the subject
+lookup, the read API's scope and the alert messages; its migrations `00048_queue_discovery.sql`,
+`00049_queue_samples.sql` and `00050_queue_alerts.sql`; and `internal/gateway/session.go` and `gateway.go`, which
+count the monitor tunnels per agent and sign agents in).
 CI labels such pull requests `security-model`. Such a release:
 
 1. ships at least one release candidate, and its latest RC contains every one of those commits. `release.yml`

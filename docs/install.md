@@ -497,12 +497,13 @@ named `nats` and declares a port named `monitor` or numbered 8222, but carries n
   Olympos reads it only from inside the cluster, through the agent, and never exposes it. It never connects
   to NATS as a client (4222), route (6222), leafnode (7422) or gateway, holds no NATS credential, and never
   asks for `auth=true`. The agent forwards only `GET` on ten monitoring paths with listed parameters
-  ([security model](security-model.md#queues-the-nats-monitoring-port-v09)). Ports 4222, 6222 and 7422 are
-  refused even when the annotation names one.
+  ([security model](security-model.md#queues-the-nats-monitoring-port-v09)). NATS's default client, route,
+  leafnode and gateway ports (4222, 6222, 7422, 7222) and the default MQTT ports (1883, 8883) are refused
+  even when the annotation names one.
 - **Not supported in v0.9:** `http_base_path`, a monitoring port served over HTTPS only, and NATS pods on the
   host network.
 - **NetworkPolicy.** If the NATS pods restrict ingress, allow the agent's namespace to the monitoring port, and
-  to nothing else: never 4222, 6222 or 7422. Policies add up, so this one can sit next to the policies that
+  to nothing else: never 4222, 6222, 7422, 7222, 1883 or 8883. Policies add up, so this one can sit next to the policies that
   let your clients in:
 
   ```yaml

@@ -96,7 +96,7 @@ func queueFixture() []runtime.Object {
 	}
 }
 
-func startQueues(t *testing.T, objs ...runtime.Object) (*queueDiscovery, *fake.Clientset) {
+func startQueues(t testing.TB, objs ...runtime.Object) (*queueDiscovery, *fake.Clientset) {
 	t.Helper()
 	kube := fake.NewClientset(objs...)
 	inf := newKubeInformers(kube)
@@ -247,7 +247,8 @@ func TestQueueWorkloadPorts(t *testing.T) {
 			t.Errorf("port %q = %d, want %d", ann, got, want)
 		}
 	}
-	for port, ok := range map[int32]bool{8222: true, 9222: true, 4222: false, 6222: false, 7422: false, 0: false, -1: false, 65536: false} {
+	for port, ok := range map[int32]bool{8222: true, 9222: true, 4222: false, 6222: false, 7422: false, 7222: false, 1883: false, 8883: false,
+		0: false, -1: false, 65536: false} {
 		if MonitorPortAllowed(port) != ok {
 			t.Errorf("MonitorPortAllowed(%d) != %v", port, ok)
 		}
@@ -296,14 +297,70 @@ func TestResolveMonitor(t *testing.T) {
 	}
 }
 
-// Ports 4222, 6222 and 7422 are refused even when the annotation names one.
+// NATS's default client, route, leafnode and gateway ports and the
+// default MQTT ports are refused even when the annotation names one.
 func TestResolveMonitorRefusesNATSPorts(t *testing.T) {
-	for _, port := range []string{"4222", "6222", "7422", "not-a-port", "0"} {
+	for _, port := range []string{"4222", "6222", "7422", "7222", "1883", "8883", "not-a-port", "0"} {
 		sts := natsSTS("msg", "nats", "sts-uid", map[string]string{AnnQueue: "nats", AnnQueueMonitorPort: port}, "nats:2.11")
 		q, _ := startQueues(t, sts, natsPod("msg", "nats-0", "10.0.0.10", ctrlUID("StatefulSet", "nats", "sts-uid"), true))
 		if addr, err := q.resolveMonitor(targetid.QueueID(testCluster, "msg", "StatefulSet", "nats"), "nats-0"); err != errQueuePort {
 			t.Errorf("port %s: %q, %v", port, addr, err)
 		}
+	}
+}
+
+// A pod that has not started or has ended is refused, and so is a pod whose
+// IP another live pod holds: an ended pod keeps its last IP in its status
+// after its sandbox is gone, and the network may give that IP to any pod
+// (docs/security-review-v0.9.md finding 2). The workload's pods leave out
+// the ended ones.
+func TestResolveMonitorPodLifecycle(t *testing.T) {
+	// The review's case: an evicted pod of msg/web whose IP 10.0.2.1 is now
+	// shop/api-1's.
+	evicted := natsPod("msg", "web-5c6b8-old", "10.0.2.1", ctrlUID("ReplicaSet", "web-5c6b8", "rs-uid"), false)
+	evicted.Status.Phase = corev1.PodFailed
+	succeeded := natsPod("msg", "nats-5", "10.0.0.15", ctrlUID("StatefulSet", "nats", "sts-uid"), false)
+	succeeded.Status.Phase = corev1.PodSucceeded
+	pending := natsPod("msg", "nats-2", "10.0.0.12", ctrlUID("StatefulSet", "nats", "sts-uid"), false)
+	pending.Status.Phase = corev1.PodPending
+	// A running pod of msg/nats whose cached IP is now forged's (the cache
+	// is behind).
+	stale := natsPod("msg", "nats-3", "10.0.0.30", ctrlUID("StatefulSet", "nats", "sts-uid"), true)
+	// A pod that ended with nats-0's IP does not make nats-0's IP stale.
+	gone := natsPod("other", "batch-1", "10.0.0.10", nil, false)
+	gone.Status.Phase = corev1.PodSucceeded
+	q, _ := startQueues(t, append(queueFixture(), evicted, succeeded, pending, stale, gone)...)
+	natsID := targetid.QueueID(testCluster, "msg", "StatefulSet", "nats")
+	webID := targetid.QueueID(testCluster, "msg", "Deployment", "web")
+	for _, c := range []struct {
+		id, pod, addr string
+		err           error
+	}{
+		{webID, "web-5c6b8-old", "", errQueuePodPhase},
+		{natsID, "nats-5", "", errQueuePodPhase},
+		{natsID, "nats-2", "", errQueuePodPhase},
+		{natsID, "nats-3", "", errQueuePodIP},
+		{natsID, "nats-0", "10.0.0.10:8222", nil},
+		{natsID, "nats-1", "10.0.0.11:8222", nil},
+		{webID, "web-5c6b8-x1", "10.0.0.20:8223", nil},
+	} {
+		addr, err := q.resolveMonitor(c.id, c.pod)
+		if addr != c.addr || err != c.err {
+			t.Errorf("resolveMonitor(%s) = %q, %v; want %q, %v", c.pod, addr, err, c.addr, c.err)
+		}
+	}
+	rep, _ := q.build()
+	pods := map[string][]string{}
+	for _, w := range rep.Workloads {
+		for _, p := range w.Pods {
+			pods[w.Name] = append(pods[w.Name], p.Name)
+		}
+	}
+	if got := strings.Join(pods["web"], ","); got != "web-5c6b8-x1" {
+		t.Errorf("web pods %q: an ended pod is reported", got)
+	}
+	if got := strings.Join(pods["nats"], ","); got != "nats-0,nats-1,nats-2,nats-3,nats-host,nats-loop,nats-meta" { // not nats-5, which ended
+		t.Errorf("nats pods %q", got)
 	}
 }
 

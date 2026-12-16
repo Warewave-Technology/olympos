@@ -113,6 +113,20 @@ Made in Q4 (2026-12-16), by the diagnoses and alerts:
 23. **Findings without an alert.** *Consumer inactive*, *redelivery storm*, *version skew*, R1 streams (`stream_r1`, once per cluster) and *restarted within a day* (`server_restart`) show in *Needs attention* and send nothing. At most 100 findings per rule and cluster are kept.
 24. **Settings.** The defaults are rows of `queue_alert_rules` without a cluster (none until an operator changes one: the built-in defaults of `internal/queues/alertdefs.go` apply); an override is a whole setting for one cluster, with an optional channel of its own that replaces the routes for the alert and its resolved event. The collection interval and retentions are the settings row `queues_collection`, over the config file's values. A change applies from the next collection (an alert turned off resolves then, with its resolved message); an alert whose workload is no longer monitored resolves at the next maintenance (every 10 minutes).
 
+Made after the security review of v0.9.0-rc.1 ([`docs/security-review-v0.9.md`](../security-review-v0.9.md)):
+
+25. **A collection has limits.** At most 5,000 streams, 20,000 consumers, 500 accounts and 10,000 connections per
+    NATS cluster (settable in the config file), 64 MiB of answers per pod, 256 MiB per collection, and 128 MiB held
+    once decoded per collection and 256 MiB for every collection under way on a server. Streams and consumers are
+    decoded one at a time and the rest skipped; every other list is decoded up to a fixed bound. What is left out
+    is named in a *Partly collected* finding (no alert). A panic in one cluster's collection is recorded as a failed
+    collection and the leader goes on.
+26. **Only running pods are read.** The agent refuses a pod that is not in phase `Running` and one whose IP another
+    live pod holds, and leaves ended pods out of the workload's pods. It also refuses NATS's default gateway port
+    (7222) and the default MQTT ports (1883, 8883).
+27. **Subject lookups hold at most one of a cluster's two monitor tunnels**, so a collection always has one; the
+    slow-consumer alert's message title names clients without their IPs (the page still shows them).
+
 The header of every Queues mockup follows the refresh control on `main` (#244): `Auto:` with a colon, and Retry in place of Refresh after a failed read.
 
 ## Field check (Q0)

@@ -37,9 +37,16 @@ const (
 	DefaultMonitorPort = 8222
 )
 
-// ForbiddenMonitorPort reports NATS's client, route and leafnode ports,
-// which Olympos never reads (the agent refuses them too).
-func ForbiddenMonitorPort(p int32) bool { return p == 4222 || p == 6222 || p == 7422 }
+// ForbiddenMonitorPort reports NATS's default client (4222), route (6222),
+// leafnode (7422) and gateway (7222) ports and the default MQTT ports (1883,
+// 8883), which Olympos never reads (the agent refuses them too).
+func ForbiddenMonitorPort(p int32) bool {
+	switch p {
+	case 4222, 6222, 7422, 7222, 1883, 8883:
+		return true
+	}
+	return false
+}
 
 // Service ingests the agents' Queues reports.
 type Service struct {

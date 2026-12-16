@@ -16,14 +16,16 @@ func init() {
 		log := d.Log.With("component", "queues")
 		svc := &queues.Service{DB: d.DB, Log: log}
 		svc.Hooks(&d.Gateway.Hooks)
-		providers := map[string]queues.QueueProvider{nats.Broker: &nats.Provider{}}
+		q := d.Cfg.Queues
+		limits := queues.Limits{Streams: q.MaxStreams, Consumers: q.MaxConsumers, Accounts: q.MaxAccounts, Connections: q.MaxConnections}
+		providers := map[string]queues.QueueProvider{nats.Broker: &nats.Provider{Limits: limits}}
 		// The config file's values are the defaults; an admin's choice in
 		// Settings › Queues is read from the database (Q4).
 		settings := &queues.Settings{DB: d.DB, Log: log, Defaults: queues.Collection{Interval: d.Cfg.Queues.Interval,
 			SampleRetention: d.Cfg.Queues.SampleRetention, HourlyRetention: d.Cfg.Queues.HourlyRetention}}
 		alerts := &queues.Alerts{DB: d.DB, Log: log}
 		col := &queues.Collector{
-			DB: d.DB, Gateway: d.Gateway, Log: log, Settings: settings, Alerts: alerts, Providers: providers,
+			DB: d.DB, Gateway: d.Gateway, Log: log, Settings: settings, Alerts: alerts, Providers: providers, Limits: limits,
 		}
 		mnt := &queues.Maintenance{DB: d.DB, Log: log, Settings: settings, Alerts: alerts}
 		return Wiring{

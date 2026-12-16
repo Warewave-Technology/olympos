@@ -35,6 +35,9 @@ const (
 	RuleStorageHigh      = "storage_high"
 	RuleVersionSkew      = "version_skew"
 	RuleCollectionFailed = "collection_failed"
+	// RuleCollectionTruncated: the last collection left something out to
+	// stay within its limits (Limits). A finding only, no alert.
+	RuleCollectionTruncated = "collection_truncated"
 )
 
 // Severities.
@@ -180,6 +183,7 @@ func Diagnose(in DiagnoseInput) []Finding {
 		d.carry(func(f Finding) bool { return f.Rule != RuleCollectionFailed && f.Rule != RuleServerDown })
 	default:
 		d.collectionFailed()
+		d.truncated()
 		d.serverDown()
 		d.routeDown()
 		d.replicas()
@@ -299,6 +303,18 @@ func (d *diag) collectionFailed() {
 	title := fmt.Sprintf("Collection failed %d times in a row", in.Failures)
 	d.add(Finding{Rule: RuleCollectionFailed, Severity: SevCrit, Title: title, Detail: detail,
 		Slack: fmt.Sprintf("%d collections in a row: %s", in.Failures, why)}, 0)
+}
+
+// truncated: what the collection left out to stay within its limits.
+func (d *diag) truncated() {
+	s := d.in.Snapshot
+	if len(s.Truncated) == 0 {
+		return
+	}
+	d.add(Finding{Rule: RuleCollectionTruncated, Severity: SevWarn, Title: "Partly collected: " + strings.Join(s.Truncated, "; "),
+		Detail: "Olympos keeps what fits within its limits for one NATS cluster and leaves the rest out: what was left out is not shown, " +
+			"sampled or diagnosed. The limits are in the server's configuration (queues.maxStreams, queues.maxConsumers, " +
+			"queues.maxAccounts, queues.maxConnections; docs/configuration.md)."}, 0)
 }
 
 func (d *diag) expected() int {
@@ -523,7 +539,10 @@ func (d *diag) slowConsumers() {
 		if name == "" {
 			name = pod
 		}
-		var clients, slackClients []string
+		// The title and the Slack line name the clients only: they go out
+		// in messages (SPEC §14: names and numbers, never a client IP).
+		// The detail, shown on the page only, adds the IPs.
+		var names, withIP []string
 		why := ""
 		for _, c := range s.SlowClients {
 			if c.Node != pod || c.Stop == nil || c.Stop.Before(from) {
@@ -533,11 +552,11 @@ func (d *diag) slowConsumers() {
 			if who == "" {
 				who = "an unnamed client"
 			}
-			slackClients = appendOnce(slackClients, who)
+			names = appendOnce(names, who)
 			if c.IP != "" {
 				who += " (" + c.IP + ")"
 			}
-			clients = appendOnce(clients, who)
+			withIP = appendOnce(withIP, who)
 			if why == "" {
 				why = slowReason(c.Reason)
 			}
@@ -545,10 +564,11 @@ func (d *diag) slowConsumers() {
 		title := fmt.Sprintf("%s on %s in the last %s", plural(int(events), "slow consumer event", "slow consumer events"), name, span(w))
 		detail := "The server dropped messages for a client that did not read fast enough and closed its connection."
 		slack := fmt.Sprintf("%s: %s in %s", name, plural(int(events), "slow consumer event", "slow consumer events"), span(w))
-		if len(clients) > 0 {
-			title = fmt.Sprintf("%s for %s", plural(int(events), "slow consumer event", "slow consumer events"), listOf(clients, 3))
-			detail = fmt.Sprintf("On %s: %s; the server closed the connection and its messages were dropped.", name, why)
-			slack += " (" + listOf(slackClients, 3) + ")"
+		if len(names) > 0 {
+			title = fmt.Sprintf("%s for %s", plural(int(events), "slow consumer event", "slow consumer events"), listOf(names, 3))
+			detail = fmt.Sprintf("On %s: %s; the server closed the connection and its messages were dropped. Clients: %s.", name, why,
+				listOf(withIP, 3))
+			slack += " (" + listOf(names, 3) + ")"
 		}
 		d.add(Finding{Rule: RuleSlowConsumer, Key: pod, Severity: SevWarn, Server: pod, Object: name,
 			FirstSeen: d.first(RuleSlowConsumer, pod, firstEvent), Title: title, Detail: detail, Slack: slack}, 0)

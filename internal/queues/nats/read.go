@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
+	"strings"
 
 	"github.com/Warewave-Technology/olympos/internal/queues"
 )
@@ -20,8 +22,8 @@ const (
 	ConnzPage = 256
 	// MaxConnzPages bounds the pages read per account and pod.
 	MaxConnzPages = 20
-	// maxAccounts bounds the accounts read per pod.
-	maxAccounts = 1000
+	// maxErrs bounds the failed reads a node lists.
+	maxErrs = 32
 	// connzClosed reads the newest closed connections (NATS sorts by stop
 	// time, newest first), only on a server that counts slow consumers:
 	// the slow-consumer rule names the clients it closed.
@@ -31,6 +33,10 @@ const (
 // podResult is what one pod answered.
 type podResult struct {
 	pod string
+	// b is the collection's budget (nil: none); bytes what this pod's
+	// answers counted against it.
+	b     *budget
+	bytes int64
 	// down: the pod did not answer /varz, so nothing else was read.
 	down error
 	varz *varz
@@ -61,8 +67,8 @@ type acctConn struct {
 // readPod reads one pod: /varz first (a pod that does not answer it is
 // down and nothing else is asked), then the rest. A read that fails is
 // recorded and the others go on.
-func readPod(ctx context.Context, m queues.Monitor, pod string) *podResult {
-	r := &podResult{pod: pod}
+func readPod(ctx context.Context, m queues.Monitor, pod string, b *budget) *podResult {
+	r := &podResult{pod: pod, b: b}
 	pm, err := m.Pod(ctx, pod)
 	if err != nil {
 		r.down = err
@@ -75,6 +81,7 @@ func readPod(ctx context.Context, m queues.Monitor, pod string) *podResult {
 		r.down = err
 		return r
 	}
+	v.cut()
 	r.varz = &v
 
 	// /healthz answers 503 with a JSON body when the server is not healthy.
@@ -87,6 +94,7 @@ func readPod(ctx context.Context, m queues.Monitor, pod string) *podResult {
 		if err := json.Unmarshal(resp.Body, &h); err != nil {
 			r.fail("/healthz", errBadJSON)
 		} else {
+			h.Status, h.Error = strings.Clone(clean(h.Status, 64)), strings.Clone(clean(h.Error, 200))
 			r.health = &h
 		}
 	}
@@ -100,33 +108,93 @@ func readPod(ctx context.Context, m queues.Monitor, pod string) *podResult {
 	readConnz(ctx, pm, r)
 	if v.SlowConsumers > 0 {
 		if c := readInto[closedConnz](ctx, pm, r, connzClosed); c != nil {
-			r.closed = c.Connections
+			r.closed = c.Connections.Items
 		}
 	}
 	return r
 }
 
 func (r *podResult) fail(path string, err error) {
-	r.errs = append(r.errs, path+": "+errText(err))
+	r.note(path + ": " + errText(err))
+}
+
+// note adds a line to the node's errors, at most maxErrs of them.
+func (r *podResult) note(line string) {
+	switch {
+	case len(r.errs) < maxErrs:
+		r.errs = append(r.errs, clean(line, 300))
+	case len(r.errs) == maxErrs:
+		r.errs = append(r.errs, "more reads failed")
+	}
 }
 
 func readInto[T any](ctx context.Context, pm queues.PodMonitor, r *podResult, path string) *T {
 	var v T
-	if err := getJSON(ctx, pm, path, &v); err != nil {
+	err := r.get(ctx, pm, path, func(b []byte) error { return json.Unmarshal(b, &v) })
+	if err == nil {
+		err = r.kept(&v)
+	}
+	if err != nil {
 		r.fail(path, err)
 		return nil
 	}
 	return &v
 }
 
+// errBudget: the collection's bytes budget is spent (budget).
+var errBudget = errors.New("not read: the collection read as much as it may")
+
+// get reads path within the collection's bytes budget and decodes the
+// answer with decode.
+func (r *podResult) get(ctx context.Context, pm queues.PodMonitor, path string, decode func([]byte) error) error {
+	if r.b.spent(r) {
+		return errBudget
+	}
+	resp, err := pm.Get(ctx, path)
+	if err != nil {
+		return err
+	}
+	if !r.b.charge(r, len(resp.Body)) {
+		return errBudget
+	}
+	if resp.Status != 200 || !resp.JSON {
+		return statusError(resp)
+	}
+	if err := decode(resp.Body); err != nil {
+		return errBadJSON
+	}
+	return nil
+}
+
+// kept counts what a read keeps once decoded; errBudget when the
+// collection or the server holds all it may (the caller drops it).
+func (r *podResult) kept(v any) error {
+	if r.b.keep(heldSize(v)) {
+		return nil
+	}
+	return errBudget
+}
+
 // readJSZ reads /jsz with every stream and consumer. When the agent could
 // not read it (an answer over 8 MiB, most likely), it reads it again one
-// account at a time.
+// account at a time, until the bytes budget is spent. Only the streams and
+// consumers the limits allow are decoded (decodeJSZ).
 func readJSZ(ctx context.Context, pm queues.PodMonitor, r *podResult) *jsz {
-	var j jsz
-	err := getJSON(ctx, pm, jszFull, &j)
+	var j *jsz
+	decode := func(b []byte) (err error) {
+		j, err = decodeJSZ(b, r.b)
+		return err
+	}
+	read := func(path string) error {
+		err := r.get(ctx, pm, path, decode)
+		if err == nil {
+			err = r.kept(j)
+		}
+		return err
+	}
+	err := read(jszFull)
 	if err == nil {
-		return &j
+		return j
 	}
 	if !errors.Is(err, queues.ErrMonitorFailed) || r.accounts == nil {
 		r.fail("/jsz", err)
@@ -134,17 +202,19 @@ func readJSZ(ctx context.Context, pm queues.PodMonitor, r *podResult) *jsz {
 	}
 	var out *jsz
 	for _, acc := range accountNames(r) {
-		var a jsz
 		q := url.Values{"acc": {acc}, "streams": {"true"}, "consumers": {"true"}, "config": {"true"}}
-		if err := getJSON(ctx, pm, "/jsz?"+q.Encode(), &a); err != nil {
+		if err := read("/jsz?" + q.Encode()); err != nil {
 			r.fail("/jsz?acc="+acc, err)
+			if errors.Is(err, errBudget) {
+				break
+			}
 			continue
 		}
 		if out == nil {
-			out = &a
+			out = j
 			continue
 		}
-		out.Accounts = append(out.Accounts, a.Accounts...)
+		out.Accounts = append(out.Accounts, j.Accounts...)
 	}
 	if out == nil {
 		r.fail("/jsz", err)
@@ -152,19 +222,44 @@ func readJSZ(ctx context.Context, pm queues.PodMonitor, r *podResult) *jsz {
 	return out
 }
 
-// accountNames are the accounts /accountz lists, sorted, at most
-// maxAccounts.
+// accountNames are the accounts /accountz lists that the agent may ask
+// about (a name it would refuse is left out), sorted, at most
+// Limits.Accounts.
 func accountNames(r *podResult) []string {
 	if r.accounts == nil {
 		return nil
 	}
-	names := append([]string(nil), r.accounts.Accounts...)
+	names := make([]string, 0, len(r.accounts.Accounts.Items))
+	for _, n := range r.accounts.Accounts.Items {
+		if validAccount(n) {
+			names = append(names, n)
+		}
+	}
 	sort.Strings(names)
-	if len(names) > maxAccounts {
-		r.errs = append(r.errs, fmt.Sprintf("/accountz: %d accounts, only the first %d read", len(names), maxAccounts))
-		names = names[:maxAccounts]
+	names = slices.Compact(names)
+	lim := queues.DefaultMaxAccounts
+	if r.b != nil {
+		lim = r.b.lim.Accounts
+		r.b.listed(max(len(names), r.accounts.Accounts.Total))
+	}
+	if len(names) > lim {
+		names = names[:lim]
 	}
 	return names
+}
+
+// validAccount: an account name the agent's allowlist accepts in acc
+// (1–255 printable ASCII characters without spaces, * or >).
+func validAccount(s string) bool {
+	if s == "" || len(s) > maxName {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c <= ' ' || c > '~' || c == '*' || c == '>' {
+			return false
+		}
+	}
+	return true
 }
 
 // readConnz pages through /connz once per account (without auth, /connz
@@ -175,7 +270,7 @@ func readConnz(ctx context.Context, pm queues.PodMonitor, r *podResult) {
 	var withConns map[string]bool
 	if r.accstatz != nil {
 		withConns = map[string]bool{}
-		for _, a := range r.accstatz.Accounts {
+		for _, a := range r.accstatz.Accounts.Items {
 			if a.Conns > 0 {
 				withConns[a.Account] = true
 			}
@@ -186,27 +281,41 @@ func readConnz(ctx context.Context, pm queues.PodMonitor, r *podResult) {
 			continue
 		}
 		for page, offset := 0, 0; page < MaxConnzPages; page++ {
+			if r.b != nil && !r.b.connsLeft() {
+				return
+			}
 			q := "/connz?acc=" + url.QueryEscape(acc) + "&subs=detail&limit=" + strconv.Itoa(ConnzPage)
 			if offset > 0 {
 				q += "&offset=" + strconv.Itoa(offset)
 			}
 			var c connz
-			if err := getJSON(ctx, pm, q, &c); err != nil {
+			if err := r.get(ctx, pm, q, func(b []byte) error { return json.Unmarshal(b, &c) }); err != nil {
 				r.fail("/connz?acc="+acc, err)
+				if errors.Is(err, errBudget) {
+					return
+				}
 				break
 			}
 			if page == 0 {
-				r.connsTotal += c.Total
+				r.connsTotal += max(c.Total, 0)
 			}
-			for _, ci := range c.Connections {
+			cs := c.Connections.Items
+			if r.b != nil {
+				cs = cs[:r.b.takeConns(len(cs))]
+				if err := r.kept(cs); err != nil {
+					r.fail("/connz?acc="+acc, err)
+					return
+				}
+			}
+			for _, ci := range cs {
 				r.conns = append(r.conns, acctConn{account: acc, connInfo: ci})
 			}
-			offset += len(c.Connections)
-			if len(c.Connections) == 0 || offset >= c.Total {
+			offset += len(c.Connections.Items)
+			if len(c.Connections.Items) == 0 || offset >= c.Total || c.Connections.Total > ConnzPage {
 				break
 			}
 			if page == MaxConnzPages-1 {
-				r.errs = append(r.errs, fmt.Sprintf("/connz?acc=%s: %d connections, only the first %d read", acc, c.Total, offset))
+				r.note(fmt.Sprintf("/connz?acc=%s: %d connections, only the first %d read", acc, c.Total, offset))
 			}
 		}
 	}
