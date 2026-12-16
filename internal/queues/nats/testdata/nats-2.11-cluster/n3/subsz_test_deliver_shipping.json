@@ -1,0 +1,26 @@
+{
+  "server_id": "NAJHLQV7RQW4YDSOLIQHY6CZ5FN7D3WYPNH52HYAYLDLHPMSA6BGBVU7",
+  "now": "2026-12-16T10:41:42.792568Z",
+  "num_subscriptions": 36,
+  "num_cache": 544,
+  "num_inserts": 280,
+  "num_removes": 244,
+  "num_matches": 1508,
+  "cache_hit_rate": 0.5026525198938993,
+  "max_fanout": 2,
+  "avg_fanout": 1.0018382352941178,
+  "total": 1,
+  "offset": 0,
+  "limit": 1024,
+  "subscriptions_list": [
+    {
+      "account": "APP",
+      "account_tag": "APP",
+      "subject": "deliver.shipping",
+      "qgroup": "shipping-workers",
+      "sid": "1",
+      "msgs": 301,
+      "cid": 56
+    }
+  ]
+}

@@ -1,0 +1,40 @@
+{
+  "server_id": "NAJHLQV7RQW4YDSOLIQHY6CZ5FN7D3WYPNH52HYAYLDLHPMSA6BGBVU7",
+  "now": "2026-12-16T10:41:42.771024787Z",
+  "num_connections": 1,
+  "total": 1,
+  "offset": 0,
+  "limit": 256,
+  "connections": [
+    {
+      "cid": 56,
+      "kind": "Client",
+      "type": "nats",
+      "ip": "192.168.97.10",
+      "port": 51102,
+      "start": "2026-12-16T10:36:22.125251237Z",
+      "last_activity": "2026-12-16T10:41:42.619294156Z",
+      "rtt": "105µs",
+      "uptime": "5m20s",
+      "idle": "0s",
+      "pending_bytes": 0,
+      "in_msgs": 301,
+      "out_msgs": 301,
+      "in_bytes": 1204,
+      "out_bytes": 2709,
+      "subscriptions": 1,
+      "name": "shipping-worker-2",
+      "lang": "go",
+      "version": "1.56.0",
+      "subscriptions_list_detail": [
+        {
+          "subject": "deliver.shipping",
+          "qgroup": "shipping-workers",
+          "sid": "1",
+          "msgs": 301,
+          "cid": 56
+        }
+      ]
+    }
+  ]
+}

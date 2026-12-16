@@ -1,0 +1,188 @@
+{
+  "memory": 0,
+  "storage": 39507,
+  "reserved_memory": 0,
+  "reserved_storage": 0,
+  "accounts": 2,
+  "ha_assets": 9,
+  "api": {
+    "level": 1,
+    "total": 6,
+    "errors": 0
+  },
+  "server_id": "NAJHLQV7RQW4YDSOLIQHY6CZ5FN7D3WYPNH52HYAYLDLHPMSA6BGBVU7",
+  "now": "2026-12-16T10:41:42.794355017Z",
+  "config": {
+    "max_memory": 268435456,
+    "max_storage": 1073741824,
+    "store_dir": "/data/jetstream",
+    "sync_interval": 120000000000,
+    "compress_ok": true
+  },
+  "limits": {},
+  "streams": 4,
+  "consumers": 5,
+  "messages": 747,
+  "bytes": 39507,
+  "meta_cluster": {
+    "name": "olq0",
+    "leader": "n1",
+    "peer": "fjFyEjc1",
+    "cluster_size": 3,
+    "pending": 0,
+    "snapshot": {
+      "pending_entries": 0,
+      "pending_size": 0,
+      "last_time": "2026-12-16T10:41:28.230287476Z",
+      "last_duration": 147571
+    }
+  },
+  "account_details": [
+    {
+      "name": "APP",
+      "id": "APP",
+      "memory": 2900,
+      "storage": 113845,
+      "reserved_memory": 18446744073709551615,
+      "reserved_storage": 18446744073709551615,
+      "accounts": 0,
+      "ha_assets": 0,
+      "api": {
+        "level": 0,
+        "total": 13,
+        "errors": 2
+      },
+      "stream_detail": [
+        {
+          "name": "KV_config",
+          "created": "2026-12-16T10:36:19.661964558Z",
+          "cluster": {
+            "name": "olq0",
+            "raft_group": "S-R3F-PO6Ypq0r",
+            "leader": "n3",
+            "leader_since": "2026-12-16T10:36:19.731543828Z",
+            "system_account": true,
+            "traffic_account": "SYS",
+            "replicas": [
+              {
+                "name": "n1",
+                "current": true,
+                "active": 62812950,
+                "peer": "fjFyEjc1"
+              },
+              {
+                "name": "n2",
+                "current": true,
+                "active": 62634040,
+                "peer": "44jzkV9D"
+              }
+            ]
+          },
+          "config": {
+            "name": "KV_config",
+            "subjects": [
+              "$KV.config.\u003e"
+            ],
+            "retention": "limits",
+            "max_consumers": -1,
+            "max_msgs": -1,
+            "max_bytes": -1,
+            "max_age": 0,
+            "max_msgs_per_subject": 1,
+            "max_msg_size": -1,
+            "discard": "new",
+            "storage": "file",
+            "num_replicas": 3,
+            "duplicate_window": 120000000000,
+            "compression": "none",
+            "allow_direct": true,
+            "mirror_direct": false,
+            "sealed": false,
+            "deny_delete": true,
+            "deny_purge": false,
+            "allow_rollup_hdrs": true,
+            "consumer_limits": {},
+            "allow_msg_ttl": false,
+            "metadata": {
+              "_nats.req.level": "0"
+            }
+          },
+          "state": {
+            "messages": 1,
+            "bytes": 59,
+            "first_seq": 1,
+            "first_ts": "2026-12-16T10:36:19.735867988Z",
+            "last_seq": 1,
+            "last_ts": "2026-12-16T10:36:19.735867988Z",
+            "num_subjects": 1,
+            "consumer_count": 0
+          }
+        },
+        {
+          "name": "OBJ_artifacts",
+          "created": "2026-12-16T10:36:19.736775811Z",
+          "cluster": {
+            "name": "olq0",
+            "leader": "n3"
+          },
+          "config": {
+            "name": "OBJ_artifacts",
+            "subjects": [
+              "$O.artifacts.C.\u003e",
+              "$O.artifacts.M.\u003e"
+            ],
+            "retention": "limits",
+            "max_consumers": -1,
+            "max_msgs": -1,
+            "max_bytes": -1,
+            "max_age": 0,
+            "max_msgs_per_subject": -1,
+            "max_msg_size": -1,
+            "discard": "new",
+            "storage": "file",
+            "num_replicas": 1,
+            "duplicate_window": 120000000000,
+            "compression": "none",
+            "allow_direct": true,
+            "mirror_direct": false,
+            "sealed": false,
+            "deny_delete": false,
+            "deny_purge": false,
+            "allow_rollup_hdrs": true,
+            "consumer_limits": {},
+            "allow_msg_ttl": false,
+            "metadata": {
+              "_nats.req.level": "0"
+            }
+          },
+          "state": {
+            "messages": 2,
+            "bytes": 403,
+            "first_seq": 1,
+            "first_ts": "2026-12-16T10:36:19.737786967Z",
+            "last_seq": 2,
+            "last_ts": "2026-12-16T10:36:19.737795342Z",
+            "num_subjects": 2,
+            "consumer_count": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "OPS",
+      "id": "OPS",
+      "memory": 0,
+      "storage": 3870,
+      "reserved_memory": 18446744073709551615,
+      "reserved_storage": 18446744073709551615,
+      "accounts": 0,
+      "ha_assets": 0,
+      "api": {
+        "level": 0,
+        "total": 3,
+        "errors": 1
+      }
+    }
+  ],
+  "total": 2
+}

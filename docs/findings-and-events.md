@@ -91,6 +91,9 @@ The server checks the two Key Vault items at start and then **every hour**. Afte
 item goes away at the next check, within an hour; restarting the server checks at once. The server log
 has a line each time the result changes.
 
+**Queue diagnoses** (v0.9) show in the *Needs attention* card of a NATS cluster's page under *Queues*, not on
+the Dashboard.
+
 **Not in Needs attention.** Version skew (kubelet older than the API server) is a Dashboard tile,
 *Version skew*, not an item. So is the *Agent offline* count. Open findings from Security or Audit are
 not Needs attention items either; only new critical CVEs are.
@@ -234,9 +237,9 @@ before the footer says how many fields are left out, and Olympos shows them all.
 
 | Tone | Emoji | Events |
 |---|---|---|
-| Failure: something broke and needs someone now | :red_circle: | `backup.failed`, `cr.failed`, `restore.failed`, `vuln.critical`, `agent.offline`, `synthetic.failing`, `synthetic.critical`, `probe.offline`, `synthetic.credential_broken`, `runtime.incident_opened`, `runtime.incident_escalated`, `report.archive_failed`, `report.verification_failed`, `report.scope_refused`, `report.failed`, `restore_runner.offline`, `restore_runner.duplicate_connection`, `restore_test.failed`, `restore_test.cleanup_failed`, `restore_test.cleanup_abandoned` |
-| Warning: incomplete, degraded or due soon | :warning: | `backup.partial`, `backup.missed`, `backup.unlocked`, `cr.expiring`, `cr.expired`, `restore.break_glass`, `vault.unmanaged_write`, `audit.new_findings`, `sensitive_data.found`, `secret.new_findings`, `agent.flapping`, `grant.stale`, `sas.expiring`, `synthetic.credential_expiring`, `runtime.sensor_degraded`, `auth.login_failed`, `auth.locked`, `user.stale`, `user.recovery_code_used`, `auth.mode_changed` |
-| Success: finished well, or recovered | :white_check_mark: | `backup.succeeded`, `restore.succeeded`, `agent.online`, `synthetic.recovered`, `probe.online`, `synthetic.credential_restored`, `runtime.sensor_recovered`, `report.sent`, `restore_runner.online`, `restore_test.succeeded` (also when partly tested), `restore_test.cleaned_up`, and a channel's test message |
+| Failure: something broke and needs someone now | :red_circle: | `backup.failed`, `cr.failed`, `restore.failed`, `vuln.critical`, `agent.offline`, `synthetic.failing`, `synthetic.critical`, `probe.offline`, `synthetic.credential_broken`, `runtime.incident_opened`, `runtime.incident_escalated`, `report.archive_failed`, `report.verification_failed`, `report.scope_refused`, `report.failed`, `restore_runner.offline`, `restore_runner.duplicate_connection`, `restore_test.failed`, `restore_test.cleanup_failed`, `restore_test.cleanup_abandoned`, `queue.server_down`, `queue.route_down`, `queue.consumer_stuck`, `queue.collection_failed` (v0.9) |
+| Warning: incomplete, degraded or due soon | :warning: | `backup.partial`, `backup.missed`, `backup.unlocked`, `cr.expiring`, `cr.expired`, `restore.break_glass`, `vault.unmanaged_write`, `audit.new_findings`, `sensitive_data.found`, `secret.new_findings`, `agent.flapping`, `grant.stale`, `sas.expiring`, `synthetic.credential_expiring`, `runtime.sensor_degraded`, `auth.login_failed`, `auth.locked`, `user.stale`, `user.recovery_code_used`, `auth.mode_changed`, `queue.consumer_lag`, `queue.stream_limit`, `queue.slow_consumer`, `queue.replica_behind`, `queue.storage_high` (v0.9) |
+| Success: finished well, or recovered | :white_check_mark: | `backup.succeeded`, `restore.succeeded`, `agent.online`, `synthetic.recovered`, `probe.online`, `synthetic.credential_restored`, `runtime.sensor_recovered`, `report.sent`, `restore_runner.online`, `restore_test.succeeded` (also when partly tested), `restore_test.cleaned_up`, and a channel's test message, every `queue.*_resolved` (v0.9) |
 | Info: a change, or a step of a process | :information_source: | every other event: requests and approvals of changes and restores, grant and user changes, sign-ins, allowlist, exception and email settings changes, `runtime.baseline_ready` |
 
 **Grouped** below means one message per cluster and scan or run, with counts and the top 5 items. The
@@ -311,6 +314,16 @@ activity log still gets one row per item.
 | `report.failed` | A scheduled report was not accepted for some or all of its [recipients](reports.md#how-a-report-is-sent): a mail server refused an address (5xx), kept deferring it (4xx, still after the retries of 1, 5 and 15 minutes), the address's domain was no longer allowed at send time, the Slack channel may no longer carry reports, or the Slack post failed after its retries. It fires once, when every recipient has ended. The report stays in the archive. On the upgrade that adds it, every channel that gets `backup.failed` is routed this event too. | *A report was not sent to N of M recipients: \<report\>, \<first day\> – \<last day\>* · report, period, accepted, failed: how many addresses with their reply codes, and the Slack channel; no address (each is on the report's row in *Reports*). | One per report |
 | `report.sent` | Every recipient of a scheduled report accepted it: the mail server for each address (not a delivery to the mailbox: bounces are not read), and Slack for its channel. Not routed by default. | *A report was sent: \<report\>, \<first day\> – \<last day\>* · report, period, accepted. | One per report |
 | `report.verification_failed` | An archived report was refused when it was viewed or read back: its `report.json`, `report.pdf` or manifest changed, its signature does not verify (or names another key), or its objects are another report's. Nothing of it is shown. Route it to a channel someone watches; on the upgrade that adds it, every channel that gets `backup.failed` is routed this event too. | *An archived report does not verify: it was changed, or is not the run's* · reason. | One per report and day |
+| `queue.consumer_stuck` | v0.9 ([Queues](design/queues-nats.md#diagnoses-needs-attention)): a consumer's ack pending has been at its `max_ack_pending` for 5 minutes (the default; operators change it) and its last ack is at least 5 minutes older than its last delivery, or it never acked. | *Consumer stuck on acks: \<stream\> › \<consumer\> (\<NATS cluster\>)* · cluster, NATS cluster, account, stream, consumer, ack pending / max, last delivery, last ack, and bound clients (push) or waiting pull requests (pull). | One per consumer and episode |
+| `queue.consumer_lag` | v0.9: a consumer's pending has grown over the last 15 minutes (a positive slope over at least 80 % of the samples) and is above 1,000. | *Consumer lag growing: \<stream\> › \<consumer\>* · cluster, NATS cluster, account, stream, consumer, pending, growth. | One per consumer and episode |
+| `queue.stream_limit` | v0.9: a stream's messages, bytes or age reached 90 % of its limit; with `discard old`, the message says how many of the oldest were dropped in the last hour. | *Stream near its limit: \<stream\> at N % of max \<msgs, bytes or age\>* · cluster, NATS cluster, account, stream, use, limit, dropped in 1 h. | One per stream and episode |
+| `queue.slow_consumer` | v0.9: a server's slow consumer count went up; the client is named when the server's connections show it. | *Slow consumer on \<NATS cluster\>* · cluster, NATS cluster, server, client name and IP, count. | One per server and episode; resolved after 15 minutes without a new one |
+| `queue.server_down` | v0.9: fewer servers answer than the workload's replicas, for 2 minutes. | *NATS server down: \<NATS cluster\> N of M up* · cluster, NATS cluster, servers down. | One per NATS cluster and episode |
+| `queue.route_down` | v0.9: a server has routes to fewer distinct peers than the cluster has servers less one, for 2 minutes. | *NATS route down: \<NATS cluster\>* · cluster, NATS cluster, server, peers up / expected. | One per NATS cluster and episode |
+| `queue.replica_behind` | v0.9: a stream replica or a meta cluster peer has not been current, as its leader sees it, for 5 minutes. | *Replica behind: \<stream\> on \<server\>* · cluster, NATS cluster, stream (or *meta*), server, lag. | One per stream and episode |
+| `queue.storage_high` | v0.9: a server's JetStream store is at 85 % or more of its maximum. | *JetStream storage high: \<server\> at N %* · cluster, NATS cluster, server, used, max. | One per server and episode |
+| `queue.collection_failed` | v0.9: no pod of a NATS cluster answered for 3 collections in a row (agent offline, pods unreachable, answers refused or too large). | *Queues cannot read \<NATS cluster\>* · cluster, NATS cluster, reason. | One per NATS cluster and episode |
+| `queue.consumer_stuck_resolved`, `queue.consumer_lag_resolved`, `queue.stream_limit_resolved`, `queue.slow_consumer_resolved`, `queue.server_down_resolved`, `queue.route_down_resolved`, `queue.replica_behind_resolved`, `queue.storage_high_resolved`, `queue.collection_failed_resolved` | v0.9: the alert's condition has cleared, **only** after that alert for the same episode. | *Resolved: \<the alert's title\>* · the alert's fields and how long it lasted. | One per episode |
 
 Short agent blips send nothing. A cluster counts as offline after 60 seconds of silence, but
 `agent.offline` and the Dashboard's *Agent offline* item wait for the alert delay. The item counts it
@@ -395,6 +408,10 @@ The upgrade that adds restore tests routes `restore_test.failed`, `restore_test.
 opt-in (below), and `restore_test.cleaned_up` has no route: it reaches the job's own channel when the job has
 one, and otherwise only a channel you route it to. Route it to the channel that gets `restore_test.cleanup_failed`
 to see the all-clear there.
+Queue alerts (v0.9) have no default route either. When an operator picks channels for a queue alert in
+*Settings › Queues* (or a cluster's *Alerts* tab), Olympos writes the routes for the alert **and** its
+`_resolved` event, so a resolution goes where its alert went. Messages carry names and numbers only: never
+a message payload, a username or a credential.
 To receive events:
 
 1. *Settings › Notifications › Slack channels*: *Add channel* with a name and the Slack channel ID

@@ -1,0 +1,138 @@
+{
+  "server_id": "NAJHLQV7RQW4YDSOLIQHY6CZ5FN7D3WYPNH52HYAYLDLHPMSA6BGBVU7",
+  "server_name": "n3",
+  "version": "2.11.17",
+  "proto": 1,
+  "git_commit": "0f192db",
+  "go": "go1.25.9",
+  "host": "0.0.0.0",
+  "port": 4222,
+  "auth_required": true,
+  "connect_urls": [
+    "192.168.97.4:4222",
+    "192.168.97.3:4222"
+  ],
+  "max_connections": 65536,
+  "ping_interval": 120000000000,
+  "ping_max": 2,
+  "http_host": "0.0.0.0",
+  "http_port": 8222,
+  "http_base_path": "",
+  "https_port": 0,
+  "auth_timeout": 2,
+  "max_control_line": 4096,
+  "max_payload": 1048576,
+  "max_pending": 67108864,
+  "cluster": {
+    "name": "olq0",
+    "addr": "0.0.0.0",
+    "cluster_port": 6222,
+    "auth_timeout": 2,
+    "urls": [
+      "n1:6222",
+      "n2:6222",
+      "n3:6222"
+    ],
+    "tls_timeout": 2,
+    "pool_size": 3
+  },
+  "gateway": {
+    "name": "olq0",
+    "host": "0.0.0.0",
+    "port": 7222,
+    "auth_timeout": 2,
+    "tls_timeout": 2,
+    "gateways": [
+      {
+        "name": "olq0-remote",
+        "urls": [
+          "gateway.invalid:7222"
+        ]
+      }
+    ]
+  },
+  "leaf": {
+    "remotes": [
+      {
+        "local_account": "OPS",
+        "urls": [
+          "leafhub.invalid:7422"
+        ]
+      }
+    ]
+  },
+  "mqtt": {},
+  "websocket": {},
+  "jetstream": {
+    "config": {
+      "max_memory": 268435456,
+      "max_storage": 1073741824,
+      "store_dir": "/data/jetstream",
+      "sync_interval": 120000000000,
+      "compress_ok": true
+    },
+    "stats": {
+      "memory": 0,
+      "storage": 40879,
+      "reserved_memory": 0,
+      "reserved_storage": 0,
+      "accounts": 2,
+      "ha_assets": 9,
+      "api": {
+        "level": 1,
+        "total": 6,
+        "errors": 0
+      }
+    },
+    "meta": {
+      "name": "olq0",
+      "leader": "n2",
+      "peer": "44jzkV9D",
+      "cluster_size": 3,
+      "pending": 0,
+      "snapshot": null
+    },
+    "limits": {}
+  },
+  "tls_timeout": 2,
+  "write_deadline": 10000000000,
+  "start": "2026-12-16T10:35:28.215373207Z",
+  "now": "2026-12-16T10:42:08.826193082Z",
+  "uptime": "6m40s",
+  "mem": 11563008,
+  "cores": 18,
+  "gomaxprocs": 18,
+  "cpu": 1,
+  "connections": 4,
+  "total_connections": 6,
+  "routes": 4,
+  "remotes": 1,
+  "leafnodes": 0,
+  "in_msgs": 14034,
+  "out_msgs": 14156,
+  "in_bytes": 789835,
+  "out_bytes": 742995,
+  "slow_consumers": 0,
+  "subscriptions": 277,
+  "http_req_stats": {
+    "/accountz": 2,
+    "/accstatz": 2,
+    "/connz": 7,
+    "/gatewayz": 2,
+    "/healthz": 3,
+    "/jsz": 13,
+    "/leafz": 2,
+    "/routez": 2,
+    "/subsz": 13,
+    "/varz": 2
+  },
+  "config_load_time": "2026-12-16T10:35:28.215373207Z",
+  "config_digest": "sha256:e9630b647995dd3e9a32a43670c911273642752846b97d6bdaf2f1ab625de389",
+  "system_account": "SYS",
+  "slow_consumer_stats": {
+    "clients": 0,
+    "routes": 0,
+    "gateways": 0,
+    "leafs": 0
+  }
+}

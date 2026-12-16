@@ -1,0 +1,73 @@
+{
+  "server_id": "NBRQ2XTWZTV7EEOKCZE6YW4WFDOIPLPJDBITMG5VUMTCZQIKTKR3LHPK",
+  "now": "2026-12-16T10:41:42.308478456Z",
+  "num_connections": 2,
+  "total": 2,
+  "offset": 0,
+  "limit": 256,
+  "connections": [
+    {
+      "cid": 51,
+      "kind": "Client",
+      "type": "nats",
+      "ip": "192.168.97.7",
+      "port": 56694,
+      "start": "2026-12-16T10:36:21.316252668Z",
+      "last_activity": "2026-12-16T10:41:41.61550623Z",
+      "rtt": "145µs",
+      "uptime": "5m20s",
+      "idle": "0s",
+      "pending_bytes": 0,
+      "in_msgs": 718,
+      "out_msgs": 718,
+      "in_bytes": 6352,
+      "out_bytes": 21432,
+      "subscriptions": 1,
+      "name": "orders-producer",
+      "lang": "go",
+      "version": "1.56.0",
+      "subscriptions_list_detail": [
+        {
+          "subject": "_INBOX.Hh4RZakz0HfsqAlAShKRNE.*",
+          "sid": "1",
+          "msgs": 718,
+          "cid": 51
+        }
+      ]
+    },
+    {
+      "cid": 52,
+      "kind": "Client",
+      "type": "nats",
+      "ip": "192.168.97.12",
+      "port": 45758,
+      "start": "2026-12-16T10:36:22.710607495Z",
+      "last_activity": "2026-12-16T10:41:41.615262348Z",
+      "rtt": "180µs",
+      "uptime": "5m19s",
+      "idle": "0s",
+      "pending_bytes": 0,
+      "in_msgs": 0,
+      "out_msgs": 668,
+      "in_bytes": 0,
+      "out_bytes": 6012,
+      "subscriptions": 2,
+      "lang": "go",
+      "version": "1.56.0",
+      "subscriptions_list_detail": [
+        {
+          "subject": "orders.*",
+          "sid": "1",
+          "msgs": 501,
+          "cid": 52
+        },
+        {
+          "subject": "orders.created",
+          "sid": "2",
+          "msgs": 167,
+          "cid": 52
+        }
+      ]
+    }
+  ]
+}

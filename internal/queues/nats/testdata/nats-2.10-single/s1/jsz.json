@@ -1,0 +1,26 @@
+{
+  "memory": 2900,
+  "storage": 40639,
+  "reserved_memory": 0,
+  "reserved_storage": 0,
+  "accounts": 2,
+  "ha_assets": 0,
+  "api": {
+    "total": 14,
+    "errors": 1
+  },
+  "server_id": "NCRH3EJBUBMR3AXBJKUDXYI5KU2EKNQQCMVLSZUD45L4NFDISQV4CDVC",
+  "now": "2026-12-16T10:41:43.219599344Z",
+  "config": {
+    "max_memory": 134217728,
+    "max_storage": 536870912,
+    "store_dir": "/data/jetstream",
+    "sync_interval": 120000000000,
+    "compress_ok": true
+  },
+  "streams": 5,
+  "consumers": 7,
+  "messages": 869,
+  "bytes": 43539,
+  "total": 2
+}

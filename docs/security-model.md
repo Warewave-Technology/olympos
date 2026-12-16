@@ -33,6 +33,7 @@ property. The SPEC (§0, §18) is normative; this is the rationale and the map t
                     │      └── HTTPS, SigV4 per run: ClickHouse (native backups, when ingest.url is set)
                     │ gRPC, mTLS, agent dials out
                  agent (per cluster) ──TCP──▶ discovered Service only
+                    │                └─HTTP GET, allowlist──▶ NATS monitoring port of an annotated workload's pod (v0.9)
                     │ gRPC, mTLS, probe dials out (own identity)
                  probe (per cluster) ──HTTP/DNS/TCP/TLS──▶ allowlisted hosts only
 ```
@@ -61,14 +62,18 @@ property. The SPEC (§0, §18) is normative; this is the rationale and the map t
    `deploy/helm/chart_test.go`); its single writable object is its own
    identity Secret (resourceNames-restricted). The kube-bench exception is opt-in, in its own PSA
    `privileged` namespace, with a Job spec compiled into the agent and a pinned image digest.
-4. **Read-only API proxy** for kubescape/polaris: the agent injects its own ServiceAccount token,
+4. **NATS monitoring reads** (v0.9, Queues): `OpenQueueMonitor` names an annotated NATS workload and one of
+   its pods, never an address. The agent answers only `GET` on 10 monitoring paths with known parameters,
+   on that pod's monitoring port, and never ports 4222, 6222 or 7422
+   ([below](#queues-the-nats-monitoring-port-v09)).
+5. **Read-only API proxy** for kubescape/polaris: the agent injects its own ServiceAccount token,
    accepts only `GET`, rejects upgrades, `exec/attach/portforward/proxy`, pod logs and any path under Secrets
    (after path normalisation), and strips client `Authorization`/`Impersonate-*` headers.
-5. **Agent identity.** One-time bootstrap token (hashed, TTL 1 h, single use) → ECDSA P-256 key
+6. **Agent identity.** One-time bootstrap token (hashed, TTL 1 h, single use) → ECDSA P-256 key
    generated in memory → CSR → client cert with CN = cluster UUID chosen by the server (CSR subject
    ignored), 30-day validity, renewed at 2/3 lifetime. Revocation adds the serial to a deny list, marks
    the cluster revoked (every RPC re-checks) and drops open streams.
-6. **Probe identity.** The probe has no Kubernetes API access, so the agent enrolls it (after its own
+7. **Probe identity.** The probe has no Kubernetes API access, so the agent enrolls it (after its own
    identity exists, with the same one-time token, `probe` role, or a probe-only token from *Install
    probe*) and keeps its certificate (CN `<cluster-uuid>/probe`) in `olympos-probe-identity`, the one
    extra Secret name in the agent's Role. Its serial is stored apart from the agent's: only the current
@@ -1046,6 +1051,133 @@ reads no bounces, so it cannot tell whether a message reached a mailbox, and a m
 
 The files that decide this are on `scripts/security-model-paths.sh`.
 
+## Queues: the NATS monitoring port (v0.9)
+
+Queues (SPEC §21, [design](design/queues-nats.md), [#245](https://github.com/Warewave-Technology/olympos/issues/245))
+shows the health, streams, consumers and connections of NATS servers in a cluster. It adds the first agent
+tunnel to a **pod** rather than a discovered Service, and the second, after the API proxy, whose requests
+the agent reads and filters. This section is the contract that milestone Q1 implements and the release's
+security review checks.
+
+**What Olympos never does.** It never connects to NATS as a client: no connection to the client port (4222),
+the route port (6222) or the leafnode port (7422), and none to a gateway port. It holds **no NATS credential**
+of any kind (user, password, token, NKEY, JWT, creds file), so nothing in this feature can publish,
+subscribe, purge or change a NATS server. It never reads or stores **message contents**. It never requests
+`auth=true`, so usernames, `authorized_user`, JWTs, issuer keys, tags and TLS peer certificates of
+connections never leave the server. Client names and client IPs are read and shown: they are what a
+person debugging a queue needs.
+
+**Why the monitoring port.** NATS serves its monitoring endpoints over HTTP without authentication, on
+8222 by convention. They are read-only by design. Olympos reads them from inside the cluster, through the
+agent, and never exposes the port. Reading them needs no credential, so §0 principle 1 holds without an
+exception.
+
+### The tunnel: `OpenQueueMonitor`
+
+- **What the server sends:** `OpenQueueMonitor{tunnel_id, queue_id, pod}`. `queue_id` names a workload
+  that the agent itself reported as annotated `olympos.io/queue: nats` (SPEC §5), and `pod` names one of its
+  pods. The server never sends a host, an address or a port. Candidates (workloads that look like NATS
+  but carry no annotation) are never read.
+- **What the agent checks before it dials:** the `queue_id` is in its own set of annotated workloads; the
+  pod is in its informer cache and is owned by that workload (through its ReplicaSet for a Deployment);
+  the pod has an IP; the address is not loopback, link-local, unspecified or multicast; and the port is
+  the workload's `olympos.io/queue-monitor-port` (default 8222), which may never be 4222, 6222 or 7422, even
+  when the annotation names one. Anything else ends in `TunnelRejected` and nothing is dialled.
+- **How it reads:** the agent terminates HTTP/1.1 on the tunnel, as it does for the API proxy, and sends
+  each allowed request to `http://<pod IP>:<port>` with a client of its own. It follows no redirect, adds
+  no header of the caller's, and sends no body. A monitor tunnel counts against the agent's limit of
+  concurrent tunnels (16 by default), and the collector keeps at most 2 open per cluster at once.
+- **Size and time:** a response body larger than **8 MiB** is cut off and answered with an error, never
+  passed on in part. Each request has **10 s** (3 s to connect). The tunnel's idle timeout is the agent's
+  usual one. The response's status and body go back as they are (`/healthz` answers 503 when a server is
+  unhealthy), with `Content-Type` `application/json` only. A server configured with `http_base_path` or an
+  HTTPS-only monitoring port is not supported in v0.9: its reads fail and say so.
+
+### The allowlist
+
+A **positive list**, checked by the agent on every request after decoding. The API proxy uses a deny-list
+on paths; this filter names what is allowed instead, and refuses everything else.
+
+- **Method:** `GET` only. `HEAD`, `POST`, `CONNECT`, upgrades and every other method are refused.
+- **Path:** exactly one of `/varz /connz /routez /gatewayz /leafz /subsz /accountz /accstatz /jsz /healthz`.
+  Refused: any other path, including NATS's own `/`, `/stacksz`, `/ipqueuesz`, `/raftz`, `/expvarz`,
+  `/debug/vars`, `/debug/pprof/*` and the alias `/subscriptionsz`; a trailing slash; `..`, `//`, `;`,
+  `%`-encoding or a fragment.
+- **Query parameters:** only those below, each at most once, each with a value of the shape given. An
+  unknown parameter, a repeated one or a value of another shape refuses the whole request.
+
+  | Path | Parameters |
+  |---|---|
+  | `/varz` | none |
+  | `/connz` | `sort` (`cid`, `start`, `subs`, `pending`, `msgs_to`, `msgs_from`, `bytes_to`, `bytes_from`, `last`, `idle`, `uptime`, `stop`, `reason`, `rtt`), `subs` (boolean or `detail`), `offset`, `limit` (at most 1024), `cid`, `state` (`open`, `closed`, `all`), `acc` |
+  | `/routez` | `subs` (boolean or `detail`) |
+  | `/gatewayz` | `subs` (boolean or `detail`), `accs`, `gw_name`, `acc_name` |
+  | `/leafz` | `subs`, `acc` |
+  | `/subsz` | `subs`, `offset`, `limit` (at most 1024), `test` (a literal subject), `acc` |
+  | `/accountz` | `acc` |
+  | `/accstatz` | `unused` |
+  | `/jsz` | `acc`, `accounts`, `streams`, `consumers`, `config`, `offset`, `limit` (at most 1024), `leader-only`, `stream-leader-only` |
+  | `/healthz` | `js-enabled-only`, `js-server-only` |
+
+  Booleans are `true`, `false`, `1` or `0`. Numbers are decimal, at most 7 digits. Names (`acc`,
+  `gw_name`, `acc_name`) are 1–255 printable ASCII characters without spaces, `*` or `>`. `test` is a
+  subject of dot-separated tokens with no wildcard and no empty token, at most 255 characters.
+- **Never, on any path:** `auth` (connection usernames, JWTs, tags and peer certificates), `callback` (it
+  turns the answer into JSONP), `user` (a filter by username, which would let anyone test usernames) and
+  `mqtt_client`.
+- **Tests (Q1):** allowlist tables for every path and parameter, and `FuzzQueueMonitor` over paths, encodings,
+  methods, headers, parameters and ports, like `FuzzAPIProxy`.
+
+### What is stored, and what never is
+
+The server parses the answers (milestone Q2) and stores a **positive list** of fields per path. A field
+that the list does not name is never stored, whatever a NATS version adds. The golden responses of
+milestone Q0 (`internal/queues/nats/testdata/`), from NATS 2.10.29 and 2.11.17 with fake canary credentials
+in their configuration, show that no credential reaches any of the 10 paths in those versions: route,
+gateway and leafnode URLs appear as `host:port` only.
+
+- **Never stored from `/varz`:** `trusted_operators_jwt` and `trusted_operators_claim` (operator mode), the
+  URLs of `cluster`, `gateway` and `leaf`, `connect_urls` and `ws_connect_urls`, `tags` and `metadata`. A
+  canary test (Q2) feeds a hand-made `/varz` with user info in those URLs and operator JWTs, and checks
+  that none of it reaches the database or a log.
+- **Never stored from `/accountz`:** `jwt`, `decoded_jwt`, `issuer_key` and `revoked_user`, which an
+  operator-mode server includes for an account.
+- **Never stored from `/connz`:** with `auth` never requested, NATS sends no usernames, JWTs, issuer keys,
+  tags or peer certificates; the parser ignores them should they appear.
+- **Stored:** server, stream, consumer and account names and numbers; subjects and queue group names;
+  client names and IPs, and the pod a client IP belongs to. Connections are kept as the latest snapshot
+  only; servers, streams and consumers as samples (14 days) and hourly values (90 days).
+
+### The pod address index
+
+To show which pod a client connection comes from, the agent sends `PodAddresses`: each pod IP with the
+pod's namespace and name and its owner workload's kind and name. Nothing else about the pod (no labels,
+annotations, images, environment or node). It is a full replacement, sent **only while the cluster has at
+least one workload annotated `olympos.io/queue: nats`**; when the last annotation goes, the agent sends an
+empty index and the server deletes what it held. It is used only to label connections on the Queues pages,
+for people who may read that cluster.
+
+### Who can read it
+
+Queues data is read with `viewer` and up, scoped by cluster labels like everything else; a cluster out of
+scope answers 404. *Who receives a subject?* is open to `viewer` and limited to 10 lookups a minute per
+user (429). Operators set alert thresholds; admins set collection. No role or `internal/authz` change.
+
+### Residual risks
+
+- **Anyone who can reach port 8222 can read it.** The monitoring port has no authentication. Olympos does
+  not add exposure, but it does not remove the existing one either. `docs/install.md` (Q1) recommends a
+  NetworkPolicy that allows the agent's namespace to 8222 only.
+- **A compromised agent** can read every pod it can reach, NATS monitoring ports included, as it already
+  could. The allowlist protects against a compromised or confused **server**: it cannot make the agent
+  read another port, another path or another pod.
+- **Subject names, client names and stream names** may carry meaning (a customer's name in a subject, for
+  example). Olympos shows and stores them, as it shows namespaces and workload names. Message contents
+  are never read.
+- **A monitoring answer is trusted for its numbers.** A NATS server that lies about its state makes the
+  Queues pages and alerts wrong, not Olympos unsafe: the parser keeps only its own list of fields, and
+  the 8 MiB cap bounds what one answer costs.
+
 ## Residual risks / accepted trade-offs
 
 - A compromised server can *write* Vault secrets (create/patch) but still cannot read them; drift
@@ -1078,5 +1210,8 @@ The files that decide this are on `scripts/security-model-paths.sh`.
 - **A restore runner** is a VM with Docker that holds restored production data while a test runs, and whose
   Docker access is root on it; a compromised one can read that data and lie about its results
   ([Restore runners](#restore-runners-production-data-on-a-vm-with-docker)); admin-only, on a VM of its own.
+- **Queues reads NATS monitoring ports** of annotated workloads through the agent: unauthenticated HTTP
+  by NATS's design, read-only, through a positive allowlist; no NATS credential and no message content
+  ([Queues](#queues-the-nats-monitoring-port-v09)).
 - Dev mode (local key vault, dev login) must never be enabled in production; the server logs a loud
   warning and the config validator refuses `keyVault.provider=local` without it.

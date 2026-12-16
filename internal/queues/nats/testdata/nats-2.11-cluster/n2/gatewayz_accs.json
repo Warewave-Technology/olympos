@@ -1,0 +1,9 @@
+{
+  "server_id": "NBRQ2XTWZTV7EEOKCZE6YW4WFDOIPLPJDBITMG5VUMTCZQIKTKR3LHPK",
+  "now": "2026-12-16T10:41:42.304852456Z",
+  "name": "olq0",
+  "host": "192.168.97.3",
+  "port": 7222,
+  "outbound_gateways": {},
+  "inbound_gateways": {}
+}

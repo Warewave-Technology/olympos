@@ -1,0 +1,92 @@
+{
+  "server_id": "NCRH3EJBUBMR3AXBJKUDXYI5KU2EKNQQCMVLSZUD45L4NFDISQV4CDVC",
+  "server_name": "s1",
+  "version": "2.10.29",
+  "proto": 1,
+  "git_commit": "f91ddd8",
+  "go": "go1.24.2",
+  "host": "0.0.0.0",
+  "port": 4222,
+  "auth_required": true,
+  "max_connections": 65536,
+  "ping_interval": 120000000000,
+  "ping_max": 2,
+  "http_host": "0.0.0.0",
+  "http_port": 8222,
+  "http_base_path": "",
+  "https_port": 0,
+  "auth_timeout": 2,
+  "max_control_line": 4096,
+  "max_payload": 1048576,
+  "max_pending": 67108864,
+  "cluster": {
+    "name": "s1"
+  },
+  "gateway": {},
+  "leaf": {
+    "remotes": [
+      {
+        "local_account": "OPS",
+        "urls": [
+          "leafhub.invalid:7422"
+        ]
+      }
+    ]
+  },
+  "mqtt": {},
+  "websocket": {},
+  "jetstream": {
+    "config": {
+      "max_memory": 134217728,
+      "max_storage": 536870912,
+      "store_dir": "/data/jetstream",
+      "sync_interval": 120000000000,
+      "compress_ok": true
+    },
+    "stats": {
+      "memory": 2900,
+      "storage": 40639,
+      "reserved_memory": 0,
+      "reserved_storage": 0,
+      "accounts": 2,
+      "ha_assets": 0,
+      "api": {
+        "total": 14,
+        "errors": 1
+      }
+    }
+  },
+  "tls_timeout": 2,
+  "write_deadline": 10000000000,
+  "start": "2026-12-16T10:39:58.612100531Z",
+  "now": "2026-12-16T10:41:43.214187661Z",
+  "uptime": "1m44s",
+  "mem": 9158656,
+  "cores": 18,
+  "gomaxprocs": 18,
+  "cpu": 0,
+  "connections": 7,
+  "total_connections": 9,
+  "routes": 0,
+  "remotes": 0,
+  "leafnodes": 0,
+  "in_msgs": 568,
+  "out_msgs": 789,
+  "in_bytes": 7631,
+  "out_bytes": 23185,
+  "slow_consumers": 0,
+  "subscriptions": 115,
+  "http_req_stats": {
+    "/healthz": 1,
+    "/jsz": 2,
+    "/varz": 3
+  },
+  "config_load_time": "2026-12-16T10:39:58.612100531Z",
+  "system_account": "$SYS",
+  "slow_consumer_stats": {
+    "clients": 0,
+    "routes": 0,
+    "gateways": 0,
+    "leafs": 0
+  }
+}

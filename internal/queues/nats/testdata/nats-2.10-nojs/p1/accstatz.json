@@ -1,0 +1,22 @@
+{
+  "server_id": "NCVRYB6H7QV4DGOQUKNQBKL2JZITHP65LT4GSZ4K2HNL5VW4MMBVE27O",
+  "now": "2026-12-16T10:41:43.640896025Z",
+  "account_statz": [
+    {
+      "acc": "$G",
+      "conns": 1,
+      "leafnodes": 0,
+      "total_conns": 1,
+      "num_subscriptions": 7,
+      "sent": {
+        "msgs": 0,
+        "bytes": 0
+      },
+      "received": {
+        "msgs": 0,
+        "bytes": 0
+      },
+      "slow_consumers": 0
+    }
+  ]
+}

@@ -1,0 +1,38 @@
+{
+  "server_id": "NCRH3EJBUBMR3AXBJKUDXYI5KU2EKNQQCMVLSZUD45L4NFDISQV4CDVC",
+  "now": "2026-12-16T10:41:43.219263862Z",
+  "account_statz": [
+    {
+      "acc": "OPS",
+      "conns": 1,
+      "leafnodes": 0,
+      "total_conns": 1,
+      "num_subscriptions": 10,
+      "sent": {
+        "msgs": 27,
+        "bytes": 2106
+      },
+      "received": {
+        "msgs": 27,
+        "bytes": 643
+      },
+      "slow_consumers": 0
+    },
+    {
+      "acc": "APP",
+      "conns": 6,
+      "leafnodes": 0,
+      "total_conns": 6,
+      "num_subscriptions": 34,
+      "sent": {
+        "msgs": 762,
+        "bytes": 21079
+      },
+      "received": {
+        "msgs": 541,
+        "bytes": 6988
+      },
+      "slow_consumers": 0
+    }
+  ]
+}

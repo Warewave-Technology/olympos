@@ -1,0 +1,88 @@
+{
+  "server_id": "NBRQ2XTWZTV7EEOKCZE6YW4WFDOIPLPJDBITMG5VUMTCZQIKTKR3LHPK",
+  "now": "2026-12-16T10:41:42.306330245Z",
+  "account_statz": [
+    {
+      "acc": "OPS",
+      "name": "OPS",
+      "conns": 1,
+      "leafnodes": 0,
+      "total_conns": 1,
+      "num_subscriptions": 10,
+      "sent": {
+        "msgs": 0,
+        "bytes": 0,
+        "gateways": {
+          "msgs": 0,
+          "bytes": 0
+        },
+        "routes": {
+          "msgs": 0,
+          "bytes": 0
+        },
+        "leafs": {
+          "msgs": 0,
+          "bytes": 0
+        }
+      },
+      "received": {
+        "msgs": 0,
+        "bytes": 0,
+        "gateways": {
+          "msgs": 0,
+          "bytes": 0
+        },
+        "routes": {
+          "msgs": 0,
+          "bytes": 0
+        },
+        "leafs": {
+          "msgs": 0,
+          "bytes": 0
+        }
+      },
+      "slow_consumers": 0
+    },
+    {
+      "acc": "APP",
+      "name": "APP",
+      "conns": 2,
+      "leafnodes": 0,
+      "total_conns": 2,
+      "num_subscriptions": 36,
+      "sent": {
+        "msgs": 2822,
+        "bytes": 154550,
+        "gateways": {
+          "msgs": 0,
+          "bytes": 0
+        },
+        "routes": {
+          "msgs": 1436,
+          "bytes": 127106
+        },
+        "leafs": {
+          "msgs": 0,
+          "bytes": 0
+        }
+      },
+      "received": {
+        "msgs": 718,
+        "bytes": 6352,
+        "gateways": {
+          "msgs": 0,
+          "bytes": 0
+        },
+        "routes": {
+          "msgs": 0,
+          "bytes": 0
+        },
+        "leafs": {
+          "msgs": 0,
+          "bytes": 0
+        }
+      },
+      "slow_consumers": 0
+    }
+  ]
+}
