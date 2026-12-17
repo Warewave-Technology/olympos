@@ -30,15 +30,19 @@ concurrency:
 
 jobs:
   mirror:
+    # The mirror is written from main only: a dispatch on another branch
+    # would otherwise run that branch's script with packages: write.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v7
-      - uses: sigstore/cosign-installer@v3
+      # Pinned by commit: this job can write the mirror's packages.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3.9.1 (what @v3 resolves to)
       # No setup-buildx: it would pull BuildKit from Docker Hub. The script
       # reads digests with the preinstalled buildx (imagetools needs no
       # builder of its own).
-      - uses: docker/login-action@v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with: {registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}"}
       - name: Mirror (copies what is missing or moved upstream)
         run: scripts/mirror-images.sh mirror

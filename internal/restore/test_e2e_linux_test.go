@@ -868,7 +868,13 @@ func newLab(t *testing.T) *lab {
 		if l.images[k] == "" {
 			t.Fatalf("no %s image in runner_images.env", k)
 		}
+		// The runner runs the server's list as it is, so the lab has those
+		// images ready; its own source servers run them from the test image
+		// mirror when one is set (testutil.Image).
 		pullMissing(t, l.images[k])
+		if m := testutil.Image(l.images[k]); m != l.images[k] {
+			pullMissing(t, m)
+		}
 	}
 	l.networks = dockerOut(t, "network", "ls", "-q")
 	l.dir = shortDir(t)
@@ -1413,7 +1419,7 @@ func (l *lab) startPostgres() *source {
 	s := &source{l: l, name: "olympos-e2e-pg-" + l.suffix, password: "pw-" + randHex(t, 12)}
 	t.Cleanup(func() { _, _ = dockerT(time.Minute, "rm", "-f", "-v", s.name) })
 	mustDocker(t, 2*time.Minute, "run", "-d", "--pull", "never", "--name", s.name, "-e", "POSTGRES_PASSWORD="+s.password,
-		"-p", "127.0.0.1::5432", l.images["postgresql/16"])
+		"-p", "127.0.0.1::5432", testutil.Image(l.images["postgresql/16"]))
 	s.addr = strings.Split(mustDocker(t, 30*time.Second, "port", s.name, "5432/tcp"), "\n")[0]
 	retry(t, 2*time.Minute, "postgres source ready", func() (string, error) {
 		return dockerT(30*time.Second, "exec", "-e", "PGPASSWORD="+s.password, s.name, "psql", "-h", "127.0.0.1", "-U", "postgres", "-Atc", "SELECT 1")
@@ -1485,7 +1491,7 @@ func (l *lab) startClickHouse(line string) *source {
 		"-v", filepath.Join(dir, "keeper.xml")+":/etc/clickhouse-server/config.d/keeper.xml:ro",
 		"-v", filepath.Join(dir, "olympos-ingest.xml")+":/etc/clickhouse-server/config.d/olympos-ingest.xml:ro",
 		"-v", filepath.Join(dir, "ingest-ca.pem")+":/etc/olympos-e2e/ingest-ca.pem:ro",
-		"-p", "127.0.0.1::9000", l.images["clickhouse/"+line])
+		"-p", "127.0.0.1::9000", testutil.Image(l.images["clickhouse/"+line]))
 	s.addr = strings.Split(mustDocker(t, 30*time.Second, "port", s.name, "9000/tcp"), "\n")[0]
 	retry(t, 2*time.Minute, "clickhouse "+line+" source ready", func() (string, error) {
 		return dockerT(30*time.Second, "exec", s.name, "clickhouse-client", "-u", chUser, "--password", s.password, "-q", "SELECT 1")

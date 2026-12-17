@@ -749,6 +749,7 @@ type nativeCH struct {
 
 func startNativeClickHouse(t *testing.T, image, wantServer string) *nativeCH {
 	t.Helper()
+	image = testutil.Image(image)
 	name := "olympos-native-" + randHex(t, 4)
 	pullMissing(t, image)
 	t.Cleanup(func() { _, _ = dockerT(t, time.Minute, "rm", "-f", "-v", name) })

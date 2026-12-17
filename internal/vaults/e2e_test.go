@@ -104,7 +104,7 @@ func startServer(t *testing.T, p provider) *server_ {
 		"ui":            false,
 	}
 	cb, _ := json.Marshal(cfg)
-	docker(t, "run", "-d", "--name", p.container, "-p", "127.0.0.1::8200", "-e", p.envVar+"="+string(cb), p.image, "server")
+	docker(t, "run", "-d", "--name", p.container, "-p", "127.0.0.1::8200", "-e", p.envVar+"="+string(cb), testutil.Image(p.image), "server")
 	t.Cleanup(func() {
 		if t.Failed() {
 			out, _ := exec.Command("docker", "logs", "--tail", "40", p.container).CombinedOutput()

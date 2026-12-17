@@ -37,8 +37,11 @@ import (
 // olympos-m6-ch, random host ports). Skipped without Docker unless
 // OLYMPOS_REQUIRE_DOCKER=1.
 
+// chImage is the ClickHouse of these tests, from the test image mirror when
+// one is set (testutil.Image).
+var chImage = testutil.Image("clickhouse/clickhouse-server:24.8")
+
 const (
-	chImage     = "clickhouse/clickhouse-server:24.8"
 	chContainer = "olympos-m6-ch"
 	chUser      = "olympos"
 	chPassword  = "s3cret-canary-7f3a"

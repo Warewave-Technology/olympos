@@ -86,7 +86,7 @@ func itStart(t *testing.T, p itProvider, container string) *itServer {
 	}
 	cb, _ := json.Marshal(cfg)
 	itDocker(t, "run", "-d", "--name", container, "-p", "127.0.0.1::8200", "-e", "SKIP_SETCAP=true",
-		"-e", p.envVar+"="+string(cb), p.image, "server")
+		"-e", p.envVar+"="+string(cb), testutil.Image(p.image), "server")
 	t.Cleanup(func() {
 		if t.Failed() {
 			out, _ := exec.Command("docker", "logs", "--tail", "40", container).CombinedOutput()
