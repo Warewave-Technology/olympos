@@ -220,10 +220,11 @@ type budget struct {
 	mu sync.Mutex
 	// bytes: the answers' bytes read; held: the decoded size kept (also
 	// counted in server, against queues.MaxServerHeldBytes, until
-	// release).
+	// release). server is the collection's part of the server's budget,
+	// which the snapshot built from the answers then shares (snapBudget).
 	bytes  int64
 	held   int64
-	server queues.Held
+	server *queues.Held
 	// streams and consumers decoded, distinct and in all (a stream is
 	// listed by each server that holds a replica of it, up to 5).
 	streams         map[streamKey]bool
@@ -242,7 +243,7 @@ type budget struct {
 const maxReplicas = 5
 
 func newBudget(l queues.Limits) *budget {
-	return &budget{lim: l.WithDefaults(), streams: map[streamKey]bool{}, consumers: map[consumerKey]bool{}}
+	return &budget{lim: l.WithDefaults(), server: &queues.Held{}, streams: map[streamKey]bool{}, consumers: map[consumerKey]bool{}}
 }
 
 // spent says whether r's pod or the collection has read all the bytes it
@@ -259,7 +260,7 @@ func (b *budget) spent(r *podResult) bool {
 		b.bytesOver = true
 	case b.held >= queues.MaxCollectionHeldBytes:
 		b.heldOver = true
-	case queues.ServerHeld() >= queues.MaxServerHeldBytes:
+	case b.server.Full():
 		b.serverOver = true
 	default:
 		return false
@@ -292,7 +293,7 @@ func (b *budget) keep(n int64) bool {
 // once its snapshot is made (the snapshot holds its own part: snapBudget).
 func (b *budget) release() {
 	b.mu.Lock()
-	b.server.Release()
+	b.server.Give(b.held)
 	b.held = 0
 	b.mu.Unlock()
 }
@@ -453,12 +454,18 @@ func (b *budget) notes(s *queues.Snapshot) {
 		s.Note(fmt.Sprintf("memory: more than %d MiB decoded; the rest was not read", queues.MaxCollectionHeldBytes>>20))
 	}
 	if b.serverOver {
-		s.Note(fmt.Sprintf("memory: the collections under way on this server held %d MiB; the rest was not read",
-			queues.MaxServerHeldBytes>>20))
+		s.Note(serverNote("the rest was not read"))
 	}
 }
 
 func thousands(n int) string { return queues.Thousands(int64(n)) }
+
+// serverNote says that the collection held its share of the server's
+// budget and the pool shared by the collections under way was spent.
+func serverNote(then string) string {
+	return fmt.Sprintf("memory: this collection held its %d MiB and the collections under way on this server the other %d MiB they share; %s",
+		queues.ShareHeldBytes>>20, queues.PoolHeldBytes>>20, then)
+}
 
 // decodeJSZ decodes a /jsz answer: everything but the streams with
 // encoding/json, then the streams in one pass over the answer, token by

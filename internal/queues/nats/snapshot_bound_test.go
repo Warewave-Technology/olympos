@@ -233,7 +233,7 @@ func TestMergeClientsLinear(t *testing.T) {
 	s, push := pushReaders(queues.DefaultMaxConsumers, "")
 	r := conns(queues.DefaultMaxConnections, maxConnSubs, "")
 	start := time.Now()
-	truncated := mergeClients(context.Background(), s, []*podResult{r}, push, queues.DefaultMaxConnections, newSnapBudget())
+	truncated := mergeClients(context.Background(), s, []*podResult{r}, push, queues.DefaultMaxConnections, newSnapBudget(&queues.Held{}))
 	took := time.Since(start)
 	refs := 0
 	for _, rd := range s.Readers {
@@ -263,7 +263,7 @@ func truncatedLine(s *queues.Snapshot, line string) bool {
 // and at most 32 of them: the first ones.
 func TestMergeClientsNamesEachConnectionOnce(t *testing.T) {
 	s, push := pushReaders(10, "")
-	mergeClients(context.Background(), s, []*podResult{conns(100, maxConnSubs, "")}, push, 1000, newSnapBudget())
+	mergeClients(context.Background(), s, []*podResult{conns(100, maxConnSubs, "")}, push, 1000, newSnapBudget(&queues.Held{}))
 	for _, r := range s.Readers {
 		if len(r.Clients) != maxReaderClients || r.Clients[0].CID != 0 || r.Clients[31].CID != 31 {
 			t.Fatalf("%s: %+v", r.Name, r.Clients)
@@ -320,7 +320,7 @@ func TestMergeClientsStopsWithTheContext(t *testing.T) {
 	r := conns(5000, 4, "")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if !mergeClients(ctx, s, []*podResult{r}, push, 10000, newSnapBudget()) {
+	if !mergeClients(ctx, s, []*podResult{r}, push, 10000, newSnapBudget(&queues.Held{})) {
 		t.Fatal("not truncated")
 	}
 	if len(s.Clients) >= 256 || !truncated(s, "connections: the collection's time ran out; 255 of 5,000 matched") {
@@ -335,7 +335,7 @@ func TestMergeClientsDeliverGroups(t *testing.T) {
 	push := map[deliverKey][]int{{"APP", "d", ""}: {0}, {"APP", "d", "workers"}: {1}}
 	plain, member := conns(1, 3, ""), conns(1, 1, "workers")
 	member.pod = "n2"
-	mergeClients(context.Background(), s, []*podResult{plain, member}, push, 10, newSnapBudget())
+	mergeClients(context.Background(), s, []*podResult{plain, member}, push, 10, newSnapBudget(&queues.Held{}))
 	if a, w := s.Readers[0].Clients, s.Readers[1].Clients; len(a) != 2 || len(w) != 1 || w[0].Node != "n2" {
 		t.Fatalf("any %+v, workers %+v", a, w)
 	}
@@ -344,7 +344,7 @@ func TestMergeClientsDeliverGroups(t *testing.T) {
 // What does not fit in the snapshot is left out and noted, never built
 // past the budget.
 func TestSnapshotBudgetCutsAndNotes(t *testing.T) {
-	sb := newSnapBudget()
+	sb := newSnapBudget(&queues.Held{})
 	sb.b = queues.NewSnapshotBudget(1000)
 	s, push := pushReaders(10, "")
 	mergeClients(context.Background(), s, []*podResult{conns(100, 1, "")}, push, 1000, sb)

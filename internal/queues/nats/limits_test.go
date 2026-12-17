@@ -447,28 +447,31 @@ func TestLimitsManyClustersAtOnce(t *testing.T) {
 	}
 }
 
-// What the collections under way hold together is bounded: a collection
-// that would go over is refused and says so, and a collection gives back
-// what it held.
+// What the collections under way hold together is bounded and shared
+// fairly (docs/security-review-v0.9.md finding 14): a collection that would
+// go over is refused and says so, each collection may always hold its
+// share whatever the others hold, and a collection gives back what it held.
 func TestServerHeldBudget(t *testing.T) {
 	a, b, c := newBudget(queues.Limits{}), newBudget(queues.Limits{}), newBudget(queues.Limits{})
 	if !a.keep(queues.MaxCollectionHeldBytes) || a.keep(1) {
 		t.Fatal("one collection holds up to its own budget, not more")
 	}
-	rest := int64(queues.MaxServerHeldBytes-queues.MaxCollectionHeldBytes) / 2
-	if !b.keep(rest) || !c.keep(rest) || c.keep(1) || queues.ServerHeld() != queues.MaxServerHeldBytes {
-		t.Fatalf("server: %d", queues.ServerHeld())
+	// a borrowed 112 MiB of the pool; b borrows the other 16 MiB.
+	rest := int64(queues.PoolHeldBytes - (queues.MaxCollectionHeldBytes - queues.ShareHeldBytes))
+	if !b.keep(queues.ShareHeldBytes+rest) || b.keep(1) || !b.spent(&podResult{}) {
+		t.Fatalf("server: %d MiB", queues.ServerHeld()/mib)
 	}
-	if !c.spent(&podResult{}) {
-		t.Fatal("reads go on while the server holds all it may")
+	// The pool is spent, yet c still holds its share.
+	if !c.keep(queues.ShareHeldBytes) || c.keep(1) || !c.spent(&podResult{}) {
+		t.Fatalf("server: %d MiB; c holds %d MiB", queues.ServerHeld()/mib, c.held/mib)
 	}
 	s := &queues.Snapshot{}
 	c.notes(s)
-	if !truncated(s, "memory: the collections under way on this server held 256 MiB") {
+	if !truncated(s, "memory: this collection held its 16 MiB and the collections under way on this server the other 128 MiB") {
 		t.Fatalf("%q", s.Truncated)
 	}
 	a.release()
-	if !c.keep(1) {
+	if !c.keep(1) || c.spent(&podResult{}) {
 		t.Fatal("released memory is not given back")
 	}
 	b.release()
@@ -492,4 +495,153 @@ func TestPanicReachesTheCaller(t *testing.T) {
 	}()
 	_, _ = (&Provider{}).Collect(context.Background(), queues.Target{Pods: []string{"n1", "n2"}}, m)
 	t.Fatal("no panic")
+}
+
+// benignJSZ is an honest cluster's /jsz: n streams, each with a consumer,
+// the details an ordinary stream has.
+func benignJSZ(n, consumers int) []byte {
+	var b strings.Builder
+	b.WriteString(`{"server_id":"S","now":"2026-12-16T00:00:00Z","streams":` + fmt.Sprint(n) + `,"consumers":` + fmt.Sprint(n*consumers) +
+		`,"account_details":[{"name":"APP","stream_detail":[`)
+	for i := range n {
+		if i > 0 {
+			b.WriteString(",")
+		}
+		fmt.Fprintf(&b, `{"name":"orders-%d","created":"2026-12-01T00:00:00Z","cluster":{"name":"c","leader":"b1","replicas":[{"name":"b2","current":true,"active":1000000},{"name":"b3","current":true,"active":1000000}]},`+
+			`"config":{"name":"orders-%d","subjects":["orders.%d.>","audit.%d.>"],"retention":"limits","max_consumers":-1,"max_msgs":-1,"max_bytes":1073741824,"max_age":604800000000000,"max_msgs_per_subject":-1,"max_msg_size":-1,"discard":"old","storage":"file","num_replicas":3,"duplicate_window":120000000000},`+
+			`"state":{"messages":%d,"bytes":%d,"first_seq":1,"first_ts":"2026-12-10T00:00:00Z","last_seq":%d,"last_ts":"2026-12-16T00:00:00Z","num_subjects":12,"consumer_count":1},`+
+			`"consumer_detail":[`, i, i, i, i, 1000+i, 100000+i, 1000+i)
+		for j := range consumers {
+			if j > 0 {
+				b.WriteString(",")
+			}
+			fmt.Fprintf(&b, `{"stream_name":"orders-%d","name":"worker-%d","created":"2026-12-01T00:00:00Z","config":{"durable_name":"worker-%d","deliver_policy":"all","ack_policy":"explicit","ack_wait":30000000000,"max_deliver":-1,"filter_subject":"orders.%d.>","max_ack_pending":1000},`+
+				`"delivered":{"consumer_seq":100,"stream_seq":100},"ack_floor":{"consumer_seq":99,"stream_seq":99},"num_ack_pending":1,"num_redelivered":0,"num_waiting":1,"num_pending":0,"cluster":{"name":"c","leader":"b1"}}`,
+				i, j, j, i)
+		}
+		b.WriteString(`]}`)
+	}
+	b.WriteString(`]}]}`)
+	return []byte(b.String())
+}
+
+// TestServerBudgetIsFair: the reviewer's case of finding 14
+// (docs/security-review-v0.9.md, Verification of the rc.3 fixes). Three
+// hostile collections stall in /jsz while holding all they may; meanwhile
+// an honest cluster of 3,000 streams is collected. Before, the three held
+// 255 MiB of the server's 256 and the honest cluster kept 0 streams and 0
+// consumers. Each collection now has a share the others cannot take.
+func TestServerBudgetIsFair(t *testing.T) {
+	// Streams with long subjects and sources: what they decode to fills
+	// the memory budgets long before the stream limit.
+	answers, names := escapedAnswers("a", "b", "c", 512, 255)
+	stall := make(chan struct{})
+	hostileMonitor := func() queues.Monitor {
+		h := newHostile(nil)
+		h.sem = make(chan struct{}, 3)
+		h.answer = func(pq string) (queues.Response, error) {
+			return server("h", func(path, query string) (queues.Response, error) {
+				switch path {
+				case "/accountz":
+					return ok(`{"accounts":[` + strings.Join(names, ",") + `]}`)
+				case "/jsz":
+					q, _ := url.ParseQuery(query)
+					if q.Get("acc") == "" {
+						return queues.Response{}, fmt.Errorf("agent: %w", queues.ErrMonitorFailed)
+					}
+					return queues.Response{Status: 200, JSON: true, Body: answers[q.Get("acc")]}, nil
+				}
+				return ok(`{}`)
+			})(pq)
+		}
+		return h
+	}
+	// The third pod of each hostile collection stalls in its first /jsz,
+	// so that the collection holds what the other two decoded.
+	stalling := func(m queues.Monitor) queues.Monitor { return stallPod{m, "h3", stall} }
+	var wg sync.WaitGroup
+	hostile := make([]*queues.Snapshot, 3)
+	for i := range hostile {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s, err := (&Provider{}).Collect(context.Background(), queues.Target{Pods: []string{"h1", "h2", "h3"}, Expected: 3},
+				stalling(hostileMonitor()))
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			hostile[i] = s
+		}()
+	}
+	defer func() {
+		close(stall)
+		wg.Wait()
+		for _, s := range hostile {
+			s.Held.Release()
+		}
+		if n := queues.ServerHeld(); n != 0 {
+			t.Errorf("%d bytes still counted", n)
+		}
+	}()
+	// Until the hostile collections hold all they can.
+	held, still := int64(0), time.Now()
+	for deadline := time.Now().Add(30 * time.Second); time.Since(still) < 500*time.Millisecond; {
+		if time.Now().After(deadline) {
+			t.Fatalf("the hostile collections still take memory after 30 s: %d MiB", queues.ServerHeld()/mib)
+		}
+		if n := queues.ServerHeld(); n != held {
+			held, still = n, time.Now()
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Logf("three stalled hostile collections hold %d MiB", held/mib)
+	if held > queues.MaxServerHeldBytes-(queues.MaxCollections-3)*queues.ShareHeldBytes {
+		t.Fatalf("they hold %d MiB, part of the other collections' shares", held/mib)
+	}
+
+	body := benignJSZ(3000, 1)
+	honest := newHostile(server("b", func(path, query string) (queues.Response, error) {
+		if path == "/jsz" {
+			return queues.Response{Status: 200, JSON: true, Body: body}, nil
+		}
+		return ok(`{}`)
+	}))
+	s, err := (&Provider{}).Collect(context.Background(), queues.Target{Pods: []string{"b1"}, Expected: 1}, honest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("the honest cluster held %d MiB: %d streams, %d consumers; %q", s.Held.Bytes()/mib, len(s.Destinations),
+		len(s.Readers), s.Truncated)
+	s.Held.Release()
+	if len(s.Destinations) != 3000 || len(s.Readers) != 3000 || len(s.Truncated) > 0 {
+		t.Fatalf("the honest cluster kept %d streams and %d consumers: %q", len(s.Destinations), len(s.Readers), s.Truncated)
+	}
+}
+
+// stallPod is m, whose pod pod stalls in /jsz until stall is closed.
+type stallPod struct {
+	m     queues.Monitor
+	pod   string
+	stall chan struct{}
+}
+
+func (s stallPod) Pod(ctx context.Context, pod string) (queues.PodMonitor, error) {
+	pm, err := s.m.Pod(ctx, pod)
+	if err != nil || pod != s.pod {
+		return pm, err
+	}
+	return stalled{pm, s.stall}, nil
+}
+
+type stalled struct {
+	queues.PodMonitor
+	stall chan struct{}
+}
+
+func (s stalled) Get(ctx context.Context, pq string) (queues.Response, error) {
+	if strings.HasPrefix(pq, "/jsz") {
+		<-s.stall
+	}
+	return s.PodMonitor.Get(ctx, pq)
 }
