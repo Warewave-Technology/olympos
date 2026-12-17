@@ -57,6 +57,12 @@ type podResult struct {
 	connsTotal int
 	// errs lists what could not be read, for the node's details.
 	errs []string
+	// cut says what the reads that failed left out of the snapshot
+	// (Snapshot.Truncated), and unread names those reads, for the node's
+	// error. A read the collection's budget stopped is not here: the
+	// budget says so itself (budget.notes).
+	cut    []string
+	unread []string
 }
 
 type acctConn struct {
@@ -102,7 +108,10 @@ func readPod(ctx context.Context, m queues.Monitor, pod string, b *budget) *podR
 	r.routez = readInto[routez](ctx, pm, r, "/routez")
 	r.gatewayz = readInto[gatewayz](ctx, pm, r, "/gatewayz")
 	r.leafz = readInto[leafz](ctx, pm, r, "/leafz")
-	r.accounts = readInto[accountz](ctx, pm, r, "/accountz")
+	if r.accounts, err = read[accountz](ctx, pm, r, "/accountz"); err != nil {
+		// Connections are read per account (readConnz): none is read.
+		r.leftOut(connsLeftOut, "/accountz", nil, err)
+	}
 	r.accstatz = readInto[accstatz](ctx, pm, r, "/accstatz")
 	r.jsz = readJSZ(ctx, pm, r)
 	readConnz(ctx, pm, r)
@@ -118,6 +127,46 @@ func (r *podResult) fail(path string, err error) {
 	r.note(path + ": " + errText(err))
 }
 
+// leftOut records that the reads paths of this pod failed with err and so
+// left what out of the snapshot: the snapshot is cut, as by a limit, and
+// the findings about what is missing stay as they were (queues.Diagnose).
+// what is a sentence about the server, %s standing for its pod, and
+// accounts the accounts concerned (none: all of them).
+func (r *podResult) leftOut(what, path string, accounts []string, err error) {
+	if errors.Is(err, errBudget) {
+		return
+	}
+	in := ""
+	if len(accounts) > 0 {
+		in = " for " + accountsText(accounts)
+	}
+	why := whyText(err)
+	r.cut = append(r.cut, fmt.Sprintf(what, fmt.Sprintf("%s did not give %s%s (%s)", r.pod, path, in, why)))
+	r.unread = append(r.unread, path+in)
+}
+
+// accountsText names accounts in a note: "account A", or "3 accounts (A,
+// B, C)", at most 3 named.
+func accountsText(accs []string) string {
+	if len(accs) == 1 {
+		return "account " + accs[0]
+	}
+	names := strings.Join(accs[:min(len(accs), 3)], ", ")
+	if len(accs) > 3 {
+		names += fmt.Sprintf(" and %d more", len(accs)-3)
+	}
+	return fmt.Sprintf("%d accounts (%s)", len(accs), names)
+}
+
+// whyText says in a note why a read failed: the agent's 8 MiB answer cap
+// in its own words, any other error as it was.
+func whyText(err error) string {
+	if errors.Is(err, queues.ErrMonitorFailed) && strings.Contains(err.Error(), "over 8 MiB") {
+		return "the answer is over the agent's 8 MiB cap"
+	}
+	return clean(err.Error(), 120)
+}
+
 // note adds a line to the node's errors, at most maxErrs of them.
 func (r *podResult) note(line string) {
 	switch {
@@ -129,6 +178,13 @@ func (r *podResult) note(line string) {
 }
 
 func readInto[T any](ctx context.Context, pm queues.PodMonitor, r *podResult, path string) *T {
+	v, _ := read[T](ctx, pm, r, path)
+	return v
+}
+
+// read reads path into a T; nil and the error, recorded in the node's
+// errors, when it could not.
+func read[T any](ctx context.Context, pm queues.PodMonitor, r *podResult, path string) (*T, error) {
 	var v T
 	err := r.get(ctx, pm, path, func(b []byte) error { return json.Unmarshal(b, &v) })
 	if err == nil {
@@ -136,10 +192,16 @@ func readInto[T any](ctx context.Context, pm queues.PodMonitor, r *podResult, pa
 	}
 	if err != nil {
 		r.fail(path, err)
-		return nil
+		return nil, err
 	}
-	return &v
+	return &v, nil
 }
+
+// What a failed read leaves out (podResult.leftOut).
+const (
+	jszLeftOut   = "streams and consumers: %s; the ones no other server lists are left out"
+	connsLeftOut = "connections: %s; what it would have listed is left out"
+)
 
 // errBudget: the collection's bytes budget is spent (budget).
 var errBudget = errors.New("not read: the collection read as much as it may")
@@ -178,7 +240,9 @@ func (r *podResult) kept(v any) error {
 // readJSZ reads /jsz with every stream and consumer. When the agent could
 // not read it (an answer over 8 MiB, most likely), it reads it again one
 // account at a time, until the bytes budget is spent. Only the streams and
-// consumers the limits allow are decoded (decodeJSZ).
+// consumers the limits allow are decoded (decodeJSZ). What it could not
+// read, an account whose answer is over the agent's cap too say, cuts the
+// snapshot (podResult.leftOut).
 func readJSZ(ctx context.Context, pm queues.PodMonitor, r *podResult) *jsz {
 	var j *jsz
 	decode := func(b []byte) (err error) {
@@ -198,15 +262,22 @@ func readJSZ(ctx context.Context, pm queues.PodMonitor, r *podResult) *jsz {
 	}
 	if !errors.Is(err, queues.ErrMonitorFailed) || r.accounts == nil {
 		r.fail("/jsz", err)
+		r.leftOut(jszLeftOut, "/jsz", nil, err)
 		return nil
 	}
 	var out *jsz
+	var failed []string
+	var why error
 	for _, acc := range accountNames(r) {
 		q := url.Values{"acc": {acc}, "streams": {"true"}, "consumers": {"true"}, "config": {"true"}}
 		if err := read("/jsz?" + q.Encode()); err != nil {
 			r.fail("/jsz?acc="+acc, err)
 			if errors.Is(err, errBudget) {
 				break
+			}
+			failed = append(failed, acc)
+			if why == nil {
+				why = err
 			}
 			continue
 		}
@@ -215,6 +286,9 @@ func readJSZ(ctx context.Context, pm queues.PodMonitor, r *podResult) *jsz {
 			continue
 		}
 		out.Accounts = append(out.Accounts, j.Accounts...)
+	}
+	if len(failed) > 0 {
+		r.leftOut(jszLeftOut, "/jsz", failed, why)
 	}
 	if out == nil {
 		r.fail("/jsz", err)
@@ -276,6 +350,13 @@ func readConnz(ctx context.Context, pm queues.PodMonitor, r *podResult) {
 			}
 		}
 	}
+	var failed []string
+	var why error
+	defer func() {
+		if len(failed) > 0 {
+			r.leftOut(connsLeftOut, "/connz", failed, why)
+		}
+	}()
 	for _, acc := range accountNames(r) {
 		if withConns != nil && !withConns[acc] {
 			continue
@@ -293,6 +374,10 @@ func readConnz(ctx context.Context, pm queues.PodMonitor, r *podResult) {
 				r.fail("/connz?acc="+acc, err)
 				if errors.Is(err, errBudget) {
 					return
+				}
+				failed = append(failed, acc)
+				if why == nil {
+					why = err
 				}
 				break
 			}
@@ -316,6 +401,8 @@ func readConnz(ctx context.Context, pm queues.PodMonitor, r *podResult) {
 			}
 			if page == MaxConnzPages-1 {
 				r.note(fmt.Sprintf("/connz?acc=%s: %d connections, only the first %d read", acc, c.Total, offset))
+				r.cut = append(r.cut, fmt.Sprintf("connections: %s lists %s in account %s; the first %s were read",
+					r.pod, thousands(c.Total), acc, thousands(offset)))
 			}
 		}
 	}

@@ -15,7 +15,10 @@ import (
 type serverStat struct {
 	// Rates over the last two samples in which it answered; rated is
 	// false when there are not two (or a counter went back: a restart).
-	rated              bool
+	// down: its newest sample says it does not answer now, so it has no
+	// rate now (the last one it had is not shown, nor added to the
+	// cluster's).
+	rated, down        bool
 	in, out, inB, outB float64
 	// Increases in the last hour (a counter that went back counts from 0).
 	slow1h, apiErr1h int64
@@ -28,9 +31,9 @@ func (a *API) serverStats(ctx context.Context, clusters []uuid.UUID, now time.Ti
 	if len(clusters) == 0 {
 		return out, nil
 	}
-	rows, err := a.DB.Query(ctx, `SELECT queue_cluster_id, server, ts, in_msgs, out_msgs, in_bytes, out_bytes, slow_consumers, js_api_errors
+	rows, err := a.DB.Query(ctx, `SELECT queue_cluster_id, server, ts, up, in_msgs, out_msgs, in_bytes, out_bytes, slow_consumers, js_api_errors
 		FROM queue_server_samples
-		WHERE queue_cluster_id = ANY($1) AND ts > $2 AND ts <= $3 AND up
+		WHERE queue_cluster_id = ANY($1) AND ts > $2 AND ts <= $3
 		ORDER BY queue_cluster_id, server, ts`, clusters, now.Add(-time.Hour), now)
 	if err != nil {
 		return nil, err
@@ -56,8 +59,9 @@ func (a *API) serverStats(ctx context.Context, clusters []uuid.UUID, now time.Ti
 	for rows.Next() {
 		var id uuid.UUID
 		var server string
+		var up bool
 		s := &sample{}
-		if err := rows.Scan(&id, &server, &s.ts, &s.in, &s.out, &s.inB, &s.outB, &s.slow, &s.apiErrs); err != nil {
+		if err := rows.Scan(&id, &server, &s.ts, &up, &s.in, &s.out, &s.inB, &s.outB, &s.slow, &s.apiErrs); err != nil {
 			return nil, err
 		}
 		if id != curID || server != curServer {
@@ -67,6 +71,12 @@ func (a *API) serverStats(ctx context.Context, clusters []uuid.UUID, now time.Ti
 			}
 			cur = &serverStat{}
 			out[id][server] = cur
+		}
+		// Only the samples in which it answered have numbers; the newest
+		// says whether it answers now.
+		cur.down = !up
+		if !up {
+			continue
 		}
 		if last != nil {
 			cur.slow1h += inc(last.slow, s.slow)

@@ -225,6 +225,68 @@ func TestRuleConsumerLag(t *testing.T) {
 	}
 }
 
+// TestLagKeptOverAGap: the consumer's stream is on a server that did not
+// answer for 5 minutes, so the 15-minute window starts in a gap of samples
+// and cannot be judged. The finding the last evaluation had stays as it
+// was, as for a cut snapshot; before, it resolved although pending was
+// still rising, and opened again minutes later (rc.4 lab test, defect 2).
+func TestLagKeptOverAGap(t *testing.T) {
+	r := ordersWorker()
+	r.InFlight, r.LastAck = 10, tp(t0) // not stuck
+	all := rising(12000, 1100, 1)
+	// No sample from 15.5 to 10 minutes ago: the window, 15 minutes back,
+	// starts in the gap.
+	var gap []ConsumerSample
+	for _, x := range all {
+		if x.TS.Before(t0.Add(-15*time.Minute-30*time.Second)) || x.TS.After(t0.Add(-10*time.Minute)) {
+			gap = append(gap, x)
+		}
+	}
+	prev := Finding{Rule: RuleConsumerLag, Key: "APP/ORDERS/orders-worker", Severity: SevWarn, Account: "APP", Stream: "ORDERS",
+		Consumer: "orders-worker", Title: "ORDERS › orders-worker: pending grows for 9 min", FirstSeen: t0.Add(-9 * time.Minute), Active: true}
+	in := withReader(r, gap)
+	in.Prev = []Finding{prev}
+	if f := active(Diagnose(in), RuleConsumerLag); f == nil || f.Title != prev.Title || !f.FirstSeen.Equal(prev.FirstSeen) {
+		t.Fatalf("the gap resolved the finding: %+v", f)
+	}
+	// Without a previous finding a gap opens none.
+	in.Prev = nil
+	if f := find(Diagnose(in), RuleConsumerLag); f != nil {
+		t.Fatalf("opened over a gap: %+v", f)
+	}
+	// A consumer of the same name created since is another one.
+	in.Prev = []Finding{prev}
+	r.Details = js(natsReader{Type: "pull", Durable: true, Created: tp(t0.Add(-5 * time.Minute))})
+	in.Snapshot.Readers = []Reader{r}
+	if f := find(Diagnose(in), RuleConsumerLag); f != nil {
+		t.Fatalf("carried to a new consumer: %+v", f)
+	}
+	// The window judged again: pending falls, the finding resolves.
+	r = ordersWorker()
+	r.InFlight, r.LastAck, r.Backlog = 10, tp(t0), 500
+	in = withReader(r, all)
+	in.Prev = []Finding{prev}
+	if f := find(Diagnose(in), RuleConsumerLag); f != nil {
+		t.Fatalf("kept once judged: %+v", f)
+	}
+}
+
+// TestRedeliveryKeptOverAGap: as for lag, with the 5-minute window.
+func TestRedeliveryKeptOverAGap(t *testing.T) {
+	r := ordersWorker()
+	r.InFlight, r.LastAck = 10, tp(t0)
+	after := samples(time.Minute, func(_ time.Time, i int) ConsumerSample {
+		return ConsumerSample{Redelivered: 100 + 20*int64(i), Delivered: 1000 + 50*int64(i)}
+	})
+	prev := Finding{Rule: RuleRedeliveryStorm, Key: "APP/ORDERS/orders-worker", Severity: SevWarn, Title: "ORDERS › orders-worker: redelivery storm",
+		FirstSeen: t0.Add(-8 * time.Minute), Active: true}
+	in := withReader(r, after)
+	in.Prev = []Finding{prev}
+	if f := active(Diagnose(in), RuleRedeliveryStorm); f == nil || f.Title != prev.Title {
+		t.Fatalf("the gap resolved the finding: %+v", f)
+	}
+}
+
 func TestRuleConsumerInactive(t *testing.T) {
 	r := Reader{Account: "APP", Destination: "ORDERS", Name: "orders-debug-7f3a", Backlog: 8390000, FromLeader: true,
 		LastDelivery: tp(t0.Add(-49 * time.Hour)), Details: js(natsReader{Type: "pull", Durable: false})}
@@ -459,6 +521,19 @@ func TestRuleRouteDown(t *testing.T) {
 	// Negative: the full mesh.
 	if f := find(Diagnose(input(cluster3())), RuleRouteDown); f != nil {
 		t.Fatalf("mesh: %+v", f)
+	}
+	// A server whose /routez was not read has no route missing; the
+	// finding it had stays as it was.
+	s = cluster3()
+	s.Nodes[0].Details = js(natsNode{RoutesUnread: true})
+	in = input(s)
+	if f := find(Diagnose(in), RuleRouteDown); f != nil {
+		t.Fatalf("unread routes: %+v", f)
+	}
+	prev := Finding{Rule: RuleRouteDown, Title: "2 routes down between servers that answer, for 3 min", FirstSeen: t0.Add(-3 * time.Minute), Active: true}
+	in.Prev = []Finding{prev}
+	if f := find(Diagnose(in), RuleRouteDown); f == nil || f.Title != prev.Title {
+		t.Fatalf("unread routes resolved the finding: %+v", f)
 	}
 }
 

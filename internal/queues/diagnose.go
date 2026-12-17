@@ -166,7 +166,10 @@ type diag struct {
 //     server_down;
 //   - a consumer or stream that is missing while the cluster is not
 //     healthy or the snapshot left something out (Truncated), or whose
-//     numbers are not from its leader: its findings.
+//     numbers are not from its leader: its findings;
+//   - a consumer whose samples do not cover a rule's window (a gap): that
+//     rule's finding (undecided);
+//   - the routes of a server whose /routez was not read: route_down.
 func Diagnose(in DiagnoseInput) []Finding {
 	d := &diag{in: in, prev: map[string]Finding{}, out: map[string]Finding{}, n: map[string]int{}, behind: map[string]bool{}}
 	for _, f := range in.Prev {
@@ -311,14 +314,16 @@ func (d *diag) collectionFailed() {
 		Slack: fmt.Sprintf("%d collections in a row: %s", in.Failures, why)}, 0)
 }
 
-// truncated: what the collection left out to stay within its limits.
+// truncated: what the collection left out to stay within its limits, or
+// because a server that answers could not give it.
 func (d *diag) truncated() {
 	s := d.in.Snapshot
 	if len(s.Truncated) == 0 {
 		return
 	}
 	d.add(Finding{Rule: RuleCollectionTruncated, Severity: SevWarn, Title: "Partly collected: " + strings.Join(s.Truncated, "; "),
-		Detail: "Olympos keeps what fits within its limits for one NATS cluster and leaves the rest out: what was left out is not shown, " +
+		Detail: "Olympos keeps what fits within its limits for one NATS cluster and leaves the rest out, as it does what a server that " +
+			"answers could not give (an answer over the agent's 8 MiB cap, a read that failed): what was left out is not shown, " +
 			"sampled or diagnosed again, and the findings it had stay as they were. The limits are in the server's configuration " +
 			"(queues.maxStreams, queues.maxConsumers, queues.maxAccounts, queues.maxConnections; docs/configuration.md)."}, 0)
 }
@@ -399,11 +404,17 @@ func (d *diag) routeDown() {
 	}
 	var lines []string
 	pairs := 0
+	unread := false
 	for _, n := range s.Nodes {
 		if !n.Up || n.Name == "" {
 			continue
 		}
 		nd := decode[natsNode](n.Details)
+		if nd.RoutesUnread {
+			// Its routes were not read: they are not missing.
+			unread = true
+			continue
+		}
 		has := map[string]bool{}
 		for _, p := range nd.RoutePeers {
 			has[p] = true
@@ -422,6 +433,10 @@ func (d *diag) routeDown() {
 		lines = append(lines, n.Name+" has no route to "+strings.Join(missing, ", "))
 	}
 	if len(lines) == 0 {
+		if unread {
+			// Cannot judge: the finding stays as it was.
+			d.carry(func(f Finding) bool { return f.Rule == RuleRouteDown })
+		}
 		return
 	}
 	sort.Strings(lines)
@@ -771,6 +786,23 @@ func (d *diag) window(ss []ConsumerSample, w time.Duration) ([]ConsumerSample, b
 	return ss, len(ss) >= 3 && !ss[0].TS.After(from.Add(d.tol))
 }
 
+// undecided keeps the previous finding of rule about r when its window
+// cannot be judged: the samples do not reach back far enough, after a gap
+// in them (its server did not answer for a while, say). Like a cut
+// snapshot, a gap is no reason to resolve it; it is judged again once the
+// samples cover the window. A consumer created since is another one (its
+// samples start then): the finding does not carry over.
+func (d *diag) undecided(rule string, r Reader) {
+	f, ok := d.prev[rule+"\x00"+consumerKey(r)]
+	if !ok {
+		return
+	}
+	if c := decode[natsReader](r.Details).Created; c != nil && c.After(f.FirstSeen) {
+		return
+	}
+	d.out[f.id()] = f
+}
+
 // stuck: ack pending at max_ack_pending for the alert's minutes, and the
 // last ack older than the last delivery by as long (a consumer that never
 // acked has no last ack, which counts as older).
@@ -843,6 +875,7 @@ func (d *diag) lag(r Reader, ss []ConsumerSample) {
 	}
 	ws, ok := d.window(ss, w)
 	if !ok {
+		d.undecided(RuleConsumerLag, r)
 		return
 	}
 	rising := 0
@@ -881,6 +914,7 @@ func ackPendingText(r Reader) string {
 func (d *diag) redelivery(r Reader, ss []ConsumerSample) {
 	ws, ok := d.window(ss, redeliveryWindow)
 	if !ok {
+		d.undecided(RuleRedeliveryStorm, r)
 		return
 	}
 	storm := 0

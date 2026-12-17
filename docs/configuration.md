@@ -373,7 +373,8 @@ The latest snapshot of each cluster (with its connections, which are never kept 
 very many objects, so the four limits above bound what a collection keeps and writes: at most `maxStreams` stream
 samples and `maxConsumers` consumer samples per collection, whatever a NATS server answers. What is over a limit is
 left out (the first ones by account and name are kept), not sampled and not diagnosed, and the cluster shows
-*Partly collected* in *Needs attention*, saying what was left out. Besides the limits, which are not configurable:
+*Partly collected* in *Needs attention*, saying what was left out. So is what a server could not give because its
+answer is over the agent's 8 MiB cap (a server's `/jsz` for one account, say), which no setting raises. Besides the limits, which are not configurable:
 
 | Bound | Value |
 |---|---|

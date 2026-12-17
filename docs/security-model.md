@@ -1226,9 +1226,11 @@ gateway and leafnode URLs appear as `host:port` only.
 
   What is over a bound is left out and the cluster shows *Partly collected* in *Needs attention*. The collector
   applies the limits and the 32 MiB bound to every snapshot again before storing it, whatever the provider
-  read. A stream or consumer missing from a snapshot that left something out keeps its findings, so a cut never
-  resolves an alert. A panic in one cluster's collection is recorded as a failed collection, and the leader goes
-  on.
+  read. A read that a server which answers could not deliver (an account's `/jsz` over the agent's 8 MiB cap,
+  even per account; a `/connz` or `/accountz` that failed) cuts the snapshot the same way and names the server,
+  the account and why. A stream or consumer missing from a snapshot that left something out keeps its findings,
+  so a cut never resolves an alert. A panic in one cluster's collection is recorded as a failed collection, and
+  the leader goes on.
   Measured with the hostile answers of the review and of its fix verification
   (`internal/queues/nats/limits_test.go`, `snapshot_bound_test.go`, and through PostgreSQL
   `TestHostileSnapshotIntoPostgres`, `TestParallelPageReadsAtTheBound`, `TestServerBudgetIsFair`): one

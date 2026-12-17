@@ -37,7 +37,9 @@ never connects to NATS as a client, holds no NATS credential and never shows mes
   cluster (`queues.maxStreams`, `maxConsumers`, `maxAccounts`, `maxConnections`), reads and holds a bounded
   number of bytes whatever the limits, and stores a snapshot of at most 32 MiB
   ([configuration](configuration.md#queues)). What is over is left out, not sampled and not diagnosed, and the
-  cluster shows *Partly collected* in *Needs attention*.
+  cluster shows *Partly collected* in *Needs attention*. So does what a server that answers could not give: an
+  answer over the agent's 8 MiB cap (even read one account at a time) or a read that failed; the server's row
+  then says *not all read*.
 - After each collection, deterministic **rules** look at what was stored and say what needs attention; some raise
   **alerts**, sent through *Settings › Notifications* with a resolved message each.
 - Every Queues page shows what the collector stored. Opening a page or pressing **Refresh** asks NATS nothing;
@@ -210,12 +212,14 @@ and numbers; the screens show a finding once its condition has held for its time
 | JetStream storage high | A server's JetStream store at 85 % of its maximum (critical from 95 %) | `queue.storage_high` |
 | Version skew | Servers of one cluster run different versions (information) | none |
 | Collection failed | No server answered 3 collections in a row that reached the agent | `queue.collection_failed` |
-| Partly collected | The last collection left something out to stay within its limits: more streams, consumers, accounts or connections than the limits, or more bytes than a collection may read or hold, or a snapshot over 32 MiB. Says what and how many | none |
+| Partly collected | The last collection left something out to stay within its limits: more streams, consumers, accounts or connections than the limits, or more bytes than a collection may read or hold, or a snapshot over 32 MiB. Or a server that answers could not give a read: an account's `/jsz` over the agent's 8 MiB answer cap, a `/connz` or `/accountz` that failed. Says what and how many, or which server, account and why | none |
 
 The times and thresholds are the alerts' (below): the defaults, or the cluster's override. What a collection cannot
 judge keeps its finding: when no server answered, only *server down* and *collection failed* are judged again; a
 consumer or stream missing from a degraded cluster or from a *Partly collected* snapshot, or read from a follower,
-keeps its finding, so a cut never resolves its alert. While the agent is
+keeps its finding, so a cut never resolves its alert. A consumer whose samples do not cover a rule's window (a
+gap while its server did not answer) keeps that rule's finding (*lag growing*, *redelivery storm*) until they
+do; the routes of a server whose `/routez` was not read keep *route down* as it was. While the agent is
 offline nothing is judged (*Settings › Clusters & agents* and `agent.offline` say so).
 
 ## Alerts
@@ -278,4 +282,5 @@ kept in the URL.
 | *Unknown* state on a consumer | Its leader did not answer: its numbers come from a follower and are not judged |
 | *Who receives a subject?* says the agent is offline | The agent must be connected (with several Olympos replicas, to the one that answered) |
 | *Partly collected* | The NATS cluster has more streams, consumers, accounts or connections than Olympos keeps; raise `queues.maxStreams` and the other limits ([configuration](configuration.md#queues)), or accept that the rest is not shown |
+| *Partly collected: … did not give /jsz for account …* | That server's answer for the account is over the agent's 8 MiB cap, which is not configurable: it lists every stream and consumer of the account it holds, with their config (long subject lists weigh most). Spread the account's streams over more servers or accounts. What it holds is missing from the pages, and their findings stay as they were |
 | A pod is missing from a cluster's servers | It has ended (phase `Succeeded` or `Failed`): Olympos never reads a pod that ended, whose IP may already be another pod's. A pod that has not started yet is listed and shown as not answering |

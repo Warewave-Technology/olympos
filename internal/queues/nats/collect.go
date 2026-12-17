@@ -70,6 +70,13 @@ func (p *Provider) Collect(ctx context.Context, t queues.Target, m queues.Monito
 	}()
 	s := merge(ctx, t, results, start, b.lim, sb)
 	b.notes(s)
+	for _, r := range results {
+		if r.down == nil {
+			for _, line := range r.cut {
+				s.Note(line)
+			}
+		}
+	}
 	sb.notes(s)
 	s.Held, kept = sb.held, true
 	return s, nil
@@ -303,8 +310,10 @@ type NodeDetails struct {
 	Subscriptions    int64  `json:"subscriptions"`
 	// Routes is NATS's count (pooled and per-account routes included);
 	// RoutePeers the distinct servers they go to.
-	Routes            int      `json:"routes"`
-	RoutePeers        []string `json:"route_peers"`
+	Routes     int      `json:"routes"`
+	RoutePeers []string `json:"route_peers"`
+	// RoutesUnread: /routez was not read, so RoutePeers says nothing.
+	RoutesUnread      bool     `json:"routes_unread,omitempty"`
 	Gateway           string   `json:"gateway,omitempty"`
 	GatewaysOutbound  []string `json:"gateways_outbound,omitempty"`
 	GatewaysConnected int      `json:"gateways_connected"`
@@ -554,7 +563,10 @@ func node(r *podResult) (queues.Node, NodeDetails) {
 	if r.jsz != nil && !r.jsz.Disabled {
 		nd.JSStreams, nd.JSConsumers = r.jsz.Streams, r.jsz.Consumers
 	}
-	if r.routez != nil {
+	if r.routez == nil {
+		nd.RoutesUnread = true
+		r.unread = append(r.unread, "/routez")
+	} else {
 		seen := map[string]bool{}
 		used := 0
 		for _, rt := range r.routez.Routes.Items {
@@ -596,6 +608,14 @@ func node(r *podResult) (queues.Node, NodeDetails) {
 		n.Healthy = true
 	default:
 		n.Error = clean("not healthy: "+r.health.Status+" "+r.health.Error, 200)
+	}
+	if len(r.unread) > 0 {
+		// It answers, but not everything: the server's row says so.
+		unread := "not all read: " + strings.Join(r.unread, ", ")
+		if n.Error != "" {
+			unread = n.Error + "; " + unread
+		}
+		n.Error = clean(unread, 200)
 	}
 	nd.HealthStatus = clean(statusOf(r.health), 32)
 	nd.Errors = r.errs

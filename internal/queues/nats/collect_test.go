@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -423,6 +425,77 @@ func TestCollectJszTooLarge(t *testing.T) {
 	nd := details[NodeDetails](t, s.Nodes[0].Details)
 	if len(nd.Errors) == 0 {
 		t.Fatal("the failed reads are not recorded")
+	}
+}
+
+// errOverCap is what the server's monitor client returns when the agent
+// refused an answer over its 8 MiB cap.
+var errOverCap = fmt.Errorf("%w (HTTP 502): olympos queue monitor: the answer is over 8 MiB", queues.ErrMonitorFailed)
+
+// TestCollectAccountOverCapCuts: n2's /jsz is over the agent's 8 MiB cap,
+// and so is its /jsz for account APP. The streams and consumers only n2
+// would list are left out: the snapshot is cut and says what, where and
+// why, and n2's row says it was not all read. Before, nothing said so and
+// the alerts about what was left out resolved (rc.4 lab test, defect 1).
+func TestCollectAccountOverCapCuts(t *testing.T) {
+	gs := cluster211(t)
+	n2 := gs["n2"]
+	n2.over[normalize(jszFull)] = errOverCap
+	n2.over[normalize("/jsz?acc=APP&streams=true&consumers=true&config=true")] = errOverCap
+	empty := queues.Response{Status: 200, JSON: true, Body: []byte(`{"account_details":[]}`)}
+	for _, acc := range []string{"OPS", "$G", "SYS"} {
+		n2.over[normalize("/jsz?acc="+url.QueryEscape(acc)+"&streams=true&consumers=true&config=true")] = empty
+	}
+	s, _ := collect(t, want3, 3, gs)
+	want := "streams and consumers: n2 did not give /jsz for account APP (the answer is over the agent's 8 MiB cap); " +
+		"the ones no other server lists are left out"
+	if !slices.Contains(s.Truncated, want) || len(s.Truncated) != 1 {
+		t.Fatalf("truncated %q", s.Truncated)
+	}
+	if s.Health != queues.HealthHealthy {
+		t.Fatalf("health %s", s.Health)
+	}
+	var n queues.Node
+	for _, x := range s.Nodes {
+		if x.Pod == "n2" {
+			n = x
+		}
+	}
+	if !n.Up || !n.Healthy || n.Error != "not all read: /jsz for account APP" {
+		t.Fatalf("n2 %+v", n)
+	}
+	// ORDERS, which n2 leads, is still listed by its followers.
+	if d := dest(t, s, "APP", "ORDERS"); d.FromLeader {
+		t.Fatalf("ORDERS %+v", d)
+	}
+}
+
+// TestCollectFailedReadsCut: the other reads that can leave objects out.
+func TestCollectFailedReadsCut(t *testing.T) {
+	for _, c := range []struct {
+		path string
+		err  any
+		want string
+	}{
+		{jszFull, queues.Response{Status: 500, Body: []byte("oops")},
+			"streams and consumers: n1 did not give /jsz (HTTP 500: oops); the ones no other server lists are left out"},
+		{"/accountz", errOverCap,
+			"connections: n1 did not give /accountz (the answer is over the agent's 8 MiB cap); what it would have listed is left out"},
+		{"/connz?acc=APP&subs=detail&limit=256", context.DeadlineExceeded,
+			"connections: n1 did not give /connz for account APP (context deadline exceeded); what it would have listed is left out"},
+	} {
+		gs := cluster211(t)
+		gs["n1"].over[normalize(c.path)] = c.err
+		s, _ := collect(t, want3, 3, gs)
+		if !slices.Contains(s.Truncated, c.want) {
+			t.Errorf("%s: truncated %q", c.path, s.Truncated)
+		}
+	}
+	// A read that leaves nothing out does not cut.
+	gs := cluster211(t)
+	gs["n1"].over["/gatewayz"] = errOverCap
+	if s, _ := collect(t, want3, 3, gs); len(s.Truncated) != 0 {
+		t.Fatalf("gatewayz: truncated %q", s.Truncated)
 	}
 }
 
