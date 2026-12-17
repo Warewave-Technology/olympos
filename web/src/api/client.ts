@@ -13,12 +13,19 @@ export class ApiError extends Error {
   readonly fields: Record<string, string>;
   /** Parsed JSON error body (e.g. a 422 DestinationTestFailed carries `test`). */
   readonly body: unknown;
-  constructor(status: number, message: string, fields: Record<string, string> = {}, body?: unknown) {
+  /** Seconds the server asked to wait before trying again (Retry-After), if it said. */
+  readonly retryAfter?: number;
+  constructor(status: number, message: string, fields: Record<string, string> = {}, body?: unknown, retryAfter?: number) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.fields = fields;
     this.body = body;
+    this.retryAfter = retryAfter;
+  }
+  /** The server is busy (503 with Retry-After): nothing failed, try again later. */
+  get isBusy() {
+    return this.status === 503 && this.retryAfter !== undefined;
   }
   get isForbidden() {
     return this.status === 403;
@@ -63,6 +70,52 @@ export const nav = {
 
 const MUTATING = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
+/**
+ * A GET the server answers "busy" (503 with Retry-After: the Queues pages when the server reads as many large NATS
+ * snapshots as it may at once) is tried again after the time the server asked, up to this many times, before it
+ * fails with an ApiError whose isBusy is true.
+ */
+export const BUSY_RETRIES = 10;
+
+let busyWaiting = 0;
+const busyListeners = new Set<() => void>();
+
+/** Whether a request is waiting to try again because the server said it is busy (for a "busy, retrying" note). */
+export const serverBusy = {
+  get: (): boolean => busyWaiting > 0,
+  subscribe(f: () => void): () => void {
+    busyListeners.add(f);
+    return () => busyListeners.delete(f);
+  },
+};
+
+function busy(delta: number) {
+  busyWaiting += delta;
+  busyListeners.forEach((f) => f());
+}
+
+/** Retry-After in seconds, when the answer says (RFC 9110 also allows a date: treated as not said). */
+function retryAfter(res: Response): number | undefined {
+  const v = res.headers.get('Retry-After');
+  if (v === null || !/^\d+$/.test(v.trim())) return undefined;
+  return Math.min(Number(v), 60);
+}
+
+function wait(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new DOMException('aborted', 'AbortError'));
+    const t = setTimeout(() => {
+      signal?.removeEventListener('abort', abort);
+      resolve();
+    }, ms);
+    const abort = () => {
+      clearTimeout(t);
+      reject(new DOMException('aborted', 'AbortError'));
+    };
+    signal?.addEventListener('abort', abort, { once: true });
+  });
+}
+
 export interface RequestOptions {
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   body?: unknown;
@@ -97,11 +150,21 @@ export async function request<T>(path: string, opts: RequestOptions = {}): Promi
     if (csrf) headers[CSRF_HEADER] = csrf;
   }
   let res: Response;
-  try {
-    res = await fetch(buildUrl(path, opts.query), { method, headers, body, credentials: 'same-origin', signal: opts.signal });
-  } catch (e) {
-    if ((e as Error).name === 'AbortError') throw e;
-    throw new ApiError(0, 'Could not reach the Olympos server. Check your network connection and try again.');
+  for (let attempt = 0; ; attempt++) {
+    try {
+      res = await fetch(buildUrl(path, opts.query), { method, headers, body, credentials: 'same-origin', signal: opts.signal });
+    } catch (e) {
+      if ((e as Error).name === 'AbortError') throw e;
+      throw new ApiError(0, 'Could not reach the Olympos server. Check your network connection and try again.');
+    }
+    const after = res.status === 503 ? retryAfter(res) : undefined;
+    if (method !== 'GET' || after === undefined || attempt >= BUSY_RETRIES) break;
+    busy(1);
+    try {
+      await wait(after * 1000, opts.signal);
+    } finally {
+      busy(-1);
+    }
   }
   if (res.status === 401) {
     if (!opts.noRedirect) nav.toLogin(currentPath());
@@ -119,7 +182,7 @@ export async function request<T>(path: string, opts: RequestOptions = {}): Promi
   }
   if (!res.ok) {
     const d = (data ?? {}) as { error?: string; fields?: Record<string, string> };
-    throw new ApiError(res.status, d.error || defaultMessage(res.status), d.fields ?? {}, data);
+    throw new ApiError(res.status, d.error || defaultMessage(res.status), d.fields ?? {}, data, retryAfter(res));
   }
   return data as T;
 }

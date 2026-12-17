@@ -61,7 +61,7 @@ func (p *Provider) Collect(ctx context.Context, t queues.Target, m queues.Monito
 	g.Wait()
 	// The snapshot holds its part of the server's budget until the
 	// collector has stored it (Snapshot.Held); here only if merge panics.
-	sb := newSnapBudget()
+	sb := newSnapBudget(b.server)
 	kept := false
 	defer func() {
 		if !kept {
@@ -181,8 +181,10 @@ type snapBudget struct {
 // accounts and 256 meta peers, each with names of at most 255 bytes.
 const clusterReserve = 1 << 20
 
-func newSnapBudget() *snapBudget {
-	return &snapBudget{b: queues.NewSnapshotBudget(queues.MaxSnapshotBytes - clusterReserve), held: &queues.Held{}}
+// newSnapBudget: the snapshot holds its bytes in the collection's part of
+// the server's budget, h.
+func newSnapBudget(h *queues.Held) *snapBudget {
+	return &snapBudget{b: queues.NewSnapshotBudget(queues.MaxSnapshotBytes - clusterReserve), held: h}
 }
 
 // take counts v; false, and nothing counted, when it does not fit in the
@@ -211,8 +213,7 @@ func (sb *snapBudget) notes(s *queues.Snapshot) {
 		return
 	}
 	if sb.serverOver {
-		s.Note(fmt.Sprintf("memory: the collections under way on this server held %d MiB; kept %s",
-			queues.MaxServerHeldBytes>>20, strings.Join(sb.kept, ", ")))
+		s.Note(serverNote("kept " + strings.Join(sb.kept, ", ")))
 		return
 	}
 	s.Note(queues.SnapshotNote(sb.kept))

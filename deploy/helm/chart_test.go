@@ -692,3 +692,43 @@ func TestServerTerminationGracePeriod(t *testing.T) {
 		t.Fatalf("terminationGracePeriodSeconds with a value: %v, want 90", g)
 	}
 }
+
+// The server's GOMEMLIMIT is goMemLimitPercent of its memory limit, or
+// goMemLimit, or nothing (docs/security-review-v0.9.md finding 13: without
+// it the heap may grow to about twice what is live).
+func TestServerGoMemLimit(t *testing.T) {
+	env := func(extra ...string) string {
+		t.Helper()
+		docs, err := renderServer(t, extra...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		spec := find(docs, "Deployment", "o")["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)
+		for _, c := range spec["containers"].([]any) {
+			for _, e := range c.(map[string]any)["env"].([]any) {
+				if e := e.(map[string]any); e["name"] == "GOMEMLIMIT" {
+					return e["value"].(string)
+				}
+			}
+		}
+		return ""
+	}
+	for _, c := range []struct {
+		set  []string
+		want string
+	}{
+		{nil, "819MiB"},
+		{[]string{"--set", "resources.limits.memory=2Gi"}, "1638MiB"},
+		{[]string{"--set", "resources.limits.memory=1500M"}, "1144MiB"},
+		{[]string{"--set", "resources.limits.memory=1.5Gi"}, "1228MiB"},
+		{[]string{"--set", "resources.limits.memory=1073741824"}, "819MiB"},
+		{[]string{"--set", "goMemLimitPercent=50"}, "512MiB"},
+		{[]string{"--set", "goMemLimit=700MiB"}, "700MiB"},
+		{[]string{"--set", "goMemLimitPercent=0"}, ""},
+		{[]string{"--set", "resources.limits=null"}, ""},
+	} {
+		if got := env(c.set...); got != c.want {
+			t.Errorf("%v: GOMEMLIMIT %q, want %q", c.set, got, c.want)
+		}
+	}
+}

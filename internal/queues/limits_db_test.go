@@ -127,3 +127,38 @@ func TestCollectorSurvivesPanic(t *testing.T) {
 		t.Fatalf("after: %+v", s)
 	}
 }
+
+// heldThenCancelled is a provider whose collection holds bytes of the
+// server's budget and whose parent context ends while it runs, as at a
+// shutdown or a cancelled manual refresh.
+type heldThenCancelled struct{ cancel context.CancelFunc }
+
+func (heldThenCancelled) Broker() string { return nats.Broker }
+func (p heldThenCancelled) Collect(context.Context, queues.Target, queues.Monitor) (*queues.Snapshot, error) {
+	s := &queues.Snapshot{Health: queues.HealthHealthy, Held: &queues.Held{}}
+	if !s.Held.Take(1 << 20) {
+		return nil, fmt.Errorf("the server's budget is spent")
+	}
+	p.cancel()
+	return s, nil
+}
+
+// TestCollectorReleasesWhenCancelled: a snapshot that is not stored because
+// the collection's context ended gives back what it held
+// (docs/security-review-v0.9.md, finding 15). Before, the early return came
+// before the release, and its bytes stayed counted for the life of the
+// process.
+func TestCollectorReleasesWhenCancelled(t *testing.T) {
+	db, _, _ := setup(t)
+	g := &fakeGateway{pods: goldenPods(t, "nats-2.11-cluster", "n1", "n2", "n3")}
+	c := newCollector(db, g, quiet(), time.Now)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c.Providers = map[string]queues.QueueProvider{nats.Broker: heldThenCancelled{cancel}}
+	if err := c.CollectNow(ctx); err == nil {
+		t.Fatal("the collection did not see its context end")
+	}
+	if n := queues.ServerHeld(); n != 0 {
+		t.Fatalf("%d bytes still held", n)
+	}
+}

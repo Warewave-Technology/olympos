@@ -572,6 +572,26 @@ func TestDiagnoseCarries(t *testing.T) {
 	if fs := Diagnose(in); len(fs) != 0 {
 		t.Fatalf("gone: %+v", fs)
 	}
+	// Healthy, but the snapshot was cut (a limit, or the memory the
+	// collections under way share) and the consumer and the stream are
+	// missing: their findings stay as they were, so their alerts do not
+	// resolve (docs/security-review-v0.9.md finding 14).
+	cut := append(prev, Finding{Rule: RuleStreamLimit, Key: "APP/ORDERS", Account: "APP", Stream: "ORDERS", Active: true,
+		Severity: SevWarn})
+	s = cluster3()
+	s.Note("memory: this collection held its 16 MiB and the collections under way on this server the other 128 MiB they share; the rest was not read")
+	in = input(s)
+	in.Prev = cut
+	fs = Diagnose(in)
+	if f := find(fs, RuleConsumerStuck); f == nil || !f.Active {
+		t.Fatalf("cut, consumer: %+v", fs)
+	}
+	if f := find(fs, RuleStreamLimit); f == nil || !f.Active {
+		t.Fatalf("cut, stream: %+v", fs)
+	}
+	if find(fs, RuleStorageHigh) != nil || find(fs, RuleCollectionTruncated) == nil {
+		t.Fatalf("cut, the rest is judged: %+v", fs)
+	}
 }
 
 func TestConsumerState(t *testing.T) {
