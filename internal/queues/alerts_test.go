@@ -239,6 +239,70 @@ func TestAlertNotResolvedByACut(t *testing.T) {
 	}
 }
 
+// overCap is the agent's answer when what NATS answered is over its 8 MiB
+// cap.
+func overCap(w http.ResponseWriter) {
+	w.Header().Set("X-Olympos-Queue-Monitor", "failed")
+	http.Error(w, "olympos queue monitor: the answer is over 8 MiB", http.StatusBadGateway)
+}
+
+// TestAlertNotResolvedByAnAnswerOverTheCap: account APP's /jsz is over the
+// agent's 8 MiB cap on every server, so APP's streams and consumers are
+// left out of the snapshot. Before, nothing marked the snapshot cut: the
+// healthy cluster's missing consumer counted as judged, and its alert
+// resolved with a Resolved message (rc.4 lab test, defect 1). The snapshot
+// is now cut, says why, and the alert stays open.
+func TestAlertNotResolvedByAnAnswerOverTheCap(t *testing.T) {
+	db, _, qc := setup(t)
+	ctx := context.Background()
+	pods := goldenPods(t, "nats-2.11-cluster", "n1", "n2", "n3")
+	g := &fakeGateway{pods: pods}
+	now := goldenNow
+	c := alertCollector(db, g, &now)
+	firing := func() int {
+		return count(t, db, `SELECT count(*) FROM queue_alerts WHERE queue_cluster_id = $1 AND alert = 'consumer_stuck' AND state = 'firing'
+			AND key = 'APP/ORDERS/audit'`, qc)
+	}
+	collect := func() {
+		t.Helper()
+		if err := c.CollectNow(ctx); err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(30 * time.Second)
+	}
+	for range 11 {
+		collect()
+	}
+	if firing() != 1 {
+		t.Fatal("the alert did not open")
+	}
+	for _, p := range pods {
+		over := p.(*podServer).over
+		over[norm("/jsz?accounts=true&streams=true&consumers=true&config=true")] = overCap
+		over[norm("/jsz?acc=APP&streams=true&consumers=true&config=true")] = overCap
+		for _, acc := range []string{"OPS", "%24G", "SYS"} {
+			over[norm("/jsz?acc="+acc+"&streams=true&consumers=true&config=true")] = jsonAnswer(`{"account_details":[]}`)
+		}
+	}
+	collect()
+	// The cut is said in the Partly collected finding; APP's streams are
+	// not in the snapshot.
+	if n := count(t, db, `SELECT count(*) FROM queue_findings WHERE queue_cluster_id = $1 AND rule = 'collection_truncated'
+		AND title LIKE '%streams and consumers: n1 did not give /jsz for account APP (the answer is over the agent''s 8 MiB cap)%'`, qc); n != 1 {
+		t.Fatal("the snapshot does not say it was cut")
+	}
+	if n := count(t, db, `SELECT count(*) FROM queue_snapshots s, jsonb_array_elements(s.data->'destinations') x
+		WHERE s.queue_cluster_id = $1 AND x->>'account' = 'APP'`, qc); n != 0 {
+		t.Fatalf("%d of APP's streams were read", n)
+	}
+	if firing() != 1 || count(t, db, `SELECT count(*) FROM queue_findings WHERE rule = 'consumer_stuck' AND active`) != 1 {
+		t.Fatal("the answer over the cap resolved the alert or its finding")
+	}
+	if got := types(outbox(t, db, "queue.consumer_stuck")); len(got) != 1 {
+		t.Fatalf("events %v", got)
+	}
+}
+
 // TestAlertOverrideAndTurnedOff: a cluster's override channel replaces the
 // routes; turning the alert off resolves it, and the finding stays.
 func TestAlertOverrideAndTurnedOff(t *testing.T) {

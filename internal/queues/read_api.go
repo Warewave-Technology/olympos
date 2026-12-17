@@ -355,11 +355,17 @@ func (a *API) row(l *loaded, st map[string]*serverStat, now time.Time) ClusterRo
 	if row.JSStorageMaxPct != nil {
 		row.JSStorageMaxPct = f64(float64(int(*row.JSStorageMaxPct*10+0.5)) / 10)
 	}
+	// A server that does not answer now has no rate now: its last one is
+	// not added to the cluster's.
+	notUp := map[string]bool{}
+	for _, n := range l.Snap.Nodes {
+		notUp[n.Pod] = !n.Up
+	}
 	var in, out, inB, outB float64
 	rated := false
-	for _, s := range st {
+	for pod, s := range st {
 		row.SlowConsumers1h += s.slow1h
-		if s.rated {
+		if s.rated && !s.down && !notUp[pod] {
 			rated = true
 			in, out, inB, outB = in+s.in, out+s.out, inB+s.inB, outB+s.outB
 		}
@@ -503,7 +509,7 @@ func (a *API) getCluster(w http.ResponseWriter, r *http.Request) {
 		}
 		if x := st[n.Pod]; x != nil {
 			s.SlowConsumers1h = x.slow1h
-			if x.rated {
+			if x.rated && !x.down && n.Up {
 				s.MsgsInPerS, s.MsgsOutPerS = f64(x.in), f64(x.out)
 			}
 			d.JS.APIErrors1h += x.apiErr1h
@@ -591,7 +597,10 @@ func anyContains(xs []string, q string) bool {
 }
 
 // dropped1h is how far the first sequence of each stream moved in the last
-// hour (messages a "discard old" stream dropped, or that expired).
+// hour (messages a "discard old" stream dropped, or that expired). A stream
+// that never held a message has first sequence 0, and 1 once it holds its
+// first: the samples with 0 do not count, or that first message would
+// count as one dropped (and every later count one too many).
 func (a *API) dropped1h(ctx context.Context, l *loaded) (map[destKey]int64, error) {
 	return dropped1h(ctx, a.DB, l.ID, a.now())
 }
@@ -599,7 +608,7 @@ func (a *API) dropped1h(ctx context.Context, l *loaded) (map[destKey]int64, erro
 func dropped1h(ctx context.Context, q store.Querier, qc uuid.UUID, now time.Time) (map[destKey]int64, error) {
 	rows, err := q.Query(ctx, `SELECT d.account, d.name, max(s.first_seq) - min(s.first_seq)
 		FROM queue_stream_samples s JOIN queue_destinations d ON d.id = s.destination_id
-		WHERE d.queue_cluster_id = $1 AND s.ts > $2 AND s.ts <= $3
+		WHERE d.queue_cluster_id = $1 AND s.ts > $2 AND s.ts <= $3 AND s.first_seq > 0
 		GROUP BY d.account, d.name`, qc, now.Add(-time.Hour), now)
 	if err != nil {
 		return nil, err

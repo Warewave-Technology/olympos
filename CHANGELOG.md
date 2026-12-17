@@ -22,7 +22,8 @@ v0.9.0-rc.2 carried the fixes. An independent check of those fixes found that th
 was still unbounded, and the merge of connections quadratic (its appendix, *Verification of the fixes*, is in the
 same document); v0.9.0-rc.3 carried those fixes. A third check found that reading the bounded snapshots was not
 bounded, and that hostile collections could take the whole server budget from other clusters; v0.9.0-rc.4
-carries those fixes too and is the release candidate tested in the lab before the final tag.
+carried those fixes. Its lab test found four defects in Queues; v0.9.0-rc.5 carries their fixes and is checked in
+the lab again before the final tag.
 
 ### Added
 - A refresh control in the header of every data page (`docs/design/ui-refresh.md`, #244): *updated 12 s ago*,
@@ -81,6 +82,27 @@ carries those fixes too and is the release candidate tested in the lab before th
   refresh control for that. Polls that stop when something finishes are unchanged (runs, restore tests and
   restores in progress, a change request that is applying, the install dialogs, the waiting-for-me badges).
 - A vault's **Refresh** link, which reads the vault's paths and keys from the vault, is now **Refresh index**.
+
+### Fixed
+- Queues, the fixes of the rc.4 lab test, in v0.9.0-rc.5:
+  - **An answer over the agent's 8 MiB cap cuts the snapshot** (Medium/High). When a server's `/jsz` for one
+    account was over the cap even when read one account at a time, the streams and consumers only that server
+    listed were left out without a word: the cluster stayed *Healthy*, nothing said *Partly collected*, and their
+    alerts resolved with *the condition cleared* although nothing had changed in NATS. A read that a server which
+    answers could not deliver now cuts the snapshot as a limit does: *Partly collected* names the server, the
+    account and why (*n2 did not give /jsz for account APP (the answer is over the agent's 8 MiB cap)*), the
+    server's row says *not all read*, and the findings of what is missing stay as they were, so no alert
+    resolves. The same holds for `/connz` and `/accountz` (connections), and a server whose `/routez` was not
+    read no longer counts as having no routes.
+  - **A gap in a consumer's samples no longer resolves its lag alert** (Medium). While a consumer's server did not
+    answer, its samples stopped; once the 15-minute window started in that gap the rule could not judge it, and
+    the alert resolved although pending was still rising, then opened again minutes later. A window that the
+    samples do not cover keeps the finding it had; so does the redelivery storm's 5-minute window.
+  - **Dropped messages are counted from the first message** (Low). A new, empty stream reports first sequence 0,
+    so its first message counted as one dropped (*Dropping oldest · 1 in 1h* on streams that never dropped one),
+    and every later count was one too high, in the streams list and in *Stream near a limit*.
+  - **A server that does not answer shows no message rate** (Low). It showed the rate of its last two samples,
+    and the cluster's *Msgs/s* added it in.
 
 ### Security
 - Queues, the fixes of the independent security review of v0.9.0-rc.1 (`docs/security-review-v0.9.md`), in

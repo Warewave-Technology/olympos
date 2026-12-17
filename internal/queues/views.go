@@ -340,6 +340,7 @@ type natsNode struct {
 	Cluster           string   `json:"cluster"`
 	MetaLeader        bool     `json:"meta_leader"`
 	RoutePeers        []string `json:"route_peers"`
+	RoutesUnread      bool     `json:"routes_unread"`
 	GatewaysConnected int      `json:"gateways_connected"`
 	JetStream         bool     `json:"jetstream"`
 }

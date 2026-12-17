@@ -210,6 +210,97 @@ func TestReadAPI(t *testing.T) {
 	}
 }
 
+// TestDropped1h: a stream's drops in the hour are how far its first
+// sequence moved among the samples in which it held messages. A new, empty
+// stream has first sequence 0 and 1 once it holds its first message:
+// before, that counted as one message dropped (and every later count one
+// too many: rc.4 lab test, defect 3).
+func TestDropped1h(t *testing.T) {
+	r := newReadEnv(t)
+	viewer := r.e.Login(r.e.Principal("viewer", "Member", "viewer@env=prod"))
+	ctx := context.Background()
+	var id int64
+	if err := r.e.DB.QueryRow(ctx, `SELECT id FROM queue_destinations WHERE account = 'APP' AND name = 'ORDERS'`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	dropped := func(firsts ...int64) int64 {
+		t.Helper()
+		if _, err := r.e.DB.Exec(ctx, `DELETE FROM queue_stream_samples WHERE destination_id = $1`, id); err != nil {
+			t.Fatal(err)
+		}
+		for i, f := range firsts {
+			at := r.now.Add(-time.Duration(len(firsts)-1-i) * 10 * time.Minute)
+			if _, err := r.e.DB.Exec(ctx, `INSERT INTO queue_stream_samples (destination_id, ts, messages, bytes, first_seq, last_seq)
+				VALUES ($1, $2, 10, 100, $3::bigint, $3::bigint + 9)`, id, at, f); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var streams struct{ Items []queues.Stream }
+		if code := viewer.Do("GET", r.path("/streams?account=APP&q=orders"), nil, &streams); code != 200 || len(streams.Items) != 1 ||
+			streams.Items[0].Dropped1h == nil {
+			t.Fatalf("streams: %d %+v", code, streams)
+		}
+		return *streams.Items[0].Dropped1h
+	}
+	// Created empty, then its first message: nothing dropped.
+	if n := dropped(0, 0, 1, 1); n != 0 {
+		t.Fatalf("new stream: %d dropped", n)
+	}
+	// Messages 1 to 3,459 dropped: the first sequence is 3,460.
+	if n := dropped(0, 1, 2000, 3460); n != 3459 {
+		t.Fatalf("%d dropped, want 3,459", n)
+	}
+}
+
+// TestRateOfADownServer: a server that does not answer now has no message
+// rate, and the cluster's leaves it out. Before, it showed the rate of its
+// last two samples, which the cluster's added in (rc.4 lab test, defect 4).
+func TestRateOfADownServer(t *testing.T) {
+	r := newReadEnv(t)
+	viewer := r.e.Login(r.e.Principal("viewer", "Member", "viewer@env=prod"))
+	ctx := context.Background()
+	// n2 took 3,000 messages in the 30 s before the collection: 100/s.
+	if _, err := r.e.DB.Exec(ctx, `INSERT INTO queue_server_samples (queue_cluster_id, ts, in_msgs, out_msgs, in_bytes, out_bytes, up, healthy, server)
+		SELECT queue_cluster_id, ts - interval '30 seconds', in_msgs - 3000, out_msgs - 3000, in_bytes - 3000, out_bytes - 3000, true, true, server
+		FROM queue_server_samples WHERE server = 'n2'`); err != nil {
+		t.Fatal(err)
+	}
+	rateOf := func() (*float64, *float64) {
+		t.Helper()
+		var d queues.ClusterDetail
+		if code := viewer.Do("GET", r.path(""), nil, &d); code != 200 {
+			t.Fatalf("cluster: %d", code)
+		}
+		for _, s := range d.Servers {
+			if s.Pod == "n2" {
+				return s.MsgsInPerS, d.MsgsInPerS
+			}
+		}
+		t.Fatal("no n2")
+		return nil, nil
+	}
+	if n2, all := rateOf(); n2 == nil || *n2 != 100 || all == nil || *all < 100 {
+		t.Fatalf("up: n2 %v, cluster %v", n2, all)
+	}
+	// n2 stops answering.
+	r.g.mu.Lock()
+	delete(r.g.pods, "n2")
+	r.g.mu.Unlock()
+	r.now = r.now.Add(30 * time.Second)
+	if err := r.col.CollectNow(ctx); err != nil {
+		t.Fatal(err)
+	}
+	n2, all := rateOf()
+	if n2 != nil || all == nil || *all >= 100 {
+		t.Fatalf("down: n2 %v, cluster %v", n2, all)
+	}
+	var list struct{ Summary queues.Summary }
+	if code := viewer.Do("GET", "/api/v1/queues/clusters", nil, &list); code != 200 || list.Summary.MsgsInPerS == nil ||
+		*list.Summary.MsgsInPerS >= 100 {
+		t.Fatalf("overview: %d %+v", code, list.Summary)
+	}
+}
+
 // TestConnectionsAPI: paged, sorted and filtered on the server, with the
 // client IP mapped to its pod.
 func TestConnectionsAPI(t *testing.T) {
