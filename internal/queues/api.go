@@ -50,15 +50,21 @@ func (a *API) Routes(r chi.Router) {
 // routes are the module's routes, under /queues.
 func (a *API) routes(r chi.Router) {
 	r.Get("/workloads", a.listWorkloads)
-	r.Get("/clusters", a.listClusters)
-	r.Get("/clusters/{id}", a.getCluster)
-	r.Get("/clusters/{id}/streams", a.listStreams)
-	r.Get("/clusters/{id}/stream", a.getStream)
-	r.Get("/clusters/{id}/consumers", a.listConsumers)
-	r.Get("/clusters/{id}/connections", a.listConnections)
-	r.Get("/clusters/{id}/accounts", a.listAccounts)
-	r.Get("/clusters/{id}/subjects", a.listSubjects)
-	r.Get("/clusters/{id}/history", a.history)
+	// The pages that read stored snapshots take one of the server's
+	// snapshot reads first (read_bound.go); the subject lookup takes its
+	// own around each read.
+	r.Group(func(r chi.Router) {
+		r.Use(snapshotRead)
+		r.Get("/clusters", a.listClusters)
+		r.Get("/clusters/{id}", a.getCluster)
+		r.Get("/clusters/{id}/streams", a.listStreams)
+		r.Get("/clusters/{id}/stream", a.getStream)
+		r.Get("/clusters/{id}/consumers", a.listConsumers)
+		r.Get("/clusters/{id}/connections", a.listConnections)
+		r.Get("/clusters/{id}/accounts", a.listAccounts)
+		r.Get("/clusters/{id}/subjects", a.listSubjects)
+		r.Get("/clusters/{id}/history", a.history)
+	})
 	r.Post("/clusters/{id}/subject-lookup", a.subjectLookup)
 	r.Get("/clusters/{id}/alerts", a.getClusterAlerts)
 	r.Put("/clusters/{id}/alerts/{alert}", a.putOverride)

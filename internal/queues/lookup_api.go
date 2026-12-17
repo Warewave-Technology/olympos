@@ -111,7 +111,18 @@ func subjectMatches(pattern, subject string) bool {
 }
 
 func (a *API) subjectLookup(w http.ResponseWriter, r *http.Request) {
-	l, ok := a.one(w, r, true)
+	// The cluster's accounts and servers first; its streams and
+	// connections once the servers have answered, each read in a slot of
+	// its own, so that none is held while NATS is asked
+	// (docs/security-review-v0.9.md finding 13).
+	release, ok := readSlot(w, r)
+	if !ok {
+		return
+	}
+	l, ok := a.one(w, r, read{keys: []string{partCluster, partNodes}, decode: func(l *loaded, data []byte) error {
+		return parts(data, &l.Snap.Cluster, &l.Snap.Nodes, nil, nil, nil)
+	}})
+	release()
 	if !ok {
 		return
 	}
@@ -180,6 +191,22 @@ func (a *API) subjectLookup(w http.ResponseWriter, r *http.Request) {
 	case ans.Answered == 0:
 		httpx.Error(w, http.StatusBadGateway, "No NATS server answered the lookup; check the cluster's health and try again.")
 		return
+	}
+	release, ok = readSlot(w, r)
+	if !ok {
+		return
+	}
+	defer release()
+	// The account's streams, and the connections.
+	streams := &keep[Destination]{ok: func(d *Destination) bool { return d.Account == in.Account }}
+	ls, err := a.load(r.Context(), sub, &l.ID, read{keys: []string{partDestinations}, clients: true,
+		decode: func(_ *loaded, data []byte) error { return parts(data, nil, nil, streams, nil, nil) }})
+	if err != nil {
+		httpx.Internal(w, r, a.Log, err)
+		return
+	}
+	if len(ls) > 0 {
+		l.Snap.Destinations, l.ClientsJSON = streams.items, ls[0].ClientsJSON
 	}
 	res, err := a.lookupResult(r.Context(), l, in, ans)
 	if err != nil {

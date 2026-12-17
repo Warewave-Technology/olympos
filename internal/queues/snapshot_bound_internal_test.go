@@ -111,15 +111,40 @@ func TestApplyFitsTheSnapshot(t *testing.T) {
 
 // Held counts against MaxServerHeldBytes and gives everything back.
 func TestHeld(t *testing.T) {
-	var a, b Held
-	if !a.Take(MaxServerHeldBytes-10) || b.Take(11) || !b.Take(10) || ServerHeld() != MaxServerHeldBytes {
+	// a borrows all the pool, b holds its share, and c can still take its
+	// own; the server never holds more than MaxServerHeldBytes.
+	var a, b, c Held
+	if !a.Take(ShareHeldBytes+PoolHeldBytes) || a.Take(1) || !a.Full() {
+		t.Fatalf("a holds %d", a.Bytes())
+	}
+	if !b.Take(ShareHeldBytes) || b.Take(1) || !b.Full() || !c.Take(ShareHeldBytes/2) || c.Full() {
 		t.Fatalf("held %d", ServerHeld())
 	}
+	// a gives back 1 MiB of what it borrowed: b may take it.
+	a.Give(1 << 20)
+	if !b.Take(1<<20) || a.Take(1) {
+		t.Fatalf("held %d", ServerHeld())
+	}
+	b.Give(b.Bytes() + 1) // at most what it holds
+	if b.Bytes() != 0 || ServerHeld() != a.Bytes()+c.Bytes() {
+		t.Fatalf("held %d", ServerHeld())
+	}
+	// Past MaxCollections at once, the total still holds.
+	more := make([]Held, MaxCollections)
+	for i := range more {
+		more[i].Take(ShareHeldBytes)
+	}
+	if ServerHeld() > MaxServerHeldBytes {
+		t.Fatalf("held %d", ServerHeld())
+	}
+	for i := range more {
+		more[i].Release()
+	}
 	a.Release()
-	b.Release()
+	c.Release()
 	var none *Held
 	none.Release()
-	if !none.Take(1<<40) || none.Bytes() != 0 || ServerHeld() != 0 {
+	if !none.Take(1<<40) || none.Bytes() != 0 || none.Full() || ServerHeld() != 0 {
 		t.Fatalf("held %d", ServerHeld())
 	}
 }

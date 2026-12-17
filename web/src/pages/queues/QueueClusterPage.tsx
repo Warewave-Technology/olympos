@@ -9,7 +9,7 @@ import { queueClusterRoute, type QueueTab } from '../../router';
 import { DataTable, type Column } from '../../ui/DataTable';
 import { EnvBadge } from '../../ui/EnvBadge';
 import { Badge, EmptyState, ErrorState, Loading, useNow } from '../../ui/kit';
-import { AttentionList, collectionProblem, count, pct, placeText, QUEUE_RANGES, QueueHealthBadge, RANGE_LABEL, rate, storeText, type QueueRange } from '../../ui/queues';
+import { AttentionList, BusyNote, collectionProblem, count, pct, placeText, QUEUE_RANGES, QueueHealthBadge, RANGE_LABEL, rate, storeText, type QueueRange } from '../../ui/queues';
 import { RefreshControl, type RefreshKeys } from '../../ui/RefreshControl';
 import { Select } from '../../ui/Select';
 import { QUEUES_AUTO } from './QueuesOverview';
@@ -71,6 +71,7 @@ export function QueueClusterPage() {
           />
         </div>
       </header>
+      <BusyNote />
       {q.isPending ? (
         <Loading label="Loading the NATS cluster…" />
       ) : q.isError && !c ? (

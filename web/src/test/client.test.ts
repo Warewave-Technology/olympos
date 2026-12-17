@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ApiError, api, buildUrl, loginUrl, nav, readCookie, request } from '../api/client';
+import { ApiError, BUSY_RETRIES, api, buildUrl, loginUrl, nav, readCookie, request, serverBusy } from '../api/client';
 
 function jsonResponse(status: number, body?: unknown) {
   return new Response(body === undefined ? null : JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -80,6 +80,52 @@ describe('fetch wrapper', () => {
     expect(err.status).toBe(422);
     expect(err.message).toBe('invalid grant');
     expect(err.fields.roles).toBe('Select at least one role.');
+  });
+
+  it('tries a GET again after Retry-After while the server is busy, and says it is waiting', async () => {
+    vi.useFakeTimers();
+    try {
+      const busyResponse = () =>
+        new Response(JSON.stringify({ error: 'Olympos is reading other large NATS snapshots; try again in a few seconds.' }), {
+          status: 503,
+          headers: { 'Content-Type': 'application/json', 'Retry-After': '2' },
+        });
+      fetchMock.mockResolvedValueOnce(busyResponse()).mockResolvedValueOnce(jsonResponse(200, { items: [1] }));
+      const p = api.get<{ items: number[] }>('/queues/clusters');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(serverBusy.get()).toBe(true);
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(p).resolves.toEqual({ items: [1] });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(serverBusy.get()).toBe(false);
+
+      // Still busy after every retry: a busy ApiError, not a failure.
+      fetchMock.mockReset();
+      fetchMock.mockImplementation(async () => busyResponse());
+      const q = api.get('/queues/clusters').catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(2000 * BUSY_RETRIES);
+      const err = (await q) as ApiError;
+      expect(err).toBeInstanceOf(ApiError);
+      expect(err.isBusy).toBe(true);
+      expect(err.retryAfter).toBe(2);
+      expect(fetchMock).toHaveBeenCalledTimes(BUSY_RETRIES + 1);
+      expect(serverBusy.get()).toBe(false);
+
+      // A write is never repeated, and a 503 without Retry-After is a failure.
+      fetchMock.mockReset();
+      fetchMock.mockImplementation(async () => busyResponse());
+      await expect(api.post('/queues/clusters/x/subject-lookup', {})).rejects.toMatchObject({ status: 503 });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      fetchMock.mockReset();
+      fetchMock.mockResolvedValue(jsonResponse(503, { error: 'down' }));
+      const e = (await api.get('/queues/clusters').catch((x: unknown) => x)) as ApiError;
+      expect(e.isBusy).toBe(false);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('gives a readable message when the server is unreachable', async () => {

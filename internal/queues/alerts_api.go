@@ -383,7 +383,7 @@ func (a *API) clusterAlerts(ctx context.Context, qc uuid.UUID) (open, recent []C
 }
 
 func (a *API) getClusterAlerts(w http.ResponseWriter, r *http.Request) {
-	l, ok := a.one(w, r, false)
+	l, ok := a.one(w, r, readNone)
 	if !ok {
 		return
 	}
@@ -404,7 +404,7 @@ func (a *API) getClusterAlerts(w http.ResponseWriter, r *http.Request) {
 // overrideTarget loads the cluster and the alert of an override request,
 // answering 404 or 403 itself.
 func (a *API) overrideTarget(w http.ResponseWriter, r *http.Request) (*loaded, AlertDef, bool) {
-	l, ok := a.one(w, r, false)
+	l, ok := a.one(w, r, readNone)
 	if !ok {
 		return nil, AlertDef{}, false
 	}

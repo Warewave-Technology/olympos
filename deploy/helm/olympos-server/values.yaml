@@ -142,6 +142,14 @@ trivyCache:
 resources:
   requests: {cpu: 200m, memory: 256Mi}
   limits: {memory: 1Gi}
+# GOMEMLIMIT of the server: the Go runtime collects garbage harder as the
+# heap nears it, so that the heap stays under the memory limit instead of
+# growing to about twice what is live (docs/configuration.md). By
+# default goMemLimitPercent of resources.limits.memory (819MiB of 1Gi);
+# goMemLimit sets it outright (for example 800MiB). Without a memory limit
+# none is set. A GOMEMLIMIT in extraEnv comes later and wins.
+goMemLimit: ""
+goMemLimitPercent: 80
 nodeSelector: {}
 tolerations: []
 affinity: {}

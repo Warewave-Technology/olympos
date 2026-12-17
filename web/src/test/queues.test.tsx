@@ -46,6 +46,33 @@ describe('Queues overview', () => {
   });
 });
 
+describe('A busy server', () => {
+  it('shows "busy, retrying" while the server reads other large snapshots, then the page', async () => {
+    // The server answers the streams page 503 with Retry-After once (docs/security-model.md, Queues).
+    const mocked = window.fetch;
+    let busy = 1;
+    vi.spyOn(window, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith('/streams') && busy > 0) {
+        busy--;
+        return new Response(JSON.stringify({ error: 'Olympos is reading other large NATS snapshots; try again in a few seconds.' }), {
+          status: 503,
+          headers: { 'Content-Type': 'application/json', 'Retry-After': '1' },
+        });
+      }
+      return mocked(input, init);
+    });
+    await renderApp(`/queues/${prod().id}?tab=streams`);
+    const note = await screen.findByText(/Olympos is busy reading other large NATS snapshots/, {}, T);
+    expect(note.getAttribute('role')).toBe('status');
+    expect(note.textContent).toMatch(/Retrying in a few seconds/);
+    expect(screen.queryByRole('alert')).toBeNull();
+    const table = await screen.findByRole('table', { name: 'Streams' }, T);
+    expect(within(table).getByText('ORDERS')).toBeTruthy();
+    await waitFor(() => expect(screen.queryByText(/Olympos is busy/)).toBeNull());
+  });
+});
+
 describe('A NATS cluster', () => {
   it('has the seven tabs, the servers, Needs attention and the JetStream card', async () => {
     await renderApp(`/queues/${prod().id}`);

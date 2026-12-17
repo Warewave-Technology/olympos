@@ -1196,7 +1196,7 @@ gateway and leafnode URLs appear as `host:port` only.
     by default (`queues.maxStreams` and the others, [configuration](configuration.md#queues)), bound the
     samples it writes: at most `maxStreams` + `maxConsumers` rows, plus one per server.
   - **Answers read:** 64 MiB per pod and 256 MiB per collection.
-  - **Decoded:** 128 MiB held per collection. Streams and consumers are decoded one at a time and kept only within
+  - **Decoded:** 112 MiB held per collection. Streams and consumers are decoded one at a time and kept only within
     the limits; every other list in an answer is decoded up to a fixed number of elements and the rest skipped
     without being decoded; the strings of `/varz` and `/healthz`, always read, are cut at once.
   - **The snapshot built from it:** at most **32 MiB as JSON**, `queue_snapshots.data` and `clients` together,
@@ -1208,22 +1208,35 @@ gateway and leafnode URLs appear as `host:port` only.
     without those escapes anyway, and every Queues answer is `application/json` with `nosniff`, read by `fetch`
     and rendered by React as text.
   - **The server as a whole:** what the collections under way hold, the decoded answers and then each snapshot
-    until it is stored, counts against 256 MiB together; at most 8 collections run at once.
+    until it is stored, counts against 256 MiB together; at most 8 collections run at once. The 256 MiB are
+    shared fairly: each collection may always hold 16 MiB, whatever the others hold, and they share the other
+    128 MiB first come, first served, so hostile collections that stall while holding all they may leave every
+    other collection its 16 MiB (an honest cluster of 3,000 streams with three replicas needs about 13 MiB).
+    One collection alone still decodes its 112 MiB and builds its 32 MiB snapshot.
   - **Matching connections to push consumers** is linear: each deliver subject's consumers are indexed, a
     connection is matched at most once per subject and with at most 64 subscriptions, and the matching stops
     when the collection's 90 s run out.
-  - **Pages.** The overview reads a summary of each cluster's snapshot (counts and names, one cluster at a time),
-    not the whole of each; a cluster's pages read its one snapshot, at most 32 MiB.
+  - **Pages.** At most **3 requests read stored snapshots at once** on a server; a request waits at most 5 s for
+    one of them, then gets 503 with `Retry-After`, and the web UI says it is busy and tries again. A request
+    holds its slot until its answer is written, at most 30 s, so a client that reads slowly cannot keep one. Each page
+    reads only what it shows: PostgreSQL sends only the parts of the snapshot it needs, and the server decodes
+    only the fields it shows (the overview a summary of each cluster, one at a time; the consumers page the
+    consumers; the subjects page the subjects); the alerts pages read none. The Helm chart sets `GOMEMLIMIT` to
+    80 % of the server's memory limit, so that the Go runtime collects garbage before the heap nears it.
 
   What is over a bound is left out and the cluster shows *Partly collected* in *Needs attention*. The collector
   applies the limits and the 32 MiB bound to every snapshot again before storing it, whatever the provider
-  read. A panic in one cluster's collection is recorded as a failed collection, and the leader goes on.
+  read. A stream or consumer missing from a snapshot that left something out keeps its findings, so a cut never
+  resolves an alert. A panic in one cluster's collection is recorded as a failed collection, and the leader goes
+  on.
   Measured with the hostile answers of the review and of its fix verification
   (`internal/queues/nats/limits_test.go`, `snapshot_bound_test.go`, and through PostgreSQL
-  `TestHostileSnapshotIntoPostgres`): one collection grows the heap by at most about 160 MiB and stores at most
-  32 MiB (31 MiB measured at the bound); a page that reads a cluster's snapshot at the bound grows it by about
-  70 MiB, the overview by about 65 MiB; matching 10,000 connections of 64 subscriptions each against 20,000
-  push consumers on one subject takes about 30 ms (31.5 s before, for half as many connections).
+  `TestHostileSnapshotIntoPostgres`, `TestParallelPageReadsAtTheBound`, `TestServerBudgetIsFair`): one
+  collection grows the heap by at most about 130 MiB and stores at most 32 MiB (31 MiB measured at the bound);
+  one page that reads a cluster's snapshot at the bound grows the heap by at most about 85 MiB (the subjects
+  page; it was 160 MiB), and 16 requests to one page at once by at most about 220 MiB (they were up to
+  1,430 MiB); matching 10,000 connections of 64 subscriptions each against 20,000 push consumers on one subject
+  takes about 30 ms (31.5 s before, for half as many connections).
 
 ### The pod address index
 
@@ -1273,8 +1286,11 @@ alerts are ordinary outbox events.
   the row stored. A pod that answers up to them costs that much every collection: about 160 MiB of the
   server's memory while it runs and a 32 MiB row rewritten each time (its TOAST and WAL every interval),
   and within the limits it can still fill the database with samples of objects it invents, up to
-  `maxStreams` + `maxConsumers` rows per collection. The bounds cut the hostile cluster's own snapshot first,
-  so what it shows is incomplete, and says so.
+  `maxStreams` + `maxConsumers` rows per collection. The limits and the 32 MiB bound cut only the hostile
+  cluster's own snapshot. The server's 256 MiB are shared: hostile collections that stall can hold up to 176 MiB
+  of them for the 90 s a collection may run, and another cluster collected meanwhile is then held to its 16 MiB,
+  so a large honest cluster may be *Partly collected* for that time (its findings stay as they were); a small
+  one is not affected.
 - **The annotation is self-service.** Anyone who can create or annotate a Deployment or StatefulSet in any
   namespace of a connected cluster starts collection of it, and makes the agent send the cluster-wide pod
   address index, without an Olympos role; the annotation is the only opt-in (the agent keeps at most 500 such
@@ -1282,13 +1298,22 @@ alerts are ordinary outbox events.
   annotate with the cluster's RBAC or an admission policy where it matters.
 - **While an answer is decoded** the server holds it (up to 8 MiB) and the whole decoded answer before it is
   measured and kept or dropped (a list of at most its fixed number of elements, or one stream or consumer of
-  `/jsz` at a time); encoding a snapshot holds about its size again. At most 2 pods per Kubernetes cluster are
-  read at once and at most 8 collections run at once on a server, so these add at most a few hundred MiB to the
-  256 MiB the collections hold together.
-- **Reading a snapshot costs memory per request.** A page of one cluster decodes its snapshot, at most 32 MiB,
-  for about 70 MiB of heap while the request runs; viewers who load the pages of a hostile cluster at the same
-  moment (auto-refresh included) each cost that. The overview holds one cluster's snapshot at a time. Every
-  reader needs `read` on the cluster.
+  `/jsz` at a time); encoding a snapshot to store it holds about its size again. At most 2 pods per Kubernetes
+  cluster are read at once and at most 8 collections run at once on a server, so these come on top of the
+  256 MiB the collections hold together: measured, eight hostile collections at once grew the heap by about
+  180 MiB in all; the bounds allow up to about 256 MiB more while eight 32 MiB snapshots are encoded at once.
+- **Reading snapshots costs memory, up to a bound.** At most 3 requests read stored snapshots at once on a
+  server; at the 32 MiB bound each grows the heap by at most about 85 MiB, measured, so about 250 MiB for the
+  three (16 requests to one page at once measured about 220 MiB). The bounds together come to roughly 770 MiB of
+  live heap in the worst case they allow (256 MiB held by collections, 256 MiB more while snapshots are encoded,
+  250 MiB of page reads), close to the default 819 MiB `GOMEMLIMIT`; the measured cases stay far below it. The
+  Go runtime lets the heap grow to about twice what is live (`GOGC=100`) unless `GOMEMLIMIT` is set, so the Helm
+  chart sets it to 80 % of the memory limit: near it the runtime collects garbage harder instead of letting the
+  container be killed. A server run without it (systemd, or `goMemLimitPercent: 0`) needs about twice the live
+  heap. The cost of many readers moves to waiting: a viewer who opens many pages of a hostile cluster at once,
+  or many viewers at once, make the others wait for a slot, and a request that waits more than 5 s gets 503
+  with `Retry-After`, which the web UI shows as *busy* while it tries again. Every reader needs `read` on the
+  cluster.
 - **A pod's IP comes from its status** in the agent's cache. The agent refuses a pod that is not running and
   one whose IP another live pod holds, but a cache that is behind by a moment can still name an IP that changed
   hands within it; the reads are allowlisted `GET`s either way. Addresses outside loopback, link-local,

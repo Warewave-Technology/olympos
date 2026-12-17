@@ -165,7 +165,8 @@ type diag struct {
 //   - no server answered: every finding but collection_failed and
 //     server_down;
 //   - a consumer or stream that is missing while the cluster is not
-//     healthy, or whose numbers are not from its leader: its findings.
+//     healthy or the snapshot left something out (Truncated), or whose
+//     numbers are not from its leader: its findings.
 func Diagnose(in DiagnoseInput) []Finding {
 	d := &diag{in: in, prev: map[string]Finding{}, out: map[string]Finding{}, n: map[string]int{}, behind: map[string]bool{}}
 	for _, f := range in.Prev {
@@ -254,9 +255,14 @@ func (d *diag) carry(keep func(Finding) bool) {
 }
 
 // unjudged: a finding about a consumer or a stream that is missing from a
-// cluster that is not healthy, or whose numbers are not from its leader.
+// cluster that is not healthy or from a snapshot that left something out,
+// or whose numbers are not from its leader. A snapshot cut by a limit or a
+// memory bound may have left the object out, so its findings stay: they do
+// not resolve and reopen with the next full collection
+// (docs/security-review-v0.9.md finding 14).
 func (d *diag) unjudged(f Finding) bool {
 	s := d.in.Snapshot
+	missing := s.Health != HealthHealthy || len(s.Truncated) > 0
 	switch f.Rule {
 	case RuleConsumerStuck, RuleConsumerLag, RuleConsumerInactive, RuleRedeliveryStorm:
 		for _, r := range s.Readers {
@@ -264,7 +270,7 @@ func (d *diag) unjudged(f Finding) bool {
 				return !r.FromLeader
 			}
 		}
-		return s.Health != HealthHealthy
+		return missing
 	case RuleStreamLimit, RuleReplicaBehind:
 		if f.Stream == "" {
 			return false // the meta cluster
@@ -274,7 +280,7 @@ func (d *diag) unjudged(f Finding) bool {
 				return !x.FromLeader
 			}
 		}
-		return s.Health != HealthHealthy
+		return missing
 	}
 	return false
 }
@@ -313,8 +319,8 @@ func (d *diag) truncated() {
 	}
 	d.add(Finding{Rule: RuleCollectionTruncated, Severity: SevWarn, Title: "Partly collected: " + strings.Join(s.Truncated, "; "),
 		Detail: "Olympos keeps what fits within its limits for one NATS cluster and leaves the rest out: what was left out is not shown, " +
-			"sampled or diagnosed. The limits are in the server's configuration (queues.maxStreams, queues.maxConsumers, " +
-			"queues.maxAccounts, queues.maxConnections; docs/configuration.md)."}, 0)
+			"sampled or diagnosed again, and the findings it had stay as they were. The limits are in the server's configuration " +
+			"(queues.maxStreams, queues.maxConsumers, queues.maxAccounts, queues.maxConnections; docs/configuration.md)."}, 0)
 }
 
 func (d *diag) expected() int {

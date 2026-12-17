@@ -49,8 +49,12 @@ const (
 const (
 	MaxPodAnswerBytes        = 64 << 20
 	MaxCollectionAnswerBytes = 256 << 20
-	MaxCollectionHeldBytes   = 128 << 20
 	MaxServerHeldBytes       = 256 << 20
+	// MaxCollectionHeldBytes is what is left of a collection's share and
+	// the pool (ShareHeldBytes, PoolHeldBytes) once its snapshot is set
+	// aside: a collection alone can decode all of it and still build a
+	// snapshot of MaxSnapshotBytes.
+	MaxCollectionHeldBytes = ShareHeldBytes + PoolHeldBytes - MaxSnapshotBytes
 )
 
 // WithDefaults fills the limits left at zero (or below) with the defaults
