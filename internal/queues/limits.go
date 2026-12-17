@@ -41,9 +41,11 @@ const (
 // Bytes, whatever the limits. Of monitoring answers read: per pod and per
 // collection. Of what is kept once decoded (structs, lists and strings):
 // per collection, and for all the collections under way on one server
-// together. /varz and /healthz are always read (they say whether a server
-// is up) and are not counted; every other read stops when a budget is
-// spent, and the collection says so (Snapshot.Truncated).
+// together, with the snapshots built from them until they are stored
+// (Held; the snapshot itself is bounded by MaxSnapshotBytes). /varz and
+// /healthz are always read (they say whether a server is up) and are not
+// counted; every other read stops when a budget is spent, and the
+// collection says so (Snapshot.Truncated).
 const (
 	MaxPodAnswerBytes        = 64 << 20
 	MaxCollectionAnswerBytes = 256 << 20
@@ -70,9 +72,10 @@ func (l Limits) WithDefaults() Limits {
 
 // Apply holds a snapshot within the limits, whatever its provider did: the
 // first Streams destinations, the first Consumers readers (none of a
-// destination that was left out), the first Connections clients. It notes
-// what it left out. The collector applies it before anything is stored, so
-// no provider can make a collection write more rows than the limits.
+// destination that was left out), the first Connections clients, and then
+// MaxSnapshotBytes as JSON (fit). It notes what it left out. The collector
+// applies it before anything is stored, so no provider can make a
+// collection write more rows or a larger snapshot than these bounds.
 func (l Limits) Apply(s *Snapshot) {
 	if s == nil {
 		return
@@ -102,6 +105,7 @@ func (l Limits) Apply(s *Snapshot) {
 		s.Clients = s.Clients[:l.Connections:l.Connections]
 		s.Note(fmt.Sprintf("connections: %s read, %s kept", thousands(int64(n)), thousands(int64(l.Connections))))
 	}
+	fit(s)
 }
 
 // Note adds a line to Truncated, once.

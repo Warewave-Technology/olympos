@@ -150,6 +150,7 @@ func collectHostile(t *testing.T, p *Provider, m queues.Monitor, pods ...string)
 		if err != nil {
 			t.Fatal(err)
 		}
+		s.Held.Release() // as the collector does once it is stored
 	})
 	return s, grew, time.Since(start)
 }
@@ -388,7 +389,7 @@ func TestLimitsManyClustersAtOnce(t *testing.T) {
 	go func() {
 		defer close(stopped)
 		for {
-			peakHeld = max(peakHeld, serverHeld.Load())
+			peakHeld = max(peakHeld, queues.ServerHeld())
 			select {
 			case <-stop:
 				return
@@ -427,8 +428,19 @@ func TestLimitsManyClustersAtOnce(t *testing.T) {
 	if peakHeld > queues.MaxServerHeldBytes {
 		t.Fatalf("held %d MiB", peakHeld/mib)
 	}
-	if n := serverHeld.Load(); n != 0 {
-		t.Fatalf("%d bytes still counted after the collections", n)
+	// The snapshots hold their part until the collector has stored them.
+	var snapHeld int64
+	for _, s := range snaps {
+		snapHeld += s.Held.Bytes()
+	}
+	if n := queues.ServerHeld(); n != snapHeld || n > queues.MaxCollections*queues.MaxSnapshotBytes {
+		t.Fatalf("%d bytes counted after the collections, %d of them by the snapshots", n, snapHeld)
+	}
+	for _, s := range snaps {
+		s.Held.Release()
+	}
+	if n := queues.ServerHeld(); n != 0 {
+		t.Fatalf("%d bytes still counted after the snapshots were stored", n)
 	}
 	if grew > 384*mib {
 		t.Fatalf("the heap grew by %d MiB", grew/mib)
@@ -444,8 +456,8 @@ func TestServerHeldBudget(t *testing.T) {
 		t.Fatal("one collection holds up to its own budget, not more")
 	}
 	rest := int64(queues.MaxServerHeldBytes-queues.MaxCollectionHeldBytes) / 2
-	if !b.keep(rest) || !c.keep(rest) || c.keep(1) || serverHeld.Load() != queues.MaxServerHeldBytes {
-		t.Fatalf("server: %d", serverHeld.Load())
+	if !b.keep(rest) || !c.keep(rest) || c.keep(1) || queues.ServerHeld() != queues.MaxServerHeldBytes {
+		t.Fatalf("server: %d", queues.ServerHeld())
 	}
 	if !c.spent(&podResult{}) {
 		t.Fatal("reads go on while the server holds all it may")
@@ -461,7 +473,7 @@ func TestServerHeldBudget(t *testing.T) {
 	}
 	b.release()
 	c.release()
-	if n := serverHeld.Load(); n != 0 {
+	if n := queues.ServerHeld(); n != 0 {
 		t.Fatalf("%d bytes still counted", n)
 	}
 }
@@ -474,7 +486,7 @@ func TestPanicReachesTheCaller(t *testing.T) {
 		if p := recover(); p == nil || !strings.Contains(fmt.Sprint(p), "a bug on a hostile answer") {
 			t.Fatalf("recovered %v", p)
 		}
-		if n := serverHeld.Load(); n != 0 {
+		if n := queues.ServerHeld(); n != 0 {
 			t.Fatalf("%d bytes still counted", n)
 		}
 	}()

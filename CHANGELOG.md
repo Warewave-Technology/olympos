@@ -18,7 +18,10 @@ resolved messages. Every data page also gets a refresh control
 ([#244](https://github.com/Warewave-Technology/olympos/issues/244)). The new agent tunnel changes
 `docs/security-model.md`, so the release went through an independent security review. The review of
 v0.9.0-rc.1, and the resolution of its nine findings, are in [docs/security-review-v0.9.md](docs/security-review-v0.9.md);
-v0.9.0-rc.2 carries the fixes and is the release candidate tested in the lab before the final tag.
+v0.9.0-rc.2 carried the fixes. An independent check of those fixes found that the snapshot built after decoding
+was still unbounded, and the merge of connections quadratic (its appendix, *Verification of the fixes*, is in the
+same document); v0.9.0-rc.3 carries those fixes too and is the release candidate tested in the lab before the
+final tag.
 
 ### Added
 - A refresh control in the header of every data page (`docs/design/ui-refresh.md`, #244): *updated 12 s ago*,
@@ -98,6 +101,21 @@ v0.9.0-rc.2 carries the fixes and is the release candidate tested in the lab bef
     collection settings read from the database are checked against their bounds; every Queues route needs `read`;
     the fuzz test checks the monitor filter against the written policy and now covers pod resolution; every
     Queues file is on the security-model list.
+- Queues, the fixes of the independent check of the rc.2 fixes (`docs/security-review-v0.9.md` › Verification of
+  the fixes), in v0.9.0-rc.3:
+  - **A snapshot is bounded as it is stored** (High). The limits bounded what a collection decoded, not what it
+    built from it: push consumers repeated up to 32 client names each, and JSON wrote `<`, `>` and `&` as six
+    bytes, so one hostile collection could still grow the server's memory by about 2 to 3 GiB and store a 63 MiB
+    row that cost 200 MiB at every page load. A collection's snapshot is now at most 32 MiB as JSON, built within
+    that bound, and stored without HTML escaping; each list in a stream's, consumer's or server's details keeps at
+    most 8 KiB of text; a push consumer names each connection once, 10,000 client names at most in all; the
+    snapshot counts against the server's 256 MiB until it is stored; and the overview reads a summary of each
+    cluster instead of every snapshot whole. With the check's hostile answers a collection now grows the heap by
+    at most about 160 MiB and stores at most 32 MiB, and a page that reads it costs about 70 MiB. What is cut
+    shows as *Partly collected*.
+  - **Matching connections to push consumers is linear** (Medium): one pod could keep a core busy for about a
+    minute per collection, beyond the 90 s timeout, within the default limits. The same case now takes 0.15 s,
+    and the collection's timeout stops the matching.
 
 ### Upgrade notes
 - Migrations 00048 to 00050 add the Queues tables. The 14-day samples (`queue_server_samples`,

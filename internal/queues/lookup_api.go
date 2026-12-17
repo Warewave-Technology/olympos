@@ -186,7 +186,7 @@ func (a *API) subjectLookup(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, a.Log, err)
 		return
 	}
-	httpx.JSON(w, http.StatusOK, res)
+	writeJSON(w, http.StatusOK, res)
 }
 
 // lookupResult joins the subscriptions to the latest collection's
