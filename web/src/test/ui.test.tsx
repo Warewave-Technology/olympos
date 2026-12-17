@@ -4,7 +4,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { BackupRun, BackupRunCopy, BackupRunDetail, RestoreGuide } from '../api/types';
-import { Drawer, SecretValue } from '../ui/kit';
+import { Drawer, ErrorState, SecretValue } from '../ui/kit';
+import { ApiError } from '../api/client';
 import { dateTime } from '../lib/format';
 
 afterEach(() => {
@@ -291,5 +292,17 @@ describe('partial backup runs', () => {
     // the copy a repair wrote there is restored from that repair run
     await user.click(within(picker).getByRole('button', { name: 'open the repair run' }));
     await vi.waitFor(() => expect(urls.at(-1)).toBe('/api/v1/backup/runs/r2'));
+  });
+});
+
+describe('error states', () => {
+  it('shows a busy server as busy, not as a failure', () => {
+    const busy = new ApiError(503, 'Olympos is reading other large NATS snapshots; try again in a few seconds.', {}, undefined, 2);
+    render(<ErrorState what="the streams" error={busy} onRetry={() => {}} />);
+    expect(screen.getByRole('status').textContent).toContain('Olympos is busy');
+    expect(screen.queryByRole('alert')).toBeNull();
+    cleanup();
+    render(<ErrorState what="the streams" error={new ApiError(503, 'down')} onRetry={() => {}} />);
+    expect(screen.getByRole('alert').textContent).toContain('Could not load the streams');
   });
 });

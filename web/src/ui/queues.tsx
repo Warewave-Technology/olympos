@@ -1,5 +1,7 @@
 // Shared pieces of the Queues pages (docs/design/queues-*.html, SPEC §21).
+import { useSyncExternalStore } from 'react';
 import { Link } from '@tanstack/react-router';
+import { serverBusy } from '../api/client';
 import type { QueueAttention, QueueClusterRow, QueueConsumer, QueueConsumerState, QueueHealth, QueuePodRef, QueueRule, QueueStream } from '../api/types';
 import { age, duration, ibytes } from '../lib/format';
 import type { QueueTab } from '../router';
@@ -269,5 +271,19 @@ export function ConsumerStateBadge({ c, now }: { c: QueueConsumer; now: number }
     <Badge tone={st.tone} title={finding?.detail ?? st.title}>
       {label}
     </Badge>
+  );
+}
+
+/**
+ * While a page's read waits because the server answered "busy" (it reads as many large NATS snapshots as it may at
+ * once, docs/security-model.md): says so, plainly, instead of an error. The read is tried again on its own.
+ */
+export function BusyNote() {
+  const busy = useSyncExternalStore(serverBusy.subscribe, serverBusy.get);
+  if (!busy) return null;
+  return (
+    <div className="note warn" role="status">
+      Olympos is busy reading other large NATS snapshots. Retrying in a few seconds…
+    </div>
   );
 }

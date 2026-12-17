@@ -41,7 +41,9 @@ never connects to NATS as a client, holds no NATS credential and never shows mes
 - After each collection, deterministic **rules** look at what was stored and say what needs attention; some raise
   **alerts**, sent through *Settings › Notifications* with a resolved message each.
 - Every Queues page shows what the collector stored. Opening a page or pressing **Refresh** asks NATS nothing;
-  only *Who receives a subject?* does, on demand.
+  only *Who receives a subject?* does, on demand. A server reads at most 3 stored snapshots at once for the pages;
+  when it is busy reading large ones, a page says *Olympos is busy reading other large NATS snapshots* and tries
+  again on its own.
 
 ## Turn it on for a NATS cluster
 
@@ -212,7 +214,8 @@ and numbers; the screens show a finding once its condition has held for its time
 
 The times and thresholds are the alerts' (below): the defaults, or the cluster's override. What a collection cannot
 judge keeps its finding: when no server answered, only *server down* and *collection failed* are judged again; a
-consumer or stream missing from a degraded cluster, or read from a follower, keeps its finding. While the agent is
+consumer or stream missing from a degraded cluster or from a *Partly collected* snapshot, or read from a follower,
+keeps its finding, so a cut never resolves its alert. While the agent is
 offline nothing is judged (*Settings › Clusters & agents* and `agent.offline` say so).
 
 ## Alerts

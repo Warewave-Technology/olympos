@@ -379,9 +379,12 @@ left out (the first ones by account and name are kept), not sampled and not diag
 |---|---|
 | Answers read from one pod in one collection (every read but `/varz` and `/healthz`) | 64 MiB |
 | Answers read in one collection | 256 MiB |
-| What one collection holds once decoded (its structs, lists and strings) | 128 MiB |
+| What one collection holds once decoded (its structs, lists and strings) | 112 MiB |
 | The snapshot one collection stores, as JSON (`queue_snapshots.data` and `clients` together) | 32 MiB |
 | What all the collections under way on one server hold together: the decoded answers, then each snapshot until it is stored | 256 MiB |
+| Of those 256 MiB, what each collection under way may always hold, whatever the others hold | 16 MiB (256 MiB ÷ 2 ÷ 8 collections) |
+| What the collections share beyond their 16 MiB, first come, first served | 128 MiB; so one collection alone holds at most 144 MiB: 112 MiB decoded and its 32 MiB snapshot |
+| Requests that read stored snapshots at once on one server (the overview and a cluster's pages) | 3; a request waits at most 5 s for one, then gets 503 with `Retry-After: 2`, and the web UI says *busy* and tries again. A request holds its slot until its answer is written, at most 30 s |
 | Streams and consumers decoded per collection, every server's copies included | 5 × `maxStreams` and 5 × `maxConsumers` (NATS keeps at most 5 replicas) |
 | Elements of any other list in an answer (routes, gateways, peers, subjects, subscriptions, closed connections) | a fixed number each, from 8 to 4,096; the rest are skipped, not decoded |
 | Text kept per list in a stream's, consumer's or server's details (subjects, sources, filter subjects, route peers, gateways) | 8 KiB |
@@ -398,14 +401,38 @@ anything at all. Measured with the hostile answers of the review and of its fix 
 |---|---|---|
 | One `/jsz` of 163,454 streams | +17 MiB | 5,000 streams |
 | One `/jsz` of 163,453 push consumers on one subject, and 32 connections named with 255 `<` | +36 MiB (was +2,940 MiB to encode) | 9 MiB; 10,000 client names |
-| 40 accounts of 8 MiB of streams with subjects and names of `>`, `<` and `&`, from 3 pods, into PostgreSQL | +156 MiB (was +1,951 MiB) | 21 MiB (was 63 MiB) |
-| The same with lists that fill their 8 KiB | +96 MiB | 31 MiB: the 32 MiB bound cut it |
+| 40 accounts of 8 MiB of streams with subjects and names of `>`, `<` and `&`, from 3 pods, into PostgreSQL | +123 MiB (was +1,951 MiB) | 19 MiB (was 63 MiB) |
+| The same with lists that fill their 8 KiB | +127 MiB | 31 MiB: the 32 MiB bound cut it |
 | 20,000 push consumers on one subject and 5,120 connections subscribed 64 times to it | +46 MiB, 0.15 s (was 31.5 s of CPU) | 5,120 connections |
 | Eight collections of 40 accounts of 8 MiB at once | about +180 MiB together | 5,000 streams each |
+| Three collections that stall while holding all they may, and an honest cluster of 3,000 streams collected meanwhile | the three hold 173 MiB (was 255 MiB) | the honest cluster keeps all 3,000 streams (was 0) |
 
-A page that reads a cluster's snapshot at the 32 MiB bound grows the heap by about 70 MiB while it runs; the
-overview, which reads a summary of each cluster one at a time, by about 65 MiB. A NATS cluster near the limits
-with three replicas, or with long subjects, can reach the byte bounds before the limits; the finding says which.
+An honest NATS cluster of 3,000 streams with three replicas holds about 13 MiB while it is collected, so it fits in
+its 16 MiB whatever other clusters do; one at the default limits (5,000 streams, 20,000 consumers) holds about
+47 MiB, and takes the rest from the shared 128 MiB. A NATS cluster near the limits with three replicas, or with
+long subjects, can reach the byte bounds before the limits; the finding says which.
+
+**What reading a snapshot may cost.** Each page reads only what it shows of the stored snapshot: PostgreSQL sends
+only the parts the page needs (`data->'readers'`, for example), and the server decodes from them only the fields
+the page shows (the streams page leaves out each stream's sources, the subjects page everything but subjects).
+The alerts pages read no snapshot. At most 3 requests read snapshots at once on one server. Measured on a
+cluster whose row is at the 32 MiB bound (1,896 streams; `TestParallelPageReadsAtTheBound`, heap growth at
+`GOGC=10`):
+
+| Page | One request, before | 16 at once, before | 16 at once, now |
+|---|---|---|---|
+| The overview | +64 MiB | +1,004 MiB | +171 MiB |
+| A cluster | +59 MiB | +878 MiB | +137 MiB |
+| Streams | +96 MiB | +885 MiB | +159 MiB |
+| A stream | +85 MiB | +794 MiB | +217 MiB |
+| Consumers | +65 MiB | +803 MiB | +1 MiB |
+| Accounts | +77 MiB | +832 MiB | +161 MiB |
+| Connections | +71 MiB | +737 MiB | +1 MiB |
+| Subjects | +159 MiB | +1,307 MiB | +188 MiB; 64 at once +241 MiB, 3 of them answered 503 |
+| Alerts | +98 MiB | +1,430 MiB | +1 MiB |
+
+One request now grows the heap by at most about 85 MiB (the subjects page). Whatever the number of requests, the
+pages that read snapshots add at most about 250 MiB to the 256 MiB the collections hold.
 
 **Database size.** Almost all of it is consumer samples: about **0.37 MiB per consumer per day** at `30s`
 (about 135 bytes per sample, index included), half that at `1m`. Measured with
@@ -562,6 +589,8 @@ YAML errors appear as `parse <file>: ...`. Errors the server reports only at sta
 | `trivyCache.persistent` | `true` | PVC `<release>-trivy-cache` at `/var/cache/trivy`. When `false`, an `emptyDir` with `sizeLimit` = `size`. |
 | `trivyCache.size` / `storageClass` | `10Gi` / `""` | |
 | `resources` | requests `200m`/`256Mi`, limit `1Gi` memory | Server container. |
+| `goMemLimitPercent` | `80` | Sets the server's `GOMEMLIMIT` to this percentage of `resources.limits.memory` (`819MiB` of `1Gi`): the Go runtime collects garbage harder as the heap nears it, so that the heap stays under the memory limit instead of growing to about twice what is live (`GOGC=100`). Nothing is set when there is no memory limit, or when it is `0`. |
+| `goMemLimit` | `""` | Sets `GOMEMLIMIT` outright (for example `800MiB`), in place of `goMemLimitPercent`. A `GOMEMLIMIT` in `extraEnv` comes later and wins. |
 | `nodeSelector` / `tolerations` / `affinity` | `{}` / `[]` / `{}` | Server pod. |
 | `podAnnotations` | `{}` | Server pod. |
 | `terminationGracePeriodSeconds` | `60` | Server pod. A stop takes up to about 45 seconds (HTTP shutdown, the workers, the runner streams, the gateway); Kubernetes' own default of 30 would kill it first. Do not lower it below 50. |
@@ -724,7 +753,9 @@ variables that the chart renders; the chart has no `extraEnv`.
 | `PATH` | Used to find `kubescape`, `polaris`, `trivy` (when not absolute paths) and the fallback `pg_dump`. |
 
 Child processes (trivy, kubescape, polaris) see only the variables above, never the full server
-environment. Typst (report PDFs) sees none of them. `OLYMPOS_TEST_PG_DSN`, `OLYMPOS_REQUIRE_DB` and `OLYMPOS_REQUIRE_DOCKER` are for the test suite
+environment. `GOMEMLIMIT`, read by the Go runtime, is the server's soft memory limit: the Helm chart sets it to
+80 % of the container's memory limit (`goMemLimitPercent`); on systemd, set it in `/etc/olympos/environment` to
+about 80 % of the memory the server may use. Typst (report PDFs) sees none of them. `OLYMPOS_TEST_PG_DSN`, `OLYMPOS_REQUIRE_DB` and `OLYMPOS_REQUIRE_DOCKER` are for the test suite
 only.
 
 ### Agent

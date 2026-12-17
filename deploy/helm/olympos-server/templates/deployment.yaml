@@ -52,6 +52,11 @@ spec:
         - {name: HOME, value: /tmp}
         # So that `kubectl exec deploy/<release> -- /olympos-server user …` finds the config.
         - {name: OLYMPOS_CONFIG, value: /etc/olympos/config/config.yaml}
+        {{- with include "olympos-server.goMemLimit" . }}
+        # The Go runtime collects garbage harder as the heap nears this, so
+        # that it stays under the memory limit (goMemLimit in values.yaml).
+        - {name: GOMEMLIMIT, value: {{ . | quote }}}
+        {{- end }}
         {{- with .Values.extraEnv }}{{ toYaml . | nindent 8 }}{{ end }}
         ports:
         - {name: http, containerPort: 8080}

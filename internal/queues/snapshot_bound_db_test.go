@@ -118,8 +118,8 @@ func TestHostileSnapshotIntoPostgres(t *testing.T) {
 		subLen, srcLen int
 		note           string
 	}{
-		{"escaped", "<", 512, 255, "memory: more than 128 MiB decoded"},
-		{"plain", "a", 512, 255, "memory: more than 128 MiB decoded"},
+		{"escaped", "<", 512, 255, "memory: more than 112 MiB decoded"},
+		{"plain", "a", 512, 255, "memory: more than 112 MiB decoded"},
 		// Lists of 8 KiB, the most details kept: the snapshot is cut at
 		// 32 MiB.
 		{"full", "a", 128, 128, "snapshot: more than 32 MiB as JSON"},
