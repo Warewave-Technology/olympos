@@ -41,7 +41,9 @@ func newReadEnv(t *testing.T) *readEnv {
 // says.
 func newReadEnvWith(t *testing.T, pods map[string]http.Handler) *readEnv {
 	t.Helper()
-	r := &readEnv{g: &fakeGateway{pods: pods}, now: time.Now().UTC()}
+	// At the golden cluster's time, so that its streams' ages read the
+	// same on any day.
+	r := &readEnv{g: &fakeGateway{pods: pods}, now: goldenNow}
 	r.e = apitest.New(t, apitest.Options{Modules: func(e *apitest.Env) []server.Module {
 		r.col = newCollector(e.DB, r.g, quiet(), func() time.Time { return r.now })
 		providers := map[string]queues.QueueProvider{nats.Broker: &nats.Provider{}}

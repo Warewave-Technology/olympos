@@ -300,6 +300,12 @@ func (c *Collector) collect(ctx context.Context, t target) error {
 		cctx, cancel := context.WithTimeout(ctx, CollectTimeout)
 		s, err := p.Collect(cctx, t.Target, newTunnelMonitor(c.Gateway, t.ClusterID, t.QueueID, c.clusterTunnels(t.ClusterID)))
 		cancel()
+		if s != nil {
+			// What the snapshot holds is given back once it is stored and
+			// the diagnoses have read it, or at once when it is not
+			// stored (findings 1, 10 and 15).
+			defer s.Held.Release()
+		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -309,9 +315,6 @@ func (c *Collector) collect(ctx context.Context, t target) error {
 		case err != nil:
 			o.FailKind, o.Err = FailError, err.Error()
 		default:
-			// What the snapshot holds is given back once it is stored and
-			// the diagnoses have read it (findings 1 and 10).
-			defer s.Held.Release()
 			s.CollectedAt = start
 			c.Limits.Apply(s)
 			o.Snapshot = s

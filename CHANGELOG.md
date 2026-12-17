@@ -20,8 +20,9 @@ resolved messages. Every data page also gets a refresh control
 v0.9.0-rc.1, and the resolution of its nine findings, are in [docs/security-review-v0.9.md](docs/security-review-v0.9.md);
 v0.9.0-rc.2 carried the fixes. An independent check of those fixes found that the snapshot built after decoding
 was still unbounded, and the merge of connections quadratic (its appendix, *Verification of the fixes*, is in the
-same document); v0.9.0-rc.3 carries those fixes too and is the release candidate tested in the lab before the
-final tag.
+same document); v0.9.0-rc.3 carried those fixes. A third check found that reading the bounded snapshots was not
+bounded, and that hostile collections could take the whole server budget from other clusters; v0.9.0-rc.4
+carries those fixes too and is the release candidate tested in the lab before the final tag.
 
 ### Added
 - A refresh control in the header of every data page (`docs/design/ui-refresh.md`, #244): *updated 12 s ago*,
@@ -116,6 +117,26 @@ final tag.
   - **Matching connections to push consumers is linear** (Medium): one pod could keep a core busy for about a
     minute per collection, beyond the 90 s timeout, within the default limits. The same case now takes 0.15 s,
     and the collection's timeout stops the matching.
+- Queues, the fixes of the third check (findings 13 to 15), in v0.9.0-rc.4:
+  - **Reading snapshots is bounded** (High). Each page decoded the whole stored snapshot, and nothing bounded how
+    many did so at once: at the 32 MiB bound, 16 page loads at once by one viewer grew the server's heap by 737 to
+    1,430 MiB, over the chart's 1 GiB memory limit. At most 3 requests now read stored snapshots at once on a
+    server; one that waits more than 5 s gets 503 with `Retry-After`, and the page says *Olympos is busy reading
+    other large NATS snapshots* and tries again on its own. Each page reads only what it shows: PostgreSQL sends
+    only the parts of the snapshot it needs, the server decodes only the fields it shows, and long lists are
+    written one item at a time; the alerts pages read no snapshot. The same 16 loads now grow the heap by 1 to
+    217 MiB, and one load by at most about 85 MiB (was 160 MiB). The server's Helm chart sets `GOMEMLIMIT` to
+    80 % of the memory limit (`goMemLimitPercent`, or `goMemLimit`), so the heap stays under it instead of
+    growing to about twice what is live.
+  - **The server's budget is shared fairly** (Medium). The 256 MiB the collections under way may hold together
+    were first come, first served: three hostile collections that stalled while holding 255 MiB left another
+    cluster's collection with 0 streams, and that cut resolved its alerts, which opened again at the next full
+    collection. Each collection may now always hold 16 MiB whatever the others hold, and they share the other
+    128 MiB; one holds at most 112 MiB decoded (was 128 MiB) and its 32 MiB snapshot. In the same case the three
+    hold 173 MiB and an honest cluster of 3,000 streams is collected whole. A stream or consumer missing from a
+    snapshot that left something out keeps its findings, so a cut resolves no alert.
+  - A snapshot's share of the server's budget is given back as soon as its collection ends, also when the
+    collection's context ends before it is stored (Info).
 
 ### Upgrade notes
 - Migrations 00048 to 00050 add the Queues tables. The 14-day samples (`queue_server_samples`,
@@ -131,6 +152,9 @@ final tag.
   restrict ingress, allow the agent's namespace to the monitoring port only (`docs/install.md`).
 - No `queue.*` event is routed after the upgrade. An operator picks the channels in *Settings › Queues*; that
   routes each alert and its `_resolved` message.
+- The server's Helm chart now sets `GOMEMLIMIT` to 80 % of `resources.limits.memory`. Set `goMemLimitPercent: 0`
+  to leave it out, or `goMemLimit` to choose it; on systemd, set `GOMEMLIMIT` in `/etc/olympos/environment`
+  (`docs/configuration.md`).
 - Pages no longer re-read their data every 30 s on their own. Users who relied on that pick an **Auto** interval
   in the refresh control; the choice is kept per page in the browser.
 

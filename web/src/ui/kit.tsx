@@ -116,6 +116,20 @@ function hintFor(e: unknown): string {
 
 export function ErrorState({ what, error, onRetry }: { what: string; error: unknown; onRetry?: () => void }) {
   if (error instanceof ApiError && error.status === 403) return <ForbiddenState what={what} />;
+  if (error instanceof ApiError && error.isBusy) {
+    // Nothing failed: the server asked to come back later, and the page tried again for a while.
+    return (
+      <div className="state" role="status">
+        <div className="state-title">Olympos is busy</div>
+        <div className="state-body">{sentence(errorMessage(error))} It loads {what} as soon as it can.</div>
+        {onRetry && (
+          <button type="button" className="btn sm" onClick={onRetry}>
+            Retry
+          </button>
+        )}
+      </div>
+    );
+  }
   return (
     <div className="state error" role="alert">
       <div className="state-title">Could not load {what}</div>

@@ -139,7 +139,22 @@ func (a *API) retention(ctx context.Context) (sample, hourly time.Duration) {
 }
 
 func (a *API) history(w http.ResponseWriter, r *http.Request) {
-	l, ok := a.one(w, r, false)
+	// The servers, and of each consumer what its ack pending is held to.
+	var readers []struct {
+		Reader
+		Clients skip `json:"clients"`
+		Details skip `json:"details"`
+	}
+	l, ok := a.one(w, r, read{keys: []string{partNodes, partReaders}, decode: func(l *loaded, data []byte) error {
+		if err := parts(data, nil, &l.Snap.Nodes, nil, &readers, nil); err != nil {
+			return err
+		}
+		for _, x := range readers {
+			l.Snap.Readers = append(l.Snap.Readers, x.Reader)
+		}
+		readers = nil
+		return nil
+	}})
 	if !ok {
 		return
 	}

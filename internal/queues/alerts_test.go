@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Warewave-Technology/olympos/internal/queues"
+	"github.com/Warewave-Technology/olympos/internal/queues/nats"
 	"github.com/Warewave-Technology/olympos/internal/store"
 )
 
@@ -168,6 +169,73 @@ func TestAlertStuckOnAcks(t *testing.T) {
 	}
 	if n := len(outbox(t, db, "queue.consumer_stuck")); n != 2 {
 		t.Fatalf("%d messages", n)
+	}
+}
+
+// cutProvider is the NATS provider whose snapshots leave out the consumer
+// cut names, as a collection cut by the memory the collections under way
+// share does.
+type cutProvider struct {
+	queues.QueueProvider
+	cut *string
+}
+
+func (p cutProvider) Collect(ctx context.Context, t queues.Target, m queues.Monitor) (*queues.Snapshot, error) {
+	s, err := p.QueueProvider.Collect(ctx, t, m)
+	if err != nil || *p.cut == "" {
+		return s, err
+	}
+	kept := s.Readers[:0]
+	for _, r := range s.Readers {
+		if r.Name != *p.cut {
+			kept = append(kept, r)
+		}
+	}
+	s.Readers = kept
+	s.Note("memory: this collection held its 16 MiB and the collections under way on this server the other 128 MiB they share; kept 3 of 4 consumers")
+	return s, nil
+}
+
+// TestAlertNotResolvedByACut: a collection cut by a bound leaves the stuck
+// consumer out of its snapshot. Before, the healthy cluster's missing
+// consumer counted as judged: its alert resolved with a Resolved message
+// and opened again at the next full collection (docs/security-review-v0.9.md
+// finding 14). It now stays open, and nothing is sent.
+func TestAlertNotResolvedByACut(t *testing.T) {
+	db, _, qc := setup(t)
+	ctx := context.Background()
+	g := &fakeGateway{pods: goldenPods(t, "nats-2.11-cluster", "n1", "n2", "n3")}
+	now := goldenNow
+	c := alertCollector(db, g, &now)
+	cut := ""
+	c.Providers[nats.Broker] = cutProvider{c.Providers[nats.Broker], &cut}
+	firing := func() int {
+		return count(t, db, `SELECT count(*) FROM queue_alerts WHERE queue_cluster_id = $1 AND alert = 'consumer_stuck' AND state = 'firing'
+			AND key = 'APP/ORDERS/audit'`, qc)
+	}
+	collect := func() {
+		t.Helper()
+		if err := c.CollectNow(ctx); err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(30 * time.Second)
+	}
+	for range 11 {
+		collect()
+	}
+	if firing() != 1 {
+		t.Fatal("the alert did not open")
+	}
+	cut = "audit"
+	collect()
+	if firing() != 1 || count(t, db, `SELECT count(*) FROM queue_findings WHERE rule = 'consumer_stuck' AND active`) != 1 ||
+		count(t, db, `SELECT count(*) FROM queue_findings WHERE rule = 'collection_truncated'`) != 1 {
+		t.Fatal("the cut resolved the alert or its finding")
+	}
+	cut = ""
+	collect()
+	if got := types(outbox(t, db, "queue.consumer_stuck")); len(got) != 1 || got[0] != "queue.consumer_stuck" {
+		t.Fatalf("events %v", got)
 	}
 }
 

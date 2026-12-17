@@ -2311,6 +2311,7 @@ paths:
       responses:
         "200": {description: NATS clusters, content: {application/json: {schema: {$ref: "#/components/schemas/QueueClusterList"}}}}
         "422": {description: Invalid filter, content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
+        "503": {description: "Busy: the server reads as many stored snapshots as it may at once (3) and none freed up within 5 s; try again after Retry-After (seconds)", headers: {Retry-After: {schema: {type: integer}}}}
   /queues/clusters/{id}:
     parameters: [{$ref: "#/components/parameters/id"}]
     get:
@@ -2319,6 +2320,7 @@ paths:
       responses:
         "200": {description: NATS cluster, content: {application/json: {schema: {$ref: "#/components/schemas/QueueCluster"}}}}
         "404": {description: "Not found, gone, or its cluster is outside the caller's scope"}
+        "503": {description: "Busy: the server reads as many stored snapshots as it may at once (3) and none freed up within 5 s; try again after Retry-After (seconds)", headers: {Retry-After: {schema: {type: integer}}}}
   /queues/clusters/{id}/streams:
     parameters: [{$ref: "#/components/parameters/id"}]
     get:
@@ -2341,6 +2343,7 @@ paths:
                   collected_at: {type: [string, "null"], format: date-time}
         "404": {description: Not found, or outside the caller's scope}
         "422": {description: Invalid filter, content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
+        "503": {description: "Busy: the server reads as many stored snapshots as it may at once (3) and none freed up within 5 s; try again after Retry-After (seconds)", headers: {Retry-After: {schema: {type: integer}}}}
   /queues/clusters/{id}/stream:
     parameters: [{$ref: "#/components/parameters/id"}]
     get:
@@ -2352,6 +2355,7 @@ paths:
       responses:
         "200": {description: Stream, content: {application/json: {schema: {$ref: "#/components/schemas/QueueStreamDetail"}}}}
         "404": {description: No such stream, or outside the caller's scope}
+        "503": {description: "Busy: the server reads as many stored snapshots as it may at once (3) and none freed up within 5 s; try again after Retry-After (seconds)", headers: {Retry-After: {schema: {type: integer}}}}
   /queues/clusters/{id}/consumers:
     parameters: [{$ref: "#/components/parameters/id"}]
     get:
@@ -2375,6 +2379,7 @@ paths:
                   collected_at: {type: [string, "null"], format: date-time}
         "404": {description: Not found, or outside the caller's scope}
         "422": {description: Invalid filter, content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
+        "503": {description: "Busy: the server reads as many stored snapshots as it may at once (3) and none freed up within 5 s; try again after Retry-After (seconds)", headers: {Retry-After: {schema: {type: integer}}}}
   /queues/clusters/{id}/connections:
     parameters: [{$ref: "#/components/parameters/id"}]
     get:
@@ -2396,6 +2401,7 @@ paths:
         "200": {description: Connections, content: {application/json: {schema: {$ref: "#/components/schemas/QueueConnectionPage"}}}}
         "404": {description: Not found, or outside the caller's scope}
         "422": {description: Invalid filter, content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
+        "503": {description: "Busy: the server reads as many stored snapshots as it may at once (3) and none freed up within 5 s; try again after Retry-After (seconds)", headers: {Retry-After: {schema: {type: integer}}}}
   /queues/clusters/{id}/accounts:
     parameters: [{$ref: "#/components/parameters/id"}]
     get:
@@ -2412,6 +2418,7 @@ paths:
                   items: {type: array, items: {$ref: "#/components/schemas/QueueAccount"}}
                   collected_at: {type: [string, "null"], format: date-time}
         "404": {description: Not found, or outside the caller's scope}
+        "503": {description: "Busy: the server reads as many stored snapshots as it may at once (3) and none freed up within 5 s; try again after Retry-After (seconds)", headers: {Retry-After: {schema: {type: integer}}}}
   /queues/clusters/{id}/subjects:
     parameters: [{$ref: "#/components/parameters/id"}]
     get:
@@ -2437,6 +2444,7 @@ paths:
                   per_connection: {type: integer, description: Subscriptions kept per connection}
         "404": {description: Not found, or outside the caller's scope}
         "422": {description: Invalid filter, content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
+        "503": {description: "Busy: the server reads as many stored snapshots as it may at once (3) and none freed up within 5 s; try again after Retry-After (seconds)", headers: {Retry-After: {schema: {type: integer}}}}
   /queues/clusters/{id}/history:
     parameters: [{$ref: "#/components/parameters/id"}]
     get:
@@ -2457,6 +2465,7 @@ paths:
         "200": {description: Series, content: {application/json: {schema: {$ref: "#/components/schemas/QueueHistory"}}}}
         "404": {description: "No such server, stream or consumer, or outside the caller's scope"}
         "422": {description: "Invalid kind or range (from after to, or older than the hourly retention)", content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
+        "503": {description: "Busy: the server reads as many stored snapshots as it may at once (3) and none freed up within 5 s; try again after Retry-After (seconds)", headers: {Retry-After: {schema: {type: integer}}}}
   /queues/clusters/{id}/alerts:
     parameters: [{$ref: "#/components/parameters/id"}]
     get:
@@ -2602,6 +2611,7 @@ paths:
           description: More than 10 lookups in a minute; Retry-After is the seconds until the next one is allowed
           headers: {Retry-After: {schema: {type: integer}}}
         "502": {description: No NATS server answered}
+        "503": {description: "Busy: the server reads as many stored snapshots as it may at once (3) and none freed up within 5 s; try again after Retry-After (seconds)", headers: {Retry-After: {schema: {type: integer}}}}
 
 components:
   parameters:

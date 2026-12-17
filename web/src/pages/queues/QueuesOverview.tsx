@@ -10,7 +10,7 @@ import { QUEUE_HEALTHS, queuesRoute } from '../../router';
 import { DataTable, type Column } from '../../ui/DataTable';
 import { EnvBadge } from '../../ui/EnvBadge';
 import { EmptyState, ErrorState, Loading } from '../../ui/kit';
-import { AttentionBadges, count, collectionProblem, healthLabel, placeText, QueueHealthBadge, rate, UsageBar } from '../../ui/queues';
+import { AttentionBadges, BusyNote, count, collectionProblem, healthLabel, placeText, QueueHealthBadge, rate, UsageBar } from '../../ui/queues';
 import type { RefreshKeys } from '../../ui/RefreshControl';
 import { Select } from '../../ui/Select';
 import { PageHead } from '../../ui/status';
@@ -129,6 +129,7 @@ export function QueuesOverviewPage() {
     <>
       <PageHead title="Queues" sub="Read-only view of message brokers in your clusters, through the agent. No credentials, no message contents." refresh={{ queryKeys: QUEUES_REFRESH_KEYS, pageId: 'queues', autoDefault: QUEUES_AUTO }} />
       <BrokerTabs nats={items?.length} />
+      <BusyNote />
       {q.isPending ? (
         <Loading label="Loading NATS clusters…" />
       ) : q.isError && !q.data ? (
