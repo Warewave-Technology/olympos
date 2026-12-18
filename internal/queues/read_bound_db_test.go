@@ -9,13 +9,12 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
-	"github.com/Warewave-Technology/olympos/internal/apitest"
 	"github.com/Warewave-Technology/olympos/internal/queues"
 )
 
@@ -122,42 +121,96 @@ func TestParallelPageReadsAtTheBound(t *testing.T) {
 	}
 }
 
-// stalledConn writes its requests and never reads the answers.
-type stalledConn struct {
+// stallingListener's connections stand for clients that never read their
+// answers, whatever the kernel's socket buffers would take: after the first
+// 64 KiB, a write blocks until the connection's write deadline passes
+// (os.ErrDeadlineExceeded, as a socket's would) or the connection closes.
+type stallingListener struct {
+	net.Listener
+	mu    sync.Mutex
+	conns []*stallingConn
+}
+
+func (l *stallingListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	sc := &stallingConn{Conn: c, closed: make(chan struct{}), changed: make(chan struct{}, 1)}
+	l.mu.Lock()
+	l.conns = append(l.conns, sc)
+	l.mu.Unlock()
+	return sc, nil
+}
+
+// closeAll closes the connections, which unblocks their writes (the
+// client hangs up).
+func (l *stallingListener) closeAll() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, c := range l.conns {
+		_ = c.Close()
+	}
+}
+
+type stallingConn struct {
 	net.Conn
-	stop chan struct{}
+	mu       sync.Mutex
+	written  int
+	deadline time.Time
+	closed   chan struct{}
+	once     sync.Once
+	changed  chan struct{}
 }
 
-func (c *stalledConn) Read([]byte) (int, error) {
-	<-c.stop
-	return 0, net.ErrClosed
+func (c *stallingConn) SetWriteDeadline(t time.Time) error {
+	c.mu.Lock()
+	c.deadline = t
+	c.mu.Unlock()
+	select {
+	case c.changed <- struct{}{}:
+	default:
+	}
+	return c.Conn.SetWriteDeadline(t)
 }
 
-// stalledClient is an HTTP client, signed in as v, whose connections never
-// read their answers (a receive buffer of 1 KiB), until stop is closed.
-func stalledClient(v *apitest.Client, stop chan struct{}) (*http.Client, func()) {
-	var conns []net.Conn
-	var mu sync.Mutex
-	c := &http.Client{Jar: v.HTTP.Jar, Transport: &http.Transport{DisableKeepAlives: true,
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			d := net.Dialer{Control: func(_, _ string, rc syscall.RawConn) error {
-				return rc.Control(func(fd uintptr) { _ = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF, 1024) })
-			}}
-			c, err := d.DialContext(ctx, network, addr)
-			if err != nil {
-				return nil, err
+func (c *stallingConn) SetDeadline(t time.Time) error {
+	_ = c.SetWriteDeadline(t)
+	return c.Conn.SetDeadline(t)
+}
+
+func (c *stallingConn) Close() error {
+	c.once.Do(func() { close(c.closed) })
+	return c.Conn.Close()
+}
+
+func (c *stallingConn) Write(b []byte) (int, error) {
+	c.mu.Lock()
+	c.written += len(b)
+	stall := c.written > 64<<10
+	c.mu.Unlock()
+	if !stall {
+		return c.Conn.Write(b)
+	}
+	for {
+		c.mu.Lock()
+		d := c.deadline
+		c.mu.Unlock()
+		var expired <-chan time.Time
+		if !d.IsZero() {
+			if time.Until(d) <= 0 {
+				return 0, os.ErrDeadlineExceeded
 			}
-			mu.Lock()
-			conns = append(conns, c)
-			mu.Unlock()
-			return &stalledConn{Conn: c, stop: stop}, nil
-		}}}
-	return c, func() {
-		close(stop)
-		mu.Lock()
-		defer mu.Unlock()
-		for _, c := range conns {
-			_ = c.Close()
+			tm := time.NewTimer(time.Until(d))
+			defer tm.Stop()
+			expired = tm.C
+		}
+		select {
+		case <-expired:
+			return 0, os.ErrDeadlineExceeded
+		case <-c.closed:
+			return 0, net.ErrClosed
+		case <-c.changed:
 		}
 	}
 }
@@ -199,20 +252,17 @@ func TestStalledLookupsFreeTheirSlots(t *testing.T) {
 	}
 	viewer := r.e.Login(r.e.Principal("viewer", "Member", "viewer@env=prod"))
 	other := r.e.Login(r.e.Principal("viewer2", "Member", "viewer@env=prod"))
-	// The same API on a server whose connections have a 4 KiB send buffer:
-	// the kernel's buffers, which Linux grows to megabytes, must not take
-	// the whole answer, or nothing would stall.
+	// The lookups go to the same API on a server whose connections stall
+	// once 64 KiB are written (stallingListener); the probe to the usual
+	// one. The answers are about 2 MiB.
 	srv := httptest.NewUnstartedServer(r.e.Srv.Config.Handler)
-	srv.Config.ConnContext = func(ctx context.Context, c net.Conn) context.Context {
-		if tc, ok := c.(*net.TCPConn); ok {
-			_ = tc.SetWriteBuffer(4096)
-		}
-		return ctx
-	}
+	ln := &stallingListener{Listener: srv.Listener}
+	srv.Listener = ln
 	srv.Start()
 	defer srv.Close()
+	defer ln.closeAll() // first: a write still blocked would keep Close waiting
 	get := func() int {
-		resp, err := other.HTTP.Get(srv.URL + r.path("/streams"))
+		resp, err := other.HTTP.Get(r.e.Srv.URL + r.path("/streams"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -220,8 +270,7 @@ func TestStalledLookupsFreeTheirSlots(t *testing.T) {
 		_, _ = io.Copy(io.Discard, resp.Body)
 		return resp.StatusCode
 	}
-	stalled, closeAll := stalledClient(viewer, make(chan struct{}))
-	defer closeAll()
+	stalled := &http.Client{Jar: viewer.HTTP.Jar, Transport: &http.Transport{DisableKeepAlives: true}}
 	start := time.Now()
 	for range queues.MaxSnapshotReads {
 		go func() {
