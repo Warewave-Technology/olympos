@@ -102,9 +102,10 @@ func (l *loaded) summarize(now time.Time) {
 	}
 }
 
-// overviewSnapshot is the part of queue_snapshots.data the overview reads:
-// of each stream its numbers and first time, of each consumer its name and
-// backlog. The rest of the row is skipped, not copied.
+// overviewSnapshot is what the overview reads of a stored snapshot's
+// cluster, nodes, destinations and readers columns: of each stream its
+// numbers and first time, of each consumer its name and backlog. The rest
+// of each column is skipped, not copied.
 type overviewSnapshot struct {
 	Cluster      Cluster `json:"cluster"`
 	Nodes        []Node  `json:"nodes"`

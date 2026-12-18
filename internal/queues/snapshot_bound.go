@@ -16,9 +16,10 @@ import (
 // it can still be many times larger once encoded: a push consumer names up
 // to 32 clients, each repeating a connection's name, and encoding/json by
 // default writes <, > and & as six bytes each. So:
-//   - a snapshot is measured as the JSON it is stored as (queue_snapshots
-//     data and clients together) and kept within MaxSnapshotBytes; what is
-//     over is left out, and Snapshot.Truncated says so;
+//   - a snapshot is measured as the JSON it is stored as (its parts and its
+//     connections, each a json column of queue_snapshots, together) and
+//     kept within MaxSnapshotBytes; what is over is left out, and
+//     Snapshot.Truncated says so;
 //   - it is encoded without HTML escaping (Marshal), so that a character
 //     costs at most two bytes: \" and \\ (control characters are removed
 //     before; U+2028 and U+2029 are written as six bytes for three);
@@ -26,16 +27,17 @@ import (
 //     from, against MaxServerHeldBytes until the collector has stored it.
 
 // MaxSnapshotBytes bounds one stored snapshot as JSON: the cluster, its
-// servers, streams, consumers and slow clients (queue_snapshots.data) and
-// its connections (queue_snapshots.clients) together.
+// servers, streams, consumers and slow clients and its connections (the
+// json columns cluster, nodes, destinations, readers, slow_clients and
+// clients of queue_snapshots) together.
 const MaxSnapshotBytes = 32 << 20
 
 // Marshal encodes v as JSON without escaping <, > and & (and without the
 // trailing newline of an Encoder). Snapshots are stored with it: the
 // escaping would multiply the size of text read from a monitoring answer
-// by six, and it protects nothing there. PostgreSQL stores jsonb without
-// the escapes anyway, and every API answer is written as
+// by six, and it protects nothing there: every API answer is written as
 // application/json with nosniff and read by fetch, never inlined in HTML.
+// PostgreSQL stores the snapshot's json columns as written.
 func Marshal(v any) ([]byte, error) {
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)

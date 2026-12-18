@@ -24,7 +24,7 @@ import (
 // TestParallelPageReadsAtTheBound fills the 32 MiB row with streams only,
 // so its consumers, connections and subjects pages read almost nothing.
 // These fill the row, within what the collector keeps (32 MiB of JSON for
-// queue_snapshots.data and clients together), with consumers, or with
+// the snapshot's parts and connections together), with consumers, or with
 // connections and their subscriptions, at the default limits and at their
 // ceilings, and bound what one request, and three at once (the server's
 // queues.MaxSnapshotReads), grow the heap by. Before the fix, measured the
