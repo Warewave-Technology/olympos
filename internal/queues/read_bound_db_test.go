@@ -220,12 +220,13 @@ func (c *stallingConn) Write(b []byte) (int, error) {
 // client that sent queues.MaxSnapshotReads lookups and never read the
 // answers kept every slot for as long as it kept its connections open, and
 // every page that reads a snapshot answered 503 for everyone meanwhile.
-// The answer must now be written within queues.SnapshotWriteTimeout (3 s
-// here), as the pages' must, and the slots are freed then.
+// The answer must now be written within queues.SnapshotWriteTimeout (10 s
+// here, so that with the race detector a lookup still has time to write
+// before it), as the pages' must, and the slots are freed then.
 func TestStalledLookupsFreeTheirSlots(t *testing.T) {
 	// A request waits 2 s for a slot: a lookup that finds one taken by
 	// this test's own probe still gets it.
-	defer queues.SetSlotTimes(2*time.Second, 3*time.Second)()
+	defer queues.SetSlotTimes(2*time.Second, 10*time.Second)()
 	r := newReadEnv(t)
 	// Each pod answers /subsz with 1,024 subscriptions of 512-byte
 	// subjects: the lookup's answer is about 2 MiB, far more than the
@@ -272,15 +273,25 @@ func TestStalledLookupsFreeTheirSlots(t *testing.T) {
 	}
 	stalled := &http.Client{Jar: viewer.HTTP.Jar, Transport: &http.Transport{DisableKeepAlives: true}}
 	start := time.Now()
+	// What the lookups got: 200 once their headers are written (their
+	// bodies then stall), anything else says why nothing stalls.
+	var mu sync.Mutex
+	var got []string
 	for range queues.MaxSnapshotReads {
 		go func() {
 			req, _ := http.NewRequest("POST", srv.URL+r.path("/subject-lookup"),
 				strings.NewReader(`{"subject":"orders.created","account":"APP"}`))
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("X-CSRF-Token", viewer.CSRF)
-			if resp, err := stalled.Do(req); err == nil {
-				_ = resp.Body.Close()
+			resp, err := stalled.Do(req)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				got = append(got, fmt.Sprintf("%s: %v", time.Since(start).Round(100*time.Millisecond), err))
+				return
 			}
+			got = append(got, fmt.Sprintf("%s: %d", time.Since(start).Round(100*time.Millisecond), resp.StatusCode))
+			_ = resp.Body.Close()
 		}()
 	}
 	// The lookups ask the pods first, without a slot (longer with the race
@@ -290,7 +301,9 @@ func TestStalledLookupsFreeTheirSlots(t *testing.T) {
 		if get() == http.StatusServiceUnavailable {
 			stalledAt = time.Now()
 		} else if time.Since(start) > time.Minute {
-			t.Fatal("the lookups never took every slot: are their answers stalled?")
+			mu.Lock()
+			defer mu.Unlock()
+			t.Fatalf("the lookups never took every slot: are their answers stalled? they got %q", got)
 		} else {
 			time.Sleep(100 * time.Millisecond)
 		}
@@ -303,7 +316,7 @@ func TestStalledLookupsFreeTheirSlots(t *testing.T) {
 			t.Logf("served %s after that", time.Since(stalledAt).Round(100*time.Millisecond))
 			break
 		}
-		if time.Since(stalledAt) > 15*time.Second {
+		if time.Since(stalledAt) > 25*time.Second {
 			t.Fatalf("still %d %s later: the stalled lookups keep the slots", code, time.Since(stalledAt).Round(time.Second))
 		}
 		time.Sleep(200 * time.Millisecond)
