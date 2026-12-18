@@ -19,8 +19,8 @@ import (
 // connections against the push consumers can be quadratic. What one
 // collection builds, stores and costs stays within its bounds.
 
-// stored is the JSON a snapshot is stored as (queue_snapshots.data and
-// clients), encoded as writeSnapshot does, and what encoding it cost.
+// stored is the JSON a snapshot is stored as (its parts and connections,
+// as queues.MarshalSnapshot measures them), and what encoding it cost.
 func stored(t *testing.T, s *queues.Snapshot) (int, uint64) {
 	t.Helper()
 	var n int

@@ -2397,7 +2397,7 @@ paths:
         - {name: state, in: query, schema: {type: string, enum: [any, pending, unnamed, slow]}, description: "pending: pending bytes above 0; unnamed: no client name; slow: the connections the servers recently closed as slow consumers (read from /connz?state=closed on a server that counts slow consumers; without an account), instead of the open ones"}
         - {name: sort, in: query, schema: {type: string, enum: [name, ip, pod, account, server, subscriptions, pending_bytes, in_msgs, out_msgs], default: pending_bytes}}
         - {name: order, in: query, schema: {type: string, enum: [asc, desc], default: desc}}
-        - {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}
+        - {name: page, in: query, schema: {type: integer, minimum: 1, maximum: 1000000, default: 1}}
         - {name: per_page, in: query, schema: {type: integer, enum: [10, 25, 50, 100], default: 25}}
       responses:
         "200": {description: Connections, content: {application/json: {schema: {$ref: "#/components/schemas/QueueConnectionPage"}}}}
@@ -2437,7 +2437,7 @@ paths:
         - {name: inboxes, in: query, schema: {type: boolean, default: false}, description: List the reply inboxes too}
         - {name: sort, in: query, schema: {type: string, enum: [subject, account, kind, connections], default: subject}, description: "Ties go by subject, account, kind and queue group or stream; by connections, the streams' subjects come last"}
         - {name: order, in: query, schema: {type: string, enum: [asc, desc], default: asc}}
-        - {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}
+        - {name: page, in: query, schema: {type: integer, minimum: 1, maximum: 1000000, default: 1}}
         - {name: per_page, in: query, schema: {type: integer, enum: [10, 25, 50, 100], default: 25}}
       responses:
         "200":

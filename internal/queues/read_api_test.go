@@ -285,8 +285,8 @@ func TestSubjectsPage(t *testing.T) {
 		{"node":"n2","account":"APP","cid":2,"name":"Beta","subjects":[{"subject":"orders.created","queue":"workers"},{"subject":"shared.x"}]},
 		{"node":"n3","account":"OPS","cid":3,"name":"","subjects":[{"subject":"shared.x"}]}]`
 	dests := `[{"account":"APP","name":"ORDERS","kind":"stream","details":{"subjects":["orders.>"]}}]`
-	if _, err := r.e.DB.Exec(context.Background(), `UPDATE queue_snapshots SET data = jsonb_set(data, '{destinations}', $2::text::jsonb),
-		clients = $3::text::jsonb WHERE queue_cluster_id = $1`, r.qc, dests, clients); err != nil {
+	if _, err := r.e.DB.Exec(context.Background(), `UPDATE queue_snapshots SET destinations = $2::text::json,
+		clients = $3::text::json WHERE queue_cluster_id = $1`, r.qc, dests, clients); err != nil {
 		t.Fatal(err)
 	}
 	type page struct {
@@ -350,12 +350,26 @@ func TestSubjectsPage(t *testing.T) {
 			t.Errorf("%s: accounts %v, inboxes %d", c.query, p.Accounts, p.Inboxes)
 		}
 	}
-	for _, q := range []string{"?sort=nope", "?order=up", "?page=0", "?per_page=7", "?inboxes=yes", "?q=" + strings.Repeat("x", 201)} {
+	for _, q := range append([]string{"?sort=nope", "?order=up", "?per_page=7", "?inboxes=yes", "?q=" + strings.Repeat("x", 201)},
+		pageOverflow...) {
 		if code := viewer.Do("GET", r.path("/subjects"+q), nil, nil); code != 422 {
 			t.Errorf("%s: %d", q, code)
 		}
 	}
+	// The last page number taken is past the end, and empty.
+	var last struct {
+		Items []any `json:"items"`
+	}
+	if code := viewer.Do("GET", r.path("/subjects?page=1000000&per_page=100"), nil, &last); code != 200 || len(last.Items) != 0 {
+		t.Errorf("page 1,000,000: %d, %d items", code, len(last.Items))
+	}
 }
+
+// pageOverflow are page numbers a paged list refuses: below 1, not a
+// number, and so large that (page-1)*per_page overflowed an int and
+// panicked (docs/security-review-v0.9.md finding 27).
+var pageOverflow = []string{"?page=0", "?page=-1", "?page=abc", "?page=99999999999999999999&per_page=10",
+	"?page=922337203685477582&per_page=10", "?page=9223372036854775807&per_page=100", "?page=1000001", "?per_page=abc"}
 
 // TestRateOfADownServer: a server that does not answer now has no message
 // rate, and the cluster's leaves it out. Before, it showed the rate of its
@@ -460,7 +474,7 @@ func TestConnectionsAPI(t *testing.T) {
 	if all.Total > 10 && len(p.Items) != 10 {
 		t.Fatalf("page size %d", len(p.Items))
 	}
-	for _, bad := range []string{"?sort=password", "?per_page=7", "?state=closed", "?order=up", "?page=0"} {
+	for _, bad := range append([]string{"?sort=password", "?per_page=7", "?state=closed", "?order=up"}, pageOverflow...) {
 		if code := viewer.Do("GET", r.path("/connections"+bad), nil, nil); code != 422 {
 			t.Fatalf("%s: %d", bad, code)
 		}

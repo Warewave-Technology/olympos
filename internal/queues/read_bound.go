@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"iter"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -117,20 +118,23 @@ func snapshotRead(next http.Handler) http.Handler {
 	})
 }
 
-// read says what of a stored snapshot a page reads. keys are the parts of
-// queue_snapshots.data that PostgreSQL sends (all of it when there are
-// none), and decode fills l from them (nil: the snapshot is not read at
-// all). clients, when set, reads the connections
+// read says what of a stored snapshot a page reads. keys are the parts
+// (columns of queue_snapshots) that PostgreSQL sends (all of them when
+// there are none), and decode fills l from them (nil: the snapshot is not
+// read at all). clients, when set, reads the connections
 // (queue_snapshots.clients). Both read from the driver's buffer as the row
 // is scanned: what they keep, they copy (encoding/json does), and they
-// keep only what the page needs (each, keep).
+// keep only what the page needs (each, keep). PostgreSQL sends each column
+// as it is stored, without parsing it (the v0.9.0-rc.6 lab test, defect
+// P1).
 type read struct {
 	keys    []string
-	decode  func(l *loaded, data []byte) error
+	decode  func(l *loaded, p snapParts) error
 	clients func(l *loaded, clients []byte) error
 }
 
-// The parts of queue_snapshots.data (storedSnapshot).
+// The parts of a stored snapshot (storedSnapshot), each a column of
+// queue_snapshots.
 const (
 	partCluster      = "cluster"
 	partNodes        = "nodes"
@@ -139,24 +143,20 @@ const (
 	partSlowClients  = "slow_clients"
 )
 
-// column is what the load selects of queue_snapshots.data for rd.
-func (rd read) column() string {
-	if rd.decode == nil {
-		return "NULL::jsonb"
-	}
-	if len(rd.keys) == 0 {
-		return "s.data"
-	}
-	var b strings.Builder
-	b.WriteString("CASE WHEN s.data IS NULL THEN NULL ELSE jsonb_build_object(")
-	for i, k := range rd.keys {
-		if i > 0 {
-			b.WriteString(", ")
+var allParts = []string{partCluster, partNodes, partDestinations, partReaders, partSlowClients}
+
+// columns is what the load selects of queue_snapshots for rd: the parts it
+// reads, NULL for the others, in the order of allParts.
+func (rd read) columns() string {
+	cols := make([]string, 0, len(allParts))
+	for _, k := range allParts {
+		if rd.decode != nil && (len(rd.keys) == 0 || slices.Contains(rd.keys, k)) {
+			cols = append(cols, "s."+k)
+		} else {
+			cols = append(cols, "NULL::json")
 		}
-		b.WriteString("'" + k + "', s.data->'" + k + "'")
 	}
-	b.WriteString(") END")
-	return b.String()
+	return strings.Join(cols, ", ")
 }
 
 // readNone reads no snapshot: the alerts pages.
@@ -170,30 +170,28 @@ func (*skip) UnmarshalJSON([]byte) error { return nil }
 
 // parts decodes the parts of a stored snapshot into the targets given (nil:
 // skipped). A target is a pointer, which encoding/json fills in place.
-func parts(data []byte, cluster, nodes, destinations, readers, slowClients any) error {
-	or := func(v any) any {
-		if v == nil {
-			return &skip{}
+func parts(p snapParts, cluster, nodes, destinations, readers, slowClients any) error {
+	for _, x := range []struct {
+		b []byte
+		v any
+	}{{p.cluster, cluster}, {p.nodes, nodes}, {p.destinations, destinations}, {p.readers, readers}, {p.slowClients, slowClients}} {
+		if x.v == nil || x.b == nil {
+			continue
 		}
-		return v
+		if err := json.Unmarshal(x.b, x.v); err != nil {
+			return err
+		}
 	}
-	v := struct {
-		Cluster      any `json:"cluster"`
-		Nodes        any `json:"nodes"`
-		Destinations any `json:"destinations"`
-		Readers      any `json:"readers"`
-		SlowClients  any `json:"slow_clients"`
-	}{or(cluster), or(nodes), or(destinations), or(readers), or(slowClients)}
-	return json.Unmarshal(data, &v)
+	return nil
 }
 
 // readSummary reads what the overview and a cluster's page show: the
 // cluster, its servers, and a summary of the streams and consumers (with
 // the overview's text filter q, if any).
 func readSummary(q string, now time.Time) read {
-	return read{keys: []string{partCluster, partNodes, partDestinations, partReaders}, decode: func(l *loaded, data []byte) error {
+	return read{keys: []string{partCluster, partNodes, partDestinations, partReaders}, decode: func(l *loaded, data snapParts) error {
 		var o overviewSnapshot
-		if err := json.Unmarshal(data, &o); err != nil {
+		if err := parts(data, &o.Cluster, &o.Nodes, &o.Destinations, &o.Readers, nil); err != nil {
 			return err
 		}
 		l.Snap = storedSnapshot{Cluster: o.Cluster, Nodes: o.Nodes}

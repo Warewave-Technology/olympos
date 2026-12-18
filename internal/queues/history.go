@@ -165,7 +165,7 @@ func (a *API) history(w http.ResponseWriter, r *http.Request) {
 		return qv.Get("kind") == "consumer" && x.Account == qv.Get("account") && x.Destination == qv.Get("stream") &&
 			x.Name == qv.Get("consumer")
 	}}
-	l, ok := a.one(w, r, read{keys: []string{partNodes, partReaders}, decode: func(l *loaded, data []byte) error {
+	l, ok := a.one(w, r, read{keys: []string{partNodes, partReaders}, decode: func(l *loaded, data snapParts) error {
 		if err := parts(data, nil, &l.Snap.Nodes, nil, readers, nil); err != nil {
 			return err
 		}

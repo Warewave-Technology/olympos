@@ -1199,14 +1199,21 @@ gateway and leafnode URLs appear as `host:port` only.
   - **Decoded:** 112 MiB held per collection. Streams and consumers are decoded one at a time and kept only within
     the limits; every other list in an answer is decoded up to a fixed number of elements and the rest skipped
     without being decoded; the strings of `/varz` and `/healthz`, always read, are cut at once.
-  - **The snapshot built from it:** at most **32 MiB as JSON**, `queue_snapshots.data` and `clients` together,
+  - **The snapshot built from it:** at most **32 MiB as JSON**, its parts and its connections together,
     measured element by element as it is built, so nothing over it is built whole. Each list in a stream's,
     consumer's or server's details (subjects, sources, filter subjects, route peers, gateways) keeps at most
     8 KiB of text; a push consumer names at most 32 clients, each connection once, and all of them together at
     most 10,000. It is encoded **without HTML escaping**, so a character costs at most two bytes (`\"`, `\\`)
-    instead of six for `<`, `>` and `&`; this changes nothing a browser runs, because PostgreSQL stores `jsonb`
-    without those escapes anyway, and every Queues answer is `application/json` with `nosniff`, read by `fetch`
-    and rendered by React as text.
+    instead of six for `<`, `>` and `&`; this changes nothing a browser runs, because every Queues answer is
+    `application/json` with `nosniff`, read by `fetch` and rendered by React as text.
+  - **The database:** the snapshot is stored as `json`, each part (cluster, servers, streams, consumers, slow
+    clients, connections) in its own column of `queue_snapshots`, which PostgreSQL checks but does not parse
+    into a tree as it did `jsonb`: that tree, 15 to 30 times the part's size, took a backend to 991 MiB for a
+    snapshot at the bound, and glibc's `malloc` kept most of it after, in each of the server's 16 pooled
+    connections (the v0.9.0-rc.6 lab test: the bundled PostgreSQL, 1 GiB, was OOM-killed four times). One
+    snapshot is written at a time per server, and a connection that wrote or read a snapshot of 1 MiB or more
+    is closed after, so its backend gives its memory back. A page reads the columns it needs as they are
+    stored.
   - **The server as a whole:** what the collections under way hold, the decoded answers and then each snapshot
     until it is stored, counts against 256 MiB together; at most 8 collections run at once. The 256 MiB are
     shared fairly: each collection may always hold 16 MiB, whatever the others hold, and they share the other
@@ -1220,10 +1227,11 @@ gateway and leafnode URLs appear as `host:port` only.
     one of them, then gets 503 with `Retry-After`, and the web UI says it is busy and tries again. A request,
     the subject lookup's included, holds its slot until its answer is written, which must be within 30 s, so a
     client that does not read its answer cannot keep one; the 30 s bound the writing, not the reading of the
-    snapshot before it. Each page reads only what it shows: PostgreSQL sends only the parts of the snapshot it
+    snapshot before it. Each page reads only what it shows: PostgreSQL sends only the columns of the snapshot it
     needs, and the server decodes its lists one element at a time from the driver's buffer and keeps only what
     the page shows (the overview a summary of each cluster, one at a time; the consumers page the consumers
-    without their filter subjects; a series the one consumer it is about). The subjects page is paged on the
+    without their filter subjects; a stream's page its consumers, kept compactly and written one at a time; a
+    series the one consumer it is about). The subjects page is paged on the
     server: it keeps each subscription as 12 bytes and its key, and builds only the rows of the page. The alerts
     pages read none. The Helm chart sets `GOMEMLIMIT` to 80 % of the server's memory limit, so that the Go
     runtime collects garbage before the heap nears it; `goMemLimit` must be in Go's units, or the install
@@ -1237,7 +1245,11 @@ gateway and leafnode URLs appear as `host:port` only.
   snapshot whose cut may have left it out keeps its findings, so a cut never resolves its alert. Each cut says
   what it may have left out (streams and their consumers, consumers, or connections only; every account or
   some), so a cut that could not have left a stream or consumer out keeps none of their findings: one that was
-  deleted resolves, also on a cluster cut every time (more connections than `queues.maxConnections`, say). A panic in one cluster's collection is recorded as a failed collection, and
+  deleted resolves, also on a cluster cut every time (more connections than `queues.maxConnections`, or more
+  accounts than `queues.maxAccounts`, whose accounts past the limit leave out only their connections unless a
+  server read `/jsz` one account at a time). A cut for account names the agent does not ask about names them
+  as the snapshot's streams carry them (control characters dropped, spaces trimmed, at most 255 bytes), and
+  covers every account when more than 100 are refused. A panic in one cluster's collection is recorded as a failed collection, and
   the leader goes on.
   Measured with the hostile answers of the review and of its fix verification
   (`internal/queues/nats/limits_test.go`, `snapshot_bound_test.go`, and through PostgreSQL
@@ -1245,10 +1257,14 @@ gateway and leafnode URLs appear as `host:port` only.
   `TestPagesOfConsumersAtTheBound`, `TestPagesOfConnectionsAtTheBound`, `TestServerBudgetIsFair`): one
   collection grows the heap by at most about 130 MiB and stores at most 32 MiB (31 MiB measured at the bound);
   one page that reads a cluster's snapshot at the bound, whether the row is full of streams, consumers or
-  connections, grows the heap by at most about 81 MiB, and the three that may read at once by at most about
-  220 MiB, with up to about 100 MiB more that the garbage collector has not freed yet while many requests cycle
-  through the slots (the subjects page of 36,000 connections grew it by 474 MiB alone and 1,466 MiB for three, the
-  consumers page by 349 MiB for three; the numbers of each page are in [configuration](configuration.md#queues));
+  connections, or a stream that holds all the consumers, grows the heap by at most about 80 MiB, and the three
+  that may read at once by at most about 230 MiB, with up to about 100 MiB more that the garbage collector has not
+  freed yet while many requests cycle through the slots (the subjects page of 36,000 connections grew it by
+  474 MiB alone and 1,466 MiB for three, the consumers page by 349 MiB for three, and in v0.9.0-rc.6 a stream's
+  page of 92,000 consumers by 183 MiB alone and 419 MiB for three; the numbers of each page are in
+  [configuration](configuration.md#queues)); a PostgreSQL backend writes a snapshot at the bound in at most about
+  131 MiB, reads it for a page in about 67 MiB and keeps 0 to 4 MiB after (`TestDatabaseMemoryOfASnapshot`; it was
+  991 MiB, keeping 804 MiB, as `jsonb`);
   matching 10,000 connections of 64 subscriptions each against 20,000 push consumers on one subject takes about
   30 ms (31.5 s before, for half as many connections).
 
@@ -1315,16 +1331,24 @@ alerts are ordinary outbox events.
   `/jsz` at a time); encoding a snapshot to store it holds about its size again. At most 2 pods per Kubernetes
   cluster are read at once and at most 8 collections run at once on a server, so these come on top of the
   256 MiB the collections hold together: measured, eight hostile collections at once grew the heap by about
-  180 MiB in all; the bounds allow up to about 256 MiB more while eight 32 MiB snapshots are encoded at once.
+  180 MiB in all; the bounds allow up to about 32 MiB more while a snapshot is encoded, one at a time (up to
+  v0.9.0-rc.6, eight at once: 256 MiB).
 - **Reading snapshots costs memory, up to a bound.** At most 3 requests read stored snapshots at once on a
-  server; at the 32 MiB bound each grows the heap by at most about 85 MiB, measured, so about 250 MiB for the
-  three (16 requests to one page at once measured about 220 MiB). The bounds together come to roughly 770 MiB of
-  live heap in the worst case they allow (256 MiB held by collections, 256 MiB more while snapshots are encoded,
-  250 MiB of page reads), close to the default 819 MiB `GOMEMLIMIT`; the measured cases stay far below it. The
+  server; at the 32 MiB bound each grows the heap by at most about 80 MiB, measured, so about 230 MiB for the
+  three (16 requests to one page at once measured about 250 MiB). The bounds together come to roughly 520 MiB of
+  live heap in the worst case they allow (256 MiB held by collections, 32 MiB more while a snapshot is encoded,
+  230 MiB of page reads), under the default 819 MiB `GOMEMLIMIT`; the measured cases stay far below it. The
   Go runtime lets the heap grow to about twice what is live (`GOGC=100`) unless `GOMEMLIMIT` is set, so the Helm
   chart sets it to 80 % of the memory limit: near it the runtime collects garbage harder instead of letting the
-  container be killed. A server run without it (systemd, or `goMemLimitPercent: 0`) needs about twice the live
-  heap. The cost of many readers moves to waiting: a viewer who opens many pages of a hostile cluster at once,
+  container be killed. So the heap in use, garbage included, approaches `GOMEMLIMIT` under load even when what is
+  live is far less: in the v0.9.0-rc.6 lab test it peaked at 650 MiB with about 380 MiB live (the docs said
+  "under 500 MiB", which holds for what is live only). A server run without it (systemd, or
+  `goMemLimitPercent: 0`) needs about twice the live heap.
+- **The database's memory is bounded per server, not per cluster.** One snapshot is written at a time and at most
+  3 are read at once, each by a PostgreSQL backend that holds at most about 131 MiB writing one at the bound and
+  67 MiB reading it, and gives it back when its connection is closed after: about 330 MiB at once, within the
+  bundled PostgreSQL's 1 GiB with its shared buffers. Each replica of the server that collects or serves pages
+  adds as much (`experimental.multiReplica`), and an external database must be sized for it. The cost of many readers moves to waiting: a viewer who opens many pages of a hostile cluster at once,
   or many viewers at once, make the others wait for a slot, and a request that waits more than 5 s gets 503
   with `Retry-After`, which the web UI shows as *busy* while it tries again. Every reader needs `read` on the
   cluster.
