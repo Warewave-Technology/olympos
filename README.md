@@ -17,17 +17,13 @@ stolen agent token could read values ([trade-offs](docs/security-review-v0.1.md#
 
 ![Fleet overview](docs/images/dashboard.png)
 
-> **Status:** v0.8.1 is the latest release. v0.8 brought Vaults v2, where one change request changes one secret, all
-> of its keys written as one new version, with new Vaults screens to draft, review and approve it. It comes on top
-> of v0.7's restore tests, which restore a job's latest backup on a schedule into a throwaway PostgreSQL or
-> ClickHouse server on a restore runner and check what came back, v0.6's scheduled reports for leadership, v0.5's
-> local accounts and runtime detection with Falco, v0.4's native ClickHouse backups, v0.3's synthetic monitoring and
-> v0.2's restore from the UI, on one server instance with Azure Key Vault. v0.7.2 rebuilds `Replicated` databases
-> from a native ClickHouse backup, in a restore and in a restore test. v0.8.1 and v0.7.3 fix native ClickHouse
-> backups of `Replicated` tables that were altered, which failed while their manifest was built.
-> v0.9.0-rc.7, Queues (a read-only view of NATS streams, consumers and connections, with alerts) and a refresh
-> control on every data page, is in testing, with the fixes of its security review, of four checks of those fixes
-> and of the rc.4 and rc.6 lab tests.
+> **Status:** v0.9.0 is the latest release: Queues, a read-only view of NATS streams, consumers and connections in
+> your clusters, with alerts, read through the agent from NATS's monitoring port only, and a refresh control on
+> every data page. It comes on top of v0.8's Vaults v2, where one change request changes one secret, all of its keys
+> written as one new version, v0.7's restore tests, which restore a job's latest backup on a schedule into a
+> throwaway PostgreSQL or ClickHouse server on a restore runner and check what came back, v0.6's scheduled reports
+> for leadership, v0.5's local accounts and runtime detection with Falco, v0.4's native ClickHouse backups, v0.3's
+> synthetic monitoring and v0.2's restore from the UI, on one server instance with Azure Key Vault.
 > Changes are in [CHANGELOG.md](CHANGELOG.md), what comes next under [Roadmap](#roadmap).
 
 ## Is it for you?
@@ -106,7 +102,13 @@ scans, with a screenshot for every step. `./test/e2e/env.sh down` removes the la
 
 ## Roadmap
 
-Released in v0.8 ([all roadmap issues](https://github.com/Warewave-Technology/olympos/issues?q=is%3Aissue+label%3Aroadmap)):
+Released in v0.9 ([all roadmap issues](https://github.com/Warewave-Technology/olympos/issues?q=is%3Aissue+label%3Aroadmap)):
+
+- Queues: health, streams, consumers and connections of NATS with JetStream, read-only through the agent, with
+  alerts ([#245](https://github.com/Warewave-Technology/olympos/issues/245), [Queues](docs/queues.md))
+- A refresh control on every data page ([#244](https://github.com/Warewave-Technology/olympos/issues/244))
+
+Released in v0.8:
 
 - Vaults v2: one request changes several keys of a secret, the secret is locked while it waits, and new screens
   to draft, review and approve it ([#203](https://github.com/Warewave-Technology/olympos/issues/203), [Getting started](docs/getting-started.md#8-change-a-secret-with-approval))

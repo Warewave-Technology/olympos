@@ -6,7 +6,7 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-## [0.9.0] - unreleased
+## [0.9.0] - 2026-12-18
 
 Queues ([#245](https://github.com/Warewave-Technology/olympos/issues/245), [design](docs/design/queues-nats.md),
 [guide](docs/queues.md)): a read-only view of NATS with JetStream in your clusters. The agent finds NATS by an
@@ -20,14 +20,22 @@ resolved messages. Every data page also gets a refresh control
 v0.9.0-rc.1, and the resolution of its nine findings, are in [docs/security-review-v0.9.md](docs/security-review-v0.9.md);
 v0.9.0-rc.2 carried the fixes. An independent check of those fixes found that the snapshot built after decoding
 was still unbounded, and the merge of connections quadratic (its appendix, *Verification of the fixes*, is in the
-same document); v0.9.0-rc.3 carried those fixes. A third check found that reading the bounded snapshots was not
-bounded, and that hostile collections could take the whole server budget from other clusters; v0.9.0-rc.4
-carried those fixes. Its lab test found four defects in Queues; v0.9.0-rc.5 carried their fixes. A fourth check,
+same document); those fixes were merged for v0.9.0-rc.3, which was not tagged. A third check of them found
+that reading the bounded snapshots was not bounded, and that hostile collections could take the whole server
+budget from other clusters; v0.9.0-rc.4 carried both sets of fixes. Its lab test found four defects in Queues; v0.9.0-rc.5 carried their fixes. A fourth check,
 of rc.4 and rc.5, found that the subjects and consumers pages still cost far more memory than documented, and
 smaller issues; v0.9.0-rc.6 carried those fixes. A fifth check, of rc.6, found that a stream's page was not bounded
 like the others, and that a cluster with more accounts than `queues.maxAccounts` still kept the alerts of deleted
 streams and consumers; its lab test found the bundled PostgreSQL OOM-killed under a large NATS cluster.
-v0.9.0-rc.7 carries those fixes and is checked in the lab again before the final tag.
+v0.9.0-rc.7 carried those fixes. A sixth check, of rc.7, found only Low and Info findings, and rc.7's lab test
+passed, with the bundled PostgreSQL at most 363 MiB under the same NATS cluster; v0.9.0 has rc.7's code. Every
+check, its findings and their resolution are appendices of the same document. The sixth check's open findings are tracked
+for v0.9.1: a stream's page can hold more memory than documented when its consumers carry many short filter
+subjects ([#271](https://github.com/Warewave-Technology/olympos/issues/271)); with many large clusters at limits
+near their ceilings, the collector can fall behind on the last ones
+([#272](https://github.com/Warewave-Technology/olympos/issues/272)); migration 00051's down migration can need about
+1 GiB of database memory ([#273](https://github.com/Warewave-Technology/olympos/issues/273)); and two memory tests
+do not run in CI ([#274](https://github.com/Warewave-Technology/olympos/issues/274)).
 
 ### Added
 - A refresh control in the header of every data page (`docs/design/ui-refresh.md`, #244): *updated 12 s ago*,
@@ -129,7 +137,7 @@ v0.9.0-rc.7 carries those fixes and is checked in the lab again before the final
     the fuzz test checks the monitor filter against the written policy and now covers pod resolution; every
     Queues file is on the security-model list.
 - Queues, the fixes of the independent check of the rc.2 fixes (`docs/security-review-v0.9.md` › Verification of
-  the fixes), in v0.9.0-rc.3:
+  the fixes), merged for v0.9.0-rc.3, which was not tagged, and released in v0.9.0-rc.4:
   - **A snapshot is bounded as it is stored** (High). The limits bounded what a collection decoded, not what it
     built from it: push consumers repeated up to 32 client names each, and JSON wrote `<`, `>` and `&` as six
     bytes, so one hostile collection could still grow the server's memory by about 2 to 3 GiB and store a 63 MiB
@@ -226,7 +234,12 @@ v0.9.0-rc.7 carries those fixes and is checked in the lab again before the final
 
 ### Upgrade notes
 - Migration 00051 (v0.9.0-rc.7) moves the latest NATS snapshot from `jsonb` into one `json` column per part; it
-  converts the stored snapshots, and its down migration puts them back.
+  converts the stored snapshots, and its down migration puts them back. Upgrading from v0.8 it has nothing to
+  convert. For anyone who ran a release candidate before rc.7: the down migration, and restoring a dump taken
+  under rc.1 to rc.6, parse the snapshots as `jsonb` again: with snapshots near the 32 MiB bound that took
+  about 1 GiB of PostgreSQL memory, the bundled PostgreSQL's whole limit; empty `queue_snapshots` first, or leave it out of the
+  restore, and the next collection writes it again
+  ([#273](https://github.com/Warewave-Technology/olympos/issues/273)).
 - Migrations 00048 to 00050 add the Queues tables. The 14-day samples (`queue_server_samples`,
   `queue_stream_samples`, `queue_consumer_samples`) are the first tables partitioned by day; the server creates
   the next days' partitions and drops the oldest day whole. Nothing is stored until a NATS workload is annotated.
@@ -1673,7 +1686,8 @@ For anyone testing the release candidates. Nothing here needs action when upgrad
   referenceable.
 - Findings of the independent review fixed or accepted: [docs/security-review-v0.1.md](docs/security-review-v0.1.md).
 
-[Unreleased]: https://github.com/Warewave-Technology/olympos/compare/v0.8.1...HEAD
+[Unreleased]: https://github.com/Warewave-Technology/olympos/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.9.0
 [0.8.1]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.8.1
 [0.7.3]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.7.3
 [0.8.0]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.8.0

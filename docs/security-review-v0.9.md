@@ -314,3 +314,349 @@ Findings 2 to 9 are fixed as stated. Finding 1 is fixed only for the shapes the 
 | 10 | **Fixed.** The snapshot is bounded by its encoded size, not only by what was decoded. **(1)** It is measured as the JSON it is stored as (`queue_snapshots.data` and `clients` together) and kept within **32 MiB** (`queues.MaxSnapshotBytes`): `merge` measures each server, slow client, stream, consumer, client name and connection as it builds it and stops a list at the first that does not fit, so nothing over the bound is built whole; the collector checks the bound again before storing, whatever the provider built (`fit`, in `Limits.Apply`). **(2)** Per item: each list in a stream's, consumer's or server's details keeps at most 8 KiB of text (subjects, sources, filter subjects, route peers, gateways); a push consumer names at most 32 clients, **each connection once**, and all consumers together at most **10,000** (was 32 per consumer, repeated per subscription, for up to 20,000 consumers). **(3)** No HTML escaping: the details, the stored row and the Queues API answers are encoded with `SetEscapeHTML(false)`, so a character costs at most two bytes. This is safe for how the API serves it: PostgreSQL stores `jsonb` without these escapes anyway, so the API never served what the server escaped; every Queues answer is `application/json` with `nosniff`, read by `fetch`, and the SPA renders names and subjects as React text, with no `dangerouslySetInnerHTML` anywhere. **(4)** What the snapshot holds counts, with the decoded answers it was built from, against the 256 MiB of all collections under way, **until the collector has stored it** (`Snapshot.Held`, released after the write and the diagnoses). **(5)** The row is written element by element into a buffer sized first, so encoding holds about the row's size once, not three times. **(6)** Pages: the overview decodes only the numbers and names of each cluster's snapshot, one cluster at a time, and keeps a summary; a cluster's page reads its one row, at most 32 MiB. A cut is noted on the snapshot (*snapshot: more than 32 MiB as JSON; kept 1,896 of 3,360 streams*, *consumer clients: 10,000 named, the rest left out*) and raised as *Partly collected*. **Measured**, with this appendix's answers: (a) 163,453 push consumers and 32 connections named with 255 `<`: 10,000 client names, a 9 MiB snapshot, collection heap +36 MiB and +12 MiB to encode (was 970 MiB of consumer JSON and +2,940 MiB); (b) through the tunnels into PostgreSQL, 40 accounts of 8 MiB with `<`: collection heap **+156 MiB** (was +1,951 MiB), a **21 MiB** row (was 63 MiB), the overview +54 MiB and a cluster's streams page +65 MiB (was +197 MiB per read); with lists that fill their 8 KiB, the 32 MiB bound cuts the snapshot at 31 MiB, the collection grows the heap by +96 MiB and a page by about 70 MiB. **Tests:** `TestSnapshotReaderClientFanOut`, `TestSnapshotEscapedText`, `TestSnapshotAmplifiedAtCeilings`, `TestSnapshotOverBudgetIsCut`, `TestSnapshotBudgetCutsAndNotes` (`internal/queues/nats/snapshot_bound_test.go`), `TestHostileSnapshotIntoPostgres` (cases (b) escaped, plain and at the bound, through `CollectNow`, bounding the heap, the row, the finding and four page loads), `TestApplyFitsTheSnapshot`, `TestMarshalSnapshotRoundTrip`, `TestMarshalWithoutHTMLEscaping` and `TestHeld`; `TestLimitsManyClustersAtOnce` now also checks that the snapshots hold their part until they are stored. |
 | 11 | **Fixed.** `mergeClients` is linear in the subscriptions: `mergeStreams` indexes the push consumers it keeps by account, deliver subject and deliver group; a subscription looks up the consumers without a group and those of its queue group; a consumer that names 32 clients leaves the index; a connection is matched at most once per subject; at most 64 subscriptions per connection are matched (they are all a connection decodes); at most 10,000 client names are made in all; and the loop checks the collection's context every 256 connections, so the 90 s timeout stops it (*connections: the collection's time ran out; N of M matched*). **Measured:** 20,000 push consumers on one subject against 10,000 connections of 64 subscriptions each: **30 ms** (was about 60 s); the appendix's case end to end through `Provider.Collect` (one pod, 20 pages of 256 connections): **0.15 s** (was 31.5 s of CPU). **Tests:** `TestMergeClientsLinear` (within 3 s), `TestMergeClientsLinearEndToEnd` (within 5 s), `TestMergeClientsStopsWithTheContext`, `TestMergeClientsDeliverGroups`, `TestMergeClientsNamesEachConnectionOnce`. |
 | 12 | **Open, for the owner.** It needs changes to `.github/workflows/mirror.yml`, which this change does not make: pin `actions/checkout`, `docker/login-action` and `sigstore/cosign-installer` by commit SHA; run the job only on `main` (`if: github.ref == 'refs/heads/main'`, or an environment only `main` may use); and before `release.yml` takes BuildKit and QEMU from the mirror, pin those two in `images.txt` by digest. Info: it does not block the release. |
+
+## Verification of the fixes (v0.9.0-rc.3): the third check
+
+An independent check of [#256](https://github.com/Warewave-Technology/olympos/pull/256) (78ad19f), which fixes
+findings 10 and 11 of the previous appendix and was to ship as v0.9.0-rc.3. The reviewer did not write the fix. It
+was done on 2026-12-17. No `v0.9.0-rc.3` tag was pushed; the next tag is v0.9.0-rc.4. Each verdict rests on the
+code and on measurements, not on the Resolution text.
+
+**Method.**
+
+- The reviewer read the diff of 78ad19f in full, and the code it relies on: `nats/read.go`, `nats/bounded.go`,
+  `collector.go`, `schedule.RunLeader`, `diagnose.go`, `alerts.go`, `read_api.go`, the server's security headers and
+  the Queues pages in `web/src`.
+- `go test -count=1 ./internal/queues/... ./internal/agent/... ./internal/gateway/...` passed, also with `-tags dev`
+  (which CI uses, and without which `TestHostileSnapshotIntoPostgres` and `TestReadAPI` do not run) and with `-race`.
+  The Postgres tests ran against the local dev database with `OLYMPOS_REQUIRE_DB=1`, so none was skipped.
+- The reviewer's throwaway tests ran in a `git archive` copy of 78ad19f: the server-wide budget, in the provider,
+  and concurrent page reads, through Postgres. Heap figures are peaks of `HeapAlloc` at `GOGC=10`, as in the
+  project's tests; a server at the default `GOGC=100` with no `GOMEMLIMIT` can grow to about twice what is live.
+- Nothing ran in the lab, in a Kubernetes cluster, in Docker or in a browser. No product code was changed and
+  nothing was committed.
+
+### Findings
+
+| # | Verdict | Evidence |
+|---|---|---|
+| 10 | **Partly** | **The collection side holds.** `merge` measures each element as the JSON it will be stored as before appending it (`snapBudget.take`), and `fit` measures the snapshot again before it is stored. Details lists keep at most 8 KiB of text; client refs are capped at 32 per reader and 10,000 in all, each connection once; strings from `clean` cost at most twice their size as JSON. The snapshot counts against the server's 256 MiB until it is stored. Measured with `-tags dev`:<br>• the fan-out case (a): 10,000 client names, a 9 MiB snapshot, collection +37 MiB;<br>• the escaped case (b): collection +141 MiB, a 21 MiB row;<br>• at the 32 MiB bound: +127 MiB; at the ceilings: +175 MiB.<br>**Turning off HTML escaping is safe.** Every Queues route answers JSON, the global headers add `nosniff` and a CSP with `script-src 'self'`, no Queues route serves HTML, `web/src` has no `dangerouslySetInnerHTML`, `innerHTML` or `insertAdjacentHTML`, and Slack text still escapes `&<>`.<br>**What does not hold: the read side.** A cluster's pages still decode the whole row for each request, and nothing bounds how many run at once. At the bound one `/subjects` costs +160 MiB, `/streams` up to +118 MiB and the other pages +63 to +70 MiB; 16 `/streams` at once cost +1,102 MiB. See new finding 13. |
+| 11 | **Verified** | `mergeClients` is linear. `mergeStreams` indexes the kept push consumers by account, deliver subject and group; a connection matches at most 64 subscriptions, with at most 2 lookups each, and once per key; a reader with 32 clients leaves the index; the context is checked every 256 connections. Measured: 20,000 consumers × 10,000 connections × 64 subscriptions in 29 ms; finding 11's end-to-end case in 0.16 s (was 31.5 s). The `-race` build relaxes only the two time bounds, not the heap bounds. |
+
+### New findings
+
+| # | Severity | Finding | Recommendation |
+|---|---|---|---|
+| 13 | High | **Concurrent Queues page reads exhaust the server's memory.** Each request to a cluster's pages decodes that cluster's whole snapshot, up to 32 MiB (`read_api.go` `loadRows`, `one`), and each overview request decodes every cluster's row in turn. Nothing limits how many such reads run at once; the database pool (16) limits them only while the row is scanned. **Measured** at the bound (a 31 MiB row of 1,896 streams): one `/subjects` +160 MiB; 16 parallel `GET /streams` **+1,102 MiB of live heap in 0.48 s**. **Who:** any principal with `read` on the cluster, a viewer included, on a snapshot made large by finding 1's attacker or by a big honest NATS cluster. **Impact:** the chart's memory limit is 1 GiB, with no `GOMEMLIMIT`, so one viewer's burst of requests gets a replica OOM-killed, and that replica serves the whole product, not only Queues. | Bound the read side as the collection side is bounded:<br>• a process-wide budget, or a semaphore of 2 to 4 full-snapshot loads, with 503 and `Retry-After` when it is spent;<br>• decode only what each page needs, as the overview already does;<br>• consider `GOMEMLIMIT` in the chart (about 80 % of the limit).<br>Add a test of parallel reads at the bound with a heap ceiling. |
+| 14 | Medium | **One tenant's hostile workloads can starve every other cluster's collection, and the cut resolves those clusters' alerts** (`queues.Held`, `budget.spent`, `diagnose.go` `unjudged`). The server's 256 MiB is first come, first served, and a hostile pod can hold its share for most of the 90 s by stalling each read. **Measured:** three hostile collections stalled in `/jsz` held 255 MiB; a benign cluster of 3,000 streams collected meanwhile kept 0 streams and 0 consumers. `unjudged` judged that healthy cluster's missing objects anyway, so their findings went inactive: the alerts sent *Resolved* and opened again at the next full collection. **Who:** anyone who can annotate three workloads in any connected cluster. **Impact:** the monitoring and alerts of other clusters on that server go blind or flap; nothing crashes. Not introduced by #256: the shared budget came with #253. | Give each running collection a guaranteed share (for example 256 MiB / `MaxCollections`). In a snapshot cut for any reason, keep the findings of objects that are missing. Correct the residual risk. |
+| 15 | Info | **`Held` is not released when the context ends between `Collect` and the release** (`collector.go` `collect` returns on `ctx.Err()` before `defer s.Held.Release()`). Up to 32 MiB of the server's counter would leak for the life of the process. Today the context ends only at shutdown, so this has no effect yet. | Register the release as soon as `Collect` returns a snapshot. |
+
+**Docs against code.** The bounds table in `configuration.md`, *Partly collected* in `queues.md` and the model's
+Queues bullets match the code. Three statements do not: *the bounds cut the hostile cluster's own snapshot first*
+(false for the server budget, finding 14); *a page … grows the heap by about 70 MiB* (finding 13); and the residual
+risk *a few hundred MiB* does not say that the chart runs without `GOMEMLIMIT` at `GOGC=100`.
+
+### Verdict
+
+Finding 11 is fixed. Finding 10 is fixed on the collection side: the snapshot, the row and their encoding are
+bounded end to end as claimed, and turning off HTML escaping is safe. The read side is open: 16 parallel page loads
+by one viewer use more than the server's 1 GiB (new finding 13, High).
+
+**v0.9.0 should not go final from 78ad19f, even after a clean lab test.** Finding 13 must be fixed first, and finding
+14 should be fixed in the same change, or accepted in writing with the model corrected. Both touch `internal/queues`,
+so the release rule requires another release candidate, and its lab test should add parallel page reads. Finding 15
+is Info.
+
+### Resolution of findings 10 to 15 (v0.9.0-rc.4)
+
+The fixes of findings 13 to 15 were written by Claude Code, not by the reviewer, in
+[#261](https://github.com/Warewave-Technology/olympos/pull/261) (28168ad), and ship in v0.9.0-rc.4. Finding 12 was
+fixed in a separate pull request.
+
+| # | Resolution |
+|---|---|
+| 10 | **Completed** with finding 13's fix below: reading the stored snapshot is bounded too. |
+| 12 | **Fixed** in [#260](https://github.com/Warewave-Technology/olympos/pull/260) (a709c89), which ships in v0.9.0-rc.4. `mirror.yml` writes the mirror from `main` only (`if: github.ref == 'refs/heads/main'`), and pins its three actions by commit SHA; `release.yml` pins BuildKit and QEMU by digest, and `deploy/mirror/images.txt` keeps those digests as pinned entries. The later checks were about Queues and did not check it again. |
+| 13 | **Fixed** in rc.4, **completed** in rc.6 and rc.7 (findings 17, 18 and 24 below). At most 3 requests read stored snapshots at once on a server (`MaxSnapshotReads`, `read_bound.go`). A request waits at most 5 s for a slot, then gets 503 with `Retry-After`; the web UI tries again after it and says *Olympos is busy reading other large NATS snapshots* meanwhile. A slot is held until the answer is written, at most 30 s. Each page reads only what it shows: PostgreSQL sends only the parts of the snapshot it needs, the server decodes only the fields it shows, from the driver's buffer, and long lists are written one item at a time; the alerts pages read no snapshot. The server chart sets `GOMEMLIMIT` to 80 % of the memory limit (`goMemLimitPercent`, `goMemLimit`). In the fix's tests at the bound, 16 page loads at once grew the heap by 737 to 1,430 MiB before and by 1 to 217 MiB after. |
+| 14 | **Fixed.** Each collection under way may always hold 16 MiB of the server's 256 MiB, whatever the others hold (`ShareHeldBytes`, `snapshot_bound.go`); beyond that, collections share a 128 MiB pool, first come, first served. In this check's case the three stalled collections hold at most 176 MiB, and the honest cluster of 3,000 streams keeps all of them. A stream or consumer missing from a snapshot that left something out keeps its findings, so a cut resolves no alert (scoped by what was cut in rc.6, finding 16). |
+| 15 | **Fixed.** The collector defers the release of what a snapshot holds as soon as `Collect` returns it, before any early return. |
+
+**The rc.4 lab test, and v0.9.0-rc.5.** The lab test of rc.4 (2026-12-17) passed its 9 planned tests, but found four
+defects in Queues. Claude Code fixed them in [#262](https://github.com/Warewave-Technology/olympos/pull/262)
+(9ed92b3), which ships in v0.9.0-rc.5. The rc.5 lab test ran the four cases again, with a sanity test and three
+regressions: 8 of 8 passed.
+
+| # | Severity | Defect and fix |
+|---|---|---|
+| D1 | Medium/High | A server's `/jsz` for one account over the agent's 8 MiB cap, even read one account at a time, left that server's streams and consumers out of the snapshot without marking it cut, so their alerts resolved while nothing had changed in NATS. **Fixed:** a read that a server which answers could not deliver cuts the snapshot; *Partly collected* names the server, the account and why; the findings of what is missing are kept. The same for `/connz` and `/accountz`, and a server whose `/routez` was not read no longer counts as having no routes. |
+| D2 | Medium | A gap in a consumer's samples, while its server did not answer, resolved its lag alert although pending was still rising; it opened again minutes later. **Fixed:** a window the samples do not cover keeps the finding, for lag and for redelivery. |
+| D3 | Low | A new stream reports first sequence 0, so its first message counted as one dropped, and other counts were one too high. **Fixed:** `dropped1h` ignores samples with first sequence 0. |
+| D4 | Low | A server that did not answer showed its last message rate, and the cluster's rate added it. **Fixed:** such a server shows no rate, and the cluster's rate leaves it out. |
+
+## Verification of the fixes (v0.9.0-rc.4 and rc.5): the fourth check
+
+An independent check of #261 (28168ad, findings 13 to 15) and #262 (9ed92b3, lab defects D1 to D4). Both are in
+`v0.9.0-rc.5` (63c405b). The reviewer did not write the fixes. It was done on 2026-12-18. The verdicts rest on the
+code at that tag and on tests and measurements run against it; commit messages, the CHANGELOG and the Resolution
+text were not used as evidence.
+
+**Method.**
+
+- The reviewer read both diffs and, in full, `read_bound.go`, `snapshot_bound.go`, `read_api.go`, `api.go`,
+  `lookup_api.go`, `history.go`, `collector.go`, `diagnose.go` and `alerts.go`; the provider's `read.go`,
+  `collect.go`, `bounded.go` and `lookup.go`; the web client's retry and busy message; the chart's templates and
+  values; and the Queues sections of the model, `configuration.md` and `queues.md`.
+- In a `git archive` copy of 63c405b, with `OLYMPOS_REQUIRE_DB=1` and the local dev PostgreSQL:
+  `go test -count=1 ./internal/queues/... ./internal/agent/... ./internal/gateway/...` and
+  `go test -race -count=1 ./internal/queues/...`, each with and without `-tags dev`, passed. `npm test` passed
+  (60 files, 583 tests).
+- Throwaway tests covered the carry of a cut snapshot, a sample gap, a down server's rate, the fair share, D1's edge
+  cases, the pages' heap growth, the overview's time, stalled clients and `dropped1h`. Heap growth used the
+  project's `heapPeak` at `GOGC=10`, on rows filled to the 32 MiB bound in three ways: 18,800 pull consumers with
+  filter subjects; 10,000 connections × 32 subscriptions; and 30,000 connections × 32 short subscriptions, with
+  `queues.maxConnections` raised to 30,000 (the ceiling is 50,000).
+- `helm template` ran with temporary Helm homes, and a small Go program checked which `GOMEMLIMIT` values the
+  runtime reads.
+- No Kubernetes cluster, real NATS server or browser was used. HTTP/2 and ingress buffering were not tested.
+
+### Findings
+
+| # | Verdict | Evidence |
+|---|---|---|
+| 13 | **Partly** | **What holds.** At most 3 reads run at once; a slot goes to waiters in order, is released on every path, and a waiter gives up when its client cancels. The 30 s write deadline works through the real middleware chain: three stalled `GET /consumers` freed their slots within 40 s. Each page's PostgreSQL query selects the keys its handler decodes. The chart sets `GOMEMLIMIT=819MiB` for `1Gi`.<br>**What does not hold.** The documented cost, about 85 MiB a request and 250 MiB for three, was measured on a row of streams only, so the project's *Consumers +1 MiB* and *Connections +1 MiB* measured nothing. Measured, alone / 3 at once:<br>• `/consumers`: +110 / +264 MiB;<br>• `/subjects` at the default limits: +205 / +432 MiB;<br>• `/subjects` with 30,000 connections: +471 / **+1,073 MiB**;<br>• the subject lookup: +75 to +100 MiB.<br>See new findings 17 and 18. |
+| 14 | **Verified**, with the documented residual | `Held.Take` keeps each collection's 16 MiB share outside the 128 MiB pool: seven collections that take all they can hold 240 MiB, and the eighth still gets exactly 16 MiB; the counters return to 0. The pool is still first come, first served, so a large honest cluster can be cut while hostile collections hold it; its findings are kept, and the model says so. |
+| 15 | **Verified** | `collector.go` defers `s.Held.Release()` as soon as `Collect` returns a snapshot, before the early returns. The dev tests' `ServerHeld() == 0` checks pass. |
+| D1 | **Partly** | A failed `/jsz` (whole or per account), `/connz` or `/accountz` on a server that answers adds a line to `Truncated`, and the server's row says *not all read*; several servers cut at once each add their own line. **Left:** accounts the agent refuses in `acc=` are left out with no cut (new finding 19), and the cut keeps the findings of things it did not cut (new finding 16). |
+| D2 | **Verified** | `lag` and `redelivery` keep the previous finding when their window is not covered, unless the consumer was created after it. After a 20-minute gap the finding and its first-seen time are kept; a counter reset resolves the redelivery finding, as it should. |
+| D3 | **Verified** | `dropped1h` ignores `first_seq = 0`: a new stream gives 0, and 100 → 150 → 200 gives 100. A stream deleted and created again within the hour still gives a false count (new finding 22). |
+| D4 | **Verified** | A server whose newest sample says it does not answer shows no rate, and the overview sums only the rows' rates. With the agent offline the last rate still shows (new finding 23). |
+
+### New findings
+
+| # | Severity | Finding | Recommendation |
+|---|---|---|---|
+| 16 | Medium | **Any cut keeps the findings of every missing stream and consumer, so on a cluster cut at every collection the alerts of deleted objects never resolve.** `unjudged` treats `len(s.Truncated) > 0` as *anything may be missing* (`diagnose.go`). More than `maxConnections` connections, an account with more than 5,120 connections on one pod, or a `/connz` that keeps failing cut every collection. On such a cluster a deleted consumer's `consumer_lag` or a deleted stream's `stream_limit` keeps firing for good, and *Partly collected* shows permanently. Checked with a cut of connections only. | Scope the carry by what was cut: a cut of connections carries no stream or consumer finding, and a cut of one account's `/jsz` only that account's objects. Add a test with a permanent cut of connections and a deleted consumer. |
+| 17 | High | **The subjects and consumers pages still cost far more than the documented bound, and three subjects pages can exceed the chart's 1 GiB.** `listSubjects` decodes every connection's subscriptions and builds one row per distinct subscription; `listConsumers` decodes every reader with its details. Measured on rows within the 32 MiB bound, alone / 3 at once: `/subjects` at the default limits +205 / +432 MiB, with `queues.maxConnections: 30000` +471 / +1,073 MiB; `/consumers` +110 / +264 MiB. With the 256 MiB that collections may hold, the default case passes the 819 MiB `GOMEMLIMIT`, and the raised case gets the pod OOM-killed. **Who:** any viewer of such a cluster; the row can come from an honest large cluster or a hostile NATS pod. | Bound what each page builds, not only how many run: aggregate the subjects while streaming the connections and page them; page the consumers on the server; or weight the slots by the row's size. Measure with rows full of consumers and of connections, and correct the tables in `configuration.md` and the model. |
+| 18 | Medium | **One viewer can hold all three read slots indefinitely through the subject lookup.** The lookup takes its second slot without the pages' 30 s write deadline, and the HTTP server sets no `WriteTimeout`. Three lookups whose answers the client never reads keep every slot for as long as the connections stay open, and every Queues page on that server answers 503 for everyone. Checked: another viewer got 503 after 3 s and still after 43 s. The rate limit, 10 lookups a minute, does not help: 3 are enough. | Release the slot before writing the answer, or set the same write deadline. Add a server `WriteTimeout` as a backstop. |
+| 19 | Low | **Accounts the agent cannot ask about are left out without a cut** (D1's edge). When a server's whole `/jsz` is over the 8 MiB cap and `/accountz` lists names the agent refuses in `acc=` (a space, a letter outside ASCII, which NATS allows), no read per account is made and nothing counts as failed. Their streams, consumers and connections vanish, and their alerts resolve. | Add a cut line naming the accounts that cannot be asked about. |
+| 20 | Low | **The overview's time grows with the number of monitored workloads, inside one slot.** About 0.13 s per workload at the 32 MiB bound (10 workloads: 1.29 s). Annotation is self-service and the agent reports up to 500 workloads per cluster; about 230 workloads at the bound would pass the 30 s deadline (an estimate from the measured slope). | Compute the overview's summary when the snapshot is stored, and read only that. |
+| 21 | Low | **`goMemLimit` is passed to `GOMEMLIMIT` unchecked.** Kubernetes-style values (`800Mi`, `1Gi`, `800M`) make the server crash-loop on `malformed GOMEMLIMIT`; a bare `800` means 800 bytes; `goMemLimitPercent` above 100 is accepted. | Check the value against Go's units or `off` in the template, and fail otherwise. Clamp the percentage to 1–100. |
+| 22 | Low | **`dropped1h` counts the old stream's sequences when a stream is deleted and created again within the hour.** 1,000,000 → 1,000,500 → 1 → 3 gives 1,000,499 dropped, shown on the streams page and in the `stream_limit` finding's detail. | Sum the positive rises between consecutive samples. |
+| 23 | Info | **With the agent offline, a cluster still shows its last message rate.** No new sample arrives, and the newest, up to an hour old, says the server is up. | Show no rate when the collection state is `agent_offline`, or when the newest sample is older than about two intervals. |
+
+### Verdict
+
+D2, D3, D4, 14 and 15 are fixed. D1 is fixed for failed reads, but its cut applies to the whole snapshot, so with
+finding 16 a cluster cut at every collection never resolves the alerts of deleted streams and consumers. Finding 13
+is fixed only in part: concurrency is bounded, but one subjects or consumers page still costs 110 to 470 MiB at the
+bound (17, High), and the subject lookup can hold every slot (18).
+
+**v0.9.0 should not be released from rc.5.** Fix 17 and correct the docs, fix 18 and fix 16. Findings 19 to 23 can
+follow in a patch release.
+
+### Resolution of findings 16 to 23 (v0.9.0-rc.6)
+
+The fixes were written by Claude Code, not by the reviewer, in
+[#266](https://github.com/Warewave-Technology/olympos/pull/266) (6fd5504), and ship in v0.9.0-rc.6. Findings 20 and 23
+are deferred.
+
+| # | Resolution |
+|---|---|
+| 13 | **Completed** with findings 17 and 18 below, and with finding 24 in rc.7. |
+| 16 | **Fixed.** Each cut says what it may have left out (`Snapshot.Cuts`, `limits.go`): streams and their consumers, consumers, or connections only; in every account or in some. A missing stream or consumer keeps its findings only when a cut covers its account and kind, so a cut of connections no longer keeps the alerts of deleted streams and consumers. |
+| 17 | **Fixed.** The subjects page is filtered, sorted and paged on the server (`subjects.go`): each subscription that passes the filters is kept as 12 bytes and its key in a chunked arena, and only the page's rows are built. The consumers page decodes one consumer at a time, without its filter subjects; the connections page, a series and the subject lookup decode one element at a time and keep only what they show. Measured by the fix's tests on rows full of streams, consumers or connections at the bound: at most +81 MiB a request and +219 MiB for three at once (the subjects page was +474 and +1,466 MiB on 36,000 connections). `configuration.md` and the model give each page's figures. |
+| 18 | **Fixed.** The lookup takes both of its slots with `holdSlot`, which sets the 30 s write deadline when it takes a slot. |
+| 19 | **Fixed.** Account names the agent does not ask about cut the snapshot, scoped to those accounts, and the note says they cannot be asked about. |
+| 20 | **Open,** [#264](https://github.com/Warewave-Technology/olympos/issues/264) (milestone *Later*). |
+| 21 | **Fixed.** The chart fails the install unless `goMemLimit` is in Go's units or `off`, and holds `goMemLimitPercent` to 1–100. |
+| 22 | **Fixed.** `dropped1h` sums the rises of the first sequence from one sample to the next, so a stream created again is not counted against the old one. |
+| 23 | **Open,** [#265](https://github.com/Warewave-Technology/olympos/issues/265) (milestone *Later*). |
+
+## Verification of the fixes (v0.9.0-rc.6): the fifth check
+
+An independent check of #266 (6fd5504), in `v0.9.0-rc.6` (525ab86), for findings 16 to 19, 21 and 22. Findings 20 and
+23 were deferred and are not judged. The reviewer did not write the fixes. It was done on 2026-12-18. The verdicts
+rest on the code at 525ab86 and on tests and measurements run against it; commit messages, PR text, the CHANGELOG and
+the Resolution text were not used as evidence.
+
+**Method.**
+
+- The reviewer read the diff 63c405b..525ab86 and, in full, `subjects.go` (new), `read_bound.go`, `read_api.go`,
+  `lookup_api.go`, `history.go`, `limits.go`, `diagnose.go` and `snapshot_bound.go`; the provider's `read.go`,
+  `collect.go` and `bounded.go`; `httpx.IntQuery`; the chart's helpers and values; the subjects tab of the web UI;
+  and the Queues parts of the model, `configuration.md` and `queues.md`.
+- In a `git archive` copy of 525ab86, with `OLYMPOS_REQUIRE_DB=1`, the same Go test runs as the fourth check passed,
+  each with and without `-tags dev` and `-race`; none timed out. `npm test` passed (60 files, 584 tests).
+- Throwaway tests covered what each kind of cut keeps; the subjects aggregation, and its sort time for 1,440,000
+  rows; the accounts cut and refused account names, through `Provider.Collect` and `Diagnose`; the pages' heap
+  growth at the bound; a big stream's page; paging overflow; stalled lookups; `dropped1h`. Heap growth used
+  `heapPeak` at `GOGC=10`, on fresh database connections after a GC, each page alone, 3 at once and 16 at once, on
+  rows within the 32 MiB bound: 95,000 small consumers; 18,800 consumers with 1.4 KB of filter subjects each; and
+  connection rows from 10,000 × 32 subscriptions of 78 bytes to a new worst case of 43,000 minimal connections × 32
+  subscriptions of 4 characters (1,376,000 rows).
+- `helm template` ran with temporary Helm homes, and a small Go program checked which `GOMEMLIMIT` values the runtime
+  reads.
+- No Kubernetes cluster, real NATS server or browser was used.
+
+### Findings
+
+| # | Verdict | Evidence |
+|---|---|---|
+| 16 | **Partly** | **What holds.** Each cut says what it may have left out (`Cut`, `limits.go:116-185`), and `unjudged` keeps a missing object's findings only when a cut covers its account and kind (`diagnose.go:269-293`). Of 10 cuts checked: a cut of connections or of consumer clients resolves a deleted consumer's lag finding and a deleted stream's limit finding; a cut of consumers keeps the consumer's only; a cut of streams keeps both; a `/jsz` cut of one account keeps that account's findings and resolves another's.<br>**What does not hold.** `budget.notes` writes *accounts: N listed, M read* with `Note`, which cuts everything (`bounded.go:443-445`). That line is on every collection of a cluster with more accounts than `queues.maxAccounts`, even when every server's whole `/jsz` was read. See new finding 25. |
+| 17 | **Verified** for the subjects and consumers pages | **Subjects:** each connection is decoded on its own; a subscription that passes the filters costs 12 bytes and its key in an arena of 1 MiB chunks; only the page's rows are built. **Consumers:** decoded one at a time, without filter subjects, and written as each is built. Measured, alone / 3 / 16 at once:<br>• `/subjects`: from +68 / +201 / +235 MiB (10,000 × 32 × 78 B) to +88 / +222 / +254 MiB (the new worst row); it was +471 / +1,073 MiB;<br>• `/consumers`: at most +73 / +219 / +221 MiB;<br>• the other pages: at most +75 / +190 MiB.<br>256 MiB of collections plus 222 MiB and the collector's lag is about 510 MiB, under the 819 MiB `GOMEMLIMIT`. Aggregating and sorting 1,440,000 rows takes 0.3 to 0.6 s. The worst row is 9 % over the documented 81 MiB, within the tests' 112 MiB. A stream's page is not bounded the same way (new finding 24). |
+| 18 | **Verified** | The lookup takes both of its slots with `holdSlot` (`lookup_api.go:117`, `:196`), which sets the 30 s write deadline when it takes a slot. The fourth check's scenario again: after 3 s every slot was taken and another viewer got 503; after 40 s, with the stalled connections still open, the slots were free and it got 200. |
+| 19 | **Verified**, with edges left | A refused name cuts the streams, and the connections, of that account only. With `Sales Team` or `Müşteri` refused, a deleted stream's and consumer's findings in that account are kept. **Edges:** the cut names the accounts as `/accountz` gives them, at most 100; the streams carry `clean(name, 255)`. They differ for a trailing space, a control character, a name over 255 bytes, and any refused name after the 100th (new finding 26). |
+| 21 | **Verified** | `goMemLimit` must be in Go's units or `off`: `800Mi`, `1Gi`, `800M`, `800` and `1e9` fail the install. `goMemLimitPercent` is held to 1–100. Small edges are left (new finding 28). |
+| 22 | **Verified** | `dropped1h` sums `greatest(first_seq - lag(first_seq), 0)` per destination. 1,000,000 → 1,000,500 → 1 → 3 gives 502 (was 1,000,499). A purge still counts as dropped, as before. The query takes 0.42 to 0.45 s on 5,000 streams × 120 samples (0.23 s before), which is acceptable. |
+
+### New findings
+
+| # | Severity | Finding | Recommendation |
+|---|---|---|---|
+| 24 | Medium | **A stream's page is not bounded like the others.** `getStream` keeps every consumer of the stream whole, with its details and filter subjects, and writes the answer in one piece (`read_api.go:644`). The project's tests spread consumers over 2,000 streams and miss it. With every consumer on one stream, within 32 MiB: 92,000 small consumers +184 MiB alone and +399 MiB for three; 18,300 with filter subjects +164 / +378 MiB. The docs say at most about 81 / 220 MiB *whatever the row*; the project's test bound is 112 / 288 MiB. **Who:** any viewer with `read`; NATS has no limit of consumers per stream. **Impact:** with the collections and the process's baseline, about 650 to 720 MiB: under the 819 MiB `GOMEMLIMIT`, so the pod is not killed, but the headroom the docs claim is gone. | Decode the stream's consumers one at a time into compact storage, share their repeated strings and write them one at a time, or page them. Add the row to the tests, and correct the docs. |
+| 25 | Medium | **On a cluster with more accounts than `queues.maxAccounts`, every collection is still a cut of everything,** so finding 16 stays for those clusters. The *accounts: N listed, M read* line cuts everything and is written on every collection, even when every server's whole `/jsz` was read and only the connections of the accounts past the limit are unread. Checked on the 2.11 golden cluster (4 accounts) with `maxAccounts: 3`: a deleted stream's and consumer's findings are kept. The ceiling is 1,000, so a larger cluster has no workaround. | Cut only connections when every `/jsz` was read; otherwise cut the streams of the accounts not read. |
+| 26 | Low | **A cut for refused account names does not cover every account it left out.** The cut names accounts as `/accountz` gives them, at most 100; the snapshot names them with `clean(name, 255)`; the two are compared exactly. A trailing space, a control character, a 300-byte name, and the 101st of 102 refused names each resolved their deleted objects' findings. | Scope the cut by the cleaned name; past 100 names, cut every account. |
+| 27 | Low | **A page number whose offset overflows `int` panics the subjects and connections pages.** `(page-1)*perPage` wraps negative (`subjects.go:419`, `read_api.go:994`): `page=9223372036854775807&per_page=100` panics, and chi's `Recoverer` answers 500 and logs a stack trace each time. The slot is freed and nothing leaks, but any viewer can fill the log. | Hold `page` to a range (for example 1 to 1,000,000) and answer 422 otherwise. |
+| 28 | Info | **Edges of the chart's `goMemLimit` check.** Tiny values (`0B`, `1B`, `512KiB`, or a percentage giving 10MiB) pass and keep the garbage collector running; `99999999999999999999MiB` passes and makes the server crash-loop; `--set goMemLimitPercent=80.9` now sets no limit (rc.5 set `828MiB`). | Require at least about 64MiB and a bounded number of digits; read the percentage as a number, then round it down. |
+| 29 | Info | **Small points on the subjects page.** A connection subscribed twice to one subject counts twice; a stream on `_INBOX.` subjects is hidden with the reply inboxes; an unknown `sort` in the URL gets 422 instead of the default sort. | Count distinct connections per row; apply the inbox rule to subscriptions only; map an unknown sort to `subject` in the web UI. |
+
+### Verdict
+
+Findings 17, 18, 21 and 22 are fixed, and 19 for the names in its scenario, with edges left (26). Finding 16 is
+fixed in part: the cut of the accounts limit still cuts everything, on every collection (25). A stream's page costs
+about twice the bound the docs state *whatever the row* (24).
+
+**rc.6 should not become v0.9.0 as it is, even after its lab test passes.** Fix 24, or at least correct the bound and
+test the row, and fix 25, which has no workaround above 1,000 accounts. Findings 26 to 29 can follow in a patch
+release.
+
+**The rc.6 lab test** (2026-12-18) passed 8 of its 9 planned tests. The one that failed expected the dropped count of
+a stream created again to cover only the new stream; it also counts the old stream's real drops, as finding 22's fix
+and its test specify. It found a new defect, **P1** (Medium/High): with a NATS cluster of 9,000 connections, 1,206
+streams and 2,405 consumers, whose snapshot (6.3 MB of `data`, 7.3 MB of `clients`) was within every bound, the
+bundled PostgreSQL, at the chart's default limit of 1 GiB, was OOM-killed four times in 22 minutes. Each pooled
+backend parsed the snapshot's `jsonb` on every write and kept 100 to 142 MiB after. Collections failed, and the
+server was not ready for 20 to 60 s after each kill. The server itself stayed within its memory.
+
+### Resolution of findings 24 to 29 and P1 (v0.9.0-rc.7)
+
+The fixes were written by Claude Code, not by the reviewer, in
+[#269](https://github.com/Warewave-Technology/olympos/pull/269) (6f381bd), and ship in v0.9.0-rc.7. Finding 29 is
+deferred.
+
+| # | Resolution |
+|---|---|
+| 16 | **Completed** with finding 25 below. |
+| 24 | **Fixed.** `getStream` decodes the stream's consumers one at a time into chunked storage, shares their repeated strings (`sharer`) and writes the list one consumer at a time (`writeWith`). A stream that holds all the consumers costs +76 MiB for one request and +218 MiB for three (was +183 / +419 MiB in the fix's tests). Both of this check's rows were added to `TestPagesOfConsumersAtTheBound`. |
+| 25 | **Fixed.** The accounts past `queues.maxAccounts` cut only their connections (`budget.notes`, `bounded.go`). They cut streams and consumers, of those accounts only, where a server read `/jsz` one account at a time (`unreadJSZ`), and of every account when there are too many to name. |
+| 26 | **Fixed.** Refused names are kept as the streams carry them, `clean(n, maxName)` (`read.go`), and past 100 such names the cut covers every account (`leftOutOf`). |
+| 27 | **Fixed.** `pageQuery` holds `page` to 1–1,000,000 and `per_page` to 10, 25, 50 or 100, and answers 422 otherwise, on both pages. |
+| 28 | **Fixed.** The chart refuses a `goMemLimit` under `64MiB` or over `1024TiB`, and a `goMemLimitPercent` that is not a number or gives less than `64MiB`; `--set goMemLimitPercent=80.9` gives `828MiB` again. |
+| 29 | **Open,** [#268](https://github.com/Warewave-Technology/olympos/issues/268) (milestone *Later*). |
+| P1 | **Fixed.** Migration 00051 stores the snapshot as `json`, one column per part (`cluster`, `nodes`, `destinations`, `readers`, `slow_clients`, and `clients`), which PostgreSQL checks without building a tree; a page reads only the columns it needs. One snapshot is encoded and written at a time per server (`snapshotWrites`, `store.go`), and a connection that wrote or read a snapshot of 1 MiB or more is closed after (`doneWith`), so its backend gives its memory back. Measured on the chart's PostgreSQL 16.11: a backend writes a snapshot at the bound in at most 131 MiB and reads it in at most 67 MiB (the lab's in 47 and 24 MiB), and keeps 0 to 4 MiB after (it kept up to 804 MiB). `configuration.md` says what the database holds. |
+
+## Verification of the fixes (v0.9.0-rc.7): the sixth check
+
+An independent check of #269 (6f381bd), in `v0.9.0-rc.7` (f11c00b), for findings 24 to 28 and the rc.6 lab test's
+defect P1. Findings 20, 23 and 29 are deferred and not judged. The reviewer did not write the fixes. It was done on
+2026-12-18. The verdicts rest on the code at f11c00b and on tests and measurements run against it; commit messages,
+PR text, the CHANGELOG and code comments were not used as evidence.
+
+**Method.**
+
+- The reviewer read the diff 525ab86..f11c00b and, in full, `store.go`, `snapshot_bound.go`, `read_bound.go`,
+  `read_api.go`, `subjects.go`, `lookup_api.go`, `history.go` and `collector.go`; the provider's `read.go` and
+  `bounded.go`; migration `00051_queue_snapshot_parts.sql`; the chart's helpers and values; the Queues and database
+  parts of the model, `configuration.md` and `queues.md`; `ci.yml`; and the two tests that failed in CI, with the
+  code they test.
+- In a `git archive` copy of f11c00b, with `OLYMPOS_REQUIRE_DB=1` and the local dev PostgreSQL:
+  `go test -count=1 ./internal/queues/... ./internal/store/... ./internal/agent/... ./internal/gateway/...` and
+  `go test -race -count=1 ./internal/queues/...`, each with and without `-tags dev`, passed. Two runs with the dev
+  tag were disturbed by the machine's load (local ports used up by a parallel test, and one timing test in
+  `gateway`, which #269 does not touch); run again, they passed. `npm test` passed (584 tests) in three of four
+  runs; the first had one failure that was not captured, and #269 changes no web file.
+- PostgreSQL's memory was measured in throwaway containers of the chart's own image (`postgres:16.11-bookworm`), one
+  without a limit and one with 1 GiB, as the chart sets: each backend's `RssAnon` and `VmHWM`, and the container's
+  anonymous memory and `oom_kill` events, every 5 ms. The same harness ran on rc.6 for comparison. The containers
+  were removed after.
+- Throwaway tests: one write and the page reads of a snapshot; a 90 s soak of 8 writers and 3 page readers; the
+  collector's own `Tick` over 32 clusters; findings 24 to 27; migration 00051 on data that rc.6 wrote, up and down.
+  The server's heap was measured with `heapPeak`, as before.
+- `helm template` ran with temporary Helm homes, and a small Go program checked which `GOMEMLIMIT` values the runtime
+  reads. The logs of CI's Go test jobs on `main` and pull request branches from 2026-12-16 to 2026-12-18 were read.
+- No Kubernetes cluster, real NATS server or browser was used.
+
+### Findings
+
+| # | Verdict | Evidence |
+|---|---|---|
+| 24 | **Partly** | **What holds.** `getStream` decodes the stream's consumers one at a time (`each[streamReader]`) into chunked storage, shares their repeated strings and writes them one at a time. The fifth check's rows, alone / 3 / 16 at once:<br>• 92,000 small consumers on one stream: +67 / +199 / +203 MiB (rc.6: +184 / +399 / +383);<br>• 18,300 consumers with filter subjects: +75 / +226 / +220 MiB (rc.6: +164 / +378 / +391);<br>• 100,000 minimal consumers, the ceiling of `queues.maxConsumers`: +68 / +206 / +205 MiB.<br>These match the documented *A stream +76 / +218 MiB*.<br>**What does not hold.** A row of consumers that each carry 17 empty or one-character filter subjects costs +111 to +115 MiB alone and +339 to +342 MiB for three (new finding 30). The new rows of `TestPagesOfConsumersAtTheBound` skip under `-race`, which CI uses for these tests (new finding 33). |
+| 25 | **Verified** | The accounts line cuts only connections; it cuts the streams of the accounts past the limit only when a server read `/jsz` one account at a time (`unreadJSZ`, `read.go:313`), and of every account when there are too many to name. The fifth check's scenario (4 accounts, `maxAccounts: 3`, every `/jsz` read): the deleted stream's and consumer's findings now resolve. With 1,002 accounts and one server's whole `/jsz` over the cap, the cut covers every account and keeps them, as it must. |
+| 26 | **Verified** | Refused names are kept as `clean(n, maxName)` (`read.go:373`), and past the note's 100 names `leftOutOf` cuts every account. All seven of the fifth check's cases now keep the deleted stream's and consumer's findings; four of them resolved in rc.6. A refused name that cleans to a valid account's name also keeps that account's findings, which errs on the safe side. |
+| 27 | **Verified** | `pageQuery` (`read_api.go:1080`) holds `page` to 1–1,000,000 and `per_page` to 10, 25, 50 or 100. The fifth check's three panicking URLs now get 422, with no panic and no slot left taken; `page=1000000` gets 200 with an empty page. `page=abc`, which used to fall back to page 1, now gets 422. |
+| 28 | **Verified** | `helm template` refuses `0B`, `1B`, `512KiB` and `63MiB`, values over `1024TiB` or of 17 digits or more, and Kubernetes units; it accepts `64MiB` to `1024TiB` and `off`. `--set goMemLimitPercent=80.9` gives `828MiB`. Two inexact edges are in new finding 34. |
+| P1 | **Verified**, with the residuals 31 to 33 | **Storage.** Migration 00051 stores one `json` column per part, and each page selects only its columns; no read path parses `jsonb`: a search of `internal/` finds no `jsonb` cast, function or operator on these columns outside tests. Writes go one at a time, and a connection that moved 1 MiB or more is closed after; no connection is closed inside a transaction, and none leaks.<br>**Per backend**, at the bound, on the chart's image, rc.6 → rc.7:<br>• 36,000 connections: writing 991 → 131 MiB, kept after 804 → 3 MiB;<br>• 95,000 consumers: writing 500 → 131 MiB, reading 630 → 67 MiB; three `/consumers` at once 1,788 → 205 MiB of the container's memory;<br>• the lab's cluster: writing 143 → 47 MiB, kept after 117 → 3 MiB.<br>**Under load in a 1 GiB container** (8 writers and 3 page readers for 90 s): rc.6, with the lab's snapshots, had 202 OOM kills; rc.7 had none, with the lab's snapshots or at the bound (peak 108 to 329 MiB of anonymous memory).<br>**Migration** of data rc.6 wrote: up took 7.6 s for 1 GB of `jsonb` text and carried every part over exactly; down was OOM-killed in a 1 GiB container (new finding 32).<br>**Many clusters**, with limits at their ceilings: the one-at-a-time write starves the clusters visited last (new finding 31). |
+
+**The docs' new figures.** The database figures in `configuration.md`, the model and `values.yaml` (131, 67 and 0 to
+4 MiB per backend; 991 and 804 MiB under rc.6) hold, and so does *one write and three reads at once, within 1 GiB*.
+The page bound *at most about 80 MiB … whatever the row* does not (finding 30). The chart's message that the runtime
+cannot read a `goMemLimit` past `1024TiB` is inexact; it reads up to about 8 EiB (finding 34).
+
+**CI.** Two Go tests failed in the first attempt of rc.7's CI run and passed when it ran again:
+`TestClientRunnerPanicFailsOnlyTheRun` (`internal/probe`) and `TestHeartbeatKeepsRunning` (`internal/restore`). #269
+did not cause them: its database tests do not run in that job, because they skip under `-race`. The probe test has a
+race of its own (the run's slot is freed after the result is sent; a 5 ms delay there makes it fail every time), and
+the restore test's 240 ms lease is tight (it failed once in 40 runs under `-race` here). The job's duration is within
+its spread since rc.4.
+
+### New findings
+
+| # | Severity | Finding | Recommendation |
+|---|---|---|---|
+| 30 | Low | **A stream's page can still cost about 40 to 50 % more than the documented bound.** `streamReader` keeps each consumer's filter subjects as a `[]string` (`read_api.go:741`). The collector keeps up to 17 per consumer, and an empty or one-character subject costs 3 to 4 bytes of JSON but a 16-byte string header. A row within 32 MiB of 88,000 to 92,000 minimal consumers on one stream, each with 17 such subjects: +111 to +115 MiB alone, +339 to +342 MiB for three. The docs say about 80 / 230 MiB; the tests allow 112 / 288 MiB. **Who:** any viewer with `read`, on a cluster with such a stream: a hostile NATS pod or an unusual configuration, with `queues.maxConsumers` raised. **Impact:** 256 + 342 MiB stays under the 819 MiB `GOMEMLIMIT`; the pod is not killed. | Keep the filter subjects in an arena or as one joined string per consumer, or page the stream's consumers. Add the row to the tests, or document about 115 / 345 MiB. |
+| 31 | Low | **When the one-at-a-time writes take longer than the interval, the collector starves the clusters it visits last.** `WriteOutcome` holds the write slot for the snapshot and for every destination sample (`store.go:69-127`): about 1.2 s for 95,000 consumers. Collections that wait for it keep their collection slots, and `Tick` visits clusters in id order and skips the rest when no slot is free. 32 clusters of 95,000 consumers, limits at their ceilings, 240 s at a 30 s interval: 21 clusters stored 7 or 8 collections, 7 stored 1 to 3, and the last 4 none, with no error recorded, so their alerts neither fire nor resolve. At the default limits roughly 75 such clusters per server would be needed (an estimate, not measured). | Release the write slot once the snapshot row is written; start the most overdue clusters first; record a *late* state after about two missed intervals. |
+| 32 | Low | **The down migration of 00051 is OOM-killed on the chart's 1 GiB PostgreSQL when snapshots are near the bound.** Down turns the parts back into `jsonb`, the parsing that caused P1, in one statement: on 53 rows written by rc.6, one backend peaked at 959 MiB, and in a 1 GiB container it was killed and PostgreSQL went through crash recovery. The server refuses downgrades, so this takes an operator running the migration tool by hand. Restoring a dump taken under rc.6 hits the same limit. | Let down empty `queue_snapshots` instead of converting it (the next collection writes it again), and say in the upgrade notes how to restore a dump taken before rc.7. |
+| 33 | Low | **The regression tests for P1 and finding 24 never run in CI, and CI's PostgreSQL is not the chart's.** `TestDatabaseMemoryOfASnapshot` and the one-stream rows of `TestPagesOfConsumersAtTheBound` need the dev tag and skip under `-race`, and CI runs the dev tag only with `-race`. CI uses `postgres:16-alpine` (musl); the bounds are stated for the chart's glibc image. | Run these tests once without `-race` in CI, against the chart's image. |
+| 34 | Info | **Small points.** Migration 00051 locks `queue_snapshots` for its whole run (7.6 s per GB of rc.6 `jsonb`), before the health endpoint listens; a row without a `cluster` key would fail it, and no release writes one; every page view of a snapshot of 1 MiB or more opens a new database connection; `goMemLimitPercent=1e400` sets no limit; the chart's `1024TiB` message is inexact. | None needed for the release. |
+
+### Verdict
+
+Findings 25 to 28 and P1 are fixed. Finding 24 is fixed for the rows the fifth check measured; one more row still
+costs more than documented (30). New findings 30 to 33 are Low and 34 is Info; none of them threatens the server or
+the database at the default limits. The two CI failures are timing flakes in tests that #269 does not touch.
+
+**rc.7 is fit to become v0.9.0 once its lab test passes,** and that test should repeat P1. Findings 30, 31 and 32
+should be fixed before or soon after the release; 33 and the two flaky tests can follow in a patch release.
+
+### Resolution of findings 30 to 34 (v0.9.0)
+
+No code changed after rc.7. **The rc.7 lab test** (2026-12-18) passed 15 of 15 tests. It repeated P1 with the same
+9,000 connections and Queues pages open, also with a 31 MiB snapshot just under the bound: the bundled PostgreSQL was
+never OOM-killed and peaked at 363 MiB (817 MiB and four OOM kills under rc.6), and the server peaked at 499 MiB with
+no restart. Migration 00051 carried rc.6's snapshots over.
+
+| # | Resolution |
+|---|---|
+| 24 | **Fixed** for the rows the fifth check measured; the row that still costs more is finding 30. |
+| 30 | **Open,** [#271](https://github.com/Warewave-Technology/olympos/issues/271), planned for v0.9.1. |
+| 31 | **Open,** [#272](https://github.com/Warewave-Technology/olympos/issues/272), planned for v0.9.1. |
+| 32 | **Open,** [#273](https://github.com/Warewave-Technology/olympos/issues/273), planned for v0.9.1. Until then, empty `queue_snapshots` before running the down migration or restoring a dump taken under rc.1 to rc.6, or leave that table out of the restore; the next collection writes it again. |
+| 33 | **Open,** [#274](https://github.com/Warewave-Technology/olympos/issues/274), planned for v0.9.1. |
+| 34 | **Accepted.** No change is needed for the release. |
+| CI | The two flaky tests: [#275](https://github.com/Warewave-Technology/olympos/issues/275). |
+
+v0.9.0 ships with findings 30 to 33 open. That is acceptable because each needs limits raised near their ceilings
+(30, 31), a manual downgrade or the restore of an rc.6 dump (32), or concerns CI only (33). At the default limits
+the server and the bundled PostgreSQL stay within their memory, and the rc.7 lab test passed.
+
+## Final state (v0.9.0)
+
+v0.9.0 has rc.7's code (f11c00b); only documentation changed after it. The Verdict above, and the verdicts of the first appendices, describe the
+release candidates they judged.
+
+- **Fixed:** findings 1 to 19, 21, 22 and 24 to 28 (24 with the residual of finding 30), and the lab defects D1 to D4
+  and P1. Finding 12 was fixed in #260, outside Queues.
+- **Open, milestone *Later*:** 20 (#264), 23 (#265) and 29 (#268).
+- **Open, planned for v0.9.1:** 30 (#271), 31 (#272), 32 (#273) and 33 (#274), and the two flaky CI tests (#275).
+- **Accepted:** 34.
+- **Lab:** the rc.7 lab test passed 15 of 15, with the bundled PostgreSQL at most 363 MiB and no OOM kill.
