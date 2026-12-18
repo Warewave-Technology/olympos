@@ -728,10 +728,20 @@ func TestServerGoMemLimit(t *testing.T) {
 		{[]string{"--set", "resources.limits=null"}, ""},
 		// Held to 100 % (docs/security-review-v0.9.md finding 21).
 		{[]string{"--set", "goMemLimitPercent=150"}, "1024MiB"},
-		{[]string{"--set", "goMemLimitPercent=1"}, "10MiB"},
+		{[]string{"--set", "goMemLimitPercent=7"}, "71MiB"},
 		{[]string{"--set", "goMemLimit=2GiB"}, "2GiB"},
 		{[]string{"--set", "goMemLimit=838860800B"}, "838860800B"},
 		{[]string{"--set", "goMemLimit=off"}, "off"},
+		{[]string{"--set", "goMemLimit=64MiB"}, "64MiB"},
+		{[]string{"--set", "goMemLimit=1024TiB"}, "1024TiB"},
+		// --set passes 80.9 as text, and a values file as a number: both
+		// are a percentage, as in rc.5 (docs/security-review-v0.9.md
+		// finding 28).
+		{[]string{"--set", "goMemLimitPercent=80.9"}, "828MiB"},
+		{[]string{"--set-json", "goMemLimitPercent=80.9"}, "828MiB"},
+		{[]string{"--set-string", "goMemLimitPercent=80"}, "819MiB"},
+		{[]string{"--set", "goMemLimitPercent=-5"}, ""},
+		{[]string{"--set", "goMemLimitPercent=0.5", "--set", "resources.limits.memory=64Gi"}, "327MiB"},
 	} {
 		if got := env(c.set...); got != c.want {
 			t.Errorf("%v: GOMEMLIMIT %q, want %q", c.set, got, c.want)
@@ -739,10 +749,32 @@ func TestServerGoMemLimit(t *testing.T) {
 	}
 	// Kubernetes' units, or none (bytes), would crash-loop the server or
 	// keep its garbage collector running: the install fails and says why.
-	for _, v := range []string{"800Mi", "1Gi", "800M", "800", "1.5GiB", "800 MiB", "-1MiB"} {
+	for _, v := range []string{"800Mi", "1Gi", "800M", "800", "1.5GiB", "800 MiB", "-1MiB", "99999999999999999999MiB"} {
 		_, err := renderServer(t, "--set-string", "goMemLimit="+v)
 		if err == nil || !strings.Contains(err.Error(), "is not a Go memory limit") {
 			t.Errorf("goMemLimit=%s: %v", v, err)
+		}
+	}
+	// So small that the garbage collector would run almost all the time,
+	// or more than the runtime reads (finding 28).
+	for v, want := range map[string]string{"0B": "under 64MiB", "1B": "under 64MiB", "512KiB": "under 64MiB", "63MiB": "under 64MiB",
+		"67108863B": "under 64MiB", "1025TiB": "over 1024TiB", "9999999999999999TiB": "over 1024TiB"} {
+		_, err := renderServer(t, "--set-string", "goMemLimit="+v)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("goMemLimit=%s: %v", v, err)
+		}
+	}
+	for _, set := range [][]string{{"--set", "goMemLimitPercent=true"}, {"--set", "goMemLimitPercent=abc"},
+		{"--set-string", "goMemLimitPercent=80%"}} {
+		_, err := renderServer(t, set...)
+		if err == nil || !strings.Contains(err.Error(), "is not a number") {
+			t.Errorf("%v: %v", set, err)
+		}
+	}
+	for _, set := range [][]string{{"--set", "goMemLimitPercent=1"}, {"--set", "resources.limits.memory=64Mi"}} {
+		_, err := renderServer(t, set...)
+		if err == nil || !strings.Contains(err.Error(), "under 64MiB") {
+			t.Errorf("%v: %v", set, err)
 		}
 	}
 }
