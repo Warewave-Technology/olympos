@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"syscall"
@@ -196,12 +197,33 @@ func TestStalledLookupsFreeTheirSlots(t *testing.T) {
 	}
 	viewer := r.e.Login(r.e.Principal("viewer", "Member", "viewer@env=prod"))
 	other := r.e.Login(r.e.Principal("viewer2", "Member", "viewer@env=prod"))
+	// The same API on a server whose connections have a 4 KiB send buffer:
+	// the kernel's buffers, which Linux grows to megabytes, must not take
+	// the whole answer, or nothing would stall.
+	srv := httptest.NewUnstartedServer(r.e.Srv.Config.Handler)
+	srv.Config.ConnContext = func(ctx context.Context, c net.Conn) context.Context {
+		if tc, ok := c.(*net.TCPConn); ok {
+			_ = tc.SetWriteBuffer(4096)
+		}
+		return ctx
+	}
+	srv.Start()
+	defer srv.Close()
+	get := func() int {
+		resp, err := other.HTTP.Get(srv.URL + r.path("/streams"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return resp.StatusCode
+	}
 	stalled, closeAll := stalledClient(viewer, make(chan struct{}))
 	defer closeAll()
 	start := time.Now()
 	for range queues.MaxSnapshotReads {
 		go func() {
-			req, _ := http.NewRequest("POST", r.e.Srv.URL+r.path("/subject-lookup"),
+			req, _ := http.NewRequest("POST", srv.URL+r.path("/subject-lookup"),
 				strings.NewReader(`{"subject":"orders.created","account":"APP"}`))
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("X-CSRF-Token", viewer.CSRF)
@@ -211,12 +233,12 @@ func TestStalledLookupsFreeTheirSlots(t *testing.T) {
 		}()
 	}
 	time.Sleep(time.Second)
-	if code := other.Do("GET", r.path("/streams"), nil, nil); code != http.StatusServiceUnavailable {
+	if code := get(); code != http.StatusServiceUnavailable {
 		t.Fatalf("while the lookups write: %d, want 503 (are the answers stalled?)", code)
 	}
 	// The connections stay open; the deadline frees the slots.
 	for {
-		code := other.Do("GET", r.path("/streams"), nil, nil)
+		code := get()
 		if code == http.StatusOK {
 			t.Logf("served %s after the lookups started", time.Since(start).Round(100*time.Millisecond))
 			break

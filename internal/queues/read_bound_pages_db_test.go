@@ -118,9 +118,12 @@ type pageCost struct {
 	body         any
 }
 
-// measure checks each page against its cost.
+// measure checks each page against its cost. The answer's write deadline
+// is long here: with the race detector, decoding a row at the bound takes
+// longer than queues.SnapshotWriteTimeout.
 func measure(t *testing.T, r *readEnv, pages []pageCost) {
 	t.Helper()
+	defer queues.SetSlotTimes(queues.SnapshotReadWait, 5*time.Minute)()
 	viewer := r.e.Login(r.e.Principal("viewer", "Member", "viewer@env=prod"))
 	do := func(p pageCost) int {
 		var rd io.Reader
@@ -204,6 +207,9 @@ func pages(r *readEnv, acc string) []pageCost {
 // TestPagesOfStreamsAtTheBound: the row of TestParallelPageReadsAtTheBound,
 // full of streams (1,896 with 64 subjects and 64 sources of 128 bytes).
 func TestPagesOfStreamsAtTheBound(t *testing.T) {
+	if raceOn {
+		t.Skip("with the race detector, TestParallelPageReadsAtTheBound measures this row")
+	}
 	r := newReadEnvWith(t, hostilePods("a", 128, 128))
 	measure(t, r, pages(r, "ACC00"))
 }
@@ -221,9 +227,16 @@ func TestPagesOfConsumersAtTheBound(t *testing.T) {
 		{"95,000 small consumers", 95000, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			if raceOn && c.pad > 0 {
+				t.Skip("with the race detector, only the worst case")
+			}
 			r := newReadEnv(t)
 			setRow(t, r, r.qc, craftReaders(c.n, c.pad), []byte(`[]`), 0)
-			measure(t, r, pages(r, "APP"))
+			ps := pages(r, "APP")
+			if raceOn {
+				ps = []pageCost{{method: "GET", path: r.path("/consumers")}}
+			}
+			measure(t, r, ps)
 		})
 	}
 }
@@ -245,10 +258,17 @@ func TestPagesOfConnectionsAtTheBound(t *testing.T) {
 		{"36,000 connections of short subjects", 36000, 32, 7},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			if raceOn && c.conns != 36000 {
+				t.Skip("with the race detector, only the worst case")
+			}
 			r := newReadEnv(t)
 			setRow(t, r, r.qc, []byte(`[]`), craftClients(c.conns, c.subs, c.sublen), c.conns)
 			lookup := map[string]string{"subject": "orders.created", "account": "APP"}
-			measure(t, r, append(pages(r, "APP"), pageCost{method: "POST", path: r.path("/subject-lookup"), body: lookup}))
+			ps := append(pages(r, "APP"), pageCost{method: "POST", path: r.path("/subject-lookup"), body: lookup})
+			if raceOn {
+				ps = []pageCost{{method: "GET", path: r.path("/subjects")}, {method: "GET", path: r.path("/connections")}}
+			}
+			measure(t, r, ps)
 		})
 	}
 }
