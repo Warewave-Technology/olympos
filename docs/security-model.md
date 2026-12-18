@@ -1331,12 +1331,13 @@ alerts are ordinary outbox events.
   `/jsz` at a time); encoding a snapshot to store it holds about its size again. At most 2 pods per Kubernetes
   cluster are read at once and at most 8 collections run at once on a server, so these come on top of the
   256 MiB the collections hold together: measured, eight hostile collections at once grew the heap by about
-  180 MiB in all; the bounds allow up to about 256 MiB more while eight 32 MiB snapshots are encoded at once.
+  180 MiB in all; the bounds allow up to about 32 MiB more while a snapshot is encoded, one at a time (up to
+  v0.9.0-rc.6, eight at once: 256 MiB).
 - **Reading snapshots costs memory, up to a bound.** At most 3 requests read stored snapshots at once on a
   server; at the 32 MiB bound each grows the heap by at most about 80 MiB, measured, so about 230 MiB for the
-  three (16 requests to one page at once measured about 250 MiB). The bounds together come to roughly 740 MiB of
-  live heap in the worst case they allow (256 MiB held by collections, 256 MiB more while snapshots are encoded,
-  230 MiB of page reads), close to the default 819 MiB `GOMEMLIMIT`; the measured cases stay far below it. The
+  three (16 requests to one page at once measured about 250 MiB). The bounds together come to roughly 520 MiB of
+  live heap in the worst case they allow (256 MiB held by collections, 32 MiB more while a snapshot is encoded,
+  230 MiB of page reads), under the default 819 MiB `GOMEMLIMIT`; the measured cases stay far below it. The
   Go runtime lets the heap grow to about twice what is live (`GOGC=100`) unless `GOMEMLIMIT` is set, so the Helm
   chart sets it to 80 % of the memory limit: near it the runtime collects garbage harder instead of letting the
   container be killed. So the heap in use, garbage included, approaches `GOMEMLIMIT` under load even when what is

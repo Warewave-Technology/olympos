@@ -61,21 +61,21 @@ func WriteOutcome(ctx context.Context, db *store.DB, o Outcome) (Streak, error) 
 	}
 	at := o.At.UTC()
 	var st Streak
-	// A snapshot is written one at a time, on a connection closed after
-	// when it is big (writeSnapshot).
+	// A snapshot is encoded and written one at a time, on a connection
+	// closed after when it is big (writeSnapshot).
 	var parts *snapParts
 	if !failed {
-		p, err := marshalParts(o.Snapshot)
-		if err != nil {
-			return st, err
-		}
-		parts = &p
 		select {
 		case snapshotWrites <- struct{}{}:
 		case <-ctx.Done():
 			return st, ctx.Err()
 		}
 		defer func() { <-snapshotWrites }()
+		p, err := marshalParts(o.Snapshot)
+		if err != nil {
+			return st, err
+		}
+		parts = &p
 	}
 	conn, err := db.Acquire(ctx)
 	if err != nil {
@@ -162,8 +162,9 @@ type storedSnapshot struct {
 //   - writeSnapshot stores each part as json, which PostgreSQL checks but
 //     does not parse into a tree as it did jsonb (15 to 30 times the
 //     part's size): a backend writes a part in about 4 times its size;
-//   - one snapshot is written at a time (snapshotWrites), not one per
-//     collection under way (MaxCollections);
+//   - one snapshot is encoded and written at a time (snapshotWrites), not
+//     one per collection under way (MaxCollections), so the server holds
+//     one encoded snapshot at a time too;
 //   - a backend that wrote or read a snapshot of BigSnapshotBytes or more
 //     is closed after (doneWith): glibc's malloc keeps up to about twice
 //     the largest allocation it freed, which in each of the pool's

@@ -201,7 +201,8 @@ v0.9.0-rc.7 carries those fixes and is checked in the lab again before the final
     of it, and each pooled connection's backend kept much of that memory after: 117 MiB for that snapshot, and up
     to 804 MiB for one at the 32 MiB bound, measured on the chart's PostgreSQL 16.11. The snapshot is now stored
     as `json`, each part in its own column, which PostgreSQL checks without building a tree; one snapshot is
-    written at a time per server, and a connection that wrote or read one of 1 MiB or more is closed after, so its
+    encoded and written at a time per server (the server itself held up to eight encoded at once, 256 MiB), and a
+    connection that wrote or read one of 1 MiB or more is closed after, so its
     backend gives its memory back. A backend now writes a snapshot at the bound in at most 131 MiB and reads it
     in at most 67 MiB (the lab's in 47 and 24 MiB), and keeps 0 to 4 MiB after. `docs/configuration.md` says what
     the database holds.
