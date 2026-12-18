@@ -24,6 +24,8 @@ stolen agent token could read values ([trade-offs](docs/security-review-v0.1.md#
 > throwaway PostgreSQL or ClickHouse server on a restore runner and check what came back, v0.6's scheduled reports
 > for leadership, v0.5's local accounts and runtime detection with Falco, v0.4's native ClickHouse backups, v0.3's
 > synthetic monitoring and v0.2's restore from the UI, on one server instance with Azure Key Vault.
+> v0.9.1-rc.1 is the release candidate for v0.9.1: a stream's page holds its documented memory, every cluster's
+> Queues are collected when snapshot writes are slow, and going down past migration 00051 needs little memory.
 > Changes are in [CHANGELOG.md](CHANGELOG.md), what comes next under [Roadmap](#roadmap).
 
 ## Is it for you?
