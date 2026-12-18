@@ -76,6 +76,10 @@ postgresql:
   image: docker.io/library/postgres:16.11-bookworm@sha256:a2420e9555e2224583fe84d0bb3f0b967e69354ae3a0be55a9c14e251388c4eb
   size: 8Gi
   storageClass: ""
+  # 1Gi is enough for Queues at its bounds: a backend writes a NATS snapshot
+  # of 32 MiB in at most about 131 MiB and reads one in about 67 MiB, one
+  # write and three reads at once per server, and gives it back after
+  # (docs/configuration.md, "What the database holds").
   resources:
     requests: {cpu: 100m, memory: 256Mi}
     limits: {memory: 1Gi}

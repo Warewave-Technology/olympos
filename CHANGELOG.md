@@ -24,7 +24,10 @@ same document); v0.9.0-rc.3 carried those fixes. A third check found that readin
 bounded, and that hostile collections could take the whole server budget from other clusters; v0.9.0-rc.4
 carried those fixes. Its lab test found four defects in Queues; v0.9.0-rc.5 carried their fixes. A fourth check,
 of rc.4 and rc.5, found that the subjects and consumers pages still cost far more memory than documented, and
-smaller issues; v0.9.0-rc.6 carries those fixes and is checked in the lab again before the final tag.
+smaller issues; v0.9.0-rc.6 carried those fixes. A fifth check, of rc.6, found that a stream's page was not bounded
+like the others, and that a cluster with more accounts than `queues.maxAccounts` still kept the alerts of deleted
+streams and consumers; its lab test found the bundled PostgreSQL OOM-killed under a large NATS cluster.
+v0.9.0-rc.7 carries those fixes and is checked in the lab again before the final tag.
 
 ### Added
 - A refresh control in the header of every data page (`docs/design/ui-refresh.md`, #244): *updated 12 s ago*,
@@ -191,8 +194,38 @@ smaller issues; v0.9.0-rc.6 carries those fixes and is checked in the lab again 
   - **Dropped messages are not counted across a stream created again** (Low). A stream deleted and created
     again under its name within the hour counted the old stream's sequence against the new one's (1,000,499
     *dropped* for 502); the count now sums the first sequence's rises from one sample to the next.
+- Queues, the fixes of the fifth check (findings 24 to 28) and of the rc.6 lab test, in v0.9.0-rc.7:
+  - **The database's memory is bounded** (rc.6 lab test). With a NATS cluster of 9,000 connections, a 13 MB
+    snapshot, the bundled PostgreSQL (1 GiB) was OOM-killed four times in 22 minutes. PostgreSQL parsed the
+    snapshot's `jsonb` into a tree of 15 to 30 times its size on every write, and on every page that read a part
+    of it, and each pooled connection's backend kept much of that memory after: 117 MiB for that snapshot, and up
+    to 804 MiB for one at the 32 MiB bound, measured on the chart's PostgreSQL 16.11. The snapshot is now stored
+    as `json`, each part in its own column, which PostgreSQL checks without building a tree; one snapshot is
+    written at a time per server, and a connection that wrote or read one of 1 MiB or more is closed after, so its
+    backend gives its memory back. A backend now writes a snapshot at the bound in at most 131 MiB and reads it
+    in at most 67 MiB (the lab's in 47 and 24 MiB), and keeps 0 to 4 MiB after. `docs/configuration.md` says what
+    the database holds.
+  - **A stream's page is bounded** (Medium). It kept and built every consumer of the stream whole, so a stream
+    with most of the cluster's consumers cost +183 MiB for one request and +419 MiB for three, about twice the
+    published bound. It now keeps them compactly and writes them one at a time: +76 MiB and +218 MiB.
+  - **More accounts than `queues.maxAccounts` no longer keep the alerts of deleted streams and consumers**
+    (Medium). The *accounts: N listed, M read* line cut everything, on every collection of such a cluster. The
+    accounts past the limit now cut only their connections, and their streams and consumers only where a server
+    read `/jsz` one account at a time.
+  - **A cut for account names the agent does not ask about covers every account it left out** (Low). It named
+    the accounts as `/accountz` gave them, the streams as the snapshot stores them, so a name with a trailing
+    space, a control character or over 255 bytes, or past the 100th, resolved the alerts of its deleted streams
+    and consumers. It now names them as the streams carry them, and covers every account past 100 such names.
+  - **A page number past the end answers 422** (Low). On the subjects and connections pages, a `page` whose
+    offset overflowed made the server panic and log a stack trace; `page` is now 1 to 1,000,000.
+  - **`goMemLimit` and `goMemLimitPercent` are checked further** (Info). The chart refuses a `goMemLimit` under
+    `64MiB` (`0B` kept the garbage collector running) or over `1024TiB` (the server crash-looped), and a
+    `goMemLimitPercent` that is not a number or gives under `64MiB`; `--set goMemLimitPercent=80.9` sets
+    `828MiB` again, as in rc.5, instead of nothing.
 
 ### Upgrade notes
+- Migration 00051 (v0.9.0-rc.7) moves the latest NATS snapshot from `jsonb` into one `json` column per part; it
+  converts the stored snapshots, and its down migration puts them back.
 - Migrations 00048 to 00050 add the Queues tables. The 14-day samples (`queue_server_samples`,
   `queue_stream_samples`, `queue_consumer_samples`) are the first tables partitioned by day; the server creates
   the next days' partitions and drops the oldest day whole. Nothing is stored until a NATS workload is annotated.

@@ -36,7 +36,9 @@ never connects to NATS as a client, holds no NATS credential and never shows mes
 - One collection keeps at most **5,000 streams, 20,000 consumers, 500 accounts and 10,000 connections** of a NATS
   cluster (`queues.maxStreams`, `maxConsumers`, `maxAccounts`, `maxConnections`), reads and holds a bounded
   number of bytes whatever the limits, and stores a snapshot of at most 32 MiB
-  ([configuration](configuration.md#queues)). What is over is left out, not sampled and not diagnosed, and the
+  ([configuration](configuration.md#queues)). The database's memory for it is bounded too: PostgreSQL stores the
+  snapshot as written, one at a time, and a connection that moved a large one is closed after, so the chart's
+  PostgreSQL (1 GiB) is enough at these bounds. What is over is left out, not sampled and not diagnosed, and the
   cluster shows *Partly collected* in *Needs attention*. So does what a server that answers could not give: an
   answer over the agent's 8 MiB cap (even read one account at a time) or a read that failed; the server's row
   then says *not all read*.
@@ -223,7 +225,9 @@ consumer or stream missing from a degraded cluster, or from a *Partly collected*
 it out, or read from a follower, keeps its finding, so a cut never resolves its alert. A cut leaves out only what it
 says: one of connections keeps no stream's or consumer's finding, and one of an account's `/jsz` only that
 account's, so a stream or consumer deleted meanwhile still resolves on a cluster that is cut every time (more
-connections than `queues.maxConnections`, say). A consumer whose samples do not cover a rule's window (a
+connections than `queues.maxConnections`, say, or more accounts than `queues.maxAccounts`: the accounts past it
+leave out only their connections, unless a server's full `/jsz` was too large and it read the others one account
+at a time). A consumer whose samples do not cover a rule's window (a
 gap while its server did not answer) keeps that rule's finding (*lag growing*, *redelivery storm*) until they
 do; the routes of a server whose `/routez` was not read keep *route down* as it was. While the agent is
 offline nothing is judged (*Settings › Clusters & agents* and `agent.offline` say so).
