@@ -19,8 +19,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # The Go checks run as three jobs side by side; "go", the required check,
-  # passes only when all three did.
+  # The Go checks run as four jobs side by side; "go", the required check,
+  # passes only when all four did.
   go-checks:
     runs-on: ubuntu-24.04
     steps:
@@ -82,6 +82,40 @@ jobs:
       - name: Secret canary scan of test logs
         run: ./scripts/check-no-secrets.sh
 
+  # The Queues memory tests (docs/security-review-v0.9.md finding 33), run as
+  # their bounds are stated: without the race detector, under which go-test
+  # skips them, and on the chart's own PostgreSQL (postgresql.image, glibc),
+  # not go-test's alpine (musl). The image comes through the mirror; a chart
+  # bump the mirror has not copied yet comes from Docker Hub.
+  go-memory:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with: {go-version-file: go.mod}
+      - uses: docker/login-action@v4
+        with: {registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}"}
+      - name: The chart's PostgreSQL
+        run: |
+          img=$(scripts/chart-postgres-image.sh --mirror)
+          if ! docker pull -q "$img"; then
+            echo "::warning::$img is not in the mirror yet: pulling the chart's image from Docker Hub"
+            img=$(scripts/chart-postgres-image.sh)
+            docker pull -q "$img"
+          fi
+          docker run -d --name pg -e POSTGRES_USER=olympos -e POSTGRES_PASSWORD=olympos -p 127.0.0.1:55432:5432 "$img"
+          for _ in $(seq 60); do
+            docker exec pg pg_isready -q -U olympos -h 127.0.0.1 && exit 0
+            sleep 1
+          done
+          docker logs pg
+          exit 1
+      - name: Queues memory bounds (dev build, no race detector)
+        env:
+          OLYMPOS_REQUIRE_DB: "1"
+          OLYMPOS_REQUIRE_CHART_PG: "1"
+        run: go test -tags dev -count=1 -timeout 20m -run 'AtTheBound|DatabaseMemory' -v ./internal/queues/
+
   # The release build's tests skip what needs Docker (OLYMPOS_SKIP_DOCKER):
   # go-test runs those, and what differs between the builds (the dev login,
   # the local key vault) is not in them.
@@ -116,13 +150,13 @@ jobs:
 
   go:
     if: always()
-    needs: [go-checks, go-test, go-release]
+    needs: [go-checks, go-test, go-release, go-memory]
     runs-on: ubuntu-24.04
     steps:
       - name: Every Go job passed
         env: {RESULTS: "${{ join(needs.*.result, ' ') }}"}
         run: |
-          echo "go-checks, go-test, go-release: $RESULTS"
+          echo "go-checks, go-test, go-release, go-memory: $RESULTS"
           for r in $RESULTS; do [ "$r" = success ] || exit 1; done
 
   hygiene:
