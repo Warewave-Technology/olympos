@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Warewave-Technology/olympos/internal/httpx"
@@ -43,13 +44,19 @@ const (
 )
 
 // snapshotReads are the slots of MaxSnapshotReads; readWait and
-// writeTimeout are SnapshotReadWait and SnapshotWriteTimeout (shorter in
-// tests).
+// writeTimeout are SnapshotReadWait and SnapshotWriteTimeout, in
+// nanoseconds (shorter in tests, which set them while handlers of other
+// tests may still read them: atomic).
 var (
 	snapshotReads = make(chan struct{}, MaxSnapshotReads)
-	readWait      = SnapshotReadWait
-	writeTimeout  = SnapshotWriteTimeout
+	readWait      atomic.Int64
+	writeTimeout  atomic.Int64
 )
+
+func init() {
+	readWait.Store(int64(SnapshotReadWait))
+	writeTimeout.Store(int64(SnapshotWriteTimeout))
+}
 
 // readSlot takes one of this server's snapshot reads for the request. When
 // none frees up in time it answers 503 with Retry-After itself, and ok is
@@ -60,7 +67,7 @@ func readSlot(w http.ResponseWriter, r *http.Request) (release func(), ok bool) 
 		return func() { <-snapshotReads }, true
 	default:
 	}
-	t := time.NewTimer(readWait)
+	t := time.NewTimer(time.Duration(readWait.Load()))
 	defer t.Stop()
 	select {
 	case snapshotReads <- struct{}{}:
@@ -87,7 +94,7 @@ func holdSlot(w http.ResponseWriter, r *http.Request) (release func(), ok bool) 
 		return nil, false
 	}
 	rc := http.NewResponseController(w)
-	set := rc.SetWriteDeadline(time.Now().Add(writeTimeout)) == nil
+	set := rc.SetWriteDeadline(time.Now().Add(time.Duration(writeTimeout.Load()))) == nil
 	return func() {
 		if set {
 			_ = rc.SetWriteDeadline(time.Time{})

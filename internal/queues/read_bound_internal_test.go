@@ -14,8 +14,7 @@ import (
 // time, a page answers 503 with Retry-After without reading anything; once
 // one frees up, it is served (docs/security-review-v0.9.md finding 13).
 func TestSnapshotReadsBusy(t *testing.T) {
-	defer func(w time.Duration) { readWait = w }(readWait)
-	readWait = 50 * time.Millisecond
+	defer SetSlotTimes(50*time.Millisecond, SnapshotWriteTimeout)()
 	served := 0
 	h := snapshotRead(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		served++
@@ -33,7 +32,7 @@ func TestSnapshotReadsBusy(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 		<-snapshotReads
 	}()
-	readWait = 5 * time.Second
+	readWait.Store(int64(5 * time.Second))
 	for range MaxSnapshotReads - 1 {
 		defer func() { <-snapshotReads }()
 	}
@@ -53,8 +52,7 @@ func TestSnapshotReadsBusy(t *testing.T) {
 // A client that does not read its answer keeps its slot at most
 // SnapshotWriteTimeout: the write fails then and the slot is freed.
 func TestSnapshotReadsSlowClient(t *testing.T) {
-	defer func(w time.Duration) { writeTimeout = w }(writeTimeout)
-	writeTimeout = 200 * time.Millisecond
+	defer SetSlotTimes(SnapshotReadWait, 200*time.Millisecond)()
 	done := make(chan error, 1)
 	srv := httptest.NewServer(snapshotRead(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		chunk := bytes.Repeat([]byte("x"), 1<<20)
