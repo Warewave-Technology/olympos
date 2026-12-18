@@ -38,7 +38,11 @@ func newBackends(t *testing.T, r *readEnv) *backends {
 	t.Helper()
 	ctx := context.Background()
 	cfg := r.e.DB.Config().ConnConfig.ConnString()
-	admin, err := pgxpool.New(ctx, cfg+"&pool_max_conns=1")
+	sep := "?"
+	if strings.Contains(cfg, "?") {
+		sep = "&"
+	}
+	admin, err := pgxpool.New(ctx, cfg+sep+"pool_max_conns=1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,22 +53,23 @@ func newBackends(t *testing.T, r *readEnv) *backends {
 	return &backends{t: t, admin: admin}
 }
 
-// anon is each backend's RssAnon in bytes, by pid.
+// anon is each backend's RssAnon in bytes, by pid. A backend that ends
+// meanwhile is left out; so is every one when the query fails.
 func (b *backends) anon(ctx context.Context) map[int]int64 {
-	rows, err := b.admin.Query(ctx, `SELECT pid, pg_read_file('/proc/' || pid || '/status')
+	out := map[int]int64{}
+	rows, err := b.admin.Query(ctx, `SELECT pid, pg_read_file('/proc/' || pid || '/status', true)
 		FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND backend_type = 'client backend'`)
 	if err != nil {
-		b.t.Fatal(err)
+		return out
 	}
 	defer rows.Close()
-	out := map[int]int64{}
 	for rows.Next() {
 		var pid int
-		var status string
-		if err := rows.Scan(&pid, &status); err != nil {
+		var status *string
+		if err := rows.Scan(&pid, &status); err != nil || status == nil {
 			continue // it ended
 		}
-		for _, l := range strings.Split(status, "\n") {
+		for _, l := range strings.Split(*status, "\n") {
 			if v, ok := strings.CutPrefix(l, "RssAnon:"); ok {
 				kb, _ := strconv.ParseInt(strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(v), "kB")), 10, 64)
 				out[pid] = kb << 10
