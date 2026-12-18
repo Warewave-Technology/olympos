@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.9.1] - unreleased
+
+The four findings that the sixth check of v0.9.0's fixes left for v0.9.1: a stream's page could cost more memory
+than documented, the collector could stop collecting the clusters it visits last, going down past migration 00051
+needed about 1 GiB of database memory, and the Queues memory tests never ran in CI. Release candidate:
+v0.9.1-rc.1 (`internal/queues` is on the security-model list).
+
 ### Fixed
 - Queues: a stream's page holds its documented memory again when its consumers carry many short filter subjects
   ([#271](https://github.com/Warewave-Technology/olympos/issues/271), finding 30 of
