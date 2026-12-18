@@ -400,7 +400,7 @@ func (a *API) listSubjects(w http.ResponseWriter, r *http.Request) {
 	}
 	x := newSubjects(q, account, kind)
 	streams := each[subjectStream](x.stream)
-	l, ok := a.one(w, r, read{keys: []string{partDestinations}, decode: func(_ *loaded, data []byte) error {
+	l, ok := a.one(w, r, read{keys: []string{partDestinations}, decode: func(_ *loaded, data snapParts) error {
 		return parts(data, nil, nil, &streams, nil, nil)
 	}, clients: func(_ *loaded, b []byte) error { return eachOf(b, x.client) }})
 	if !ok {

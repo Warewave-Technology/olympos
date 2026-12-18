@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Warewave-Technology/olympos/internal/authz"
 	"github.com/Warewave-Technology/olympos/internal/environment"
@@ -120,7 +121,7 @@ type overviewSnapshot struct {
 }
 
 const loadSelect = `SELECT q.id, q.broker, q.cluster_id, c.name, c.labels, q.namespace, q.kind, q.name, q.display_name, q.queue_id,
-	q.replicas, q.monitor_port, q.pods, s.collected_at, s.data, s.clients_total,
+	q.replicas, q.monitor_port, q.pods, s.collected_at, s.parts, s.clients_total,
 	st.health, st.failures, st.error_kind, st.last_error, st.last_attempt_at
 	FROM queue_clusters q JOIN clusters c ON c.id = q.cluster_id
 	LEFT JOIN queue_snapshots s ON s.queue_cluster_id = q.id
@@ -138,27 +139,48 @@ func (a *API) load(ctx context.Context, sub *authz.Subject, id *uuid.UUID, rd re
 		q += ` AND q.id = $1`
 		args = append(args, *id)
 	}
-	q = strings.Replace(q, "s.data,", rd.column()+",", 1)
-	withClients := rd.clients != nil
-	if withClients {
+	q = strings.Replace(q, "s.parts,", rd.columns()+",", 1)
+	if rd.clients != nil {
 		q = strings.Replace(q, "s.clients_total,", "s.clients_total, s.clients,", 1)
 	}
-	rows, err := a.DB.Query(ctx, q+` ORDER BY q.display_name, c.name, q.namespace, q.name`, args...)
+	// On a connection of its own, closed after when it read a big
+	// snapshot (doneWith).
+	conn, err := a.DB.Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var moved int
+	out, err := scanLoaded(ctx, conn, sub, rd, q+` ORDER BY q.display_name, c.name, q.namespace, q.name`, args, &moved)
+	doneWith(ctx, conn, moved >= BigSnapshotBytes)
+	if err != nil {
+		return nil, err
+	}
+	if err := a.loadDiagnoses(ctx, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// scanLoaded runs the load's query q on conn and decodes each row as it is
+// scanned (load), counting in moved the snapshot's bytes it read.
+func scanLoaded(ctx context.Context, conn *pgxpool.Conn, sub *authz.Subject, rd read, q string, args []any, moved *int) ([]*loaded, error) {
+	rows, err := conn.Query(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
+	withClients := rd.clients != nil
 	var out []*loaded
 	for rows.Next() {
 		var l loaded
 		var pods []byte
 		// The snapshot is decoded from the driver's buffer, not copied
 		// out of it first.
-		var data, clients pgtype.DriverBytes
+		var cluster, nodes, dests, readers, slow, clients pgtype.DriverBytes
 		var clientsTotal, failures *int
 		var health, errKind, lastErr *string
 		dest := []any{&l.ID, &l.Broker, &l.ClusterID, &l.ClusterName, &l.Labels, &l.Namespace, &l.Kind, &l.Name, &l.DisplayName, &l.QueueID,
-			&l.Replicas, &l.MonitorPort, &pods, &l.CollectedAt, &data, &clientsTotal}
+			&l.Replicas, &l.MonitorPort, &pods, &l.CollectedAt, &cluster, &nodes, &dests, &readers, &slow, &clientsTotal}
 		if withClients {
 			dest = append(dest, &clients)
 		}
@@ -176,8 +198,10 @@ func (a *API) load(ctx context.Context, sub *authz.Subject, id *uuid.UUID, rd re
 		}
 		sort.Strings(l.Pods)
 		l.HasSnapshot = l.CollectedAt != nil
-		if data != nil {
-			if err := rd.decode(&l, data); err != nil {
+		*moved += len(cluster) + len(nodes) + len(dests) + len(readers) + len(slow) + len(clients)
+		if l.HasSnapshot && rd.decode != nil {
+			p := snapParts{cluster: cluster, nodes: nodes, destinations: dests, readers: readers, slowClients: slow}
+			if err := rd.decode(&l, p); err != nil {
 				return nil, err
 			}
 		}
@@ -199,9 +223,6 @@ func (a *API) load(ctx context.Context, sub *authz.Subject, id *uuid.UUID, rd re
 		return nil, err
 	}
 	rows.Close()
-	if err := a.loadDiagnoses(ctx, out); err != nil {
-		return nil, err
-	}
 	return out, nil
 }
 
@@ -548,7 +569,7 @@ var streamKinds = map[string]bool{"stream": true, "kv": true, "object": true}
 
 func (a *API) listStreams(w http.ResponseWriter, r *http.Request) {
 	var streams []listedStream
-	l, ok := a.one(w, r, read{keys: []string{partDestinations}, decode: func(_ *loaded, data []byte) error {
+	l, ok := a.one(w, r, read{keys: []string{partDestinations}, decode: func(_ *loaded, data snapParts) error {
 		return parts(data, nil, nil, &streams, nil, nil)
 	}})
 	if !ok {
@@ -656,7 +677,7 @@ func (a *API) getStream(w http.ResponseWriter, r *http.Request) {
 		readers.add(*x)
 		return nil
 	}
-	l, ok := a.one(w, r, read{keys: []string{partNodes, partDestinations, partReaders}, decode: func(l *loaded, data []byte) error {
+	l, ok := a.one(w, r, read{keys: []string{partNodes, partDestinations, partReaders}, decode: func(l *loaded, data snapParts) error {
 		if err := parts(data, nil, &l.Snap.Nodes, streams, (*each[streamReader])(&add), nil); err != nil {
 			return err
 		}
@@ -783,7 +804,7 @@ func (a *API) listConsumers(w http.ResponseWriter, r *http.Request) {
 		readers.add(*x)
 		return nil
 	}
-	l, ok := a.one(w, r, read{keys: []string{partNodes, partReaders}, decode: func(l *loaded, data []byte) error {
+	l, ok := a.one(w, r, read{keys: []string{partNodes, partReaders}, decode: func(l *loaded, data snapParts) error {
 		return parts(data, nil, &l.Snap.Nodes, nil, (*each[listedReader])(&add), nil)
 	}})
 	if !ok {
@@ -836,7 +857,7 @@ func (a *API) listAccounts(w http.ResponseWriter, r *http.Request) {
 	var readers []struct {
 		Account string `json:"account"`
 	}
-	l, ok := a.one(w, r, read{keys: []string{partCluster, partDestinations, partReaders}, decode: func(l *loaded, data []byte) error {
+	l, ok := a.one(w, r, read{keys: []string{partCluster, partDestinations, partReaders}, decode: func(l *loaded, data snapParts) error {
 		return parts(data, &l.Snap.Cluster, nil, &streams, &readers, nil)
 	}})
 	if !ok {
@@ -912,7 +933,7 @@ func (a *API) listConnections(w http.ResponseWriter, r *http.Request) {
 		clients = append(clients, c.Client)
 		return nil
 	}
-	l, ok := a.one(w, r, read{keys: []string{partNodes, partSlowClients}, decode: func(l *loaded, data []byte) error {
+	l, ok := a.one(w, r, read{keys: []string{partNodes, partSlowClients}, decode: func(l *loaded, data snapParts) error {
 		return parts(data, nil, &l.Snap.Nodes, nil, nil, &l.Snap.SlowClients)
 	}, clients: func(_ *loaded, b []byte) error { return eachOf(b, listed) }})
 	if !ok {

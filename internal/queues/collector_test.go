@@ -276,7 +276,7 @@ func TestCollectorThroughTunnels(t *testing.T) {
 		t.Fatalf("state %+v", s)
 	}
 	if n := count(t, db, `SELECT count(*) FROM queue_snapshots WHERE health = 'healthy' AND servers_up = 3 AND servers_expected = 3
-		AND jsonb_array_length(data->'destinations') = 5 AND jsonb_array_length(clients) > 0`); n != 1 {
+		AND json_array_length(destinations) = 5 AND json_array_length(clients) > 0`); n != 1 {
 		t.Fatalf("%d snapshots", n)
 	}
 	if n := count(t, db, `SELECT count(*) FROM queue_server_samples WHERE up AND healthy`); n != 3 {
@@ -285,7 +285,7 @@ func TestCollectorThroughTunnels(t *testing.T) {
 	if n := count(t, db, `SELECT count(*) FROM queue_stream_samples`); n != 5 {
 		t.Fatalf("%d stream samples", n)
 	}
-	readers := count(t, db, `SELECT jsonb_array_length(data->'readers') FROM queue_snapshots`)
+	readers := count(t, db, `SELECT json_array_length(readers) FROM queue_snapshots`)
 	if n := count(t, db, `SELECT count(*) FROM queue_consumer_samples`); n != readers || n < 6 {
 		t.Fatalf("%d consumer samples for %d readers", n, readers)
 	}
@@ -314,7 +314,7 @@ func TestCollectorOnePodDown(t *testing.T) {
 		t.Fatal("n1 sample")
 	}
 	if n := count(t, db, `SELECT count(*) FROM queue_snapshots WHERE health = 'degraded' AND servers_up = 2
-		AND data->'cluster'->'details'->>'meta_leader' = 'n2'`); n != 1 {
+		AND cluster->'details'->>'meta_leader' = 'n2'`); n != 1 {
 		t.Fatal("snapshot")
 	}
 	if n := count(t, db, `SELECT count(*) FROM queue_stream_samples`); n != 4 {
@@ -459,7 +459,7 @@ func TestCredentialCanary(t *testing.T) {
 		WHERE d.name = 'PROBE'`); n != 1 {
 		t.Fatal("the canary stream was not collected: the test proves nothing")
 	}
-	if n := count(t, db, `SELECT count(*) FROM queue_snapshots WHERE clients @> '[{"ip":"10.1.2.3","name":"worker"}]'`); n != 1 {
+	if n := count(t, db, `SELECT count(*) FROM queue_snapshots WHERE clients::jsonb @> '[{"ip":"10.1.2.3","name":"worker"}]'`); n != 1 {
 		t.Fatal("the canary connection was not stored: the test proves nothing")
 	}
 	checkCanaries(t, db, logs.String())

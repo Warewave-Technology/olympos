@@ -285,8 +285,8 @@ func TestSubjectsPage(t *testing.T) {
 		{"node":"n2","account":"APP","cid":2,"name":"Beta","subjects":[{"subject":"orders.created","queue":"workers"},{"subject":"shared.x"}]},
 		{"node":"n3","account":"OPS","cid":3,"name":"","subjects":[{"subject":"shared.x"}]}]`
 	dests := `[{"account":"APP","name":"ORDERS","kind":"stream","details":{"subjects":["orders.>"]}}]`
-	if _, err := r.e.DB.Exec(context.Background(), `UPDATE queue_snapshots SET data = jsonb_set(data, '{destinations}', $2::text::jsonb),
-		clients = $3::text::jsonb WHERE queue_cluster_id = $1`, r.qc, dests, clients); err != nil {
+	if _, err := r.e.DB.Exec(context.Background(), `UPDATE queue_snapshots SET destinations = $2::text::json,
+		clients = $3::text::json WHERE queue_cluster_id = $1`, r.qc, dests, clients); err != nil {
 		t.Fatal(err)
 	}
 	type page struct {

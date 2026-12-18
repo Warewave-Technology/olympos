@@ -250,28 +250,10 @@ func SnapshotNote(kept []string) string {
 	return fmt.Sprintf("snapshot: more than %d MiB as JSON; kept %s", MaxSnapshotBytes>>20, strings.Join(kept, ", "))
 }
 
-// MarshalSnapshot encodes s as it is stored: data (queue_snapshots.data,
-// storedSnapshot) and clients (queue_snapshots.clients), like Marshal.
-// Each element is encoded on its own, once to measure the result and once
-// into a buffer of that size, so that encoding holds little more than the
-// result (json.Marshal of the whole held about three times its size).
+// MarshalSnapshot encodes s as Marshal does: data (storedSnapshot) and
+// clients, what fit measures. It is stored in parts (MarshalParts).
 func MarshalSnapshot(s *Snapshot) (data, clients []byte, err error) {
-	write := func(f func(*json.Encoder, io.Writer) error) ([]byte, error) {
-		var c counter
-		enc := json.NewEncoder(noNewline{&c})
-		enc.SetEscapeHTML(false)
-		if err := f(enc, &c); err != nil {
-			return nil, err
-		}
-		b := bytes.NewBuffer(make([]byte, 0, int(c)))
-		enc = json.NewEncoder(noNewline{b})
-		enc.SetEscapeHTML(false)
-		if err := f(enc, b); err != nil {
-			return nil, err
-		}
-		return b.Bytes(), nil
-	}
-	data, err = write(func(enc *json.Encoder, w io.Writer) error {
+	data, err = encodeExact(func(enc *json.Encoder, w io.Writer) error {
 		if _, err := io.WriteString(w, `{"cluster":`); err != nil {
 			return err
 		}
@@ -298,11 +280,62 @@ func MarshalSnapshot(s *Snapshot) (data, clients []byte, err error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	clients, err = write(func(enc *json.Encoder, w io.Writer) error { return encodeList(enc, w, "", s.Clients) })
+	clients, err = encodeExact(func(enc *json.Encoder, w io.Writer) error { return encodeList(enc, w, "", s.Clients) })
 	if err != nil {
 		return nil, nil, err
 	}
 	return data, clients, nil
+}
+
+// snapParts are the parts of a snapshot as they are stored, one column of
+// queue_snapshots each: what MarshalSnapshot writes as one, split. A part
+// a page does not read is nil.
+type snapParts struct {
+	cluster, nodes, destinations, readers, slowClients, clients []byte
+}
+
+// marshalParts encodes s in its parts, as MarshalSnapshot does.
+func marshalParts(s *Snapshot) (snapParts, error) {
+	var p snapParts
+	var err error
+	if p.cluster, err = encodeExact(func(enc *json.Encoder, _ io.Writer) error { return enc.Encode(s.Cluster) }); err != nil {
+		return p, err
+	}
+	for _, x := range []struct {
+		to *[]byte
+		f  func(enc *json.Encoder, w io.Writer) error
+	}{
+		{&p.nodes, func(enc *json.Encoder, w io.Writer) error { return encodeList(enc, w, "", s.Nodes) }},
+		{&p.destinations, func(enc *json.Encoder, w io.Writer) error { return encodeList(enc, w, "", s.Destinations) }},
+		{&p.readers, func(enc *json.Encoder, w io.Writer) error { return encodeList(enc, w, "", s.Readers) }},
+		{&p.slowClients, func(enc *json.Encoder, w io.Writer) error { return encodeList(enc, w, "", s.SlowClients) }},
+		{&p.clients, func(enc *json.Encoder, w io.Writer) error { return encodeList(enc, w, "", s.Clients) }},
+	} {
+		if *x.to, err = encodeExact(x.f); err != nil {
+			return p, err
+		}
+	}
+	return p, nil
+}
+
+// encodeExact writes what f writes, without HTML escaping and element by
+// element: once to measure the result and once into a buffer of that
+// size, so that encoding holds little more than the result (json.Marshal
+// of a whole snapshot held about three times its size).
+func encodeExact(f func(*json.Encoder, io.Writer) error) ([]byte, error) {
+	var c counter
+	enc := json.NewEncoder(noNewline{&c})
+	enc.SetEscapeHTML(false)
+	if err := f(enc, &c); err != nil {
+		return nil, err
+	}
+	b := bytes.NewBuffer(make([]byte, 0, int(c)))
+	enc = json.NewEncoder(noNewline{b})
+	enc.SetEscapeHTML(false)
+	if err := f(enc, b); err != nil {
+		return nil, err
+	}
+	return b.Bytes(), nil
 }
 
 // noNewline drops the newline an Encoder ends each value with (it writes

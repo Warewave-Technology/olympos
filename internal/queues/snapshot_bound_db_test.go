@@ -139,8 +139,8 @@ func TestHostileSnapshotIntoPostgres(t *testing.T) {
 			took := time.Since(start)
 			var text, clients, dests int
 			var truncated string
-			if err := r.e.DB.QueryRow(ctx, `SELECT octet_length(data::text), octet_length(clients::text),
-					jsonb_array_length(data->'destinations') FROM queue_snapshots WHERE queue_cluster_id = $1`, r.qc).
+			if err := r.e.DB.QueryRow(ctx, `SELECT (octet_length(cluster::text) + octet_length(nodes::text) + octet_length(destinations::text) + octet_length(readers::text) + octet_length(slow_clients::text)), octet_length(clients::text),
+					json_array_length(destinations) FROM queue_snapshots WHERE queue_cluster_id = $1`, r.qc).
 				Scan(&text, &clients, &dests); err != nil {
 				t.Fatal(err)
 			}
@@ -151,9 +151,8 @@ func TestHostileSnapshotIntoPostgres(t *testing.T) {
 			if n := queues.ServerHeld(); n != 0 {
 				t.Fatalf("%d bytes still held after the collection", n)
 			}
-			// jsonb's text adds a space after each : and , (the stored
-			// JSON is at most MaxSnapshotBytes).
-			if text+clients > queues.MaxSnapshotBytes*5/4 {
+			// The parts are stored as written, what fit measured.
+			if text+clients > queues.MaxSnapshotBytes {
 				t.Fatalf("the row is %d MiB as text", (text+clients)>>20)
 			}
 			if !strings.HasPrefix(truncated, "Partly collected: ") || !strings.Contains(truncated, c.note) {

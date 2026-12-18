@@ -101,8 +101,8 @@ func setRow(t *testing.T, r *readEnv, qc uuid.UUID, readers, clients []byte, tot
 		t.Fatalf("the row is %d MiB, over the bound", n>>20)
 	}
 	if _, err := r.e.DB.Exec(context.Background(), `UPDATE queue_snapshots SET
-			data = jsonb_set(jsonb_set(data, '{readers}', $2::text::jsonb), '{destinations}', $5::text::jsonb),
-			clients = $3::text::jsonb, clients_total = $4 WHERE queue_cluster_id = $1`,
+			readers = $2::text::json, destinations = $5::text::json, clients = $3::text::json, clients_total = $4
+			WHERE queue_cluster_id = $1`,
 		qc, string(readers), string(clients), total, dests); err != nil {
 		t.Fatal(err)
 	}

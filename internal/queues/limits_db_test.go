@@ -63,14 +63,14 @@ func TestCollectorHostileAnswerBounded(t *testing.T) {
 	}
 	t.Logf("%d streams answered; collected and stored in %s", n, time.Since(start))
 	for q, max := range map[string]int{
-		`SELECT count(*) FROM queue_stream_samples`:                            queues.DefaultMaxStreams,
-		`SELECT count(*) FROM queue_consumer_samples`:                          queues.DefaultMaxStreams,
-		`SELECT count(*) FROM queue_destinations`:                              queues.DefaultMaxStreams,
-		`SELECT count(*) FROM queue_readers`:                                   queues.DefaultMaxStreams,
-		`SELECT jsonb_array_length(data->'destinations') FROM queue_snapshots`: queues.DefaultMaxStreams,
-		`SELECT jsonb_array_length(data->'readers') FROM queue_snapshots`:      queues.DefaultMaxStreams,
-		`SELECT count(*) FROM queue_server_samples`:                            3,
-		`SELECT (pg_column_size(data) <= 8388608)::int FROM queue_snapshots`:   1,
+		`SELECT count(*) FROM queue_stream_samples`:                                                            queues.DefaultMaxStreams,
+		`SELECT count(*) FROM queue_consumer_samples`:                                                          queues.DefaultMaxStreams,
+		`SELECT count(*) FROM queue_destinations`:                                                              queues.DefaultMaxStreams,
+		`SELECT count(*) FROM queue_readers`:                                                                   queues.DefaultMaxStreams,
+		`SELECT json_array_length(destinations) FROM queue_snapshots`:                                          queues.DefaultMaxStreams,
+		`SELECT json_array_length(readers) FROM queue_snapshots`:                                               queues.DefaultMaxStreams,
+		`SELECT count(*) FROM queue_server_samples`:                                                            3,
+		`SELECT (pg_column_size(destinations) + pg_column_size(readers) <= 8388608)::int FROM queue_snapshots`: 1,
 	} {
 		if got := count(t, db, q); got > max || got == 0 {
 			t.Errorf("%s = %d, want 1 to %d", q, got, max)

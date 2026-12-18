@@ -118,7 +118,7 @@ func (a *API) subjectLookup(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	l, ok := a.one(w, r, read{keys: []string{partCluster, partNodes}, decode: func(l *loaded, data []byte) error {
+	l, ok := a.one(w, r, read{keys: []string{partCluster, partNodes}, decode: func(l *loaded, data snapParts) error {
 		return parts(data, &l.Snap.Cluster, &l.Snap.Nodes, nil, nil, nil)
 	}})
 	release()
@@ -207,7 +207,7 @@ func (a *API) subjectLookup(w http.ResponseWriter, r *http.Request) {
 	}
 	conns := &keep[lookupClient]{ok: func(c *lookupClient) bool { return named[connKey{c.Node, c.CID}] }}
 	ls, err := a.load(r.Context(), sub, &l.ID, read{keys: []string{partDestinations},
-		decode:  func(_ *loaded, data []byte) error { return parts(data, nil, nil, streams, nil, nil) },
+		decode:  func(_ *loaded, data snapParts) error { return parts(data, nil, nil, streams, nil, nil) },
 		clients: func(_ *loaded, b []byte) error { return conns.UnmarshalJSON(b) }})
 	if err != nil {
 		httpx.Internal(w, r, a.Log, err)

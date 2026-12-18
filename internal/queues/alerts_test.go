@@ -292,7 +292,7 @@ func TestAlertNotResolvedByAnAnswerOverTheCap(t *testing.T) {
 		AND title LIKE '%streams and consumers: n1 did not give /jsz for account APP (the answer is over the agent''s 8 MiB cap)%'`, qc); n != 1 {
 		t.Fatal("the snapshot does not say it was cut")
 	}
-	if n := count(t, db, `SELECT count(*) FROM queue_snapshots s, jsonb_array_elements(s.data->'destinations') x
+	if n := count(t, db, `SELECT count(*) FROM queue_snapshots s, json_array_elements(s.destinations) x
 		WHERE s.queue_cluster_id = $1 AND x->>'account' = 'APP'`, qc); n != 0 {
 		t.Fatalf("%d of APP's streams were read", n)
 	}

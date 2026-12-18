@@ -34,7 +34,7 @@ func TestParallelPageReadsAtTheBound(t *testing.T) {
 	r := newReadEnvWith(t, hostilePods("a", 128, 128))
 	ctx := context.Background()
 	var text, dests int
-	if err := r.e.DB.QueryRow(ctx, `SELECT octet_length(data::text), jsonb_array_length(data->'destinations')
+	if err := r.e.DB.QueryRow(ctx, `SELECT (octet_length(cluster::text) + octet_length(nodes::text) + octet_length(destinations::text) + octet_length(readers::text) + octet_length(slow_clients::text)), json_array_length(destinations)
 		FROM queue_snapshots WHERE queue_cluster_id = $1`, r.qc).Scan(&text, &dests); err != nil {
 		t.Fatal(err)
 	}

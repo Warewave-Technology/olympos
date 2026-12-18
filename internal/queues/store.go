@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Warewave-Technology/olympos/internal/store"
 )
@@ -60,7 +61,28 @@ func WriteOutcome(ctx context.Context, db *store.DB, o Outcome) (Streak, error) 
 	}
 	at := o.At.UTC()
 	var st Streak
-	err := store.Tx(ctx, db, func(tx pgx.Tx) error {
+	// A snapshot is written one at a time, on a connection closed after
+	// when it is big (writeSnapshot).
+	var parts *snapParts
+	if !failed {
+		p, err := marshalParts(o.Snapshot)
+		if err != nil {
+			return st, err
+		}
+		parts = &p
+		select {
+		case snapshotWrites <- struct{}{}:
+		case <-ctx.Done():
+			return st, ctx.Err()
+		}
+		defer func() { <-snapshotWrites }()
+	}
+	conn, err := db.Acquire(ctx)
+	if err != nil {
+		return st, err
+	}
+	defer func() { doneWith(ctx, conn, parts != nil && parts.size() >= BigSnapshotBytes) }()
+	err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
 		if failed {
 			// unanswered counts only the attempts that reached the
 			// cluster's agent: one while the agent is offline neither
@@ -99,7 +121,7 @@ func WriteOutcome(ctx context.Context, db *store.DB, o Outcome) (Streak, error) 
 		if failed {
 			return nil
 		}
-		if err := writeSnapshot(ctx, tx, o, at); err != nil {
+		if err := writeSnapshot(ctx, tx, o, *parts, at); err != nil {
 			return err
 		}
 		return writeDestinationSamples(ctx, tx, o.QueueClusterID, at, o.Snapshot)
@@ -123,7 +145,9 @@ func clip(s string, n int) string {
 	return s[:n]
 }
 
-// storedSnapshot is queue_snapshots.data (written by MarshalSnapshot).
+// storedSnapshot is a stored snapshot but its connections: the columns
+// cluster, nodes, destinations, readers and slow_clients of
+// queue_snapshots (written by marshalParts).
 type storedSnapshot struct {
 	Cluster      Cluster        `json:"cluster"`
 	Nodes        []Node         `json:"nodes"`
@@ -132,21 +156,52 @@ type storedSnapshot struct {
 	SlowClients  []ClosedClient `json:"slow_clients,omitempty"`
 }
 
-func writeSnapshot(ctx context.Context, tx pgx.Tx, o Outcome, at time.Time) error {
-	s := o.Snapshot
-	// Without HTML escaping, as fit measured it, and element by element.
-	data, cj, err := MarshalSnapshot(s)
-	if err != nil {
-		return err
+// The database's memory for a snapshot (the v0.9.0-rc.6 lab test, defect
+// P1: the bundled PostgreSQL, 1 GiB, was OOM-killed while Queues collected
+// a cluster of 9,000 connections):
+//   - writeSnapshot stores each part as json, which PostgreSQL checks but
+//     does not parse into a tree as it did jsonb (15 to 30 times the
+//     part's size): a backend writes a part in about 4 times its size;
+//   - one snapshot is written at a time (snapshotWrites), not one per
+//     collection under way (MaxCollections);
+//   - a backend that wrote or read a snapshot of BigSnapshotBytes or more
+//     is closed after (doneWith): glibc's malloc keeps up to about twice
+//     the largest allocation it freed, which in each of the pool's
+//     connections added up to more than the database's memory.
+var snapshotWrites = make(chan struct{}, 1)
+
+// BigSnapshotBytes is the size of a snapshot's JSON from which the
+// connection that wrote or read it is closed after.
+const BigSnapshotBytes = 1 << 20
+
+// doneWith gives conn back to the pool, or closes it when it moved a big
+// snapshot: its backend then ends and gives its memory back to the system.
+func doneWith(ctx context.Context, conn *pgxpool.Conn, big bool) {
+	if !big {
+		conn.Release()
+		return
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO queue_snapshots (queue_cluster_id, collected_at, health, servers_up, servers_expected, version,
-			duration_ms, data, clients, clients_total)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+	_ = conn.Hijack().Close(context.WithoutCancel(ctx))
+}
+
+// size is the parts' bytes in all.
+func (p snapParts) size() int {
+	return len(p.cluster) + len(p.nodes) + len(p.destinations) + len(p.readers) + len(p.slowClients) + len(p.clients)
+}
+
+// writeSnapshot stores the snapshot as json, each part in its column.
+func writeSnapshot(ctx context.Context, tx pgx.Tx, o Outcome, p snapParts, at time.Time) error {
+	s := o.Snapshot
+	_, err := tx.Exec(ctx, `INSERT INTO queue_snapshots (queue_cluster_id, collected_at, health, servers_up, servers_expected, version,
+			duration_ms, cluster, nodes, destinations, readers, slow_clients, clients, clients_total)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
 		ON CONFLICT (queue_cluster_id) DO UPDATE SET collected_at = EXCLUDED.collected_at, health = EXCLUDED.health,
 		  servers_up = EXCLUDED.servers_up, servers_expected = EXCLUDED.servers_expected, version = EXCLUDED.version,
-		  duration_ms = EXCLUDED.duration_ms, data = EXCLUDED.data, clients = EXCLUDED.clients, clients_total = EXCLUDED.clients_total`,
+		  duration_ms = EXCLUDED.duration_ms, cluster = EXCLUDED.cluster, nodes = EXCLUDED.nodes,
+		  destinations = EXCLUDED.destinations, readers = EXCLUDED.readers, slow_clients = EXCLUDED.slow_clients,
+		  clients = EXCLUDED.clients, clients_total = EXCLUDED.clients_total`,
 		o.QueueClusterID, at, string(s.Health), s.Cluster.ServersUp, s.Cluster.ServersExpected, s.Cluster.Version,
-		o.Duration.Milliseconds(), data, cj, s.ClientsTotal)
+		o.Duration.Milliseconds(), p.cluster, p.nodes, p.destinations, p.readers, p.slowClients, p.clients, s.ClientsTotal)
 	return err
 }
 
