@@ -442,7 +442,11 @@ is the most of those rows, one request / three at once; the driver's buffer for 
 | Alerts | +0 / +0 MiB | +0 / +0 MiB | none: it reads no snapshot |
 
 One request grows the heap by at most about 80 MiB, and the three that may read at once by at most about
-230 MiB, whatever the row (the tests hold them to 112 and 288 MiB). In v0.9.0-rc.6 a stream's page was the
+230 MiB on every row measured (the tests hold them to 112 and 288 MiB). One row known in v0.9.0 costs more,
+with `queues.maxConsumers` raised past 88,000: a stream whose 88,000 or more consumers each carry 17
+one-character filter subjects costs its page up to +115 MiB alone and +342 MiB for three, still under
+`GOMEMLIMIT` with the collections' 256 MiB
+([#271](https://github.com/Warewave-Technology/olympos/issues/271)). In v0.9.0-rc.6 a stream's page was the
 exception: it kept and built every consumer of the stream, and was measured only on a row of streams, so a stream
 that holds most of the cluster's consumers cost +183 MiB alone and +419 MiB for three. More requests wait for a
 slot; while many cycle through the slots, the heap also holds what the garbage collector has not freed yet
