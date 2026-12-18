@@ -117,6 +117,8 @@ export function collectionProblem(c: QueueClusterRow): string | null {
       return "The cluster's agent is not connected, so nothing new is read.";
     case 'not_read':
       return c.collection_detail ?? 'The monitor port is not read.';
+    case 'late':
+      return c.collection_detail ?? 'No collection has started for two intervals: the collector is behind, or not running.';
     case 'no_server':
       return `No server answered the last ${c.collection_failures > 1 ? `${c.collection_failures} collections` : 'collection'}${c.collection_detail ? `: ${c.collection_detail}` : '.'}`;
     default:

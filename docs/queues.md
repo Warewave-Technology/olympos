@@ -92,7 +92,7 @@ Health is:
 | Healthy | Every expected server answered the last collection and says it is healthy (`/healthz`) |
 | Degraded | A server did not answer, says it is not healthy, or fewer servers run than the workload asks for. What the others answered is still shown |
 | Down | No server answered the last collection |
-| Unknown | Not collected yet, the agent is offline, or the monitor port is not read (an annotation naming port 4222, 6222, 7422, 7222, 1883 or 8883, which Olympos never reads) |
+| Unknown | Not collected yet, the agent is offline, the monitor port is not read (an annotation naming port 4222, 6222, 7422, 7222, 1883 or 8883, which Olympos never reads), or no collection has started for two intervals and 90 s (*late*) |
 
 When the last collection failed, the row and the cluster page say why, and what they show is from the last
 collection that worked.
@@ -285,6 +285,7 @@ kept in the URL.
 | No NATS clusters | The workload carries `olympos.io/queue: nats` (*Settings › Queues* lists it), and the agent is connected |
 | *Unknown*, the agent is not connected | *Settings › Clusters & agents*: the agent's status |
 | *Down*, no server answered | A NetworkPolicy lets the agent's namespace reach the pods on the monitoring port; the port is the one NATS serves its monitoring on (`http_port`, 8222 by default) |
+| *Unknown*, no collection has started for … minutes | The server that collects (the leader of its replicas) is behind or not running: its log says *queue collection: late* when every collection slot was busy. The clusters waiting longest are collected first, so a server that is only behind catches up; one that stays behind has too many large clusters for `queues.interval` (raise it, or lower `queues.maxConsumers` and `queues.maxConnections`) |
 | *Unknown*, the port is not read | The annotation names port 4222, 6222, 7422, 7222, 1883 or 8883; set `olympos.io/queue-monitor-port` to the monitoring port |
 | *Not from the leader* | The stream's or consumer's leader did not answer the last collection; its numbers come from a follower and may be behind |
 | A pod is *— (not a pod in this cluster)* | The client runs outside this Kubernetes cluster, on the host network, or its pod has ended |

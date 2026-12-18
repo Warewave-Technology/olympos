@@ -6,6 +6,38 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- Queues: a stream's page holds its documented memory again when its consumers carry many short filter subjects
+  ([#271](https://github.com/Warewave-Technology/olympos/issues/271), finding 30 of
+  [docs/security-review-v0.9.md](docs/security-review-v0.9.md)). It kept each filter subject as a string, a
+  header of 16 bytes and an allocation for a subject of one character: a stream of 88,290 consumers with 17 such
+  subjects each, within the 32 MiB bound, cost its page +110 MiB alone and +337 MiB for three at once. It now
+  keeps each consumer's filter subjects as the JSON they are stored as: +75 and +221 MiB, within the documented
+  80 and 230 MiB. `TestPagesOfConsumersAtTheBound` measures that row.
+- Queues: the collector no longer stops collecting the clusters it visits last when writing snapshots takes
+  longer than the interval ([#272](https://github.com/Warewave-Technology/olympos/issues/272), finding 31):
+  - the one write slot of a server is given back once the snapshot row is written, not after the stream and
+    consumer samples, which took about three quarters of the 1.2 s a cluster of 95,000 consumers held it;
+  - the clusters that have waited longest start first, where the first clusters by id took every freed slot;
+  - a cluster whose collection has not started for two intervals and 90 s shows *Unknown*, with *No collection
+    has started for … minutes* (`collection_error` `late` in the API), and the server logs
+    `queue collection: late` once when every collection slot is busy.
+- Going down past migration 00051 no longer needs about 1 GiB of database memory
+  ([#273](https://github.com/Warewave-Technology/olympos/issues/273), finding 32). The new migration 00052 empties
+  `queue_snapshots` on its way down, before 00051's Down rebuilds every snapshot as `jsonb` in one statement;
+  the collector writes each snapshot again within an interval. 00051 is released, so it stays as it was.
+- The CI image mirror also copies the chart's bundled PostgreSQL (`postgresql.image`, by digest), and
+  `TestDatabaseMemoryOfASnapshot` fails instead of skipping on another database when
+  `OLYMPOS_REQUIRE_CHART_PG` is set, for a CI job that runs the memory tests
+  ([#274](https://github.com/Warewave-Technology/olympos/issues/274), finding 33).
+
+### Upgrade notes
+- Migration 00052 runs at start-up and only adds a comment to `queue_snapshots`.
+- The Queues API's `collection_error` has a new value, `late`.
+- Restoring a dump taken under v0.9.0-rc.1 to v0.9.0-rc.6 into the bundled PostgreSQL can be OOM-killed: those
+  dumps hold the Queues snapshots as `jsonb`. Leave their rows out of the restore
+  ([Restoring Olympos](docs/restore-olympos.md#2-restore-into-an-empty-database)).
+
 ## [0.9.0] - 2026-12-18
 
 Queues ([#245](https://github.com/Warewave-Technology/olympos/issues/245), [design](docs/design/queues-nats.md),

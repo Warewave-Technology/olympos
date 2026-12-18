@@ -422,7 +422,8 @@ subjects page, like the connections page, is filtered, sorted and paged on the s
 subscription as 12 bytes and its key, and builds only the rows of the page. The alerts pages read no snapshot. At
 most 3 requests read snapshots at once on one server; more wait. Measured with rows at the 32 MiB bound, full of
 streams (1,896 with 64 subjects and 64 sources of 128 bytes), of consumers (18,800 with 1.4 KB of filter subjects
-each, or 95,000 small ones, spread over 2,000 streams or all on one: 18,300 and 92,000) or of connections (10,000 of 32 subscriptions of 78 bytes, 30,000 of 10 bytes, or
+each, or 95,000 small ones, spread over 2,000 streams or all on one: 18,300 and 92,000, or 88,290 that each carry
+17 one-character filter subjects) or of connections (10,000 of 32 subscriptions of 78 bytes, 30,000 of 10 bytes, or
 36,000 of 7 bytes: 1,152,000 rows), each request on a database connection of its own (heap growth at `GOGC=10`;
 `TestPagesOfStreamsAtTheBound`, `TestPagesOfConsumersAtTheBound`, `TestPagesOfConnectionsAtTheBound`). Each cell
 is the most of those rows, one request / three at once; the driver's buffer for the row, about 32 MiB, is in each:
@@ -432,7 +433,7 @@ is the most of those rows, one request / three at once; the driver's buffer for 
 | The overview | +44 / +125 MiB | +40 / +118 MiB | 95,000 consumers |
 | A cluster | +44 / +125 MiB | +40 / +115 MiB | 95,000 consumers |
 | Streams | +41 / +124 MiB | +41 / +124 MiB | streams |
-| A stream | +183 / +419 MiB | +76 / +218 MiB | all the consumers on that stream |
+| A stream | +183 / +419 MiB | +76 / +221 MiB | all the consumers on that stream |
 | Consumers | +72 / +219 MiB | +69 / +208 MiB | 95,000 consumers |
 | A series (*history*) | +38 / +115 MiB | +35 / +105 MiB | consumers |
 | Accounts | +39 / +120 MiB | +36 / +111 MiB | 95,000 consumers |
@@ -442,11 +443,12 @@ is the most of those rows, one request / three at once; the driver's buffer for 
 | Alerts | +0 / +0 MiB | +0 / +0 MiB | none: it reads no snapshot |
 
 One request grows the heap by at most about 80 MiB, and the three that may read at once by at most about
-230 MiB on every row measured (the tests hold them to 112 and 288 MiB). One row known in v0.9.0 costs more,
-with `queues.maxConsumers` raised past 88,000: a stream whose 88,000 or more consumers each carry 17
-one-character filter subjects costs its page up to +115 MiB alone and +342 MiB for three, still under
-`GOMEMLIMIT` with the collections' 256 MiB
-([#271](https://github.com/Warewave-Technology/olympos/issues/271)). In v0.9.0-rc.6 a stream's page was the
+230 MiB on every row measured (the tests hold them to 112 and 288 MiB). In v0.9.0 one row cost more, with
+`queues.maxConsumers` raised past 88,000: a stream whose 88,000 or more consumers each carry 17 one-character
+filter subjects cost its page up to +115 MiB alone and +342 MiB for three, because each subject was kept as a
+string ([#271](https://github.com/Warewave-Technology/olympos/issues/271)). Since v0.9.1 a stream's page keeps
+each consumer's filter subjects as the JSON they are stored as, and that row costs +75 / +221 MiB. In
+v0.9.0-rc.6 a stream's page was the
 exception: it kept and built every consumer of the stream, and was measured only on a row of streams, so a stream
 that holds most of the cluster's consumers cost +183 MiB alone and +419 MiB for three. More requests wait for a
 slot; while many cycle through the slots, the heap also holds what the garbage collector has not freed yet

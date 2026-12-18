@@ -6,7 +6,7 @@ import userEvent from '@testing-library/user-event';
 import { fillLookups, queueFixtures, resetLookups } from '../mocks/queues';
 import { subjectProblem } from '../pages/queues/ConnectionsTab';
 import { niceMax, scaleFor } from '../ui/LineChart';
-import { count, rate } from '../ui/queues';
+import { collectionProblem, count, rate } from '../ui/queues';
 import { renderApp } from './renderApp';
 import '../mocks/handlers';
 
@@ -239,5 +239,10 @@ describe('Queues helpers', () => {
     expect(niceMax(48_210)).toBe(50_000);
     expect(scaleFor(1000, 48_210)).toBe(20);
     expect(scaleFor(1000, 2000)).toBe(1);
+  });
+  it('says when the collection is late (docs/security-review-v0.9.md finding 31)', () => {
+    const detail = 'No collection has started for 4 minutes; they run every 30 s. The collector is behind, or not running.';
+    expect(collectionProblem({ ...prod(), health: 'unknown', collection_error: 'late', collection_detail: detail })).toBe(detail);
+    expect(collectionProblem({ ...prod(), collection_error: 'late', collection_detail: undefined })).toMatch(/collector is behind/);
   });
 });

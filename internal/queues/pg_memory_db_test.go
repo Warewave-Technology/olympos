@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -48,9 +49,34 @@ func newBackends(t *testing.T, r *readEnv) *backends {
 	}
 	t.Cleanup(admin.Close)
 	if _, err := admin.Exec(ctx, `SELECT pg_read_file('/proc/self/status')`); err != nil {
+		if os.Getenv("OLYMPOS_REQUIRE_CHART_PG") != "" {
+			t.Fatalf("OLYMPOS_REQUIRE_CHART_PG is set, but this cannot read a backend's memory: %v", err)
+		}
 		t.Skipf("cannot read a backend's memory: %v", err)
 	}
+	chartPostgres(t, admin)
 	return &backends{t: t, admin: admin}
+}
+
+// chartPostgres checks, when OLYMPOS_REQUIRE_CHART_PG is set (ci.yml ›
+// go-memory), that the database is a PostgreSQL 16 built on glibc, as the
+// chart's image is (postgresql.image): the bounds below are measured on it,
+// and the alpine image's musl gives memory back differently, so a test
+// against it cannot tell a regression (docs/security-review-v0.9.md
+// finding 33).
+func chartPostgres(t *testing.T, admin *pgxpool.Pool) {
+	t.Helper()
+	var v string
+	if err := admin.QueryRow(context.Background(), `SELECT version()`).Scan(&v); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("database: %s", v)
+	if os.Getenv("OLYMPOS_REQUIRE_CHART_PG") == "" {
+		return
+	}
+	if !strings.HasPrefix(v, "PostgreSQL 16.") || !strings.Contains(v, "-linux-gnu") {
+		t.Fatalf("OLYMPOS_REQUIRE_CHART_PG is set, but the database is not the chart's PostgreSQL 16 on glibc: %s", v)
+	}
 }
 
 // anon is each backend's RssAnon in bytes, by pid. A backend that ends

@@ -61,6 +61,21 @@ default: one per supported line, each pinned by the digest of its multi-arch ind
 `internal/restorerunner/runner_images.env`, is byte-identical; `TestEmbeddedImagesMatchDeploy` checks the copy in
 `go test` too. To move a line to a newer image, change both files.
 
+**The Queues memory tests** (`TestDatabaseMemoryOfASnapshot` and the `…AtTheBound` tests of `internal/queues`)
+measure the server's heap and PostgreSQL's backends against the bounds the docs state. They are dev-tagged, and
+most of them skip under the race detector, which slows decoding and changes what is measured. The database bounds
+hold for the chart's own PostgreSQL (`postgresql.image`, Debian, glibc), not for `make dev-db`'s alpine (musl),
+which gives memory back differently; with `OLYMPOS_REQUIRE_CHART_PG=1` the database test fails instead of
+skipping on any other database, or without a superuser that may read `/proc`. To run them as they are meant:
+
+```bash
+docker run -d --name olympos-chart-pg -e POSTGRES_USER=olympos -e POSTGRES_PASSWORD=olympos \
+  -p 127.0.0.1:55433:5432 "$(scripts/chart-postgres-image.sh)"
+OLYMPOS_REQUIRE_DB=1 OLYMPOS_REQUIRE_CHART_PG=1 \
+  OLYMPOS_TEST_PG_DSN='postgres://olympos:olympos@127.0.0.1:55433/postgres?sslmode=disable' \
+  go test -tags dev -count=1 -run 'AtTheBound|DatabaseMemory' ./internal/queues/
+```
+
 `internal/testutil.DB(t)` creates a fresh migrated database per test. `internal/apitest` starts the full HTTP
 API with dev login: `e := apitest.New(t, apitest.Options{Modules: ...}); c := e.Login(e.Principal("ada", "Member", "operator@env=prod"))`.
 `e.LogBuf` holds redacted logs for canary-secret checks.
@@ -198,6 +213,9 @@ What is mirrored (`scripts/mirror-images.sh list` prints each entry as `upstream
   Dependabot's tag bumps need no change to the list. gcr.io's distroless images are not mirrored.
 - The digests of `internal/restorerunner/runner_images.env` and of `captureImages` in
   `internal/backup/engines/clickhouse/backupmeta_capture_test.go`, also read when the script runs.
+- The chart's bundled PostgreSQL, `postgresql.image` of `deploy/helm/olympos-server/values.yaml`, by digest
+  (`scripts/chart-postgres-image.sh`, which `--mirror` prints as the mirror holds it), for the Queues memory
+  tests. A bump of the chart's image reaches the mirror at its next daily run.
 
 A tag follows upstream: every run compares the upstream digest with the mirror's and copies the tag again when it
 moved, so a mirrored tag means what it means on Docker Hub, a day late at most. A digest is copied once, to the

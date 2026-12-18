@@ -73,6 +73,29 @@ kubectl -n olympos exec -i statefulset/olympos-postgresql -- \
 **External PostgreSQL**: create an empty database owned by the Olympos role and run the `pg_restore` of
 that server's major version against it.
 
+**A dump taken under v0.9.0-rc.1 to v0.9.0-rc.6** holds each NATS cluster's latest Queues snapshot as `jsonb`.
+PostgreSQL parses `jsonb` into a tree many times its size: restoring a snapshot near the 32 MiB bound took one
+backend about 1 GiB, which the bundled PostgreSQL (1 GiB) does not have, so the restore was OOM-killed. Leave
+the snapshots' rows out; the server writes each one again within a collection interval, and the samples and
+history are in other tables. List the dump, drop the line of the table's data, and restore with that list:
+
+```bash
+# systemd
+"$PG_RESTORE" -l olympos.dump | grep -v ' TABLE DATA public queue_snapshots ' > olympos.list
+sudo -u olympos "$PG_RESTORE" -d "host=/var/run/postgresql dbname=olympos_restored" --no-owner --exit-on-error \
+  -L olympos.list olympos.dump
+
+# Helm (bundled PostgreSQL)
+kubectl -n olympos exec -i statefulset/olympos-postgresql -- pg_restore -l < olympos.dump \
+  | grep -v ' TABLE DATA public queue_snapshots ' > olympos.list
+kubectl -n olympos exec -i statefulset/olympos-postgresql -- sh -c 'cat > /tmp/olympos.list' < olympos.list
+kubectl -n olympos exec -i statefulset/olympos-postgresql -- \
+  pg_restore -U olympos -d olympos_restored --no-owner --exit-on-error -L /tmp/olympos.list < olympos.dump
+```
+
+Dumps taken under v0.9.0-rc.7 and later store the snapshot as `json`, which restores in a fraction of that, and
+dumps from before v0.9 have no snapshots: restore those as above.
+
 With [a server role that owns no table](install.md#a-server-role-that-owns-no-table-optional), restore as the
 owner role `olympos` (on systemd, as `root` with `user=olympos` in the connection string, because the `olympos`
 system user reaches only `olympos_server`), then run `deploy/postgres/server-role.sql` against the restored
