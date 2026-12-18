@@ -26,10 +26,11 @@ All notable changes to this project are documented here. The format follows
   ([#273](https://github.com/Warewave-Technology/olympos/issues/273), finding 32). The new migration 00052 empties
   `queue_snapshots` on its way down, before 00051's Down rebuilds every snapshot as `jsonb` in one statement;
   the collector writes each snapshot again within an interval. 00051 is released, so it stays as it was.
-- The CI image mirror also copies the chart's bundled PostgreSQL (`postgresql.image`, by digest), and
-  `TestDatabaseMemoryOfASnapshot` fails instead of skipping on another database when
-  `OLYMPOS_REQUIRE_CHART_PG` is set, for a CI job that runs the memory tests
-  ([#274](https://github.com/Warewave-Technology/olympos/issues/274), finding 33).
+- The Queues memory tests run in CI ([#274](https://github.com/Warewave-Technology/olympos/issues/274), finding
+  33). They skip under the race detector, and CI ran the dev tests only with it, on an alpine PostgreSQL. The new
+  `go-memory` job runs `TestDatabaseMemoryOfASnapshot` and the `…AtTheBound` tests without it, on the chart's own
+  PostgreSQL (`postgresql.image`, which the CI image mirror now copies by digest), and `OLYMPOS_REQUIRE_CHART_PG`
+  makes the database test fail instead of skipping on any other database.
 
 ### Upgrade notes
 - Migration 00052 runs at start-up and only adds a comment to `queue_snapshots`.

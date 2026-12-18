@@ -66,7 +66,9 @@ measure the server's heap and PostgreSQL's backends against the bounds the docs 
 most of them skip under the race detector, which slows decoding and changes what is measured. The database bounds
 hold for the chart's own PostgreSQL (`postgresql.image`, Debian, glibc), not for `make dev-db`'s alpine (musl),
 which gives memory back differently; with `OLYMPOS_REQUIRE_CHART_PG=1` the database test fails instead of
-skipping on any other database, or without a superuser that may read `/proc`. To run them as they are meant:
+skipping on any other database, or without a superuser that may read `/proc`. CI's `go-memory` job runs them so,
+once per pull request, on the chart's image through the mirror (from Docker Hub when a chart bump is not mirrored
+yet); `go`, the required check, waits for it. To run them as CI does:
 
 ```bash
 docker run -d --name olympos-chart-pg -e POSTGRES_USER=olympos -e POSTGRES_PASSWORD=olympos \
@@ -233,7 +235,7 @@ another mirror root.
 Who pulls from the mirror:
 
 - `ci.yml`: the PostgreSQL service containers of `go-test` and `go-release` (with the job's `GITHUB_TOKEN` as
-  credentials), and the Docker tests of `go-test`. Those run their images through `testutil.Image`, which turns a
+  credentials), the chart's PostgreSQL that `go-memory` runs, and the Docker tests of `go-test`. Those run their images through `testutil.Image`, which turns a
   Docker Hub reference into the mirror's when `OLYMPOS_TEST_IMAGE_MIRROR` is set (`go-test` sets
   `ghcr.io/warewave-technology/mirror`) and leaves it alone otherwise, so a local `go test` pulls from Docker Hub
   as before. A new Docker test runs its Docker Hub image through `testutil.Image` too, and the image goes on the
