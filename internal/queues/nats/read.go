@@ -61,8 +61,14 @@ type podResult struct {
 	// (Snapshot.Truncated), and unread names those reads, for the node's
 	// error. A read the collection's budget stopped is not here: the
 	// budget says so itself (budget.notes).
-	cut    []string
+	cut    []cutLine
 	unread []string
+}
+
+// cutLine is a line of Snapshot.Truncated and what it may have left out.
+type cutLine struct {
+	cut  queues.Cut
+	line string
 }
 
 type acctConn struct {
@@ -129,10 +135,10 @@ func (r *podResult) fail(path string, err error) {
 
 // leftOut records that the reads paths of this pod failed with err and so
 // left what out of the snapshot: the snapshot is cut, as by a limit, and
-// the findings about what is missing stay as they were (queues.Diagnose).
-// what is a sentence about the server, %s standing for its pod, and
+// the findings about what may be missing stay as they were
+// (queues.Diagnose). what is one of jszLeftOut and connsLeftOut, and
 // accounts the accounts concerned (none: all of them).
-func (r *podResult) leftOut(what, path string, accounts []string, err error) {
+func (r *podResult) leftOut(what leftOutWhat, path string, accounts []string, err error) {
 	if errors.Is(err, errBudget) {
 		return
 	}
@@ -140,8 +146,13 @@ func (r *podResult) leftOut(what, path string, accounts []string, err error) {
 	if len(accounts) > 0 {
 		in = " for " + accountsText(accounts)
 	}
-	why := whyText(err)
-	r.cut = append(r.cut, fmt.Sprintf(what, fmt.Sprintf("%s did not give %s%s (%s)", r.pod, path, in, why)))
+	said := fmt.Sprintf("%s did not give %s%s (%s)", r.pod, path, in, whyText(err))
+	if errors.Is(err, errRefusedName) {
+		said = fmt.Sprintf("%s cannot be asked for %s%s (%s)", r.pod, path, in, whyText(err))
+	}
+	c := what.cut
+	c.Accounts = accounts
+	r.cut = append(r.cut, cutLine{c, fmt.Sprintf(what.text, said)})
 	r.unread = append(r.unread, path+in)
 }
 
@@ -149,9 +160,13 @@ func (r *podResult) leftOut(what, path string, accounts []string, err error) {
 // B, C)", at most 3 named.
 func accountsText(accs []string) string {
 	if len(accs) == 1 {
-		return "account " + accs[0]
+		return "account " + clean(accs[0], 64)
 	}
-	names := strings.Join(accs[:min(len(accs), 3)], ", ")
+	shown := make([]string, 0, 3)
+	for _, a := range accs[:min(len(accs), 3)] {
+		shown = append(shown, clean(a, 64))
+	}
+	names := strings.Join(shown, ", ")
 	if len(accs) > 3 {
 		names += fmt.Sprintf(" and %d more", len(accs)-3)
 	}
@@ -197,11 +212,22 @@ func read[T any](ctx context.Context, pm queues.PodMonitor, r *podResult, path s
 	return &v, nil
 }
 
-// What a failed read leaves out (podResult.leftOut).
-const (
-	jszLeftOut   = "streams and consumers: %s; the ones no other server lists are left out"
-	connsLeftOut = "connections: %s; what it would have listed is left out"
+// leftOutWhat is what a failed read leaves out (podResult.leftOut): a
+// sentence about the server, %s standing for what it did not give, and the
+// cut.
+type leftOutWhat struct {
+	text string
+	cut  queues.Cut
+}
+
+var (
+	jszLeftOut   = leftOutWhat{"streams and consumers: %s; the ones no other server lists are left out", queues.CutStreams}
+	connsLeftOut = leftOutWhat{"connections: %s; what it would have listed is left out", queues.CutConnections}
 )
+
+// errRefusedName: an account /accountz lists under a name the agent does
+// not ask about (podResult.leftOut).
+var errRefusedName = errors.New("the agent asks only about account names of printable ASCII without spaces, * or >")
 
 // errBudget: the collection's bytes budget is spent (budget).
 var errBudget = errors.New("not read: the collection read as much as it may")
@@ -268,7 +294,13 @@ func readJSZ(ctx context.Context, pm queues.PodMonitor, r *podResult) *jsz {
 	var out *jsz
 	var failed []string
 	var why error
-	for _, acc := range accountNames(r) {
+	names, refused := accountNames(r)
+	if len(refused) > 0 {
+		// Their streams and consumers cannot be asked for one account at
+		// a time (docs/security-review-v0.9.md finding 19).
+		r.leftOut(jszLeftOut, "/jsz", refused, errRefusedName)
+	}
+	for _, acc := range names {
 		q := url.Values{"acc": {acc}, "streams": {"true"}, "consumers": {"true"}, "config": {"true"}}
 		if err := read("/jsz?" + q.Encode()); err != nil {
 			r.fail("/jsz?acc="+acc, err)
@@ -297,16 +329,20 @@ func readJSZ(ctx context.Context, pm queues.PodMonitor, r *podResult) *jsz {
 }
 
 // accountNames are the accounts /accountz lists that the agent may ask
-// about (a name it would refuse is left out), sorted, at most
-// Limits.Accounts.
-func accountNames(r *podResult) []string {
+// about, sorted, at most Limits.Accounts, and those it may not: refused
+// names a name it would refuse, at most maxRefused (the cut names them;
+// accountsText cleans them for the note).
+func accountNames(r *podResult) (names, refused []string) {
 	if r.accounts == nil {
-		return nil
+		return nil, nil
 	}
-	names := make([]string, 0, len(r.accounts.Accounts.Items))
+	names = make([]string, 0, len(r.accounts.Accounts.Items))
 	for _, n := range r.accounts.Accounts.Items {
-		if validAccount(n) {
+		switch {
+		case validAccount(n):
 			names = append(names, n)
+		case len(refused) < maxRefused:
+			refused = append(refused, strings.Clone(n[:min(len(n), 1024)]))
 		}
 	}
 	sort.Strings(names)
@@ -319,8 +355,11 @@ func accountNames(r *podResult) []string {
 	if len(names) > lim {
 		names = names[:lim]
 	}
-	return names
+	return names, refused
 }
+
+// maxRefused is how many refused account names a pod's note keeps.
+const maxRefused = 100
 
 // validAccount: an account name the agent's allowlist accepts in acc
 // (1–255 printable ASCII characters without spaces, * or >).
@@ -357,7 +396,11 @@ func readConnz(ctx context.Context, pm queues.PodMonitor, r *podResult) {
 			r.leftOut(connsLeftOut, "/connz", failed, why)
 		}
 	}()
-	for _, acc := range accountNames(r) {
+	names, refused := accountNames(r)
+	if len(refused) > 0 {
+		r.leftOut(connsLeftOut, "/connz", refused, errRefusedName)
+	}
+	for _, acc := range names {
 		if withConns != nil && !withConns[acc] {
 			continue
 		}
@@ -401,8 +444,8 @@ func readConnz(ctx context.Context, pm queues.PodMonitor, r *podResult) {
 			}
 			if page == MaxConnzPages-1 {
 				r.note(fmt.Sprintf("/connz?acc=%s: %d connections, only the first %d read", acc, c.Total, offset))
-				r.cut = append(r.cut, fmt.Sprintf("connections: %s lists %s in account %s; the first %s were read",
-					r.pod, thousands(c.Total), acc, thousands(offset)))
+				r.cut = append(r.cut, cutLine{queues.CutConnections, fmt.Sprintf("connections: %s lists %s in account %s; the first %s were read",
+					r.pod, thousands(c.Total), acc, thousands(offset))})
 			}
 		}
 	}

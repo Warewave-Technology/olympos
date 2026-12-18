@@ -435,16 +435,16 @@ func (b *budget) notes(s *queues.Snapshot) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.streamsOver {
-		s.Note(fmt.Sprintf("streams: more than %s; %s kept", thousands(b.lim.Streams), thousands(min(len(b.streams), b.lim.Streams))))
+		s.NoteCut(queues.CutStreams, fmt.Sprintf("streams: more than %s; %s kept", thousands(b.lim.Streams), thousands(min(len(b.streams), b.lim.Streams))))
 	}
 	if b.consumersOver {
-		s.Note(fmt.Sprintf("consumers: more than %s; %s kept", thousands(b.lim.Consumers), thousands(min(len(b.consumers), b.lim.Consumers))))
+		s.NoteCut(queues.CutConsumers, fmt.Sprintf("consumers: more than %s; %s kept", thousands(b.lim.Consumers), thousands(min(len(b.consumers), b.lim.Consumers))))
 	}
 	if b.accountsListed > b.lim.Accounts {
 		s.Note(fmt.Sprintf("accounts: %s listed, %s read", thousands(b.accountsListed), thousands(b.lim.Accounts)))
 	}
 	if b.connsOver {
-		s.Note(fmt.Sprintf("connections: more than %s; %s kept", thousands(b.lim.Connections), thousands(b.conns)))
+		s.NoteCut(queues.CutConnections, fmt.Sprintf("connections: more than %s; %s kept", thousands(b.lim.Connections), thousands(b.conns)))
 	}
 	if b.bytesOver {
 		s.Note(fmt.Sprintf("answers: more than %d MiB from one server or %d MiB in all; the rest was not read",

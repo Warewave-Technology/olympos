@@ -621,14 +621,47 @@ export const queueRoutes: [string, string, Handler][] = [
   [
     'GET',
     '/queues/clusters/:id/subjects',
-    (_req, p) => {
+    (req, p) => {
       const f = find(p.id);
       if (!f) return notFound;
-      const items: QueueSubject[] = f.streams.flatMap((s) => s.subjects.map((sub) => ({ account: s.account, subject: sub, kind: 'stream' as const, stream: s.name, connections: 0, clients: [] })));
-      items.push({ account: 'APP', subject: 'orders.created.*', kind: 'subscription', queue_group: 'audit', connections: 2, clients: ['audit-sink', 'audit-sink'] });
-      items.push({ account: 'APP', subject: 'orders.*.eu', kind: 'subscription', connections: 1, clients: ['reporting-api'] });
-      items.push({ account: 'APP', subject: '_INBOX.k3Jx9TQ2Lw.*', kind: 'subscription', connections: 1, clients: ['orders-worker'] });
-      return { status: 200, body: { items, collected_at: f.row.collected_at, per_connection: 32 } };
+      const all: QueueSubject[] = f.streams.flatMap((s) => s.subjects.map((sub) => ({ account: s.account, subject: sub, kind: 'stream' as const, stream: s.name, connections: 0, clients: [] })));
+      all.push({ account: 'APP', subject: 'orders.created.*', kind: 'subscription', queue_group: 'audit', connections: 2, clients: ['audit-sink', 'audit-sink'] });
+      all.push({ account: 'APP', subject: 'orders.*.eu', kind: 'subscription', connections: 1, clients: ['reporting-api'] });
+      all.push({ account: 'APP', subject: '_INBOX.k3Jx9TQ2Lw.*', kind: 'subscription', connections: 1, clients: ['orders-worker'] });
+      // As the server: filtered, sorted and paged (internal/queues/subjects.go).
+      const q = (req.query.get('q') ?? '').toLowerCase();
+      const acc = req.query.get('account');
+      const kind = req.query.get('kind');
+      const inboxes = req.query.get('inboxes') === 'true';
+      const sort = req.query.get('sort') ?? 'subject';
+      const dir = req.query.get('order') === 'desc' ? -1 : 1;
+      const page = Number(req.query.get('page') ?? 1);
+      const per = Number(req.query.get('per_page') ?? 25);
+      const isInbox = (x: QueueSubject) => x.subject.startsWith('_INBOX.');
+      const matching = all.filter(
+        (x) => (!acc || x.account === acc) && (!kind || x.kind === kind) && (!q || `${x.subject} ${x.stream ?? ''} ${x.queue_group ?? ''} ${x.clients.join(' ')}`.toLowerCase().includes(q)),
+      );
+      const key = (x: QueueSubject): string | number => (sort === 'account' ? x.account : sort === 'kind' ? `${x.kind} ${x.stream ?? x.queue_group ?? ''}` : sort === 'connections' ? x.connections : x.subject);
+      const rows = matching
+        .filter((x) => inboxes || !isInbox(x))
+        .sort((a, b) => {
+          if (sort === 'connections' && a.kind !== b.kind) return a.kind === 'stream' ? 1 : -1;
+          const ka = key(a);
+          const kb = key(b);
+          const c = typeof ka === 'number' && typeof kb === 'number' ? ka - kb : String(ka).localeCompare(String(kb));
+          return c * dir || a.subject.localeCompare(b.subject) || a.account.localeCompare(b.account);
+        });
+      return {
+        status: 200,
+        body: {
+          items: rows.slice((page - 1) * per, page * per),
+          total: rows.length,
+          accounts: [...new Set(all.map((x) => x.account))].sort(),
+          inboxes: matching.filter(isInbox).length,
+          collected_at: f.row.collected_at,
+          per_connection: 32,
+        },
+      };
     },
   ],
   [

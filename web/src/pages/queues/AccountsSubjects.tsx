@@ -1,45 +1,37 @@
-// The Subjects and Accounts tabs of a NATS cluster (no mockups: the data-table pattern, state in the URL).
-import { useMemo } from 'react';
-import { useQuery } from '@tanstack/react-query';
+// The Subjects and Accounts tabs of a NATS cluster (no mockups: the data-table pattern, state in the URL). Subjects are
+// filtered, sorted and paged on the server, as connections are: a large cluster has more than a browser should hold.
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { api } from '../../api/client';
-import type { QueueAccount, QueueCluster, QueueSubject } from '../../api/types';
+import type { QueueAccount, QueueCluster, QueueSubject, QueueSubjectPage } from '../../api/types';
 import { ibytes } from '../../lib/format';
 import { queueClusterRoute } from '../../router';
 import { DataTable, type Column } from '../../ui/DataTable';
 import { Badge, EmptyState } from '../../ui/kit';
 import { count } from '../../ui/queues';
 import { Select } from '../../ui/Select';
-import { useSetSearch, useTableUrlState } from '../../ui/tableState';
+import { TABLE_SIZES, useSetSearch, useTableUrlState } from '../../ui/tableState';
 import { UrlFilterInput } from '../vaults/KeysTable';
 import { useAccounts } from './ConnectionsTab';
 import { queueClusterKey } from './QueueClusterPage';
-
-const isInbox = (x: QueueSubject) => x.subject.startsWith('_INBOX.');
-
-interface SubjectList {
-  items: QueueSubject[];
-  collected_at: string | null;
-  per_connection: number;
-}
 
 export function SubjectsTab({ c }: { c: QueueCluster }) {
   const search = queueClusterRoute.useSearch();
   const set = useSetSearch();
   const t = useTableUrlState('', { sort: 'subject', dir: 'asc', size: 25 });
-  const q = useQuery({ queryKey: [...queueClusterKey(c.id), 'subjects'], queryFn: () => api.get<SubjectList>(`/queues/clusters/${c.id}/subjects`) });
-  const rows = q.data?.items;
-  const accounts = useMemo(() => [...new Set((rows ?? []).map((x) => x.account))].sort(), [rows]);
   const kind = search.kind === 'stream' || search.kind === 'subscription' ? search.kind : undefined;
   // Reply inboxes (_INBOX.…, one per client for requests) hide unless asked for: they are many and say little.
   const inboxes = search.state === 'inboxes';
-  const inboxCount = (rows ?? []).filter(isInbox).length;
-  const filtering = !!(search.account || kind || (!inboxes && inboxCount > 0));
-  const rowFilter = useMemo(
-    () => (filtering ? (x: QueueSubject) => (!search.account || x.account === search.account) && (!kind || x.kind === kind) && (inboxes || !isInbox(x)) : undefined),
-    [filtering, search.account, kind, inboxes],
-  );
+  const params = { q: search.q, account: search.account, kind, inboxes: inboxes ? 'true' : undefined, sort: t.sort, order: t.dir, page: t.page + 1, per_page: t.size };
+  const q = useQuery({
+    queryKey: [...queueClusterKey(c.id), 'subjects', params],
+    queryFn: ({ signal }) => api.get<QueueSubjectPage>(`/queues/clusters/${c.id}/subjects`, params, signal),
+    placeholderData: keepPreviousData,
+  });
+  const d = q.data;
+  const accounts = d?.accounts ?? [];
+  const inboxCount = d?.inboxes ?? 0;
   const columns: Column<QueueSubject>[] = [
-    { id: 'subject', header: 'Subject', className: 'mono', sortValue: (x) => x.subject, searchText: (x) => `${x.subject} ${x.stream ?? ''} ${x.queue_group ?? ''} ${x.clients.join(' ')}`, cell: (x) => x.subject },
+    { id: 'subject', header: 'Subject', className: 'mono', sortValue: (x) => x.subject, cell: (x) => x.subject },
     { id: 'account', header: 'Account', className: 'mono', sortValue: (x) => x.account, cell: (x) => x.account },
     {
       id: 'kind',
@@ -104,31 +96,31 @@ export function SubjectsTab({ c }: { c: QueueCluster }) {
       {inboxCount > 0 && (
         <div className="pills dt-quick" role="group" aria-label="Quick filters">
           <button type="button" className="pill" aria-pressed={inboxes} onClick={() => set({ state: inboxes ? undefined : 'inboxes', page: undefined })}>
-            Show reply inboxes · {inboxCount}
+            Show reply inboxes · {count(inboxCount)}
           </button>
         </div>
       )}
       <DataTable
         label="Subjects"
         what="subjects"
-        rows={rows}
+        rows={d?.items}
+        total={d?.total}
+        filtered={!!(search.q || search.account || kind || (!inboxes && inboxCount > 0))}
         loading={q.isPending}
-        error={q.isError && !rows ? q.error : undefined}
+        error={q.isError && !d ? q.error : undefined}
         onRetry={() => void q.refetch()}
         columns={columns}
         rowKey={(x) => `${x.kind}/${x.account}/${x.subject}/${x.stream ?? x.queue_group ?? ''}`}
-        filterText={search.q ?? ''}
-        rowFilter={rowFilter}
         sort={{ id: t.sort, dir: t.dir }}
         onSortChange={t.setSort}
         page={t.page}
         onPageChange={t.setPage}
         size={t.size}
         onSizeChange={t.setSize}
-        resetKey={`${search.account}|${kind}|${inboxes}`}
+        pageSizes={TABLE_SIZES}
         empty={<EmptyState title="No subjects">No stream has a subject and no connection subscribes in the latest collection.</EmptyState>}
         noMatch={<EmptyState title="No subject matches">Clear the filter or choose any.</EmptyState>}
-        footNote={`From the latest collection; at most ${q.data?.per_connection ?? 32} subscriptions are kept per connection. To see who receives one published subject, use Who receives a subject? on Connections`}
+        footNote={`From the latest collection; at most ${d?.per_connection ?? 32} subscriptions are kept per connection. A filter that matches only client names counts only their connections. To see who receives one published subject, use Who receives a subject? on Connections`}
       />
     </section>
   );

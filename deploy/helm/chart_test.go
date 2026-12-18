@@ -726,9 +726,23 @@ func TestServerGoMemLimit(t *testing.T) {
 		{[]string{"--set", "goMemLimit=700MiB"}, "700MiB"},
 		{[]string{"--set", "goMemLimitPercent=0"}, ""},
 		{[]string{"--set", "resources.limits=null"}, ""},
+		// Held to 100 % (docs/security-review-v0.9.md finding 21).
+		{[]string{"--set", "goMemLimitPercent=150"}, "1024MiB"},
+		{[]string{"--set", "goMemLimitPercent=1"}, "10MiB"},
+		{[]string{"--set", "goMemLimit=2GiB"}, "2GiB"},
+		{[]string{"--set", "goMemLimit=838860800B"}, "838860800B"},
+		{[]string{"--set", "goMemLimit=off"}, "off"},
 	} {
 		if got := env(c.set...); got != c.want {
 			t.Errorf("%v: GOMEMLIMIT %q, want %q", c.set, got, c.want)
+		}
+	}
+	// Kubernetes' units, or none (bytes), would crash-loop the server or
+	// keep its garbage collector running: the install fails and says why.
+	for _, v := range []string{"800Mi", "1Gi", "800M", "800", "1.5GiB", "800 MiB", "-1MiB"} {
+		_, err := renderServer(t, "--set-string", "goMemLimit="+v)
+		if err == nil || !strings.Contains(err.Error(), "is not a Go memory limit") {
+			t.Errorf("goMemLimit=%s: %v", v, err)
 		}
 	}
 }

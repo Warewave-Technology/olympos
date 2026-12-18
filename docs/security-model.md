@@ -1217,28 +1217,40 @@ gateway and leafnode URLs appear as `host:port` only.
     connection is matched at most once per subject and with at most 64 subscriptions, and the matching stops
     when the collection's 90 s run out.
   - **Pages.** At most **3 requests read stored snapshots at once** on a server; a request waits at most 5 s for
-    one of them, then gets 503 with `Retry-After`, and the web UI says it is busy and tries again. A request
-    holds its slot until its answer is written, at most 30 s, so a client that reads slowly cannot keep one. Each page
-    reads only what it shows: PostgreSQL sends only the parts of the snapshot it needs, and the server decodes
-    only the fields it shows (the overview a summary of each cluster, one at a time; the consumers page the
-    consumers; the subjects page the subjects); the alerts pages read none. The Helm chart sets `GOMEMLIMIT` to
-    80 % of the server's memory limit, so that the Go runtime collects garbage before the heap nears it.
+    one of them, then gets 503 with `Retry-After`, and the web UI says it is busy and tries again. A request,
+    the subject lookup's included, holds its slot until its answer is written, which must be within 30 s, so a
+    client that does not read its answer cannot keep one; the 30 s bound the writing, not the reading of the
+    snapshot before it. Each page reads only what it shows: PostgreSQL sends only the parts of the snapshot it
+    needs, and the server decodes its lists one element at a time from the driver's buffer and keeps only what
+    the page shows (the overview a summary of each cluster, one at a time; the consumers page the consumers
+    without their filter subjects; a series the one consumer it is about). The subjects page is paged on the
+    server: it keeps each subscription as 12 bytes and its key, and builds only the rows of the page. The alerts
+    pages read none. The Helm chart sets `GOMEMLIMIT` to 80 % of the server's memory limit, so that the Go
+    runtime collects garbage before the heap nears it; `goMemLimit` must be in Go's units, or the install
+    fails.
 
   What is over a bound is left out and the cluster shows *Partly collected* in *Needs attention*. The collector
   applies the limits and the 32 MiB bound to every snapshot again before storing it, whatever the provider
   read. A read that a server which answers could not deliver (an account's `/jsz` over the agent's 8 MiB cap,
-  even per account; a `/connz` or `/accountz` that failed) cuts the snapshot the same way and names the server,
-  the account and why. A stream or consumer missing from a snapshot that left something out keeps its findings,
-  so a cut never resolves an alert. A panic in one cluster's collection is recorded as a failed collection, and
+  even per account; a `/connz` or `/accountz` that failed; an account whose name the agent does not ask about)
+  cuts the snapshot the same way and names the server, the account and why. A stream or consumer missing from a
+  snapshot whose cut may have left it out keeps its findings, so a cut never resolves its alert. Each cut says
+  what it may have left out (streams and their consumers, consumers, or connections only; every account or
+  some), so a cut that could not have left a stream or consumer out keeps none of their findings: one that was
+  deleted resolves, also on a cluster cut every time (more connections than `queues.maxConnections`, say). A panic in one cluster's collection is recorded as a failed collection, and
   the leader goes on.
   Measured with the hostile answers of the review and of its fix verification
   (`internal/queues/nats/limits_test.go`, `snapshot_bound_test.go`, and through PostgreSQL
-  `TestHostileSnapshotIntoPostgres`, `TestParallelPageReadsAtTheBound`, `TestServerBudgetIsFair`): one
+  `TestHostileSnapshotIntoPostgres`, `TestParallelPageReadsAtTheBound`, `TestPagesOfStreamsAtTheBound`,
+  `TestPagesOfConsumersAtTheBound`, `TestPagesOfConnectionsAtTheBound`, `TestServerBudgetIsFair`): one
   collection grows the heap by at most about 130 MiB and stores at most 32 MiB (31 MiB measured at the bound);
-  one page that reads a cluster's snapshot at the bound grows the heap by at most about 85 MiB (the subjects
-  page; it was 160 MiB), and 16 requests to one page at once by at most about 220 MiB (they were up to
-  1,430 MiB); matching 10,000 connections of 64 subscriptions each against 20,000 push consumers on one subject
-  takes about 30 ms (31.5 s before, for half as many connections).
+  one page that reads a cluster's snapshot at the bound, whether the row is full of streams, consumers or
+  connections, grows the heap by at most about 81 MiB, and the three that may read at once by at most about
+  220 MiB, with up to about 100 MiB more that the garbage collector has not freed yet while many requests cycle
+  through the slots (the subjects page of 36,000 connections grew it by 474 MiB alone and 1,466 MiB for three, the
+  consumers page by 349 MiB for three; the numbers of each page are in [configuration](configuration.md#queues));
+  matching 10,000 connections of 64 subscriptions each against 20,000 push consumers on one subject takes about
+  30 ms (31.5 s before, for half as many connections).
 
 ### The pod address index
 

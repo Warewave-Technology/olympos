@@ -2565,7 +2565,8 @@ export interface QueueConsumer {
   deliver_policy: string;
   max_ack_pending: number;
   max_deliver: number;
-  filter_subjects: string[];
+  /** On a stream's page; the Consumers tab's list leaves them out (they can be most of a consumer's weight). */
+  filter_subjects?: string[];
   ack_pending: number;
   pending: number;
   redelivered: number;
@@ -2670,6 +2671,19 @@ export interface QueueSubject {
   queue_group?: string;
   connections: number;
   clients: string[];
+}
+
+/** A page of the Subjects tab, filtered, sorted and paged on the server. */
+export interface QueueSubjectPage {
+  items: QueueSubject[];
+  /** Rows that match the filters. */
+  total: number;
+  /** Every account with a subject, for the account filter. */
+  accounts: string[];
+  /** Rows that are reply inboxes (_INBOX.…) among those matching the other filters, listed or not. */
+  inboxes: number;
+  collected_at: string | null;
+  per_connection: number;
 }
 
 export interface QueueHistoryMarker {

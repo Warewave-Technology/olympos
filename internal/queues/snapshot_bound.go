@@ -228,7 +228,7 @@ func fit(s *Snapshot) {
 	s.Readers, cut = keepFitting(b, s.Readers, "consumers", cut)
 	s.Clients, cut = keepFitting(b, s.Clients, "connections", cut)
 	if len(cut) > 0 {
-		s.Note(SnapshotNote(cut))
+		s.NoteCut(cutOf(cut), SnapshotNote(cut))
 	}
 }
 

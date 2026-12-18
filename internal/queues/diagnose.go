@@ -165,8 +165,8 @@ type diag struct {
 //   - no server answered: every finding but collection_failed and
 //     server_down;
 //   - a consumer or stream that is missing while the cluster is not
-//     healthy or the snapshot left something out (Truncated), or whose
-//     numbers are not from its leader: its findings;
+//     healthy or a cut of the snapshot may have left it out (Cuts), or
+//     whose numbers are not from its leader: its findings;
 //   - a consumer whose samples do not cover a rule's window (a gap): that
 //     rule's finding (undecided);
 //   - the routes of a server whose /routez was not read: route_down.
@@ -258,14 +258,17 @@ func (d *diag) carry(keep func(Finding) bool) {
 }
 
 // unjudged: a finding about a consumer or a stream that is missing from a
-// cluster that is not healthy or from a snapshot that left something out,
-// or whose numbers are not from its leader. A snapshot cut by a limit or a
-// memory bound may have left the object out, so its findings stay: they do
-// not resolve and reopen with the next full collection
-// (docs/security-review-v0.9.md finding 14).
+// cluster that is not healthy or from a snapshot whose cut may have left it
+// out, or whose numbers are not from its leader. A snapshot cut by a limit,
+// a memory bound or a read a server could not give may have left the
+// object out, so its findings stay: they do not resolve and reopen with
+// the next full collection (docs/security-review-v0.9.md finding 14). A
+// cut that could not have left it out (connections only, or other
+// accounts) does not keep them (finding 16): a stream or consumer that was
+// deleted resolves.
 func (d *diag) unjudged(f Finding) bool {
 	s := d.in.Snapshot
-	missing := s.Health != HealthHealthy || len(s.Truncated) > 0
+	missing := func(stream bool) bool { return s.Health != HealthHealthy || s.mayMiss(f.Account, stream) }
 	switch f.Rule {
 	case RuleConsumerStuck, RuleConsumerLag, RuleConsumerInactive, RuleRedeliveryStorm:
 		for _, r := range s.Readers {
@@ -273,7 +276,7 @@ func (d *diag) unjudged(f Finding) bool {
 				return !r.FromLeader
 			}
 		}
-		return missing
+		return missing(false)
 	case RuleStreamLimit, RuleReplicaBehind:
 		if f.Stream == "" {
 			return false // the meta cluster
@@ -283,7 +286,7 @@ func (d *diag) unjudged(f Finding) bool {
 				return !x.FromLeader
 			}
 		}
-		return missing
+		return missing(true)
 	}
 	return false
 }

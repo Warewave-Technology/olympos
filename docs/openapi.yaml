@@ -2360,7 +2360,9 @@ paths:
     parameters: [{$ref: "#/components/parameters/id"}]
     get:
       tags: [queues]
-      summary: Consumers of every stream of a NATS cluster, from the latest collection.
+      summary: >-
+        Consumers of every stream of a NATS cluster, from the latest collection, without their filter subjects (a
+        stream's page has them: …/stream).
       parameters:
         - {name: q, in: query, schema: {type: string, maxLength: 200}, description: Matches consumer and stream names}
         - {name: account, in: query, schema: {type: string}}
@@ -2425,12 +2427,18 @@ paths:
       tags: [queues]
       summary: >-
         The subjects of a NATS cluster in the latest collection: each stream's subjects, and the subjects connections
-        subscribe to (with the queue group, how many connections, and up to 5 client names). At most 32 subscriptions
-        are kept per connection (per_connection).
+        subscribe to (with the queue group, how many connections, and up to 5 client names), one row per account,
+        subject and queue group (or stream), filtered, sorted and paged on the server. At most 32 subscriptions are
+        kept per connection (per_connection). Reply inboxes (_INBOX.…) are listed only with inboxes=true.
       parameters:
-        - {name: q, in: query, schema: {type: string, maxLength: 200}, description: "Matches the subject, stream, queue group and client names"}
+        - {name: q, in: query, schema: {type: string, maxLength: 200}, description: "Matches the subject, stream, queue group or a client's name, ignoring case. When it matches only client names, a row counts only the connections it names"}
         - {name: account, in: query, schema: {type: string}}
         - {name: kind, in: query, schema: {type: string, enum: [stream, subscription]}}
+        - {name: inboxes, in: query, schema: {type: boolean, default: false}, description: List the reply inboxes too}
+        - {name: sort, in: query, schema: {type: string, enum: [subject, account, kind, connections], default: subject}, description: "Ties go by subject, account, kind and queue group or stream; by connections, the streams' subjects come last"}
+        - {name: order, in: query, schema: {type: string, enum: [asc, desc], default: asc}}
+        - {name: page, in: query, schema: {type: integer, minimum: 1, default: 1}}
+        - {name: per_page, in: query, schema: {type: integer, enum: [10, 25, 50, 100], default: 25}}
       responses:
         "200":
           description: Subjects
@@ -2440,6 +2448,9 @@ paths:
                 type: object
                 properties:
                   items: {type: array, items: {$ref: "#/components/schemas/QueueSubject"}}
+                  total: {type: integer, description: Rows that match the filters}
+                  accounts: {type: array, items: {type: string}, description: Every account with a subject}
+                  inboxes: {type: integer, description: "Rows that are reply inboxes among those matching the other filters, listed or not"}
                   collected_at: {type: [string, "null"], format: date-time}
                   per_connection: {type: integer, description: Subscriptions kept per connection}
         "404": {description: Not found, or outside the caller's scope}
@@ -4908,7 +4919,7 @@ components:
         deliver_policy: {type: string}
         max_ack_pending: {type: integer, description: "0: no limit"}
         max_deliver: {type: integer}
-        filter_subjects: {type: array, items: {type: string}}
+        filter_subjects: {type: array, items: {type: string}, description: "On a stream's page (…/stream); left out of …/consumers"}
         ack_pending: {type: integer}
         pending: {type: integer}
         redelivered: {type: integer}

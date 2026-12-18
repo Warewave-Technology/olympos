@@ -3,9 +3,11 @@ package queues
 import (
 	"bytes"
 	"encoding/json"
+	"iter"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Warewave-Technology/olympos/internal/httpx"
@@ -18,17 +20,21 @@ import (
 // bounded how many did so at once: at the bound, 16 parallel page loads by
 // one viewer grew the heap by more than 1 GiB. So:
 //   - every request that reads a stored snapshot takes one of
-//     MaxSnapshotReads slots of this server first, and holds it until its
-//     answer is written, for at most SnapshotWriteTimeout, so that a client
-//     that reads its answer slowly cannot keep a slot. It waits for one at
+//     MaxSnapshotReads slots of this server first (holdSlot), and holds it
+//     until its answer is written, which must be within
+//     SnapshotWriteTimeout, so that a client that reads its answer slowly
+//     cannot keep a slot. It waits for one at
 //     most SnapshotReadWait, then answers 503 with Retry-After, and the web
 //     UI retries;
-//   - each page decodes only what it shows (read): the overview and a
-//     cluster's page a summary of the streams and consumers, the streams
-//     page the streams without their sources, the consumers page the
-//     consumers, the accounts page the account of each, the subjects page
-//     the subjects, a stream's page that stream and its consumers. The
-//     alerts pages read no snapshot at all.
+//   - each page decodes only what it shows (read), its lists one element
+//     at a time (each, keep): the overview and a cluster's page a summary
+//     of the streams and consumers, the streams page the streams without
+//     their sources, the consumers page the consumers without their filter
+//     subjects, the accounts page the account of each, a stream's page that
+//     stream and its consumers, a series its one consumer. The subjects
+//     page keeps each subscription as 12 bytes and its key and builds only
+//     the rows of its page (subjects.go; finding 17). The alerts pages read
+//     no snapshot at all.
 const (
 	MaxSnapshotReads     = 3
 	SnapshotReadWait     = 5 * time.Second
@@ -38,13 +44,19 @@ const (
 )
 
 // snapshotReads are the slots of MaxSnapshotReads; readWait and
-// writeTimeout are SnapshotReadWait and SnapshotWriteTimeout (shorter in
-// tests).
+// writeTimeout are SnapshotReadWait and SnapshotWriteTimeout, in
+// nanoseconds (shorter in tests, which set them while handlers of other
+// tests may still read them: atomic).
 var (
 	snapshotReads = make(chan struct{}, MaxSnapshotReads)
-	readWait      = SnapshotReadWait
-	writeTimeout  = SnapshotWriteTimeout
+	readWait      atomic.Int64
+	writeTimeout  atomic.Int64
 )
+
+func init() {
+	readWait.Store(int64(SnapshotReadWait))
+	writeTimeout.Store(int64(SnapshotWriteTimeout))
+}
 
 // readSlot takes one of this server's snapshot reads for the request. When
 // none frees up in time it answers 503 with Retry-After itself, and ok is
@@ -55,7 +67,7 @@ func readSlot(w http.ResponseWriter, r *http.Request) (release func(), ok bool) 
 		return func() { <-snapshotReads }, true
 	default:
 	}
-	t := time.NewTimer(readWait)
+	t := time.NewTimer(time.Duration(readWait.Load()))
 	defer t.Stop()
 	select {
 	case snapshotReads <- struct{}{}:
@@ -68,21 +80,39 @@ func readSlot(w http.ResponseWriter, r *http.Request) (release func(), ok bool) 
 	return nil, false
 }
 
-// snapshotRead is readSlot as middleware, for the routes that read a
-// stored snapshot. The answer must be written within SnapshotWriteTimeout;
-// the deadline is lifted afterwards, so that the next request on the same
-// connection does not inherit it.
+// holdSlot takes one of this server's snapshot reads like readSlot, and
+// sets the deadline of the request's answer: whatever is written while the
+// slot is held must be written within SnapshotWriteTimeout, so that a
+// client that does not read its answer cannot keep the slot
+// (docs/security-review-v0.9.md finding 18). release frees the slot and
+// lifts the deadline, so that what is written later, and the next request
+// on the same connection, do not inherit it. The deadline bounds the
+// writing, not the reading of the snapshot before it.
+func holdSlot(w http.ResponseWriter, r *http.Request) (release func(), ok bool) {
+	free, ok := readSlot(w, r)
+	if !ok {
+		return nil, false
+	}
+	rc := http.NewResponseController(w)
+	set := rc.SetWriteDeadline(time.Now().Add(time.Duration(writeTimeout.Load()))) == nil
+	return func() {
+		if set {
+			_ = rc.SetWriteDeadline(time.Time{})
+		}
+		free()
+	}, true
+}
+
+// snapshotRead is holdSlot as middleware, for the routes that read a
+// stored snapshot: the slot is held, and the answer must be written,
+// within SnapshotWriteTimeout.
 func snapshotRead(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		release, ok := readSlot(w, r)
+		release, ok := holdSlot(w, r)
 		if !ok {
 			return
 		}
 		defer release()
-		rc := http.NewResponseController(w)
-		if rc.SetWriteDeadline(time.Now().Add(writeTimeout)) == nil {
-			defer func() { _ = rc.SetWriteDeadline(time.Time{}) }()
-		}
 		next.ServeHTTP(w, r)
 	})
 }
@@ -90,12 +120,14 @@ func snapshotRead(next http.Handler) http.Handler {
 // read says what of a stored snapshot a page reads. keys are the parts of
 // queue_snapshots.data that PostgreSQL sends (all of it when there are
 // none), and decode fills l from them (nil: the snapshot is not read at
-// all). clients also reads the connections (queue_snapshots.clients, into
-// l.ClientsJSON).
+// all). clients, when set, reads the connections
+// (queue_snapshots.clients). Both read from the driver's buffer as the row
+// is scanned: what they keep, they copy (encoding/json does), and they
+// keep only what the page needs (each, keep).
 type read struct {
 	keys    []string
 	decode  func(l *loaded, data []byte) error
-	clients bool
+	clients func(l *loaded, clients []byte) error
 }
 
 // The parts of queue_snapshots.data (storedSnapshot).
@@ -198,6 +230,54 @@ type keep[T any] struct {
 }
 
 func (k *keep[T]) UnmarshalJSON(b []byte) error {
+	return eachOf(b, func(v *T) error {
+		if k.ok(v) {
+			k.items = append(k.items, *v)
+		}
+		return nil
+	})
+}
+
+// chunked is a list kept in chunks of chunkLen elements, so that it never
+// copies what it holds to grow (append to one slice holds the old and the
+// new array, up to three times the list, while it copies).
+type chunked[T any] struct {
+	cs [][]T
+}
+
+const chunkLen = 1024
+
+func (c *chunked[T]) add(v T) {
+	last := len(c.cs) - 1
+	if last < 0 || len(c.cs[last]) == chunkLen {
+		c.cs = append(c.cs, make([]T, 0, chunkLen))
+		last++
+	}
+	c.cs[last] = append(c.cs[last], v)
+}
+
+// all yields the elements in the order they were added.
+func (c *chunked[T]) all() iter.Seq[*T] {
+	return func(yield func(*T) bool) {
+		for _, ch := range c.cs {
+			for i := range ch {
+				if !yield(&ch[i]) {
+					return
+				}
+			}
+		}
+	}
+}
+
+// each is a JSON array decoded one element at a time, each handed to f and
+// then dropped: nothing is held but what f keeps.
+type each[T any] func(*T) error
+
+func (f each[T]) UnmarshalJSON(b []byte) error { return eachOf(b, f) }
+
+// eachOf decodes the JSON array b one element at a time, handing each to f
+// (null: none).
+func eachOf[T any](b []byte, f func(*T) error) error {
 	b = bytes.TrimSpace(b)
 	if string(b) == "null" {
 		return nil
@@ -211,8 +291,8 @@ func (k *keep[T]) UnmarshalJSON(b []byte) error {
 		if err := dec.Decode(&v); err != nil {
 			return err
 		}
-		if k.ok(&v) {
-			k.items = append(k.items, v)
+		if err := f(&v); err != nil {
+			return err
 		}
 	}
 	_, err := dec.Token()

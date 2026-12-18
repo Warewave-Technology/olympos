@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -299,6 +300,83 @@ func TestAlertNotResolvedByAnAnswerOverTheCap(t *testing.T) {
 		t.Fatal("the answer over the cap resolved the alert or its finding")
 	}
 	if got := types(outbox(t, db, "queue.consumer_stuck")); len(got) != 1 {
+		t.Fatalf("events %v", got)
+	}
+}
+
+// TestDeletedConsumerResolvesUnderAConnectionsCut
+// (docs/security-review-v0.9.md finding 16): every server's /connz of
+// account APP fails, so every collection is cut, but only its connections.
+// The consumer APP/ORDERS/audit, stuck and alerting, is then deleted: its
+// alert resolves, because a cut of connections cannot have left it out.
+func TestDeletedConsumerResolvesUnderAConnectionsCut(t *testing.T) {
+	db, _, qc := setup(t)
+	ctx := context.Background()
+	pods := goldenPods(t, "nats-2.11-cluster", "n1", "n2", "n3")
+	g := &fakeGateway{pods: pods}
+	now := goldenNow
+	c := alertCollector(db, g, &now)
+	firing := func() int {
+		return count(t, db, `SELECT count(*) FROM queue_alerts WHERE queue_cluster_id = $1 AND alert = 'consumer_stuck' AND state = 'firing'
+			AND key = 'APP/ORDERS/audit'`, qc)
+	}
+	collect := func() {
+		t.Helper()
+		if err := c.CollectNow(ctx); err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(30 * time.Second)
+	}
+	connz := norm("/connz?acc=APP&subs=detail&limit=" + strconv.Itoa(nats.ConnzPage))
+	for _, p := range pods {
+		p.(*podServer).over[connz] = func(w http.ResponseWriter) { http.Error(w, "boom", http.StatusInternalServerError) }
+	}
+	for range 11 {
+		collect()
+	}
+	if firing() != 1 {
+		t.Fatal("the alert did not open under the cut")
+	}
+	if n := count(t, db, `SELECT count(*) FROM queue_findings WHERE queue_cluster_id = $1 AND rule = 'collection_truncated'
+		AND title LIKE '%connections: n1 did not give /connz for account APP%'`, qc); n != 1 {
+		t.Fatal("the snapshot does not say it was cut")
+	}
+	// audit is deleted: no server lists it any more.
+	for _, p := range pods {
+		ps := p.(*podServer)
+		k := norm("/jsz?accounts=true&streams=true&consumers=true&config=true")
+		b, err := os.ReadFile(filepath.Join(ps.dir, ps.files[k][1]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var j map[string]any
+		if err := json.Unmarshal(b, &j); err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range j["account_details"].([]any) {
+			for _, st := range a.(map[string]any)["stream_detail"].([]any) {
+				st := st.(map[string]any)
+				cs, _ := st["consumer_detail"].([]any)
+				kept := []any{}
+				for _, c := range cs {
+					if c.(map[string]any)["name"] != "audit" {
+						kept = append(kept, c)
+					}
+				}
+				st["consumer_detail"] = kept
+			}
+		}
+		b, _ = json.Marshal(j)
+		ps.over[k] = jsonAnswer(string(b))
+	}
+	collect()
+	if count(t, db, `SELECT count(*) FROM queue_findings WHERE queue_cluster_id = $1 AND rule = 'collection_truncated'`, qc) != 1 {
+		t.Fatal("the collection is no longer cut")
+	}
+	if firing() != 0 || count(t, db, `SELECT count(*) FROM queue_findings WHERE rule = 'consumer_stuck' AND key = 'APP/ORDERS/audit'`) != 0 {
+		t.Fatal("the deleted consumer's alert or finding stayed under a connections cut")
+	}
+	if got := types(outbox(t, db, "queue.consumer_stuck")); len(got) != 2 {
 		t.Fatalf("events %v", got)
 	}
 }

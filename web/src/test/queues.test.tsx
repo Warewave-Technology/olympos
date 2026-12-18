@@ -164,6 +164,19 @@ describe('Consumers, Subjects and Accounts', () => {
     expect(await within(table).findByText(/^_INBOX\./, {}, T)).toBeTruthy();
   });
 
+  it('filters, sorts and pages subjects on the server', async () => {
+    const fetchSpy = vi.spyOn(window, 'fetch');
+    await renderApp(`/queues/${prod().id}?tab=subjects`);
+    const table = await screen.findByRole('table', { name: 'Subjects' }, T);
+    await userEvent.setup().click(within(table).getByRole('button', { name: /^Connections/ }));
+    await waitFor(() => expect(fetchSpy.mock.calls.some((c) => /\/subjects\?.*sort=connections/.test(String(c[0])))).toBe(true), T);
+    // The subscriptions first, most connections first; the streams' subjects last.
+    await waitFor(() => expect(within(table).getAllByRole('row')[1].textContent).toMatch(/^orders\.created\.\*/), T);
+    const urls = fetchSpy.mock.calls.map((c) => String(c[0])).filter((u) => u.includes('/subjects?'));
+    expect(urls.every((u) => /per_page=25/.test(u) && /page=1/.test(u))).toBe(true);
+    fetchSpy.mockRestore();
+  });
+
   it('lists accounts with the system account marked', async () => {
     await renderApp(`/queues/${prod().id}?tab=accounts`);
     const table = await screen.findByRole('table', { name: 'Accounts' }, T);

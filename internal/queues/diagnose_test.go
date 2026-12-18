@@ -669,6 +669,48 @@ func TestDiagnoseCarries(t *testing.T) {
 	}
 }
 
+// TestCutKeepsOnlyWhatItCovers (docs/security-review-v0.9.md finding 16):
+// a stream or consumer missing from a cut snapshot keeps its findings only
+// when the cut could have left it out. Before, any cut kept them, so on a
+// cluster cut every time (more connections than queues.maxConnections,
+// say) the alerts of a deleted stream or consumer never resolved.
+func TestCutKeepsOnlyWhatItCovers(t *testing.T) {
+	gone := Finding{Rule: RuleConsumerLag, Key: "APP/ORDERS/deleted-worker", Severity: SevWarn, Account: "APP", Stream: "ORDERS",
+		Consumer: "deleted-worker", Title: "ORDERS › deleted-worker: pending grows for 20 min", FirstSeen: t0.Add(-20 * time.Minute), Active: true}
+	limit := Finding{Rule: RuleStreamLimit, Key: "APP/DELETED", Severity: SevWarn, Account: "APP", Stream: "DELETED",
+		Title: "Stream DELETED at 95 % of max bytes", FirstSeen: t0.Add(-time.Hour), Active: true}
+	for _, c := range []struct {
+		name                     string
+		cut                      Cut
+		line                     string
+		keepConsumer, keepStream bool
+	}{
+		{"connections over the limit", CutConnections, "connections: more than 10,000; 10,000 kept", false, false},
+		{"one /connz failed", CutConnections, "connections: n1 did not give /connz for account APP (context deadline exceeded); what it would have listed is left out", false, false},
+		{"one account over 20 /connz pages", CutConnections, "connections: n1 lists 6,000 in account APP; the first 5,120 were read", false, false},
+		{"/jsz of another account", Cut{Streams: true, Accounts: []string{"OPS"}}, "streams and consumers: n1 did not give /jsz for account OPS (the answer is over the agent's 8 MiB cap); the ones no other server lists are left out", false, false},
+		{"/jsz of the account", Cut{Streams: true, Accounts: []string{"APP"}}, "streams and consumers: n1 did not give /jsz for account APP (the answer is over the agent's 8 MiB cap); the ones no other server lists are left out", true, true},
+		{"/jsz of a server", CutStreams, "streams and consumers: n1 did not give /jsz (HTTP 500); the ones no other server lists are left out", true, true},
+		{"consumers over the limit", CutConsumers, "consumers: more than 20,000; 20,000 kept", true, false},
+		{"streams over the limit", CutStreams, "streams: more than 5,000; 5,000 kept", true, true},
+		{"the snapshot's connections over 32 MiB", CutOf([]string{"9,000 of 10,000 connections"}), "snapshot: more than 32 MiB as JSON; kept 9,000 of 10,000 connections", false, false},
+		{"the snapshot's consumers over 32 MiB", CutOf([]string{"10 of 20 consumers", "0 of 10 connections"}), "snapshot: more than 32 MiB as JSON; kept 10 of 20 consumers, 0 of 10 connections", true, false},
+		{"memory", CutAll, "memory: more than 112 MiB decoded; the rest was not read", true, true},
+	} {
+		s := cluster3()
+		s.NoteCut(c.cut, c.line)
+		in := input(s)
+		in.Prev = []Finding{gone, limit}
+		fs := Diagnose(in)
+		if find(fs, RuleCollectionTruncated) == nil {
+			t.Fatalf("%s: not said", c.name)
+		}
+		if lag, lim := find(fs, RuleConsumerLag) != nil, find(fs, RuleStreamLimit) != nil; lag != c.keepConsumer || lim != c.keepStream {
+			t.Errorf("%s: consumer's finding kept %v, stream's %v; want %v, %v", c.name, lag, lim, c.keepConsumer, c.keepStream)
+		}
+	}
+}
+
 func TestConsumerState(t *testing.T) {
 	for _, c := range []struct {
 		rules []string
