@@ -6,10 +6,8 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -121,116 +119,23 @@ func TestParallelPageReadsAtTheBound(t *testing.T) {
 	}
 }
 
-// stallingListener's connections stand for clients that never read their
-// answers, whatever the kernel's socket buffers would take: after the first
-// 64 KiB, a write blocks until the connection's write deadline passes
-// (os.ErrDeadlineExceeded, as a socket's would) or the connection closes.
-type stallingListener struct {
-	net.Listener
-	mu    sync.Mutex
-	conns []*stallingConn
-}
-
-func (l *stallingListener) Accept() (net.Conn, error) {
-	c, err := l.Listener.Accept()
-	if err != nil {
-		return nil, err
-	}
-	sc := &stallingConn{Conn: c, closed: make(chan struct{}), changed: make(chan struct{}, 1)}
-	l.mu.Lock()
-	l.conns = append(l.conns, sc)
-	l.mu.Unlock()
-	return sc, nil
-}
-
-// closeAll closes the connections, which unblocks their writes (the
-// client hangs up).
-func (l *stallingListener) closeAll() {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	for _, c := range l.conns {
-		_ = c.Close()
-	}
-}
-
-type stallingConn struct {
-	net.Conn
-	mu       sync.Mutex
-	written  int
-	deadline time.Time
-	closed   chan struct{}
-	once     sync.Once
-	changed  chan struct{}
-}
-
-func (c *stallingConn) SetWriteDeadline(t time.Time) error {
-	c.mu.Lock()
-	c.deadline = t
-	c.mu.Unlock()
-	select {
-	case c.changed <- struct{}{}:
-	default:
-	}
-	return c.Conn.SetWriteDeadline(t)
-}
-
-func (c *stallingConn) SetDeadline(t time.Time) error {
-	_ = c.SetWriteDeadline(t)
-	return c.Conn.SetDeadline(t)
-}
-
-func (c *stallingConn) Close() error {
-	c.once.Do(func() { close(c.closed) })
-	return c.Conn.Close()
-}
-
-func (c *stallingConn) Write(b []byte) (int, error) {
-	c.mu.Lock()
-	c.written += len(b)
-	stall := c.written > 64<<10
-	c.mu.Unlock()
-	if !stall {
-		return c.Conn.Write(b)
-	}
-	for {
-		c.mu.Lock()
-		d := c.deadline
-		c.mu.Unlock()
-		var expired <-chan time.Time
-		if !d.IsZero() {
-			if time.Until(d) <= 0 {
-				return 0, os.ErrDeadlineExceeded
-			}
-			tm := time.NewTimer(time.Until(d))
-			defer tm.Stop()
-			expired = tm.C
-		}
-		select {
-		case <-expired:
-			return 0, os.ErrDeadlineExceeded
-		case <-c.closed:
-			return 0, net.ErrClosed
-		case <-c.changed:
-		}
-	}
-}
-
 // TestStalledLookupsFreeTheirSlots (docs/security-review-v0.9.md finding
 // 18): the subject lookup writes its answer in a snapshot read slot. A
 // client that sent queues.MaxSnapshotReads lookups and never read the
 // answers kept every slot for as long as it kept its connections open, and
-// every page that reads a snapshot answered 503 for everyone meanwhile.
-// The answer must now be written within queues.SnapshotWriteTimeout (10 s
-// here, so that with the race detector a lookup still has time to write
-// before it), as the pages' must, and the slots are freed then.
+// every page that reads a snapshot answered 503 for everyone meanwhile. The
+// answer must now be written within queues.SnapshotWriteTimeout (15 s
+// here), as the pages' must, and the slot is freed then. The lookup goes to
+// a server whose connections stall once 64 KiB are written
+// (stallingListener), and the test watches the server's slots
+// (queues.SnapshotReadsTaken), so neither the kernel's socket buffers nor
+// the machine's speed decide what it sees.
 func TestStalledLookupsFreeTheirSlots(t *testing.T) {
-	// A request waits 2 s for a slot: a lookup that finds one taken by
-	// this test's own probe still gets it.
-	defer queues.SetSlotTimes(2*time.Second, 10*time.Second)()
+	const deadline = 15 * time.Second
+	defer queues.SetSlotTimes(queues.SnapshotReadWait, deadline)()
 	r := newReadEnv(t)
 	// Each pod answers /subsz with 1,024 subscriptions of 512-byte
-	// subjects: the lookup's answer is about 2 MiB, far more than the
-	// socket buffers hold.
+	// subjects: the lookup's answer is about 2 MiB.
 	var b strings.Builder
 	b.WriteString(`{"total":1024,"subscriptions_list":[`)
 	for i := range 1024 {
@@ -252,73 +157,61 @@ func TestStalledLookupsFreeTheirSlots(t *testing.T) {
 		})
 	}
 	viewer := r.e.Login(r.e.Principal("viewer", "Member", "viewer@env=prod"))
-	other := r.e.Login(r.e.Principal("viewer2", "Member", "viewer@env=prod"))
-	// The lookups go to the same API on a server whose connections stall
-	// once 64 KiB are written (stallingListener); the probe to the usual
-	// one. The answers are about 2 MiB.
 	srv := httptest.NewUnstartedServer(r.e.Srv.Config.Handler)
 	ln := &stallingListener{Listener: srv.Listener}
 	srv.Listener = ln
 	srv.Start()
 	defer srv.Close()
 	defer ln.closeAll() // first: a write still blocked would keep Close waiting
-	get := func() int {
-		resp, err := other.HTTP.Get(r.e.Srv.URL + r.path("/streams"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		_, _ = io.Copy(io.Discard, resp.Body)
-		return resp.StatusCode
+	if n := queues.SnapshotReadsTaken(); n != 0 {
+		t.Fatalf("%d slots taken before the lookup", n)
 	}
-	stalled := &http.Client{Jar: viewer.HTTP.Jar, Transport: &http.Transport{DisableKeepAlives: true}}
 	start := time.Now()
-	// What the lookups got: 200 once their headers are written (their
-	// bodies then stall), anything else says why nothing stalls.
-	var mu sync.Mutex
-	var got []string
-	for range queues.MaxSnapshotReads {
-		go func() {
-			req, _ := http.NewRequest("POST", srv.URL+r.path("/subject-lookup"),
-				strings.NewReader(`{"subject":"orders.created","account":"APP"}`))
-			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("X-CSRF-Token", viewer.CSRF)
-			resp, err := stalled.Do(req)
-			mu.Lock()
-			defer mu.Unlock()
-			if err != nil {
-				got = append(got, fmt.Sprintf("%s: %v", time.Since(start).Round(100*time.Millisecond), err))
-				return
+	done := make(chan string, 1)
+	go func() {
+		req, _ := http.NewRequest("POST", srv.URL+r.path("/subject-lookup"), strings.NewReader(`{"subject":"orders.created","account":"APP"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-CSRF-Token", viewer.CSRF)
+		c := &http.Client{Jar: viewer.HTTP.Jar, Transport: &http.Transport{DisableKeepAlives: true}}
+		resp, err := c.Do(req)
+		if err != nil {
+			done <- err.Error()
+			return
+		}
+		done <- resp.Status
+		_ = resp.Body.Close()
+	}()
+	// The lookup reads the cluster in a slot it frees at once, asks the
+	// pods without one, then takes one to write its answer, which stalls.
+	// How long each part takes does not matter.
+	var takenAt time.Time
+	for takenAt.IsZero() {
+		select {
+		case got := <-done:
+			if ln.blocked.Load() == 0 {
+				t.Fatalf("the lookup answered %s without stalling", got)
 			}
-			got = append(got, fmt.Sprintf("%s: %d", time.Since(start).Round(100*time.Millisecond), resp.StatusCode))
-			_ = resp.Body.Close()
-		}()
-	}
-	// The lookups ask the pods first, without a slot (longer with the race
-	// detector), then take one each to write their answers, which stall.
-	var stalledAt time.Time
-	for stalledAt.IsZero() {
-		if get() == http.StatusServiceUnavailable {
-			stalledAt = time.Now()
-		} else if time.Since(start) > time.Minute {
-			mu.Lock()
-			defer mu.Unlock()
-			t.Fatalf("the lookups never took every slot: are their answers stalled? they got %q", got)
+			done <- got
+		default:
+		}
+		if ln.blocked.Load() == 1 {
+			if n := queues.SnapshotReadsTaken(); n != 1 {
+				t.Fatalf("the stalled lookup holds %d slots, want 1", n)
+			}
+			takenAt = time.Now()
+		} else if time.Since(start) > 2*time.Minute {
+			t.Fatal("the lookup's answer never stalled")
 		} else {
-			time.Sleep(100 * time.Millisecond)
+			time.Sleep(5 * time.Millisecond)
 		}
 	}
-	t.Logf("every slot taken %s after the lookups started", stalledAt.Sub(start).Round(100*time.Millisecond))
-	// The connections stay open; the deadline frees the slots.
-	for {
-		code := get()
-		if code == http.StatusOK {
-			t.Logf("served %s after that", time.Since(stalledAt).Round(100*time.Millisecond))
-			break
+	// The connection stays open and reads nothing; the deadline frees the
+	// slot.
+	for queues.SnapshotReadsTaken() != 0 {
+		if time.Since(takenAt) > deadline+10*time.Second {
+			t.Fatalf("the slot is still taken %s after the answer stalled: the stalled lookup keeps it", time.Since(takenAt).Round(time.Second))
 		}
-		if time.Since(stalledAt) > 25*time.Second {
-			t.Fatalf("still %d %s later: the stalled lookups keep the slots", code, time.Since(stalledAt).Round(time.Second))
-		}
-		time.Sleep(200 * time.Millisecond)
+		time.Sleep(50 * time.Millisecond)
 	}
+	t.Logf("the slot was freed %s after the answer stalled", time.Since(takenAt).Round(100*time.Millisecond))
 }
