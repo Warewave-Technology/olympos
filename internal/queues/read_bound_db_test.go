@@ -170,7 +170,9 @@ func stalledClient(v *apitest.Client, stop chan struct{}) (*http.Client, func())
 // The answer must now be written within queues.SnapshotWriteTimeout (3 s
 // here), as the pages' must, and the slots are freed then.
 func TestStalledLookupsFreeTheirSlots(t *testing.T) {
-	defer queues.SetSlotTimes(100*time.Millisecond, 3*time.Second)()
+	// A request waits 2 s for a slot: a lookup that finds one taken by
+	// this test's own probe still gets it.
+	defer queues.SetSlotTimes(2*time.Second, 3*time.Second)()
 	r := newReadEnv(t)
 	// Each pod answers /subsz with 1,024 subscriptions of 512-byte
 	// subjects: the lookup's answer is about 2 MiB, far more than the
@@ -232,19 +234,28 @@ func TestStalledLookupsFreeTheirSlots(t *testing.T) {
 			}
 		}()
 	}
-	time.Sleep(time.Second)
-	if code := get(); code != http.StatusServiceUnavailable {
-		t.Fatalf("while the lookups write: %d, want 503 (are the answers stalled?)", code)
+	// The lookups ask the pods first, without a slot (longer with the race
+	// detector), then take one each to write their answers, which stall.
+	var stalledAt time.Time
+	for stalledAt.IsZero() {
+		if get() == http.StatusServiceUnavailable {
+			stalledAt = time.Now()
+		} else if time.Since(start) > time.Minute {
+			t.Fatal("the lookups never took every slot: are their answers stalled?")
+		} else {
+			time.Sleep(100 * time.Millisecond)
+		}
 	}
+	t.Logf("every slot taken %s after the lookups started", stalledAt.Sub(start).Round(100*time.Millisecond))
 	// The connections stay open; the deadline frees the slots.
 	for {
 		code := get()
 		if code == http.StatusOK {
-			t.Logf("served %s after the lookups started", time.Since(start).Round(100*time.Millisecond))
+			t.Logf("served %s after that", time.Since(stalledAt).Round(100*time.Millisecond))
 			break
 		}
-		if time.Since(start) > 10*time.Second {
-			t.Fatalf("still %d after %s: the stalled lookups keep the slots", code, time.Since(start).Round(time.Second))
+		if time.Since(stalledAt) > 15*time.Second {
+			t.Fatalf("still %d %s later: the stalled lookups keep the slots", code, time.Since(stalledAt).Round(time.Second))
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
