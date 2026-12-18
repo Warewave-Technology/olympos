@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 
@@ -234,8 +236,14 @@ type budget struct {
 	conns           int
 	// What was left out.
 	streamsOver, consumersOver, connsOver, bytesOver, heldOver, serverOver bool
-	// accountsListed: the most accounts one pod listed.
+	// accountsListed: the most accounts one pod listed. jszUnread: the
+	// accounts past Limits.Accounts whose streams a pod could not read
+	// (its whole /jsz was over the agent's cap, and it read the others
+	// one account at a time); jszUnreadAll: more of them than maxPast, or
+	// some /accountz did not name.
 	accountsListed int
+	jszUnread      map[string]bool
+	jszUnreadAll   bool
 }
 
 // maxReplicas: NATS keeps at most 5 replicas of a stream or consumer, so an
@@ -430,6 +438,27 @@ func (b *budget) listed(n int) {
 	b.mu.Unlock()
 }
 
+// unreadJSZ records the accounts past Limits.Accounts whose streams a pod
+// did not read (accountNames), or, with all, more than it could name.
+func (b *budget) unreadJSZ(accs []string, all bool) {
+	if b == nil || len(accs) == 0 && !all {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.jszUnread == nil {
+		b.jszUnread = map[string]bool{}
+	}
+	for _, a := range accs {
+		if len(b.jszUnread) >= maxPast {
+			all = true
+			break
+		}
+		b.jszUnread[a] = true
+	}
+	b.jszUnreadAll = b.jszUnreadAll || all
+}
+
 // notes says what the collection left out, for Snapshot.Truncated.
 func (b *budget) notes(s *queues.Snapshot) {
 	b.mu.Lock()
@@ -441,7 +470,17 @@ func (b *budget) notes(s *queues.Snapshot) {
 		s.NoteCut(queues.CutConsumers, fmt.Sprintf("consumers: more than %s; %s kept", thousands(b.lim.Consumers), thousands(min(len(b.consumers), b.lim.Consumers))))
 	}
 	if b.accountsListed > b.lim.Accounts {
-		s.Note(fmt.Sprintf("accounts: %s listed, %s read", thousands(b.accountsListed), thousands(b.lim.Accounts)))
+		// What the accounts past the limit leave out: their connections,
+		// and their streams only where a pod read /jsz one account at a
+		// time (docs/security-review-v0.9.md finding 25).
+		c := queues.CutConnections
+		switch {
+		case b.jszUnreadAll:
+			c = queues.CutStreams
+		case len(b.jszUnread) > 0:
+			c = queues.Cut{Streams: true, Accounts: slices.Sorted(maps.Keys(b.jszUnread))}
+		}
+		s.NoteCut(c, fmt.Sprintf("accounts: %s listed, %s read", thousands(b.accountsListed), thousands(b.lim.Accounts)))
 	}
 	if b.connsOver {
 		s.NoteCut(queues.CutConnections, fmt.Sprintf("connections: more than %s; %s kept", thousands(b.lim.Connections), thousands(b.conns)))

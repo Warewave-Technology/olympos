@@ -139,27 +139,35 @@ func (r *podResult) fail(path string, err error) {
 // (queues.Diagnose). what is one of jszLeftOut and connsLeftOut, and
 // accounts the accounts concerned (none: all of them).
 func (r *podResult) leftOut(what leftOutWhat, path string, accounts []string, err error) {
+	r.leftOutOf(what, path, accounts, len(accounts), err)
+}
+
+// leftOutOf is leftOut of total accounts, of which accounts names only
+// some when total is more: the cut is then of every account.
+func (r *podResult) leftOutOf(what leftOutWhat, path string, accounts []string, total int, err error) {
 	if errors.Is(err, errBudget) {
 		return
 	}
 	in := ""
-	if len(accounts) > 0 {
-		in = " for " + accountsText(accounts)
+	if total > 0 {
+		in = " for " + accountsText(accounts, total)
 	}
 	said := fmt.Sprintf("%s did not give %s%s (%s)", r.pod, path, in, whyText(err))
 	if errors.Is(err, errRefusedName) {
 		said = fmt.Sprintf("%s cannot be asked for %s%s (%s)", r.pod, path, in, whyText(err))
 	}
 	c := what.cut
-	c.Accounts = accounts
+	if total <= len(accounts) {
+		c.Accounts = accounts
+	}
 	r.cut = append(r.cut, cutLine{c, fmt.Sprintf(what.text, said)})
 	r.unread = append(r.unread, path+in)
 }
 
-// accountsText names accounts in a note: "account A", or "3 accounts (A,
-// B, C)", at most 3 named.
-func accountsText(accs []string) string {
-	if len(accs) == 1 {
+// accountsText names total accounts in a note, of which accs are known:
+// "account A", or "3 accounts (A, B, C)", at most 3 named.
+func accountsText(accs []string, total int) string {
+	if total == 1 && len(accs) == 1 {
 		return "account " + clean(accs[0], 64)
 	}
 	shown := make([]string, 0, 3)
@@ -167,10 +175,10 @@ func accountsText(accs []string) string {
 		shown = append(shown, clean(a, 64))
 	}
 	names := strings.Join(shown, ", ")
-	if len(accs) > 3 {
-		names += fmt.Sprintf(" and %d more", len(accs)-3)
+	if total > len(shown) {
+		names += fmt.Sprintf(" and %d more", total-len(shown))
 	}
-	return fmt.Sprintf("%d accounts (%s)", len(accs), names)
+	return fmt.Sprintf("%d accounts (%s)", total, names)
 }
 
 // whyText says in a note why a read failed: the agent's 8 MiB answer cap
@@ -294,13 +302,16 @@ func readJSZ(ctx context.Context, pm queues.PodMonitor, r *podResult) *jsz {
 	var out *jsz
 	var failed []string
 	var why error
-	names, refused := accountNames(r)
-	if len(refused) > 0 {
+	as := accountNames(r)
+	if as.refusedAll > 0 {
 		// Their streams and consumers cannot be asked for one account at
 		// a time (docs/security-review-v0.9.md finding 19).
-		r.leftOut(jszLeftOut, "/jsz", refused, errRefusedName)
+		r.leftOutOf(jszLeftOut, "/jsz", as.refused, as.refusedAll, errRefusedName)
 	}
-	for _, acc := range names {
+	// Nor can those of the accounts past Limits.Accounts, which the
+	// accounts line of the budget's notes cuts (finding 25).
+	r.b.unreadJSZ(as.past, as.pastAll > len(as.past) || as.unnamed)
+	for _, acc := range as.names {
 		q := url.Values{"acc": {acc}, "streams": {"true"}, "consumers": {"true"}, "config": {"true"}}
 		if err := read("/jsz?" + q.Encode()); err != nil {
 			r.fail("/jsz?acc="+acc, err)
@@ -328,38 +339,64 @@ func readJSZ(ctx context.Context, pm queues.PodMonitor, r *podResult) *jsz {
 	return out
 }
 
-// accountNames are the accounts /accountz lists that the agent may ask
-// about, sorted, at most Limits.Accounts, and those it may not: refused
-// names a name it would refuse, at most maxRefused (the cut names them;
-// accountsText cleans them for the note).
-func accountNames(r *podResult) (names, refused []string) {
+// accountList is what accountNames found in /accountz.
+type accountList struct {
+	// names: the accounts the agent may ask about, sorted, at most
+	// Limits.Accounts; past: those after them, at most maxPast of
+	// pastAll.
+	names, past []string
+	pastAll     int
+	// unnamed: /accountz counts more accounts than it names.
+	unnamed bool
+	// refused: the names the agent would refuse, as the snapshot's streams
+	// carry them (clean), at most maxRefused of refusedAll.
+	refused    []string
+	refusedAll int
+}
+
+// accountNames are the accounts /accountz lists, as accountList sorts
+// them.
+func accountNames(r *podResult) accountList {
+	var as accountList
 	if r.accounts == nil {
-		return nil, nil
+		return as
 	}
-	names = make([]string, 0, len(r.accounts.Accounts.Items))
+	names := make([]string, 0, len(r.accounts.Accounts.Items))
 	for _, n := range r.accounts.Accounts.Items {
-		switch {
-		case validAccount(n):
+		if validAccount(n) {
 			names = append(names, n)
-		case len(refused) < maxRefused:
-			refused = append(refused, strings.Clone(n[:min(len(n), 1024)]))
+			continue
+		}
+		// The cut is scoped by the name the snapshot's streams carry
+		// (docs/security-review-v0.9.md finding 26).
+		if as.refusedAll++; len(as.refused) < maxRefused {
+			as.refused = append(as.refused, clean(n, maxName))
 		}
 	}
 	sort.Strings(names)
 	names = slices.Compact(names)
+	as.unnamed = r.accounts.Accounts.Total > len(r.accounts.Accounts.Items)
 	lim := queues.DefaultMaxAccounts
 	if r.b != nil {
 		lim = r.b.lim.Accounts
 		r.b.listed(max(len(names), r.accounts.Accounts.Total))
 	}
+	as.names = names
 	if len(names) > lim {
-		names = names[:lim]
+		as.names, as.past = names[:lim], names[lim:]
+		as.pastAll = len(as.past)
+		as.past = as.past[:min(len(as.past), maxPast)]
 	}
-	return names, refused
+	return as
 }
 
-// maxRefused is how many refused account names a pod's note keeps.
-const maxRefused = 100
+// maxRefused is how many refused account names a pod's note keeps, and
+// maxPast how many names past Limits.Accounts a collection's cut keeps;
+// past either the cut is of every account.
+const (
+	maxRefused = 100
+	maxPast    = 1000
+)
 
 // validAccount: an account name the agent's allowlist accepts in acc
 // (1–255 printable ASCII characters without spaces, * or >).
@@ -396,11 +433,11 @@ func readConnz(ctx context.Context, pm queues.PodMonitor, r *podResult) {
 			r.leftOut(connsLeftOut, "/connz", failed, why)
 		}
 	}()
-	names, refused := accountNames(r)
-	if len(refused) > 0 {
-		r.leftOut(connsLeftOut, "/connz", refused, errRefusedName)
+	as := accountNames(r)
+	if as.refusedAll > 0 {
+		r.leftOutOf(connsLeftOut, "/connz", as.refused, as.refusedAll, errRefusedName)
 	}
-	for _, acc := range names {
+	for _, acc := range as.names {
 		if withConns != nil && !withConns[acc] {
 			continue
 		}

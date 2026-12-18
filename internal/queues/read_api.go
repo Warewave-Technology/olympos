@@ -2,12 +2,14 @@ package queues
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"iter"
 	"net/http"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -639,14 +641,26 @@ func dropped1h(ctx context.Context, q store.Querier, qc uuid.UUID, now time.Time
 
 func (a *API) getStream(w http.ResponseWriter, r *http.Request) {
 	account, name := r.URL.Query().Get("account"), r.URL.Query().Get("name")
-	// The stream and its consumers only, and the servers.
+	// The stream and the servers; of the consumers only the stream's,
+	// decoded one at a time, kept in chunks with their few distinct
+	// strings shared, and written one at a time: a stream can hold most of
+	// the cluster's consumers (docs/security-review-v0.9.md finding 24).
 	streams := &keep[Destination]{ok: func(d *Destination) bool { return d.Account == account && d.Name == name }}
-	readers := &keep[Reader]{ok: func(x *Reader) bool { return x.Account == account && x.Destination == name }}
+	var readers chunked[streamReader]
+	share := sharer()
+	add := func(x *streamReader) error {
+		if x.Account != account || x.Destination != name {
+			return nil
+		}
+		x.share(share)
+		readers.add(*x)
+		return nil
+	}
 	l, ok := a.one(w, r, read{keys: []string{partNodes, partDestinations, partReaders}, decode: func(l *loaded, data []byte) error {
-		if err := parts(data, nil, &l.Snap.Nodes, streams, readers, nil); err != nil {
+		if err := parts(data, nil, &l.Snap.Nodes, streams, (*each[streamReader])(&add), nil); err != nil {
 			return err
 		}
-		l.Snap.Destinations, l.Snap.Readers = streams.items, readers.items
+		l.Snap.Destinations = streams.items
 		return nil
 	}})
 	if !ok {
@@ -666,7 +680,7 @@ func (a *API) getStream(w http.ResponseWriter, r *http.Request) {
 	out := StreamDetail{Stream: streamView(*dest, sd, a.now()), DedupWindowSeconds: seconds(sd.DuplicateWindow),
 		LeaderSince: sd.LeaderSince, Created: sd.Created, FirstTS: sd.FirstTS, LastTS: sd.LastTS, NumSubjects: sd.NumSubjects,
 		NumDeleted: sd.NumDeleted, Sealed: sd.Sealed, Mirror: sd.Mirror, Sources: sd.Sources, MaxMsgsPerSubject: sd.MaxMsgsPerSubject,
-		MaxMsgSize: sd.MaxMsgSize, MaxConsumers: sd.MaxConsumers, Peers: sd.Peers, ConsumerList: []Consumer{}}
+		MaxMsgSize: sd.MaxMsgSize, MaxConsumers: sd.MaxConsumers, Peers: sd.Peers}
 	if out.Sources == nil {
 		out.Sources = []string{}
 	}
@@ -689,14 +703,51 @@ func (a *API) getStream(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, a.Log, err)
 		return
 	}
-	for _, rd := range l.Snap.Readers {
-		if rd.Account == account && rd.Destination == name {
-			c := consumerView(rd, pods, l.serverOf)
+	writeWith(w, streamHead{StreamDetail: out}, "consumer_list", func(yield func(Consumer) bool) {
+		for rd := range readers.all() {
+			c := consumerOfReader(rd.Reader, rd.Details, pods, l.serverOf)
 			withConsumerFindings(&c, l.Findings)
-			out.ConsumerList = append(out.ConsumerList, c)
+			if !yield(c) {
+				return
+			}
+		}
+	})
+}
+
+// streamReader is a consumer as a stream's page reads it: with its
+// details decoded, filter subjects included.
+type streamReader struct {
+	Reader
+	Details natsReader `json:"details"`
+}
+
+func (x *streamReader) share(share func(*string)) {
+	d := &x.Details
+	for _, s := range []*string{&x.Account, &x.Destination, &x.Leader, &d.Type, &d.AckPolicy, &d.AckWait, &d.DeliverPolicy,
+		&d.InactiveThreshold} {
+		share(s)
+	}
+}
+
+// streamHead is a stream's page without its consumer list, which
+// writeWith writes after it.
+type streamHead struct {
+	StreamDetail
+	ConsumerList *struct{} `json:"consumer_list,omitempty"`
+}
+
+// sharer shares the strings it is given: a string equal to one it has seen
+// becomes that one, so that many consumers of a few streams, accounts and
+// servers hold each name once. It remembers at most 1024 strings.
+func sharer() func(*string) {
+	shared := map[string]string{}
+	return func(s *string) {
+		if v, ok := shared[*s]; ok {
+			*s = v
+		} else if len(shared) < 1024 {
+			shared[*s] = *s
 		}
 	}
-	writeJSON(w, http.StatusOK, out)
 }
 
 // listedReader is a consumer as the consumers page reads it: without its
@@ -722,14 +773,7 @@ func (a *API) listConsumers(w http.ResponseWriter, r *http.Request) {
 	// subjects, kept in chunks with their few distinct strings shared, and
 	// written one at a time (writeEach).
 	var readers chunked[listedReader]
-	shared := map[string]string{}
-	share := func(s *string) {
-		if v, ok := shared[*s]; ok {
-			*s = v
-		} else if len(shared) < 1024 {
-			shared[*s] = *s
-		}
-	}
+	share := sharer()
 	add := func(x *listedReader) error {
 		d := &x.Details.natsReader
 		for _, s := range []*string{&x.Account, &x.Destination, &x.Leader, &d.Type, &d.AckPolicy, &d.AckWait, &d.DeliverPolicy,
@@ -884,8 +928,8 @@ func (a *API) listConnections(w http.ResponseWriter, r *http.Request) {
 	if order == "" {
 		order = "desc"
 	}
-	page, perPage := httpx.IntQuery(r, "page", 1), httpx.IntQuery(r, "per_page", 25)
 	fields := map[string]string{}
+	page, perPage := pageQuery(r, fields)
 	if len(q) > 200 {
 		fields["q"] = "At most 200 characters."
 	}
@@ -897,12 +941,6 @@ func (a *API) listConnections(w http.ResponseWriter, r *http.Request) {
 	}
 	if !connStates[state] {
 		fields["state"] = "One of any, pending, unnamed, slow."
-	}
-	if page < 1 {
-		fields["page"] = "From 1."
-	}
-	if perPage != 10 && perPage != 25 && perPage != 50 && perPage != 100 {
-		fields["per_page"] = "10, 25, 50 or 100."
 	}
 	if len(fields) > 0 {
 		httpx.FieldErrors(w, "Invalid filter.", fields)
@@ -991,8 +1029,7 @@ func (a *API) listConnections(w http.ResponseWriter, r *http.Request) {
 		return less
 	})
 	total := len(all)
-	from := min((page-1)*perPage, total)
-	to := min(from+perPage, total)
+	from, to := pageOf(page, perPage, total)
 	writeJSON(w, http.StatusOK, map[string]any{"items": all[from:to], "total": total, "clients_total": l.ClientsTotal,
 		"collected_at": l.CollectedAt})
 }
@@ -1010,6 +1047,39 @@ func compareAny(a, b any) (bool, bool) {
 	return false, true
 }
 
+// maxPage is the last page number a paged list takes: (page-1)*per_page
+// stays far from overflowing an int, and no snapshot holds that many rows
+// (docs/security-review-v0.9.md finding 27).
+const maxPage = 1_000_000
+
+// pageQuery reads a paged list's page (from 1 to maxPage, 1 when absent)
+// and per_page (10, 25, 50 or 100, 25 when absent), noting in fields what
+// is not.
+func pageQuery(r *http.Request, fields map[string]string) (page, perPage int) {
+	page, perPage = 1, 25
+	if v := r.URL.Query().Get("page"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > maxPage {
+			fields["page"] = "From 1 to 1,000,000."
+		}
+		page = n
+	}
+	if v := r.URL.Query().Get("per_page"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n != 10 && n != 25 && n != 50 && n != 100 {
+			fields["per_page"] = "10, 25, 50 or 100."
+		}
+		perPage = n
+	}
+	return page, perPage
+}
+
+// pageOf is where page of perPage rows starts and ends in n rows.
+func pageOf(page, perPage, n int) (from, to int) {
+	from = min((page-1)*perPage, n)
+	return from, min(from+perPage, n)
+}
+
 // writeItems writes {"items": items, …more} like writeJSON, one item at a
 // time, so that a long list's answer is never held whole
 // (docs/security-review-v0.9.md finding 13).
@@ -1020,28 +1090,11 @@ func writeItems[T any](w http.ResponseWriter, items []T, more map[string]any) {
 // writeEach is writeItems of the items that items yields, each built as it
 // is written, so that none is held but the one being written.
 func writeEach[T any](w http.ResponseWriter, items iter.Seq[T], more map[string]any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(http.StatusOK)
-	bw := bufio.NewWriterSize(w, 32<<10)
-	enc := json.NewEncoder(bw)
-	enc.SetEscapeHTML(false)
-	_, _ = bw.WriteString(`{"items":[`)
-	first, failed := true, false
-	for x := range items {
-		if !first {
-			_ = bw.WriteByte(',')
-		}
-		first = false
-		if enc.Encode(x) != nil {
-			failed = true
-			break
-		}
-	}
-	if failed {
+	bw, enc := startJSON(w)
+	_, _ = bw.WriteString(`{"items":`)
+	if !writeArray(bw, enc, items) {
 		return
 	}
-	_ = bw.WriteByte(']')
 	keys := make([]string, 0, len(more))
 	for k := range more {
 		keys = append(keys, k)
@@ -1055,6 +1108,60 @@ func writeEach[T any](w http.ResponseWriter, items iter.Seq[T], more map[string]
 	}
 	_, _ = bw.WriteString("}\n")
 	_ = bw.Flush()
+}
+
+// writeWith writes head, a JSON object, with one more field, key, whose
+// value is the array of the items that items yields, written like
+// writeEach's.
+func writeWith[T any](w http.ResponseWriter, head any, key string, items iter.Seq[T]) {
+	var b bytes.Buffer
+	he := json.NewEncoder(&b)
+	he.SetEscapeHTML(false)
+	if err := he.Encode(head); err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	obj := bytes.TrimRight(b.Bytes(), "\n")
+	obj = obj[:len(obj)-1] // the closing }
+	bw, enc := startJSON(w)
+	_, _ = bw.Write(obj)
+	if len(obj) > 1 {
+		_ = bw.WriteByte(',')
+	}
+	_, _ = bw.WriteString(`"` + key + `":`)
+	if !writeArray(bw, enc, items) {
+		return
+	}
+	_, _ = bw.WriteString("}\n")
+	_ = bw.Flush()
+}
+
+func startJSON(w http.ResponseWriter) (*bufio.Writer, *json.Encoder) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	bw := bufio.NewWriterSize(w, 32<<10)
+	enc := json.NewEncoder(bw)
+	enc.SetEscapeHTML(false)
+	return bw, enc
+}
+
+// writeArray writes the items as a JSON array, one at a time; false when
+// one could not be encoded, and the answer is left cut.
+func writeArray[T any](bw *bufio.Writer, enc *json.Encoder, items iter.Seq[T]) bool {
+	_ = bw.WriteByte('[')
+	first := true
+	for x := range items {
+		if !first {
+			_ = bw.WriteByte(',')
+		}
+		first = false
+		if enc.Encode(x) != nil {
+			return false
+		}
+	}
+	_ = bw.WriteByte(']')
+	return true
 }
 
 // writeJSON is httpx.JSON without HTML escaping, for the answers that

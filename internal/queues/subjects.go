@@ -377,8 +377,8 @@ func (a *API) listSubjects(w http.ResponseWriter, r *http.Request) {
 	if order == "" {
 		order = "asc"
 	}
-	page, perPage := httpx.IntQuery(r, "page", 1), httpx.IntQuery(r, "per_page", 25)
 	fields := map[string]string{}
+	page, perPage := pageQuery(r, fields)
 	if len(q) > 200 {
 		fields["q"] = "At most 200 characters."
 	}
@@ -393,12 +393,6 @@ func (a *API) listSubjects(w http.ResponseWriter, r *http.Request) {
 	}
 	if order != "asc" && order != "desc" {
 		fields["order"] = "asc or desc."
-	}
-	if page < 1 {
-		fields["page"] = "From 1."
-	}
-	if perPage != 10 && perPage != 25 && perPage != 50 && perPage != 100 {
-		fields["per_page"] = "10, 25, 50 or 100."
 	}
 	if len(fields) > 0 {
 		httpx.FieldErrors(w, "Invalid filter.", fields)
@@ -416,8 +410,7 @@ func (a *API) listSubjects(w http.ResponseWriter, r *http.Request) {
 	x.sort(rows, sortBy, order == "desc")
 	accounts := slices.Clone(x.accNames)
 	slices.Sort(accounts)
-	from := min((page-1)*perPage, len(rows))
-	to := min(from+perPage, len(rows))
+	from, to := pageOf(page, perPage, len(rows))
 	items := make([]SubjectRow, 0, to-from)
 	for _, row := range rows[from:to] {
 		items = append(items, x.row(row))
