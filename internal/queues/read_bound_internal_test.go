@@ -2,10 +2,12 @@ package queues
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 )
@@ -85,5 +87,60 @@ func TestSnapshotReadsSlowClient(t *testing.T) {
 			t.Fatalf("%d slots still taken", len(snapshotReads))
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// A stream's page keeps each consumer's filter subjects as the JSON they
+// were stored as, and refuses what is not an array of strings, as a
+// []string did (docs/security-review-v0.9.md finding 30).
+func TestRawSubjects(t *testing.T) {
+	for in, want := range map[string]string{
+		`null`:                   `[]`,
+		`[]`:                     `[]`,
+		` [ ] `:                  `[]`,
+		`["a"]`:                  `["a"]`,
+		`["","",""]`:             `["","",""]`,
+		`[ "a" , "b\"]" ,"c\\"]`: `["a","b\"]","c\\"]`,
+		`["<>","orders.>"]`:      `["<>","orders.>"]`,
+		`["x.\"y\",\"z\"", "w"]`: `["x.\"y\",\"z\"","w"]`,
+		`["a",1]`:                ``,
+		`[1]`:                    ``,
+		`["a",null]`:             ``,
+		`[["a"]]`:                ``,
+		`{"a":"b"}`:              ``,
+		`"a"`:                    ``,
+		`["a",{"b":"c"}]`:        ``,
+		`["a"]` + "\n":           `["a"]`,
+	} {
+		var x struct {
+			F rawSubjects `json:"f"`
+		}
+		err := json.Unmarshal([]byte(`{"f":`+in+`}`), &x)
+		if want == "" {
+			if err == nil {
+				t.Errorf("%s: accepted", in)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: %v", in, err)
+			continue
+		}
+		var y []string
+		if err := json.Unmarshal([]byte(in), &y); err != nil {
+			t.Fatalf("%s: %v", in, err)
+		}
+		// As the page writes it (writeArray): without HTML escaping.
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(x.F); err != nil {
+			t.Fatalf("%s: %v", in, err)
+		}
+		out := bytes.TrimSpace(buf.Bytes())
+		var z []string
+		if err := json.Unmarshal(out, &z); err != nil || string(out) != want || len(z) != len(y) || !slices.Equal(z, y) && len(y) > 0 {
+			t.Errorf("%s: wrote %s, want %s", in, out, want)
+		}
 	}
 }

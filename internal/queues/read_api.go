@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"iter"
 	"net/http"
 	"slices"
@@ -54,6 +56,8 @@ type loaded struct {
 	ErrorKind    string
 	LastError    string
 	LastAttempt  *time.Time
+	// FirstSeen is when the workload was found.
+	FirstSeen time.Time
 	// Findings are the diagnoses' findings (active or not); OpenAlerts
 	// the firing alerts, OpenAlertFirst the newest one's title.
 	Findings       []Finding
@@ -122,7 +126,7 @@ type overviewSnapshot struct {
 }
 
 const loadSelect = `SELECT q.id, q.broker, q.cluster_id, c.name, c.labels, q.namespace, q.kind, q.name, q.display_name, q.queue_id,
-	q.replicas, q.monitor_port, q.pods, s.collected_at, s.parts, s.clients_total,
+	q.replicas, q.monitor_port, q.pods, q.first_seen_at, s.collected_at, s.parts, s.clients_total,
 	st.health, st.failures, st.error_kind, st.last_error, st.last_attempt_at
 	FROM queue_clusters q JOIN clusters c ON c.id = q.cluster_id
 	LEFT JOIN queue_snapshots s ON s.queue_cluster_id = q.id
@@ -181,7 +185,7 @@ func scanLoaded(ctx context.Context, conn *pgxpool.Conn, sub *authz.Subject, rd 
 		var clientsTotal, failures *int
 		var health, errKind, lastErr *string
 		dest := []any{&l.ID, &l.Broker, &l.ClusterID, &l.ClusterName, &l.Labels, &l.Namespace, &l.Kind, &l.Name, &l.DisplayName, &l.QueueID,
-			&l.Replicas, &l.MonitorPort, &pods, &l.CollectedAt, &cluster, &nodes, &dests, &readers, &slow, &clientsTotal}
+			&l.Replicas, &l.MonitorPort, &pods, &l.FirstSeen, &l.CollectedAt, &cluster, &nodes, &dests, &readers, &slow, &clientsTotal}
 		if withClients {
 			dest = append(dest, &clients)
 		}
@@ -310,10 +314,23 @@ func (a *API) now() time.Time {
 }
 
 // health says how the cluster is, and why it is not collected when it is
-// not.
-func (l *loaded) health() (health, kind, detail string) {
+// not. A cluster whose collection has not started for LateAfter(iv) is
+// late: what is stored of it is no longer kept up to date
+// (docs/security-review-v0.9.md finding 31).
+func (l *loaded) health(now time.Time, iv time.Duration) (health, kind, detail string) {
 	if p := Problem(l.MonitorPort); p != "" {
 		return "unknown", "not_read", p
+	}
+	since := l.FirstSeen
+	if l.LastAttempt != nil {
+		since = *l.LastAttempt
+	}
+	if !since.IsZero() && now.Sub(since) > LateAfter(iv) {
+		if iv <= 0 {
+			iv = DefaultInterval
+		}
+		return "unknown", CollectionLate, fmt.Sprintf("No collection has started for %d minutes; they run every %d s. "+
+			"The collector is behind, or not running.", int(now.Sub(since)/time.Minute), int(iv/time.Second))
 	}
 	if !l.HasState {
 		return "unknown", "", "Not collected yet."
@@ -353,13 +370,13 @@ func (l *loaded) serverOf(pod string) string {
 func f64(v float64) *float64 { return &v }
 
 // row builds the overview row of a cluster.
-func (a *API) row(l *loaded, st map[string]*serverStat, now time.Time) ClusterRow {
+func (a *API) row(l *loaded, st map[string]*serverStat, now time.Time, iv time.Duration) ClusterRow {
 	cd := decode[natsCluster](l.Snap.Cluster.Details)
 	row := ClusterRow{ID: l.ID, Broker: l.Broker, Name: l.DisplayName, Versions: splitVersions(l.Snap.Cluster.Version),
 		ClusterID: l.ClusterID, ClusterName: l.ClusterName, Namespace: l.Namespace, WorkloadKind: l.Kind, WorkloadName: l.Name,
 		Environment: environment.Classify(l.Labels), ServersExpected: l.Replicas, Attention: attention(l.Findings),
 		OpenAlerts: l.OpenAlerts, LastAttemptAt: l.LastAttempt, CollectionFailures: l.Failures}
-	row.Health, row.CollectionError, row.CollectionDetail = l.health()
+	row.Health, row.CollectionError, row.CollectionDetail = l.health(now, iv)
 	if !l.HasSnapshot {
 		return row
 	}
@@ -453,6 +470,7 @@ func (a *API) listClusters(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, a.Log, err)
 		return
 	}
+	iv := a.Settings.Get(ctx).Interval
 	items := []ClusterRow{}
 	sum := Summary{}
 	var firstAt time.Time
@@ -460,7 +478,7 @@ func (a *API) listClusters(w http.ResponseWriter, r *http.Request) {
 	var in, out float64
 	rated := false
 	for _, l := range ls {
-		row := a.row(l, stats[l.ID], now)
+		row := a.row(l, stats[l.ID], now, iv)
 		if !matchesText(l, q) || env != "" && !strings.EqualFold(row.Environment.Label, env) || health != "" && row.Health != health {
 			continue
 		}
@@ -518,7 +536,7 @@ func (a *API) getCluster(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	st := stats[l.ID]
-	d := ClusterDetail{ClusterRow: a.row(l, st, now), Servers: []Server{}}
+	d := ClusterDetail{ClusterRow: a.row(l, st, now, a.Settings.Get(r.Context()).Interval), Servers: []Server{}}
 	cd := decode[natsCluster](l.Snap.Cluster.Details)
 	d.SystemAccount, d.ClientsTruncated = cd.SystemAccount, cd.ClientsTruncated
 	clustered := cd.MetaLeader != "" || l.Replicas > 1
@@ -725,11 +743,11 @@ func (a *API) getStream(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, a.Log, err)
 		return
 	}
-	writeWith(w, streamHead{StreamDetail: out}, "consumer_list", func(yield func(Consumer) bool) {
+	writeWith(w, streamHead{StreamDetail: out}, "consumer_list", func(yield func(streamConsumer) bool) {
 		for rd := range readers.all() {
-			c := consumerOfReader(rd.Reader, rd.Details, pods, l.serverOf)
+			c := consumerOfReader(rd.Reader, rd.Details.natsReader, pods, l.serverOf)
 			withConsumerFindings(&c, l.Findings)
-			if !yield(c) {
+			if !yield(streamConsumer{Consumer: c, FilterSubjects: rd.Details.FilterSubjects}) {
 				return
 			}
 		}
@@ -737,14 +755,96 @@ func (a *API) getStream(w http.ResponseWriter, r *http.Request) {
 }
 
 // streamReader is a consumer as a stream's page reads it: with its
-// details decoded, filter subjects included.
+// details decoded, and its filter subjects kept as the JSON they are
+// stored as. As strings, the up to 17 filter subjects the collector keeps
+// per consumer cost a string header of 16 bytes each and an allocation,
+// several times their JSON when they are short: a row of 90,000 consumers
+// with 17 one-character subjects each cost the page +115 MiB, three at
+// once +342 (docs/security-review-v0.9.md finding 30).
 type streamReader struct {
 	Reader
-	Details natsReader `json:"details"`
+	Details struct {
+		natsReader
+		FilterSubjects rawSubjects `json:"filter_subjects"`
+	} `json:"details"`
+}
+
+// streamConsumer is a consumer as a stream's page lists it, its filter
+// subjects written as they were stored.
+type streamConsumer struct {
+	Consumer
+	FilterSubjects rawSubjects `json:"filter_subjects"`
+}
+
+// rawSubjects is a JSON array of strings kept as its JSON: one allocation
+// per consumer whatever the number of subjects.
+type rawSubjects []byte
+
+// UnmarshalJSON keeps a copy of b, which must be null or an array of
+// strings (encoding/json has already checked that b is valid JSON).
+func (r *rawSubjects) UnmarshalJSON(b []byte) error {
+	b = bytes.TrimSpace(b)
+	if string(b) == "null" {
+		*r = nil
+		return nil
+	}
+	if !stringArray(b) {
+		return errors.New("filter_subjects: not an array of strings")
+	}
+	*r = append(rawSubjects(nil), b...)
+	return nil
+}
+
+// MarshalJSON writes the array as it was stored; none is [].
+func (r rawSubjects) MarshalJSON() ([]byte, error) {
+	if len(r) == 0 {
+		return []byte("[]"), nil
+	}
+	return r, nil
+}
+
+// stringArray reports whether the valid JSON value b is an array whose
+// elements are all strings.
+func stringArray(b []byte) bool {
+	if len(b) < 2 || b[0] != '[' || b[len(b)-1] != ']' {
+		return false
+	}
+	i := skipSpace(b, 1)
+	if b[i] == ']' {
+		return i == len(b)-1
+	}
+	for {
+		if b[i] != '"' {
+			return false
+		}
+		// The end of the string: valid JSON escapes a quote in a
+		// string as \".
+		for i++; b[i] != '"'; i++ {
+			if b[i] == '\\' {
+				i++
+			}
+		}
+		i = skipSpace(b, i+1)
+		switch b[i] {
+		case ']':
+			return i == len(b)-1
+		case ',':
+			i = skipSpace(b, i+1)
+		default:
+			return false
+		}
+	}
+}
+
+func skipSpace(b []byte, i int) int {
+	for i < len(b) && (b[i] == ' ' || b[i] == '\t' || b[i] == '\n' || b[i] == '\r') {
+		i++
+	}
+	return i
 }
 
 func (x *streamReader) share(share func(*string)) {
-	d := &x.Details
+	d := &x.Details.natsReader
 	for _, s := range []*string{&x.Account, &x.Destination, &x.Leader, &d.Type, &d.AckPolicy, &d.AckWait, &d.DeliverPolicy,
 		&d.InactiveThreshold} {
 		share(s)

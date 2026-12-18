@@ -20,3 +20,6 @@ var HoldSlot = holdSlot
 // SnapshotReadsTaken is how many of the server's snapshot read slots are
 // taken.
 func SnapshotReadsTaken() int { return len(snapshotReads) }
+
+// WaitCollections waits for the collections Tick started.
+func (c *Collector) WaitCollections() { c.wg.Wait() }

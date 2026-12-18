@@ -649,6 +649,14 @@ v0.9.0 ships with findings 30 to 33 open. That is acceptable because each needs 
 (30, 31), a manual downgrade or the restore of an rc.6 dump (32), or concerns CI only (33). At the default limits
 the server and the bundled PostgreSQL stay within their memory, and the rc.7 lab test passed.
 
+### Resolution of findings 30 to 32 (v0.9.1)
+
+| # | Resolution |
+|---|---|
+| 30 | **Fixed** ([#271](https://github.com/Warewave-Technology/olympos/issues/271)). A stream's page keeps each consumer's filter subjects as the JSON they are stored as (`rawSubjects`, `read_api.go`), one allocation per consumer. The finding's row, 88,290 consumers with 17 one-character filter subjects on one stream, costs +75 MiB alone and +221 MiB for three (it cost +110 and +337 MiB measured the same way); `TestPagesOfConsumersAtTheBound` measures it. |
+| 31 | **Fixed** ([#272](https://github.com/Warewave-Technology/olympos/issues/272)). `WriteOutcome` gives the write slot back once the snapshot row is written, before the destination samples. `Tick` starts the clusters that have been due longest first. A cluster whose collection has not started for two intervals and `CollectTimeout` shows *Unknown* with `collection_error` `late`, and the collector logs `queue collection: late` once when every slot is busy. `TestSnapshotWriteSlotFreedBeforeSamples`, `TestTickStartsTheLongestDueFirst` and `TestLateCollection` fail without the fix. |
+| 32 | **Fixed** ([#273](https://github.com/Warewave-Technology/olympos/issues/273)). 00051 is released and cannot change, so the new migration 00052 empties `queue_snapshots` in its Down, before 00051's Down runs (`TestQueueSnapshotsEmptiedGoingDown`). Restoring a dump taken under rc.1 to rc.6 leaves the snapshots' rows out, as [Restoring Olympos](restore-olympos.md#2-restore-into-an-empty-database) shows. |
+
 ## Final state (v0.9.0)
 
 v0.9.0 has rc.7's code (f11c00b); only documentation changed after it. The Verdict above, and the verdicts of the first appendices, describe the

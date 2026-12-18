@@ -31,6 +31,18 @@ const (
 	DefaultInterval = 30 * time.Second
 )
 
+// LateAfter is how long a cluster may go without a collection starting
+// before it counts as late: two intervals and one collection's timeout.
+// The API then says so (collection_error "late"), since its snapshot,
+// samples, diagnoses and alerts are no longer kept up to date
+// (docs/security-review-v0.9.md finding 31).
+func LateAfter(iv time.Duration) time.Duration {
+	if iv <= 0 {
+		iv = DefaultInterval
+	}
+	return 2*iv + CollectTimeout
+}
+
 // Collector reads every monitored NATS cluster every Interval, on the
 // leader of schedule.LockQueuesCollector. Each cluster has a fixed offset
 // within the interval (from its id), so clusters do not all start at once.
@@ -63,7 +75,9 @@ type Collector struct {
 	// how many of them subject lookups may hold.
 	tunnels map[uuid.UUID]chan struct{}
 	lookups map[uuid.UUID]chan struct{}
-	wg      sync.WaitGroup
+	// late: the clusters logged as late, until their collection starts.
+	late map[uuid.UUID]bool
+	wg   sync.WaitGroup
 	// partsUntil: the partitions exist up to this day (UTC).
 	partsUntil time.Time
 }
@@ -94,6 +108,7 @@ func (c *Collector) init() {
 		c.slots = make(chan struct{}, MaxCollections)
 		c.tunnels = map[uuid.UUID]chan struct{}{}
 		c.lookups = map[uuid.UUID]chan struct{}{}
+		c.late = map[uuid.UUID]bool{}
 	}
 }
 
@@ -190,6 +205,11 @@ func (c *Collector) Tick(ctx context.Context) error {
 		clear(c.next)
 	}
 	present := map[uuid.UUID]bool{}
+	type dueTarget struct {
+		target
+		next time.Time
+	}
+	var due []dueTarget
 	for _, t := range ts {
 		present[t.QueueClusterID] = true
 		next, ok := c.next[t.QueueClusterID]
@@ -204,11 +224,29 @@ func (c *Collector) Tick(ctx context.Context) error {
 		if now.Before(next) || c.running[t.QueueClusterID] {
 			continue
 		}
+		due = append(due, dueTarget{t, next})
+	}
+	// The longest due first: a cluster that missed its turn because every
+	// slot was busy goes before those whose turn came since. In the order
+	// of their ids, the first clusters, due again every interval, took
+	// every freed slot, and the last were never collected while the
+	// collections outlasted the interval (docs/security-review-v0.9.md
+	// finding 31).
+	sort.SliceStable(due, func(i, j int) bool { return due[i].next.Before(due[j].next) })
+	for _, d := range due {
+		t, next := d.target, d.next
 		select {
 		case c.slots <- struct{}{}:
 		default:
-			continue // every slot is busy: tried again next tick
+			// Every slot is busy: tried again next tick.
+			if now.Sub(next) >= iv && !c.late[t.QueueClusterID] {
+				c.late[t.QueueClusterID] = true
+				c.Log.Warn("queue collection: late, every collection slot is busy", "queue_cluster_id", t.QueueClusterID,
+					"due_since", next, "slots", MaxCollections)
+			}
+			continue
 		}
+		delete(c.late, t.QueueClusterID)
 		// The next time keeps the cluster's place; a missed one is skipped.
 		for !next.After(now) {
 			next = next.Add(iv)
@@ -232,6 +270,7 @@ func (c *Collector) Tick(ctx context.Context) error {
 	for id := range c.next {
 		if !present[id] {
 			delete(c.next, id)
+			delete(c.late, id)
 		}
 	}
 	return nil

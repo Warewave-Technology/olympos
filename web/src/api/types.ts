@@ -2451,7 +2451,7 @@ export interface QueueClusterRow {
   bytes_out_per_s: number | null;
   collected_at: string | null;
   /** Why the last collection failed, or why the workload is not read; '' when it worked. */
-  collection_error: '' | 'agent_offline' | 'no_server' | 'error' | 'not_read';
+  collection_error: '' | 'agent_offline' | 'no_server' | 'error' | 'not_read' | 'late';
   collection_detail?: string;
   collection_failures: number;
   last_attempt_at: string | null;

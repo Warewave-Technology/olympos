@@ -20,6 +20,10 @@ const (
 	FailError        = "error"
 )
 
+// CollectionLate is the API's collection_error of a cluster whose
+// collection has not started for LateAfter (it is not stored).
+const CollectionLate = "late"
+
 // seenEvery is how often last_seen_at of a destination or reader moves:
 // at most once an hour, so that a collection does not rewrite every row.
 const seenEvery = time.Hour
@@ -62,26 +66,40 @@ func WriteOutcome(ctx context.Context, db *store.DB, o Outcome) (Streak, error) 
 	at := o.At.UTC()
 	var st Streak
 	// A snapshot is encoded and written one at a time, on a connection
-	// closed after when it is big (writeSnapshot).
+	// closed after when it is big (writeSnapshot). The write slot is held
+	// until the snapshot row is written, not while the samples are: they
+	// hold no snapshot, and with many consumers they take several times as
+	// long, which left the clusters the collector visits last uncollected
+	// when the writes outlasted the interval (docs/security-review-v0.9.md
+	// finding 31).
 	var parts *snapParts
+	held := false
+	release := func() {
+		if held {
+			held = false
+			<-snapshotWrites
+		}
+	}
+	defer release()
 	if !failed {
 		select {
 		case snapshotWrites <- struct{}{}:
+			held = true
 		case <-ctx.Done():
 			return st, ctx.Err()
 		}
-		defer func() { <-snapshotWrites }()
 		p, err := marshalParts(o.Snapshot)
 		if err != nil {
 			return st, err
 		}
 		parts = &p
 	}
+	big := parts != nil && parts.size() >= BigSnapshotBytes
 	conn, err := db.Acquire(ctx)
 	if err != nil {
 		return st, err
 	}
-	defer func() { doneWith(ctx, conn, parts != nil && parts.size() >= BigSnapshotBytes) }()
+	defer func() { doneWith(ctx, conn, big) }()
 	err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
 		if failed {
 			// unanswered counts only the attempts that reached the
@@ -124,6 +142,10 @@ func WriteOutcome(ctx context.Context, db *store.DB, o Outcome) (Streak, error) 
 		if err := writeSnapshot(ctx, tx, o, *parts, at); err != nil {
 			return err
 		}
+		// Written: the next snapshot may be encoded and written while
+		// this one's samples are.
+		parts = nil
+		release()
 		return writeDestinationSamples(ctx, tx, o.QueueClusterID, at, o.Snapshot)
 	})
 	return st, err

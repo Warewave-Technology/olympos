@@ -4,8 +4,9 @@
 # official image), so that Docker Hub's outages and rate limits do not fail
 # CI (docs/development.md › The CI image mirror). The list is
 # deploy/mirror/images.txt, plus the Docker Hub bases of
-# deploy/docker/*.Dockerfile (by tag) and the digests of
-# internal/restorerunner/runner_images.env and the ClickHouse capture test.
+# deploy/docker/*.Dockerfile (by tag), the digests of
+# internal/restorerunner/runner_images.env and the ClickHouse capture test,
+# and the chart's bundled PostgreSQL (by digest, scripts/chart-postgres-image.sh).
 #
 #   scripts/mirror-images.sh list     # every entry: upstream -> mirror
 #   scripts/mirror-images.sh mirror   # copy what the mirror lacks or what moved upstream
@@ -32,6 +33,7 @@ refs() {
        }' deploy/docker/*.Dockerfile
   sed -n 's/^RUNNER_IMAGE_[A-Z0-9_]*=//p' internal/restorerunner/runner_images.env
   { grep -oE '"[a-z0-9._/-]+@sha256:[0-9a-f]{64}"' internal/backup/engines/clickhouse/backupmeta_capture_test.go || true; } | tr -d '"'
+  scripts/chart-postgres-image.sh
 }
 
 # entries prints "<kind> <upstream> <mirror> <digest>" per Docker Hub image,

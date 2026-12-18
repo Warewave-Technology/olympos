@@ -159,6 +159,20 @@ func TestReadAPI(t *testing.T) {
 	for _, c := range st.ConsumerList {
 		cons[c.Name] = c
 	}
+	// The filter subjects are written as they were stored, [] when a
+	// consumer has none (docs/security-review-v0.9.md finding 30).
+	filtered := 0
+	for _, c := range st.ConsumerList {
+		if c.FilterSubjects == nil {
+			t.Fatalf("%s: filter_subjects is not a list", c.Name)
+		}
+		if slices.Contains(c.FilterSubjects, "orders.created") {
+			filtered++
+		}
+	}
+	if filtered == 0 {
+		t.Fatalf("no consumer filters orders.created: %+v", st.ConsumerList)
+	}
 	billing, audit, shipping := cons["billing"], cons["audit"], cons["shipping"]
 	if billing.Kind != "pull" || billing.Waiting == nil || billing.BoundClients != nil || !billing.Durable {
 		t.Fatalf("billing %+v", billing)

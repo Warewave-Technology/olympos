@@ -67,6 +67,49 @@ func craftReaders(n, pad, streams int) []byte {
 	return b.Bytes()
 }
 
+// craftMinReaders is n consumers of stream S0001 with only the fields the
+// collector always writes, each with subs filter subjects of the text sub
+// (the collector keeps up to 17 per consumer: filter_subject and 16 of
+// filter_subjects).
+func craftMinReaders(n, subs int, sub string) []byte {
+	var fs bytes.Buffer
+	fs.WriteByte('[')
+	for j := range subs {
+		if j > 0 {
+			fs.WriteByte(',')
+		}
+		fmt.Fprintf(&fs, "%q", sub)
+	}
+	fs.WriteByte(']')
+	var b bytes.Buffer
+	b.WriteByte('[')
+	for i := range n {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		fmt.Fprintf(&b, `{"account":"APP","destination":"S0001","name":"c%05x","backlog":0,"in_flight":0,"max_in_flight":0,`+
+			`"redelivered":0,"delivered":0,"waiting":0,"from_leader":true,"details":{"type":"pull","durable":true,`, i)
+		if subs > 0 {
+			fmt.Fprintf(&b, `"filter_subjects":%s,`, fs.Bytes())
+		}
+		b.WriteString(`"replicas":1,"delivered_stream_seq":0,"ack_floor_consumer_seq":0,"ack_floor_stream_seq":0}}`)
+	}
+	b.WriteByte(']')
+	return b.Bytes()
+}
+
+// fillRow is the most consumers, at most 100,000 (the ceiling of
+// queues.maxConsumers), whose row f(n) stays within the bound.
+func fillRow(f func(n int) []byte) []byte {
+	n := min(100000, (queues.MaxSnapshotBytes-4096)/(len(f(1000))/1000))
+	for {
+		if b := f(n); len(b) <= queues.MaxSnapshotBytes-4096 {
+			return b
+		}
+		n -= 1000
+	}
+}
+
 // craftClients is n connections of account APP, each with subs distinct
 // subscriptions of subjects of subLen bytes.
 func craftClients(n, subs, subLen int) []byte {
@@ -115,8 +158,11 @@ func setRow(t *testing.T, r *readEnv, qc uuid.UUID, readers, clients []byte, tot
 // kept). With the 256 MiB the collections under way may hold, 3 at once
 // stay well under the chart's 1 GiB memory limit and its GOMEMLIMIT of
 // 819 MiB. Measured at most +81 MiB alone and +219 MiB for 3 (/subjects of
-// 1,152,000 rows; /consumers of 95,000 consumers +72 and +219 MiB); the
-// driver's buffer for the row, about 32 MiB, is in each.
+// 1,152,000 rows; /consumers of 95,000 consumers +72 and +219 MiB; a
+// stream's page of 88,290 consumers with 17 one-character filter subjects
+// each +75 and +221 MiB, +110 and +337 MiB while it kept them as strings,
+// docs/security-review-v0.9.md finding 30); the driver's buffer for the
+// row, about 32 MiB, is in each.
 const (
 	pageAlone = 112
 	pageThree = 288
@@ -232,20 +278,32 @@ func TestPagesOfConsumersAtTheBound(t *testing.T) {
 	for _, c := range []struct {
 		name            string
 		n, pad, streams int
+		// row, when set, is the row instead of craftReaders'.
+		row func() []byte
 	}{
-		{"18,800 consumers with filter subjects", 18800, 1400, 2000},
-		{"95,000 small consumers", 95000, 0, 2000},
+		{name: "18,800 consumers with filter subjects", n: 18800, pad: 1400, streams: 2000},
+		{name: "95,000 small consumers", n: 95000, streams: 2000},
 		// A stream that holds all of them: its page lists every one
 		// (docs/security-review-v0.9.md finding 24).
-		{"18,300 consumers with filter subjects on one stream", 18300, 1400, 1},
-		{"92,000 small consumers on one stream", 92000, 0, 1},
+		{name: "18,300 consumers with filter subjects on one stream", n: 18300, pad: 1400, streams: 1},
+		{name: "92,000 small consumers on one stream", n: 92000, streams: 1},
+		// As many minimal consumers as the bound keeps, each with 17
+		// one-character filter subjects (finding 30: as strings, +115 MiB
+		// alone and +342 MiB for 3 at once).
+		{name: "minimal consumers with 17 short filter subjects on one stream", streams: 1,
+			row: func() []byte { return fillRow(func(n int) []byte { return craftMinReaders(n, 17, "a") }) }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if raceOn && (c.pad > 0 || c.streams == 1) {
 				t.Skip("with the race detector, only the worst case")
 			}
 			r := newReadEnv(t)
-			setRow(t, r, r.qc, craftReaders(c.n, c.pad, c.streams), []byte(`[]`), 0)
+			row := craftReaders(c.n, c.pad, c.streams)
+			if c.row != nil {
+				row = c.row()
+				t.Logf("%d consumers", bytes.Count(row, []byte(`"destination":`)))
+			}
+			setRow(t, r, r.qc, row, []byte(`[]`), 0)
 			ps := pages(r, "APP")
 			if raceOn {
 				ps = []pageCost{{method: "GET", path: r.path("/consumers")}}

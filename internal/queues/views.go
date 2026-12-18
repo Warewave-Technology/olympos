@@ -70,8 +70,9 @@ type ClusterRow struct {
 	BytesOutPerS    *float64   `json:"bytes_out_per_s"`
 	CollectedAt     *time.Time `json:"collected_at"`
 	// CollectionError is why the last collection failed (agent_offline,
-	// no_server, error) or why the workload is not read (not_read); empty
-	// when the last one worked. CollectionDetail says it in words.
+	// no_server, error), why the workload is not read (not_read), or that
+	// no collection has started for LateAfter (late); empty when the last
+	// one worked. CollectionDetail says it in words.
 	CollectionError    string     `json:"collection_error"`
 	CollectionDetail   string     `json:"collection_detail,omitempty"`
 	CollectionFailures int        `json:"collection_failures"`
