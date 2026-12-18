@@ -1246,7 +1246,8 @@ gateway and leafnode URLs appear as `host:port` only.
   collection grows the heap by at most about 130 MiB and stores at most 32 MiB (31 MiB measured at the bound);
   one page that reads a cluster's snapshot at the bound, whether the row is full of streams, consumers or
   connections, grows the heap by at most about 81 MiB, and the three that may read at once by at most about
-  220 MiB (the subjects page of 36,000 connections grew it by 474 MiB alone and 1,466 MiB for three, the
+  220 MiB, with up to about 100 MiB more that the garbage collector has not freed yet while many requests cycle
+  through the slots (the subjects page of 36,000 connections grew it by 474 MiB alone and 1,466 MiB for three, the
   consumers page by 349 MiB for three; the numbers of each page are in [configuration](configuration.md#queues));
   matching 10,000 connections of 64 subscriptions each against 20,000 push consumers on one subject takes about
   30 ms (31.5 s before, for half as many connections).

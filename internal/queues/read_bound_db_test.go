@@ -57,8 +57,12 @@ func TestParallelPageReadsAtTheBound(t *testing.T) {
 		return resp.StatusCode, resp.Header.Get("Retry-After")
 	}
 	// At most MaxSnapshotReads read at once, whatever the number of
-	// requests: 64 cost what 16 do.
-	const oneBound, manyBound = 128 << 20, 320 << 20
+	// requests: 64 cost about what 16 do. What the three hold is at most
+	// about 220 MiB (TestPagesOfStreamsAtTheBound); while many requests
+	// cycle through the slots, the heap also holds what the collector has
+	// not freed yet at GOGC=10: 64 subjects pages on this row measured 258
+	// to 321 MiB (the page copies each subject into its arena).
+	const oneBound, manyBound = 128 << 20, 352 << 20
 	for _, p := range []pageCase{
 		{path: "/api/v1/queues/clusters", parallel: 16},
 		{path: r.path(""), parallel: 16},

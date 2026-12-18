@@ -441,9 +441,12 @@ is the most of those rows, one request / three at once; the driver's buffer for 
 | Alerts | +0 / +0 MiB | +0 / +0 MiB | none: it reads no snapshot |
 
 One request grows the heap by at most about 81 MiB, and the three that may read at once by at most about
-220 MiB, whatever the row and whatever the number of requests (the tests hold them to 112 and 288 MiB). With the
-256 MiB the collections under way may hold, that is under 500 MiB, well under the chart's 1 GiB memory limit and
-its `GOMEMLIMIT` of 819 MiB. Before, the numbers above that were published (about 85 MiB per request, 250 MiB for
+220 MiB, whatever the row (the tests hold them to 112 and 288 MiB). More requests wait for a slot; while many
+cycle through the slots, the heap also holds what the garbage collector has not freed yet (64 subjects pages at
+once on the row of streams: 258 to 321 MiB at `GOGC=10`; `TestParallelPageReadsAtTheBound` holds them to
+352 MiB). With the 256 MiB the collections under way may hold, what is read at once stays under 500 MiB, well
+under the chart's 1 GiB memory limit and its `GOMEMLIMIT` of 819 MiB, which makes the collector free the rest
+before the heap nears it. Before, the numbers above that were published (about 85 MiB per request, 250 MiB for
 the pages together) were measured on a row of streams only; three subjects pages of 30,000 connections grew the
 heap by more than 1 GiB.
 
