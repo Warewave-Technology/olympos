@@ -588,3 +588,37 @@ func TestGoldenFilesParse(t *testing.T) {
 		t.Fatalf("only %d golden files parsed", n)
 	}
 }
+
+// TestCollectRefusedAccountNamesCut (docs/security-review-v0.9.md finding
+// 19): n2's full /jsz is over the agent's cap and /accountz lists names the
+// agent does not ask about in acc= (a space, a non-ASCII letter). Their
+// streams, consumers and connections cannot be read one account at a time:
+// the snapshot is cut for those accounts and says so. Before, nothing was
+// failed, so nothing was cut.
+func TestCollectRefusedAccountNamesCut(t *testing.T) {
+	gs := cluster211(t)
+	n2 := gs["n2"]
+	n2.over[normalize(jszFull)] = errOverCap
+	n2.over["/accountz"] = queues.Response{Status: 200, JSON: true,
+		Body: []byte(`{"system_account":"SYS","accounts":["Sales Team","M\u00fc\u015fteri"]}`)}
+	s, _ := collect(t, want3, 3, gs)
+	t.Logf("truncated: %q", s.Truncated)
+	want := []string{
+		"streams and consumers: n2 cannot be asked for /jsz for 2 accounts (Sales Team, Müşteri) (the agent asks only about account names " +
+			"of printable ASCII without spaces, * or >); the ones no other server lists are left out",
+		"connections: n2 cannot be asked for /connz for 2 accounts (Sales Team, Müşteri) (the agent asks only about account names " +
+			"of printable ASCII without spaces, * or >); what it would have listed is left out",
+	}
+	if !slices.Equal(s.Truncated, want) {
+		t.Fatalf("truncated %q", s.Truncated)
+	}
+	if len(s.Cuts) != 2 || !s.Cuts[0].Streams || !slices.Equal(s.Cuts[0].Accounts, []string{"Sales Team", "Müşteri"}) ||
+		s.Cuts[1].Streams || s.Cuts[1].Consumers {
+		t.Fatalf("cuts %+v", s.Cuts)
+	}
+	for _, n := range s.Nodes {
+		if n.Pod == "n2" && !strings.Contains(n.Error, "not all read: /jsz for 2 accounts (Sales Team, Müşteri), /connz for 2 accounts") {
+			t.Fatalf("n2: %q", n.Error)
+		}
+	}
+}

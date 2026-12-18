@@ -6,8 +6,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -179,6 +181,15 @@ func TestReadAPI(t *testing.T) {
 	if code := viewer.Do("GET", r.path("/consumers?stream=ORDERS&kind=push"), nil, &consumers); code != 200 || len(consumers.Items) != 3 {
 		t.Fatalf("consumers: %d %d", code, len(consumers.Items))
 	}
+	// The consumers page lists them without their filter subjects; a
+	// stream's page has them (docs/security-review-v0.9.md finding 17).
+	if code, body := viewer.Raw("GET", r.path("/consumers"), nil); code != 200 || strings.Contains(body, "filter_subjects") ||
+		!strings.Contains(body, `"ack_policy"`) {
+		t.Fatalf("consumers: %d %s", code, body)
+	}
+	if code, body := viewer.Raw("GET", r.path("/stream?account=APP&name=ORDERS"), nil); code != 200 || !strings.Contains(body, `"filter_subjects"`) {
+		t.Fatalf("stream: %d %s", code, body)
+	}
 
 	var subjects struct{ Items []queues.SubjectRow }
 	if code := viewer.Do("GET", r.path("/subjects?account=OPS"), nil, &subjects); code != 200 {
@@ -249,6 +260,100 @@ func TestDropped1h(t *testing.T) {
 	// Messages 1 to 3,459 dropped: the first sequence is 3,460.
 	if n := dropped(0, 1, 2000, 3460); n != 3459 {
 		t.Fatalf("%d dropped, want 3,459", n)
+	}
+	// Deleted and created again under its name within the hour: 500 of
+	// the old stream, then 2 of the new one. Before, 1,000,499
+	// (docs/security-review-v0.9.md finding 22).
+	if n := dropped(1000000, 1000500, 1, 3); n != 502 {
+		t.Fatalf("recreated: %d dropped, want 502", n)
+	}
+	// Created again and still empty.
+	if n := dropped(1000000, 1000500, 0); n != 500 {
+		t.Fatalf("recreated, empty: %d dropped, want 500", n)
+	}
+}
+
+// TestSubjectsPage: the subjects page is filtered, sorted and paged on the
+// server (docs/security-review-v0.9.md finding 17): one row per account,
+// subject and queue group (or stream), the reply inboxes only when asked,
+// and a filter that names only connections counts only them.
+func TestSubjectsPage(t *testing.T) {
+	r := newReadEnv(t)
+	viewer := r.e.Login(r.e.Principal("viewer", "Member", "viewer@env=prod"))
+	clients := `[
+		{"node":"n1","account":"APP","cid":1,"name":"alpha","subjects":[{"subject":"orders.created","queue":"workers"},{"subject":"_INBOX.abc"},{"subject":"shared.x"}]},
+		{"node":"n2","account":"APP","cid":2,"name":"Beta","subjects":[{"subject":"orders.created","queue":"workers"},{"subject":"shared.x"}]},
+		{"node":"n3","account":"OPS","cid":3,"name":"","subjects":[{"subject":"shared.x"}]}]`
+	dests := `[{"account":"APP","name":"ORDERS","kind":"stream","details":{"subjects":["orders.>"]}}]`
+	if _, err := r.e.DB.Exec(context.Background(), `UPDATE queue_snapshots SET data = jsonb_set(data, '{destinations}', $2::text::jsonb),
+		clients = $3::text::jsonb WHERE queue_cluster_id = $1`, r.qc, dests, clients); err != nil {
+		t.Fatal(err)
+	}
+	type page struct {
+		Items    []queues.SubjectRow
+		Total    int
+		Accounts []string
+		Inboxes  int
+	}
+	get := func(query string) page {
+		t.Helper()
+		var p page
+		if code := viewer.Do("GET", r.path("/subjects"+query), nil, &p); code != 200 {
+			t.Fatalf("%s: %d", query, code)
+		}
+		return p
+	}
+	rows := func(p page) string {
+		var b strings.Builder
+		for _, x := range p.Items {
+			f := []string{x.Account, x.Subject}
+			if g := x.Stream + x.QueueGroup; g != "" {
+				f = append(f, g)
+			}
+			fmt.Fprintf(&b, "%s %d %v; ", strings.Join(f, " "), x.Connections, x.Clients)
+		}
+		return b.String()
+	}
+	for _, c := range []struct {
+		query, want string
+		total       int
+	}{
+		{"", "APP orders.> ORDERS 0 []; APP orders.created workers 2 [alpha Beta]; APP shared.x 2 [alpha Beta]; OPS shared.x 1 []; ", 4},
+		{"?inboxes=true", "APP _INBOX.abc 1 [alpha]; APP orders.> ORDERS 0 []; APP orders.created workers 2 [alpha Beta]; APP shared.x 2 [alpha Beta]; OPS shared.x 1 []; ", 5},
+		// Beta's subscriptions, counting only Beta (the name ignores case).
+		{"?q=beta", "APP orders.created workers 1 [Beta]; APP shared.x 1 [Beta]; ", 2},
+		{"?q=SHARED", "APP shared.x 2 [alpha Beta]; OPS shared.x 1 []; ", 2},
+		{"?q=orders", "APP orders.> ORDERS 0 []; APP orders.created workers 2 [alpha Beta]; ", 2},
+		{"?account=OPS", "OPS shared.x 1 []; ", 1},
+		{"?kind=stream", "APP orders.> ORDERS 0 []; ", 1},
+		// By connections, the streams' subjects last either way; ties by
+		// subject, then account.
+		{"?sort=connections&order=desc", "APP orders.created workers 2 [alpha Beta]; APP shared.x 2 [alpha Beta]; OPS shared.x 1 []; APP orders.> ORDERS 0 []; ", 4},
+		{"?sort=connections&order=asc", "OPS shared.x 1 []; APP orders.created workers 2 [alpha Beta]; APP shared.x 2 [alpha Beta]; APP orders.> ORDERS 0 []; ", 4},
+		{"?sort=account&order=desc", "OPS shared.x 1 []; APP orders.> ORDERS 0 []; APP orders.created workers 2 [alpha Beta]; APP shared.x 2 [alpha Beta]; ", 4},
+		{"?sort=kind", "APP orders.> ORDERS 0 []; APP shared.x 2 [alpha Beta]; OPS shared.x 1 []; APP orders.created workers 2 [alpha Beta]; ", 4},
+		// Down by subject; ties up by account.
+		{"?per_page=10&page=1&sort=subject&order=desc", "APP shared.x 2 [alpha Beta]; OPS shared.x 1 []; APP orders.created workers 2 [alpha Beta]; APP orders.> ORDERS 0 []; ", 4},
+		{"?per_page=10&page=2", "", 4},
+	} {
+		p := get(c.query)
+		if got := rows(p); got != c.want || p.Total != c.total {
+			t.Errorf("%s:\n got %s (%d)\nwant %s (%d)", c.query, got, p.Total, c.want, c.total)
+		}
+		// Every account, and the reply inboxes that pass the other
+		// filters (alpha's, in APP).
+		inboxes := 1
+		if strings.Contains(c.query, "q=") || strings.Contains(c.query, "account=OPS") || strings.Contains(c.query, "kind=stream") {
+			inboxes = 0
+		}
+		if !slices.Equal(p.Accounts, []string{"APP", "OPS"}) || p.Inboxes != inboxes {
+			t.Errorf("%s: accounts %v, inboxes %d", c.query, p.Accounts, p.Inboxes)
+		}
+	}
+	for _, q := range []string{"?sort=nope", "?order=up", "?page=0", "?per_page=7", "?inboxes=yes", "?q=" + strings.Repeat("x", 201)} {
+		if code := viewer.Do("GET", r.path("/subjects"+q), nil, nil); code != 422 {
+			t.Errorf("%s: %d", q, code)
+		}
 	}
 }
 

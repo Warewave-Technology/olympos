@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"iter"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -42,7 +44,6 @@ type loaded struct {
 	HasSnapshot  bool
 	CollectedAt  *time.Time
 	Snap         storedSnapshot
-	ClientsJSON  []byte
 	ClientsTotal int
 	HasState     bool
 	StateHealth  string
@@ -136,7 +137,7 @@ func (a *API) load(ctx context.Context, sub *authz.Subject, id *uuid.UUID, rd re
 		args = append(args, *id)
 	}
 	q = strings.Replace(q, "s.data,", rd.column()+",", 1)
-	withClients := rd.clients
+	withClients := rd.clients != nil
 	if withClients {
 		q = strings.Replace(q, "s.clients_total,", "s.clients_total, s.clients,", 1)
 	}
@@ -151,13 +152,13 @@ func (a *API) load(ctx context.Context, sub *authz.Subject, id *uuid.UUID, rd re
 		var pods []byte
 		// The snapshot is decoded from the driver's buffer, not copied
 		// out of it first.
-		var data pgtype.DriverBytes
+		var data, clients pgtype.DriverBytes
 		var clientsTotal, failures *int
 		var health, errKind, lastErr *string
 		dest := []any{&l.ID, &l.Broker, &l.ClusterID, &l.ClusterName, &l.Labels, &l.Namespace, &l.Kind, &l.Name, &l.DisplayName, &l.QueueID,
 			&l.Replicas, &l.MonitorPort, &pods, &l.CollectedAt, &data, &clientsTotal}
 		if withClients {
-			dest = append(dest, &l.ClientsJSON)
+			dest = append(dest, &clients)
 		}
 		dest = append(dest, &health, &failures, &errKind, &lastErr, &l.LastAttempt)
 		if err := rows.Scan(dest...); err != nil {
@@ -175,6 +176,11 @@ func (a *API) load(ctx context.Context, sub *authz.Subject, id *uuid.UUID, rd re
 		l.HasSnapshot = l.CollectedAt != nil
 		if data != nil {
 			if err := rd.decode(&l, data); err != nil {
+				return nil, err
+			}
+		}
+		if clients != nil {
+			if err := rd.clients(&l, clients); err != nil {
 				return nil, err
 			}
 		}
@@ -597,19 +603,24 @@ func anyContains(xs []string, q string) bool {
 }
 
 // dropped1h is how far the first sequence of each stream moved in the last
-// hour (messages a "discard old" stream dropped, or that expired). A stream
-// that never held a message has first sequence 0, and 1 once it holds its
-// first: the samples with 0 do not count, or that first message would
-// count as one dropped (and every later count one too many).
+// hour (messages a "discard old" stream dropped, or that expired): the sum
+// of its rises from one sample to the next. A stream that never held a
+// message has first sequence 0, and 1 once it holds its first: the samples
+// with 0 do not count, or that first message would count as one dropped
+// (and every later count one too many). A stream deleted and created again
+// under its name starts again from 1: the fall does not count, nor does
+// the old stream's sequence against the new one's
+// (docs/security-review-v0.9.md finding 22).
 func (a *API) dropped1h(ctx context.Context, l *loaded) (map[destKey]int64, error) {
 	return dropped1h(ctx, a.DB, l.ID, a.now())
 }
 
 func dropped1h(ctx context.Context, q store.Querier, qc uuid.UUID, now time.Time) (map[destKey]int64, error) {
-	rows, err := q.Query(ctx, `SELECT d.account, d.name, max(s.first_seq) - min(s.first_seq)
-		FROM queue_stream_samples s JOIN queue_destinations d ON d.id = s.destination_id
-		WHERE d.queue_cluster_id = $1 AND s.ts > $2 AND s.ts <= $3 AND s.first_seq > 0
-		GROUP BY d.account, d.name`, qc, now.Add(-time.Hour), now)
+	rows, err := q.Query(ctx, `SELECT account, name, coalesce(sum(greatest(first_seq - prev, 0)), 0)
+		FROM (SELECT d.account, d.name, s.first_seq, lag(s.first_seq) OVER (PARTITION BY s.destination_id ORDER BY s.ts) AS prev
+			FROM queue_stream_samples s JOIN queue_destinations d ON d.id = s.destination_id
+			WHERE d.queue_cluster_id = $1 AND s.ts > $2 AND s.ts <= $3 AND s.first_seq > 0) x
+		GROUP BY account, name`, qc, now.Add(-time.Hour), now)
 	if err != nil {
 		return nil, err
 	}
@@ -688,9 +699,48 @@ func (a *API) getStream(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+// listedReader is a consumer as the consumers page reads it: without its
+// filter subjects, which can be most of its weight and which the page does
+// not show (docs/security-review-v0.9.md finding 17).
+type listedReader struct {
+	Reader
+	Details struct {
+		natsReader
+		FilterSubjects skip `json:"filter_subjects"`
+	} `json:"details"`
+}
+
+// listedConsumer is a consumer as the consumers page lists it: without its
+// filter subjects (filter_subjects is left out; a stream's page has them).
+type listedConsumer struct {
+	Consumer
+	FilterSubjects []string `json:"filter_subjects,omitempty"`
+}
+
 func (a *API) listConsumers(w http.ResponseWriter, r *http.Request) {
+	// The consumers are decoded one at a time, without their filter
+	// subjects, kept in chunks with their few distinct strings shared, and
+	// written one at a time (writeEach).
+	var readers chunked[listedReader]
+	shared := map[string]string{}
+	share := func(s *string) {
+		if v, ok := shared[*s]; ok {
+			*s = v
+		} else if len(shared) < 1024 {
+			shared[*s] = *s
+		}
+	}
+	add := func(x *listedReader) error {
+		d := &x.Details.natsReader
+		for _, s := range []*string{&x.Account, &x.Destination, &x.Leader, &d.Type, &d.AckPolicy, &d.AckWait, &d.DeliverPolicy,
+			&d.InactiveThreshold} {
+			share(s)
+		}
+		readers.add(*x)
+		return nil
+	}
 	l, ok := a.one(w, r, read{keys: []string{partNodes, partReaders}, decode: func(l *loaded, data []byte) error {
-		return parts(data, nil, &l.Snap.Nodes, nil, &l.Snap.Readers, nil)
+		return parts(data, nil, &l.Snap.Nodes, nil, (*each[listedReader])(&add), nil)
 	}})
 	if !ok {
 		return
@@ -711,20 +761,22 @@ func (a *API) listConsumers(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, a.Log, err)
 		return
 	}
-	items := []Consumer{}
-	for _, rd := range l.Snap.Readers {
-		c := consumerView(rd, pods, l.serverOf)
-		withConsumerFindings(&c, l.Findings)
-		if account != "" && c.Account != account || stream != "" && c.Stream != stream || kind != "" && c.Kind != kind ||
-			state != "" && c.State != state {
-			continue
+	writeEach(w, func(yield func(listedConsumer) bool) {
+		for rd := range readers.all() {
+			c := consumerOfReader(rd.Reader, rd.Details.natsReader, pods, l.serverOf)
+			withConsumerFindings(&c, l.Findings)
+			if account != "" && c.Account != account || stream != "" && c.Stream != stream || kind != "" && c.Kind != kind ||
+				state != "" && c.State != state {
+				continue
+			}
+			if q != "" && !strings.Contains(strings.ToLower(c.Name), q) && !strings.Contains(strings.ToLower(c.Stream), q) {
+				continue
+			}
+			if !yield(listedConsumer{Consumer: c}) {
+				return
+			}
 		}
-		if q != "" && !strings.Contains(strings.ToLower(c.Name), q) && !strings.Contains(strings.ToLower(c.Stream), q) {
-			continue
-		}
-		items = append(items, c)
-	}
-	writeItems(w, items, map[string]any{"collected_at": l.CollectedAt})
+	}, map[string]any{"collected_at": l.CollectedAt})
 }
 
 func (a *API) listAccounts(w http.ResponseWriter, r *http.Request) {
@@ -806,9 +858,19 @@ var connStates = map[string]bool{"": true, "any": true, "pending": true, "unname
 var consumerStates = map[string]bool{"ok": true, "stuck": true, "redelivery": true, "lag": true, "inactive": true, "unknown": true}
 
 func (a *API) listConnections(w http.ResponseWriter, r *http.Request) {
-	l, ok := a.one(w, r, read{keys: []string{partNodes, partSlowClients}, clients: true, decode: func(l *loaded, data []byte) error {
+	// The connections without their subscriptions, which this page does
+	// not show, decoded one at a time.
+	var clients []Client
+	listed := func(c *struct {
+		Client
+		Subjects skip `json:"subjects"`
+	}) error {
+		clients = append(clients, c.Client)
+		return nil
+	}
+	l, ok := a.one(w, r, read{keys: []string{partNodes, partSlowClients}, decode: func(l *loaded, data []byte) error {
 		return parts(data, nil, &l.Snap.Nodes, nil, nil, &l.Snap.SlowClients)
-	}})
+	}, clients: func(_ *loaded, b []byte) error { return eachOf(b, listed) }})
 	if !ok {
 		return
 	}
@@ -846,24 +908,6 @@ func (a *API) listConnections(w http.ResponseWriter, r *http.Request) {
 		httpx.FieldErrors(w, "Invalid filter.", fields)
 		return
 	}
-	// The connections without their subscriptions, which this page does
-	// not show.
-	var listed []struct {
-		Client
-		Subjects skip `json:"subjects"`
-	}
-	if len(l.ClientsJSON) > 0 {
-		if err := json.Unmarshal(l.ClientsJSON, &listed); err != nil {
-			httpx.Internal(w, r, a.Log, err)
-			return
-		}
-	}
-	l.ClientsJSON = nil
-	clients := make([]Client, 0, len(listed)+len(l.Snap.SlowClients))
-	for _, c := range listed {
-		clients = append(clients, c.Client)
-	}
-	listed = nil
 	pods, err := a.podIndex(r.Context(), l.ClusterID)
 	if err != nil {
 		httpx.Internal(w, r, a.Log, err)
@@ -966,108 +1010,16 @@ func compareAny(a, b any) (bool, bool) {
 	return false, true
 }
 
-// SubjectRow is a subject the cluster knows of: a stream's subject, or a
-// subject connections subscribe to.
-type SubjectRow struct {
-	Account string `json:"account"`
-	Subject string `json:"subject"`
-	// Kind is stream or subscription.
-	Kind       string `json:"kind"`
-	Stream     string `json:"stream,omitempty"`
-	QueueGroup string `json:"queue_group,omitempty"`
-	// Connections subscribing (subscriptions); Clients names up to
-	// maxSubjectClients of them ("" for one without a name).
-	Connections int      `json:"connections"`
-	Clients     []string `json:"clients"`
-}
-
-const maxSubjectClients = 5
-
-// listSubjects: the subjects of the streams and of the connections'
-// subscriptions in the latest collection (at most MaxClientSubjects per
-// connection are kept).
-func (a *API) listSubjects(w http.ResponseWriter, r *http.Request) {
-	// Of each stream its account, name and subjects.
-	var streams []struct {
-		Account string `json:"account"`
-		Name    string `json:"name"`
-		Details struct {
-			Subjects []string `json:"subjects"`
-		} `json:"details"`
-	}
-	l, ok := a.one(w, r, read{keys: []string{partDestinations}, clients: true, decode: func(_ *loaded, data []byte) error {
-		return parts(data, nil, nil, &streams, nil, nil)
-	}})
-	if !ok {
-		return
-	}
-	qv := r.URL.Query()
-	q := strings.ToLower(strings.TrimSpace(qv.Get("q")))
-	account, kind := qv.Get("account"), qv.Get("kind")
-	if kind != "" && kind != "stream" && kind != "subscription" {
-		httpx.FieldErrors(w, "Invalid filter.", map[string]string{"kind": "One of stream, subscription."})
-		return
-	}
-	items := []SubjectRow{}
-	for _, d := range streams {
-		for _, s := range d.Details.Subjects {
-			items = append(items, SubjectRow{Account: d.Account, Subject: s, Kind: "stream", Stream: d.Name, Clients: []string{}})
-		}
-	}
-	streams = nil
-	// Of each connection its account, name and subscriptions.
-	var clients []struct {
-		Account  string         `json:"account"`
-		Name     string         `json:"name"`
-		Subjects []Subscription `json:"subjects"`
-	}
-	if len(l.ClientsJSON) > 0 {
-		if err := json.Unmarshal(l.ClientsJSON, &clients); err != nil {
-			httpx.Internal(w, r, a.Log, err)
-			return
-		}
-	}
-	l.ClientsJSON = nil
-	type subKey struct{ account, subject, queue string }
-	idx := map[subKey]int{}
-	for _, c := range clients {
-		for _, s := range c.Subjects {
-			k := subKey{c.Account, s.Subject, s.Queue}
-			i, ok := idx[k]
-			if !ok {
-				i = len(items)
-				idx[k] = i
-				items = append(items, SubjectRow{Account: c.Account, Subject: s.Subject, Kind: "subscription", QueueGroup: s.Queue, Clients: []string{}})
-			}
-			items[i].Connections++
-			if len(items[i].Clients) < maxSubjectClients {
-				items[i].Clients = append(items[i].Clients, c.Name)
-			}
-		}
-	}
-	out := items[:0]
-	for _, x := range items {
-		if account != "" && x.Account != account || kind != "" && x.Kind != kind {
-			continue
-		}
-		if q != "" && !strings.Contains(strings.ToLower(x.Subject+" "+x.Stream+" "+x.QueueGroup+" "+strings.Join(x.Clients, " ")), q) {
-			continue
-		}
-		out = append(out, x)
-	}
-	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].Account != out[j].Account {
-			return out[i].Account < out[j].Account
-		}
-		return out[i].Subject < out[j].Subject
-	})
-	writeItems(w, out, map[string]any{"collected_at": l.CollectedAt, "per_connection": MaxClientSubjects})
-}
-
 // writeItems writes {"items": items, …more} like writeJSON, one item at a
 // time, so that a long list's answer is never held whole
 // (docs/security-review-v0.9.md finding 13).
 func writeItems[T any](w http.ResponseWriter, items []T, more map[string]any) {
+	writeEach(w, slices.Values(items), more)
+}
+
+// writeEach is writeItems of the items that items yields, each built as it
+// is written, so that none is held but the one being written.
+func writeEach[T any](w http.ResponseWriter, items iter.Seq[T], more map[string]any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
@@ -1075,13 +1027,19 @@ func writeItems[T any](w http.ResponseWriter, items []T, more map[string]any) {
 	enc := json.NewEncoder(bw)
 	enc.SetEscapeHTML(false)
 	_, _ = bw.WriteString(`{"items":[`)
-	for i := range items {
-		if i > 0 {
+	first, failed := true, false
+	for x := range items {
+		if !first {
 			_ = bw.WriteByte(',')
 		}
-		if enc.Encode(items[i]) != nil {
-			return
+		first = false
+		if enc.Encode(x) != nil {
+			failed = true
+			break
 		}
+	}
+	if failed {
+		return
 	}
 	_ = bw.WriteByte(']')
 	keys := make([]string, 0, len(more))

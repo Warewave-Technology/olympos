@@ -414,26 +414,38 @@ its 16 MiB whatever other clusters do; one at the default limits (5,000 streams,
 long subjects, can reach the byte bounds before the limits; the finding says which.
 
 **What reading a snapshot may cost.** Each page reads only what it shows of the stored snapshot: PostgreSQL sends
-only the parts the page needs (`data->'readers'`, for example), and the server decodes from them only the fields
-the page shows (the streams page leaves out each stream's sources, the subjects page everything but subjects).
-The alerts pages read no snapshot. At most 3 requests read snapshots at once on one server. Measured on a
-cluster whose row is at the 32 MiB bound (1,896 streams; `TestParallelPageReadsAtTheBound`, heap growth at
-`GOGC=10`):
+only the parts the page needs (`data->'readers'`, for example), and the server decodes its lists one element at a
+time from the database driver's buffer and keeps only what the page shows (the streams page leaves out each
+stream's sources, the consumers page each consumer's filter subjects, a series every consumer but its own). The
+subjects page, like the connections page, is filtered, sorted and paged on the server: it keeps each
+subscription as 12 bytes and its key, and builds only the rows of the page. The alerts pages read no snapshot. At
+most 3 requests read snapshots at once on one server; more wait. Measured with rows at the 32 MiB bound, full of
+streams (1,896 with 64 subjects and 64 sources of 128 bytes), of consumers (18,800 with 1.4 KB of filter subjects
+each, or 95,000 small ones) or of connections (10,000 of 32 subscriptions of 78 bytes, 30,000 of 10 bytes, or
+36,000 of 7 bytes: 1,152,000 rows), each request on a database connection of its own (heap growth at `GOGC=10`;
+`TestPagesOfStreamsAtTheBound`, `TestPagesOfConsumersAtTheBound`, `TestPagesOfConnectionsAtTheBound`). Each cell
+is the most of those rows, one request / three at once; the driver's buffer for the row, about 32 MiB, is in each:
 
-| Page | One request, before | 16 at once, before | 16 at once, now |
+| Page | Before (v0.9.0-rc.5) | Now | The row that costs most |
 |---|---|---|---|
-| The overview | +64 MiB | +1,004 MiB | +171 MiB |
-| A cluster | +59 MiB | +878 MiB | +137 MiB |
-| Streams | +96 MiB | +885 MiB | +159 MiB |
-| A stream | +85 MiB | +794 MiB | +217 MiB |
-| Consumers | +65 MiB | +803 MiB | +1 MiB |
-| Accounts | +77 MiB | +832 MiB | +161 MiB |
-| Connections | +71 MiB | +737 MiB | +1 MiB |
-| Subjects | +159 MiB | +1,307 MiB | +188 MiB; 64 at once +241 MiB, 3 of them answered 503 |
-| Alerts | +98 MiB | +1,430 MiB | +1 MiB |
+| The overview | +43 / +126 MiB | +44 / +125 MiB | 95,000 consumers |
+| A cluster | +44 / +126 MiB | +44 / +125 MiB | 95,000 consumers |
+| Streams | +41 / +124 MiB | +41 / +124 MiB | streams |
+| A stream | +65 / +134 MiB | +64 / +136 MiB | streams |
+| Consumers | +144 / +349 MiB | +72 / +219 MiB | 95,000 consumers |
+| A series (*history*) | +96 / +234 MiB | +38 / +115 MiB | 95,000 consumers |
+| Accounts | +39 / +120 MiB | +39 / +120 MiB | 95,000 consumers |
+| Connections | +95 / +258 MiB | +65 / +169 MiB | 30,000 or 36,000 connections |
+| Subjects | +474 / +1,466 MiB | +81 / +218 MiB | 36,000 connections, or streams |
+| *Who receives a subject?* | +139 / +231 MiB | +36 / +110 MiB | 30,000 or 36,000 connections |
+| Alerts | +0 / +0 MiB | +0 / +0 MiB | none: it reads no snapshot |
 
-One request now grows the heap by at most about 85 MiB (the subjects page). Whatever the number of requests, the
-pages that read snapshots add at most about 250 MiB to the 256 MiB the collections hold.
+One request grows the heap by at most about 81 MiB, and the three that may read at once by at most about
+220 MiB, whatever the row and whatever the number of requests (the tests hold them to 112 and 288 MiB). With the
+256 MiB the collections under way may hold, that is under 500 MiB, well under the chart's 1 GiB memory limit and
+its `GOMEMLIMIT` of 819 MiB. Before, the numbers above that were published (about 85 MiB per request, 250 MiB for
+the pages together) were measured on a row of streams only; three subjects pages of 30,000 connections grew the
+heap by more than 1 GiB.
 
 **Database size.** Almost all of it is consumer samples: about **0.37 MiB per consumer per day** at `30s`
 (about 135 bytes per sample, index included), half that at `1m`. Measured with
@@ -590,8 +602,8 @@ YAML errors appear as `parse <file>: ...`. Errors the server reports only at sta
 | `trivyCache.persistent` | `true` | PVC `<release>-trivy-cache` at `/var/cache/trivy`. When `false`, an `emptyDir` with `sizeLimit` = `size`. |
 | `trivyCache.size` / `storageClass` | `10Gi` / `""` | |
 | `resources` | requests `200m`/`256Mi`, limit `1Gi` memory | Server container. |
-| `goMemLimitPercent` | `80` | Sets the server's `GOMEMLIMIT` to this percentage of `resources.limits.memory` (`819MiB` of `1Gi`): the Go runtime collects garbage harder as the heap nears it, so that the heap stays under the memory limit instead of growing to about twice what is live (`GOGC=100`). Nothing is set when there is no memory limit, or when it is `0`. |
-| `goMemLimit` | `""` | Sets `GOMEMLIMIT` outright (for example `800MiB`), in place of `goMemLimitPercent`. A `GOMEMLIMIT` in `extraEnv` comes later and wins. |
+| `goMemLimitPercent` | `80` | Sets the server's `GOMEMLIMIT` to this percentage of `resources.limits.memory` (`819MiB` of `1Gi`): the Go runtime collects garbage harder as the heap nears it, so that the heap stays under the memory limit instead of growing to about twice what is live (`GOGC=100`). Held to 1–100 (`150` sets 100 %). Nothing is set when there is no memory limit, or when it is `0`. |
+| `goMemLimit` | `""` | Sets `GOMEMLIMIT` outright, in place of `goMemLimitPercent`, in Go's units, not Kubernetes': a whole number with `B`, `KiB`, `MiB`, `GiB` or `TiB` (`800MiB`, not `800Mi`), or `off`. Any other value fails the install (`goMemLimit "800Mi" is not a Go memory limit`): the Go runtime refuses it at start and the server would crash-loop, and a bare number would be bytes. A `GOMEMLIMIT` in `extraEnv` comes later, wins, and is not checked. |
 | `nodeSelector` / `tolerations` / `affinity` | `{}` / `[]` / `{}` | Server pod. |
 | `podAnnotations` | `{}` | Server pod. |
 | `terminationGracePeriodSeconds` | `60` | Server pod. A stop takes up to about 45 seconds (HTTP shutdown, the workers, the runner streams, the gateway); Kubernetes' own default of 30 would kill it first. Do not lower it below 50. |

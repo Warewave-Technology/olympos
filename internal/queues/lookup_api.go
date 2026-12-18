@@ -2,7 +2,6 @@ package queues
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -115,7 +114,7 @@ func (a *API) subjectLookup(w http.ResponseWriter, r *http.Request) {
 	// connections once the servers have answered, each read in a slot of
 	// its own, so that none is held while NATS is asked
 	// (docs/security-review-v0.9.md finding 13).
-	release, ok := readSlot(w, r)
+	release, ok := holdSlot(w, r)
 	if !ok {
 		return
 	}
@@ -192,23 +191,32 @@ func (a *API) subjectLookup(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusBadGateway, "No NATS server answered the lookup; check the cluster's health and try again.")
 		return
 	}
-	release, ok = readSlot(w, r)
+	// The answer is written in this slot, within SnapshotWriteTimeout
+	// (holdSlot): a client that does not read it frees the slot then.
+	release, ok = holdSlot(w, r)
 	if !ok {
 		return
 	}
 	defer release()
-	// The account's streams, and the connections.
+	// The account's streams, and of the connections those the servers
+	// named (decoded one at a time, without their subscriptions).
 	streams := &keep[Destination]{ok: func(d *Destination) bool { return d.Account == in.Account }}
-	ls, err := a.load(r.Context(), sub, &l.ID, read{keys: []string{partDestinations}, clients: true,
-		decode: func(_ *loaded, data []byte) error { return parts(data, nil, nil, streams, nil, nil) }})
+	named := map[connKey]bool{}
+	for _, s := range ans.Subscriptions {
+		named[connKey{s.Node, s.CID}] = true
+	}
+	conns := &keep[lookupClient]{ok: func(c *lookupClient) bool { return named[connKey{c.Node, c.CID}] }}
+	ls, err := a.load(r.Context(), sub, &l.ID, read{keys: []string{partDestinations},
+		decode:  func(_ *loaded, data []byte) error { return parts(data, nil, nil, streams, nil, nil) },
+		clients: func(_ *loaded, b []byte) error { return conns.UnmarshalJSON(b) }})
 	if err != nil {
 		httpx.Internal(w, r, a.Log, err)
 		return
 	}
 	if len(ls) > 0 {
-		l.Snap.Destinations, l.ClientsJSON = streams.items, ls[0].ClientsJSON
+		l.Snap.Destinations = streams.items
 	}
-	res, err := a.lookupResult(r.Context(), l, in, ans)
+	res, err := a.lookupResult(r.Context(), l, in, ans, conns.items)
 	if err != nil {
 		httpx.Internal(w, r, a.Log, err)
 		return
@@ -216,9 +224,23 @@ func (a *API) subjectLookup(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
-// lookupResult joins the subscriptions to the latest collection's
-// connections and pods, and adds the streams that match.
-func (a *API) lookupResult(ctx context.Context, l *loaded, in LookupInput, ans *SubjectAnswer) (*LookupResult, error) {
+// connKey is a connection of a server.
+type connKey struct {
+	node string
+	cid  uint64
+}
+
+// lookupClient is a connection as the lookup reads it: without its
+// subscriptions.
+type lookupClient struct {
+	Client
+	Subjects skip `json:"subjects"`
+}
+
+// lookupResult joins the subscriptions to the connections of the latest
+// collection that the servers named (cs) and to their pods, and adds the
+// streams that match.
+func (a *API) lookupResult(ctx context.Context, l *loaded, in LookupInput, ans *SubjectAnswer, cs []lookupClient) (*LookupResult, error) {
 	res := &LookupResult{Subject: in.Subject, Account: in.Account, Streams: []LookupStream{}, Subscriptions: []LookupSubscription{},
 		ServersAsked: ans.Asked, ServersAnswered: ans.Answered}
 	streamSubjects := map[string]bool{}
@@ -234,19 +256,9 @@ func (a *API) lookupResult(ctx context.Context, l *loaded, in LookupInput, ans *
 			}
 		}
 	}
-	type connKey struct {
-		node string
-		cid  uint64
-	}
-	conns := map[connKey]Client{}
-	if len(l.ClientsJSON) > 0 {
-		var cs []Client
-		if err := json.Unmarshal(l.ClientsJSON, &cs); err != nil {
-			return nil, err
-		}
-		for _, c := range cs {
-			conns[connKey{c.Node, c.CID}] = c
-		}
+	conns := make(map[connKey]Client, len(cs))
+	for _, c := range cs {
+		conns[connKey{c.Node, c.CID}] = c.Client
 	}
 	pods, err := a.podIndex(ctx, l.ClusterID)
 	if err != nil {

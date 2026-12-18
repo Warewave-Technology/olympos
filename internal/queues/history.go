@@ -148,27 +148,35 @@ func (a *API) retention(ctx context.Context) (sample, hourly time.Duration) {
 	return
 }
 
+// historyReader is a consumer as the history reads it: without its
+// clients and details.
+type historyReader struct {
+	Reader
+	Clients skip `json:"clients"`
+	Details skip `json:"details"`
+}
+
 func (a *API) history(w http.ResponseWriter, r *http.Request) {
-	// The servers, and of each consumer what its ack pending is held to.
-	var readers []struct {
-		Reader
-		Clients skip `json:"clients"`
-		Details skip `json:"details"`
-	}
+	// The servers, and of the consumer asked for what its ack pending is
+	// held to: the consumers are decoded one at a time and only that one
+	// is kept (docs/security-review-v0.9.md finding 17).
+	qv := r.URL.Query()
+	readers := &keep[historyReader]{ok: func(x *historyReader) bool {
+		return qv.Get("kind") == "consumer" && x.Account == qv.Get("account") && x.Destination == qv.Get("stream") &&
+			x.Name == qv.Get("consumer")
+	}}
 	l, ok := a.one(w, r, read{keys: []string{partNodes, partReaders}, decode: func(l *loaded, data []byte) error {
-		if err := parts(data, nil, &l.Snap.Nodes, nil, &readers, nil); err != nil {
+		if err := parts(data, nil, &l.Snap.Nodes, nil, readers, nil); err != nil {
 			return err
 		}
-		for _, x := range readers {
+		for _, x := range readers.items {
 			l.Snap.Readers = append(l.Snap.Readers, x.Reader)
 		}
-		readers = nil
 		return nil
 	}})
 	if !ok {
 		return
 	}
-	qv := r.URL.Query()
 	kind := qv.Get("kind")
 	now := a.now().UTC()
 	fields := map[string]string{}

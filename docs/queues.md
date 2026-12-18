@@ -187,8 +187,11 @@ account.
 
 **Subjects** lists, from the latest collection, each stream's subjects and the subjects connections subscribe to,
 with the queue group, how many connections and some of their names. At most 32 subscriptions are kept per
-connection. Reply inboxes (`_INBOX.…`, which clients subscribe to for their requests) are hidden until you choose
-**Show reply inboxes**. To see who receives one subject, use *Who receives a subject?*.
+connection. Like the connections, it is filtered, sorted and paged on the server: a large cluster has more than a
+browser should hold (a million rows at the 32 MiB bound). The filter matches a subject, a stream, a queue group or
+a client's name; when it matches only a client's name, a row counts only the connections it names, so the rows
+are that client's subscriptions. Reply inboxes (`_INBOX.…`, which clients subscribe to for their requests) are
+hidden until you choose **Show reply inboxes**. To see who receives one subject, use *Who receives a subject?*.
 
 **Accounts** lists the NATS accounts with their connections, subscriptions, streams and consumers, the bytes of
 their file and memory streams, messages sent and received, and slow consumers. The system account is marked.
@@ -212,12 +215,15 @@ and numbers; the screens show a finding once its condition has held for its time
 | JetStream storage high | A server's JetStream store at 85 % of its maximum (critical from 95 %) | `queue.storage_high` |
 | Version skew | Servers of one cluster run different versions (information) | none |
 | Collection failed | No server answered 3 collections in a row that reached the agent | `queue.collection_failed` |
-| Partly collected | The last collection left something out to stay within its limits: more streams, consumers, accounts or connections than the limits, or more bytes than a collection may read or hold, or a snapshot over 32 MiB. Or a server that answers could not give a read: an account's `/jsz` over the agent's 8 MiB answer cap, a `/connz` or `/accountz` that failed. Says what and how many, or which server, account and why | none |
+| Partly collected | The last collection left something out to stay within its limits: more streams, consumers, accounts or connections than the limits, or more bytes than a collection may read or hold, or a snapshot over 32 MiB. Or a server that answers could not give a read: an account's `/jsz` over the agent's 8 MiB answer cap, a `/connz` or `/accountz` that failed, an account whose name the agent does not ask about (a space, a letter outside ASCII). Says what and how many, or which server, account and why | none |
 
 The times and thresholds are the alerts' (below): the defaults, or the cluster's override. What a collection cannot
 judge keeps its finding: when no server answered, only *server down* and *collection failed* are judged again; a
-consumer or stream missing from a degraded cluster or from a *Partly collected* snapshot, or read from a follower,
-keeps its finding, so a cut never resolves its alert. A consumer whose samples do not cover a rule's window (a
+consumer or stream missing from a degraded cluster, or from a *Partly collected* snapshot whose cut may have left
+it out, or read from a follower, keeps its finding, so a cut never resolves its alert. A cut leaves out only what it
+says: one of connections keeps no stream's or consumer's finding, and one of an account's `/jsz` only that
+account's, so a stream or consumer deleted meanwhile still resolves on a cluster that is cut every time (more
+connections than `queues.maxConnections`, say). A consumer whose samples do not cover a rule's window (a
 gap while its server did not answer) keeps that rule's finding (*lag growing*, *redelivery storm*) until they
 do; the routes of a server whose `/routez` was not read keep *route down* as it was. While the agent is
 offline nothing is judged (*Settings › Clusters & agents* and `agent.offline` say so).
@@ -283,4 +289,5 @@ kept in the URL.
 | *Who receives a subject?* says the agent is offline | The agent must be connected (with several Olympos replicas, to the one that answered) |
 | *Partly collected* | The NATS cluster has more streams, consumers, accounts or connections than Olympos keeps; raise `queues.maxStreams` and the other limits ([configuration](configuration.md#queues)), or accept that the rest is not shown |
 | *Partly collected: … did not give /jsz for account …* | That server's answer for the account is over the agent's 8 MiB cap, which is not configurable: it lists every stream and consumer of the account it holds, with their config (long subject lists weigh most). Spread the account's streams over more servers or accounts. What it holds is missing from the pages, and their findings stay as they were |
+| *Partly collected: … cannot be asked for /connz for account …* | The account's name has a space or a letter outside ASCII, which the agent does not ask about (NATS allows them in its configuration): its connections are never listed, and its streams and consumers only when the server's whole `/jsz` is under 8 MiB. Rename the account if you can; what is missing is shown nowhere, and the findings of its streams and consumers stay as they were |
 | A pod is missing from a cluster's servers | It has ended (phase `Succeeded` or `Failed`): Olympos never reads a pod that ended, whose IP may already be another pod's. A pod that has not started yet is listed and shown as not answering |

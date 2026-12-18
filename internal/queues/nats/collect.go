@@ -72,8 +72,8 @@ func (p *Provider) Collect(ctx context.Context, t queues.Target, m queues.Monito
 	b.notes(s)
 	for _, r := range results {
 		if r.down == nil {
-			for _, line := range r.cut {
-				s.Note(line)
+			for _, c := range r.cut {
+				s.NoteCut(c.cut, c.line)
 			}
 		}
 	}
@@ -220,10 +220,10 @@ func (sb *snapBudget) notes(s *queues.Snapshot) {
 		return
 	}
 	if sb.serverOver {
-		s.Note(serverNote("kept " + strings.Join(sb.kept, ", ")))
+		s.NoteCut(queues.CutOf(sb.kept), serverNote("kept "+strings.Join(sb.kept, ", ")))
 		return
 	}
-	s.Note(queues.SnapshotNote(sb.kept))
+	s.NoteCut(queues.CutOf(sb.kept), queues.SnapshotNote(sb.kept))
 }
 
 func dur(ns int64) string {
@@ -1039,7 +1039,7 @@ func mergeClients(ctx context.Context, s *queues.Snapshot, rs []*podResult, push
 		for _, c := range r.conns {
 			seq++
 			if seq%256 == 0 && ctx.Err() != nil {
-				s.Note(fmt.Sprintf("connections: the collection's time ran out; %s of %s matched", thousands(seq-1), thousands(total)))
+				s.NoteCut(queues.CutConnections, fmt.Sprintf("connections: the collection's time ran out; %s of %s matched", thousands(seq-1), thousands(total)))
 				return true
 			}
 			cl := queues.Client{Node: r.pod, Account: c.account, CID: c.CID, Kind: clean(c.Kind, 32), Name: clean(c.Name, maxName),
@@ -1075,7 +1075,7 @@ func mergeClients(ctx context.Context, s *queues.Snapshot, rs []*podResult, push
 		}
 	}
 	if refsOver {
-		s.Note(fmt.Sprintf("consumer clients: %s named, the rest left out", thousands(refs)))
+		s.NoteCut(queues.CutConnections, fmt.Sprintf("consumer clients: %s named, the rest left out", thousands(refs)))
 	}
 	return truncated
 }

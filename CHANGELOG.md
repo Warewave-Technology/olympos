@@ -22,8 +22,9 @@ v0.9.0-rc.2 carried the fixes. An independent check of those fixes found that th
 was still unbounded, and the merge of connections quadratic (its appendix, *Verification of the fixes*, is in the
 same document); v0.9.0-rc.3 carried those fixes. A third check found that reading the bounded snapshots was not
 bounded, and that hostile collections could take the whole server budget from other clusters; v0.9.0-rc.4
-carried those fixes. Its lab test found four defects in Queues; v0.9.0-rc.5 carries their fixes and is checked in
-the lab again before the final tag.
+carried those fixes. Its lab test found four defects in Queues; v0.9.0-rc.5 carried their fixes. A fourth check,
+of rc.4 and rc.5, found that the subjects and consumers pages still cost far more memory than documented, and
+smaller issues; v0.9.0-rc.6 carries those fixes and is checked in the lab again before the final tag.
 
 ### Added
 - A refresh control in the header of every data page (`docs/design/ui-refresh.md`, #244): *updated 12 s ago*,
@@ -159,6 +160,37 @@ the lab again before the final tag.
     snapshot that left something out keeps its findings, so a cut resolves no alert.
   - A snapshot's share of the server's budget is given back as soon as its collection ends, also when the
     collection's context ends before it is stored (Info).
+- Queues, the fixes of the fourth check (findings 16 to 19, 21 and 22), in v0.9.0-rc.6:
+  - **The subjects and consumers pages are bounded** (High). The published bound, about 85 MiB a request, was
+    measured on a row of streams only. With a row of 36,000 connections of 32 subscriptions each, within the
+    32 MiB bound, one subjects page grew the server's heap by 474 MiB and three at once by 1,466 MiB, over the
+    chart's 1 GiB memory limit; the consumers page grew it by up to 349 MiB for three. The subjects page is now
+    filtered, sorted and paged on the server, like the connections page: each subscription is kept as 12 bytes and
+    its key, and only the rows of the page are built (`…/subjects` takes `sort`, `order`, `page`, `per_page` and
+    `inboxes`, and answers `total`, `accounts` and `inboxes`). The consumers page decodes the consumers one at a
+    time and lists them without their filter subjects, which a stream's page still has; the connections page, a
+    series and *Who receives a subject?* decode one connection or consumer at a time and keep only what they show.
+    One request now grows the heap by at most about 81 MiB and three at once by about 220 MiB; the numbers of each
+    page are in `docs/configuration.md`.
+  - **The subject lookup cannot keep the read slots** (Medium). It wrote its answer in one of the 3 read slots
+    without the pages' 30 s deadline: a client that sent three lookups and never read the answers kept every
+    slot, and every Queues page answered 503 for everyone, for as long as it kept its connections open. Its
+    answer must now be written within 30 s too.
+  - **A cut of connections no longer keeps the alerts of deleted streams and consumers** (Medium). Any cut of a
+    snapshot kept the findings of every missing stream and consumer, so on a cluster cut every time (more
+    connections than `queues.maxConnections`, a `/connz` that keeps failing) the alerts of a deleted stream or
+    consumer never resolved. Each cut now says what it may have left out (streams and their consumers,
+    consumers, or connections only; every account or some), and keeps only those findings.
+  - **An account the agent cannot ask about cuts the snapshot** (Low). An account named with a space or a letter
+    outside ASCII, which NATS allows, cannot be asked about in `acc=`: its connections, and its streams and
+    consumers when the server's whole `/jsz` was over the 8 MiB cap, were left out without a word. *Partly
+    collected* now says so (*n2 cannot be asked for /jsz for account …*).
+  - **`goMemLimit` is checked** (Low). A value in Kubernetes' units (`800Mi`) made the server crash-loop on
+    *malformed GOMEMLIMIT*, and a bare number meant bytes. The chart now fails the install unless the value is
+    in Go's units (`800MiB`) or `off`, and holds `goMemLimitPercent` to 1–100.
+  - **Dropped messages are not counted across a stream created again** (Low). A stream deleted and created
+    again under its name within the hour counted the old stream's sequence against the new one's (1,000,499
+    *dropped* for 502); the count now sums the first sequence's rises from one sample to the next.
 
 ### Upgrade notes
 - Migrations 00048 to 00050 add the Queues tables. The 14-day samples (`queue_server_samples`,

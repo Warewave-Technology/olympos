@@ -4,13 +4,17 @@ package queues_test
 
 import (
 	"context"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/Warewave-Technology/olympos/internal/apitest"
 	"github.com/Warewave-Technology/olympos/internal/queues"
 )
 
@@ -110,5 +114,112 @@ func TestParallelPageReadsAtTheBound(t *testing.T) {
 		if one > oneBound || many > manyBound {
 			t.Errorf("GET %s: heap +%d MiB alone, +%d MiB with %d at once", name, one>>20, many>>20, p.parallel)
 		}
+	}
+}
+
+// stalledConn writes its requests and never reads the answers.
+type stalledConn struct {
+	net.Conn
+	stop chan struct{}
+}
+
+func (c *stalledConn) Read([]byte) (int, error) {
+	<-c.stop
+	return 0, net.ErrClosed
+}
+
+// stalledClient is an HTTP client, signed in as v, whose connections never
+// read their answers (a receive buffer of 1 KiB), until stop is closed.
+func stalledClient(v *apitest.Client, stop chan struct{}) (*http.Client, func()) {
+	var conns []net.Conn
+	var mu sync.Mutex
+	c := &http.Client{Jar: v.HTTP.Jar, Transport: &http.Transport{DisableKeepAlives: true,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			d := net.Dialer{Control: func(_, _ string, rc syscall.RawConn) error {
+				return rc.Control(func(fd uintptr) { _ = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF, 1024) })
+			}}
+			c, err := d.DialContext(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			mu.Lock()
+			conns = append(conns, c)
+			mu.Unlock()
+			return &stalledConn{Conn: c, stop: stop}, nil
+		}}}
+	return c, func() {
+		close(stop)
+		mu.Lock()
+		defer mu.Unlock()
+		for _, c := range conns {
+			_ = c.Close()
+		}
+	}
+}
+
+// TestStalledLookupsFreeTheirSlots (docs/security-review-v0.9.md finding
+// 18): the subject lookup writes its answer in a snapshot read slot. A
+// client that sent queues.MaxSnapshotReads lookups and never read the
+// answers kept every slot for as long as it kept its connections open, and
+// every page that reads a snapshot answered 503 for everyone meanwhile.
+// The answer must now be written within queues.SnapshotWriteTimeout (3 s
+// here), as the pages' must, and the slots are freed then.
+func TestStalledLookupsFreeTheirSlots(t *testing.T) {
+	defer queues.SetSlotTimes(100*time.Millisecond, 3*time.Second)()
+	r := newReadEnv(t)
+	// Each pod answers /subsz with 1,024 subscriptions of 512-byte
+	// subjects: the lookup's answer is about 2 MiB, far more than the
+	// socket buffers hold.
+	var b strings.Builder
+	b.WriteString(`{"total":1024,"subscriptions_list":[`)
+	for i := range 1024 {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		fmt.Fprintf(&b, `{"account":"APP","subject":"%s%012d","qgroup":"","msgs":1,"cid":%d}`, strings.Repeat("o", 500), i, i)
+	}
+	b.WriteString(`]}`)
+	subsz := []byte(b.String())
+	for name, h := range r.g.pods {
+		r.g.pods[name] = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if req.URL.Path == "/subsz" {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write(subsz)
+				return
+			}
+			h.ServeHTTP(w, req)
+		})
+	}
+	viewer := r.e.Login(r.e.Principal("viewer", "Member", "viewer@env=prod"))
+	other := r.e.Login(r.e.Principal("viewer2", "Member", "viewer@env=prod"))
+	stalled, closeAll := stalledClient(viewer, make(chan struct{}))
+	defer closeAll()
+	start := time.Now()
+	for range queues.MaxSnapshotReads {
+		go func() {
+			req, _ := http.NewRequest("POST", r.e.Srv.URL+r.path("/subject-lookup"),
+				strings.NewReader(`{"subject":"orders.created","account":"APP"}`))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-CSRF-Token", viewer.CSRF)
+			if resp, err := stalled.Do(req); err == nil {
+				_ = resp.Body.Close()
+			}
+		}()
+	}
+	time.Sleep(time.Second)
+	if code := other.Do("GET", r.path("/streams"), nil, nil); code != http.StatusServiceUnavailable {
+		t.Fatalf("while the lookups write: %d, want 503 (are the answers stalled?)", code)
+	}
+	// The connections stay open; the deadline frees the slots.
+	for {
+		code := other.Do("GET", r.path("/streams"), nil, nil)
+		if code == http.StatusOK {
+			t.Logf("served %s after the lookups started", time.Since(start).Round(100*time.Millisecond))
+			break
+		}
+		if time.Since(start) > 10*time.Second {
+			t.Fatalf("still %d after %s: the stalled lookups keep the slots", code, time.Since(start).Round(time.Second))
+		}
+		time.Sleep(200 * time.Millisecond)
 	}
 }

@@ -145,9 +145,11 @@ resources:
 # GOMEMLIMIT of the server: the Go runtime collects garbage harder as the
 # heap nears it, so that the heap stays under the memory limit instead of
 # growing to about twice what is live (docs/configuration.md). By
-# default goMemLimitPercent of resources.limits.memory (819MiB of 1Gi);
-# goMemLimit sets it outright (for example 800MiB). Without a memory limit
-# none is set. A GOMEMLIMIT in extraEnv comes later and wins.
+# default goMemLimitPercent (1-100; 0 sets none) of resources.limits.memory
+# (819MiB of 1Gi). goMemLimit sets it outright, in Go's units, not
+# Kubernetes': a whole number with B, KiB, MiB, GiB or TiB (800MiB, not
+# 800Mi), or off; any other value fails the install. Without a memory limit
+# none is set. A GOMEMLIMIT in extraEnv comes later and wins, unchecked.
 goMemLimit: ""
 goMemLimitPercent: 80
 nodeSelector: {}

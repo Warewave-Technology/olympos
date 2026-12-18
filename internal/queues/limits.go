@@ -3,6 +3,7 @@ package queues
 import (
 	"fmt"
 	"slices"
+	"strings"
 )
 
 // Limits bound what one collection of one cluster reads and keeps
@@ -88,7 +89,7 @@ func (l Limits) Apply(s *Snapshot) {
 	cut := false
 	if n := len(s.Destinations); n > l.Streams {
 		s.Destinations = s.Destinations[:l.Streams:l.Streams]
-		s.Note(fmt.Sprintf("streams: %s found, %s kept", thousands(int64(n)), thousands(int64(l.Streams))))
+		s.NoteCut(CutStreams, fmt.Sprintf("streams: %s found, %s kept", thousands(int64(n)), thousands(int64(l.Streams))))
 		cut = true
 	}
 	kept := make(map[DestID]bool, len(s.Destinations))
@@ -102,22 +103,87 @@ func (l Limits) Apply(s *Snapshot) {
 		}
 	}
 	if len(readers) < len(s.Readers) {
-		s.Note(fmt.Sprintf("consumers: %s found, %s kept", thousands(int64(len(s.Readers))), thousands(int64(len(readers)))))
+		s.NoteCut(CutConsumers, fmt.Sprintf("consumers: %s found, %s kept", thousands(int64(len(s.Readers))), thousands(int64(len(readers)))))
 	}
 	s.Readers = readers
 	if n := len(s.Clients); n > l.Connections {
 		s.Clients = s.Clients[:l.Connections:l.Connections]
-		s.Note(fmt.Sprintf("connections: %s read, %s kept", thousands(int64(n)), thousands(int64(l.Connections))))
+		s.NoteCut(CutConnections, fmt.Sprintf("connections: %s read, %s kept", thousands(int64(n)), thousands(int64(l.Connections))))
 	}
 	fit(s)
 }
 
-// Note adds a line to Truncated, once.
-func (s *Snapshot) Note(line string) {
+// Cut is what a line of Snapshot.Truncated may have left out
+// (docs/security-review-v0.9.md finding 16). A stream or consumer missing
+// from a snapshot keeps its findings only when a cut could have left it
+// out; a cut of connections alone keeps none, so the alerts of a deleted
+// stream or consumer resolve on a cluster cut every time.
+type Cut struct {
+	// Streams: streams, and with them their consumers. Consumers:
+	// consumers. A cut with neither left out only what no stream or
+	// consumer finding rests on: connections, the clients a push consumer
+	// names.
+	Streams, Consumers bool
+	// Accounts limits the cut to these accounts; none: every account.
+	Accounts []string
+}
+
+// The usual cuts: anything (a byte or memory bound stopped the reads),
+// streams (and their consumers), consumers, connections.
+var (
+	CutAll         = Cut{Streams: true, Consumers: true}
+	CutStreams     = Cut{Streams: true}
+	CutConsumers   = Cut{Consumers: true}
+	CutConnections = Cut{}
+)
+
+// covers reports whether c may have left out a stream (stream) or a
+// consumer (!stream) of account.
+func (c Cut) covers(account string, stream bool) bool {
+	if !c.Streams && (stream || !c.Consumers) {
+		return false
+	}
+	return len(c.Accounts) == 0 || slices.Contains(c.Accounts, account)
+}
+
+// Note adds a line to Truncated, once, that may have left anything out
+// (CutAll).
+func (s *Snapshot) Note(line string) { s.NoteCut(CutAll, line) }
+
+// NoteCut adds a line to Truncated, once, that may have left out what c
+// says.
+func (s *Snapshot) NoteCut(c Cut, line string) {
 	if !slices.Contains(s.Truncated, line) {
 		s.Truncated = append(s.Truncated, line)
 	}
+	s.Cuts = append(s.Cuts, c)
 }
+
+// mayMiss reports whether a cut of s may have left out a stream (stream)
+// or a consumer (!stream) of account.
+func (s *Snapshot) mayMiss(account string, stream bool) bool {
+	for _, c := range s.Cuts {
+		if c.covers(account, stream) {
+			return true
+		}
+	}
+	return false
+}
+
+// cutOf is the cut of a snapshot bound that kept only part of the lists
+// named in kept ("4,100 of 5,000 streams"): streams, consumers or
+// connections.
+func cutOf(kept []string) Cut {
+	var c Cut
+	for _, k := range kept {
+		c.Streams = c.Streams || strings.HasSuffix(k, " streams")
+		c.Consumers = c.Consumers || strings.HasSuffix(k, " consumers")
+	}
+	return c
+}
+
+// CutOf is cutOf for the providers.
+func CutOf(kept []string) Cut { return cutOf(kept) }
 
 // Thousands writes n with thousands separators ("163,454").
 func Thousands(n int64) string { return thousands(n) }

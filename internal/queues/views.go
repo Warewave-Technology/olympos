@@ -462,7 +462,11 @@ func streamView(d Destination, sd natsStream, now time.Time) Stream {
 }
 
 func consumerView(r Reader, pods func(ip string) *PodRef, serverOf func(pod string) string) Consumer {
-	rd := decode[natsReader](r.Details)
+	return consumerOfReader(r, decode[natsReader](r.Details), pods, serverOf)
+}
+
+// consumerOfReader is consumerView with the reader's details decoded (rd).
+func consumerOfReader(r Reader, rd natsReader, pods func(ip string) *PodRef, serverOf func(pod string) string) Consumer {
 	c := Consumer{Account: r.Account, Stream: r.Destination, Name: r.Name, Kind: rd.Type, Durable: rd.Durable,
 		AckPolicy: rd.AckPolicy, AckWaitSeconds: seconds(rd.AckWait), DeliverPolicy: rd.DeliverPolicy, MaxAckPending: r.MaxInFlight,
 		MaxDeliver: rd.MaxDeliver, FilterSubjects: rd.FilterSubjects, AckPending: r.InFlight, Pending: r.Backlog,

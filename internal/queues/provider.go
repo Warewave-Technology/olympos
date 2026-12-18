@@ -124,6 +124,10 @@ type Snapshot struct {
 	// Limits, one line each ("streams: more than 5,000; 5,000 kept").
 	// Empty when nothing was left out.
 	Truncated []string `json:"truncated,omitempty"`
+	// Cuts says what the lines of Truncated may have left out, for the
+	// diagnosis only (not stored): the findings of a missing stream or
+	// consumer are kept only when a cut could have left it out.
+	Cuts []Cut `json:"-"`
 	// Held is what the snapshot holds against MaxServerHeldBytes until
 	// the collector has stored it and releases it (nil: nothing).
 	Held *Held `json:"-"`
