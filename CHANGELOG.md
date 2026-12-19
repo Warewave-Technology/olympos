@@ -25,6 +25,25 @@ All notable changes to this project are documented here. The format follows
   one of the two tunnels at once, have 5 s for their first answer, and wait at most 10 s for the lane, so the
   other workloads always have a tunnel. `TestStalledWorkloadDoesNotDelayTheOthers`: a healthy workload read while
   three stalled ones were took 0.2 s, where it waited 6 s before. The agent's limits and allowlist are unchanged.
+- Queues: at most 2 collections of a server write their stream and consumer samples at once
+  ([#282](https://github.com/Warewave-Technology/olympos/issues/282), finding 37 of
+  [docs/security-review-v0.9.md](docs/security-review-v0.9.md)). Since v0.9.1 up to 8 wrote them together, and
+  with 8 collections of 95,000 consumers at the bound and three page reads, the bundled PostgreSQL's own memory
+  peaked at about 510 MiB (v0.9.0: about 340 MiB). It now peaks at about 360 MiB, and the 8 writes take no longer.
+  The new `TestDatabaseMemoryOfConcurrentWrites` bounds what the backends of 8 such writes hold together at 256 MiB:
+  175–200 MiB now, 389–474 MiB before. [Configuration](docs/configuration.md) and the
+  [security model](docs/security-model.md) give the new figures.
+- CI: the `go-memory` job can no longer pass without measuring
+  ([#283](https://github.com/Warewave-Technology/olympos/issues/283), finding 38):
+  - `TestGoMemoryJobRunsTheMemoryTests`, which runs in `go-test`, fails when the job's `-run` pattern does not
+    match exactly the six memory tests (after a rename, say), or when the job runs them with `-race` or without
+    `OLYMPOS_REQUIRE_CHART_PG`;
+  - with `OLYMPOS_REQUIRE_CHART_PG` set, the memory tests fail under the race detector instead of skipping;
+  - the database tests fail when the sampler read no backend's memory, or measured under 10 MiB.
+- CI: `scripts/chart-postgres-image.sh --mirror` names the mirror's image with its digest, so `go-memory` pulls
+  exactly the chart's image, and the script reads `postgresql.image` only, not an `image:` nested deeper under
+  `postgresql:` (`TestChartPostgresImage`). `scripts/check-migrations.sh` takes a final release over its release
+  candidates as the latest release: it checked against `v0.9.0-rc.7` instead of `v0.9.0`.
 
 ### Upgrade notes
 - Migration 00053 runs at start-up and adds `queue_clusters.collection_started_at`.
