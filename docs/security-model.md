@@ -1346,8 +1346,12 @@ alerts are ordinary outbox events.
   `goMemLimitPercent: 0`) needs about twice the live heap.
 - **The database's memory is bounded per server, not per cluster.** One snapshot is written at a time and at most
   3 are read at once, each by a PostgreSQL backend that holds at most about 131 MiB writing one at the bound and
-  67 MiB reading it, and gives it back when its connection is closed after: about 330 MiB at once, within the
-  bundled PostgreSQL's 1 GiB with its shared buffers. Each replica of the server that collects or serves pages
+  67 MiB reading it, and gives it back when its connection is closed after. The stream and consumer samples of at
+  most 2 collections are written at once (`MaxSampleWrites`). With 8 collections at the bound ending together and
+  3 page reads, PostgreSQL's own memory peaked at about 360 MiB, within the bundled PostgreSQL's 1 GiB with its
+  shared buffers; the backends of the 8 writes held at most 200 MiB together, which
+  `TestDatabaseMemoryOfConcurrentWrites` bounds. v0.9.1 wrote every collection's samples at once, and
+  PostgreSQL's memory reached about 510 MiB ([#282](https://github.com/Warewave-Technology/olympos/issues/282)). Each replica of the server that collects or serves pages
   adds as much (`experimental.multiReplica`), and an external database must be sized for it. The cost of many readers moves to waiting: a viewer who opens many pages of a hostile cluster at once,
   or many viewers at once, make the others wait for a slot, and a request that waits more than 5 s gets 503
   with `Retry-After`, which the web UI shows as *busy* while it tries again. Every reader needs `read` on the
