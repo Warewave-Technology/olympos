@@ -49,6 +49,9 @@ type SubscriptionRow struct {
 	PostureAt      *time.Time        `json:"posture_at,omitempty"`
 	PostureStatus  string            `json:"posture_status,omitempty"`
 	PostureError   string            `json:"posture_error,omitempty"`
+	// Cost (C3): this month to the last day with data, the same days of
+	// the month before, the month's forecast and the budget.
+	Cost *CostRow `json:"cost,omitempty"`
 
 	id     uuid.UUID
 	status string
@@ -227,11 +230,67 @@ type SubscriptionList struct {
 
 // KPIs of the overview (C1: inventory; C2: posture).
 type KPIs struct {
-	Subscriptions   int `json:"subscriptions"`
-	Resources       int `json:"resources"`
-	AKSNotInOlympos int `json:"aks_not_in_olympos"`
-	Exposed         int `json:"exposed"`
-	HighFindings    int `json:"high_findings"`
+	Subscriptions   int      `json:"subscriptions"`
+	Resources       int      `json:"resources"`
+	AKSNotInOlympos int      `json:"aks_not_in_olympos"`
+	Exposed         int      `json:"exposed"`
+	HighFindings    int      `json:"high_findings"`
+	Cost            *CostKPI `json:"cost,omitempty"`
+}
+
+// CostRow is a subscription's cost on the overview.
+type CostRow struct {
+	Status        string      `json:"status"`
+	Currency      string      `json:"currency,omitempty"`
+	UpTo          string      `json:"up_to,omitempty"`
+	MTD           float64     `json:"mtd"`
+	LastMonthSame float64     `json:"last_month_same_days"`
+	Forecast      *float64    `json:"forecast,omitempty"`
+	Budget        *CostBudget `json:"budget,omitempty"`
+}
+
+// CostKPI sums the overview's subscriptions when their cost is in one
+// currency.
+type CostKPI struct {
+	Currency      string  `json:"currency"`
+	MTD           float64 `json:"mtd"`
+	LastMonthSame float64 `json:"last_month_same_days"`
+	Forecast      float64 `json:"forecast"`
+	Budget        float64 `json:"budget"`
+}
+
+// AttentionForecastOverBudget: the month's forecast is above the budget.
+const AttentionForecastOverBudget = "forecast_over_budget"
+
+// costRow reads a subscription's cost for the overview; nil before its
+// first cost run.
+func (a *API) costRow(ctx context.Context, x *sub) error {
+	var status string
+	if err := a.DB.QueryRow(ctx, `SELECT cost_status FROM cloud_subscriptions WHERE id = $1`, x.id).Scan(&status); err != nil {
+		return err
+	}
+	if status == "" {
+		return nil
+	}
+	s, err := LoadCostSummary(ctx, a.DB, x.id, x.SubscriptionID, MetricCostActual)
+	if err != nil {
+		return err
+	}
+	c := &CostRow{Status: status, Currency: s.Currency, MTD: round2(s.MTD), LastMonthSame: round2(s.LastMonthSame)}
+	if s.UpTo != nil {
+		c.UpTo = s.UpTo.Format("2006-01-02")
+	}
+	if s.ForecastByDay != nil {
+		c.Forecast = ptr(s.Forecast())
+	}
+	if s.BudgetAmount > 0 {
+		c.Budget = &CostBudget{Source: s.BudgetSource, Name: s.BudgetName, Amount: round2(s.BudgetAmount)}
+		if c.Forecast != nil && *c.Forecast > s.BudgetAmount {
+			x.Attention = append(x.Attention, AttentionForecastOverBudget)
+		}
+	}
+	x.Cost = c
+	return nil
 }
 
 // Severities counts findings by severity.
@@ -247,7 +306,7 @@ func (a *API) listSubscriptions(w http.ResponseWriter, r *http.Request) {
 	qv := r.URL.Query()
 	attn := qv.Get("attention")
 	switch attn {
-	case "", AttentionAKSNotInOlympos, AttentionMissingRole, AttentionPartlyCollected, AttentionCollectionFailed:
+	case "", AttentionAKSNotInOlympos, AttentionMissingRole, AttentionPartlyCollected, AttentionCollectionFailed, AttentionForecastOverBudget:
 	default:
 		httpx.FieldErrors(w, "Invalid filter.", map[string]string{"attention": "Unknown attention."})
 		return
@@ -274,6 +333,7 @@ func (a *API) listSubscriptions(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, a.Log, err)
 		return
 	}
+	mixed := false
 	text := strings.ToLower(strings.TrimSpace(qv.Get("q")))
 	env := strings.ToLower(strings.TrimSpace(qv.Get("env")))
 	for i := range subs {
@@ -284,6 +344,10 @@ func (a *API) listSubscriptions(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a.attention(x, aks)
+		if err := a.costRow(ctx, x); err != nil {
+			httpx.Internal(w, r, a.Log, err)
+			return
+		}
 		if text != "" && !strings.Contains(strings.ToLower(x.Name), text) && !strings.Contains(x.SubscriptionID, text) {
 			continue
 		}
@@ -298,6 +362,24 @@ func (a *API) listSubscriptions(w http.ResponseWriter, r *http.Request) {
 		out.KPIs.AKSNotInOlympos += x.AKSNotInOlympos
 		out.KPIs.Exposed += x.Exposed
 		out.KPIs.HighFindings += x.Findings.High
+		if c := x.Cost; c != nil && c.Currency != "" {
+			switch {
+			case out.KPIs.Cost == nil && !mixed:
+				out.KPIs.Cost = &CostKPI{Currency: c.Currency}
+				fallthrough
+			case out.KPIs.Cost != nil && out.KPIs.Cost.Currency == c.Currency:
+				k := out.KPIs.Cost
+				k.MTD, k.LastMonthSame = round2(k.MTD+c.MTD), round2(k.LastMonthSame+c.LastMonthSame)
+				if c.Forecast != nil {
+					k.Forecast = round2(k.Forecast + *c.Forecast)
+				}
+				if c.Budget != nil {
+					k.Budget = round2(k.Budget + c.Budget.Amount)
+				}
+			default:
+				out.KPIs.Cost, mixed = nil, true // several currencies: no sum
+			}
+		}
 		if x.LastInventoryAt != nil && (out.InventoryAt == nil || x.LastInventoryAt.Before(*out.InventoryAt)) {
 			out.InventoryAt = x.LastInventoryAt
 		}
@@ -388,6 +470,10 @@ func (a *API) getSubscription(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.attention(x, v.AKS)
+	if err := a.costRow(ctx, x); err != nil {
+		httpx.Internal(w, r, a.Log, err)
+		return
+	}
 	v.SubscriptionRow = x.SubscriptionRow
 	if err := a.DB.QueryRow(ctx, `SELECT state, defender_plans, changes_at, changes_status, changes_error,
 		  (SELECT count(*) FROM cloud_changes c WHERE c.subscription_id = $1 AND c.at > now() - interval '7 days')

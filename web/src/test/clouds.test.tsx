@@ -57,7 +57,7 @@ describe('Clouds overview', () => {
     // no env tag: treated as production, and the badge says why
     expect(within(table).getByText('No env').getAttribute('title')).toBe('No env tag: treated as production');
     // the freshness line and one refresh control, auto off by default
-    expect(screen.getByText(/^Inventory \d+ min ago · security \d+ min ago$/)).toBeTruthy();
+    expect(screen.getByText(/^Inventory \d+ min ago · security \d+ min ago · cost data up to \w+ \d+$/)).toBeTruthy();
     expect(screen.getAllByRole('button', { name: /^Refresh/ })).toHaveLength(1);
     expect(screen.getByRole('combobox', { name: 'Auto refresh' }).textContent).toContain('off');
   });
@@ -125,7 +125,7 @@ describe('A subscription', () => {
   it('shows the AKS clusters matched to Olympos, the top lists and the runs', async () => {
     await renderApp(`/clouds/azure/${SUB_PROD}`);
     const tabs = await screen.findByRole('navigation', { name: 'Subscription sections' }, T);
-    expect(within(tabs).getAllByRole('link').map((a) => a.textContent!.split(' ·')[0])).toEqual(['Overview', 'Security', 'Inventory', 'Changes']);
+    expect(within(tabs).getAllByRole('link').map((a) => a.textContent!.split(' ·')[0])).toEqual(['Overview', 'Security', 'Cost', 'Inventory', 'Changes']);
     expect(screen.getByRole('heading', { level: 1 }).textContent).toContain('contoso-prod-weu');
     expect(screen.getByText(SUB_PROD)).toBeTruthy();
     const table = await screen.findByRole('table', { name: 'AKS clusters' }, T);

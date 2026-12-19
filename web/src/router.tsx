@@ -354,7 +354,7 @@ export const queueClusterRoute = createRoute({
 });
 
 /** Clouds (v0.10, SPEC §22.7, docs/design/clouds-overview.html): the Azure subscriptions, filters and table state in the URL. */
-export const CLOUD_ATTENTION = ['aks_not_in_olympos', 'missing_role', 'partly_collected', 'collection_failed'] as const;
+export const CLOUD_ATTENTION = ['aks_not_in_olympos', 'missing_role', 'partly_collected', 'collection_failed', 'forecast_over_budget'] as const;
 /** The overview's posture source filter: Defender read, or Olympos rules only (C2). */
 export const CLOUD_POSTURE_FILTERS = ['defender', 'olympos'] as const;
 export const cloudsRoute = createRoute({
@@ -376,9 +376,9 @@ export const cloudsRoute = createRoute({
   component: CloudsOverviewPage,
 });
 
-/** The tabs of a subscription (Cost comes with C3). The events cloud.finding_new and cloud.risky_change link to
- * ?tab=security and ?tab=changes. */
-export const CLOUD_SUBSCRIPTION_TABS = ['overview', 'security', 'inventory', 'changes'] as const;
+/** The tabs of a subscription. The events cloud.finding_new and cloud.risky_change link to ?tab=security and
+ * ?tab=changes; the cost events to ?tab=cost. */
+export const CLOUD_SUBSCRIPTION_TABS = ['overview', 'security', 'cost', 'inventory', 'changes'] as const;
 export type CloudSubscriptionTab = (typeof CLOUD_SUBSCRIPTION_TABS)[number];
 /** The Security tab's filters (GET …/findings). */
 export const CLOUD_FINDING_SEVERITIES = ['high', 'medium', 'low'] as const;
@@ -387,8 +387,11 @@ export const CLOUD_FINDING_STATES = ['new', 'open', 'accepted', 'resolved'] as c
 export const CLOUD_FINDING_QUICK = ['exposed', 'rbac'] as const;
 /** The Changes tab's filters (GET …/changes). */
 export const CLOUD_CHANGE_KINDS = ['nsg_rule', 'role_assignment', 'public_access', 'key_vault_access', 'lock_deleted', 'diagnostic_deleted'] as const;
-/** One Azure subscription (docs/design/clouds-subscription.html, clouds-security.html): tab; the filters, sort and
- * page of the Security, Inventory and Changes tabs (a tab link drops the others' params). */
+/** The Cost tab's view and grouping (GET …/cost); actual and service are the defaults and stay out of the URL. */
+export const CLOUD_COST_VIEWS = ['actual', 'amortized'] as const;
+export const CLOUD_COST_GROUPS = ['service', 'resource_group', 'aks'] as const;
+/** One Azure subscription (docs/design/clouds-subscription.html, clouds-security.html, clouds-cost.html): tab; the
+ * filters, sort and page of the Security, Cost, Inventory and Changes tabs (a tab link drops the others' params). */
 export const cloudSubscriptionRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/clouds/azure/$subscriptionId',
@@ -407,6 +410,8 @@ export const cloudSubscriptionRoute = createRoute({
         quick: pick(s.quick, CLOUD_FINDING_QUICK),
         kind: pick(s.kind, CLOUD_CHANGE_KINDS),
         days: ((d) => (d !== undefined && d <= 90 ? d : undefined))(int(s.days)),
+        view: pick(s.view, CLOUD_COST_VIEWS),
+        group: pick(s.group, CLOUD_COST_GROUPS),
         ...tableSearch(s),
       }) as {
         tab?: CloudSubscriptionTab;
@@ -421,6 +426,8 @@ export const cloudSubscriptionRoute = createRoute({
         quick?: (typeof CLOUD_FINDING_QUICK)[number];
         kind?: (typeof CLOUD_CHANGE_KINDS)[number];
         days?: number;
+        view?: (typeof CLOUD_COST_VIEWS)[number];
+        group?: (typeof CLOUD_COST_GROUPS)[number];
         sort?: string;
         order?: 'asc' | 'desc';
         page?: number;

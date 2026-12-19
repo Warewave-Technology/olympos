@@ -118,12 +118,17 @@ var tones = map[string]Tone{
 	QueueCollectionFailed:         ToneFailure,
 	QueueCollectionFailedResolved: ToneSuccess,
 
-	CloudSelfWriteAccess:  ToneWarning,
-	CloudCollectionFailed: ToneFailure,
-	CloudFindingNew:       ToneWarning,
-	CloudExposureNew:      ToneWarning,
-	CloudAKSUnmanaged:     ToneWarning,
-	CloudRiskyChange:      ToneWarning,
+	CloudSelfWriteAccess:   ToneWarning,
+	CloudCollectionFailed:  ToneFailure,
+	CloudFindingNew:        ToneWarning,
+	CloudExposureNew:       ToneWarning,
+	CloudAKSUnmanaged:      ToneWarning,
+	CloudRiskyChange:       ToneWarning,
+	CostBudgetThreshold:    ToneWarning,
+	CostForecastOverBudget: ToneWarning,
+	CostDailySpike:         ToneWarning,
+	CostNewCostlyResource:  ToneWarning,
+	CostIdleResource:       ToneWarning,
 }
 
 // ToneOf returns an event type's tone; an event outside the Catalog is info.

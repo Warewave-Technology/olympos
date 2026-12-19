@@ -39,6 +39,17 @@ All notable changes to this project are documented here. The format follows
   change. The overview shows the secure score, findings and exposed resources per subscription. Two reads join the
   allowlist: Defender's plans and the Activity Log (`docs/security-model.md` › Clouds). Settings: `clouds.postureInterval`
   and `clouds.changesInterval`. Migration 00055 adds the tables.
+- Clouds, cost ([#204](https://github.com/Warewave-Technology/olympos/issues/204), milestone C3): every 6 hours
+  Olympos reads each monitored subscription's cost from Cost Management (needs Cost Management Reader): the daily
+  cost by service and resource group, actual and amortized (six months back on the first read, kept 25 months),
+  each resource's cost of the month, the month's forecast and the Azure budget. A subscription's new **Cost** tab
+  shows the month to date against the same days of the month before, the forecast, the budget used, a daily chart
+  with the forecast and spikes, the cost by service, resource group or AKS cluster, and idle and orphaned
+  resources with their monthly cost. An `operator` sets an Olympos budget when there is no Azure budget, and the
+  cost alert rules: budget thresholds, forecast over budget, daily spike, new costly resource and idle resource,
+  each at most once a day (`cost.*` events). The overview shows cost per subscription. Three reads join the
+  allowlist: Cost Management query and forecast, and budgets (`docs/security-model.md` › Clouds). Setting:
+  `clouds.costInterval`. Migration 00056 adds the tables.
 - Metrics, planned for v0.11 ([#287](https://github.com/Warewave-Technology/olympos/issues/287)): the approved design
   and its six mockups, and the contracts the code will follow: SPEC §23, the agent's one new RBAC rule (`list` and
   `watch` on `prometheuses`), the Prometheus tunnel and its allowlist, the query guard, displays as a principal of

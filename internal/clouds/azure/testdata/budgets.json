@@ -1,0 +1,67 @@
+{
+ "value": [
+  {
+   "id": "/subscriptions/8f21a3d4-0000-4c1e-9a02-00000000c04a/providers/Microsoft.Consumption/budgets/prod-monthly",
+   "name": "prod-monthly",
+   "type": "Microsoft.Consumption/budgets",
+   "properties": {
+    "category": "Cost",
+    "amount": 1500,
+    "timeGrain": "Monthly",
+    "timePeriod": {
+     "startDate": "2026-01-01T00:00:00Z",
+     "endDate": "2027-12-31T00:00:00Z"
+    },
+    "currentSpend": {
+     "amount": 1012.33,
+     "unit": "EUR"
+    },
+    "forecastSpend": {
+     "amount": 1650.0,
+     "unit": "EUR"
+    },
+    "notifications": {
+     "Actual_GreaterThan_80_Percent": {
+      "enabled": true,
+      "operator": "GreaterThan",
+      "threshold": 80,
+      "contactEmails": [
+       "canary-finance@contoso.example"
+      ],
+      "contactGroups": [],
+      "contactRoles": [
+       "Owner"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "/subscriptions/8f21a3d4-0000-4c1e-9a02-00000000c04a/providers/Microsoft.Consumption/budgets/q-budget",
+   "name": "q-budget",
+   "type": "Microsoft.Consumption/budgets",
+   "properties": {
+    "category": "Cost",
+    "amount": 5000,
+    "timeGrain": "Quarterly",
+    "timePeriod": {
+     "startDate": "2026-01-01T00:00:00Z"
+    }
+   }
+  },
+  {
+   "id": "/subscriptions/8f21a3d4-0000-4c1e-9a02-00000000c04a/providers/Microsoft.Consumption/budgets/old",
+   "name": "old",
+   "type": "Microsoft.Consumption/budgets",
+   "properties": {
+    "category": "Cost",
+    "amount": 900,
+    "timeGrain": "Monthly",
+    "timePeriod": {
+     "startDate": "2025-01-01T00:00:00Z",
+     "endDate": "2025-12-31T00:00:00Z"
+    }
+   }
+  }
+ ]
+}

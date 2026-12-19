@@ -126,3 +126,19 @@ Recorded in milestone C2 (2026-12-20), Claude Code's choices while building post
     window is read again 30 minutes back each time, because events arrive late.
 21. **The self-check is a finding too,** `azure.clouds.identity_can_write` (high) on each monitored subscription a
     write-capable role covers.
+
+Recorded in milestone C3 (2026-12-20), Claude Code's choices while building cost, which the owner may overrule
+(`docs/spec-changes.md` row 66):
+
+22. **Six months on the first read**, then the current month (and the month before until the 5th): enough for the
+    month-over-month figures and the reports' six-month trend, without asking Cost Management for 25 months at once.
+23. **Each resource's cost is kept for the current month and the one before** (`cloud_resource_costs`), not per day:
+    it feeds idle and orphaned resources, new costly resources and the cost of an AKS cluster (the cluster and its
+    node resource group). The daily history is per service and resource group in `metrics_daily`.
+24. **The Azure budget** is the monthly cost budget on the subscription that covers today; with several, the smallest.
+    Its notifications (contact addresses) are never read.
+25. **Rule defaults the design left open:** new costly resource 500 a month within 7 days; idle resource 50 a month;
+    amounts in the subscription's currency. A missing day counts 0 in the daily spike's median.
+26. **Budget thresholds:** one event per threshold and month, the highest reached; other rules one a day.
+27. **Cost alert rules have no channel of their own:** their `cost.*` events are routed in *Settings › Notifications*
+    like every other event.
