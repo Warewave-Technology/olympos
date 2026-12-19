@@ -89,6 +89,7 @@ paths=(
   internal/clouds
   deploy/bicep/clouds-reader.bicep
   internal/store/migrations/00054_clouds.sql
+  internal/store/migrations/00055_clouds_posture.sql
 )
 
 case "${1:-}" in

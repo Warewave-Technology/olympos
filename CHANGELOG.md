@@ -26,6 +26,19 @@ All notable changes to this project are documented here. The format follows
   `olympos.io/subscription=<id>` and `env=<its env tag>`, so a grant scoped `env=prod` covers prod subscriptions.
   [Clouds](docs/clouds.md) is the guide, with the read roles by `az` CLI and by
   `deploy/bicep/clouds-reader.bicep`.
+- Clouds, posture ([#204](https://github.com/Warewave-Technology/olympos/issues/204), milestone C2): every hour
+  Olympos reads each monitored subscription's posture from 31 Olympos rules (exposure, AKS, storage, Key Vault,
+  databases, RBAC, hygiene; listed in [Clouds](docs/clouds.md#the-olympos-rules)), Defender for Cloud (recommendations,
+  secure score and plans; Security Reader is the role for it), Azure Policy and Advisor, and keeps one finding per resource and
+  rule with every source's label. A subscription's new **Security** tab lists them, with filters and quick filters
+  for exposed resources, new this week, RBAC and accepted findings; a `security-admin` on the subscription can
+  accept a finding with a reason for up to 365 days. The **Changes** tab lists risky changes from the Activity Log
+  and Resource Graph (NSG rules, role assignments, public access, Key Vault access, deleted locks and diagnostic
+  settings), read every 15 minutes and kept 90 days. New events: `cloud.finding_new`, `cloud.exposure_new`,
+  `cloud.aks_unmanaged` and `cloud.risky_change`, none on a subscription's first run and none naming who made a
+  change. The overview shows the secure score, findings and exposed resources per subscription. Two reads join the
+  allowlist: Defender's plans and the Activity Log (`docs/security-model.md` › Clouds). Settings: `clouds.postureInterval`
+  and `clouds.changesInterval`. Migration 00055 adds the tables.
 
 ## [0.9.2] - 2026-12-19
 

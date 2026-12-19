@@ -2,6 +2,7 @@ package azure
 
 import (
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -343,5 +344,18 @@ func TestMerge(t *testing.T) {
 	}
 	if f := got[kv+" advisor:t1"]; f.Severity != SeverityLow || f.Title != "Enable logging" {
 		t.Errorf("advisor %+v", f)
+	}
+}
+
+// docs/clouds.md lists every Olympos rule.
+func TestRulesDocumented(t *testing.T) {
+	b, err := os.ReadFile("../../../docs/clouds.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range Rules {
+		if !strings.Contains(string(b), "| `"+r.ID+"` | "+r.Severity+" | "+r.Title) {
+			t.Errorf("docs/clouds.md does not list %s as in the catalog", r.ID)
+		}
 	}
 }
