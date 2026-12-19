@@ -138,12 +138,18 @@ func wantCode(t *testing.T, what string, err error, want codes.Code) {
 // fakeAgent answers OpenTunnel for one known target by echoing bytes.
 func fakeAgent(t *testing.T, ctx context.Context, c pb.AgentGatewayClient, clusterID, knownTarget string) pb.AgentGateway_ControlClient {
 	t.Helper()
+	return fakeAgentWith(t, ctx, c, clusterID, knownTarget, &pb.Capabilities{MaxTunnels: 4, Prometheus: true})
+}
+
+// fakeAgentWith is fakeAgent with the capabilities it announces.
+func fakeAgentWith(t *testing.T, ctx context.Context, c pb.AgentGatewayClient, clusterID, knownTarget string, caps *pb.Capabilities) pb.AgentGateway_ControlClient {
+	t.Helper()
 	ctl, err := c.Control(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := ctl.Send(&pb.AgentMessage{Msg: &pb.AgentMessage_Hello{Hello: &pb.Hello{ClusterId: clusterID, AgentVersion: "test",
-		Capabilities: &pb.Capabilities{MaxTunnels: 4}}}}); err != nil {
+		Capabilities: caps}}}); err != nil {
 		t.Fatal(err)
 	}
 	go func() {
@@ -157,6 +163,13 @@ func fakeAgent(t *testing.T, ctx context.Context, c pb.AgentGatewayClient, clust
 				// A queue monitor: known queue and pod only, echoed like a target.
 				ot = &pb.OpenTunnel{TunnelId: qm.TunnelId}
 				if qm.QueueId+"/"+qm.Pod == "known-queue/nats-0" {
+					ot.TargetId = knownTarget
+				}
+			}
+			if op := m.GetOpenPrometheus(); op != nil {
+				// A Prometheus tunnel: the known instance only, echoed.
+				ot = &pb.OpenTunnel{TunnelId: op.TunnelId}
+				if op.InstanceId == "known-prometheus" {
 					ot.TargetId = knownTarget
 				}
 			}
@@ -656,5 +669,104 @@ func TestQueueReportHooks(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatalf("no %s", want)
 		}
+	}
+}
+
+// DialPrometheus names an instance, never an address; the agent refuses
+// one it does not know; at most 2 are open to a cluster at once, counted
+// apart from the queue monitors (two of each fit, and neither kind takes
+// the other's slots); an agent without the capability is never asked.
+func TestDialPrometheus(t *testing.T) {
+	e := start(t)
+	id, token := e.newCluster(t)
+	cert, _, err := enroll(t, e.dial(t, nil), token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	fakeAgent(t, ctx, e.dial(t, cert), id.String(), "known-target")
+	waitConnected(t, e.gw, id)
+
+	var conns []gateway.Conn
+	for i := 0; i < 2; i++ {
+		c, err := e.gw.DialQueueMonitor(ctx, id, "known-queue", "nats-0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		conns = append(conns, c)
+	}
+	for i := 0; i < 2; i++ {
+		c, err := e.gw.DialPrometheus(ctx, id, "known-prometheus", 16<<20)
+		if err != nil {
+			t.Fatalf("Prometheus tunnel %d while the monitors are at their limit: %v", i+1, err)
+		}
+		conns = append(conns, c)
+	}
+	if _, err := e.gw.DialPrometheus(ctx, id, "known-prometheus", 16<<20); !errors.Is(err, gateway.ErrTooManyPrometheusTunnels) &&
+		!errors.Is(err, gateway.ErrTooManyTunnels) {
+		t.Fatalf("third Prometheus tunnel: %v", err)
+	}
+	msg := []byte("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+	if _, err := conns[2].Write(msg); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, len(msg))
+	_ = conns[2].SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := io.ReadFull(conns[2], buf); err != nil || string(buf) != string(msg) {
+		t.Fatalf("echo: %q %v", buf, err)
+	}
+	for _, c := range conns {
+		c.Close()
+	}
+	// With the tunnels closed, a third Prometheus tunnel still is not a
+	// third queue monitor: two Prometheus and one monitor fit.
+	var p1, p2 gateway.Conn
+	for i := 0; i < 100 && (p1 == nil || p2 == nil); i++ {
+		if p1 == nil {
+			p1, _ = e.gw.DialPrometheus(ctx, id, "known-prometheus", 16<<20)
+		}
+		if p2 == nil {
+			p2, _ = e.gw.DialPrometheus(ctx, id, "known-prometheus", 16<<20)
+		}
+		if p1 == nil || p2 == nil {
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	if p1 == nil || p2 == nil {
+		t.Fatal("closed Prometheus tunnels did not free their slots")
+	}
+	defer p1.Close()
+	defer p2.Close()
+	if _, err := e.gw.DialPrometheus(ctx, id, "other-instance", 16<<20); !errors.Is(err, gateway.ErrTooManyPrometheusTunnels) {
+		t.Fatalf("a third Prometheus tunnel: %v", err)
+	}
+	p2.Close()
+	var rerr error
+	for i := 0; i < 100; i++ {
+		_, rerr = e.gw.DialPrometheus(ctx, id, "other-instance", 16<<20)
+		if !errors.Is(rerr, gateway.ErrTooManyPrometheusTunnels) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !errors.Is(rerr, gateway.ErrTunnelRejected) {
+		t.Fatalf("an unknown instance: %v, want rejected", rerr)
+	}
+}
+
+func TestDialPrometheusNeedsTheCapability(t *testing.T) {
+	e := start(t)
+	id, token := e.newCluster(t)
+	cert, _, err := enroll(t, e.dial(t, nil), token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	fakeAgentWith(t, ctx, e.dial(t, cert), id.String(), "known-target", &pb.Capabilities{MaxTunnels: 4})
+	waitConnected(t, e.gw, id)
+	if _, err := e.gw.DialPrometheus(ctx, id, "known-prometheus", 16<<20); !errors.Is(err, gateway.ErrNoPrometheusSupport) {
+		t.Fatalf("an agent without the capability: %v", err)
 	}
 }

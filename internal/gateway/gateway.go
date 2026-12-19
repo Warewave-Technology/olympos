@@ -54,11 +54,23 @@ var (
 	// ErrTooManyQueueMonitors: MaxQueueMonitors monitor tunnels are open to
 	// the cluster already.
 	ErrTooManyQueueMonitors = errors.New("too many concurrent queue monitor tunnels for this agent")
+	// ErrTooManyPrometheusTunnels: MaxPrometheusTunnels Prometheus tunnels
+	// are open to the cluster already.
+	ErrTooManyPrometheusTunnels = errors.New("too many concurrent Prometheus tunnels for this agent")
+	// ErrNoPrometheusSupport: the agent does not serve OpenPrometheus (an
+	// agent older than v0.11); update the agent.
+	ErrNoPrometheusSupport = errors.New("the agent does not support the Prometheus tunnel")
 )
 
 // MaxQueueMonitors is how many queue monitor tunnels the server keeps open
 // to one cluster at once (SPEC §21.3); the agent refuses a third as well.
 const MaxQueueMonitors = 2
+
+// MaxPrometheusTunnels is how many Prometheus tunnels may be open to one
+// cluster at once (SPEC §23.3): the one in use, and one while a broken one
+// is replaced. Counted apart from the queue monitors; the agent refuses a
+// third as well.
+const MaxPrometheusTunnels = 2
 
 // Hooks connect the gateway to domain modules. Any hook may be nil.
 type Hooks struct {
@@ -78,6 +90,9 @@ type Hooks struct {
 	// Queues (SPEC §21.2): full replacements.
 	QueueWorkloads func(ctx context.Context, clusterID uuid.UUID, w *pb.QueueWorkloads) error
 	PodAddresses   func(ctx context.Context, clusterID uuid.UUID, a *pb.PodAddresses) error
+	// Metrics (SPEC §23.2): the discovered Prometheus instances, a full
+	// replacement.
+	PrometheusInstances func(ctx context.Context, clusterID uuid.UUID, p *pb.PrometheusInstances) error
 	// Seen is called (throttled) whenever traffic arrives from an agent.
 	Seen func(ctx context.Context, clusterID uuid.UUID)
 }
@@ -499,6 +514,22 @@ func (g *Gateway) DialQueueMonitor(ctx context.Context, clusterID uuid.UUID, que
 	}}}, false)
 }
 
+// DialPrometheus opens a read-only tunnel to a Prometheus instance the
+// agent discovered (SPEC §23.3): cleartext HTTP/2 over the tunnel, in which
+// the agent forwards only the allowlisted read API. instanceID is the
+// instance's id as the agent reported it; the agent refuses any other. At
+// most MaxPrometheusTunnels are open per cluster, apart from the queue
+// monitors; each counts against MaxTunnels. maxResponseBytes is
+// metrics.maxResponseBytes (the agent never allows more than 64 MiB).
+func (g *Gateway) DialPrometheus(ctx context.Context, clusterID uuid.UUID, instanceID string, maxResponseBytes int64) (Conn, error) {
+	if caps, ok := g.Capabilities(clusterID); ok && !caps.GetPrometheus() {
+		return nil, ErrNoPrometheusSupport
+	}
+	return g.open(ctx, clusterID, &pb.ServerMessage{Msg: &pb.ServerMessage_OpenPrometheus{OpenPrometheus: &pb.OpenPrometheus{
+		InstanceId: instanceID, MaxResponseBytes: maxResponseBytes,
+	}}}, false)
+}
+
 // Send delivers a control message (e.g. RunBench) to a connected agent.
 func (g *Gateway) Send(clusterID uuid.UUID, m *pb.ServerMessage) error {
 	g.mu.Lock()
@@ -545,9 +576,17 @@ func (g *Gateway) open(ctx context.Context, clusterID uuid.UUID, msg *pb.ServerM
 		m.OpenApiProxy.TunnelId = tunnelID
 	case *pb.ServerMessage_OpenQueueMonitor:
 		m.OpenQueueMonitor.TunnelId = tunnelID
+	case *pb.ServerMessage_OpenPrometheus:
+		m.OpenPrometheus.TunnelId = tunnelID
 	}
-	_, monitor := msg.Msg.(*pb.ServerMessage_OpenQueueMonitor)
-	p, err := s.reserve(tunnelID, g.Limits.MaxTunnels, compressed, monitor)
+	kind := kindPlain
+	switch msg.Msg.(type) {
+	case *pb.ServerMessage_OpenQueueMonitor:
+		kind = kindQueueMonitor
+	case *pb.ServerMessage_OpenPrometheus:
+		kind = kindPrometheus
+	}
+	p, err := s.reserve(tunnelID, g.Limits.MaxTunnels, compressed, kind)
 	if err != nil {
 		return nil, err
 	}
