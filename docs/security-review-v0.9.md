@@ -669,3 +669,68 @@ release candidates they judged.
 - **Open, planned for v0.9.1:** 30 (#271), 31 (#272), 32 (#273) and 33 (#274), and the two flaky CI tests (#275).
 - **Accepted:** 34.
 - **Lab:** the rc.7 lab test passed 15 of 15, with the bundled PostgreSQL at most 363 MiB and no OOM kill.
+
+## Verification of the fixes (v0.9.1-rc.1): the seventh check
+
+An independent reviewer who did not write the code checked v0.9.1-rc.1 (0ada609) on 2026-12-19: v0.9.0 plus #278
+(findings 30 to 32 and the code part of 33) and #279 (the `go-memory` CI job). The verdicts rest on the code and on
+tests and measurements run against it, on the chart's PostgreSQL (`postgres:16.11-bookworm`) with and without its
+1 GiB limit, compared with v0.9.0 and v0.9.0-rc.6 under the same harness.
+
+### Findings
+
+| # | Verdict | Evidence |
+|---|---|---|
+| 30 | **Verified** | The finding's row costs a stream's page +74 MiB alone and +217 MiB for three (v0.9.0: +111 / +337). Of 13 row shapes within the bounds, the worst cost +75 / +226 MiB, within the documented 80 / 230 MiB. A fuzz test of the new check of the stored JSON (6.7 million inputs) found nothing. |
+| 31 | **Verified** | 32 clusters of 95,000 consumers, interval 30 s, 240 s: every cluster stored 7 collections, the worst gap was 40 s; v0.9.0 stored none for its last clusters. *Late* and its log line work, with the gaps of 36. |
+| 32 | **Verified** | Going down from 00052 to 00050 near the bound takes 0.3 s and at most 44 MiB; v0.9.0's path was OOM-killed after 3 s, one backend at 872 MiB. Every other table is unchanged by checksum. On a real rc.6 dump, the plain restore is OOM-killed in 1 s, the documented one restores in 1.4 s in 89 MiB, and the rc.1 server starts on it. |
+| 33 | **Verified** | With `OLYMPOS_REQUIRE_CHART_PG=1` the database test fails on alpine and for a role that cannot read backend memory. The job ran without skips on the mirrored chart image in #279 and #280, and fails on v0.9.0's code. |
+
+### New findings
+
+| # | Severity | Finding | Recommendation |
+|---|---|---|---|
+| 35 | Info | **A stream's page is not byte for byte v0.9.0's.** `filter_subjects` moved from the 11th key of each consumer to the last; the values are the same. An array with a `null` element, which no release writes, now fails the page (500). | None needed; the key order is noted in the CHANGELOG. |
+| 36 | Low | ***Late* is shown for a cluster whose collections take more than about 70 s.** The API counts from `last_attempt_at`, stored when a collection ends, so with collections of 85 s at the 30 s interval 45 of 249 looks at the overview showed *late* while a collection had started 61–66 s before. The real health is hidden then, and no log line points to the cause. | Count from the start of a running collection too. |
+| 37 | Low | **The samples, now written outside the write slot, raise PostgreSQL's memory with many large clusters past what the docs stated.** Up to 8 collections write their samples at once. With 8 collections of 95,000 consumers at the bound and 3 page readers, the 1 GiB container's own memory peaked at 504–510 MiB (v0.9.0: 318–342), about 640 MiB with shared buffers where the docs said 550; 448 MiB under the real collector over 32 such clusters (v0.9.0: 242). No run was OOM-killed. | Correct the docs' figure, or bound concurrent sample writes. |
+| 38 | Info | **Small points.** `go-memory` could still pass without measuring (a `-run` pattern that matches nothing, a sampler that reads nothing, `-race` added); the mirror image is pulled by tag; `chart-postgres-image.sh` takes the first `image:` under `postgresql:`; `check-migrations.sh` sorts `v0.9.0-rc.7` above `v0.9.0`; under a lasting overload `queue collection: late` is logged once per cluster per cycle. | None needed for the release. |
+
+### Verdict
+
+Findings 30 to 33 are fixed. New findings 36 and 37 are Low and 35 and 38 are Info; none threatens the server or the
+database at the default limits. **rc.1 is fit to become v0.9.1 once its lab test passes,** and that test should
+check that no healthy cluster shows *late* while the collector is loaded and watch PostgreSQL's memory with Queues
+pages open.
+
+### Resolution of findings 35 to 38 (v0.9.1)
+
+No code changed after rc.1. **The rc.1 lab test** (2026-12-19) passed 13 of 13 tests. Three NATS clusters, one of
+9,000 connections with a 32 MiB snapshot and one with 5,000 consumers of 17 filter subjects on one stream, were
+collected every 30 s for 24 minutes with Queues pages open: no cluster was late, the bundled PostgreSQL was never
+OOM-killed and held at most 178 MiB of its own memory (rc.7: 216 MiB), and the server peaked at 608 MiB with no
+restart. A late cluster, provoked with NATS pods that accept and never answer, showed *Unknown* and `late` in the API
+and the web UI. The down migration from 00052 to 00050 ran on a copy of the lab's database in the chart's PostgreSQL
+in 35 ms.
+
+| # | Resolution |
+|---|---|
+| 35 | **Accepted.** The CHANGELOG notes the key order. |
+| 36 | **Open,** [#281](https://github.com/Warewave-Technology/olympos/issues/281). |
+| 37 | **Open,** [#282](https://github.com/Warewave-Technology/olympos/issues/282). The figure in [Configuration](configuration.md) now counts up to 8 sample writes at once; the [security model](security-model.md)'s figure (about 330 MiB, the snapshots alone) is corrected with the fix, since that file changes only with a release candidate. |
+| 38 | **Open** for the CI job and the scripts, [#283](https://github.com/Warewave-Technology/olympos/issues/283); the log volume is part of [#281](https://github.com/Warewave-Technology/olympos/issues/281). |
+
+The lab test also found that one NATS workload that does not answer makes every NATS cluster of its Kubernetes
+cluster late, since they share its monitor tunnels ([#285](https://github.com/Warewave-Technology/olympos/issues/285);
+[Queues](queues.md) now names it), and that the web UI does not show a consumer's filter subjects
+([#284](https://github.com/Warewave-Technology/olympos/issues/284)).
+
+## Final state (v0.9.1)
+
+v0.9.1 has rc.1's code (0ada609); only documentation changed after it.
+
+- **Fixed in v0.9.1:** findings 30 to 33.
+- **Open, milestone *Later*:** 20 (#264), 23 (#265) and 29 (#268).
+- **Open, for a later patch release:** 36 (#281), 37 (#282) and 38 (#283), and the flaky CI tests (#275).
+- **Accepted:** 34 and 35.
+- **Lab:** the rc.1 lab test passed 13 of 13, with the bundled PostgreSQL at most 178 MiB of its own memory and no
+  OOM kill.
