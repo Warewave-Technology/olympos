@@ -1,0 +1,10 @@
+grafana: {enabled: false}
+alertmanager: {enabled: false}
+prometheus:
+  prometheusSpec:
+    retention: 6h
+    scrapeInterval: 30s
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    resources: {requests: {cpu: 100m, memory: 400Mi}, limits: {memory: 1200Mi}}

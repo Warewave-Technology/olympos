@@ -81,7 +81,7 @@ describe('empty states have no second action button', () => {
 
   it('Monitoring: one New scenario', async () => {
     await emptied([synthetic.scenarios], async () => {
-      await renderApp('/monitoring');
+      await renderApp('/monitoring?tab=synthetic');
       await screen.findByText('No scenarios yet', {}, T);
       once('New scenario');
     });

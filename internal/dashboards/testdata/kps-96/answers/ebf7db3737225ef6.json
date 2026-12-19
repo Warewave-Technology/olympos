@@ -1,0 +1,84 @@
+{
+ "status": "success",
+ "data": {
+  "resultType": "vector",
+  "result": [
+   {
+    "metric": {
+     "container": "node-exporter",
+     "device": "/dev/vdb1",
+     "endpoint": "http-metrics",
+     "fstype": "btrfs",
+     "instance": "192.168.117.6:9100",
+     "job": "node-exporter",
+     "mountpoint": "/etc/hostname",
+     "namespace": "monitoring",
+     "nodename": "metrics-goldens-control-plane",
+     "pod": "kube-prometheus-stack-prometheus-node-exporter-l2m66",
+     "service": "kube-prometheus-stack-prometheus-node-exporter"
+    },
+    "value": [
+     1797687060,
+     "5.485336964960266"
+    ]
+   },
+   {
+    "metric": {
+     "container": "node-exporter",
+     "device": "/dev/vdb1",
+     "endpoint": "http-metrics",
+     "fstype": "btrfs",
+     "instance": "192.168.117.6:9100",
+     "job": "node-exporter",
+     "mountpoint": "/etc/hosts",
+     "namespace": "monitoring",
+     "nodename": "metrics-goldens-control-plane",
+     "pod": "kube-prometheus-stack-prometheus-node-exporter-l2m66",
+     "service": "kube-prometheus-stack-prometheus-node-exporter"
+    },
+    "value": [
+     1797687060,
+     "5.485336964960266"
+    ]
+   },
+   {
+    "metric": {
+     "container": "node-exporter",
+     "device": "/dev/vdb1",
+     "endpoint": "http-metrics",
+     "fstype": "btrfs",
+     "instance": "192.168.117.6:9100",
+     "job": "node-exporter",
+     "mountpoint": "/etc/resolv.conf",
+     "namespace": "monitoring",
+     "nodename": "metrics-goldens-control-plane",
+     "pod": "kube-prometheus-stack-prometheus-node-exporter-l2m66",
+     "service": "kube-prometheus-stack-prometheus-node-exporter"
+    },
+    "value": [
+     1797687060,
+     "5.485336964960266"
+    ]
+   },
+   {
+    "metric": {
+     "container": "node-exporter",
+     "device": "/dev/vdb1",
+     "endpoint": "http-metrics",
+     "fstype": "btrfs",
+     "instance": "192.168.117.6:9100",
+     "job": "node-exporter",
+     "mountpoint": "/var",
+     "namespace": "monitoring",
+     "nodename": "metrics-goldens-control-plane",
+     "pod": "kube-prometheus-stack-prometheus-node-exporter-l2m66",
+     "service": "kube-prometheus-stack-prometheus-node-exporter"
+    },
+    "value": [
+     1797687060,
+     "5.485336964960266"
+    ]
+   }
+  ]
+ }
+}

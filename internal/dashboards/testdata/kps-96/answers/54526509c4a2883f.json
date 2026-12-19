@@ -1,0 +1,44 @@
+{
+ "status": "success",
+ "data": {
+  "resultType": "vector",
+  "result": [
+   {
+    "metric": {
+     "job": "kube-scheduler"
+    },
+    "value": [
+     1797687060,
+     "1"
+    ]
+   },
+   {
+    "metric": {
+     "job": "kube-etcd"
+    },
+    "value": [
+     1797687060,
+     "1"
+    ]
+   },
+   {
+    "metric": {
+     "job": "kube-proxy"
+    },
+    "value": [
+     1797687060,
+     "1"
+    ]
+   },
+   {
+    "metric": {
+     "job": "kube-controller-manager"
+    },
+    "value": [
+     1797687060,
+     "1"
+    ]
+   }
+  ]
+ }
+}

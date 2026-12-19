@@ -1,0 +1,168 @@
+{
+ "status": "success",
+ "data": {
+  "resultType": "vector",
+  "result": [
+   {
+    "metric": {
+     "namespace": "monitoring",
+     "owner_name": "prometheus-kube-prometheus-stack-prometheus"
+    },
+    "value": [
+     1797687060,
+     "0.0074175876768896535"
+    ]
+   },
+   {
+    "metric": {
+     "namespace": "ingress-nginx",
+     "owner_name": "ingress-nginx-controller-5f977b764c"
+    },
+    "value": [
+     1797687060,
+     "0.006988934208447633"
+    ]
+   },
+   {
+    "metric": {
+     "namespace": "kube-system",
+     "owner_name": "coredns-559f6c778d"
+    },
+    "value": [
+     1797687060,
+     "0.00671124599038864"
+    ]
+   },
+   {
+    "metric": {
+     "namespace": "kube-system",
+     "owner_name": "metrics-goldens-control-plane"
+    },
+    "value": [
+     1797687060,
+     "0.03671464636473499"
+    ]
+   },
+   {
+    "metric": {
+     "namespace": "kube-system",
+     "owner_name": "kindnet"
+    },
+    "value": [
+     1797687060,
+     "0.000948987111902537"
+    ]
+   },
+   {
+    "metric": {
+     "namespace": "monitoring",
+     "owner_name": "kube-prometheus-stack-operator-59f6984f56"
+    },
+    "value": [
+     1797687060,
+     "0.0023148776253232427"
+    ]
+   },
+   {
+    "metric": {
+     "namespace": "kube-system",
+     "owner_name": "kube-proxy"
+    },
+    "value": [
+     1797687060,
+     "0.0007300607465863945"
+    ]
+   },
+   {
+    "metric": {
+     "namespace": "monitoring",
+     "owner_name": "kube-prometheus-stack-kube-state-metrics-745895c47b"
+    },
+    "value": [
+     1797687060,
+     "0.0018262027121232834"
+    ]
+   },
+   {
+    "metric": {
+     "namespace": "local-path-storage",
+     "owner_name": "local-path-provisioner-75f7fc7dc5"
+    },
+    "value": [
+     1797687060,
+     "0.0006527711337388095"
+    ]
+   },
+   {
+    "metric": {
+     "namespace": "monitoring",
+     "owner_name": "kube-prometheus-stack-prometheus-node-exporter"
+    },
+    "value": [
+     1797687060,
+     "0.0006310194645695295"
+    ]
+   },
+   {
+    "metric": {
+     "namespace": "payments",
+     "owner_name": "api-6cbfb5b769"
+    },
+    "value": [
+     1797687060,
+     "0.0006781359995072583"
+    ]
+   },
+   {
+    "metric": {
+     "namespace": "search",
+     "owner_name": "store"
+    },
+    "value": [
+     1797687060,
+     "0"
+    ]
+   },
+   {
+    "metric": {
+     "namespace": "payments",
+     "owner_name": "traffic-8f8d9d74b"
+    },
+    "value": [
+     1797687060,
+     "0.024595746054750976"
+    ]
+   },
+   {
+    "metric": {
+     "namespace": "search",
+     "owner_name": "indexer-7c8bf57f99"
+    },
+    "value": [
+     1797687060,
+     "0.19998843578846026"
+    ]
+   },
+   {
+    "metric": {
+     "namespace": "payments",
+     "owner_name": "refund-worker-768ff44d55"
+    },
+    "value": [
+     1797687060,
+     "0"
+    ]
+   },
+   {
+    "metric": {
+     "namespace": "search",
+     "owner_name": "cache-filler-c779db8d6"
+    },
+    "value": [
+     1797687060,
+     "0"
+    ]
+   }
+  ]
+ }
+}

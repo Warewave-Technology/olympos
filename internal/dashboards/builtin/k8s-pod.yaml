@@ -1,0 +1,88 @@
+# Kubernetes · Pod
+# Checked against kube-prometheus-stack 96.8.2 (Prometheus v3.17.0, kube-state-metrics, node-exporter and
+# kubelet/cAdvisor of Kubernetes v1.37.0); recorded answers in internal/dashboards/testdata/kps-96.
+id: k8s-pod
+version: 1
+title: Pod
+group: kubernetes
+description: Per-container CPU, memory, throttling, restarts, network
+sources: kubelet/cAdvisor and kube-state-metrics from kube-prometheus-stack
+requires:
+  - any: [container_cpu_usage_seconds_total]
+  - any: [kube_pod_info]
+variables:
+  - name: namespace
+    label: Namespace
+    query: label_values(kube_pod_info, namespace)
+  - name: pod
+    label: Pod
+    query: label_values(kube_pod_info{namespace="$namespace"}, pod)
+panels:
+  - id: cpu
+    type: timeseries
+    title: CPU by container
+    span: 6
+    unit: cores
+    queries:
+      - expr: sum by (container) (rate(container_cpu_usage_seconds_total{namespace="$namespace", pod="$pod", container!=""}[5m]))
+        legend: "{{container}}"
+      - expr: sum by (container) (kube_pod_container_resource_limits{namespace="$namespace", pod="$pod", resource="cpu"})
+        legend: "{{container}} limit"
+    expects: [container_cpu_usage_seconds_total]
+  - id: memory
+    type: timeseries
+    title: Memory by container
+    span: 6
+    unit: bytes
+    queries:
+      - expr: sum by (container) (container_memory_working_set_bytes{namespace="$namespace", pod="$pod", container!=""})
+        legend: "{{container}}"
+      - expr: sum by (container) (kube_pod_container_resource_limits{namespace="$namespace", pod="$pod", resource="memory"})
+        legend: "{{container}} limit"
+    expects: [container_memory_working_set_bytes]
+  - id: throttling
+    type: timeseries
+    title: CPU throttling
+    subtitle: share of CFS periods throttled
+    span: 6
+    unit: percentunit
+    thresholds: [{value: 0.25, state: warn}]
+    queries:
+      - expr: sum by (container) (rate(container_cpu_cfs_throttled_periods_total{namespace="$namespace", pod="$pod", container!=""}[5m])) / sum by (container) (rate(container_cpu_cfs_periods_total{namespace="$namespace", pod="$pod", container!=""}[5m]))
+        legend: "{{container}}"
+    expects: [container_cpu_cfs_throttled_periods_total]
+    hint: only containers with a CPU limit are throttled
+  - id: restarts
+    type: timeseries
+    title: Restarts
+    subtitle: total per container
+    span: 6
+    unit: count
+    queries:
+      - expr: sum by (container) (kube_pod_container_status_restarts_total{namespace="$namespace", pod="$pod"})
+        legend: "{{container}}"
+    expects: [kube_pod_container_status_restarts_total]
+  - id: last-terminated
+    type: table
+    title: Last termination
+    span: 6
+    rowLabels: [container, reason]
+    columns:
+      - {label: Exit code, query: 1, unit: none}
+      - {label: Restarts, query: 0, unit: count}
+    limit: 20
+    queries:
+      - expr: max by (container, reason) (kube_pod_container_status_restarts_total{namespace="$namespace", pod="$pod"} * on (namespace, pod, container) group_left (reason) (kube_pod_container_status_last_terminated_reason{namespace="$namespace", pod="$pod"} == 1))
+      - expr: max by (container, reason) (kube_pod_container_status_last_terminated_exitcode{namespace="$namespace", pod="$pod"} * on (namespace, pod, container) group_left (reason) (kube_pod_container_status_last_terminated_reason{namespace="$namespace", pod="$pod"} == 1))
+    expects: [kube_pod_container_status_last_terminated_reason]
+  - id: network
+    type: timeseries
+    title: Network
+    span: 6
+    unit: Bps
+    queries:
+      - expr: sum(rate(container_network_receive_bytes_total{namespace="$namespace", pod="$pod"}[5m]))
+        legend: receive
+      - expr: sum(rate(container_network_transmit_bytes_total{namespace="$namespace", pod="$pod"}[5m]))
+        legend: transmit
+    expects: [container_network_receive_bytes_total]

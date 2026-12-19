@@ -25,6 +25,22 @@ func (s Sample) MarshalJSON() ([]byte, error) {
 	return []byte("[" + t + "," + strconv.FormatFloat(s.V, 'g', -1, 64) + "]"), nil
 }
 
+// UnmarshalJSON reads [t, v], v null for NaN.
+func (s *Sample) UnmarshalJSON(b []byte) error {
+	var raw [2]*float64
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return err
+	}
+	if raw[0] == nil {
+		return errors.New("a sample without its time")
+	}
+	s.T, s.V = *raw[0], math.NaN()
+	if raw[1] != nil {
+		s.V = *raw[1]
+	}
+	return nil
+}
+
 // Series is one series of a query's answer.
 type Series struct {
 	Labels map[string]string `json:"labels"`

@@ -153,6 +153,9 @@ const (
 	// the Queues sample tables, which the collector and the maintenance
 	// loop both do.
 	LockQueuesPartitions int64 = 0x4f4c59e2
+	// LockMetricsDataIn: the daily check of which metrics each cluster's
+	// Prometheus has, per dashboard (SPEC §23.5).
+	LockMetricsDataIn int64 = 0x4f4c5a00
 )
 
 // AllLocks lists every key (for the uniqueness test, which also checks that
@@ -160,7 +163,7 @@ const (
 var AllLocks = []int64{LockBackupScheduler, LockAuditScheduler, LockMaintenance, LockSASExpiry, LockBackupClaim, LockVaults, LockScanner, LockSelfBackup, LockRestores,
 	LockSyntheticScheduler, LockSyntheticAlerts, LockSyntheticMaintenance, LockRuntimeMaintenance, LockLocalUsers, LockReportsRollup,
 	LockReportsScheduler, LockRunnerAlerts, LockRunnerRecords, LockRestoreTests, LockQueuesCollector, LockQueuesMaintenance,
-	LockQueuesPartitions}
+	LockQueuesPartitions, LockMetricsDataIn}
 
 // RunLeader runs tick every interval while holding the advisory lock. Only
 // one replica holds it at a time; others retry each interval.

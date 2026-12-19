@@ -1,0 +1,28 @@
+{
+ "status": "success",
+ "data": {
+  "resultType": "vector",
+  "result": [
+   {
+    "metric": {
+     "namespace": "search",
+     "pod": "indexer-7c8bf57f99-9dwdb"
+    },
+    "value": [
+     1797687060,
+     "1"
+    ]
+   },
+   {
+    "metric": {
+     "namespace": "search",
+     "pod": "indexer-7c8bf57f99-7c955"
+    },
+    "value": [
+     1797687060,
+     "0.9850121993726036"
+    ]
+   }
+  ]
+ }
+}

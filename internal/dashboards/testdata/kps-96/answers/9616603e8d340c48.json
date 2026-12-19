@@ -1,0 +1,116 @@
+{
+ "status": "success",
+ "data": {
+  "resultType": "vector",
+  "result": [
+   {
+    "metric": {
+     "job": "apiserver"
+    },
+    "value": [
+     1797687060,
+     "1"
+    ]
+   },
+   {
+    "metric": {
+     "job": "kubelet"
+    },
+    "value": [
+     1797687060,
+     "3"
+    ]
+   },
+   {
+    "metric": {
+     "job": "kube-scheduler"
+    },
+    "value": [
+     1797687060,
+     "1"
+    ]
+   },
+   {
+    "metric": {
+     "job": "kube-etcd"
+    },
+    "value": [
+     1797687060,
+     "1"
+    ]
+   },
+   {
+    "metric": {
+     "job": "kube-proxy"
+    },
+    "value": [
+     1797687060,
+     "1"
+    ]
+   },
+   {
+    "metric": {
+     "job": "coredns"
+    },
+    "value": [
+     1797687060,
+     "2"
+    ]
+   },
+   {
+    "metric": {
+     "job": "kube-controller-manager"
+    },
+    "value": [
+     1797687060,
+     "1"
+    ]
+   },
+   {
+    "metric": {
+     "job": "kube-prometheus-stack-operator"
+    },
+    "value": [
+     1797687060,
+     "1"
+    ]
+   },
+   {
+    "metric": {
+     "job": "kube-state-metrics"
+    },
+    "value": [
+     1797687060,
+     "1"
+    ]
+   },
+   {
+    "metric": {
+     "job": "kube-prometheus-stack-prometheus"
+    },
+    "value": [
+     1797687060,
+     "2"
+    ]
+   },
+   {
+    "metric": {
+     "job": "ingress-nginx-controller-metrics"
+    },
+    "value": [
+     1797687060,
+     "1"
+    ]
+   },
+   {
+    "metric": {
+     "job": "node-exporter"
+    },
+    "value": [
+     1797687060,
+     "1"
+    ]
+   }
+  ]
+ }
+}

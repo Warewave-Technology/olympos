@@ -1,0 +1,26 @@
+{
+ "status": "success",
+ "data": {
+  "resultType": "vector",
+  "result": [
+   {
+    "metric": {
+     "namespace": "payments"
+    },
+    "value": [
+     1797687060,
+     "0.4"
+    ]
+   },
+   {
+    "metric": {
+     "namespace": "search"
+    },
+    "value": [
+     1797687060,
+     "0.2"
+    ]
+   }
+  ]
+ }
+}

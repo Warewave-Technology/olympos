@@ -1,0 +1,44 @@
+{
+ "status": "success",
+ "data": {
+  "resultType": "vector",
+  "result": [
+   {
+    "metric": {
+     "exported_namespace": "payments",
+     "ingress": "api",
+     "status": "200"
+    },
+    "value": [
+     1797687060,
+     "7.674074074074074"
+    ]
+   },
+   {
+    "metric": {
+     "exported_namespace": "payments",
+     "ingress": "api",
+     "status": "404"
+    },
+    "value": [
+     1797687060,
+     "1.9185185185185185"
+    ]
+   },
+   {
+    "metric": {
+     "exported_namespace": "payments",
+     "ingress": "legacy",
+     "status": "503"
+    },
+    "value": [
+     1797687060,
+     "1.9185185185185185"
+    ]
+   }
+  ]
+ },
+ "infos": [
+  "PromQL info: metric might not be a counter, name does not end in _total/_sum/_count/_bucket: \"nginx_ingress_controller_requests\" (1:52)"
+ ]
+}

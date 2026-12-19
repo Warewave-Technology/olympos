@@ -501,7 +501,7 @@ function Editor({ initial, testCluster }: { initial: Draft; testCluster?: string
       Cancel
     </Link>
   ) : (
-    <Link to="/monitoring" className="btn">
+    <Link to="/monitoring" search={{ tab: 'synthetic' }} className="btn">
       Cancel
     </Link>
   );

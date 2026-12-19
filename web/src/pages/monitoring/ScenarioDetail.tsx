@@ -174,7 +174,7 @@ function Crumbs({ name }: { name: string }) {
 export function CrumbLinks({ name, scenarioId, tail }: { name: string; scenarioId?: string; tail?: string }) {
   return (
     <nav aria-label="Breadcrumb" className="crumbs-nav">
-      <Link to="/monitoring">Monitoring</Link> / <Link to="/monitoring">Synthetic</Link> /{' '}
+      <Link to="/monitoring">Monitoring</Link> / <Link to="/monitoring" search={{ tab: 'synthetic' }}>Synthetic</Link> /{' '}
       {scenarioId ? (
         <Link to="/monitoring" search={{ scenario: scenarioId }}>
           {name}
@@ -242,7 +242,7 @@ function DeleteDialog({ s, onClose }: { s: Scenario; onClose: () => void }) {
       qc.removeQueries({ queryKey: scenarioKey(s.id) });
       void qc.invalidateQueries({ queryKey: ['synthetic'] });
       toast(`Deleted ${s.name}.`);
-      void navigate({ to: '/monitoring' });
+      void navigate({ to: '/monitoring', search: { tab: 'synthetic' } });
     },
   });
   return (

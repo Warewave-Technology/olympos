@@ -1,0 +1,103 @@
+{
+ "conditions": {
+  "status": "no_data",
+  "from": "2026-12-19T07:31:00Z",
+  "to": "2026-12-19T13:31:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "kube_node_status_condition"
+  ],
+  "queries": [
+   "max by (node, condition) (kube_node_status_condition{condition!=\"Ready\", status=\"true\", node=~\".*\"})"
+  ]
+ },
+ "cpu": {
+  "status": "no_data",
+  "step_seconds": 20,
+  "from": "2026-12-19T07:31:00Z",
+  "to": "2026-12-19T13:31:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "node_cpu_seconds_total",
+   "node_uname_info"
+  ],
+  "queries": [
+   "(1 - avg by (instance) (rate(node_cpu_seconds_total{mode=\"idle\"}[5m]))) * on (instance) group_left (nodename) node_uname_info{nodename=~\".*\"}"
+  ]
+ },
+ "disk-io": {
+  "status": "no_data",
+  "step_seconds": 20,
+  "from": "2026-12-19T07:31:00Z",
+  "to": "2026-12-19T13:31:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "node_disk_io_time_seconds_total"
+  ],
+  "queries": [
+   "max by (instance) (rate(node_disk_io_time_seconds_total[5m])) * on (instance) group_left (nodename) node_uname_info{nodename=~\".*\"}"
+  ]
+ },
+ "filesystem": {
+  "status": "no_data",
+  "from": "2026-12-19T07:31:00Z",
+  "to": "2026-12-19T13:31:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "node_filesystem_avail_bytes",
+   "node_filesystem_size_bytes"
+  ],
+  "queries": [
+   "(1 - node_filesystem_avail_bytes{fstype!~\"tmpfs|overlay|squashfs|nsfs\"} / node_filesystem_size_bytes{fstype!~\"tmpfs|overlay|squashfs|nsfs\"}) * on (instance) group_left (nodename) node_uname_info{nodename=~\".*\"}",
+   "(node_filesystem_avail_bytes{fstype!~\"tmpfs|overlay|squashfs|nsfs\"} / clamp_min(-deriv(node_filesystem_avail_bytes{fstype!~\"tmpfs|overlay|squashfs|nsfs\"}[6h]), 1e-9) / 86400 and deriv(node_filesystem_avail_bytes{fstype!~\"tmpfs|overlay|squashfs|nsfs\"}[6h]) \u003c 0) * on (instance) group_left (nodename) node_uname_info{nodename=~\".*\"}"
+  ]
+ },
+ "load": {
+  "status": "no_data",
+  "step_seconds": 20,
+  "from": "2026-12-19T07:31:00Z",
+  "to": "2026-12-19T13:31:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "node_load5"
+  ],
+  "queries": [
+   "(node_load5 / on (instance) count by (instance) (node_cpu_seconds_total{mode=\"idle\"})) * on (instance) group_left (nodename) node_uname_info{nodename=~\".*\"}"
+  ]
+ },
+ "memory": {
+  "status": "no_data",
+  "step_seconds": 20,
+  "from": "2026-12-19T07:31:00Z",
+  "to": "2026-12-19T13:31:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "node_memory_MemAvailable_bytes",
+   "node_memory_MemTotal_bytes"
+  ],
+  "queries": [
+   "(1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) * on (instance) group_left (nodename) node_uname_info{nodename=~\".*\"}"
+  ]
+ },
+ "network": {
+  "status": "no_data",
+  "step_seconds": 20,
+  "from": "2026-12-19T07:31:00Z",
+  "to": "2026-12-19T13:31:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "node_network_receive_bytes_total"
+  ],
+  "queries": [
+   "sum by (instance) (rate(node_network_receive_bytes_total{device!=\"lo\"}[5m])) * on (instance) group_left (nodename) node_uname_info{nodename=~\".*\"}",
+   "sum by (instance) (rate(node_network_transmit_bytes_total{device!=\"lo\"}[5m])) * on (instance) group_left (nodename) node_uname_info{nodename=~\".*\"}"
+  ]
+ }
+}
