@@ -2795,10 +2795,14 @@ paths:
         (Queues, Backups, Synthetic, Runtime; Clouds when it ships), each source filtered by the caller's scope.
       responses:
         "200": {description: Firing now, content: {application/json: {schema: {$ref: "#/components/schemas/FiringList"}}}}
-
-# Planned operations (SPEC §22, Clouds, v0.10): each moves into `paths` when its route lands
-# (TestOpenAPIListsEveryRoute fails on an operation in `paths` with no route). C1 below; C2 and C3 add theirs.
-x-planned-paths:
+  /clouds/status:
+    get:
+      tags: [clouds]
+      summary: "Whether a cloud is connected (v0.10, SPEC §22.1): the navigation shows Clouds only then. Read on some scope."
+      responses:
+        "200":
+          description: Status
+          content: {application/json: {schema: {type: object, properties: {azure: {type: object, properties: {connected: {type: boolean}}}}}}}
   /clouds/azure/subscriptions:
     get:
       tags: [clouds]
@@ -2915,8 +2919,10 @@ x-planned-paths:
         "403": {description: Not an admin with scope all}
         "422": {description: Out of bounds, content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
 
-  # Metrics (SPEC §23, v0.11): M6 displays. Each moves into `paths` when its route lands (M1's instances, M2's
-  # dashboards, Metrics home and alerts, M4's Explore and M5's Firing now are in `paths`).
+# Planned operations (SPEC §23, Metrics, v0.11): each moves into `paths` when its route lands
+# (TestOpenAPIListsEveryRoute fails on an operation in `paths` with no route).
+x-planned-paths:
+  # M6 displays.
   /metrics/displays:
     get:
       tags: [metrics]
@@ -4071,7 +4077,8 @@ components:
         gone: {type: boolean, description: No longer listed for the identity; data deleted after 90 days}
         roles: {$ref: "#/components/schemas/CloudRoles"}
         write_roles: {type: array, items: {$ref: "#/components/schemas/CloudWriteRole"}}
-        status: {type: string, description: "OK, Reader only, No Security Reader, No Cost Management Reader, No Reader, Not monitored"}
+        roles_error: {type: string, description: Why the role assignments could not be read (the last matrix stays)}
+        status: {type: string, description: "OK, Reader only, No Security Reader, No Cost Management Reader, No Reader, Not monitored, No longer listed"}
     CloudConnection:
       type: object
       properties:
@@ -4137,31 +4144,37 @@ components:
         items: {type: array, items: {$ref: "#/components/schemas/CloudSubscriptionRow"}}
     CloudAKS:
       type: object
+      description: An AKS cluster and the positive list of its properties (SPEC §22.5)
       properties:
         resource_id: {type: string}
         name: {type: string}
         resource_group: {type: string}
         location: {type: string}
         version: {type: string}
-        past_end_of_support: {type: boolean}
-        node_pools: {type: integer}
+        past_end_of_support: {type: boolean, description: Absent when the location's supported versions could not be read}
+        support_plan: {type: string}
+        node_resource_group: {type: string}
+        pools: {type: array, maxItems: 100, items: {type: object, properties: {name: {type: string}, count: {type: integer}, mode: {type: string}, vm_size: {type: string}, os_type: {type: string}, version: {type: string}}}}
         nodes: {type: integer}
-        private_api_server: {type: boolean}
-        authorized_ip_ranges: {type: integer}
+        private_cluster: {type: boolean}
+        public_network_access: {type: string}
+        authorized_ip_ranges: {type: integer, description: How many; the ranges are not stored}
+        rbac: {type: boolean}
         azure_rbac: {type: boolean}
         local_accounts: {type: boolean}
         network_policy: {type: string}
+        network_plugin: {type: string}
         upgrade_channel: {type: string}
-        olympos_cluster: {type: object, description: "Set when an enrolled cluster's nodes are in its node resource group; name and id only when the caller reads that cluster", properties: {id: {type: string, format: uuid}, name: {type: string}}}
         in_olympos: {type: boolean}
+        olympos_cluster: {type: object, description: "The enrolled cluster whose nodes are in its node resource group; only when the caller reads that cluster", properties: {id: {type: string, format: uuid}, name: {type: string}}}
     CloudSubscription:
       allOf:
         - {$ref: "#/components/schemas/CloudSubscriptionRow"}
         - type: object
           properties:
             state: {type: string}
-            locations: {type: array, items: {type: object, properties: {location: {type: string}, resources: {type: integer}}}}
-            types: {type: array, items: {type: object, properties: {type: {type: string}, resources: {type: integer}}}}
+            locations: {type: array, maxItems: 50, items: {type: object, properties: {key: {type: string, description: A location}, resources: {type: integer}}}}
+            types: {type: array, maxItems: 50, items: {type: object, properties: {key: {type: string, description: An ARM type}, resources: {type: integer}}}}
             aks: {type: array, items: {$ref: "#/components/schemas/CloudAKS"}}
             runs: {type: array, maxItems: 10, items: {$ref: "#/components/schemas/CloudInventoryRun"}}
     CloudInventoryRun:
@@ -4169,7 +4182,7 @@ components:
       properties:
         started_at: {type: string, format: date-time}
         finished_at: {type: string, format: date-time}
-        status: {type: string, enum: [ok, partial, failed]}
+        status: {type: string, enum: [running, ok, partial, failed]}
         error: {type: string}
         resources: {type: integer}
         added: {type: integer}

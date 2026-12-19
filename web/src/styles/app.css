@@ -5121,3 +5121,41 @@ fieldset.opts.report-types {
     grid-template-columns: 1fr;
   }
 }
+
+/* ------------------------------------------------------------ clouds (v0.10) */
+.stats.three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+@media (max-width: 760px) {
+  .stats.three {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.top-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+}
+.top-list li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+.top-list .mono {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.tag-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.tag-chips .chip {
+  font-size: 11.5px;
+  max-width: 260px;
+  overflow-wrap: anywhere;
+}

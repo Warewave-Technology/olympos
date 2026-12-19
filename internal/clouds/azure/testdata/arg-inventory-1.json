@@ -1,0 +1,18 @@
+{"totalRecords":4,"count":3,"resultTruncated":"false","$skipToken":"cGFnZS0y","facets":[],"data":[
+ {"id":"/subscriptions/8f21a3d4-0000-4c1e-9a02-00000000c04a/resourceGroups/rg-aks-prod/providers/Microsoft.ContainerService/managedClusters/aks-prod-neu-01","name":"aks-prod-neu-01","type":"microsoft.containerservice/managedclusters","location":"northeurope","resourceGroup":"rg-aks-prod","kind":"","sku":"Base","tags":{"env":"prod"},
+  "props":{"provisioningState":"Succeeded","powerState":{"code":"Running"},"kubernetesVersion":"1.31","currentKubernetesVersion":"1.31.4","dnsPrefix":"aks-prod","fqdn":"aks-prod-abc.hcp.northeurope.azmk8s.io","nodeResourceGroup":"MC_rg-aks-prod_aks-prod-neu-01_northeurope","enableRBAC":true,"supportPlan":"KubernetesOfficial","disableLocalAccounts":true,"publicNetworkAccess":"Enabled",
+   "apiServerAccessProfile":{"enablePrivateCluster":true},
+   "aadProfile":{"managed":true,"enableAzureRBAC":true,"tenantID":"11111111-2222-4333-8444-555555555555"},
+   "networkProfile":{"networkPlugin":"azure","networkPolicy":"cilium","serviceCidr":"10.0.0.0/16"},
+   "autoUpgradeProfile":{"upgradeChannel":"patch","nodeOSUpgradeChannel":"NodeImage"},
+   "agentPoolProfiles":[{"name":"system","count":3,"vmSize":"Standard_D4s_v5","osType":"Linux","mode":"System","orchestratorVersion":"1.31","currentOrchestratorVersion":"1.31.4"},{"name":"apps","count":8,"vmSize":"Standard_D8s_v5","osType":"Linux","mode":"User","orchestratorVersion":"1.31","currentOrchestratorVersion":"1.31.4"},{"name":"win","count":3,"vmSize":"Standard_D4s_v5","osType":"Windows","mode":"User","currentOrchestratorVersion":"1.31.4"}],
+   "servicePrincipalProfile":{"clientId":"CANARY-sp-client-id"},
+   "identityProfile":{"kubeletidentity":{"clientId":"CANARY-kubelet-client","objectId":"CANARY-kubelet-object","resourceId":"/subscriptions/x/resourcegroups/y/providers/Microsoft.ManagedIdentity/userAssignedIdentities/CANARY"}},
+   "windowsProfile":{"adminUsername":"CANARY-azureuser","enableCSIProxy":true},
+   "linuxProfile":{"adminUsername":"CANARY-linux","ssh":{"publicKeys":[{"keyData":"ssh-rsa CANARY-key"}]}},
+   "addonProfiles":{"omsagent":{"enabled":true,"config":{"logAnalyticsWorkspaceResourceID":"/subscriptions/x/CANARY-workspace"}}}}},
+ {"id":"/subscriptions/8f21a3d4-0000-4c1e-9a02-00000000c04a/resourceGroups/rg-batch/providers/Microsoft.ContainerService/managedClusters/aks-batch-neu","name":"aks-batch-neu","type":"microsoft.containerservice/managedclusters","location":"northeurope","resourceGroup":"rg-batch","kind":"","sku":"Base","tags":null,
+  "props":{"kubernetesVersion":"1.29.9","currentKubernetesVersion":"1.29.9","nodeResourceGroup":"MC_rg-batch_aks-batch-neu_northeurope","enableRBAC":true,"disableLocalAccounts":false,"apiServerAccessProfile":{"enablePrivateCluster":false},"networkProfile":{"networkPlugin":"kubenet"},"autoUpgradeProfile":{"upgradeChannel":"none"},
+   "agentPoolProfiles":[{"name":"nodepool1","count":4,"vmSize":"Standard_D4s_v5","osType":"Linux","mode":"System"},{"name":"spot","count":2,"vmSize":"Standard_D8s_v5","osType":"Linux","mode":"User"}]}},
+ {"id":"/subscriptions/8f21a3d4-0000-4c1e-9a02-00000000c04a/resourceGroups/rg-data/providers/Microsoft.Storage/storageAccounts/stbatchexportneu","name":"stbatchexportneu","type":"microsoft.storage/storageaccounts","location":"northeurope","resourceGroup":"rg-data","kind":"StorageV2","sku":"Standard_GRS","tags":{"owner":"data-team"},"props":null}
+]}
