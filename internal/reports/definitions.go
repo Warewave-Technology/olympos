@@ -72,11 +72,11 @@ func (in DefinitionInput) check(forSave bool) (*checked, map[string]string) {
 		errs["name"] = msg
 	}
 	switch {
-	case c.Type == Executive || c.Type == Backups || c.Type == Security:
+	case c.Type == Executive || c.Type == Backups || c.Type == Security || c.Type == Cloud:
 	case later[c.Type]:
 		errs["type"] = "this report type comes in a later release"
 	default:
-		errs["type"] = "executive, backups or security"
+		errs["type"] = "executive, backups, security or cloud"
 	}
 	sc, err := authz.ParseScope(c.ScopeSelector)
 	if err != nil {
@@ -226,6 +226,10 @@ func checkThresholds(raw json.RawMessage) (Thresholds, []byte, map[string]string
 	between("cve_mttr_act_days", t.CVEMTTRActDays, 3650, "days")
 	between("runtime_tta_watch_hours", t.RuntimeTTAWatchHours, 8760, "hours")
 	between("runtime_tta_act_hours", t.RuntimeTTAActHours, 8760, "hours")
+	// A forecast can run far over its budget: up to ten times it.
+	between("cloud_forecast_watch_pct", t.CloudForecastWatchPct, 1000, "percent of the budget")
+	between("cloud_forecast_act_pct", t.CloudForecastActPct, 1000, "percent of the budget")
+	count("cloud_exposed_prod_watch", t.CloudExposedProdWatch)
 	// Act is the worse state: it must not be reached before Watch.
 	if _, bad := errs["thresholds.backup_success_act"]; !bad && t.BackupSuccessAct > t.BackupSuccessWatch {
 		errs["thresholds.backup_success_act"] = "at most the Watch value: Act is below Watch"
@@ -235,6 +239,9 @@ func checkThresholds(raw json.RawMessage) (Thresholds, []byte, map[string]string
 	}
 	if _, bad := errs["thresholds.runtime_tta_act_hours"]; !bad && t.RuntimeTTAActHours < t.RuntimeTTAWatchHours {
 		errs["thresholds.runtime_tta_act_hours"] = "at least the Watch value: Act is above Watch"
+	}
+	if _, bad := errs["thresholds.cloud_forecast_act_pct"]; !bad && t.CloudForecastActPct < t.CloudForecastWatchPct {
+		errs["thresholds.cloud_forecast_act_pct"] = "at least the Watch value: Act is above Watch"
 	}
 	stored, err := storedThresholds(t)
 	if err != nil {

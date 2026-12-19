@@ -48,22 +48,27 @@ const (
 	AreaRuntime        = "Runtime"
 	AreaPlatform       = "Platform"
 	AreaAvailability   = "Availability"
+	AreaCloud          = "Cloud"
 )
 
 // ruleAreas is the order of the Top actions [decided, 2026-11-30]: data
-// loss and integrity first, Runtime right after Security.
-var ruleAreas = []string{AreaChange, AreaRecoverability, AreaBackups, AreaSecurity, AreaRuntime, AreaPlatform, AreaAvailability}
+// loss and integrity first, Runtime right after Security; Cloud (template
+// 5) last.
+var ruleAreas = []string{AreaChange, AreaRecoverability, AreaBackups, AreaSecurity, AreaRuntime, AreaPlatform, AreaAvailability, AreaCloud}
 
 // displayAreas is the order of the status-by-area table (spec §2).
-var displayAreas = []string{AreaBackups, AreaRecoverability, AreaAvailability, AreaSecurity, AreaRuntime, AreaPlatform, AreaChange}
+var displayAreas = []string{AreaBackups, AreaRecoverability, AreaAvailability, AreaSecurity, AreaRuntime, AreaPlatform, AreaChange, AreaCloud}
 
-// typeAreas are the areas each report type has.
+// typeAreas are the areas each report type has. The executive summary has
+// Cloud only when a cloud subscription is in its scope (Facts.Cloud).
 func typeAreas(t Type) []string {
 	switch t {
 	case Backups:
 		return []string{AreaBackups, AreaRecoverability}
 	case Security:
 		return []string{AreaSecurity, AreaRuntime, AreaChange}
+	case Cloud:
+		return []string{AreaCloud}
 	}
 	return displayAreas
 }
@@ -116,6 +121,9 @@ func Summarize(s *Snapshot) Summary {
 	out := Summary{Areas: []AreaSummary{}, Lead: []Segment{}, Actions: []Action{}}
 	status := map[string]Status{}
 	for _, a := range typeAreas(s.Report.Type) {
+		if a == AreaCloud && s.Report.Type == Executive && s.Current.Cloud == nil {
+			continue
+		}
 		as := area(s, a)
 		status[a] = as.Status
 		out.Areas = append(out.Areas, as)
@@ -407,6 +415,8 @@ func area(s *Snapshot, name string) AreaSummary {
 			a.Trend = ""
 		}
 		a.Text += partial(cf.Coverage)
+	case AreaCloud:
+		cloudArea(s, prev, &a)
 	}
 	if a.Status == OnTrack || a.Status == NoData {
 		a.Headline = ""

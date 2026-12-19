@@ -45,6 +45,18 @@ export function useCloudSubscriptions() {
   return useQuery({ queryKey: cloudSubscriptionsKey, queryFn: ({ signal }) => api.get<CloudSubscriptionList>('/clouds/azure/subscriptions', undefined, signal) });
 }
 
+/**
+ * The labels a scope selector is matched against for a subscription, as the server's authz.SubscriptionLabels: its ID
+ * (lower case) and env from its env tag (the tag name without case), when set.
+ */
+export function subscriptionLabels(s: Pick<CloudSubscriptionRow, 'subscription_id' | 'tags'>): Record<string, string> {
+  const labels: Record<string, string> = { 'olympos.io/subscription': s.subscription_id.toLowerCase() };
+  const tags = s.tags ?? {};
+  const env = tags.env?.trim() ? tags.env : Object.entries(tags).find(([k, v]) => k.toLowerCase() === 'env' && v.trim())?.[1];
+  if (env) labels.env = env;
+  return labels;
+}
+
 /** "8f21…c04a": the first and last four characters of a subscription ID. */
 export function shortSubscription(id: string): string {
   return shortId(id, 4, 4);
