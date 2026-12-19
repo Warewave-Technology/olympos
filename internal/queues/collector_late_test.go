@@ -3,6 +3,7 @@ package queues_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -170,9 +171,11 @@ func TestTickStartsTheLongestDueFirst(t *testing.T) {
 		}
 	}
 	// The clusters left waiting in the first round were a whole interval
-	// late in the second: logged, once each.
-	if n := strings.Count(logs.String(), "queue collection: late"); n != queues.MaxCollections {
-		t.Errorf("%d late clusters logged, want %d:\n%s", n, queues.MaxCollections, logs.String())
+	// late in the second: logged in one line, not one per cluster
+	// (docs/security-review-v0.9.md finding 38).
+	if n := strings.Count(logs.String(), "queue collection: behind"); n != 1 ||
+		!strings.Contains(logs.String(), fmt.Sprintf("clusters_waiting=%d ", queues.MaxCollections)) {
+		t.Errorf("%d lines logged, want one for %d clusters:\n%s", n, queues.MaxCollections, logs.String())
 	}
 }
 
