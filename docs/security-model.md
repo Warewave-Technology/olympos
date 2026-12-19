@@ -1360,6 +1360,12 @@ alerts are ordinary outbox events.
 - **Monitor tunnels cost the agent's tunnel budget:** 2 of its 16, held up to the tunnel's idle timeout of 5 min
   by a server that keeps them open. A closed monitor tunnel is counted by the gateway until the agent's end of it
   has gone (the collector retries a refusal for a few seconds): a delay, not a leak.
+- **A pod that accepts and never answers** holds a tunnel until its request times out. The server reads a pod
+  whose last first read did so on a lane of its Kubernetes cluster: those pods hold at most one of its two
+  tunnels at once, have 5 s for their first answer instead of 12 s, and wait at most 10 s for the lane before
+  they are left unread that time. So one such workload, or many, cannot keep the other NATS workloads of the
+  Kubernetes cluster from being read ([#285](https://github.com/Warewave-Technology/olympos/issues/285)). This
+  orders the server's own reads only: what the agent allows and counts is unchanged.
 - **A pod that invents names** writes up to the limits every collection, names included: a pod that answers new
   stream and consumer names each time adds that many name rows, kept until the hourly retention forgets them.
 

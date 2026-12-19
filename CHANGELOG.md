@@ -6,6 +6,31 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- Queues: a cluster whose collections take close to their 90 s timeout no longer shows *late* while one runs
+  ([#281](https://github.com/Warewave-Technology/olympos/issues/281), finding 36 of
+  [docs/security-review-v0.9.md](docs/security-review-v0.9.md)). *Late* was counted from the start of the last
+  stored attempt, which is written only when a collection ends: with collections of 85 s at the 30 s interval, a
+  cluster showed *late* for part of every cycle, and its real health was hidden. The collector now writes when each
+  collection starts, and *late* counts from the latest start. `TestNotLateWhileACollectionRuns` covers four cycles
+  of 88 s collections.
+- Queues: the collector's log says it is behind in one line at most once a minute, with the number of clusters
+  waiting for a collection slot and the longest wait (finding 38). It logged `queue collection: late` once per
+  cluster and cycle, 178 lines in 4 minutes for 64 clusters, and earlier than the API's *late*, so the line is now
+  `queue collection: behind`.
+- Queues: a NATS workload whose monitoring port accepts and never answers no longer makes the other NATS
+  workloads of its Kubernetes cluster late ([#285](https://github.com/Warewave-Technology/olympos/issues/285),
+  found by the v0.9.1-rc.1 lab test). They share the agent's two monitor tunnels, and each such pod held one for
+  12 s at every collection. A pod whose first read did not answer is now read on a lane: those pods hold at most
+  one of the two tunnels at once, have 5 s for their first answer, and wait at most 10 s for the lane, so the
+  other workloads always have a tunnel. `TestStalledWorkloadDoesNotDelayTheOthers`: a healthy workload read while
+  three stalled ones were took 0.2 s, where it waited 6 s before. The agent's limits and allowlist are unchanged.
+
+### Upgrade notes
+- Migration 00053 runs at start-up and adds `queue_clusters.collection_started_at`.
+- The collector's log line `queue collection: late` is now `queue collection: behind`, one line for all the clusters
+  that wait, with `clusters_waiting` and `longest_wait`.
+
 ## [0.9.1] - 2026-12-19
 
 The four findings that the sixth check of v0.9.0's fixes left for v0.9.1: a stream's page could cost more memory
