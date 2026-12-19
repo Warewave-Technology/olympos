@@ -1,0 +1,46 @@
+{
+ "id": "/subscriptions/8f21a3d4-0000-4c1e-9a02-00000000c04a/providers/Microsoft.CostManagement/query/q1",
+ "name": "q1",
+ "type": "Microsoft.CostManagement/query",
+ "properties": {
+  "nextLink": null,
+  "columns": [
+   {
+    "name": "Cost",
+    "type": "Number"
+   },
+   {
+    "name": "UsageDate",
+    "type": "Number"
+   },
+   {
+    "name": "CostStatus",
+    "type": "String"
+   },
+   {
+    "name": "Currency",
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    55.0,
+    20261220,
+    "Forecast",
+    "EUR"
+   ],
+   [
+    56.0,
+    20261221,
+    "Forecast",
+    "EUR"
+   ],
+   [
+    60.0,
+    20261231,
+    "Forecast",
+    "EUR"
+   ]
+  ]
+ }
+}

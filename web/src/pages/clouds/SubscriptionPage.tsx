@@ -1,7 +1,7 @@
 // An Azure subscription (docs/design/clouds-subscription.html, SPEC §22.7): the header, the Overview tab (posture
 // cards, AKS clusters matched to Olympos, exposed resources, Defender plans, resources by type and region, recent
-// inventory runs), the Security and Changes tabs (C2) and the Inventory tab, filtered, sorted and paged on the server.
-// Cost comes with C3. Every Azure string is plain text.
+// inventory runs, the month's cost), the Security and Changes tabs (C2), the Cost tab (C3) and the Inventory tab,
+// filtered, sorted and paged on the server. Every Azure string is plain text.
 import { Link } from '@tanstack/react-router';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { api } from '../../api/client';
@@ -11,11 +11,14 @@ import { ago, between, date, duration, plural, relDateTime } from '../../lib/for
 import { cloudSubscriptionRoute, type CloudSubscriptionTab } from '../../router';
 import {
   ArmType,
+  budgetPct,
   CloudAttentionBadges,
   CloudEnvBadge,
   cloudFindingsKey,
   cloudSubscriptionKey,
   cloudSubscriptionRefreshKeys,
+  costMoney,
+  costShortReason,
   noScoreReason,
   PostureSourceNotes,
   secureScorePct,
@@ -32,6 +35,7 @@ import { Select } from '../../ui/Select';
 import { useSetSearch, useTableUrlState } from '../../ui/tableState';
 import { UrlFilterInput } from '../vaults/KeysTable';
 import { ChangesTab } from './ChangesTab';
+import { CostTab } from './CostTab';
 import { SecurityTab } from './SecurityTab';
 
 export function useCloudSubscription(id: string) {
@@ -102,7 +106,17 @@ export function CloudSubscriptionPage() {
               {s!.last_inventory_error && <span className="muted small">{s!.last_inventory_error}</span>}
             </div>
           )}
-          {tab === 'overview' ? <OverviewTab s={s!} /> : tab === 'security' ? <SecurityTab s={s!} /> : tab === 'changes' ? <ChangesTab s={s!} /> : <InventoryTab s={s!} />}
+          {tab === 'overview' ? (
+            <OverviewTab s={s!} />
+          ) : tab === 'security' ? (
+            <SecurityTab s={s!} />
+          ) : tab === 'cost' ? (
+            <CostTab s={s!} />
+          ) : tab === 'changes' ? (
+            <ChangesTab s={s!} />
+          ) : (
+            <InventoryTab s={s!} />
+          )}
         </>
       )}
     </>
@@ -113,6 +127,7 @@ function SubscriptionTabs({ id, active, resources }: { id: string; active: Cloud
   const tabs: { id: CloudSubscriptionTab; label: string }[] = [
     { id: 'overview', label: 'Overview' },
     { id: 'security', label: 'Security' },
+    { id: 'cost', label: 'Cost' },
     { id: 'inventory', label: `Inventory · ${resources.toLocaleString('en-US')}` },
     { id: 'changes', label: 'Changes' },
   ];
@@ -166,14 +181,42 @@ const PLAN_LABEL: Record<string, string> = {
   AI: 'AI services',
 };
 
-/** The posture cards (C2): secure score, open findings, exposed resources and risky changes in 7 days. */
+/** The month's cost (C3): month to date, the forecast and the forecast's part of the budget; or why there is none. */
+function CostStat({ s }: { s: CloudSubscription }) {
+  const c = s.cost;
+  const none = costShortReason(c);
+  const pct = c && !none ? budgetPct(c.forecast ?? c.mtd, c.budget?.amount) : undefined;
+  return (
+    <div className="card stat" role="group" aria-label="Cost this month">
+      <div className="k">Cost MTD</div>
+      <div className="v">{none ? '—' : costMoney(c!.mtd, c!.currency)}</div>
+      <div className="d inline-sm wrap-gap">
+        {none ? (
+          <span>{none}</span>
+        ) : (
+          <span>
+            {c!.forecast !== undefined ? `forecast ${costMoney(c!.forecast, c!.currency)}` : 'no forecast'} · {pct !== undefined ? <span className={pct >= 100 ? 'crit-text' : pct >= 80 ? 'warn-text' : undefined} title={`The forecast is ${pct} % of the ${c!.budget!.source === 'azure' ? 'Azure' : 'Olympos'} budget`}>
+                budget {pct} %
+              </span> : 'no budget'}
+          </span>
+        )}
+        <Link to="/clouds/azure/$subscriptionId" params={{ subscriptionId: s.subscription_id }} search={{ tab: 'cost' }}>
+          view
+        </Link>
+      </div>
+    </div>
+  );
+}
+
+/** The posture cards (C2): secure score, open findings, exposed resources and risky changes in 7 days; and the
+ * month's cost (C3). */
 function PostureStats({ s }: { s: CloudSubscription }) {
   const now = useNow(60_000);
   const pct = secureScorePct(s);
   const open = s.findings.high + s.findings.medium + s.findings.low;
   const ran = !!s.posture_at;
   return (
-    <section className="stats four" aria-label="Posture">
+    <section className="stats" aria-label="Posture">
       <div className="card stat">
         <div className="k">Secure score</div>
         <div className="v">{pct !== undefined ? `${pct} %` : '—'}</div>
@@ -200,6 +243,7 @@ function PostureStats({ s }: { s: CloudSubscription }) {
         <div className={`v${s.exposed ? ' crit' : ''}`}>{ran ? s.exposed : '—'}</div>
         <div className="d">{s.posture_at ? `reachable from the internet · posture ${ago(s.posture_at, now)}` : 'after the first posture run'}</div>
       </div>
+      <CostStat s={s} />
       <div className="card stat">
         <div className="k">Risky changes · 7 d</div>
         <div className={`v${s.risky_changes_7d ? ' warn' : ''}`}>{s.changes_at ? s.risky_changes_7d : '—'}</div>

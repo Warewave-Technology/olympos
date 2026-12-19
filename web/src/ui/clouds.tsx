@@ -5,7 +5,19 @@ import type { ReactNode } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api/client';
-import type { CloudAttention, CloudFinding, CloudPostureSource, CloudRoles, CloudSeverities, CloudSourceState, CloudSubscriptionList, CloudSubscriptionRow, CloudWriteRole, Environment } from '../api/types';
+import type {
+  CloudAttention,
+  CloudCostBudget,
+  CloudFinding,
+  CloudPostureSource,
+  CloudRoles,
+  CloudSeverities,
+  CloudSourceState,
+  CloudSubscriptionList,
+  CloudSubscriptionRow,
+  CloudWriteRole,
+  Environment,
+} from '../api/types';
 import { plural, shortId } from '../lib/format';
 import { envTone } from './EnvBadge';
 import { IconCheck } from './icons';
@@ -19,6 +31,8 @@ export const cloudSubscriptionKey = (id: string) => ['clouds', 'azure', 'subscri
 /** Below the subscription's key, so Refresh and an acceptance re-read them with it. */
 export const cloudFindingsKey = (id: string) => [...cloudSubscriptionKey(id), 'findings'] as const;
 export const cloudChangesKey = (id: string) => [...cloudSubscriptionKey(id), 'changes'] as const;
+export const cloudCostKey = (id: string) => [...cloudSubscriptionKey(id), 'cost'] as const;
+export const cloudCostAlertsKey = (id: string) => [...cloudSubscriptionKey(id), 'cost-alerts'] as const;
 export const cloudConnectionKey = ['clouds', 'azure', 'connection'] as const;
 export const cloudSettingsKey = ['clouds', 'settings'] as const;
 
@@ -89,8 +103,9 @@ export const ATTENTION_LABEL: Record<CloudAttention, string> = {
   missing_role: 'Reader missing',
   partly_collected: 'Partly collected',
   collection_failed: 'Collection failed',
+  forecast_over_budget: 'Forecast over budget',
 };
-const ATTENTION_TONE: Record<CloudAttention, Tone> = { aks_not_in_olympos: 'warn', missing_role: 'crit', partly_collected: 'warn', collection_failed: 'crit' };
+const ATTENTION_TONE: Record<CloudAttention, Tone> = { aks_not_in_olympos: 'warn', missing_role: 'crit', partly_collected: 'warn', collection_failed: 'crit', forecast_over_budget: 'crit' };
 
 /** The attention badges of a subscription, in the order the server gives them. */
 export function CloudAttentionBadges({ s }: { s: Pick<CloudSubscriptionRow, 'attention' | 'aks_not_in_olympos'> }) {
@@ -263,4 +278,114 @@ export function PostureSourceNotes({ s }: { s: Pick<CloudSubscriptionRow, 'postu
       </ul>
     </div>
   );
+}
+
+// ------------------------------------------------------------ cost (C3)
+
+const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const MONTH_LONG = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+/**
+ * An amount in the subscription's cost currency: "€13,880" (whole units by default; `cents` for small amounts and
+ * the budget). An unknown currency code falls back to "13,880 XYZ".
+ */
+export function costMoney(n: number | null | undefined, currency: string | undefined, cents = false): string {
+  if (n === null || n === undefined || !Number.isFinite(n)) return '—';
+  const digits = cents ? 2 : 0;
+  try {
+    if (currency) return new Intl.NumberFormat('en-US', { style: 'currency', currency, minimumFractionDigits: digits, maximumFractionDigits: digits }).format(n);
+  } catch {
+    /* an unknown currency code */
+  }
+  const num = n.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+  return currency ? `${num} ${currency}` : num;
+}
+
+/** A YYYY-MM-DD day, read as a calendar day (no time zone shift). */
+export function parseDay(day: string): { y: number; m: number; d: number } {
+  const [y, m, d] = day.split('-').map(Number);
+  return { y, m: m - 1, d };
+}
+
+/** "Dec 10" of a YYYY-MM-DD day. */
+export function dayLabel(day: string | undefined): string {
+  if (!day) return '—';
+  const { m, d } = parseDay(day);
+  return `${MONTH_NAMES[m] ?? ''} ${d}`;
+}
+
+/** "December" of a YYYY-MM month (or of a YYYY-MM-DD day). */
+export function monthName(month: string | undefined): string {
+  if (!month) return '';
+  return MONTH_LONG[Number(month.split('-')[1]) - 1] ?? month;
+}
+
+/** "Nov 1–10": the same days of the month before up_to's month, as the API sums them. */
+export function lastMonthSameDays(upTo: string): string {
+  const { y, m, d } = parseDay(upTo);
+  const prev = m === 0 ? 11 : m - 1;
+  const days = new Date(Date.UTC(m === 0 ? y - 1 : y, prev + 1, 0)).getUTCDate();
+  const end = Math.min(d, days);
+  return end === 1 ? `${MONTH_NAMES[prev]} 1` : `${MONTH_NAMES[prev]} 1–${end}`;
+}
+
+/** The change from last to now in percent (one decimal), or undefined without a base. */
+export function costChangePct(now: number, last: number | undefined): number | undefined {
+  if (last === undefined || last === null || !(last > 0)) return undefined;
+  return Math.round(((now - last) / last) * 1000) / 10;
+}
+
+/** "▲ 12.6 %" (up, in the alert colour: cost grew) or "▼ 2.3 %"; "new" without a base. */
+export function CostChange({ now, last, arrow = true }: { now: number; last: number | undefined; arrow?: boolean }) {
+  const p = costChangePct(now, last);
+  if (p === undefined) return now > 0 ? <span className="muted">new</span> : <span className="muted">—</span>;
+  if (p === 0) return <span className="muted">±0 %</span>;
+  const up = p > 0;
+  const text = arrow ? `${up ? '▲' : '▼'} ${Math.abs(p).toFixed(1)} %` : `${up ? '+' : '−'}${Math.abs(p).toFixed(1)} %`;
+  return (
+    <span className={up ? 'up' : 'down'} title={`${up ? 'Up' : 'Down'} ${Math.abs(p).toFixed(1)} % vs the same days last month`}>
+      {text}
+    </span>
+  );
+}
+
+/** The part of the budget used, in percent (rounded), or undefined without a budget. */
+export function budgetPct(value: number, budget: number | undefined): number | undefined {
+  if (!budget || budget <= 0) return undefined;
+  return Math.round((value / budget) * 100);
+}
+
+/** A small budget bar with its percentage: green, amber from 80 %, red from 100 %. */
+export function BudgetMeter({ pct, label }: { pct: number | undefined; label?: string }) {
+  if (pct === undefined) return <span className="muted">no budget</span>;
+  const tone = pct >= 100 ? 'crit' : pct >= 80 ? 'warn' : 'ok';
+  return (
+    <span className="usage" title={label}>
+      <span className="bar" role="img" aria-label={label ?? `${pct} % of the budget`}>
+        <span className={tone} style={{ width: `${Math.min(100, Math.max(2, pct))}%` }} />
+      </span>
+      <span className="mono">{pct} %</span>
+    </span>
+  );
+}
+
+/** "Azure budget bdg-prod" or "Olympos budget": where the budget comes from. */
+export function budgetSource(b: CloudCostBudget): string {
+  return b.source === 'azure' ? `Azure budget${b.name ? ` ${b.name}` : ''}` : 'Olympos budget';
+}
+
+/** The short form of noCostReason, for a table cell's title or a stat card. */
+export function costShortReason(c: { status: string; up_to?: string } | undefined): string | undefined {
+  if (!c || c.status === '') return 'not read yet';
+  if (c.status === 'forbidden') return 'not read: assign Cost Management Reader';
+  if (!c.up_to) return c.status === 'failed' ? 'the last cost read failed' : 'no cost data yet';
+  return undefined;
+}
+
+/** Why a subscription shows no cost numbers, or undefined when it has some. */
+export function noCostReason(c: { status: string; up_to?: string; error?: string } | undefined): string | undefined {
+  if (!c || c.status === '') return 'Cost is read every 6 hours once the subscription is monitored; not read yet.';
+  if (c.status === 'forbidden') return 'Not read: the identity’s roles do not allow it. Assign Cost Management Reader to Olympos’s Azure identity on this subscription.';
+  if (!c.up_to) return c.status === 'failed' ? `The last cost read failed${c.error ? `: ${c.error}` : '.'}` : 'Azure returned no cost for this month yet.';
+  return undefined;
 }

@@ -474,7 +474,7 @@ function CollectionCard() {
       <div className="card-head">
         <div>
           <h2 id="ccol-t">Collection</h2>
-          <div className="desc">How often each monitored subscription&rsquo;s inventory, posture and risky changes are read, and how many resources it keeps.</div>
+          <div className="desc">How often each monitored subscription&rsquo;s inventory, posture, risky changes and cost are read, and how many resources it keeps.</div>
         </div>
         {s && (
           <button type="button" className="btn sm" onClick={() => setOpen(true)}>
@@ -495,6 +495,7 @@ function CollectionCard() {
             <p style={{ margin: 0 }}>
               Posture (Olympos rules, Defender, Policy and Advisor) every {plural(s!.posture_interval_minutes, 'minute')}; risky changes from the Activity Log every {plural(s!.changes_interval_minutes, 'minute')}.
             </p>
+            <p style={{ margin: 0 }}>Cost from Cost Management every {plural(s!.cost_interval_minutes, 'minute')}; Azure&rsquo;s cost data lags 8 to 24 hours.</p>
           </>
         )}
         <div className="note" role="note">
@@ -521,6 +522,7 @@ function CollectionDialog({ s, onClose, onSaved }: { s: CloudSettings; onClose: 
   const [max, setMax] = useState(String(s.max_resources));
   const [posture, setPosture] = useState(String(s.posture_interval_minutes));
   const [changes, setChanges] = useState(String(s.changes_interval_minutes));
+  const [cost, setCost] = useState(String(s.cost_interval_minutes));
   const save = useMutation({
     mutationFn: () =>
       api.put<CloudSettings>('/clouds/settings', {
@@ -528,6 +530,7 @@ function CollectionDialog({ s, onClose, onSaved }: { s: CloudSettings; onClose: 
         max_resources: Number(max),
         posture_interval_minutes: Number(posture),
         changes_interval_minutes: Number(changes),
+        cost_interval_minutes: Number(cost),
       }),
     onSuccess: onSaved,
   });
@@ -555,6 +558,9 @@ function CollectionDialog({ s, onClose, onSaved }: { s: CloudSettings; onClose: 
         </Field>
         <Field label="Risky changes interval (minutes)" htmlFor="ccol-civ" error={fe('changes_interval_minutes')} hint="The Activity Log and resource changes. From 5 to 1,440 (24 h); default 15.">
           <input className="in mono" type="number" min={5} max={1440} step={1} {...aria('ccol-civ', fe('changes_interval_minutes'), true)} value={changes} onChange={(e) => setChanges(e.target.value)} />
+        </Field>
+        <Field label="Cost interval (minutes)" htmlFor="ccol-cost" error={fe('cost_interval_minutes')} hint="Cost Management: the daily cost, the forecast and the budgets. From 60 to 1,440 (24 h); default 360 (6 h).">
+          <input className="in mono" type="number" min={60} max={1440} step={1} {...aria('ccol-cost', fe('cost_interval_minutes'), true)} value={cost} onChange={(e) => setCost(e.target.value)} />
         </Field>
         <div className="foot-actions">
           <span />

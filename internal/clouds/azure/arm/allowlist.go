@@ -31,6 +31,8 @@ const (
 	APIVersionContainerSvc   = "2024-02-01" // kubernetesVersions
 	APIVersionSecurity       = "2024-01-01" // Defender pricings (C2)
 	APIVersionActivityLog    = "2015-04-01" // Activity Log (C2)
+	APIVersionCostManagement = "2025-03-01" // Cost Management query and forecast (C3)
+	APIVersionConsumption    = "2024-08-01" // Consumption budgets (C3)
 	guid                     = `[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`
 	armName                  = `[a-z0-9_()-][a-z0-9._()-]{0,89}`
 	location                 = `[a-z0-9]{1,40}`
@@ -52,8 +54,8 @@ type rule struct {
 
 func path(p string) *regexp.Regexp { return regexp.MustCompile(`^` + p + `$`) }
 
-// rules is the allowlist of milestones C1 and C2. C3 adds its rows here and
-// in docs/security-model.md, nowhere else.
+// rules is the allowlist of milestones C1 to C3; it changes here and in
+// docs/security-model.md, nowhere else.
 var rules = []rule{
 	{method: http.MethodGet, path: path(`/tenants`), apiVersion: APIVersionResources, skipToken: true, what: "tenants"},
 	{method: http.MethodGet, path: path(`/subscriptions`), apiVersion: APIVersionResources, skipToken: true, what: "subscriptions"},
@@ -69,6 +71,14 @@ var rules = []rule{
 		apiVersion: APIVersionSecurity, what: "Defender plans"},
 	{method: http.MethodGet, path: path(`/subscriptions/` + guid + `/providers/microsoft\.insights/eventtypes/management/values`),
 		apiVersion: APIVersionActivityLog, skipToken: true, timeFilter: true, what: "the Activity Log"},
+	// C3: cost. Cost Management pages a query by POSTing it again to its
+	// nextLink, which carries $skiptoken.
+	{method: http.MethodPost, path: path(`/subscriptions/` + guid + `/providers/microsoft\.costmanagement/query`),
+		apiVersion: APIVersionCostManagement, skipToken: true, what: "cost"},
+	{method: http.MethodPost, path: path(`/subscriptions/` + guid + `/providers/microsoft\.costmanagement/forecast`),
+		apiVersion: APIVersionCostManagement, what: "the cost forecast"},
+	{method: http.MethodGet, path: path(`/subscriptions/` + guid + `/providers/microsoft\.consumption/budgets`),
+		apiVersion: APIVersionConsumption, skipToken: true, what: "Azure budgets"},
 }
 
 // timeRange is the only $filter the Activity Log is read with: a window of
