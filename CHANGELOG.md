@@ -41,6 +41,11 @@ All notable changes to this project are documented here. The format follows
   panel JSON*; a dashboard panel's menu opens its query in Explore. Every run, refused ones included, writes
   `metrics.explore.query` to the activity log; more than `metrics.exploreQueriesPerMinute` a minute is 429 and only
   counted (`olympos_explore_rate_limited_total`). Explore's auto refresh offers only 1 and 5 minutes.
+- Metrics, milestone M5 ([#287](https://github.com/Warewave-Technology/olympos/issues/287)): the **war room**, full
+  screen at `/war-room` and linked from the Metrics tab: a tile per cluster (status, CPU, memory, pods not ready,
+  restarts in 1 h, alerts, environment), ingress 5xx, NATS consumer pending and PostgreSQL replication lag across
+  clusters, and **Firing now**, which merges the alerts firing in each cluster's Prometheus with Olympos's own
+  (Queues, Backups, Synthetic, Runtime). Its panels read every cluster at once; a late cluster says so in its tile.
 
 ### Changed
 - The agent's ClusterRole gains one rule, `list` and `watch` on `prometheuses.monitoring.coreos.com` (SPEC §4.2);

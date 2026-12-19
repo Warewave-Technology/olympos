@@ -1,0 +1,32 @@
+// The war room (v0.11, SPEC §23.7): full screen, a tile per cluster, charts across clusters and Firing now.
+import { afterEach, describe, expect, it } from 'vitest';
+import { cleanup, screen, within } from '@testing-library/react';
+import { renderApp } from './renderApp';
+import '../mocks/handlers';
+
+const T = { timeout: 4000 };
+
+afterEach(() => cleanup());
+
+describe('War room', () => {
+  it('shows a tile per cluster, the charts and Firing now, with no navigation', async () => {
+    await renderApp('/war-room');
+    const tiles = await screen.findByRole('region', { name: 'Clusters' }, T);
+    const prod = await within(tiles).findByRole('article', { name: 'prod-aks-weu-01' }, T);
+    expect(await within(prod).findByText('Degraded', {}, T)).toBeTruthy();
+    expect(within(prod).getByText('CPU')).toBeTruthy();
+    expect(within(tiles).getAllByText('No Prometheus').length).toBeGreaterThan(0);
+    const firing = screen.getByRole('region', { name: 'Firing now' });
+    expect(await within(firing).findByText('Consumer stuck on acks', {}, T)).toBeTruthy();
+    expect(within(firing).getAllByText('Olympos').length).toBeGreaterThan(0);
+    expect(screen.getByLabelText('Ingress 5xx rate')).toBeTruthy();
+    expect(screen.queryByRole('navigation')).toBeNull();
+    expect(screen.getByRole('link', { name: 'Exit' }).getAttribute('href')).toBe('/monitoring');
+    expect(screen.getAllByRole('button', { name: /^Refresh/ })).toHaveLength(1);
+  });
+
+  it('is linked from the Metrics tab’s header', async () => {
+    await renderApp('/monitoring');
+    expect((await screen.findByRole('link', { name: 'War room' }, T)).getAttribute('href')).toBe('/war-room');
+  });
+});

@@ -25,6 +25,7 @@ import { RuntimeSensorsPage } from './pages/RuntimeSensors';
 import { MonitoringPage } from './pages/monitoring/MonitoringPage';
 import { DashboardPage as MetricsDashboardPage } from './pages/monitoring/metrics/DashboardPage';
 import { ExplorePage } from './pages/monitoring/metrics/ExplorePage';
+import { WarRoomPage } from './pages/warroom/WarRoomPage';
 import { ScenarioEditorPage } from './pages/monitoring/ScenarioEditor';
 import { ReportsPage } from './pages/reports/ReportsPage';
 import { ReportEditorPage } from './pages/reports/ReportEditor';
@@ -69,6 +70,9 @@ export const loginRoute = createRoute({
 export const setupRoute = createRoute({ getParentRoute: () => rootRoute, path: '/setup', component: SetupPage });
 
 const appRoute = createRoute({ getParentRoute: () => rootRoute, id: 'app', component: AppLayout });
+
+/** The war room (v0.11, SPEC §23.7): full screen, without the navigation; a signed-in user's session and scope. */
+export const warRoomRoute = createRoute({ getParentRoute: () => rootRoute, path: '/war-room', component: WarRoomPage });
 
 export const dashboardRoute = createRoute({
   getParentRoute: () => appRoute,
@@ -411,6 +415,7 @@ export const syntheticSettingsRoute = createRoute({
 export const routeTree = rootRoute.addChildren([
   loginRoute,
   setupRoute,
+  warRoomRoute,
   appRoute.addChildren([
     dashboardRoute,
     backupsRoute,

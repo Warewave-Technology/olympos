@@ -225,3 +225,35 @@ func TestOverviewAndAlerts(t *testing.T) {
 	}
 	_ = time.Second
 }
+
+// The war room's panels fan out to the caller's clusters only; Firing now
+// merges Prometheus's alerts with Olympos's, in the caller's scope.
+func TestWarRoomAPI(t *testing.T) {
+	env := newAPIEnv(t)
+	viewer := env.e.Login(env.e.Principal("vera", "Member", "viewer@env=prod"))
+	admin := env.e.Login(env.e.Principal("ada", "Member", "admin"))
+	var fan dashboards.FanPanelData
+	if code := viewer.Do("GET", "/api/v1/metrics/dashboards/war-room/panels/cpu", nil, &fan); code != 200 || len(fan.Clusters) != 1 ||
+		fan.Clusters[0].ClusterName != "prod-1" || fan.Clusters[0].Status != "ok" || fan.Series[0].Labels[dashboards.ClusterLabel] != "prod-1" {
+		t.Fatalf("viewer: %d %+v", code, fan)
+	}
+	if code := admin.Do("GET", "/api/v1/metrics/dashboards/war-room/panels/cpu", nil, &fan); code != 200 || len(fan.Clusters) != 2 {
+		t.Fatalf("admin: %d %+v", code, fan.Clusters)
+	}
+	for _, c := range fan.Clusters {
+		if c.ClusterName == "dev-1" && c.Status != "no_prometheus" {
+			t.Fatalf("dev-1: %+v", c)
+		}
+	}
+	var f struct {
+		Items []struct {
+			Source, Name, Severity string
+			Olympos                bool
+			ClusterName            *string `json:"cluster_name"`
+		}
+	}
+	if code := viewer.Do("GET", "/api/v1/metrics/firing", nil, &f); code != 200 || len(f.Items) != 1 || f.Items[0].Name != "KubePodCrashLooping" ||
+		f.Items[0].Source != "prometheus" || f.Items[0].Olympos || *f.Items[0].ClusterName != "prod-1" {
+		t.Fatalf("firing: %d %+v", code, f)
+	}
+}

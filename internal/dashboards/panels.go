@@ -2,11 +2,13 @@ package dashboards
 
 import (
 	"context"
+	"errors"
 	"math"
 	"net/url"
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -209,4 +211,131 @@ func ExpandLink(tmpl string, cluster uuid.UUID, vals Values, labels map[string]s
 		}
 		return ""
 	})
+}
+
+// ClusterLabel and ClusterIDLabel name the cluster of a series of a tv
+// dashboard's panel (the war room), which fans out to every cluster.
+const (
+	ClusterLabel   = "olympos_cluster"
+	ClusterIDLabel = "olympos_cluster_id"
+)
+
+// FanTimeout bounds one cluster's part of a tv panel: a later cluster says
+// so in its status, and the others render.
+var FanTimeout = 10 * time.Second
+
+// FanCluster is a cluster a tv panel reads.
+type FanCluster struct {
+	ID   uuid.UUID
+	Name string
+	Env  string
+	// Problem, when set, is why the cluster cannot be read (no usable
+	// Prometheus, an agent offline): it is not asked.
+	Problem string
+}
+
+// ClusterStatus is one cluster's part of a tv panel.
+type ClusterStatus struct {
+	ClusterID   uuid.UUID `json:"cluster_id"`
+	ClusterName string    `json:"cluster_name"`
+	Env         string    `json:"env"`
+	// Status: ok, no_data, refused, late, unavailable, no_prometheus.
+	Status string `json:"status"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// FanPanelData is a tv panel's answer: the series of every cluster,
+// labelled with olympos_cluster and olympos_cluster_id, and each cluster's
+// status.
+type FanPanelData struct {
+	PanelData
+	Clusters []ClusterStatus `json:"clusters"`
+}
+
+// RunFanPanel reads a tv panel on every cluster at once, each within its
+// own limits and FanTimeout.
+func RunFanPanel(ctx context.Context, q Querier, r PanelRequest, clusters []FanCluster) *FanPanelData {
+	out := &FanPanelData{PanelData: PanelData{Status: "ok", From: r.From, To: r.To, Series: []PanelSeries{}, Queries: []string{}},
+		Clusters: make([]ClusterStatus, len(clusters))}
+	type result struct {
+		data *PanelData
+		err  error
+	}
+	results := make([]result, len(clusters))
+	var wg sync.WaitGroup
+	for i, c := range clusters {
+		out.Clusters[i] = ClusterStatus{ClusterID: c.ID, ClusterName: c.Name, Env: c.Env}
+		if c.Problem != "" {
+			continue
+		}
+		wg.Add(1)
+		go func(i int, c FanCluster) {
+			defer wg.Done()
+			cctx, cancel := context.WithTimeout(ctx, FanTimeout)
+			defer cancel()
+			req := r
+			req.Cluster = c.ID
+			type got struct {
+				d   *PanelData
+				err error
+			}
+			ch := make(chan got, 1)
+			go func() {
+				d, err := RunPanel(cctx, q, req)
+				ch <- got{d, err}
+			}()
+			select {
+			case g := <-ch:
+				results[i] = result{g.d, g.err}
+			case <-cctx.Done():
+				results[i] = result{nil, context.DeadlineExceeded}
+			}
+		}(i, c)
+	}
+	wg.Wait()
+	for i, c := range clusters {
+		st := &out.Clusters[i]
+		if c.Problem != "" {
+			st.Status, st.Reason = "no_prometheus", c.Problem
+			if c.Problem == promread.ProblemAgentOffline {
+				st.Status = "unavailable"
+			}
+			continue
+		}
+		res := results[i]
+		switch {
+		case errors.Is(res.err, context.DeadlineExceeded) || errors.Is(res.err, promread.ErrTimeout):
+			st.Status = "late"
+		case res.err != nil:
+			st.Status = "unavailable"
+			if ref, ok := promread.AsRefusal(res.err); ok {
+				st.Status, st.Reason = "refused", ref.Error()
+			} else if u, ok := promread.AsUnavailable(res.err); ok {
+				st.Reason = u.Reason
+			}
+		case res.data.Status == "no_data":
+			st.Status = "no_data"
+		default:
+			st.Status = "ok"
+			if out.StepSeconds == 0 {
+				out.StepSeconds, out.From, out.To = res.data.StepSeconds, res.data.From, res.data.To
+			}
+			for _, s := range res.data.Series {
+				labels := make(map[string]string, len(s.Labels)+2)
+				for k, v := range s.Labels {
+					labels[k] = v
+				}
+				labels[ClusterLabel], labels[ClusterIDLabel] = c.Name, c.ID.String()
+				s.Labels, s.Legend = labels, Legend(r.Panel.Queries[s.Query].Legend, labels)
+				out.Series = append(out.Series, s)
+			}
+		}
+		if res.data != nil && len(out.Queries) == 0 {
+			out.Queries = res.data.Queries
+		}
+	}
+	if len(out.Series) == 0 {
+		out.Status, out.Expects, out.Hint = "no_data", r.Panel.Expects, r.Panel.Hint
+	}
+	return out
 }

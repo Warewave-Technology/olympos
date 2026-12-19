@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Warewave-Technology/olympos/internal/authz"
+	"github.com/Warewave-Technology/olympos/internal/firing"
 	"github.com/Warewave-Technology/olympos/internal/httpx"
 	"github.com/Warewave-Technology/olympos/internal/promread"
 	"github.com/Warewave-Technology/olympos/internal/store"
@@ -46,6 +47,7 @@ func (a *API) Mount(r chi.Router) {
 	r.Get("/dashboards/{id}/panels/{panel}", a.panel)
 	r.Get("/overview", a.overview)
 	r.Get("/alerts", a.alerts)
+	r.Get("/firing", a.firing)
 }
 
 func (a *API) now() time.Time {
@@ -182,6 +184,10 @@ func (a *API) panel(w http.ResponseWriter, r *http.Request) {
 	p, ok := d.Panel(chi.URLParam(r, "panel"))
 	if !ok {
 		httpx.NotFound(w)
+		return
+	}
+	if d.Layout == "tv" {
+		a.fanPanel(w, r, d, p)
 		return
 	}
 	cluster, ok := a.cluster(w, r)
@@ -616,4 +622,130 @@ func (a *API) alerts(w http.ResponseWriter, r *http.Request) {
 	}
 	alerts, unavailable := a.FiringIn(r.Context(), insts, principal(r))
 	httpx.JSON(w, http.StatusOK, map[string]any{"items": alerts, "unavailable": unavailable})
+}
+
+// FanClusters are the clusters a tv panel reads, of the given IDs: their
+// names, environments and, for one that cannot be read, why.
+func (a *API) FanClusters(ctx context.Context, ids []uuid.UUID) ([]FanCluster, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	insts, err := a.Instances.Load(ctx, a.Agents, ids)
+	if err != nil {
+		return nil, err
+	}
+	envs := map[uuid.UUID]string{}
+	rows, err := a.DB.Query(ctx, `SELECT id, COALESCE(labels->>'env', '') FROM clusters WHERE id = ANY($1)`, ids)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var id uuid.UUID
+		var env string
+		if rows.Scan(&id, &env) == nil {
+			envs[id] = env
+		}
+	}
+	rows.Close()
+	out := make([]FanCluster, 0, len(insts))
+	for _, ci := range insts {
+		fc := FanCluster{ID: ci.ClusterID, Name: ci.ClusterName, Env: envs[ci.ClusterID]}
+		if !ci.Usable {
+			fc.Problem = promread.ProblemNoInstance
+			if ci.Problem != nil {
+				fc.Problem = *ci.Problem
+			}
+		}
+		out = append(out, fc)
+	}
+	return out, nil
+}
+
+// fanPanel reads a tv panel (the war room) on every cluster of the caller's
+// scope at once.
+func (a *API) fanPanel(w http.ResponseWriter, r *http.Request, d *Dashboard, p *Panel) {
+	ids, err := httpx.ScopedClusters(r.Context(), a.DB, httpx.Subject(r), authz.PermRead)
+	if err != nil {
+		httpx.Internal(w, r, a.Log, err)
+		return
+	}
+	vals, err := values(d, r.URL.Query())
+	if err != nil {
+		httpx.FieldErrors(w, "Invalid variables.", map[string]string{"variables": err.Error()})
+		return
+	}
+	from, to, ok := a.timeRange(w, r)
+	if !ok {
+		return
+	}
+	clusters, err := a.FanClusters(r.Context(), ids)
+	if err != nil {
+		httpx.Internal(w, r, a.Log, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, RunFanPanel(r.Context(), a.Reader, PanelRequest{Dashboard: d, Panel: p, Principal: principal(r),
+		From: from, To: to, Values: vals}, clusters))
+}
+
+// Firing is "Firing now" on the given clusters: the alerts firing in their
+// Prometheus merged with Olympos's own, critical first.
+func (a *API) Firing(ctx context.Context, ids []uuid.UUID, who string) (map[string]any, error) {
+	insts := []promread.ClusterInstances{}
+	if len(ids) > 0 {
+		var err error
+		if insts, err = a.Instances.Load(ctx, a.Agents, ids); err != nil {
+			return nil, err
+		}
+	}
+	prom, unavailable := a.FiringIn(ctx, insts, who)
+	items, failed := firing.Olympos(ctx, a.DB, ids)
+	for _, x := range prom {
+		cid, cname := x.ClusterID, x.ClusterName
+		since := time.Time{}
+		if x.ActiveAt != nil {
+			since = *x.ActiveAt
+		}
+		sev := x.Severity
+		if sev != "critical" && sev != "warning" {
+			sev = "info"
+		}
+		items = append(items, firing.Item{Source: "prometheus", Name: x.Name, Severity: sev, ClusterID: &cid, ClusterName: &cname,
+			Object: alertObject(x.Labels), Since: since})
+	}
+	firing.Sort(items)
+	if failed == nil {
+		failed = []string{}
+	}
+	return map[string]any{"items": items, "unavailable": unavailable, "sources_failed": failed}, nil
+}
+
+// alertObject is what a Prometheus alert is about, from its key labels.
+func alertObject(l map[string]string) string {
+	switch {
+	case l["namespace"] != "" && l["pod"] != "":
+		return l["namespace"] + "/" + l["pod"]
+	case l["namespace"] != "" && l["persistentvolumeclaim"] != "":
+		return l["namespace"] + "/" + l["persistentvolumeclaim"]
+	case l["namespace"] != "" && l["job"] != "":
+		return l["namespace"] + "/" + l["job"]
+	case l["job"] != "":
+		return l["job"]
+	case l["node"] != "":
+		return l["node"]
+	}
+	return l["namespace"]
+}
+
+func (a *API) firing(w http.ResponseWriter, r *http.Request) {
+	ids, err := httpx.ScopedClusters(r.Context(), a.DB, httpx.Subject(r), authz.PermRead)
+	if err != nil {
+		httpx.Internal(w, r, a.Log, err)
+		return
+	}
+	out, err := a.Firing(r.Context(), ids, principal(r))
+	if err != nil {
+		httpx.Internal(w, r, a.Log, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, out)
 }
