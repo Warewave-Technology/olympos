@@ -1,0 +1,69 @@
+# Kyverno
+# Checked against Kyverno v1.20.0 (chart 3.10.0, the admission, background and reports controllers'
+# ServiceMonitors) with a ValidatingPolicy in Audit, scraped by kube-prometheus-stack 96.8.2; recorded answers in
+# internal/dashboards/testdata/components-2612. Kyverno 1.20 counts CEL policies in
+# kyverno_validating_policy_results_total; older versions count ClusterPolicies in kyverno_policy_results_total.
+id: kyverno
+version: 1
+title: Kyverno
+group: components
+description: Policy results, admission latency, background scans
+sources: Kyverno's controllers, scraped by Prometheus
+requires:
+  - any: [kyverno_admission_requests_total]
+panels:
+  - id: results
+    type: timeseries
+    title: Policy results
+    subtitle: per second, by result
+    span: 6
+    unit: ops
+    queries:
+      - expr: sum by (result) (rate(kyverno_validating_policy_results_total[5m])) or sum by (rule_result) (rate(kyverno_policy_results_total[5m]))
+        legend: "{{result}}{{rule_result}}"
+    expects: [kyverno_validating_policy_results_total, kyverno_policy_results_total]
+  - id: by-policy
+    type: table
+    title: Failing policies
+    subtitle: results that failed, last hour
+    span: 6
+    rowLabels: [policy_name]
+    columns:
+      - {label: Failed, query: 0, unit: count}
+    sort: desc
+    limit: 20
+    queries:
+      - expr: round(sum by (policy_name) (increase(kyverno_validating_policy_results_total{result="fail"}[1h])) or sum by (policy_name) (increase(kyverno_policy_results_total{rule_result="fail"}[1h]))) > 0
+    expects: [kyverno_validating_policy_results_total, kyverno_policy_results_total]
+  - id: admission
+    type: timeseries
+    title: Admission requests
+    span: 6
+    unit: reqps
+    queries:
+      - expr: sum by (request_allowed) (rate(kyverno_admission_requests_total[5m]))
+        legend: "allowed {{request_allowed}}"
+    expects: [kyverno_admission_requests_total]
+  - id: latency
+    type: timeseries
+    title: Admission review latency
+    span: 6
+    unit: seconds
+    queries:
+      - expr: histogram_quantile(0.95, sum by (le) (rate(kyverno_admission_review_duration_seconds_bucket[5m])))
+        legend: p95
+      - expr: histogram_quantile(0.5, sum by (le) (rate(kyverno_admission_review_duration_seconds_bucket[5m])))
+        legend: p50
+    expects: [kyverno_admission_review_duration_seconds_bucket]
+  - id: background
+    type: timeseries
+    title: Background scans
+    subtitle: policy evaluations per second
+    span: 12
+    unit: ops
+    queries:
+      - expr: sum(rate(kyverno_validating_policy_execution_duration_seconds_count{execution_cause="background_scan"}[5m])) or sum(rate(kyverno_policy_execution_duration_seconds_count{rule_execution_cause="background_scan"}[5m]))
+        legend: background scan
+      - expr: sum(rate(kyverno_validating_policy_execution_duration_seconds_count{execution_cause="admission_request"}[5m])) or sum(rate(kyverno_policy_execution_duration_seconds_count{rule_execution_cause="admission_request"}[5m]))
+        legend: admission
+    expects: [kyverno_validating_policy_execution_duration_seconds_count, kyverno_policy_execution_duration_seconds_count]

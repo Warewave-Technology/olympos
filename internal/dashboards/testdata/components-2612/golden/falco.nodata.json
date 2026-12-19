@@ -1,0 +1,96 @@
+{
+ "by-priority": {
+  "status": "no_data",
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "falcosecurity_falco_rules_matches_total"
+  ],
+  "queries": [
+   "round(sum by (priority) (increase(falcosecurity_falco_rules_matches_total[1h])))"
+  ]
+ },
+ "by-rule": {
+  "status": "no_data",
+  "step_seconds": 20,
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "falcosecurity_falco_rules_matches_total"
+  ],
+  "queries": [
+   "sum by (rule_name) (rate(falcosecurity_falco_rules_matches_total[5m]))"
+  ]
+ },
+ "drops": {
+  "status": "no_data",
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "falcosecurity_scap_n_drops_total"
+  ],
+  "queries": [
+   "round(sum(increase(falcosecurity_scap_n_drops_total[1h])))"
+  ]
+ },
+ "events": {
+  "status": "no_data",
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "falcosecurity_falco_rules_matches_total"
+  ],
+  "queries": [
+   "round(sum(increase(falcosecurity_falco_rules_matches_total[1h])))"
+  ]
+ },
+ "output-drops": {
+  "status": "no_data",
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "falcosecurity_falco_outputs_queue_num_drops_total"
+  ],
+  "queries": [
+   "round(sum(increase(falcosecurity_falco_outputs_queue_num_drops_total[1h])))"
+  ]
+ },
+ "processed": {
+  "status": "no_data",
+  "step_seconds": 20,
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "falcosecurity_scap_n_evts_total"
+  ],
+  "queries": [
+   "sum(rate(falcosecurity_scap_n_evts_total[5m]))",
+   "sum(rate(falcosecurity_scap_n_drops_total[5m]))"
+  ]
+ },
+ "sensors": {
+  "status": "no_data",
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "falcosecurity_falco_kernel_release_info"
+  ],
+  "queries": [
+   "count(falcosecurity_falco_kernel_release_info)"
+  ]
+ }
+}

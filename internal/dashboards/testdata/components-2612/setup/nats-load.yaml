@@ -1,0 +1,14 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: orders-publisher, namespace: messaging}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: orders-publisher}}
+  template:
+    metadata: {labels: {app: orders-publisher}}
+    spec:
+      containers:
+      - name: pub
+        image: natsio/nats-box:0.19.2
+        command: ["sh", "-c", "nats -s nats://nats:4222 stream add ORDERS --subjects 'orders.>' --replicas 3 --storage file --retention limits --max-msgs=-1 --max-bytes=-1 --max-age=1h --discard old --defaults || true; nats -s nats://nats:4222 consumer add ORDERS orders-worker --pull --ack explicit --deliver all --defaults || true; while true; do nats -s nats://nats:4222 pub orders.created 'order {{Count}}' --count 20 >/dev/null 2>&1; nats -s nats://nats:4222 consumer next ORDERS orders-worker --count 5 --ack >/dev/null 2>&1; sleep 5; done"]
+        resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {memory: 64Mi}}

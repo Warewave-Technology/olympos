@@ -1,0 +1,210 @@
+{
+ "by-state": {
+  "status": "no_data",
+  "step_seconds": 20,
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "pg_stat_activity_count",
+   "cnpg_backends_total"
+  ],
+  "queries": [
+   "(sum by (state) (pg_stat_activity_count{namespace=\"billing\", job=~\".*\", datname=~\".*\"}) \u003e 0) or sum by (state) (cnpg_backends_total{namespace=\"billing\", job=~\".*\", datname=~\".*\"})"
+  ]
+ },
+ "cache": {
+  "status": "no_data",
+  "step_seconds": 20,
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "pg_stat_database_blks_hit",
+   "cnpg_pg_stat_database_blks_hit"
+  ],
+  "queries": [
+   "(sum(rate(pg_stat_database_blks_hit{namespace=\"billing\", job=~\".*\", datname=~\".*\"}[5m])) / (sum(rate(pg_stat_database_blks_hit{namespace=\"billing\", job=~\".*\", datname=~\".*\"}[5m])) + sum(rate(pg_stat_database_blks_read{namespace=\"billing\", job=~\".*\", datname=~\".*\"}[5m])))) or (sum(rate(cnpg_pg_stat_database_blks_hit{namespace=\"billing\", job=~\".*\", datname=~\".*\"}[5m])) / (sum(rate(cnpg_pg_stat_database_blks_hit{namespace=\"billing\", job=~\".*\", datname=~\".*\"}[5m])) + sum(rate(cnpg_pg_stat_database_blks_read{namespace=\"billing\", job=~\".*\", datname=~\".*\"}[5m]))))"
+  ]
+ },
+ "cache-hit": {
+  "status": "no_data",
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "pg_stat_database_blks_hit",
+   "cnpg_pg_stat_database_blks_hit"
+  ],
+  "queries": [
+   "(sum(rate(pg_stat_database_blks_hit{namespace=\"billing\", job=~\".*\", datname=~\".*\"}[5m])) / (sum(rate(pg_stat_database_blks_hit{namespace=\"billing\", job=~\".*\", datname=~\".*\"}[5m])) + sum(rate(pg_stat_database_blks_read{namespace=\"billing\", job=~\".*\", datname=~\".*\"}[5m])))) or (sum(rate(cnpg_pg_stat_database_blks_hit{namespace=\"billing\", job=~\".*\", datname=~\".*\"}[5m])) / (sum(rate(cnpg_pg_stat_database_blks_hit{namespace=\"billing\", job=~\".*\", datname=~\".*\"}[5m])) + sum(rate(cnpg_pg_stat_database_blks_read{namespace=\"billing\", job=~\".*\", datname=~\".*\"}[5m]))))"
+  ]
+ },
+ "connections": {
+  "status": "no_data",
+  "step_seconds": 20,
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "pg_stat_activity_count",
+   "cnpg_backends_total"
+  ],
+  "queries": [
+   "sum(pg_stat_activity_count{namespace=\"billing\", job=~\".*\", datname=~\".*\"}) or sum(cnpg_backends_total{namespace=\"billing\", job=~\".*\", datname=~\".*\"})",
+   "max(pg_settings_max_connections{namespace=\"billing\", job=~\".*\"}) or max(cnpg_pg_settings_setting{namespace=\"billing\", job=~\".*\", name=\"max_connections\"})"
+  ]
+ },
+ "lag": {
+  "status": "no_data",
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "pg_replication_lag_seconds",
+   "cnpg_pg_replication_lag"
+  ],
+  "queries": [
+   "max(pg_replication_lag_seconds{namespace=\"billing\", job=~\".*\"}) or max(cnpg_pg_replication_lag{namespace=\"billing\", job=~\".*\"})"
+  ]
+ },
+ "locks": {
+  "status": "no_data",
+  "step_seconds": 20,
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "pg_locks_count"
+  ],
+  "hint": "postgres_exporter's locks collector; CloudNativePG does not export locks by default",
+  "queries": [
+   "sum by (mode) (pg_locks_count{namespace=\"billing\", job=~\".*\", datname=~\".*\"}) \u003e 0"
+  ]
+ },
+ "longest-tx": {
+  "status": "no_data",
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "pg_stat_activity_max_tx_duration",
+   "cnpg_backends_max_tx_duration_seconds"
+  ],
+  "queries": [
+   "max(pg_stat_activity_max_tx_duration{namespace=\"billing\", job=~\".*\", datname=~\".*\"}) or max(cnpg_backends_max_tx_duration_seconds{namespace=\"billing\", job=~\".*\", datname=~\".*\"})"
+  ]
+ },
+ "replication": {
+  "status": "no_data",
+  "step_seconds": 20,
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "pg_replication_lag_seconds",
+   "cnpg_pg_replication_lag"
+  ],
+  "queries": [
+   "max by (pod) (pg_replication_lag_seconds{namespace=\"billing\", job=~\".*\"}) or max by (pod) (cnpg_pg_replication_lag{namespace=\"billing\", job=~\".*\"})"
+  ]
+ },
+ "size": {
+  "status": "no_data",
+  "step_seconds": 20,
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "pg_database_size_bytes",
+   "cnpg_pg_database_size_bytes"
+  ],
+  "queries": [
+   "sum by (datname) (pg_database_size_bytes{namespace=\"billing\", job=~\".*\", datname=~\".*\"}) or sum by (datname) (cnpg_pg_database_size_bytes{namespace=\"billing\", job=~\".*\", datname=~\".*\"})"
+  ]
+ },
+ "slow-queries": {
+  "status": "no_data",
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "pg_stat_statements_seconds_total"
+  ],
+  "hint": "enable pg_stat_statements in PostgreSQL and the exporter's stat_statements collector to fill this",
+  "queries": [
+   "sum by (datname, queryid) (rate(pg_stat_statements_seconds_total{namespace=\"billing\", job=~\".*\", datname=~\".*\"}[5m])) / sum by (datname, queryid) (rate(pg_stat_statements_calls_total{namespace=\"billing\", job=~\".*\", datname=~\".*\"}[5m])) \u003e 0",
+   "sum by (datname, queryid) (rate(pg_stat_statements_calls_total{namespace=\"billing\", job=~\".*\", datname=~\".*\"}[5m]))"
+  ]
+ },
+ "top-queries": {
+  "status": "no_data",
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "pg_stat_statements_calls_total"
+  ],
+  "hint": "enable pg_stat_statements in PostgreSQL and the exporter's stat_statements collector to fill this",
+  "queries": [
+   "sum by (datname, queryid) (rate(pg_stat_statements_calls_total{namespace=\"billing\", job=~\".*\", datname=~\".*\"}[5m])) \u003e 0"
+  ]
+ },
+ "tps": {
+  "status": "no_data",
+  "step_seconds": 20,
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "pg_stat_database_xact_commit",
+   "cnpg_pg_stat_database_xact_commit"
+  ],
+  "queries": [
+   "sum(rate(pg_stat_database_xact_commit{namespace=\"billing\", job=~\".*\", datname=~\".*\"}[5m])) or sum(rate(cnpg_pg_stat_database_xact_commit{namespace=\"billing\", job=~\".*\", datname=~\".*\"}[5m]))"
+  ]
+ },
+ "transactions": {
+  "status": "no_data",
+  "step_seconds": 20,
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "pg_stat_database_xact_commit",
+   "cnpg_pg_stat_database_xact_commit"
+  ],
+  "queries": [
+   "sum(rate(pg_stat_database_xact_commit{namespace=\"billing\", job=~\".*\", datname=~\".*\"}[5m])) or sum(rate(cnpg_pg_stat_database_xact_commit{namespace=\"billing\", job=~\".*\", datname=~\".*\"}[5m]))",
+   "sum(rate(pg_stat_database_xact_rollback{namespace=\"billing\", job=~\".*\", datname=~\".*\"}[5m])) or sum(rate(cnpg_pg_stat_database_xact_rollback{namespace=\"billing\", job=~\".*\", datname=~\".*\"}[5m]))"
+  ]
+ },
+ "up": {
+  "status": "no_data",
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "pg_up",
+   "cnpg_collector_up"
+  ],
+  "queries": [
+   "sum(pg_up{namespace=\"billing\", job=~\".*\"}) or sum(cnpg_collector_up{namespace=\"billing\", job=~\".*\"})",
+   "count(pg_up{namespace=\"billing\", job=~\".*\"}) or count(cnpg_collector_up{namespace=\"billing\", job=~\".*\"})"
+  ]
+ }
+}

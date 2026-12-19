@@ -1,5 +1,6 @@
 // A NATS cluster (docs/design/queues-cluster.html): the header with the refresh control and the time range, the tabs,
 // and the Overview tab (KPIs, servers per pod, Needs attention, JetStream). The other tabs are in their own files.
+import { MetricsView, useClusterHasPrometheus } from '../../ui/metrics/MetricsView';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../../api/client';
@@ -87,6 +88,7 @@ export function QueueClusterPage() {
           {tab === 'subjects' && <SubjectsTab c={c!} />}
           {tab === 'accounts' && <AccountsTab c={c!} />}
           {tab === 'alerts' && <AlertsTab c={c!} />}
+          {tab === 'metrics' && <MetricsView dashboard="nats" cluster={c!.cluster_id} vars={{ namespace: c!.namespace }} from="now-7d" />}
         </>
       )}
     </>
@@ -94,6 +96,8 @@ export function QueueClusterPage() {
 }
 
 function ClusterTabs({ c, active, range }: { c: QueueCluster; active: QueueTab; range: QueueRange | undefined }) {
+  // Metrics (v0.11): the NATS dashboard over 7 days, where the cluster has a Prometheus Olympos reads.
+  const hasProm = useClusterHasPrometheus(c.cluster_id);
   const tabs: { id: QueueTab; label: string }[] = [
     { id: 'overview', label: 'Overview' },
     { id: 'streams', label: `Streams · ${c.streams}` },
@@ -102,6 +106,7 @@ function ClusterTabs({ c, active, range }: { c: QueueCluster; active: QueueTab; 
     { id: 'subjects', label: 'Subjects' },
     { id: 'accounts', label: `Accounts · ${c.accounts}` },
     { id: 'alerts', label: c.open_alerts ? `Alerts · ${c.open_alerts}` : 'Alerts' },
+    ...(hasProm || active === 'metrics' ? [{ id: 'metrics' as const, label: 'Metrics' }] : []),
   ];
   return (
     <nav className="tabs" aria-label="NATS cluster sections">

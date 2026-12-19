@@ -53,6 +53,15 @@ var (
 	// answered (asked upstream), cached (from the cache or shared with an
 	// identical query), refused (a limit), unavailable (no Prometheus,
 	// busy, not answering), error (Prometheus's own error or a timeout).
+	// AgentConnects counts each agent's control streams by cluster ID (the
+	// Olympos agent & probe dashboard's reconnects, SPEC §23.5).
+	AgentConnects = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "olympos_agent_reconnects_total", Help: "Agent control streams that attached, by cluster ID (a reconnect counts again).",
+	}, []string{"cluster"})
+	// ProbeRuns counts the synthetic runs the probes reported, by result.
+	ProbeRuns = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "olympos_probe_runs_total", Help: "Synthetic runs reported by the probes, by result: passed, failed, error.",
+	}, []string{"result"})
 	PrometheusQueries = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "olympos_prometheus_queries_total", Help: "Reads of the clusters' Prometheus by result.",
 	}, []string{"result"})
@@ -64,7 +73,7 @@ var Registry = prometheus.NewRegistry()
 func init() {
 	Registry.MustRegister(prometheus.NewGoCollector(), prometheus.NewProcessCollector(prometheus.ProcessCollectorOpts{}),
 		AgentsOnline, Tunnels, BackupRuns, BackupDuration, BackupCopies, SchedulerLag, OutboxBacklog, ChangeRequests, AuditRuns, ImageScans,
-		RestoreTestRuns, RestoreTestLastSuccess, RestoreRunnerUp, RestoreTestCleanupPending, PrometheusQueries)
+		RestoreTestRuns, RestoreTestLastSuccess, RestoreRunnerUp, RestoreTestCleanupPending, PrometheusQueries, AgentConnects, ProbeRuns)
 	// Every result has its series from the start, so that increase() sees
 	// the first of each after a restart.
 	for _, r := range []string{"succeeded", "partly", "failed", "missed", "cancelled"} {
@@ -72,5 +81,8 @@ func init() {
 	}
 	for _, r := range []string{"answered", "cached", "refused", "unavailable", "error"} {
 		PrometheusQueries.WithLabelValues(r)
+	}
+	for _, r := range []string{"passed", "failed", "error"} {
+		ProbeRuns.WithLabelValues(r)
 	}
 }

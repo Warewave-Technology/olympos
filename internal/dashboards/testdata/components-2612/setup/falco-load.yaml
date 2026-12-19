@@ -1,0 +1,15 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: suspicious, namespace: payments}
+spec:
+  schedule: "* * * * *"
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+          - name: sus
+            image: busybox:1.37
+            command: ["sh", "-c", "for i in 1 2 3; do cat /etc/shadow >/dev/null; touch /bin/evil 2>/dev/null; sleep 5; done"]

@@ -1,0 +1,9 @@
+config:
+  jetstream:
+    enabled: true
+    fileStore: {pvc: {size: 1Gi}}
+  cluster: {enabled: true, replicas: 3}
+promExporter:
+  enabled: true
+  podMonitor: {enabled: true}
+natsBox: {enabled: true}

@@ -1,37 +1,67 @@
 {
  "now": "2026-12-19T13:31:00Z",
  "cluster": "3f0c8e2a-1d6b-4c7e-9a51-0b2f6d8e4c11",
- "variables": {
-  "k8s-ingress-nginx": {
-   "ingress": [
-    "$__all"
-   ]
+ "goldens": [
+  {
+   "name": "k8s-cluster",
+   "dashboard": "k8s-cluster"
   },
-  "k8s-nodes": {
-   "node": [
-    "$__all"
-   ]
+  {
+   "name": "k8s-nodes",
+   "dashboard": "k8s-nodes",
+   "variables": {
+    "node": [
+     "$__all"
+    ]
+   }
   },
-  "k8s-pod": {
-   "namespace": [
-    "payments"
-   ],
-   "pod": [
-    "refund-worker-768ff44d55-r5hhv"
-   ]
+  {
+   "name": "k8s-workloads",
+   "dashboard": "k8s-workloads",
+   "variables": {
+    "namespace": [
+     "$__all"
+    ]
+   }
   },
-  "k8s-volumes": {
-   "namespace": [
-    "$__all"
-   ]
+  {
+   "name": "k8s-pod",
+   "dashboard": "k8s-pod",
+   "variables": {
+    "namespace": [
+     "payments"
+    ],
+    "pod": [
+     "refund-worker-768ff44d55-r5hhv"
+    ]
+   }
   },
-  "k8s-workloads": {
-   "namespace": [
-    "$__all"
-   ]
+  {
+   "name": "k8s-volumes",
+   "dashboard": "k8s-volumes",
+   "variables": {
+    "namespace": [
+     "$__all"
+    ]
+   },
+   "shaped": "volumes"
+  },
+  {
+   "name": "k8s-coredns",
+   "dashboard": "k8s-coredns"
+  },
+  {
+   "name": "k8s-ingress-nginx",
+   "dashboard": "k8s-ingress-nginx",
+   "variables": {
+    "ingress": [
+     "$__all"
+    ]
+   }
+  },
+  {
+   "name": "prometheus",
+   "dashboard": "prometheus"
   }
- },
- "shaped": [
-  "k8s-volumes"
  ]
 }

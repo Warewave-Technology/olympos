@@ -8,6 +8,7 @@ import type { Vault } from '../../api/types';
 import { useCan } from '../../auth/me';
 import { age } from '../../lib/format';
 import { VAULT_TABS, vaultRoute } from '../../router';
+import { MetricsView, useClusterHasPrometheus } from '../../ui/metrics/MetricsView';
 import { EnvBadge } from '../../ui/EnvBadge';
 import { Badge, EmptyState, ErrorState, Loading, useToast } from '../../ui/kit';
 import { RefreshControl, type RefreshKeys } from '../../ui/RefreshControl';
@@ -27,6 +28,7 @@ export function VaultPage() {
   const { vaultId } = vaultRoute.useParams();
   const search = vaultRoute.useSearch();
   const vaultQ = useQuery({ queryKey: vaultKey(vaultId), queryFn: () => api.get<Vault>(`/vaults/${encodeURIComponent(vaultId)}`) });
+  const hasProm = useClusterHasPrometheus(vaultQ.data?.target.cluster_id);
   // Here, not in the Connection tab: a successful Configure makes Secrets the default tab, and the dialog stays open
   // on its Configured note until the admin closes it. It holds the id of the vault being configured: the page stays
   // mounted when the URL names another vault, and the dialog must not follow it there or come back with it.
@@ -61,13 +63,13 @@ export function VaultPage() {
   const v = vaultQ.data!;
   const defaultTab: Tab = v.status === 'configured' ? 'secrets' : 'connection';
   const tab: Tab = search.tab ?? defaultTab;
-  const label: Record<Tab, string> = { secrets: `Secrets · ${v.secrets}`, requests: `Requests · ${v.waiting}`, connection: 'Connection' };
+  const label: Record<Tab, string> = { secrets: `Secrets · ${v.secrets}`, requests: `Requests · ${v.waiting}`, connection: 'Connection', metrics: 'Metrics' };
 
   return (
     <>
       <VaultHead vault={v} heading={heading} />
       <nav className="tabs" aria-label="Vault sections" ref={nav}>
-        {VAULT_TABS.map((t) => (
+        {VAULT_TABS.filter((t) => t !== 'metrics' || hasProm).map((t) => (
           <Link
             key={t}
             to="/vaults/$vaultId"
@@ -92,6 +94,7 @@ export function VaultPage() {
         ))}
       {tab === 'requests' && <RequestsTab vault={v} />}
       {tab === 'connection' && <ConnectionTab vault={v} onConfigure={() => setConfiguring(v.id)} />}
+      {tab === 'metrics' && (hasProm ? <MetricsView dashboard="vault" cluster={v.target.cluster_id} vars={{ namespace: v.target.namespace }} /> : hasProm === false && <section className="card"><EmptyState title="No Prometheus for this cluster">Metrics need a Prometheus that Olympos reads in this vault’s cluster; see Settings › Clusters &amp; agents.</EmptyState></section>)}
       {configuring === v.id && (
         <VaultConfigureDialog
           key={v.id}

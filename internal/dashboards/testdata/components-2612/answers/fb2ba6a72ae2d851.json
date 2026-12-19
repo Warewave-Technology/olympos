@@ -1,0 +1,19 @@
+{
+ "status": "success",
+ "data": {
+  "resultType": "vector",
+  "result": [
+   {
+    "metric": {},
+    "value": [
+     1797688620,
+     "0.9988509480028506"
+    ]
+   }
+  ]
+ },
+ "infos": [
+  "PromQL info: metric might not be a counter, name does not end in _total/_sum/_count/_bucket: \"pg_stat_database_blks_hit\" (1:99)",
+  "PromQL info: metric might not be a counter, name does not end in _total/_sum/_count/_bucket: \"pg_stat_database_blks_read\" (1:186)"
+ ]
+}

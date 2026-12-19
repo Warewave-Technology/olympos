@@ -1,0 +1,111 @@
+# Vault · OpenBao
+# Checked against HashiCorp Vault 2.2.2 (/v1/sys/metrics?format=prometheus, telemetry with disable_hostname),
+# scraped by kube-prometheus-stack 96.8.2; recorded answers in internal/dashboards/testdata/components-2612.
+# OpenBao keeps Vault's vault_* metric names (not part of this recording). The recording's Vault ran in dev mode
+# (in-memory storage), so the integrated storage (Raft) panels have no data in it.
+id: vault
+version: 1
+title: Vault · OpenBao
+group: components
+description: Sealed state, request latency, tokens, leases, raft health
+sources: Vault's or OpenBao's /v1/sys/metrics, scraped by Prometheus
+requires:
+  - any: [vault_core_unsealed]
+variables:
+  - name: namespace
+    label: Namespace
+    query: label_values(vault_core_unsealed, namespace)
+  - name: pod
+    label: Pod
+    query: label_values(vault_core_unsealed{namespace="$namespace"}, pod)
+    all: true
+panels:
+  - id: unsealed
+    type: stat
+    title: Unsealed
+    span: 3
+    unit: count
+    queries:
+      - expr: sum(vault_core_unsealed{namespace="$namespace", pod=~"$pod"})
+      - expr: count(vault_core_unsealed{namespace="$namespace", pod=~"$pod"})
+        legend: nodes
+    expects: [vault_core_unsealed]
+  - id: active
+    type: table
+    title: Active node
+    span: 3
+    rowLabels: [pod]
+    columns:
+      - {label: Active, query: 0, unit: none}
+    sort: desc
+    queries:
+      - expr: max by (pod) (vault_core_active{namespace="$namespace", pod=~"$pod"})
+    expects: [vault_core_active]
+  - id: leases
+    type: stat
+    title: Leases
+    span: 3
+    unit: count
+    sparkline: true
+    queries:
+      - expr: sum(vault_expire_num_leases{namespace="$namespace", pod=~"$pod"})
+    expects: [vault_expire_num_leases]
+  - id: in-flight
+    type: stat
+    title: Requests in flight
+    span: 3
+    unit: count
+    queries:
+      - expr: sum(vault_core_in_flight_requests{namespace="$namespace", pod=~"$pod"})
+    expects: [vault_core_in_flight_requests]
+  - id: latency
+    type: timeseries
+    title: Request latency
+    span: 6
+    unit: ms
+    queries:
+      # go-metrics summaries, in milliseconds
+      - expr: max(vault_core_handle_request{namespace="$namespace", pod=~"$pod", quantile="0.99"})
+        legend: p99
+      - expr: max(vault_core_handle_request{namespace="$namespace", pod=~"$pod", quantile="0.5"})
+        legend: p50
+    expects: [vault_core_handle_request]
+  - id: requests
+    type: timeseries
+    title: Requests
+    span: 6
+    unit: reqps
+    queries:
+      - expr: sum(rate(vault_core_handle_request_count{namespace="$namespace", pod=~"$pod"}[5m]))
+        legend: requests
+      - expr: sum(rate(vault_core_handle_login_request_count{namespace="$namespace", pod=~"$pod"}[5m]))
+        legend: logins
+    expects: [vault_core_handle_request_count]
+  - id: tokens
+    type: timeseries
+    title: Tokens created
+    span: 6
+    unit: ops
+    queries:
+      - expr: sum(rate(vault_token_create_count{namespace="$namespace", pod=~"$pod"}[5m]))
+        legend: created
+    expects: [vault_token_create_count]
+  - id: raft-commit
+    type: timeseries
+    title: Raft commit time
+    span: 6
+    unit: ms
+    queries:
+      - expr: max(vault_raft_commitTime{namespace="$namespace", pod=~"$pod", quantile="0.99"})
+        legend: p99
+    expects: [vault_raft_commitTime]
+    hint: integrated storage (Raft) only
+  - id: raft-peers
+    type: stat
+    title: Raft peers
+    span: 3
+    unit: count
+    queries:
+      - expr: max(vault_raft_peers{namespace="$namespace", pod=~"$pod"})
+    expects: [vault_raft_peers]
+    hint: integrated storage (Raft) only
