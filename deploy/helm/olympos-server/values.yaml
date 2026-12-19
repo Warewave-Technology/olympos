@@ -78,7 +78,8 @@ postgresql:
   storageClass: ""
   # 1Gi is enough for Queues at its bounds: a backend writes a NATS snapshot
   # of 32 MiB in at most about 131 MiB and reads one in about 67 MiB, one
-  # write and three reads at once per server, and gives it back after
+  # snapshot write, the samples of two collections and three reads at once
+  # per server, and gives it back after: about 360 MiB at most measured
   # (docs/configuration.md, "What the database holds").
   resources:
     requests: {cpu: 100m, memory: 256Mi}

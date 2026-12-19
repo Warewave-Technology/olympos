@@ -71,7 +71,7 @@ func TestLookupsLeaveTheCollectorATunnel(t *testing.T) {
 	}
 	cancel()
 	// The collection gets the other tunnel at once.
-	collect := newTunnelMonitor(nil, cl, "q", c.clusterTunnels(cl))
+	collect := c.monitor(cl, "q")
 	ctx, cancel = short()
 	p, err := collect.Pod(ctx, "n2")
 	cancel()

@@ -216,7 +216,7 @@ What is mirrored (`scripts/mirror-images.sh list` prints each entry as `upstream
 - The digests of `internal/restorerunner/runner_images.env` and of `captureImages` in
   `internal/backup/engines/clickhouse/backupmeta_capture_test.go`, also read when the script runs.
 - The chart's bundled PostgreSQL, `postgresql.image` of `deploy/helm/olympos-server/values.yaml`, by digest
-  (`scripts/chart-postgres-image.sh`, which `--mirror` prints as the mirror holds it), for the Queues memory
+  (`scripts/chart-postgres-image.sh`, which `--mirror` prints as the mirror holds it, with the digest), for the Queues memory
   tests. A bump of the chart's image reaches the mirror at its next daily run.
 
 A tag follows upstream: every run compares the upstream digest with the mirror's and copies the tag again when it
