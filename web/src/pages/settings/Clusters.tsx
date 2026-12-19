@@ -16,6 +16,7 @@ import { InstallProbeDialog, ProbeBadge, ProbeLine, probeState, probeVersion } f
 import type { RefreshKeys } from '../../ui/RefreshControl';
 import { SettingsLayout } from './SettingsLayout';
 import { DataTable } from '../../ui/DataTable';
+import { ClusterPrometheus, PROMETHEUS_REFRESH_KEY } from './ClusterPrometheus';
 
 const PROVIDERS: { id: Provider; label: string }[] = [
   { id: 'azure', label: 'Azure' },
@@ -68,8 +69,8 @@ function probeText(c: Cluster, now: number): ReactNode {
   }
 }
 
-/** What Refresh re-reads on Settings › Clusters & agents: the clusters with their agents' state. */
-export const CLUSTERS_REFRESH_KEYS = [['clusters']] as const satisfies RefreshKeys;
+/** What Refresh re-reads on Settings › Clusters & agents: the clusters with their agents' state, and their Prometheus. */
+export const CLUSTERS_REFRESH_KEYS = [['clusters'], PROMETHEUS_REFRESH_KEY] as const satisfies RefreshKeys;
 
 export function ClustersSettingsPage() {
   const { cluster: selectedId } = clustersSettingsRoute.useSearch();
@@ -172,6 +173,7 @@ export function ClustersSettingsPage() {
         <div className="card-spacer" />
       </section>
       {selected && <ClusterSettings key={selected.id + selected.status} c={selected} canAdmin={canAdmin} />}
+      {selected && selected.status !== 'revoked' && selected.status !== 'pending' && <ClusterPrometheus key={selected.id} clusterId={selected.id} canAdmin={canAdmin} />}
       <AddClusterDialog open={adding} onClose={() => setAdding(false)} />
     </SettingsLayout>
   );

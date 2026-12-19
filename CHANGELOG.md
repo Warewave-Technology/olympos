@@ -11,7 +11,21 @@ All notable changes to this project are documented here. The format follows
   and its six mockups, and the contracts the code will follow: SPEC §23, the agent's one new RBAC rule (`list` and
   `watch` on `prometheuses`), the Prometheus tunnel and its allowlist, the query guard, displays as a principal of
   their own, and the planned API ([design](docs/design/metrics-prometheus.md),
-  [security model](docs/security-model.md#metrics-the-prometheus-tunnel-and-display-tokens-v011)). No code yet.
+  [security model](docs/security-model.md#metrics-the-prometheus-tunnel-and-display-tokens-v011)).
+- Metrics, milestone M1 ([#287](https://github.com/Warewave-Technology/olympos/issues/287)): the agent finds each
+  cluster's Prometheus (the `monitoring.coreos.com` `Prometheus` objects, or a Service annotated
+  `olympos.io/prometheus: "true"`) and serves a new filtered tunnel to it: cleartext HTTP/2 with at most 8
+  streams, `GET` or form `POST` on nine read paths only, the request rebuilt from checked values, the answer capped
+  at `metrics.maxResponseBytes`. The server reads through it with a guard (range, points, series, size, query length),
+  isolation per cluster (8 queries in flight, 4 per person, fail-fast after three timeouts) and a 15 s cache shared by
+  every viewer. *Settings › Clusters & agents* shows which Prometheus each cluster uses; an admin chooses another,
+  or none. New `metrics.*` keys ([configuration](docs/configuration.md#metrics)). No dashboard yet.
+
+### Changed
+- The agent's ClusterRole gains one rule, `list` and `watch` on `prometheuses.monitoring.coreos.com` (SPEC §4.2);
+  upgrading the agent's chart applies it. An agent older than v0.11 keeps working; its cluster shows *update the
+  agent* for Metrics. The gateway now counts queue monitor and Prometheus tunnels per kind, so neither takes the
+  other's slots.
 
 ### Fixed
 - Queues: a cluster whose collections take close to their 90 s timeout no longer shows *late* while one runs

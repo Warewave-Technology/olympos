@@ -77,6 +77,8 @@ func init() {
 			return
 		}
 		a.Reporters = append(a.Reporters, newKyvernoReporter(a.kube.Discovery(), dyn, a.log))
+		// Metrics (SPEC §23.2): Prometheus instances, and the tunnel to them.
+		a.prom = newPromDiscovery(a.kube.Discovery(), dyn, shared, a.disc, a.log)
 	})
 }
 

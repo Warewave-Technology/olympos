@@ -778,3 +778,27 @@ func TestServerGoMemLimit(t *testing.T) {
 		}
 	}
 }
+
+// Metrics (SPEC §4.2, §23.2): of the Prometheus Operator's API group the
+// agent reads prometheuses with list and watch, never get, and nothing else.
+func TestAgentMetricsRBAC(t *testing.T) {
+	cr := find(render(t), "ClusterRole", "olympos-agent-olympos-system")
+	if cr == nil {
+		t.Fatal("ClusterRole missing")
+	}
+	n := 0
+	for _, r := range rules(t, cr) {
+		for _, g := range r.APIGroups {
+			if g != "monitoring.coreos.com" {
+				continue
+			}
+			n++
+			if strings.Join(r.Resources, ",") != "prometheuses" || strings.Join(r.Verbs, ",") != "list,watch" {
+				t.Fatalf("monitoring.coreos.com rule: %v %v", r.Resources, r.Verbs)
+			}
+		}
+	}
+	if n != 1 {
+		t.Fatalf("%d monitoring.coreos.com rules, want 1", n)
+	}
+}

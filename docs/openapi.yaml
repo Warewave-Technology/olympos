@@ -2627,6 +2627,33 @@ paths:
         "502": {description: No NATS server answered}
         "503": {description: "Busy: the server reads as many stored snapshots as it may at once (3) and none freed up within 5 s; try again after Retry-After (seconds)", headers: {Retry-After: {schema: {type: integer}}}}
 
+  /metrics/instances:
+    get:
+      tags: [metrics]
+      summary: >-
+        Settings › Clusters & agents (M1, SPEC §23.2): the Prometheus instances each agent found, the one in use per
+        cluster and why (chosen by an admin, automatic, none), and whether the cluster can use it (agent version, TLS,
+        ready endpoints). Read, scoped by cluster labels.
+      parameters:
+        - {name: cluster, in: query, schema: {type: string, format: uuid}, description: One cluster}
+      responses:
+        "200": {description: Instances per cluster, content: {application/json: {schema: {$ref: "#/components/schemas/MetricsClusterInstanceList"}}}}
+  /metrics/clusters/{id}/instance:
+    parameters: [{$ref: "#/components/parameters/id"}]
+    put:
+      tags: [metrics]
+      summary: >-
+        Choose a cluster's Prometheus, or none (`instance_id` null), or go back to the automatic one (`automatic`
+        true). Admin with scope all. An instance with TLS is 422. Activity log `metrics.instance.chosen`.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/MetricsInstanceChoice"}}}
+      responses:
+        "200": {description: Chosen, content: {application/json: {schema: {$ref: "#/components/schemas/MetricsClusterInstances"}}}}
+        "403": {description: Not an admin with scope all}
+        "404": {description: Unknown cluster}
+        "422": {description: Unknown instance, or one with TLS, content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
+
 # Planned operations (SPEC §22, Clouds, v0.10): each moves into `paths` when its route lands
 # (TestOpenAPIListsEveryRoute fails on an operation in `paths` with no route). C1 below; C2 and C3 add theirs.
 x-planned-paths:
@@ -2746,34 +2773,8 @@ x-planned-paths:
         "403": {description: Not an admin with scope all}
         "422": {description: Out of bounds, content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
 
-  # Metrics (SPEC §23, v0.11): M1 the instances and the choice; M2 dashboards and Metrics home; M4 Explore;
-  # M5 the war room's Firing now; M6 displays. Each moves into `paths` when its route lands.
-  /metrics/instances:
-    get:
-      tags: [metrics]
-      summary: >-
-        Settings › Clusters & agents (M1, SPEC §23.2): the Prometheus instances each agent found, the one in use per
-        cluster and why (chosen by an admin, automatic, none), and whether the cluster can use it (agent version, TLS,
-        ready endpoints). Read, scoped by cluster labels.
-      parameters:
-        - {name: cluster, in: query, schema: {type: string, format: uuid}, description: One cluster}
-      responses:
-        "200": {description: Instances per cluster, content: {application/json: {schema: {$ref: "#/components/schemas/MetricsClusterInstanceList"}}}}
-  /metrics/clusters/{id}/instance:
-    parameters: [{$ref: "#/components/parameters/id"}]
-    put:
-      tags: [metrics]
-      summary: >-
-        Choose a cluster's Prometheus, or none (`instance_id` null), or go back to the automatic one (`automatic`
-        true). Admin with scope all. An instance with TLS is 422. Activity log `metrics.instance.chosen`.
-      requestBody:
-        required: true
-        content: {application/json: {schema: {$ref: "#/components/schemas/MetricsInstanceChoice"}}}
-      responses:
-        "200": {description: Chosen, content: {application/json: {schema: {$ref: "#/components/schemas/MetricsClusterInstances"}}}}
-        "403": {description: Not an admin with scope all}
-        "404": {description: Unknown cluster}
-        "422": {description: Unknown instance, or one with TLS, content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
+  # Metrics (SPEC §23, v0.11): M2 dashboards and Metrics home; M4 Explore; M5 the war room's Firing now;
+  # M6 displays. Each moves into `paths` when its route lands (M1's instances are in `paths`).
   /metrics/overview:
     get:
       tags: [metrics]
@@ -5727,7 +5728,7 @@ components:
         choice: {type: string, enum: [admin, automatic, none]}
         chosen_by: {type: [string, "null"]}
         usable: {type: boolean}
-        problem: {type: [string, "null"], enum: [no_instance, several_instances, annotation_only, tls, no_ready_endpoint, agent_too_old, agent_offline, null]}
+        problem: {type: [string, "null"], enum: [no_instance, several_instances, annotation_only, chosen_gone, tls, no_ready_endpoint, agent_too_old, agent_offline, null]}
     MetricsClusterInstanceList:
       type: object
       properties: {items: {type: array, items: {$ref: "#/components/schemas/MetricsClusterInstances"}}}

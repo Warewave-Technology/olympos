@@ -60,9 +60,11 @@ type Agent struct {
 	control pb.AgentGateway_ControlClient
 	client  pb.AgentGatewayClient
 
-	tunnels   atomic.Int32
-	monitors  atomic.Int32 // open queue monitor tunnels (also in tunnels)
-	connected atomic.Bool
+	tunnels  atomic.Int32
+	monitors atomic.Int32 // open queue monitor tunnels (also in tunnels)
+	// prometheusTunnels: open Prometheus tunnels (also in tunnels).
+	prometheusTunnels atomic.Int32
+	connected         atomic.Bool
 
 	// life is the agent's lifetime context: work that outlives a control
 	// session (kube-bench Jobs) runs under it, and its results go through
@@ -77,6 +79,9 @@ type Agent struct {
 	runtime *runtimeCollector
 	// queues discovers NATS workloads and resolves monitor tunnels (SPEC §21).
 	queues *queueDiscovery
+	// prom discovers Prometheus instances and resolves Prometheus tunnels
+	// (SPEC §23.2, §23.3).
+	prom *promDiscovery
 }
 
 // New builds an agent from in-cluster config.
@@ -177,7 +182,8 @@ func (a *Agent) session(ctx context.Context) error {
 	a.sendMu.Unlock()
 	_, leaf := a.id.get()
 
-	caps := &pb.Capabilities{MaxTunnels: int32(a.cfg.MaxTunnels), SecretsInventory: a.cfg.SecretsInventory, Runtime: a.runtime != nil}
+	caps := &pb.Capabilities{MaxTunnels: int32(a.cfg.MaxTunnels), SecretsInventory: a.cfg.SecretsInventory, Runtime: a.runtime != nil,
+		Prometheus: a.prom != nil}
 	if a.runtime != nil && a.cfg.RuntimeBaseline {
 		caps.RuntimeBaseline, caps.BaselineLearnDays = true, int32(a.cfg.RuntimeBaselineLearnDays)
 	}
@@ -226,6 +232,13 @@ func (a *Agent) session(ctx context.Context) error {
 			}
 		}()
 	}
+	if a.prom != nil {
+		go func() {
+			if err := a.prom.run(ctx, a.send); err != nil && ctx.Err() == nil {
+				a.log.Error("prometheus discovery stopped", "err", err)
+			}
+		}()
+	}
 	for _, r := range a.Reporters {
 		go func(r Reporter) {
 			if err := r.Run(ctx, func(rep *pb.ResourceReport) {
@@ -250,6 +263,8 @@ func (a *Agent) session(ctx context.Context) error {
 			go a.openAPIProxy(ctx, v.OpenApiProxy)
 		case *pb.ServerMessage_OpenQueueMonitor:
 			go a.openQueueMonitor(ctx, v.OpenQueueMonitor)
+		case *pb.ServerMessage_OpenPrometheus:
+			go a.openPrometheus(ctx, v.OpenPrometheus)
 		case *pb.ServerMessage_RunBench:
 			// Not the session context: the Job keeps running through a
 			// disconnect and its results are re-sent afterwards.

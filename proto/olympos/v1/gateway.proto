@@ -77,6 +77,8 @@ message AgentMessage {
     // Queues (SPEC §21, docs/design/queues-nats.md).
     QueueWorkloads queue_workloads = 30;
     PodAddresses pod_addresses = 31;
+    // Metrics (SPEC §23, docs/design/metrics-prometheus.md).
+    PrometheusInstances prometheus_instances = 32;
   }
 }
 
@@ -88,6 +90,7 @@ message ServerMessage {
     RequestResync resync = 4;
     Ping ping = 5;
     OpenQueueMonitor open_queue_monitor = 6;
+    OpenPrometheus open_prometheus = 7;
   }
 }
 
@@ -107,6 +110,7 @@ message Capabilities {
   bool runtime = 6;           // runtime detection (Falco) is enabled
   bool runtime_baseline = 7;  // the process baseline is on (runtime.baseline.enabled)
   int32 baseline_learn_days = 8; // runtime.baseline.learnDays
+  bool prometheus = 9;           // serves OpenPrometheus (SPEC §23.3); the server opens it only to an agent that says so
 }
 
 // ---- inventory ----
@@ -556,4 +560,37 @@ message PodAddress {
   string pod = 3;
   string owner_kind = 4;
   string owner_name = 5;
+}
+
+// ---- Metrics (SPEC §23) ----
+
+// OpenPrometheus asks for a read-only tunnel to a Prometheus instance the
+// agent discovered itself (SPEC §23.3): cleartext HTTP/2 in which the agent
+// forwards only the allowlisted read API. Never an address, port or path.
+message OpenPrometheus {
+  string tunnel_id = 1;
+  string instance_id = 2;          // PrometheusInstance.instance_id
+  int64 max_response_bytes = 3;    // metrics.maxResponseBytes; the agent never allows more than 64 MiB
+}
+
+// PrometheusInstances is the agent's full set of discovered instances, sent
+// whole on every change (SPEC §23.2). Nothing else of the objects.
+message PrometheusInstances {
+  repeated PrometheusInstance instances = 1;
+}
+
+message PrometheusInstance {
+  // hex(sha256(cluster_uuid|kind|namespace|name)[:16])
+  string instance_id = 1;
+  string kind = 2;                 // operator | annotation
+  string namespace = 3;
+  string name = 4;                 // the Prometheus object, or the annotated Service
+  string service = 5;              // the Service dialled through (operator: prometheus-operated)
+  int32 port = 6;
+  string route_prefix = 7;         // spec.routePrefix; "" for an annotated Service
+  string version = 8;              // spec.version
+  string retention = 9;            // spec.retention
+  bool tls = 10;                   // spec.web.tlsConfig is set: not supported, never dialled
+  bool kube_prometheus_stack = 11; // labelled as kube-prometheus-stack's
+  int32 ready_endpoints = 12;
 }

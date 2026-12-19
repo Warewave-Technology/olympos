@@ -20,3 +20,11 @@ func QueueID(clusterID, namespace, kind, name string) string {
 	h := sha256.Sum256([]byte("queue|" + clusterID + "|" + namespace + "|" + kind + "|" + name))
 	return hex.EncodeToString(h[:16])
 }
+
+// PrometheusID is the ID of a Prometheus instance (SPEC §23.2): kind is
+// "operator" (a Prometheus object) or "annotation" (an annotated Service),
+// name the object's. The agent sends it and the server recomputes it.
+func PrometheusID(clusterID, kind, namespace, name string) string {
+	h := sha256.Sum256([]byte("prometheus|" + clusterID + "|" + kind + "|" + namespace + "|" + name))
+	return hex.EncodeToString(h[:16])
+}

@@ -308,6 +308,7 @@ type AgentMessage struct {
 	//	*AgentMessage_BaselineDelta
 	//	*AgentMessage_QueueWorkloads
 	//	*AgentMessage_PodAddresses
+	//	*AgentMessage_PrometheusInstances
 	Msg           isAgentMessage_Msg `protobuf_oneof:"msg"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -494,6 +495,15 @@ func (x *AgentMessage) GetPodAddresses() *PodAddresses {
 	return nil
 }
 
+func (x *AgentMessage) GetPrometheusInstances() *PrometheusInstances {
+	if x != nil {
+		if x, ok := x.Msg.(*AgentMessage_PrometheusInstances); ok {
+			return x.PrometheusInstances
+		}
+	}
+	return nil
+}
+
 type isAgentMessage_Msg interface {
 	isAgentMessage_Msg()
 }
@@ -564,6 +574,11 @@ type AgentMessage_PodAddresses struct {
 	PodAddresses *PodAddresses `protobuf:"bytes,31,opt,name=pod_addresses,json=podAddresses,proto3,oneof"`
 }
 
+type AgentMessage_PrometheusInstances struct {
+	// Metrics (SPEC §23, docs/design/metrics-prometheus.md).
+	PrometheusInstances *PrometheusInstances `protobuf:"bytes,32,opt,name=prometheus_instances,json=prometheusInstances,proto3,oneof"`
+}
+
 func (*AgentMessage_Hello) isAgentMessage_Msg() {}
 
 func (*AgentMessage_Inventory) isAgentMessage_Msg() {}
@@ -596,6 +611,8 @@ func (*AgentMessage_QueueWorkloads) isAgentMessage_Msg() {}
 
 func (*AgentMessage_PodAddresses) isAgentMessage_Msg() {}
 
+func (*AgentMessage_PrometheusInstances) isAgentMessage_Msg() {}
+
 type ServerMessage struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Types that are valid to be assigned to Msg:
@@ -606,6 +623,7 @@ type ServerMessage struct {
 	//	*ServerMessage_Resync
 	//	*ServerMessage_Ping
 	//	*ServerMessage_OpenQueueMonitor
+	//	*ServerMessage_OpenPrometheus
 	Msg           isServerMessage_Msg `protobuf_oneof:"msg"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -702,6 +720,15 @@ func (x *ServerMessage) GetOpenQueueMonitor() *OpenQueueMonitor {
 	return nil
 }
 
+func (x *ServerMessage) GetOpenPrometheus() *OpenPrometheus {
+	if x != nil {
+		if x, ok := x.Msg.(*ServerMessage_OpenPrometheus); ok {
+			return x.OpenPrometheus
+		}
+	}
+	return nil
+}
+
 type isServerMessage_Msg interface {
 	isServerMessage_Msg()
 }
@@ -730,6 +757,10 @@ type ServerMessage_OpenQueueMonitor struct {
 	OpenQueueMonitor *OpenQueueMonitor `protobuf:"bytes,6,opt,name=open_queue_monitor,json=openQueueMonitor,proto3,oneof"`
 }
 
+type ServerMessage_OpenPrometheus struct {
+	OpenPrometheus *OpenPrometheus `protobuf:"bytes,7,opt,name=open_prometheus,json=openPrometheus,proto3,oneof"`
+}
+
 func (*ServerMessage_OpenTunnel) isServerMessage_Msg() {}
 
 func (*ServerMessage_OpenApiProxy) isServerMessage_Msg() {}
@@ -741,6 +772,8 @@ func (*ServerMessage_Resync) isServerMessage_Msg() {}
 func (*ServerMessage_Ping) isServerMessage_Msg() {}
 
 func (*ServerMessage_OpenQueueMonitor) isServerMessage_Msg() {}
+
+func (*ServerMessage_OpenPrometheus) isServerMessage_Msg() {}
 
 type Hello struct {
 	state            protoimpl.MessageState `protogen:"open.v1"`
@@ -820,6 +853,7 @@ type Capabilities struct {
 	Runtime           bool                   `protobuf:"varint,6,opt,name=runtime,proto3" json:"runtime,omitempty"`                                                // runtime detection (Falco) is enabled
 	RuntimeBaseline   bool                   `protobuf:"varint,7,opt,name=runtime_baseline,json=runtimeBaseline,proto3" json:"runtime_baseline,omitempty"`         // the process baseline is on (runtime.baseline.enabled)
 	BaselineLearnDays int32                  `protobuf:"varint,8,opt,name=baseline_learn_days,json=baselineLearnDays,proto3" json:"baseline_learn_days,omitempty"` // runtime.baseline.learnDays
+	Prometheus        bool                   `protobuf:"varint,9,opt,name=prometheus,proto3" json:"prometheus,omitempty"`                                          // serves OpenPrometheus (SPEC §23.3); the server opens it only to an agent that says so
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -908,6 +942,13 @@ func (x *Capabilities) GetBaselineLearnDays() int32 {
 		return x.BaselineLearnDays
 	}
 	return 0
+}
+
+func (x *Capabilities) GetPrometheus() bool {
+	if x != nil {
+		return x.Prometheus
+	}
+	return false
 }
 
 type Node struct {
@@ -4489,6 +4530,248 @@ func (x *PodAddress) GetOwnerName() string {
 	return ""
 }
 
+// OpenPrometheus asks for a read-only tunnel to a Prometheus instance the
+// agent discovered itself (SPEC §23.3): cleartext HTTP/2 in which the agent
+// forwards only the allowlisted read API. Never an address, port or path.
+type OpenPrometheus struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	TunnelId         string                 `protobuf:"bytes,1,opt,name=tunnel_id,json=tunnelId,proto3" json:"tunnel_id,omitempty"`
+	InstanceId       string                 `protobuf:"bytes,2,opt,name=instance_id,json=instanceId,proto3" json:"instance_id,omitempty"`                      // PrometheusInstance.instance_id
+	MaxResponseBytes int64                  `protobuf:"varint,3,opt,name=max_response_bytes,json=maxResponseBytes,proto3" json:"max_response_bytes,omitempty"` // metrics.maxResponseBytes; the agent never allows more than 64 MiB
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *OpenPrometheus) Reset() {
+	*x = OpenPrometheus{}
+	mi := &file_olympos_v1_gateway_proto_msgTypes[56]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OpenPrometheus) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OpenPrometheus) ProtoMessage() {}
+
+func (x *OpenPrometheus) ProtoReflect() protoreflect.Message {
+	mi := &file_olympos_v1_gateway_proto_msgTypes[56]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use OpenPrometheus.ProtoReflect.Descriptor instead.
+func (*OpenPrometheus) Descriptor() ([]byte, []int) {
+	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{56}
+}
+
+func (x *OpenPrometheus) GetTunnelId() string {
+	if x != nil {
+		return x.TunnelId
+	}
+	return ""
+}
+
+func (x *OpenPrometheus) GetInstanceId() string {
+	if x != nil {
+		return x.InstanceId
+	}
+	return ""
+}
+
+func (x *OpenPrometheus) GetMaxResponseBytes() int64 {
+	if x != nil {
+		return x.MaxResponseBytes
+	}
+	return 0
+}
+
+// PrometheusInstances is the agent's full set of discovered instances, sent
+// whole on every change (SPEC §23.2). Nothing else of the objects.
+type PrometheusInstances struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Instances     []*PrometheusInstance  `protobuf:"bytes,1,rep,name=instances,proto3" json:"instances,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PrometheusInstances) Reset() {
+	*x = PrometheusInstances{}
+	mi := &file_olympos_v1_gateway_proto_msgTypes[57]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PrometheusInstances) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PrometheusInstances) ProtoMessage() {}
+
+func (x *PrometheusInstances) ProtoReflect() protoreflect.Message {
+	mi := &file_olympos_v1_gateway_proto_msgTypes[57]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PrometheusInstances.ProtoReflect.Descriptor instead.
+func (*PrometheusInstances) Descriptor() ([]byte, []int) {
+	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{57}
+}
+
+func (x *PrometheusInstances) GetInstances() []*PrometheusInstance {
+	if x != nil {
+		return x.Instances
+	}
+	return nil
+}
+
+type PrometheusInstance struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// hex(sha256(cluster_uuid|kind|namespace|name)[:16])
+	InstanceId          string `protobuf:"bytes,1,opt,name=instance_id,json=instanceId,proto3" json:"instance_id,omitempty"`
+	Kind                string `protobuf:"bytes,2,opt,name=kind,proto3" json:"kind,omitempty"` // operator | annotation
+	Namespace           string `protobuf:"bytes,3,opt,name=namespace,proto3" json:"namespace,omitempty"`
+	Name                string `protobuf:"bytes,4,opt,name=name,proto3" json:"name,omitempty"`       // the Prometheus object, or the annotated Service
+	Service             string `protobuf:"bytes,5,opt,name=service,proto3" json:"service,omitempty"` // the Service dialled through (operator: prometheus-operated)
+	Port                int32  `protobuf:"varint,6,opt,name=port,proto3" json:"port,omitempty"`
+	RoutePrefix         string `protobuf:"bytes,7,opt,name=route_prefix,json=routePrefix,proto3" json:"route_prefix,omitempty"`                             // spec.routePrefix; "" for an annotated Service
+	Version             string `protobuf:"bytes,8,opt,name=version,proto3" json:"version,omitempty"`                                                        // spec.version
+	Retention           string `protobuf:"bytes,9,opt,name=retention,proto3" json:"retention,omitempty"`                                                    // spec.retention
+	Tls                 bool   `protobuf:"varint,10,opt,name=tls,proto3" json:"tls,omitempty"`                                                              // spec.web.tlsConfig is set: not supported, never dialled
+	KubePrometheusStack bool   `protobuf:"varint,11,opt,name=kube_prometheus_stack,json=kubePrometheusStack,proto3" json:"kube_prometheus_stack,omitempty"` // labelled as kube-prometheus-stack's
+	ReadyEndpoints      int32  `protobuf:"varint,12,opt,name=ready_endpoints,json=readyEndpoints,proto3" json:"ready_endpoints,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *PrometheusInstance) Reset() {
+	*x = PrometheusInstance{}
+	mi := &file_olympos_v1_gateway_proto_msgTypes[58]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PrometheusInstance) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PrometheusInstance) ProtoMessage() {}
+
+func (x *PrometheusInstance) ProtoReflect() protoreflect.Message {
+	mi := &file_olympos_v1_gateway_proto_msgTypes[58]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PrometheusInstance.ProtoReflect.Descriptor instead.
+func (*PrometheusInstance) Descriptor() ([]byte, []int) {
+	return file_olympos_v1_gateway_proto_rawDescGZIP(), []int{58}
+}
+
+func (x *PrometheusInstance) GetInstanceId() string {
+	if x != nil {
+		return x.InstanceId
+	}
+	return ""
+}
+
+func (x *PrometheusInstance) GetKind() string {
+	if x != nil {
+		return x.Kind
+	}
+	return ""
+}
+
+func (x *PrometheusInstance) GetNamespace() string {
+	if x != nil {
+		return x.Namespace
+	}
+	return ""
+}
+
+func (x *PrometheusInstance) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *PrometheusInstance) GetService() string {
+	if x != nil {
+		return x.Service
+	}
+	return ""
+}
+
+func (x *PrometheusInstance) GetPort() int32 {
+	if x != nil {
+		return x.Port
+	}
+	return 0
+}
+
+func (x *PrometheusInstance) GetRoutePrefix() string {
+	if x != nil {
+		return x.RoutePrefix
+	}
+	return ""
+}
+
+func (x *PrometheusInstance) GetVersion() string {
+	if x != nil {
+		return x.Version
+	}
+	return ""
+}
+
+func (x *PrometheusInstance) GetRetention() string {
+	if x != nil {
+		return x.Retention
+	}
+	return ""
+}
+
+func (x *PrometheusInstance) GetTls() bool {
+	if x != nil {
+		return x.Tls
+	}
+	return false
+}
+
+func (x *PrometheusInstance) GetKubePrometheusStack() bool {
+	if x != nil {
+		return x.KubePrometheusStack
+	}
+	return false
+}
+
+func (x *PrometheusInstance) GetReadyEndpoints() int32 {
+	if x != nil {
+		return x.ReadyEndpoints
+	}
+	return 0
+}
+
 var File_olympos_v1_gateway_proto protoreflect.FileDescriptor
 
 const file_olympos_v1_gateway_proto_rawDesc = "" +
@@ -4508,7 +4791,7 @@ const file_olympos_v1_gateway_proto_rawDesc = "" +
 	"\x10RenewCertRequest\x12\x17\n" +
 	"\acsr_der\x18\x01 \x01(\fR\x06csrDer\".\n" +
 	"\x11RenewCertResponse\x12\x19\n" +
-	"\bcert_der\x18\x01 \x01(\fR\acertDer\"\x8d\b\n" +
+	"\bcert_der\x18\x01 \x01(\fR\acertDer\"\xe3\b\n" +
 	"\fAgentMessage\x12)\n" +
 	"\x05hello\x18\x01 \x01(\v2\x11.olympos.v1.HelloH\x00R\x05hello\x12=\n" +
 	"\tinventory\x18\x02 \x01(\v2\x1d.olympos.v1.InventorySnapshotH\x00R\tinventory\x12B\n" +
@@ -4526,8 +4809,9 @@ const file_olympos_v1_gateway_proto_rawDesc = "" +
 	"\rsensor_status\x18\x15 \x01(\v2\x1e.olympos.v1.SensorStatusReportH\x00R\fsensorStatus\x12B\n" +
 	"\x0ebaseline_delta\x18\x16 \x01(\v2\x19.olympos.v1.BaselineDeltaH\x00R\rbaselineDelta\x12E\n" +
 	"\x0fqueue_workloads\x18\x1e \x01(\v2\x1a.olympos.v1.QueueWorkloadsH\x00R\x0equeueWorkloads\x12?\n" +
-	"\rpod_addresses\x18\x1f \x01(\v2\x18.olympos.v1.PodAddressesH\x00R\fpodAddressesB\x05\n" +
-	"\x03msg\"\xf3\x02\n" +
+	"\rpod_addresses\x18\x1f \x01(\v2\x18.olympos.v1.PodAddressesH\x00R\fpodAddresses\x12T\n" +
+	"\x14prometheus_instances\x18  \x01(\v2\x1f.olympos.v1.PrometheusInstancesH\x00R\x13prometheusInstancesB\x05\n" +
+	"\x03msg\"\xba\x03\n" +
 	"\rServerMessage\x129\n" +
 	"\vopen_tunnel\x18\x01 \x01(\v2\x16.olympos.v1.OpenTunnelH\x00R\n" +
 	"openTunnel\x12@\n" +
@@ -4535,14 +4819,15 @@ const file_olympos_v1_gateway_proto_rawDesc = "" +
 	"\trun_bench\x18\x03 \x01(\v2\x14.olympos.v1.RunBenchH\x00R\brunBench\x123\n" +
 	"\x06resync\x18\x04 \x01(\v2\x19.olympos.v1.RequestResyncH\x00R\x06resync\x12&\n" +
 	"\x04ping\x18\x05 \x01(\v2\x10.olympos.v1.PingH\x00R\x04ping\x12L\n" +
-	"\x12open_queue_monitor\x18\x06 \x01(\v2\x1c.olympos.v1.OpenQueueMonitorH\x00R\x10openQueueMonitorB\x05\n" +
+	"\x12open_queue_monitor\x18\x06 \x01(\v2\x1c.olympos.v1.OpenQueueMonitorH\x00R\x10openQueueMonitor\x12E\n" +
+	"\x0fopen_prometheus\x18\a \x01(\v2\x1a.olympos.v1.OpenPrometheusH\x00R\x0eopenPrometheusB\x05\n" +
 	"\x03msg\"\xb6\x01\n" +
 	"\x05Hello\x12#\n" +
 	"\ragent_version\x18\x01 \x01(\tR\fagentVersion\x12\x1d\n" +
 	"\n" +
 	"cluster_id\x18\x02 \x01(\tR\tclusterId\x12<\n" +
 	"\fcapabilities\x18\x03 \x01(\v2\x18.olympos.v1.CapabilitiesR\fcapabilities\x12+\n" +
-	"\x11provider_override\x18\x04 \x01(\tR\x10providerOverride\"\xcd\x02\n" +
+	"\x11provider_override\x18\x04 \x01(\tR\x10providerOverride\"\xed\x02\n" +
 	"\fCapabilities\x12#\n" +
 	"\rbench_enabled\x18\x01 \x01(\bR\fbenchEnabled\x12,\n" +
 	"\x12bench_max_parallel\x18\x02 \x01(\x05R\x10benchMaxParallel\x12\x1f\n" +
@@ -4552,7 +4837,10 @@ const file_olympos_v1_gateway_proto_rawDesc = "" +
 	"\x11secrets_inventory\x18\x05 \x01(\bR\x10secretsInventory\x12\x18\n" +
 	"\aruntime\x18\x06 \x01(\bR\aruntime\x12)\n" +
 	"\x10runtime_baseline\x18\a \x01(\bR\x0fruntimeBaseline\x12.\n" +
-	"\x13baseline_learn_days\x18\b \x01(\x05R\x11baselineLearnDays\"\xa5\x03\n" +
+	"\x13baseline_learn_days\x18\b \x01(\x05R\x11baselineLearnDays\x12\x1e\n" +
+	"\n" +
+	"prometheus\x18\t \x01(\bR\n" +
+	"prometheus\"\xa5\x03\n" +
 	"\x04Node\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1f\n" +
 	"\vprovider_id\x18\x02 \x01(\tR\n" +
@@ -4866,7 +5154,29 @@ const file_olympos_v1_gateway_proto_rawDesc = "" +
 	"\n" +
 	"owner_kind\x18\x04 \x01(\tR\townerKind\x12\x1d\n" +
 	"\n" +
-	"owner_name\x18\x05 \x01(\tR\townerName*:\n" +
+	"owner_name\x18\x05 \x01(\tR\townerName\"|\n" +
+	"\x0eOpenPrometheus\x12\x1b\n" +
+	"\ttunnel_id\x18\x01 \x01(\tR\btunnelId\x12\x1f\n" +
+	"\vinstance_id\x18\x02 \x01(\tR\n" +
+	"instanceId\x12,\n" +
+	"\x12max_response_bytes\x18\x03 \x01(\x03R\x10maxResponseBytes\"S\n" +
+	"\x13PrometheusInstances\x12<\n" +
+	"\tinstances\x18\x01 \x03(\v2\x1e.olympos.v1.PrometheusInstanceR\tinstances\"\xf3\x02\n" +
+	"\x12PrometheusInstance\x12\x1f\n" +
+	"\vinstance_id\x18\x01 \x01(\tR\n" +
+	"instanceId\x12\x12\n" +
+	"\x04kind\x18\x02 \x01(\tR\x04kind\x12\x1c\n" +
+	"\tnamespace\x18\x03 \x01(\tR\tnamespace\x12\x12\n" +
+	"\x04name\x18\x04 \x01(\tR\x04name\x12\x18\n" +
+	"\aservice\x18\x05 \x01(\tR\aservice\x12\x12\n" +
+	"\x04port\x18\x06 \x01(\x05R\x04port\x12!\n" +
+	"\froute_prefix\x18\a \x01(\tR\vroutePrefix\x12\x18\n" +
+	"\aversion\x18\b \x01(\tR\aversion\x12\x1c\n" +
+	"\tretention\x18\t \x01(\tR\tretention\x12\x10\n" +
+	"\x03tls\x18\n" +
+	" \x01(\bR\x03tls\x122\n" +
+	"\x15kube_prometheus_stack\x18\v \x01(\bR\x13kubePrometheusStack\x12'\n" +
+	"\x0fready_endpoints\x18\f \x01(\x05R\x0ereadyEndpoints*:\n" +
 	"\n" +
 	"EnrollRole\x12\x15\n" +
 	"\x11ENROLL_ROLE_AGENT\x10\x00\x12\x15\n" +
@@ -4890,7 +5200,7 @@ func file_olympos_v1_gateway_proto_rawDescGZIP() []byte {
 }
 
 var file_olympos_v1_gateway_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_olympos_v1_gateway_proto_msgTypes = make([]protoimpl.MessageInfo, 61)
+var file_olympos_v1_gateway_proto_msgTypes = make([]protoimpl.MessageInfo, 64)
 var file_olympos_v1_gateway_proto_goTypes = []any{
 	(EnrollRole)(0),               // 0: olympos.v1.EnrollRole
 	(*EnrollRequest)(nil),         // 1: olympos.v1.EnrollRequest
@@ -4949,11 +5259,14 @@ var file_olympos_v1_gateway_proto_goTypes = []any{
 	(*QueuePod)(nil),              // 54: olympos.v1.QueuePod
 	(*PodAddresses)(nil),          // 55: olympos.v1.PodAddresses
 	(*PodAddress)(nil),            // 56: olympos.v1.PodAddress
-	nil,                           // 57: olympos.v1.K8sSecret.LabelsEntry
-	nil,                           // 58: olympos.v1.NamespaceLabels.LabelsEntry
-	nil,                           // 59: olympos.v1.Workload.LabelsEntry
-	nil,                           // 60: olympos.v1.RuntimeEvent.FieldsEntry
-	nil,                           // 61: olympos.v1.RuntimeCounters.DroppedByRuleEntry
+	(*OpenPrometheus)(nil),        // 57: olympos.v1.OpenPrometheus
+	(*PrometheusInstances)(nil),   // 58: olympos.v1.PrometheusInstances
+	(*PrometheusInstance)(nil),    // 59: olympos.v1.PrometheusInstance
+	nil,                           // 60: olympos.v1.K8sSecret.LabelsEntry
+	nil,                           // 61: olympos.v1.NamespaceLabels.LabelsEntry
+	nil,                           // 62: olympos.v1.Workload.LabelsEntry
+	nil,                           // 63: olympos.v1.RuntimeEvent.FieldsEntry
+	nil,                           // 64: olympos.v1.RuntimeCounters.DroppedByRuleEntry
 }
 var file_olympos_v1_gateway_proto_depIdxs = []int32{
 	0,  // 0: olympos.v1.EnrollRequest.role:type_name -> olympos.v1.EnrollRole
@@ -4973,59 +5286,62 @@ var file_olympos_v1_gateway_proto_depIdxs = []int32{
 	48, // 14: olympos.v1.AgentMessage.baseline_delta:type_name -> olympos.v1.BaselineDelta
 	52, // 15: olympos.v1.AgentMessage.queue_workloads:type_name -> olympos.v1.QueueWorkloads
 	55, // 16: olympos.v1.AgentMessage.pod_addresses:type_name -> olympos.v1.PodAddresses
-	30, // 17: olympos.v1.ServerMessage.open_tunnel:type_name -> olympos.v1.OpenTunnel
-	31, // 18: olympos.v1.ServerMessage.open_api_proxy:type_name -> olympos.v1.OpenAPIProxy
-	36, // 19: olympos.v1.ServerMessage.run_bench:type_name -> olympos.v1.RunBench
-	49, // 20: olympos.v1.ServerMessage.resync:type_name -> olympos.v1.RequestResync
-	50, // 21: olympos.v1.ServerMessage.ping:type_name -> olympos.v1.Ping
-	32, // 22: olympos.v1.ServerMessage.open_queue_monitor:type_name -> olympos.v1.OpenQueueMonitor
-	8,  // 23: olympos.v1.Hello.capabilities:type_name -> olympos.v1.Capabilities
-	9,  // 24: olympos.v1.InventorySnapshot.nodes:type_name -> olympos.v1.Node
-	12, // 25: olympos.v1.InventorySnapshot.targets:type_name -> olympos.v1.Target
-	9,  // 26: olympos.v1.InventoryDiff.upserted_nodes:type_name -> olympos.v1.Node
-	12, // 27: olympos.v1.TargetUpsert.target:type_name -> olympos.v1.Target
-	23, // 28: olympos.v1.ResourceReport.kyverno:type_name -> olympos.v1.KyvernoReport
-	27, // 29: olympos.v1.ResourceReport.network_policies:type_name -> olympos.v1.NetworkPolicyReport
-	29, // 30: olympos.v1.ResourceReport.images:type_name -> olympos.v1.ImageReport
-	20, // 31: olympos.v1.ResourceReport.sensitive_data:type_name -> olympos.v1.SensitiveDataReport
-	18, // 32: olympos.v1.ResourceReport.secret_inventory:type_name -> olympos.v1.SecretInventoryReport
-	57, // 33: olympos.v1.K8sSecret.labels:type_name -> olympos.v1.K8sSecret.LabelsEntry
-	16, // 34: olympos.v1.K8sSecret.owners:type_name -> olympos.v1.ObjectOwner
-	17, // 35: olympos.v1.SecretInventoryReport.secrets:type_name -> olympos.v1.K8sSecret
-	19, // 36: olympos.v1.SensitiveDataReport.items:type_name -> olympos.v1.SensitiveDataItem
-	21, // 37: olympos.v1.KyvernoReport.policies:type_name -> olympos.v1.KyvernoPolicy
-	22, // 38: olympos.v1.KyvernoReport.results:type_name -> olympos.v1.KyvernoResult
-	58, // 39: olympos.v1.NamespaceLabels.labels:type_name -> olympos.v1.NamespaceLabels.LabelsEntry
-	59, // 40: olympos.v1.Workload.labels:type_name -> olympos.v1.Workload.LabelsEntry
-	24, // 41: olympos.v1.NetworkPolicyReport.policies:type_name -> olympos.v1.NetworkPolicy
-	25, // 42: olympos.v1.NetworkPolicyReport.namespace_labels:type_name -> olympos.v1.NamespaceLabels
-	26, // 43: olympos.v1.NetworkPolicyReport.workloads:type_name -> olympos.v1.Workload
-	28, // 44: olympos.v1.ImageReport.uses:type_name -> olympos.v1.ImageUse
-	39, // 45: olympos.v1.RuntimeEvent.process:type_name -> olympos.v1.RuntimeProcess
-	40, // 46: olympos.v1.RuntimeEvent.ancestors:type_name -> olympos.v1.RuntimeAncestor
-	60, // 47: olympos.v1.RuntimeEvent.fields:type_name -> olympos.v1.RuntimeEvent.FieldsEntry
-	61, // 48: olympos.v1.RuntimeCounters.dropped_by_rule:type_name -> olympos.v1.RuntimeCounters.DroppedByRuleEntry
-	41, // 49: olympos.v1.RuntimeEventBatch.events:type_name -> olympos.v1.RuntimeEvent
-	42, // 50: olympos.v1.RuntimeEventBatch.counters:type_name -> olympos.v1.RuntimeCounters
-	44, // 51: olympos.v1.SensorStatus.rule_layers:type_name -> olympos.v1.RuntimeRuleLayer
-	45, // 52: olympos.v1.SensorStatusReport.sensors:type_name -> olympos.v1.SensorStatus
-	47, // 53: olympos.v1.BaselineDelta.pairs:type_name -> olympos.v1.BaselinePair
-	53, // 54: olympos.v1.QueueWorkloads.workloads:type_name -> olympos.v1.QueueWorkload
-	54, // 55: olympos.v1.QueueWorkload.pods:type_name -> olympos.v1.QueuePod
-	56, // 56: olympos.v1.PodAddresses.addresses:type_name -> olympos.v1.PodAddress
-	1,  // 57: olympos.v1.AgentGateway.Enroll:input_type -> olympos.v1.EnrollRequest
-	5,  // 58: olympos.v1.AgentGateway.Control:input_type -> olympos.v1.AgentMessage
-	35, // 59: olympos.v1.AgentGateway.Tunnel:input_type -> olympos.v1.TunnelFrame
-	3,  // 60: olympos.v1.AgentGateway.RenewCert:input_type -> olympos.v1.RenewCertRequest
-	2,  // 61: olympos.v1.AgentGateway.Enroll:output_type -> olympos.v1.EnrollResponse
-	6,  // 62: olympos.v1.AgentGateway.Control:output_type -> olympos.v1.ServerMessage
-	35, // 63: olympos.v1.AgentGateway.Tunnel:output_type -> olympos.v1.TunnelFrame
-	4,  // 64: olympos.v1.AgentGateway.RenewCert:output_type -> olympos.v1.RenewCertResponse
-	61, // [61:65] is the sub-list for method output_type
-	57, // [57:61] is the sub-list for method input_type
-	57, // [57:57] is the sub-list for extension type_name
-	57, // [57:57] is the sub-list for extension extendee
-	0,  // [0:57] is the sub-list for field type_name
+	58, // 17: olympos.v1.AgentMessage.prometheus_instances:type_name -> olympos.v1.PrometheusInstances
+	30, // 18: olympos.v1.ServerMessage.open_tunnel:type_name -> olympos.v1.OpenTunnel
+	31, // 19: olympos.v1.ServerMessage.open_api_proxy:type_name -> olympos.v1.OpenAPIProxy
+	36, // 20: olympos.v1.ServerMessage.run_bench:type_name -> olympos.v1.RunBench
+	49, // 21: olympos.v1.ServerMessage.resync:type_name -> olympos.v1.RequestResync
+	50, // 22: olympos.v1.ServerMessage.ping:type_name -> olympos.v1.Ping
+	32, // 23: olympos.v1.ServerMessage.open_queue_monitor:type_name -> olympos.v1.OpenQueueMonitor
+	57, // 24: olympos.v1.ServerMessage.open_prometheus:type_name -> olympos.v1.OpenPrometheus
+	8,  // 25: olympos.v1.Hello.capabilities:type_name -> olympos.v1.Capabilities
+	9,  // 26: olympos.v1.InventorySnapshot.nodes:type_name -> olympos.v1.Node
+	12, // 27: olympos.v1.InventorySnapshot.targets:type_name -> olympos.v1.Target
+	9,  // 28: olympos.v1.InventoryDiff.upserted_nodes:type_name -> olympos.v1.Node
+	12, // 29: olympos.v1.TargetUpsert.target:type_name -> olympos.v1.Target
+	23, // 30: olympos.v1.ResourceReport.kyverno:type_name -> olympos.v1.KyvernoReport
+	27, // 31: olympos.v1.ResourceReport.network_policies:type_name -> olympos.v1.NetworkPolicyReport
+	29, // 32: olympos.v1.ResourceReport.images:type_name -> olympos.v1.ImageReport
+	20, // 33: olympos.v1.ResourceReport.sensitive_data:type_name -> olympos.v1.SensitiveDataReport
+	18, // 34: olympos.v1.ResourceReport.secret_inventory:type_name -> olympos.v1.SecretInventoryReport
+	60, // 35: olympos.v1.K8sSecret.labels:type_name -> olympos.v1.K8sSecret.LabelsEntry
+	16, // 36: olympos.v1.K8sSecret.owners:type_name -> olympos.v1.ObjectOwner
+	17, // 37: olympos.v1.SecretInventoryReport.secrets:type_name -> olympos.v1.K8sSecret
+	19, // 38: olympos.v1.SensitiveDataReport.items:type_name -> olympos.v1.SensitiveDataItem
+	21, // 39: olympos.v1.KyvernoReport.policies:type_name -> olympos.v1.KyvernoPolicy
+	22, // 40: olympos.v1.KyvernoReport.results:type_name -> olympos.v1.KyvernoResult
+	61, // 41: olympos.v1.NamespaceLabels.labels:type_name -> olympos.v1.NamespaceLabels.LabelsEntry
+	62, // 42: olympos.v1.Workload.labels:type_name -> olympos.v1.Workload.LabelsEntry
+	24, // 43: olympos.v1.NetworkPolicyReport.policies:type_name -> olympos.v1.NetworkPolicy
+	25, // 44: olympos.v1.NetworkPolicyReport.namespace_labels:type_name -> olympos.v1.NamespaceLabels
+	26, // 45: olympos.v1.NetworkPolicyReport.workloads:type_name -> olympos.v1.Workload
+	28, // 46: olympos.v1.ImageReport.uses:type_name -> olympos.v1.ImageUse
+	39, // 47: olympos.v1.RuntimeEvent.process:type_name -> olympos.v1.RuntimeProcess
+	40, // 48: olympos.v1.RuntimeEvent.ancestors:type_name -> olympos.v1.RuntimeAncestor
+	63, // 49: olympos.v1.RuntimeEvent.fields:type_name -> olympos.v1.RuntimeEvent.FieldsEntry
+	64, // 50: olympos.v1.RuntimeCounters.dropped_by_rule:type_name -> olympos.v1.RuntimeCounters.DroppedByRuleEntry
+	41, // 51: olympos.v1.RuntimeEventBatch.events:type_name -> olympos.v1.RuntimeEvent
+	42, // 52: olympos.v1.RuntimeEventBatch.counters:type_name -> olympos.v1.RuntimeCounters
+	44, // 53: olympos.v1.SensorStatus.rule_layers:type_name -> olympos.v1.RuntimeRuleLayer
+	45, // 54: olympos.v1.SensorStatusReport.sensors:type_name -> olympos.v1.SensorStatus
+	47, // 55: olympos.v1.BaselineDelta.pairs:type_name -> olympos.v1.BaselinePair
+	53, // 56: olympos.v1.QueueWorkloads.workloads:type_name -> olympos.v1.QueueWorkload
+	54, // 57: olympos.v1.QueueWorkload.pods:type_name -> olympos.v1.QueuePod
+	56, // 58: olympos.v1.PodAddresses.addresses:type_name -> olympos.v1.PodAddress
+	59, // 59: olympos.v1.PrometheusInstances.instances:type_name -> olympos.v1.PrometheusInstance
+	1,  // 60: olympos.v1.AgentGateway.Enroll:input_type -> olympos.v1.EnrollRequest
+	5,  // 61: olympos.v1.AgentGateway.Control:input_type -> olympos.v1.AgentMessage
+	35, // 62: olympos.v1.AgentGateway.Tunnel:input_type -> olympos.v1.TunnelFrame
+	3,  // 63: olympos.v1.AgentGateway.RenewCert:input_type -> olympos.v1.RenewCertRequest
+	2,  // 64: olympos.v1.AgentGateway.Enroll:output_type -> olympos.v1.EnrollResponse
+	6,  // 65: olympos.v1.AgentGateway.Control:output_type -> olympos.v1.ServerMessage
+	35, // 66: olympos.v1.AgentGateway.Tunnel:output_type -> olympos.v1.TunnelFrame
+	4,  // 67: olympos.v1.AgentGateway.RenewCert:output_type -> olympos.v1.RenewCertResponse
+	64, // [64:68] is the sub-list for method output_type
+	60, // [60:64] is the sub-list for method input_type
+	60, // [60:60] is the sub-list for extension type_name
+	60, // [60:60] is the sub-list for extension extendee
+	0,  // [0:60] is the sub-list for field type_name
 }
 
 func init() { file_olympos_v1_gateway_proto_init() }
@@ -5050,6 +5366,7 @@ func file_olympos_v1_gateway_proto_init() {
 		(*AgentMessage_BaselineDelta)(nil),
 		(*AgentMessage_QueueWorkloads)(nil),
 		(*AgentMessage_PodAddresses)(nil),
+		(*AgentMessage_PrometheusInstances)(nil),
 	}
 	file_olympos_v1_gateway_proto_msgTypes[5].OneofWrappers = []any{
 		(*ServerMessage_OpenTunnel)(nil),
@@ -5058,6 +5375,7 @@ func file_olympos_v1_gateway_proto_init() {
 		(*ServerMessage_Resync)(nil),
 		(*ServerMessage_Ping)(nil),
 		(*ServerMessage_OpenQueueMonitor)(nil),
+		(*ServerMessage_OpenPrometheus)(nil),
 	}
 	file_olympos_v1_gateway_proto_msgTypes[14].OneofWrappers = []any{
 		(*ResourceReport_Kyverno)(nil),
@@ -5072,7 +5390,7 @@ func file_olympos_v1_gateway_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_olympos_v1_gateway_proto_rawDesc), len(file_olympos_v1_gateway_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   61,
+			NumMessages:   64,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

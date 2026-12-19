@@ -86,6 +86,46 @@ func TestQueuesConfig(t *testing.T) {
 	}
 }
 
+func TestMetricsConfig(t *testing.T) {
+	c := &Server{}
+	c.defaults()
+	if want := (Metrics{ExploreRole: "operator", MaxRange: 168 * time.Hour, DashboardMaxPoints: 1100, ExploreMaxPoints: 11000,
+		DashboardMaxSeries: 500, ExploreMaxSeries: 2000, MaxResponseBytes: 16 << 20, ExploreQueriesPerMinute: 30}); c.Metrics != want {
+		t.Fatalf("defaults %+v, want %+v", c.Metrics, want)
+	}
+	if errs := c.Metrics.validate(); len(errs) != 0 {
+		t.Fatalf("defaults invalid: %v", errs)
+	}
+	for _, tc := range []struct {
+		m    Metrics
+		want string
+	}{
+		{Metrics{ExploreRole: "vault-maker"}, "metrics.exploreRole"},
+		{Metrics{MaxRange: 745 * time.Hour}, "metrics.maxRange"},
+		{Metrics{MaxRange: time.Minute}, "metrics.maxRange"},
+		{Metrics{DashboardMaxPoints: 11001}, "metrics.dashboardMaxPoints"},
+		{Metrics{DashboardMaxPoints: 50}, "metrics.dashboardMaxPoints"},
+		{Metrics{ExploreMaxPoints: 20000}, "metrics.exploreMaxPoints"},
+		{Metrics{DashboardMaxSeries: 10001}, "metrics.dashboardMaxSeries"},
+		{Metrics{ExploreMaxSeries: -1}, "metrics.exploreMaxSeries"},
+		{Metrics{MaxResponseBytes: 65 << 20}, "metrics.maxResponseBytes"},
+		{Metrics{MaxResponseBytes: 1000}, "metrics.maxResponseBytes"},
+		{Metrics{ExploreQueriesPerMinute: 121}, "metrics.exploreQueriesPerMinute"},
+	} {
+		m := tc.m
+		m.defaults()
+		errs := m.validate()
+		if len(errs) != 1 || !strings.HasPrefix(errs[0], tc.want) {
+			t.Errorf("%+v: %v", tc.m, errs)
+		}
+	}
+	m := Metrics{ExploreRole: "viewer", MaxRange: 744 * time.Hour, MaxResponseBytes: 64 << 20, ExploreMaxSeries: 10000}
+	m.defaults()
+	if errs := m.validate(); len(errs) != 0 {
+		t.Fatalf("at the ceilings: %v", errs)
+	}
+}
+
 func TestRestoreRunnersConfig(t *testing.T) {
 	c := &Server{}
 	c.defaults()

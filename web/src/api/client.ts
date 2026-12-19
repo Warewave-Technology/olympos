@@ -123,6 +123,8 @@ export interface RequestOptions {
   signal?: AbortSignal;
   /** Do not redirect to /login on 401 (e.g. the login page probing /me). */
   noRedirect?: boolean;
+  /** Do not wait and try again on 503 with Retry-After: the caller shows it (Metrics panels). */
+  noBusyRetry?: boolean;
 }
 
 export function buildUrl(path: string, query?: RequestOptions['query']): string {
@@ -158,7 +160,7 @@ export async function request<T>(path: string, opts: RequestOptions = {}): Promi
       throw new ApiError(0, 'Could not reach the Olympos server. Check your network connection and try again.');
     }
     const after = res.status === 503 ? retryAfter(res) : undefined;
-    if (method !== 'GET' || after === undefined || attempt >= BUSY_RETRIES) break;
+    if (method !== 'GET' || after === undefined || opts.noBusyRetry || attempt >= BUSY_RETRIES) break;
     busy(1);
     try {
       await wait(after * 1000, opts.signal);

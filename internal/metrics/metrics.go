@@ -49,6 +49,13 @@ var (
 	RestoreTestCleanupPending = prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: "olympos_restore_test_cleanup_pending", Help: "Restore tests whose server and data a runner has not yet confirmed removed.",
 	})
+	// Metrics (SPEC §23.4): reads of the clusters' Prometheus by result:
+	// answered (asked upstream), cached (from the cache or shared with an
+	// identical query), refused (a limit), unavailable (no Prometheus,
+	// busy, not answering), error (Prometheus's own error or a timeout).
+	PrometheusQueries = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "olympos_prometheus_queries_total", Help: "Reads of the clusters' Prometheus by result.",
+	}, []string{"result"})
 )
 
 // Registry holds all Olympos metrics plus Go/process collectors.
@@ -57,10 +64,13 @@ var Registry = prometheus.NewRegistry()
 func init() {
 	Registry.MustRegister(prometheus.NewGoCollector(), prometheus.NewProcessCollector(prometheus.ProcessCollectorOpts{}),
 		AgentsOnline, Tunnels, BackupRuns, BackupDuration, BackupCopies, SchedulerLag, OutboxBacklog, ChangeRequests, AuditRuns, ImageScans,
-		RestoreTestRuns, RestoreTestLastSuccess, RestoreRunnerUp, RestoreTestCleanupPending)
+		RestoreTestRuns, RestoreTestLastSuccess, RestoreRunnerUp, RestoreTestCleanupPending, PrometheusQueries)
 	// Every result has its series from the start, so that increase() sees
 	// the first of each after a restart.
 	for _, r := range []string{"succeeded", "partly", "failed", "missed", "cancelled"} {
 		RestoreTestRuns.WithLabelValues(r)
+	}
+	for _, r := range []string{"answered", "cached", "refused", "unavailable", "error"} {
+		PrometheusQueries.WithLabelValues(r)
 	}
 }
