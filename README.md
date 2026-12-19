@@ -17,15 +17,15 @@ stolen agent token could read values ([trade-offs](docs/security-review-v0.1.md#
 
 ![Fleet overview](docs/images/dashboard.png)
 
-> **Status:** v0.9.0 is the latest release: Queues, a read-only view of NATS streams, consumers and connections in
+> **Status:** v0.9.1 is the latest release: Queues, a read-only view of NATS streams, consumers and connections in
 > your clusters, with alerts, read through the agent from NATS's monitoring port only, and a refresh control on
 > every data page. It comes on top of v0.8's Vaults v2, where one change request changes one secret, all of its keys
 > written as one new version, v0.7's restore tests, which restore a job's latest backup on a schedule into a
 > throwaway PostgreSQL or ClickHouse server on a restore runner and check what came back, v0.6's scheduled reports
 > for leadership, v0.5's local accounts and runtime detection with Falco, v0.4's native ClickHouse backups, v0.3's
 > synthetic monitoring and v0.2's restore from the UI, on one server instance with Azure Key Vault.
-> v0.9.1-rc.1 is the release candidate for v0.9.1: a stream's page holds its documented memory, every cluster's
-> Queues are collected when snapshot writes are slow, and going down past migration 00051 needs little memory.
+> v0.9.1 keeps a stream's page within its documented memory, collects every cluster's Queues when snapshot writes
+> are slow, and lets a database go down past migration 00051 in little memory.
 > Changes are in [CHANGELOG.md](CHANGELOG.md), what comes next under [Roadmap](#roadmap).
 
 ## Is it for you?

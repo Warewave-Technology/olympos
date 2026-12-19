@@ -6,12 +6,25 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-## [0.9.1] - unreleased
+## [0.9.1] - 2026-12-19
 
 The four findings that the sixth check of v0.9.0's fixes left for v0.9.1: a stream's page could cost more memory
 than documented, the collector could stop collecting the clusters it visits last, going down past migration 00051
-needed about 1 GiB of database memory, and the Queues memory tests never ran in CI. Release candidate:
-v0.9.1-rc.1 (`internal/queues` is on the security-model list).
+needed about 1 GiB of database memory, and the Queues memory tests never ran in CI. `internal/queues` is on the
+security-model list, so v0.9.1-rc.1 came first. An independent seventh check verified the four fixes and found
+two Low and two Info findings; its appendix is in [docs/security-review-v0.9.md](docs/security-review-v0.9.md).
+The rc.1 lab test passed 13 of 13, with three NATS clusters collected every 30 s and the bundled PostgreSQL at most
+178 MiB of its own memory. v0.9.1 has rc.1's code. Open for a later patch release:
+- *late* shows for a cluster whose collections take more than about 70 s
+  ([#281](https://github.com/Warewave-Technology/olympos/issues/281), finding 36);
+- the samples of up to 8 collections are now written at once, and with many clusters at the bounds PostgreSQL holds
+  more than v0.9.0 did, still within 1 GiB ([#282](https://github.com/Warewave-Technology/olympos/issues/282),
+  finding 37; [Configuration](docs/configuration.md) gives the measured figure);
+- the `go-memory` job can still pass without measuring ([#283](https://github.com/Warewave-Technology/olympos/issues/283));
+- from the lab test: a consumer's filter subjects are not shown in the web UI
+  ([#284](https://github.com/Warewave-Technology/olympos/issues/284)), and one NATS workload that does not answer
+  makes every NATS cluster of its Kubernetes cluster late
+  ([#285](https://github.com/Warewave-Technology/olympos/issues/285), now in [Queues](docs/queues.md)).
 
 ### Fixed
 - Queues: a stream's page holds its documented memory again when its consumers carry many short filter subjects
@@ -42,6 +55,8 @@ v0.9.1-rc.1 (`internal/queues` is on the security-model list).
 ### Upgrade notes
 - Migration 00052 runs at start-up and only adds a comment to `queue_snapshots`.
 - The Queues API's `collection_error` has a new value, `late`.
+- On a stream's page, `filter_subjects` is now the last key of each consumer instead of the 11th; the values are
+  the same (finding 35).
 - Restoring a dump taken under v0.9.0-rc.1 to v0.9.0-rc.6 into the bundled PostgreSQL can be OOM-killed: those
   dumps hold the Queues snapshots as `jsonb`. Leave their rows out of the restore
   ([Restoring Olympos](docs/restore-olympos.md#2-restore-into-an-empty-database)).
@@ -1726,7 +1741,8 @@ For anyone testing the release candidates. Nothing here needs action when upgrad
   referenceable.
 - Findings of the independent review fixed or accepted: [docs/security-review-v0.1.md](docs/security-review-v0.1.md).
 
-[Unreleased]: https://github.com/Warewave-Technology/olympos/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/Warewave-Technology/olympos/compare/v0.9.1...HEAD
+[0.9.1]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.9.1
 [0.9.0]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.9.0
 [0.8.1]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.8.1
 [0.7.3]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.7.3

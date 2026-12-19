@@ -479,10 +479,13 @@ after:
 
 Before, each of the server's 16 pooled connections could keep that much, and up to 8 collections wrote at once:
 in the rc.6 lab test the bundled PostgreSQL (1 GiB) went from 331 to 817 MiB in 4 minutes with only the collector
-running, and was OOM-killed four times. Now, per server, Queues adds at most one write (about 131 MiB) and three
-page reads (about 67 MiB each) to PostgreSQL's own memory at once: with its 128 MB of shared buffers and its other
-connections, about 550 MiB at the bounds, within the chart's 1 GiB (`postgresql.resources`). Size an external
-database for the same.
+running, and was OOM-killed four times. Now, per server, Queues adds at most one snapshot write (about 131 MiB)
+and three page reads (about 67 MiB each) to PostgreSQL's own memory at once. Since v0.9.1 the stream and consumer
+samples of up to 8 collections are written at the same time beside them: with 8 collections of 95,000 consumers
+at the bound and three page reads, PostgreSQL's own memory peaked at about 510 MiB, about 640 MiB with its 128 MB
+of shared buffers, within the chart's 1 GiB (`postgresql.resources`)
+([#282](https://github.com/Warewave-Technology/olympos/issues/282)). At the default `queues.maxConsumers` the
+samples are about a fifth as large. Size an external database for the same.
 
 **Database size.** Almost all of it is consumer samples: about **0.37 MiB per consumer per day** at `30s`
 (about 135 bytes per sample, index included), half that at `1m`. Measured with
