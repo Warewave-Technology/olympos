@@ -128,28 +128,14 @@ func textOf(t *testing.T, pdf []byte) []string {
 }
 
 // typed is the sample as a report of one type, as TestRenderDeterministic.
-func typed(typ Type) *Snapshot {
-	s := sample()
-	s.Report.Type = typ
-	if typ != Executive {
-		if typ == Backups {
-			s.Current.Security, s.Current.Runtime, s.Current.Change, s.Current.Access = nil, nil, nil, nil
-		} else {
-			s.Current.Backups = nil
-		}
-		s.Current.Availability, s.Current.Platform = nil, nil
-		s.Previous = nil
-	}
-	s.Summary = Summarize(s)
-	return s
-}
+func typed(typ Type) *Snapshot { return sampleOf(typ) }
 
 // The same snapshot gives the same PDF, byte for byte, before and after a
 // round trip through its stored JSON; so its text is the same too. The
 // creation date is the snapshot's generated_at, not the time of rendering.
 func TestPDFDeterministic(t *testing.T) {
 	p := testPDF(t)
-	for _, typ := range []Type{Executive, Backups, Security} {
+	for _, typ := range []Type{Executive, Backups, Security, Cloud} {
 		t.Run(string(typ), func(t *testing.T) {
 			s := typed(typ)
 			first := renderPDF(t, p, s)
@@ -224,7 +210,7 @@ func numbers(texts []string) []string {
 // section), and the PDF has no number the HTML does not.
 func TestPDFMatchesHTML(t *testing.T) {
 	p := testPDF(t)
-	for _, typ := range []Type{Executive, Backups, Security} {
+	for _, typ := range []Type{Executive, Backups, Security, Cloud} {
 		t.Run(string(typ), func(t *testing.T) {
 			s := typed(typ)
 			doc := render(t, s)
@@ -293,6 +279,64 @@ func TestPDFRestoreTests(t *testing.T) {
 	s.Current.Backups.RestoreTests, s.Current.Backups.RestoreTestsTotal = nil, 0
 	if !strings.Contains(squash(textOf(t, renderPDF(t, p, s))[0]), squash("No job has restore tests turned on.")) {
 		t.Error("without jobs the backups page lacks the empty line")
+	}
+}
+
+// The cloud pages of template 5 keep to one page each at their fullest:
+// every table at its most rows with long names, each with its "more"
+// line, in mixed currencies; the executive summary's Cloud page too.
+func TestPDFCloud(t *testing.T) {
+	p := testPDF(t)
+	fullest := func(typ Type) *Snapshot {
+		s := typed(typ)
+		cf := s.Current.Cloud
+		base := cf.Subscriptions[0]
+		cf.Subscriptions = nil
+		for i := 0; i < MaxObjects; i++ {
+			x := base
+			x.Name = fmt.Sprintf("contoso-platform-shared-services-prod-%02d", i)
+			x.Environment = "Production"
+			x.Currency = []string{"EUR", "USD"}[i%2]
+			x.Cost, x.PreviousCost, x.Forecast, x.Budget = ptr(1234567.89), ptr(987654.32), ptr(2345678.9), ptr(1999999)
+			x.ForecastPct = ptr(117.3 - float64(i))
+			cf.Subscriptions = append(cf.Subscriptions, x)
+		}
+		cf.Currency = ""
+		cf.Totals.Subscriptions = 40
+		cf.Totals.Cost, cf.Totals.Previous, cf.Totals.Forecast, cf.Totals.Budget, cf.Totals.IdleMonthly = nil, nil, nil, nil, nil
+		cf.TopIncreases, cf.Idle = nil, nil
+		for i := 0; i < MaxCloudIncreases; i++ {
+			cf.TopIncreases = append(cf.TopIncreases, CloudIncreaseFact{Service: "Azure Database for PostgreSQL flexible server",
+				Subscription: "contoso-platform-shared-services-prod-01", Currency: "USD", Cost: 1234567.89, Previous: 987654.32, Delta: 246913.57})
+		}
+		for i := 0; i < MaxObjects; i++ {
+			cf.Idle = append(cf.Idle, CloudIdleFact{Subscription: "contoso-platform-shared-services-prod-01",
+				Resource: fmt.Sprintf("disk-orphaned-after-migration-of-the-billing-database-%02d", i), Type: "microsoft.compute/disks",
+				Rule: "azure.hygiene.unattached_disk", Currency: "USD", Monthly: 12345.67})
+		}
+		cf.Totals.IdleResources = 60
+		s.Summary = Summarize(s)
+		return s
+	}
+	for _, typ := range []Type{Executive, Cloud} {
+		s := fullest(typ)
+		doc := render(t, s)
+		pages := textOf(t, renderPDF(t, p, s))
+		if n := len(strings.Split(doc, `<div class="pg">`)) - 1; len(pages) != n {
+			for i, pg := range pages {
+				l := strings.Split(strings.TrimSpace(pg), "\n")
+				t.Logf("page %d: %q … %q", i+1, l[:min(3, len(l))], l[len(l)-1])
+			}
+			t.Fatalf("%s: PDF has %d pages, the HTML %d: a cloud page did not fit", typ, len(pages), n)
+		}
+		all := squash(strings.Join(pages, ""))
+		rows := map[Type]int{Executive: MaxCloudBudgetRows, Cloud: MaxCloudRows}[typ]
+		for _, want := range []string{"contoso-platform-shared-services-prod-04", "1,234,568 USD",
+			fmt.Sprintf("+ %d more subscriptions (the report's data lists the first %d).", 40-rows, MaxObjects)} {
+			if !strings.Contains(all, squash(want)) {
+				t.Errorf("%s: the PDF lacks %q", typ, want)
+			}
+		}
 	}
 }
 

@@ -2,9 +2,9 @@
 
 **Clouds** shows your Azure subscriptions in Olympos: what runs in each one, which AKS clusters are not in
 Olympos yet, what is exposed to the internet and how the posture looks, from Olympos's own rules, Defender for
-Cloud, Azure Policy and Advisor, which risky changes were made, and what each subscription costs. A later milestone of v0.10
-adds reports. The panel is read-only.
-Olympos never writes to Azure and never reads a key, a secret or a connection string. It uses an Azure
+Cloud, Azure Policy and Advisor, which risky changes were made, and what each subscription costs. Scheduled
+reports cover the subscriptions too ([Cloud cost and posture](reports.md#cloud-cost-and-posture)). The panel is
+read-only. Olympos never writes to Azure and never reads a key, a secret or a connection string. It uses an Azure
 identity of its own for Clouds, never the server's, and it does not use Microsoft Graph.
 
 - [How it works](#how-it-works)

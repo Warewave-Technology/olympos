@@ -246,6 +246,11 @@ func TestSnapshotFromRawTables(t *testing.T) {
 
 	r.exec(`INSERT INTO grants (principal_id, role, granted_at, stale) VALUES ($1, 'viewer', '2026-10-01', true)`, checker)
 
+	// Clouds (template 5): a subscription with a row in every cloud table
+	// the collector reads, canaries in what it must not read
+	// (collect_cloud_test.go).
+	cloudFixture(r, cloudConnection(r))
+
 	// The rollup on the night of the 1st (the back-fill and the state of
 	// the 30th), then the scheduler at the send time: 1 December 08:00 in
 	// Istanbul, 05:00 UTC.
@@ -306,6 +311,9 @@ func TestSnapshotFromRawTables(t *testing.T) {
 		}
 	}
 
+	checkCloudCanaries(t, r, out)
+	checkShop(t, snap)
+
 	c := snap.Current
 	check := func(name string, got, want any) {
 		t.Helper()
@@ -358,7 +366,7 @@ func TestSnapshotFromRawTables(t *testing.T) {
 		status[a.Area] = string(a.Status)
 	}
 	check("status", status, map[string]string{"Availability": "act", "Backups": "act", "Change control": "act", "Platform": "act",
-		"Recoverability": "act", "Runtime": "act", "Security": "act"}) // no CVE fixed; the open one is 26 days old
+		"Recoverability": "act", "Runtime": "act", "Security": "act", "Cloud": "act"}) // no CVE fixed; the open one is 26 days old
 	var acts []string
 	for _, a := range snap.Summary.Actions {
 		acts = append(acts, a.Rule+" "+a.Owner+" "+a.Due)
@@ -674,6 +682,14 @@ func TestSnapshotOutOfScope(t *testing.T) {
 		VALUES ('sha256:shared', 'CVE-2026-7', 'critical', 'openssl', '3.0.1', '3.0.15', '2026-09-05')`)
 	fillCluster(r, oos, "CANARY-oos", dest, "sha256:shared", "registry.data.internal/CANARY-oos-project/api:CANARY-oos-tag")
 	fillCluster(r, pay, "pay", dest, "sha256:shared", "payments-api:2.14.1")
+	// A production cloud subscription, which a team scope does not cover:
+	// its cost, findings and changes reach no team report.
+	sub := r.id(`INSERT INTO cloud_subscriptions (connection_id, subscription_id, name, tags, cost_currency, cost_up_to, posture_at)
+		VALUES ($1, $2, 'CANARY-oos-sub', '{"env":"prod","team":"payments"}', 'EUR', '2026-11-30', now()) RETURNING id::text`,
+		cloudConnection(r), shopSub)
+	cloudCost(r, shopSub, "CANARY-oos-service", 10, "2026-09-01", "2026-11-30")
+	cloudFinding(r, sub, "CANARY-oos-vm", "azure.network.vm_public_ip", "high", true, "2026-08-01T00:00:00Z", nil)
+	cloudChange(r, sub, "oos-1", "2026-11-04T10:00:00Z")
 
 	// 1 November: the October report over all clusters.
 	now := ts("2026-11-01T03:00:00Z")
@@ -734,7 +750,7 @@ func TestSnapshotOutOfScope(t *testing.T) {
 	if len(f) != 1 || f[0].status != "generated" {
 		t.Fatalf("fleet runs %v", f)
 	}
-	for _, want := range []string{"CANARY-oos-cluster", "CANARY-oos-nojob", "CANARY-oos-db (postgresql)", "CANARY-oos-checkout",
+	for _, want := range []string{"CANARY-oos-sub", "CANARY-oos-cluster", "CANARY-oos-nojob", "CANARY-oos-db (postgresql)", "CANARY-oos-checkout",
 		"CANARY-oos-ns", "CANARY-oos-ns/CANARY-oos-workload", "CANARY-oos-ns/CANARY-oos-quiet", "CANARY-oos-node", "CANARY-oos-vault",
 		"registry.data.internal/CANARY-oos-project/api:CANARY-oos-tag"} {
 		if !strings.Contains(string(f[0].snapshot), `"`+want+`"`) {

@@ -56,14 +56,20 @@ was refused stays without a report.
    - *Executive summary*: one page with the lead sentence, four figures, the status of every area and the top
      five actions, then the backups and security pages and the definitions;
    - *Backups & recoverability*;
-   - *Security & compliance*.
+   - *Security & compliance*;
+   - *Cloud cost & posture* (v0.10, monthly by default): the Azure subscriptions of [Clouds](clouds.md) in scope,
+     on a *Cloud cost* and a *Cloud posture* page ([below](#cloud-cost-and-posture)).
 
    *Availability* and *Platform lifecycle* come later. Give the report a **name** (no line breaks: it is in the
    email subject) and a **process owner**, the team that owns process actions such as
    "review the patch process"; other actions go to the team label of the clusters they are about.
 2. **Scope.** Add label chips (`team=payments`), or *Advanced selector* for a full label selector. The line under
-   it says how many clusters match today. Without chips the report covers all clusters, which only a
-   `report-admin` with scope `all` may save.
+   it says how many clusters match today, and for the *Executive summary* and *Cloud cost & posture*, once Azure
+   is connected, how many Azure subscriptions. Without chips the report covers all clusters and subscriptions,
+   which only a `report-admin` with scope `all` may save. A subscription is matched by its labels
+   `olympos.io/subscription=<id>` and `env=<its env tag>` ([Clouds › Who can see what](clouds.md#who-can-see-what)):
+   `env=prod` covers the prod subscriptions, and a scope of other cluster labels, such as `team=payments`, covers
+   none.
 3. **Schedule.** Weekly reports cover Monday to Sunday and are sent on the weekday you pick in the week after;
    monthly and quarterly reports are sent on a day (1 to 28) of the month after, at the time and in the time
    zone you pick. The editor shows when the next report is sent and which period it covers. A disabled report
@@ -76,7 +82,10 @@ was refused stays without a report.
    in a ConfigMap, a production namespace has no default-deny, or (in all-cluster reports) a grant is stale or a
    guest holds an approver role. Runtime counts the incidents that went quiet without anyone acknowledging them
    (a critical one is *Act*, a high one *Watch*), and at period end it counts an incident only once it has been
-   open for 4 hours and a sensor once it has been down for an hour.
+   open for 4 hours and a sensor once it has been down for an hour. **Cloud** (from template 5) is *Act* when a
+   subscription's forecast for the month is above `cloud_forecast_act_pct` (100 %) of its budget, and *Watch*
+   above `cloud_forecast_watch_pct` (90 %), when production subscriptions have at least `cloud_exposed_prod_watch`
+   (1) exposed resource, or when a high cloud finding has been open more than 30 days.
 5. **Archive.** Pick the **destination** the report is archived to; it is required, because a report is viewed
    from its archive only. Any destination works (Azure Blob, S3, NFS): reports go under
    `<prefix>/reports/<report id>/` and are kept for the report tier, 7 years by default
@@ -238,6 +247,32 @@ restore of its backups succeeded or a restore test of its job passed or was part
 and the untested databases count the same way. Before template 4 only restores counted. A report made by an
 earlier version keeps its numbers. The first report after the upgrade does not compare with such a report: it
 works out the previous period again, restore tests counted, so its trend compares like with like.
+
+### Cloud cost and posture
+
+From template 5 (v0.10), a report whose scope covers Azure subscriptions of [Clouds](clouds.md) reads them too:
+
+- The **Executive summary** gets the **Cloud** area in *Status by area* and a **Cloud** page after its first page:
+  the cost of the period against the period before, exposed resources and their trend, AKS clusters not in
+  Olympos, high findings open more than 30 days, the forecast against the budget per subscription (worst first),
+  the cost trend of six periods and the services whose cost rose most. Without a subscription in scope (or
+  without Clouds) neither appears. Its top actions (`CL1`–`CL5`: budget, production exposure, old high findings,
+  AKS not in Olympos, idle cost) go to the report's process owner, since a subscription has no team.
+- **Cloud cost & posture** has two pages. *Cloud cost*: the cost of the period and its six-period trend, the
+  forecast and budget per subscription, the top five services by increase. *Cloud posture*: per subscription the
+  secure score and Defender coverage, high findings open (and over 30 days), findings opened and resolved in the
+  period, exposed resources, AKS clusters not in Olympos and risky changes; and the idle and orphaned resources
+  with their monthly cost.
+
+Amounts are in the subscriptions' currency; when the subscriptions in scope bill in different currencies, the
+report shows amounts per subscription and no totals. A period with no cost data shows *no data*, never 0. The
+cost of a period is Azure's actual cost as Cost Management reported it when the report was made; the forecast,
+budget, secure score, Defender plans and idle cost are as they are on the day the report is made. Findings are
+counted as they were at the period's end; an accepted finding does not count as open.
+
+A report never holds a finding's title or remediation text from Azure, who made a risky change, a subscription's
+tags or a resource's properties: only names and numbers. A report made with template 4 or earlier keeps its pages
+and has no Cloud parts; the first report after the upgrade works out its previous period's cloud figures again.
 
 ## Fields the reports read
 

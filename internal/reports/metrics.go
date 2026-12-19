@@ -184,7 +184,9 @@ type Filter struct {
 	// cluster). The scenario snapshot, install-wide, is read for every
 	// scope: it only gives tiers and SLO targets.
 	Scope Scope
-	// Metrics are the metrics read; nil reads them all.
+	// Metrics are the metrics read; nil reads them all but the cloud ones
+	// (cloud.*), which Load never reads: a report reads the cloud cost as
+	// sums over the subscriptions of its scope (cloud.go).
 	Metrics []string
 	// StatePeriods, when set, are the only periods whose open critical CVEs
 	// are read: the snapshot of each one's end (stateDay). The CVE snapshot
@@ -232,7 +234,7 @@ func Load(ctx context.Context, q store.Querier, p Period, f Filter) (*Data, erro
 	}
 	rows, err = q.Query(ctx, `SELECT day, cluster_id, metric, value::float8, dims FROM metrics_daily
 		WHERE ((day >= $1 AND day < $2) OR (metric = $4 AND day = $3))
-		  AND ($5::text[] IS NULL OR metric = ANY($5))
+		  AND ($5::text[] IS NULL OR metric = ANY($5)) AND metric NOT LIKE 'cloud.%'
 		  AND ($6 OR cluster_id = ANY($7) OR (cluster_id IS NULL AND metric = $4))
 		  AND ($9::date[] IS NULL OR metric <> $8 OR day = ANY($9))`,
 		date(p.Start.Add(-Lookback)), date(p.End), date(scen), MetricScenario,
