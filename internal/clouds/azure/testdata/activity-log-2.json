@@ -1,0 +1,163 @@
+{
+  "value": [
+    {
+      "authorization": {
+        "action": "Microsoft.Authorization/roleAssignments/write",
+        "scope": "/subscriptions/8f21a3d4-0000-4c1e-9a02-00000000c04a/providers/Microsoft.Authorization/roleAssignments/a9"
+      },
+      "caller": "ops@contoso.example",
+      "channels": "Operation",
+      "claims": {
+        "aud": "https://management.core.windows.net/",
+        "appid": "canary-claim"
+      },
+      "correlationId": "c0000000-0000-4000-8000-000000000004",
+      "eventDataId": "e0000000-0000-4000-8000-000000000004",
+      "eventName": {
+        "value": "EndRequest",
+        "localizedValue": "End request"
+      },
+      "eventTimestamp": "2026-12-20T10:04:00.1234567Z",
+      "id": "/subscriptions/8f21a3d4-0000-4c1e-9a02-00000000c04a/providers/Microsoft.Authorization/roleAssignments/a9/events/e4",
+      "level": "Informational",
+      "operationId": "o4",
+      "operationName": {
+        "value": "Microsoft.Authorization/roleAssignments/write",
+        "localizedValue": "Microsoft.Authorization/roleAssignments/write"
+      },
+      "resourceGroupName": "rg-shop",
+      "resourceProviderName": {
+        "value": "Microsoft.Authorization"
+      },
+      "resourceType": {
+        "value": "Microsoft.Authorization/roleAssignments",
+        "localizedValue": "Microsoft.Authorization/roleAssignments"
+      },
+      "resourceId": "/subscriptions/8f21a3d4-0000-4c1e-9a02-00000000c04a/providers/Microsoft.Authorization/roleAssignments/a9",
+      "status": {
+        "value": "Succeeded",
+        "localizedValue": "Succeeded"
+      },
+      "subStatus": {
+        "value": "OK"
+      },
+      "submissionTimestamp": "2026-12-20T10:04:30Z",
+      "subscriptionId": "8f21a3d4-0000-4c1e-9a02-00000000c04a",
+      "properties": {
+        "statusCode": "OK",
+        "responseBody": "{\"canary\":\"never stored\"}"
+      },
+      "httpRequest": {
+        "clientRequestId": "x",
+        "clientIpAddress": "203.0.113.7",
+        "method": "PUT"
+      }
+    },
+    {
+      "authorization": {
+        "action": "Microsoft.Authorization/locks/delete",
+        "scope": "/subscriptions/8f21a3d4-0000-4c1e-9a02-00000000c04a/resourceGroups/rg-shop/providers/Microsoft.Authorization/locks/do-not-delete"
+      },
+      "caller": "ops@contoso.example",
+      "channels": "Operation",
+      "claims": {
+        "aud": "https://management.core.windows.net/",
+        "appid": "canary-claim"
+      },
+      "correlationId": "c0000000-0000-4000-8000-000000000005",
+      "eventDataId": "e0000000-0000-4000-8000-000000000005",
+      "eventName": {
+        "value": "EndRequest",
+        "localizedValue": "End request"
+      },
+      "eventTimestamp": "2026-12-20T10:05:00.1234567Z",
+      "id": "/subscriptions/8f21a3d4-0000-4c1e-9a02-00000000c04a/resourceGroups/rg-shop/providers/Microsoft.Authorization/locks/do-not-delete/events/e5",
+      "level": "Informational",
+      "operationId": "o5",
+      "operationName": {
+        "value": "Microsoft.Authorization/locks/delete",
+        "localizedValue": "Microsoft.Authorization/locks/delete"
+      },
+      "resourceGroupName": "rg-shop",
+      "resourceProviderName": {
+        "value": "Microsoft.Authorization"
+      },
+      "resourceType": {
+        "value": "Microsoft.Authorization/locks",
+        "localizedValue": "Microsoft.Authorization/locks"
+      },
+      "resourceId": "/subscriptions/8f21a3d4-0000-4c1e-9a02-00000000c04a/resourceGroups/rg-shop/providers/Microsoft.Authorization/locks/do-not-delete",
+      "status": {
+        "value": "Succeeded",
+        "localizedValue": "Succeeded"
+      },
+      "subStatus": {
+        "value": "OK"
+      },
+      "submissionTimestamp": "2026-12-20T10:05:30Z",
+      "subscriptionId": "8f21a3d4-0000-4c1e-9a02-00000000c04a",
+      "properties": {
+        "statusCode": "OK",
+        "responseBody": "{\"canary\":\"never stored\"}"
+      },
+      "httpRequest": {
+        "clientRequestId": "x",
+        "clientIpAddress": "203.0.113.7",
+        "method": "PUT"
+      }
+    },
+    {
+      "authorization": {
+        "action": "Microsoft.Insights/diagnosticSettings/delete",
+        "scope": "/subscriptions/8f21a3d4-0000-4c1e-9a02-00000000c04a/resourceGroups/rg-shop/providers/Microsoft.KeyVault/vaults/kv-shop/providers/microsoft.insights/diagnosticSettings/audit"
+      },
+      "caller": "ops@contoso.example",
+      "channels": "Operation",
+      "claims": {
+        "aud": "https://management.core.windows.net/",
+        "appid": "canary-claim"
+      },
+      "correlationId": "c0000000-0000-4000-8000-000000000006",
+      "eventDataId": "e0000000-0000-4000-8000-000000000006",
+      "eventName": {
+        "value": "EndRequest",
+        "localizedValue": "End request"
+      },
+      "eventTimestamp": "2026-12-20T10:06:00.1234567Z",
+      "id": "/subscriptions/8f21a3d4-0000-4c1e-9a02-00000000c04a/resourceGroups/rg-shop/providers/Microsoft.KeyVault/vaults/kv-shop/providers/microsoft.insights/diagnosticSettings/audit/events/e6",
+      "level": "Informational",
+      "operationId": "o6",
+      "operationName": {
+        "value": "Microsoft.Insights/diagnosticSettings/delete",
+        "localizedValue": "Microsoft.Insights/diagnosticSettings/delete"
+      },
+      "resourceGroupName": "rg-shop",
+      "resourceProviderName": {
+        "value": "Microsoft.Insights"
+      },
+      "resourceType": {
+        "value": "Microsoft.Insights/diagnosticSettings",
+        "localizedValue": "Microsoft.Insights/diagnosticSettings"
+      },
+      "resourceId": "/subscriptions/8f21a3d4-0000-4c1e-9a02-00000000c04a/resourceGroups/rg-shop/providers/Microsoft.KeyVault/vaults/kv-shop/providers/microsoft.insights/diagnosticSettings/audit",
+      "status": {
+        "value": "Failed",
+        "localizedValue": "Failed"
+      },
+      "subStatus": {
+        "value": "OK"
+      },
+      "submissionTimestamp": "2026-12-20T10:06:30Z",
+      "subscriptionId": "8f21a3d4-0000-4c1e-9a02-00000000c04a",
+      "properties": {
+        "statusCode": "OK",
+        "responseBody": "{\"canary\":\"never stored\"}"
+      },
+      "httpRequest": {
+        "clientRequestId": "x",
+        "clientIpAddress": "203.0.113.7",
+        "method": "PUT"
+      }
+    }
+  ]
+}

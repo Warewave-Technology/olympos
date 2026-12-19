@@ -99,3 +99,30 @@ Recorded in milestone C0 (2026-12-19). Decisions 1–3 are the owner's of 2026-1
 11. **Scope of v0.10:** one Azure connection (one tenant) per install, Azure public cloud only (`management.azure.com`).
 12. **Roles and parts (open for the owner).** `Reader` holds `*/read`, which already reads Defender data and Cost Management, so an identity with `Reader` alone can usually read what `Security Reader` and `Cost Management Reader` add. Olympos switches a part off when its reads are refused (403), with the role to assign, and the matrix shows which roles are assigned. It does not switch off a part whose reads succeed. The C1 lab test with a Reader-only identity shows what Azure actually allows.
 13. **Self-check:** `Reader`, `Security Reader` and `Cost Management Reader` are exempt by their built-in IDs (`Cost Management Reader` holds `Microsoft.Support/*`, `Security Reader` a few IoT download actions); any other role with an action that is not a read is write-capable.
+
+Recorded in milestone C2 (2026-12-20), Claude Code's choices while building posture, which the owner may overrule
+(`docs/spec-changes.md` row 65):
+
+14. **Acceptance is columns of `cloud_findings`** (reason, until, by, at), not a `cloud_finding_acceptances` table
+    (item 5): a finding has one acceptance at a time, and the activity log keeps the history.
+15. **Olympos rules v1 are the 31 that Resource Graph can check** (`docs/clouds.md` › The Olympos rules). SQL and
+    PostgreSQL firewall ranges, blob soft delete, backup destination locks and versioning, diagnostic settings,
+    classic administrators and SQL database backup retention need data ARG does not return (more `GET`s on the
+    allowlist), and are left for later; Defender and Policy cover most of them when on. "Anonymous blob access on
+    any container" is checked at the account (`allowBlobPublicAccess`), the part ARG shows. "More than *n* Owners"
+    uses *n* = 2, fixed.
+16. **Advisor is read with the rest of posture, every hour,** not every 6 hours: it is one Resource Graph query.
+17. **Duplicates are merged through built-in policy definitions:** a fixed map from 13 built-in Azure Policy
+    definition IDs to the Olympos rule that checks the same thing; Defender assessments carry the definition they
+    come from. Defender and Policy items that no rule covers keep their own finding.
+18. **A failed source resolves nothing; a forbidden one is switched off.** Findings of a source that failed or was
+    cut stay as they were; a source the identity may not read (403) has its findings resolved and its parts say
+    which role to assign.
+19. **Events:** the first posture and changes runs of a subscription are a baseline and send nothing; a new finding
+    sends one event (AKS not in Olympos, else exposure, else high finding); at most 20 events per subscription and
+    run; at most 20,000 findings per subscription and run.
+20. **Risky changes:** Key Vault network changes come from `resourcechanges` (its firewall's default action), not
+    from every `vaults/write` in the Activity Log, which would include any change to a vault; the Activity Log
+    window is read again 30 minutes back each time, because events arrive late.
+21. **The self-check is a finding too,** `azure.clouds.identity_can_write` (high) on each monitored subscription a
+    write-capable role covers.
