@@ -25,9 +25,13 @@ import (
 // Schema 4 and template 4 add the backups page's Restore tests section
 // (BackupFacts.RestoreTests) and count a passed or partly tested restore
 // test in Restore-tested (90 d).
+// Schema 5 and template 5 add Clouds (milestone C4): the scope's cloud
+// subscriptions (ScopeInfo.Subscriptions), their cost and posture
+// (Facts.Cloud), the cloud cost of each trend period (TrendPoint.CloudCost),
+// the executive summary's Cloud area and the report type cloud.
 const (
-	SnapshotSchema  = 4
-	TemplateVersion = "4"
+	SnapshotSchema  = 5
+	TemplateVersion = "5"
 )
 
 // MaxObjects is how many objects each list of a snapshot keeps: more than
@@ -44,6 +48,7 @@ const (
 	Executive Type = "executive"
 	Backups   Type = "backups"
 	Security  Type = "security"
+	Cloud     Type = "cloud"
 )
 
 // Snapshot is a report's data.
@@ -98,10 +103,20 @@ type PeriodInfo struct {
 	NextSendAt string `json:"next_send_at"`
 }
 
-// ScopeInfo is the scope: its selector and the clusters it matched.
+// ScopeInfo is the scope: its selector and the clusters it matched, and
+// (schema 5) the cloud subscriptions it matched: monitored, not gone, of a
+// connected cloud, whose labels (authz.SubscriptionLabels) the selector
+// matches.
 type ScopeInfo struct {
-	Selector string        `json:"selector"`
-	Clusters []ClusterInfo `json:"clusters"` // by name
+	Selector      string             `json:"selector"`
+	Clusters      []ClusterInfo      `json:"clusters"`                // by name
+	Subscriptions []SubscriptionInfo `json:"subscriptions,omitempty"` // by name
+}
+
+// SubscriptionInfo is a cloud subscription of the scope: its ID and name.
+type SubscriptionInfo struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 // ClusterInfo is a cluster of the scope.
@@ -154,6 +169,9 @@ type Facts struct {
 	Platform     *PlatformFacts     `json:"platform,omitempty"`
 	Change       *ChangeFacts       `json:"change,omitempty"`
 	Access       *AccessFacts       `json:"access,omitempty"`
+	// Cloud (schema 5) is the executive summary's and the cloud report's;
+	// nil when no cloud subscription is in the scope.
+	Cloud *CloudFacts `json:"cloud,omitempty"`
 }
 
 // BackupFacts: Backups and Recoverability.
@@ -327,6 +345,10 @@ type TrendPoint struct {
 	BackupSuccess RatioFact `json:"backup_success"`
 	CriticalOpen  CountFact `json:"critical_open"`
 	Restores      CountFact `json:"restores"` // successful restores
+	// CloudCost (schema 5) is the actual cloud cost of the scope's
+	// subscriptions in the period, when they share a currency and one of
+	// them has cost data for it; nil is no data, never 0.
+	CloudCost *float64 `json:"cloud_cost,omitempty"`
 }
 
 // Object is a thing a rule names: a database, a namespace, a cluster, a

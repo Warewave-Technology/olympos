@@ -50,6 +50,16 @@ All notable changes to this project are documented here. The format follows
   each at most once a day (`cost.*` events). The overview shows cost per subscription. Three reads join the
   allowlist: Cost Management query and forecast, and budgets (`docs/security-model.md` › Clouds). Setting:
   `clouds.costInterval`. Migration 00056 adds the tables.
+- Clouds, reports ([#204](https://github.com/Warewave-Technology/olympos/issues/204), milestone C4; snapshot schema 5,
+  templates 5): a report's scope covers the Azure subscriptions its selector matches (`env=prod` covers prod
+  subscriptions; cluster labels such as `team=payments` cover none). The **Executive summary** gains the *Cloud*
+  area, with three new thresholds (forecast above 90 % or 100 % of the budget, exposed resources in production), and
+  a *Cloud* page. The new report type **Cloud cost & posture** (monthly by default) has a cost page (the period's
+  cost and six-period trend, forecast and budget, top services by increase) and a posture page (secure score,
+  Defender coverage, findings opened and resolved, exposure, AKS not in Olympos, risky changes, idle and orphaned
+  resources). Reports hold names and numbers only, never a finding's text, a caller or a tag
+  ([Scheduled reports › Cloud cost and posture](docs/reports.md#cloud-cost-and-posture)). Reports made with
+  template 4 keep their pages. Migration 00057 adds the type.
 - Metrics, planned for v0.11 ([#287](https://github.com/Warewave-Technology/olympos/issues/287)): the approved design
   and its six mockups, and the contracts the code will follow: SPEC §23, the agent's one new RBAC rule (`list` and
   `watch` on `prometheuses`), the Prometheus tunnel and its allowlist, the query guard, displays as a principal of

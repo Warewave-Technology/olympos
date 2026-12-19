@@ -1544,7 +1544,7 @@ needs to be, not that Olympos used it.
 | Cloud findings (C2): resource ID, type and name, rule, severity, title, remediation, source labels, exposed, first and last seen, resolved; an acceptance's reason, end date, who and when | `cloud_findings`; a resolved finding is deleted 90 days after it was resolved once its resource is gone | Readers of the subscription; accepting needs `security-admin` on it |
 | Secure score, Defender plans, each posture source's state and error | `cloud_subscriptions` | Readers of the subscription |
 | Risky changes (C2): time, kind, operation, resource, the caller as Azure records it (an e-mail address or an app ID), the new values of a public access change | `cloud_changes`, 90 days | Readers of the subscription; the caller is in the UI and the API only |
-| Cost (C3): the daily cost per service and resource group, actual and amortized | `metrics_daily` (`cloud.cost.*`, `cluster_id` NULL), 25 months | Readers of the subscription; reports from C4 |
+| Cost (C3): the daily cost per service and resource group, actual and amortized | `metrics_daily` (`cloud.cost.*`, `cluster_id` NULL), 25 months | Readers of the subscription; reports whose scope covers it (C4) |
 | Each resource's cost of the month and the month before; the forecast of the month; the Azure budget used (name, amount, current spend); the cost run's state | `cloud_resource_costs`, `cloud_subscriptions` | Readers of the subscription |
 | The Olympos budget and the cost alert rules | `cloud_budgets`, `cloud_cost_alert_rules` | Readers of the subscription; set by `operator` on it |
 
@@ -1573,6 +1573,21 @@ link to the screen, never a tag, a caller's address or a value read from a resou
   itself. Accepting and removing an acceptance are in the activity log.
 - **The Olympos budget and the cost alert rules** (C3) need `operator` on the subscription, as the design's
   *Roles* says; both are in the activity log. They change what Olympos alerts on, never Azure.
+- **Reports** (C4): a scheduled report's scope covers a subscription when its selector matches the
+  subscription's labels, as for a grant; containment for `report-admin` is unchanged (`Scope.Within`), so a
+  `report-admin` scoped `team=payments` makes reports that cover no subscription (`TestCloudSnapshotFromRawTables`).
+  Only the executive summary and the *Cloud cost & posture* type read Clouds. `internal/reports/cloud.go` reads,
+  for the subscriptions in scope only: from `cloud_subscriptions` the name, tags (only to derive the environment
+  label; no tag reaches a report), cost currency and day, secure score and the count of Defender plans on; the
+  month's forecast and budget amount (`clouds.LoadCostSummary`; an Azure budget's name is not output); sums of
+  `cloud.cost.actual` in `metrics_daily` per subscription, period and service; from `cloud_findings` the resource
+  name and type, rule ID, severity, exposed flag, state and dates (never the title or remediation text, which
+  come from Azure); `cloud_resource_costs` of idle resources; and the number of `cloud_changes` (never the caller,
+  operation or resource). The generic metrics load skips `cloud.*` rows, so a report's memory does not grow with
+  the cost history. Canary tests put values in every field that must not reach a report (tags, finding titles,
+  remediation, acceptance reasons, callers, change details, resource properties), in out-of-scope, unmonitored
+  and gone subscriptions, and check the snapshot and the HTML (`TestSnapshotFromRawTables`,
+  `TestCloudSnapshotOutOfScope`).
 
 ### Residual risks
 

@@ -127,7 +127,7 @@ describe('Reports', () => {
 });
 
 describe('report editor', () => {
-  it('offers the three types, with Availability and Platform as Later, and counts the scope’s clusters live', async () => {
+  it('offers the four types, with Availability and Platform as Later, and counts the scope’s clusters and subscriptions live', async () => {
     const user = userEvent.setup();
     await renderApp('/reports/editor');
     expect(await screen.findByRole('heading', { name: 'New report' }, T)).toBeInTheDocument();
@@ -135,9 +135,12 @@ describe('report editor', () => {
     expect(within(types).getByRole('radio', { name: /Executive summary/ })).toBeChecked();
     expect(within(types).getByRole('radio', { name: /Availability.*Later/ })).toBeDisabled();
     expect(within(types).getByRole('radio', { name: /Platform lifecycle.*Later/ })).toBeDisabled();
-    await waitFor(() => expect(screen.getByText(/All clusters · \d+ clusters today/)).toBeInTheDocument(), T);
+    expect(within(types).getByRole('radio', { name: /Cloud cost & posture/ })).not.toBeChecked();
+    // the executive summary covers the cloud subscriptions too (three monitored in the mock tenant)
+    await waitFor(() => expect(screen.getByText(/All clusters and subscriptions · \d+ clusters and 3 subscriptions today/)).toBeInTheDocument(), T);
     await user.type(screen.getByLabelText('Scope'), 'team=billing{Enter}');
-    await waitFor(() => expect(screen.getByText('Matches 1 cluster today')).toBeInTheDocument(), T);
+    // a team label covers no subscription
+    await waitFor(() => expect(screen.getByText('Matches 1 cluster and 0 subscriptions today')).toBeInTheDocument(), T);
     // the thresholds follow the type
     expect(within(screen.getByRole('table', { name: 'Thresholds' })).getByText('Availability')).toBeInTheDocument();
     // the Security and Runtime conditions decided on 2026-12-01, editable, no longer provisional
@@ -145,15 +148,51 @@ describe('report editor', () => {
     expect(within(all).getByLabelText('Security Watch: Open critical CVEs with a fix not deployed')).toHaveValue(1);
     expect(within(all).getByLabelText('Runtime Act: Incidents that went quiet without being acknowledged')).toHaveValue(1);
     expect(within(all).queryByText('provisional rules')).toBeNull();
+    expect(within(all).getByLabelText('Cloud Act: A subscription’s forecast against its budget')).toHaveValue(100);
     await user.click(within(types).getByRole('radio', { name: /Backups & recoverability/ }));
     const thresholds = screen.getByRole('table', { name: 'Thresholds' });
     expect(within(thresholds).queryByText('Availability')).toBeNull();
+    expect(within(thresholds).queryByText('Cloud')).toBeNull();
     expect(within(thresholds).getByText('Recoverability')).toBeInTheDocument();
+    // a backups report covers clusters only
+    expect(screen.getByText('Matches 1 cluster today')).toBeInTheDocument();
     // the schedule says what it covers and when it is next sent
     await user.click(screen.getByRole('button', { name: 'Weekly' }));
     expect(screen.getByLabelText('Covers')).toHaveValue('Previous week, Monday to Sunday');
     expect(screen.getByText(/^Next: \w{3} \d+ \w{3} \d{4}, 08:00 · covers Week of/)).toBeInTheDocument();
     expect(await screen.findByText(/Sent over SMTP from "Olympos" <olympos@contoso\.com>/, {}, T)).toBeInTheDocument();
+  });
+
+  it('offers Cloud cost & posture: monthly when chosen, its own thresholds, the subscriptions the scope covers', async () => {
+    const user = userEvent.setup();
+    await renderApp('/reports/editor');
+    await screen.findByRole('heading', { name: 'New report' }, T);
+    await user.click(screen.getByRole('button', { name: 'Weekly' }));
+    const types = screen.getByRole('group', { name: 'Report type' });
+    await user.click(within(types).getByRole('radio', { name: /Cloud cost & posture/ }));
+    expect(screen.getByRole('button', { name: 'Monthly' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByLabelText('Covers')).toHaveValue('Previous calendar month');
+    const thresholds = screen.getByRole('table', { name: 'Thresholds' });
+    expect(within(thresholds).getAllByText('Cloud')).toHaveLength(3);
+    expect(within(thresholds).queryByText('Backups')).toBeNull();
+    expect(within(thresholds).getByLabelText('Cloud Watch: A subscription’s forecast against its budget')).toHaveValue(90);
+    expect(within(thresholds).getByLabelText('Cloud Watch: Exposed resources in production subscriptions')).toHaveValue(1);
+    expect(screen.getByText(/env=prod covers the subscriptions tagged env=prod, team labels none/)).toBeInTheDocument();
+    await user.type(screen.getByLabelText('Scope'), 'env=prod{Enter}');
+    await waitFor(() => expect(screen.getByText(/^Matches \d+ clusters? and 1 subscription today$/)).toBeInTheDocument(), T);
+    // Act below Watch is refused, as the server refuses it
+    const act = within(thresholds).getByLabelText('Cloud Act: A subscription’s forecast against its budget');
+    await user.clear(act);
+    await user.type(act, '80');
+    await user.type(screen.getByLabelText('Name'), 'Cloud monthly');
+    await user.click(screen.getByRole('combobox', { name: 'Destination' }));
+    await user.click((await screen.findAllByRole('option', {}, T))[0]);
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText('at least the Watch value: Act is above Watch', {}, T)).toBeInTheDocument();
+    await user.clear(act);
+    await user.type(act, '110');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText('Saved Cloud monthly.', {}, T)).toBeInTheDocument();
   });
 
   it('needs an archive destination, then saves', async () => {
@@ -184,8 +223,8 @@ describe('report editor', () => {
     await renderApp('/reports/editor');
     await screen.findByRole('heading', { name: 'New report' }, T);
     expect(screen.getByText(/Must lie inside your report-admin scope: team=billing/)).toBeInTheDocument();
-    // the scope starts as the user's own: team=billing
-    expect(await screen.findByText('Matches 1 cluster today', {}, T)).toBeInTheDocument();
+    // the scope starts as the user's own: team=billing, which covers no cloud subscription
+    expect(await screen.findByText('Matches 1 cluster and 0 subscriptions today', {}, T)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Remove team=billing' }));
     await user.type(screen.getByLabelText('Name'), 'Everything');
     await user.click(screen.getByRole('combobox', { name: 'Destination' }));
