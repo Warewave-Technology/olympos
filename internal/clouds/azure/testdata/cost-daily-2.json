@@ -1,0 +1,46 @@
+{
+ "id": "/subscriptions/8f21a3d4-0000-4c1e-9a02-00000000c04a/providers/Microsoft.CostManagement/query/q1",
+ "name": "q1",
+ "type": "Microsoft.CostManagement/query",
+ "properties": {
+  "nextLink": null,
+  "columns": [
+   {
+    "name": "Cost",
+    "type": "Number"
+   },
+   {
+    "name": "UsageDate",
+    "type": "Number"
+   },
+   {
+    "name": "ServiceName",
+    "type": "String"
+   },
+   {
+    "name": "ResourceGroupName",
+    "type": "String"
+   },
+   {
+    "name": "Currency",
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    13.0,
+    20261202,
+    "Storage",
+    "rg-data",
+    "EUR"
+   ],
+   [
+    3.1,
+    "2026-12-02T00:00:00",
+    "Bandwidth",
+    "",
+    "EUR"
+   ]
+  ]
+ }
+}

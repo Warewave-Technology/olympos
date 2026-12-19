@@ -452,7 +452,7 @@ func TestPostureSettings(t *testing.T) {
 	x := newEnv(t)
 	a := x.admin()
 	var v SettingsView
-	if code := a.Do("GET", "/api/v1/clouds/settings", nil, &v); code != 200 || v.PostureIntervalMinutes != 60 || v.ChangesIntervalMinutes != 15 {
+	if code := a.Do("GET", "/api/v1/clouds/settings", nil, &v); code != 200 || v.PostureIntervalMinutes != 60 || v.ChangesIntervalMinutes != 15 || v.CostIntervalMinutes != 360 {
 		t.Fatalf("%d %+v", code, v)
 	}
 	if code := a.Do("PUT", "/api/v1/clouds/settings", map[string]any{"inventory_interval_minutes": 30, "max_resources": 50000, "posture_interval_minutes": 120}, &v); code != 200 ||
