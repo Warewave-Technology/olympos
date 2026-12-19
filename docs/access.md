@@ -49,6 +49,12 @@ A grant only applies to clusters its scope matches. Objects outside it answer *n
 exist. Every cluster also has the label `olympos.io/cluster=<name>`, so `olympos.io/cluster=prod-weu-01`
 scopes a grant to one cluster.
 
+Azure subscriptions in [Clouds](clouds.md#who-can-see-what) (v0.10) carry the labels
+`olympos.io/subscription=<subscription ID>` and `env=<their env tag>`, and grants are matched against them the
+same way. A grant scoped `env=prod` covers prod subscriptions as well as prod clusters, and one scoped
+`olympos.io/subscription=<id>` covers one subscription and no cluster. A scope of other cluster labels, such
+as `team=payments`, covers no subscription.
+
 Some objects belong to no cluster, so changing them needs a role with scope `all`:
 
 | Change | Needs |
