@@ -32,6 +32,7 @@ type API struct {
 func (a *API) Routes(r chi.Router) {
 	r.Route("/clouds", func(r chi.Router) {
 		r.Use(httpx.RequireAny(authz.PermRead))
+		r.Get("/status", a.status)
 		r.Get("/azure/subscriptions", a.listSubscriptions)
 		r.Get("/azure/subscriptions/{subscriptionId}", a.getSubscription)
 		r.Patch("/azure/subscriptions/{subscriptionId}", a.patchSubscription)
@@ -43,6 +44,17 @@ func (a *API) Routes(r chi.Router) {
 		r.Get("/settings", a.getSettings)
 		r.Put("/settings", a.putSettings)
 	})
+}
+
+// status says whether a cloud is connected: the navigation shows Clouds
+// only then (SPEC §22.1).
+func (a *API) status(w http.ResponseWriter, r *http.Request) {
+	var n int
+	if err := a.DB.QueryRow(r.Context(), `SELECT count(*) FROM cloud_connections WHERE provider = $1`, ProviderAzure).Scan(&n); err != nil {
+		httpx.Internal(w, r, a.Log, err)
+		return
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"azure": map[string]bool{"connected": n > 0}})
 }
 
 func admin(w http.ResponseWriter, r *http.Request) bool {

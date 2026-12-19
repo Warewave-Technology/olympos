@@ -46,13 +46,15 @@ describe('report schedule text', () => {
 });
 
 describe('Reports', () => {
-  it('sits after Monitoring and Queues in the sidebar, for report-admin and admin only', async () => {
+  it('sits after Monitoring, Queues and Clouds in the sidebar, for report-admin and admin only', async () => {
     await renderApp('/');
     const nav = await screen.findByRole('navigation', { name: 'Main' }, T);
     const labels = within(nav)
       .getAllByRole('link')
       .map((l) => l.textContent?.trim());
-    expect(labels.indexOf('Reports')).toBe(labels.indexOf('Queues') + 1);
+    // Clouds (v0.10) shows to an admin with scope all even before Azure is connected
+    expect(labels.indexOf('Reports')).toBe(labels.indexOf('Clouds') + 1);
+    expect(labels.indexOf('Clouds')).toBe(labels.indexOf('Queues') + 1);
     expect(labels.indexOf('Queues')).toBe(labels.indexOf('Monitoring') + 1);
     cleanup();
     localStorage.setItem('olympos.mock.role', 'viewer');
