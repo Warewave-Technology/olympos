@@ -132,6 +132,7 @@ function consumer(o: Partial<QueueConsumer> & Pick<QueueConsumer, 'name' | 'stre
     max_ack_pending: 500,
     max_deliver: 0,
     filter_subjects: [],
+    filter_subjects_total: 0,
     ack_pending: 0,
     pending: 0,
     redelivered: 0,
@@ -348,6 +349,9 @@ function build(): Fixture[] {
     consumer({
       name: 'orders-worker',
       stream: 'ORDERS',
+      // 17 filter subjects, of which the collector keeps 16 (#284).
+      filter_subjects: Array.from({ length: 16 }, (_, i) => `orders.region-${String.fromCharCode(97 + i)}`),
+      filter_subjects_total: 17,
       max_ack_pending: 1000,
       ack_pending: 1000,
       pending: 48_210,
@@ -359,7 +363,7 @@ function build(): Fixture[] {
       state: 'stuck',
       attention: [stuckFinding, lagFinding],
     }),
-    consumer({ name: 'orders-projector', stream: 'ORDERS', ack_pending: 4, pending: 12, waiting: 4 }),
+    consumer({ name: 'orders-projector', stream: 'ORDERS', filter_subjects: ['orders.created', 'orders.paid'], filter_subjects_total: 2, ack_pending: 4, pending: 12, waiting: 4 }),
     consumer({
       name: 'orders-archiver',
       stream: 'ORDERS',
@@ -614,7 +618,12 @@ export const queueRoutes: [string, string, Handler][] = [
       const f = find(p.id);
       if (!f) return notFound;
       const state = req.query.get('state');
-      return { status: 200, body: { items: f.streams.flatMap((s) => s.consumer_list).filter((c) => !state || c.state === state) } };
+      // As the server: the consumers page leaves the filter subjects out.
+      const items = f.streams
+        .flatMap((s) => s.consumer_list)
+        .filter((c) => !state || c.state === state)
+        .map(({ filter_subjects: _f, filter_subjects_total: _t, ...c }) => c);
+      return { status: 200, body: { items } };
     },
   ],
   ['GET', '/queues/clusters/:id/accounts', (_req, p) => (find(p.id) ? { status: 200, body: { items: find(p.id)!.accounts } } : notFound)],
