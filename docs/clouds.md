@@ -1,7 +1,9 @@
 # Clouds
 
-**Clouds** shows your Azure subscriptions in Olympos: what runs in each one and which AKS clusters are not in
-Olympos yet. Later milestones of v0.10 add exposure, posture, cost and reports. The panel is read-only.
+**Clouds** shows your Azure subscriptions in Olympos: what runs in each one, which AKS clusters are not in
+Olympos yet, what is exposed to the internet and how the posture looks, from Olympos's own rules, Defender for
+Cloud, Azure Policy and Advisor, and which risky changes were made. Later milestones of v0.10 add cost and
+reports. The panel is read-only.
 Olympos never writes to Azure and never reads a key, a secret or a connection string. It uses an Azure
 identity of its own for Clouds, never the server's, and it does not use Microsoft Graph.
 
@@ -13,6 +15,9 @@ identity of its own for Clouds, never the server's, and it does not use Microsof
 - [The overview](#the-overview)
 - [A subscription](#a-subscription)
 - [The write-access self-check](#the-write-access-self-check)
+- [Security](#security)
+- [Accepting a finding](#accepting-a-finding)
+- [Risky changes](#risky-changes)
 - [Settings › Clouds](#settings--clouds)
 - [Who can see what](#who-can-see-what)
 - [When something is missing](#when-something-is-missing)
@@ -90,8 +95,9 @@ CLOUDS_OBJECT_ID=$(az ad sp list --display-name olympos-clouds --query "[0].id" 
 
 ## Assign the roles
 
-Clouds needs **Reader** on each subscription it shows. **Security Reader** adds Defender data, and **Cost
-Management Reader** adds cost; both are used from later milestones of v0.10. Assign them on each subscription,
+Clouds needs **Reader** on each subscription it shows: the inventory, the Olympos rules, Azure Policy, Advisor
+and the risky changes need nothing more. **Security Reader** adds Defender for Cloud (its recommendations,
+secure score and plans), and **Cost Management Reader** adds cost, which a later milestone of v0.10 uses. Assign them on each subscription,
 or once on a management group that holds the subscriptions. Assign nothing else: Olympos warns when the
 identity can write ([the self-check](#the-write-access-self-check)).
 
@@ -160,8 +166,14 @@ node's provider ID reports it. Otherwise it shows **Not in Olympos** with a link
 Olympos cluster is named only if you may read it. The tab also shows the resources by type and by region,
 and the last inventory runs.
 
+**Overview** also shows the posture: Defender's secure score (— without Defender), the open findings by
+severity, the resources exposed to the internet, the risky changes of the last 7 days and the Defender plans
+that are on or off. A source that could not be read says why, with the role to assign.
+
 **Inventory** lists every resource, filtered, sorted and paged on the server. *Deleted* shows the resources
 removed in the last 90 days.
+
+**Security** and **Changes** are described below.
 
 ## The write-access self-check
 
@@ -176,14 +188,114 @@ role and its scope, and `cloud.self_write_access` is sent at most once a day. Cl
 client still sends only reads. The banner means the identity can do more than Clouds needs. Remove the role
 in Azure, then **Check again**.
 
+## Security
+
+Every hour (`clouds.postureInterval`), Olympos reads the posture of each monitored subscription from four
+sources and keeps one **finding** per resource and rule:
+
+- **Olympos** rules, below, run on what Resource Graph returns. Each query asks for a short list of
+  properties per resource type and nothing else.
+- **Defender** for Cloud's unhealthy recommendations, with Defender's severity, and its secure score and plans.
+  Security Reader is the role for them. When Azure refuses one of these reads, the Defender parts are switched
+  off and say which role to assign.
+- **Policy**: Azure Policy's non-compliant resources. A policy has no severity, so these are *medium*.
+- **Advisor**'s security recommendations, with Advisor's impact as the severity.
+
+When several sources report the same thing on the same resource, they make one finding with every source's
+label: Defender recommendations and policies built on a built-in Azure Policy definition that an Olympos rule
+checks too (for example *Storage accounts should prevent shared key access*) join that rule's finding. Other
+items keep their own finding.
+
+The **Security** tab lists the findings with their severity, resource, source labels, when they were first
+seen and their state: *New* (first seen in the last 7 days), *Open*, *Accepted until …* or *Resolved*. It
+filters by severity, source, resource type and state, with quick filters for exposed resources, new this
+week, RBAC and accepted findings. A finding is **resolved** when no source reports it any more. A source
+that failed keeps its findings as they were until it is read again; one the identity may not read is
+switched off, and its findings are resolved.
+
+A resource is **exposed** when an exposure rule (marked below) finds it reachable from the internet. The
+overview counts exposed resources per subscription.
+
+The first run of a subscription is a baseline and sends no events. After that, a new finding sends:
+`cloud.aks_unmanaged` for an AKS cluster not in Olympos, else `cloud.exposure_new` when it is exposed, else
+`cloud.finding_new` when it is high; at most 20 events per subscription and run. Accepted findings send
+nothing. Messages name the resource and the finding, never a tag or a value read from Azure.
+
+### The Olympos rules
+
+| Rule | Severity | Finding | Remediation |
+|---|---|---|---|
+| `azure.aks.public_api_server` | high | AKS API server is public with no authorized IP ranges *(exposed)* | Make the cluster private, or set authorized IP ranges on the API server. |
+| `azure.storage.public_blob_access` | high | Storage account allows anonymous blob access and is reachable from the internet *(exposed)* | Set allowBlobPublicAccess to false, or restrict the account's network access. |
+| `azure.keyvault.public_network` | high | Key Vault is reachable from the internet with no firewall *(exposed)* | Disable public network access, or set the firewall's default action to Deny. |
+| `azure.network.nsg_open_admin_port` | high | NSG opens an administration or database port to the internet *(exposed)* | Remove the inbound rule, or restrict its source to known addresses. |
+| `azure.network.vm_public_ip` | medium | Virtual machine has a public IP address *(exposed)* | Remove the public IP and reach the VM through Bastion or a private network. |
+| `azure.postgresql.public_network` | medium | PostgreSQL flexible server allows public network access *(exposed)* | Use private access (VNet integration or private endpoints). |
+| `azure.sql.public_network` | medium | Azure SQL server allows public network access *(exposed)* | Disable public network access and use private endpoints. |
+| `azure.aks.past_end_of_support` | high | AKS cluster runs a Kubernetes version past its end of support | Upgrade the cluster to a supported minor version. |
+| `azure.aks.local_accounts` | medium | AKS cluster has local accounts enabled | Disable local accounts and sign in with Microsoft Entra ID. |
+| `azure.aks.azure_rbac_off` | medium | AKS cluster does not use Azure RBAC for Kubernetes authorization | Enable Azure RBAC for Kubernetes authorization. |
+| `azure.aks.no_network_policy` | medium | AKS cluster has no network policy engine | Enable a network policy engine (Azure, Calico or Cilium). |
+| `azure.aks.no_auto_upgrade` | low | AKS cluster has no automatic upgrade channel | Set an automatic upgrade channel such as patch or stable. |
+| `azure.aks.not_in_olympos` | medium | AKS cluster is not in Olympos | Add the cluster to Olympos. |
+| `azure.storage.shared_key_access` | medium | Storage account allows shared key access | Set allowSharedKeyAccess to false and use Microsoft Entra ID. |
+| `azure.storage.min_tls` | medium | Storage account accepts TLS older than 1.2 | Set the minimum TLS version to 1.2. |
+| `azure.keyvault.purge_protection_off` | medium | Key Vault has purge protection off | Enable purge protection. |
+| `azure.keyvault.soft_delete_off` | medium | Key Vault has soft delete off | Enable soft delete. |
+| `azure.keyvault.access_policies` | low | Key Vault uses access policies instead of Azure RBAC | Switch the vault to the Azure RBAC permission model. |
+| `azure.postgresql.backup_retention` | medium | PostgreSQL flexible server keeps backups for less than 7 days | Set the backup retention to 7 days or more. |
+| `azure.postgresql.geo_backup_off` | medium | Production PostgreSQL flexible server has no geo-redundant backup *(production only)* | Enable geo-redundant backup (set when the server is created). |
+| `azure.postgresql.ha_off` | low | Production PostgreSQL flexible server has no high availability *(production only)* | Enable zone-redundant or same-zone high availability. |
+| `azure.sql.min_tls` | medium | Azure SQL server accepts TLS older than 1.2 | Set the minimal TLS version to 1.2. |
+| `azure.rbac.too_many_owners` | medium | More than 2 Owners at subscription scope | Keep at most 2 Owners at subscription scope; use narrower roles for the rest. |
+| `azure.rbac.privileged_service_principal` | high | Service principal is Owner or Contributor at subscription scope | Give the service principal a narrower role or a narrower scope. |
+| `azure.rbac.custom_role_wildcard` | high | Custom role allows every action (*) | Replace the wildcard with the actions the role needs. |
+| `azure.clouds.identity_can_write` | high | The Clouds identity can change this subscription | Assign the Clouds identity Reader, Security Reader and Cost Management Reader only. |
+| `azure.hygiene.unattached_disk` | low | Managed disk is not attached | Delete the disk, or snapshot it first if it is needed. |
+| `azure.hygiene.unassociated_public_ip` | low | Public IP address is not associated | Delete the public IP address. |
+| `azure.hygiene.unattached_nic` | low | Network interface is not attached | Delete the network interface. |
+| `azure.hygiene.old_snapshot` | low | Snapshot is older than 180 days | Delete the snapshot if it is no longer needed. |
+| `azure.hygiene.stopped_allocated_vm` | low | Virtual machine is stopped but still allocated (and billed) | Deallocate the VM, or delete it. |
+
+Some checks of the design need data that Resource Graph does not return (SQL and PostgreSQL firewall rules,
+blob soft delete, diagnostic settings, classic administrators) and come in a later version: Defender and
+Policy cover them today when they are on.
+
+## Accepting a finding
+
+A `security-admin` (or `admin`) on the subscription can **accept** a finding: a reason and an end date, at most
+365 days ahead. An accepted finding stays in the list as *Accepted until …*, with who accepted it and why; it
+counts in no total and sends no event. When the date passes it is open again. **Remove acceptance** ends it
+earlier. Both are in the activity log (`cloud.finding.accepted`, `cloud.finding.acceptance_removed`). Guests
+can never accept a finding.
+
+## Risky changes
+
+Every 15 minutes (`clouds.changesInterval`), Olympos reads the subscription's Activity Log and Resource
+Graph's resource changes and keeps the changes that matter for security, for 90 days:
+
+| Change | From |
+|---|---|
+| An NSG or one of its rules created, changed or deleted | Activity Log |
+| A role assignment created or deleted | Activity Log |
+| A resource lock deleted | Activity Log |
+| A diagnostic setting deleted | Activity Log |
+| Key Vault access policies changed | Activity Log |
+| Public access opened: public network access enabled, anonymous blob access allowed, or a firewall's default action set to Allow | Resource changes |
+
+The **Changes** tab lists them with who made them, as Azure records it (an e-mail address or an app ID).
+Each new change sends `cloud.risky_change`, which names the resource and the change but never who made it.
+The first run reads the last 24 hours as a baseline and sends nothing.
+
 ## Settings › Clouds
 
 - **Subscriptions:** every subscription the identity can read, with a tick for each of Reader, Security
   Reader and Cost Management Reader, and a status. A new subscription is monitored by default. Untick one to
-  stop collecting it: its inventory and history are deleted at once. A subscription the identity can no
+  stop collecting it: its inventory, history, findings and changes are deleted at once. A subscription the identity can no
   longer read is shown as *No longer listed*, and its data is deleted after 90 days.
-- **Collection:** how often the inventory runs (5 minutes to 24 hours, default 15 minutes), and the most
-  resources one run keeps of a subscription (1,000 to 200,000, default 50,000). The defaults come from
+- **Collection:** how often the inventory runs (5 minutes to 24 hours, default 15 minutes), the posture (15
+  minutes to 24 hours, default 1 hour) and the risky changes (5 minutes to 24 hours, default 15 minutes), and the
+  most resources one run keeps of a subscription (1,000 to 200,000, default 50,000). The defaults come from
   `clouds.*` in the [server configuration](configuration.md#clouds).
 - **Disconnect** stops every Clouds job and deletes all Clouds data. Type the tenant ID to confirm.
 
@@ -201,7 +313,8 @@ and `env=<its env tag>` (when the tag is set). So:
 - a grant on other cluster labels, such as `team=payments`, covers no subscription.
 
 `viewer` and up read the subscriptions in their scope; a subscription outside it answers *not found*.
-Connecting Azure, choosing subscriptions and the collection settings need `admin` with scope `all`.
+Accepting a finding needs `security-admin` (or `admin`) on the subscription. Connecting Azure, choosing
+subscriptions and the collection settings need `admin` with scope `all`.
 
 ## When something is missing
 
@@ -217,3 +330,10 @@ Connecting Azure, choosing subscriptions and the collection settings need `admin
   its nodes are Azure nodes.
 - **A version shows no end-of-support mark:** the supported versions of that region could not be read. The
   next run tries again.
+- **Defender shows —:** Defender for Cloud has no secure score for the subscription (its free tier may be off),
+  or Azure refused the read: the Overview says which. Assign Security Reader if it is missing.
+- **A source shows *failed*:** the error is on the subscription's Overview. The source's findings stay as they
+  were until a run reads it again. Three failed posture runs in a row send `cloud.collection_failed`.
+- **No risky changes:** the Activity Log can take a few minutes to show an operation, and only the changes in
+  the table above are kept. Changes made before the subscription was first read are not shown, except the
+  last 24 hours.

@@ -1,0 +1,46 @@
+{
+  "totalRecords": 3,
+  "count": 3,
+  "resultTruncated": "false",
+  "data": [
+    {
+      "id": "/subscriptions/8f21a3d4-0000-4c1e-9a02-00000000c04a/resourceGroups/rg-shop/providers/Microsoft.Storage/storageAccounts/stshopdata",
+      "name": "stshopdata",
+      "type": "microsoft.storage/storageaccounts",
+      "resourceGroup": "rg-shop",
+      "location": "westeurope",
+      "props": {
+        "allowBlobPublicAccess": true,
+        "publicNetworkAccess": "Enabled",
+        "defaultAction": "Allow",
+        "allowSharedKeyAccess": true,
+        "minimumTlsVersion": "TLS1_2"
+      }
+    },
+    {
+      "id": "/subscriptions/8f21a3d4-0000-4c1e-9a02-00000000c04a/resourceGroups/rg-shop/providers/Microsoft.KeyVault/vaults/kv-shop",
+      "name": "kv-shop",
+      "type": "microsoft.keyvault/vaults",
+      "resourceGroup": "rg-shop",
+      "location": "westeurope",
+      "props": {
+        "publicNetworkAccess": "Disabled",
+        "defaultAction": "Deny",
+        "enablePurgeProtection": true,
+        "enableSoftDelete": true,
+        "enableRbacAuthorization": true
+      }
+    },
+    {
+      "id": "/subscriptions/0c0ffee0-1111-4222-8333-444444444444/resourceGroups/rg/providers/Microsoft.Compute/disks/elsewhere",
+      "name": "elsewhere",
+      "type": "microsoft.compute/disks",
+      "resourceGroup": "rg",
+      "location": "westeurope",
+      "props": {
+        "diskState": "Unattached"
+      }
+    }
+  ],
+  "$skipToken": "cG9zdHVyZS0y"
+}

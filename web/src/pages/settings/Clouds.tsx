@@ -474,7 +474,7 @@ function CollectionCard() {
       <div className="card-head">
         <div>
           <h2 id="ccol-t">Collection</h2>
-          <div className="desc">How often each monitored subscription&rsquo;s inventory is read, and how many resources it keeps.</div>
+          <div className="desc">How often each monitored subscription&rsquo;s inventory, posture and risky changes are read, and how many resources it keeps.</div>
         </div>
         {s && (
           <button type="button" className="btn sm" onClick={() => setOpen(true)}>
@@ -488,9 +488,14 @@ function CollectionCard() {
         ) : q.isError && !s ? (
           <ErrorState what="the collection settings" error={q.error} onRetry={() => void q.refetch()} />
         ) : (
-          <p style={{ margin: 0 }}>
-            Inventory every {plural(s!.inventory_interval_minutes, 'minute')}, at most {s!.max_resources.toLocaleString('en-US')} resources per subscription, at most 4 subscriptions at once.
-          </p>
+          <>
+            <p style={{ margin: 0 }}>
+              Inventory every {plural(s!.inventory_interval_minutes, 'minute')}, at most {s!.max_resources.toLocaleString('en-US')} resources per subscription, at most 4 subscriptions at once.
+            </p>
+            <p style={{ margin: 0 }}>
+              Posture (Olympos rules, Defender, Policy and Advisor) every {plural(s!.posture_interval_minutes, 'minute')}; risky changes from the Activity Log every {plural(s!.changes_interval_minutes, 'minute')}.
+            </p>
+          </>
         )}
         <div className="note" role="note">
           Olympos reads through Azure Resource Manager and Azure Resource Graph only. It never calls <span className="mono">list*</span> actions (<span className="mono">listKeys</span>, <span className="mono">listSecrets</span>), so keys and
@@ -514,8 +519,16 @@ function CollectionCard() {
 function CollectionDialog({ s, onClose, onSaved }: { s: CloudSettings; onClose: () => void; onSaved: (v: CloudSettings) => void }) {
   const [interval, setInterval_] = useState(String(s.inventory_interval_minutes));
   const [max, setMax] = useState(String(s.max_resources));
+  const [posture, setPosture] = useState(String(s.posture_interval_minutes));
+  const [changes, setChanges] = useState(String(s.changes_interval_minutes));
   const save = useMutation({
-    mutationFn: () => api.put<CloudSettings>('/clouds/settings', { inventory_interval_minutes: Number(interval), max_resources: Number(max) }),
+    mutationFn: () =>
+      api.put<CloudSettings>('/clouds/settings', {
+        inventory_interval_minutes: Number(interval),
+        max_resources: Number(max),
+        posture_interval_minutes: Number(posture),
+        changes_interval_minutes: Number(changes),
+      }),
     onSuccess: onSaved,
   });
   const fe = (k: string) => fieldError(save.error, k);
@@ -536,6 +549,12 @@ function CollectionDialog({ s, onClose, onSaved }: { s: CloudSettings; onClose: 
         </Field>
         <Field label="Max resources per subscription" htmlFor="ccol-max" error={fe('max_resources')} hint="From 1,000 to 200,000; default 50,000. A run that reaches it stores what it read and marks the subscription Partly collected.">
           <input className="in mono" type="number" min={1000} max={200000} step={1000} {...aria('ccol-max', fe('max_resources'), true)} value={max} onChange={(e) => setMax(e.target.value)} />
+        </Field>
+        <Field label="Posture interval (minutes)" htmlFor="ccol-piv" error={fe('posture_interval_minutes')} hint="Olympos rules, Defender, Policy and Advisor. From 15 to 1,440 (24 h); default 60.">
+          <input className="in mono" type="number" min={15} max={1440} step={1} {...aria('ccol-piv', fe('posture_interval_minutes'), true)} value={posture} onChange={(e) => setPosture(e.target.value)} />
+        </Field>
+        <Field label="Risky changes interval (minutes)" htmlFor="ccol-civ" error={fe('changes_interval_minutes')} hint="The Activity Log and resource changes. From 5 to 1,440 (24 h); default 15.">
+          <input className="in mono" type="number" min={5} max={1440} step={1} {...aria('ccol-civ', fe('changes_interval_minutes'), true)} value={changes} onChange={(e) => setChanges(e.target.value)} />
         </Field>
         <div className="foot-actions">
           <span />
