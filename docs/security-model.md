@@ -1360,8 +1360,12 @@ alerts are ordinary outbox events.
   `goMemLimitPercent: 0`) needs about twice the live heap.
 - **The database's memory is bounded per server, not per cluster.** One snapshot is written at a time and at most
   3 are read at once, each by a PostgreSQL backend that holds at most about 131 MiB writing one at the bound and
-  67 MiB reading it, and gives it back when its connection is closed after: about 330 MiB at once, within the
-  bundled PostgreSQL's 1 GiB with its shared buffers. Each replica of the server that collects or serves pages
+  67 MiB reading it, and gives it back when its connection is closed after. The stream and consumer samples of at
+  most 2 collections are written at once (`MaxSampleWrites`). With 8 collections at the bound ending together and
+  3 page reads, PostgreSQL's own memory peaked at about 360 MiB, within the bundled PostgreSQL's 1 GiB with its
+  shared buffers; the backends of the 8 writes held at most 200 MiB together, which
+  `TestDatabaseMemoryOfConcurrentWrites` bounds. v0.9.1 wrote every collection's samples at once, and
+  PostgreSQL's memory reached about 510 MiB ([#282](https://github.com/Warewave-Technology/olympos/issues/282)). Each replica of the server that collects or serves pages
   adds as much (`experimental.multiReplica`), and an external database must be sized for it. The cost of many readers moves to waiting: a viewer who opens many pages of a hostile cluster at once,
   or many viewers at once, make the others wait for a slot, and a request that waits more than 5 s gets 503
   with `Retry-After`, which the web UI shows as *busy* while it tries again. Every reader needs `read` on the
@@ -1374,6 +1378,12 @@ alerts are ordinary outbox events.
 - **Monitor tunnels cost the agent's tunnel budget:** 2 of its 16, held up to the tunnel's idle timeout of 5 min
   by a server that keeps them open. A closed monitor tunnel is counted by the gateway until the agent's end of it
   has gone (the collector retries a refusal for a few seconds): a delay, not a leak.
+- **A pod that accepts and never answers** holds a tunnel until its request times out. The server reads a pod
+  whose last first read did so on a lane of its Kubernetes cluster: those pods hold at most one of its two
+  tunnels at once, have 5 s for their first answer instead of 12 s, and wait at most 10 s for the lane before
+  they are left unread that time. So one such workload, or many, cannot keep the other NATS workloads of the
+  Kubernetes cluster from being read ([#285](https://github.com/Warewave-Technology/olympos/issues/285)). This
+  orders the server's own reads only: what the agent allows and counts is unchanged.
 - **A pod that invents names** writes up to the limits every collection, names included: a pod that answers new
   stream and consumer names each time adds that many name rows, kept until the hourly retention forgets them.
 
