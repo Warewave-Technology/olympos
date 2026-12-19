@@ -1,0 +1,4 @@
+{"value":[
+ {"id":"/subscriptions/e8a20000-3333-4444-8555-0000000009cc","authorizationSource":"RoleBased","managedByTenants":[],"subscriptionId":"e8a20000-3333-4444-8555-0000000009cc","tenantId":"11111111-2222-4333-8444-555555555555","displayName":"contoso-legacy","state":"Warned","subscriptionPolicies":{"locationPlacementId":"Public_2014-09-01","quotaId":"PayAsYouGo_2014-09-01","spendingLimit":"Off"}},
+ {"id":"/subscriptions/00000000-aaaa-4bbb-8ccc-dddddddddddd","authorizationSource":"RoleBased","subscriptionId":"00000000-aaaa-4bbb-8ccc-dddddddddddd","tenantId":"99999999-0000-4000-8000-000000000000","displayName":"other-tenant-guest","state":"Enabled"}
+]}
