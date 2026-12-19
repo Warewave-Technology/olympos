@@ -38,6 +38,8 @@ regexes = [
   '''^WRONG-SECRET-123$''',
   # internal/backup/engines/clickhouse/native_run_test.go: the fake ingest secret
   '''^secret-canary-0123456789abcdefghijklmnop$''',
+  # internal/clouds/azure/arm/allowlist_test.go (Clouds, #204): an ARM paging token ({"next":1}), not a secret
+  '''^eyJuZXh0IjoxfQ==$''',
 ]
 
 [[allowlists]]
