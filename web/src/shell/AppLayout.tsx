@@ -2,12 +2,13 @@ import { useEffect, useState } from 'react';
 import { Link, Outlet, useRouterState } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
 import { ApiError, api, errorMessage, logout } from '../api/client';
-import type { ChangeRequest, ItemList, RestoreRequest } from '../api/types';
+import type { ChangeRequest, CloudStatus, ItemList, RestoreRequest } from '../api/types';
 import { MeProvider, useMeQuery } from '../auth/me';
 import { can, primaryRole } from '../auth/permissions';
 import { personName } from '../lib/format';
 import logoUrl from '../assets/logo.svg';
 import { IconMenu, IconClose } from '../ui/icons';
+import { cloudStatusKey } from '../ui/clouds';
 import { Badge, Spinner } from '../ui/kit';
 
 const NAV = [
@@ -19,6 +20,8 @@ const NAV = [
   { to: '/security', label: 'Security' },
   { to: '/monitoring', label: 'Monitoring' },
   { to: '/queues', label: 'Queues' },
+  // Shown once Azure is connected, or to an admin with scope all (who connects it in Settings › Clouds).
+  { to: '/clouds', label: 'Clouds', clouds: true },
   // Everything under Reports needs report-admin (or admin), so the entry is shown only to them.
   { to: '/reports', label: 'Reports', perm: 'report_edit' },
   { to: '/settings', label: 'Settings' },
@@ -53,6 +56,15 @@ export function AppLayout() {
     queryFn: () => api.get<ItemList<RestoreRequest>>('/restores', { waiting_for_me: true, status: 'pending' }),
     enabled: !!me && can(me, 'operate'),
     refetchInterval: 60_000,
+    retry: false,
+  });
+
+  // Whether a cloud is connected: the Clouds entry shows only then (SPEC §22.1). Read again on window focus, never polled.
+  const cloudsQ = useQuery({
+    queryKey: cloudStatusKey,
+    queryFn: () => api.get<CloudStatus>('/clouds/status'),
+    enabled: !!me,
+    refetchOnWindowFocus: true,
     retry: false,
   });
 
@@ -96,6 +108,7 @@ export function AppLayout() {
 
   // The badge counts both kinds: vault changes and restores waiting for this user.
   const waiting = (waitingQ.data?.items.length ?? 0) + (waitingRestoresQ.data?.items.length ?? 0);
+  const showClouds = !!cloudsQ.data?.azure.connected || me.permissions.admin_global;
   return (
     <MeProvider me={me}>
       <a href="#main" className="skip-link">
@@ -118,7 +131,7 @@ export function AppLayout() {
         <nav id="sidebar" className={`sidebar${menuOpen ? ' open' : ''}`} aria-label="Main">
           <Brand />
           <div className="nav">
-            {NAV.filter((n) => !('perm' in n) || can(me, n.perm)).map((n) => (
+            {NAV.filter((n) => (!('perm' in n) || can(me, n.perm)) && (!('clouds' in n) || showClouds)).map((n) => (
               <Link
                 key={n.to}
                 to={n.to}

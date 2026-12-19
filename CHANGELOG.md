@@ -7,6 +7,25 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Clouds, first part ([#204](https://github.com/Warewave-Technology/olympos/issues/204),
+  `docs/design/clouds-azure.md`): the server can read Azure, read-only, with an identity of its own: a managed
+  identity, a certificate with an RSA key, or a workload identity token file, never the server's identity and never
+  a client secret. Every call to Azure goes through an allowlist: `GET` on listed Azure Resource Manager paths and the
+  Resource Graph query, never a `list*` action, and a refused call is never sent (`docs/security-model.md` › Clouds).
+  Connecting checks which subscriptions the identity can read and raises `cloud.self_write_access` when its roles can
+  change any of them. The inventory of each monitored subscription is read every 15 minutes
+  (`clouds.inventoryInterval`), up to 50,000 resources a run (`clouds.maxResources`), and kept with first seen, last
+  seen and deleted times for 90 days; an AKS cluster is matched to the Olympos cluster that runs in it.
+  `cloud.collection_failed` fires after 3 failed runs in a row. Migration 00054 adds the tables. The API is in
+  `docs/openapi.yaml`; the pages follow.
+- Clouds, second part ([#204](https://github.com/Warewave-Technology/olympos/issues/204)): the **Clouds** pages. The
+  overview lists the monitored subscriptions, their resources and the AKS clusters that are not in Olympos yet; a
+  subscription's page has its resources, its AKS clusters with their Kubernetes version support, and the runs.
+  **Settings › Clouds** connects Azure, runs the check, chooses the subscriptions and sets the collection. `viewer`
+  and up see the subscriptions their grants cover: a subscription carries the labels
+  `olympos.io/subscription=<id>` and `env=<its env tag>`, so a grant scoped `env=prod` covers prod subscriptions.
+  [Clouds](docs/clouds.md) is the guide, with the read roles by `az` CLI and by
+  `deploy/bicep/clouds-reader.bicep`.
 - Metrics, planned for v0.11 ([#287](https://github.com/Warewave-Technology/olympos/issues/287)): the approved design
   and its six mockups, and the contracts the code will follow: SPEC §23, the agent's one new RBAC rule (`list` and
   `watch` on `prometheuses`), the Prometheus tunnel and its allowlist, the query guard, displays as a principal of

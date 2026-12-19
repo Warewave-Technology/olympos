@@ -88,6 +88,7 @@ paths=(
   deploy/bicep/keyvault.bicep
   internal/clouds
   deploy/bicep/clouds-reader.bicep
+  internal/store/migrations/00054_clouds.sql
   internal/promread
   internal/displays
   internal/dashboards/interpolate.go
