@@ -41,6 +41,7 @@ tags:
   - {name: synthetic}
   - {name: reports}
   - {name: queues}
+  - {name: clouds}
   - {name: settings}
 
 paths:
@@ -2624,9 +2625,129 @@ paths:
         "502": {description: No NATS server answered}
         "503": {description: "Busy: the server reads as many stored snapshots as it may at once (3) and none freed up within 5 s; try again after Retry-After (seconds)", headers: {Retry-After: {schema: {type: integer}}}}
 
+# Planned operations (SPEC §22, Clouds, v0.10): each moves into `paths` when its route lands
+# (TestOpenAPIListsEveryRoute fails on an operation in `paths` with no route). C1 below; C2 and C3 add theirs.
+x-planned-paths:
+  /clouds/azure/subscriptions:
+    get:
+      tags: [clouds]
+      summary: >-
+        Clouds overview (v0.10, SPEC §22.7): the Azure subscriptions the caller reads, with the overview's KPIs and
+        the banner of the self-check. Read (viewer and up), scoped by subscription labels (SPEC §22.8). Served from
+        what the collector stored; nothing is read from Azure on this call. `connected` is false, with no items,
+        until an admin connects Azure.
+      parameters:
+        - {name: q, in: query, schema: {type: string, maxLength: 200}, description: Matches subscription names and IDs}
+        - {name: env, in: query, schema: {type: string}, description: "The environment's label (Production, Staging, No env, …), case-insensitive"}
+        - {name: attention, in: query, schema: {type: string, enum: [aks_not_in_olympos, missing_role, partly_collected, collection_failed]}}
+      responses:
+        "200": {description: Subscriptions, content: {application/json: {schema: {$ref: "#/components/schemas/CloudSubscriptionList"}}}}
+        "422": {description: Invalid filter, content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
+  /clouds/azure/subscriptions/{subscriptionId}:
+    parameters: [{$ref: "#/components/parameters/subscriptionId"}]
+    get:
+      tags: [clouds]
+      summary: "A subscription's Overview tab (C1: inventory parts): resources by type and region, its AKS clusters matched to Olympos, the last runs."
+      responses:
+        "200": {description: Subscription, content: {application/json: {schema: {$ref: "#/components/schemas/CloudSubscription"}}}}
+        "404": {description: "Unknown, not monitored, or outside the caller's scope"}
+    patch:
+      tags: [clouds]
+      summary: >-
+        Settings › Clouds: monitor a subscription or stop. Admin with scope all. Unticking deletes the subscription's
+        resources and runs at once (SPEC §22.4). Activity log `cloud.subscription.updated`.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, required: [monitored], additionalProperties: false, properties: {monitored: {type: boolean}}}}}
+      responses:
+        "200": {description: Updated, content: {application/json: {schema: {$ref: "#/components/schemas/CloudConnectionSubscription"}}}}
+        "403": {description: Not an admin with scope all}
+        "404": {description: Unknown subscription}
+  /clouds/azure/subscriptions/{subscriptionId}/resources:
+    parameters: [{$ref: "#/components/parameters/subscriptionId"}]
+    get:
+      tags: [clouds]
+      summary: The Inventory tab, filtered, sorted and paged on the server.
+      parameters:
+        - {name: q, in: query, schema: {type: string, maxLength: 200}, description: Matches names, resource groups and IDs}
+        - {name: type, in: query, schema: {type: string, maxLength: 200}, description: "An ARM type, such as microsoft.storage/storageaccounts (case-insensitive)"}
+        - {name: resource_group, in: query, schema: {type: string, maxLength: 90}}
+        - {name: location, in: query, schema: {type: string, maxLength: 64}}
+        - {name: deleted, in: query, schema: {type: boolean, default: false}, description: Resources deleted in the last 90 days instead}
+        - {name: sort, in: query, schema: {type: string, enum: [name, type, resource_group, location, first_seen], default: name}}
+        - {name: dir, in: query, schema: {type: string, enum: [asc, desc], default: asc}}
+        - {name: page, in: query, schema: {type: integer, minimum: 1, maximum: 1000000, default: 1}}
+        - {name: per_page, in: query, schema: {type: integer, enum: [25, 50, 100], default: 50}}
+      responses:
+        "200": {description: Resources, content: {application/json: {schema: {$ref: "#/components/schemas/CloudResourcePage"}}}}
+        "404": {description: "Unknown, not monitored, or outside the caller's scope"}
+        "422": {description: Invalid filter or page, content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
+  /clouds/azure/connection:
+    get:
+      tags: [clouds]
+      summary: >-
+        Settings › Clouds: the Azure connection, its last check, the write-capable roles found and every subscription
+        the identity can read with its role matrix. Admin with scope all. The certificate is never returned.
+      responses:
+        "200": {description: Connection, or `connected` false, content: {application/json: {schema: {$ref: "#/components/schemas/CloudConnection"}}}}
+        "403": {description: Not an admin with scope all}
+    put:
+      tags: [clouds]
+      summary: >-
+        Connect Azure or change the identity. Admin with scope all. Runs the connection check at once and answers
+        with its result. A client ID equal to one of the server's own is 422 (SPEC §22.2). Activity log
+        `cloud.connection.updated` (kind, client ID, thumbprint; never the PEM).
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/CloudConnectionInput"}}}
+      responses:
+        "200": {description: Saved and checked, content: {application/json: {schema: {$ref: "#/components/schemas/CloudConnection"}}}}
+        "403": {description: Not an admin with scope all}
+        "422": {description: Invalid input, content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
+    delete:
+      tags: [clouds]
+      summary: >-
+        Disconnect: stops the Clouds jobs and deletes every cloud_* row and the cost rows of metrics_daily. Admin with
+        scope all; the body repeats the tenant ID. Activity log `cloud.connection.removed`.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, required: [confirm_tenant_id], additionalProperties: false, properties: {confirm_tenant_id: {type: string}}}}}
+      responses:
+        "204": {description: Removed}
+        "403": {description: Not an admin with scope all}
+        "404": {description: Not connected}
+        "422": {description: The tenant ID does not match}
+  /clouds/azure/connection/check:
+    post:
+      tags: [clouds]
+      summary: "Check again: lists the subscriptions, reads the role matrix and runs the self-check now. Admin with scope all; at most one at a time (409 while one runs)."
+      responses:
+        "200": {description: Checked, content: {application/json: {schema: {$ref: "#/components/schemas/CloudConnection"}}}}
+        "403": {description: Not an admin with scope all}
+        "404": {description: Not connected}
+        "409": {description: A check is running}
+  /clouds/settings:
+    get:
+      tags: [clouds]
+      summary: Collection settings (C1 the inventory interval; C2 and C3 add theirs). Admin with scope all.
+      responses:
+        "200": {description: Settings, content: {application/json: {schema: {$ref: "#/components/schemas/CloudSettings"}}}}
+        "403": {description: Not an admin with scope all}
+    put:
+      tags: [clouds]
+      summary: Change the collection settings (the settings row `clouds_collection`, over the config file's defaults). Admin with scope all. Activity log `cloud.settings.updated`.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/CloudSettings"}}}
+      responses:
+        "200": {description: Saved, content: {application/json: {schema: {$ref: "#/components/schemas/CloudSettings"}}}}
+        "403": {description: Not an admin with scope all}
+        "422": {description: Out of bounds, content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
+
 components:
   parameters:
     id: {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    subscriptionId: {name: subscriptionId, in: path, required: true, schema: {type: string, format: uuid}, description: An Azure subscription ID}
     queueAlert: {name: alert, in: path, required: true, schema: {$ref: "#/components/schemas/QueueAlertName"}}
 
   schemas:
@@ -3627,6 +3748,154 @@ components:
         current_version: {type: integer, description: "base_version_moved: the secret's current version (0 when it no longer exists)"}
         changed_by: {type: string, description: "base_version_moved: who wrote current_version: \"maker → approver\" (or the maker alone) when Olympos wrote it, otherwise \"outside Olympos\""}
         keys: {type: array, items: {type: string}, description: "reuse_not_acknowledged: the keys whose new value is a reused one"}
+    CloudWriteRole:
+      type: object
+      description: A write-capable role the self-check found (SPEC §22.4). Names come from the role definition, never from Graph.
+      properties:
+        role: {type: string, description: "The role's name, such as Contributor"}
+        role_definition_id: {type: string}
+        scope: {type: string, description: The scope of the assignment (a management group, subscription or resource group ID)}
+        actions: {type: array, items: {type: string}, maxItems: 5, description: Its first non-read actions}
+    CloudRoles:
+      type: object
+      properties:
+        reader: {type: boolean}
+        security_reader: {type: boolean}
+        cost_management_reader: {type: boolean}
+    CloudConnectionSubscription:
+      type: object
+      properties:
+        subscription_id: {type: string, format: uuid}
+        name: {type: string}
+        state: {type: string, description: "Azure's state: Enabled, Warned, PastDue, Disabled, Deleted"}
+        monitored: {type: boolean}
+        gone: {type: boolean, description: No longer listed for the identity; data deleted after 90 days}
+        roles: {$ref: "#/components/schemas/CloudRoles"}
+        write_roles: {type: array, items: {$ref: "#/components/schemas/CloudWriteRole"}}
+        status: {type: string, description: "OK, Reader only, No Security Reader, No Cost Management Reader, No Reader, Not monitored"}
+    CloudConnection:
+      type: object
+      properties:
+        connected: {type: boolean}
+        tenant_id: {type: string, format: uuid}
+        tenant_domain: {type: string, description: "The tenant's default domain (GET /tenants)"}
+        identity:
+          type: object
+          properties:
+            kind: {type: string, enum: [managed_identity, certificate, workload_identity]}
+            client_id: {type: string, format: uuid}
+            object_id: {type: string, description: "From the token's oid claim; empty until the first token"}
+            certificate_thumbprint: {type: string, description: "SHA-1, hex, as Entra shows it (certificate only)"}
+            certificate_expires_at: {type: string, format: date-time}
+            token_file: {type: string, description: Workload identity federation only}
+        graph: {type: string, enum: [not_used], description: Always not_used}
+        last_check_at: {type: string, format: date-time}
+        last_check_error: {type: string}
+        write_roles: {type: array, items: {$ref: "#/components/schemas/CloudWriteRole"}, description: "Empty when none was found: the banner shows otherwise"}
+        subscriptions: {type: array, items: {$ref: "#/components/schemas/CloudConnectionSubscription"}}
+    CloudConnectionInput:
+      type: object
+      additionalProperties: false
+      required: [tenant_id, kind, client_id]
+      properties:
+        tenant_id: {type: string, format: uuid}
+        kind: {type: string, enum: [managed_identity, certificate, workload_identity]}
+        client_id: {type: string, format: uuid}
+        certificate_pem: {type: string, writeOnly: true, maxLength: 65536, description: "Certificate only: the certificate and its unencrypted RSA private key. Required on the first save of this kind; omitted, the sealed one stays."}
+        token_file: {type: string, maxLength: 512, description: "Workload identity federation only: an absolute path under /var/run/secrets/, default /var/run/secrets/azure/tokens/azure-identity-token"}
+    CloudSettings:
+      type: object
+      additionalProperties: false
+      properties:
+        inventory_interval_minutes: {type: integer, minimum: 5, maximum: 1440, description: Default 15}
+        max_resources: {type: integer, minimum: 1000, maximum: 200000, description: Per subscription; default 50,000}
+    CloudSubscriptionRow:
+      type: object
+      properties:
+        subscription_id: {type: string, format: uuid}
+        name: {type: string}
+        environment: {$ref: "#/components/schemas/Environment"}
+        tags: {type: object, additionalProperties: {type: string}}
+        resources: {type: integer}
+        aks_in_olympos: {type: integer}
+        aks_not_in_olympos: {type: integer}
+        roles: {$ref: "#/components/schemas/CloudRoles"}
+        attention: {type: array, items: {type: string, enum: [aks_not_in_olympos, missing_role, partly_collected, collection_failed]}}
+        last_inventory_at: {type: string, format: date-time}
+        last_inventory_error: {type: string}
+    CloudSubscriptionList:
+      type: object
+      properties:
+        connected: {type: boolean}
+        write_roles: {type: array, items: {$ref: "#/components/schemas/CloudWriteRole"}, description: The self-check's banner; empty when none}
+        kpis:
+          type: object
+          properties:
+            subscriptions: {type: integer}
+            resources: {type: integer}
+            aks_not_in_olympos: {type: integer}
+        inventory_at: {type: string, format: date-time, description: The oldest last inventory run of the listed subscriptions}
+        items: {type: array, items: {$ref: "#/components/schemas/CloudSubscriptionRow"}}
+    CloudAKS:
+      type: object
+      properties:
+        resource_id: {type: string}
+        name: {type: string}
+        resource_group: {type: string}
+        location: {type: string}
+        version: {type: string}
+        past_end_of_support: {type: boolean}
+        node_pools: {type: integer}
+        nodes: {type: integer}
+        private_api_server: {type: boolean}
+        authorized_ip_ranges: {type: integer}
+        azure_rbac: {type: boolean}
+        local_accounts: {type: boolean}
+        network_policy: {type: string}
+        upgrade_channel: {type: string}
+        olympos_cluster: {type: object, description: "Set when an enrolled cluster's nodes are in its node resource group; name and id only when the caller reads that cluster", properties: {id: {type: string, format: uuid}, name: {type: string}}}
+        in_olympos: {type: boolean}
+    CloudSubscription:
+      allOf:
+        - {$ref: "#/components/schemas/CloudSubscriptionRow"}
+        - type: object
+          properties:
+            state: {type: string}
+            locations: {type: array, items: {type: object, properties: {location: {type: string}, resources: {type: integer}}}}
+            types: {type: array, items: {type: object, properties: {type: {type: string}, resources: {type: integer}}}}
+            aks: {type: array, items: {$ref: "#/components/schemas/CloudAKS"}}
+            runs: {type: array, maxItems: 10, items: {$ref: "#/components/schemas/CloudInventoryRun"}}
+    CloudInventoryRun:
+      type: object
+      properties:
+        started_at: {type: string, format: date-time}
+        finished_at: {type: string, format: date-time}
+        status: {type: string, enum: [ok, partial, failed]}
+        error: {type: string}
+        resources: {type: integer}
+        added: {type: integer}
+        changed: {type: integer}
+        removed: {type: integer}
+    CloudResource:
+      type: object
+      properties:
+        id: {type: string, description: The ARM resource ID}
+        name: {type: string}
+        type: {type: string}
+        resource_group: {type: string}
+        location: {type: string}
+        kind: {type: string}
+        sku: {type: string}
+        tags: {type: object, additionalProperties: {type: string}, description: As Azure returns them; shown as text}
+        first_seen: {type: string, format: date-time}
+        deleted_at: {type: string, format: date-time}
+    CloudResourcePage:
+      type: object
+      properties:
+        items: {type: array, items: {$ref: "#/components/schemas/CloudResource"}}
+        total: {type: integer}
+        page: {type: integer}
+        per_page: {type: integer}
     Environment:
       type: object
       description: "From the cluster label env, case-insensitive: prod/production → Production (tone production); staging/stg → Staging (staging); any other value → that value with its first letter upper-cased (other); missing or empty → No env (production). Production and No env are treated as production."

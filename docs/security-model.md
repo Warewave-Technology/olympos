@@ -24,11 +24,13 @@ property. The SPEC (§0, §18) is normative; this is the rationale and the map t
 | Agent identity | Client cert + key in the agent's own Secret | The agent |
 | Probe identity | Client cert + key in `olympos-probe-identity`, written and renewed by the agent | The probe (read-only mount) |
 | Internal CA key | Postgres, envelope-encrypted | Server |
+| Clouds identity (v0.10): a managed identity's client ID, or a service principal's certificate, or a federated token file's path | `cloud_connections`; the certificate envelope-encrypted (AAD `cloud_connections:<id>:certificate`), never returned | Server: reads Azure through the allowlisted ARM client only ([below](#clouds-the-outbound-azure-identity-v010)) |
 
 ## Trust boundaries
 
 ```
  user ──HTTPS──▶ server (BFF) ──Managed Identity──▶ Key Vault / Blob / Graph
+                              └─Clouds identity, allowlisted reads──▶ Azure Resource Manager (v0.10)
                     ▲      ▲
                     │      └── HTTPS, SigV4 per run: ClickHouse (native backups, when ingest.url is set)
                     │ gRPC, mTLS, agent dials out
@@ -66,14 +68,17 @@ property. The SPEC (§0, §18) is normative; this is the rationale and the map t
    its pods, never an address. The agent answers only `GET` on 10 monitoring paths with known parameters,
    on that pod's monitoring port, and never ports 4222, 6222, 7422, 7222, 1883 or 8883
    ([below](#queues-the-nats-monitoring-port-v09)).
-5. **Read-only API proxy** for kubescape/polaris: the agent injects its own ServiceAccount token,
+5. **Azure reads** (v0.10, Clouds): the server reads Azure Resource Manager with an identity of its own
+   for Clouds, never the server's, through one client that refuses every call but the listed reads and
+   any `list*` action ([below](#clouds-the-outbound-azure-identity-v010)).
+6. **Read-only API proxy** for kubescape/polaris: the agent injects its own ServiceAccount token,
    accepts only `GET`, rejects upgrades, `exec/attach/portforward/proxy`, pod logs and any path under Secrets
    (after path normalisation), and strips client `Authorization`/`Impersonate-*` headers.
-6. **Agent identity.** One-time bootstrap token (hashed, TTL 1 h, single use) → ECDSA P-256 key
+7. **Agent identity.** One-time bootstrap token (hashed, TTL 1 h, single use) → ECDSA P-256 key
    generated in memory → CSR → client cert with CN = cluster UUID chosen by the server (CSR subject
    ignored), 30-day validity, renewed at 2/3 lifetime. Revocation adds the serial to a deny list, marks
    the cluster revoked (every RPC re-checks) and drops open streams.
-7. **Probe identity.** The probe has no Kubernetes API access, so the agent enrolls it (after its own
+8. **Probe identity.** The probe has no Kubernetes API access, so the agent enrolls it (after its own
    identity exists, with the same one-time token, `probe` role, or a probe-only token from *Install
    probe*) and keeps its certificate (CN `<cluster-uuid>/probe`) in `olympos-probe-identity`, the one
    extra Secret name in the agent's Role. Its serial is stored apart from the agent's: only the current
@@ -1372,6 +1377,170 @@ alerts are ordinary outbox events.
   orders the server's own reads only: what the agent allows and counts is unchanged.
 - **A pod that invents names** writes up to the limits every collection, names included: a pod that answers new
   stream and consumer names each time adds that many name rows, kept until the hourly retention forgets them.
+
+## Clouds: the outbound Azure identity (v0.10)
+
+Clouds (SPEC §22, [design](design/clouds-azure.md), [#204](https://github.com/Warewave-Technology/olympos/issues/204))
+shows Azure subscriptions: their inventory, posture and cost. It adds the first **outbound identity** that
+Olympos uses to read a customer's cloud on its own initiative, and the first data source outside the
+clusters. This section is the contract that milestone C1 implements and the release's security review
+checks; C2 and C3 add rows to the allowlist below, nothing else.
+
+**What Olympos never does.** It never writes to Azure: no `PUT`, `PATCH` or `DELETE`, no `POST` but three
+read endpoints, and no action. It never calls a `list*` action (`listKeys`, `listSecrets`,
+`listCredentials`, `listConnectionStrings`, `listAdminCredentials`, …), even where the identity's roles
+would allow it, so keys, secrets and connection strings are never read and cannot be stored, shown or
+sent. It never uses Microsoft Graph and never needs admin consent. It never uses the server's own identity
+(owner decision 1): the identity that holds the Key Vault roles and the Graph app role
+([azure.md](azure.md)) cannot read a subscription through Clouds, and the Clouds identity is not used for
+anything else.
+
+### The identity
+
+- **Kinds:** a user-assigned managed identity (by client ID), a service principal with a certificate, or
+  workload identity federation (a projected service account token). A client secret cannot be entered: no
+  field, no API property and no configuration key takes one. A system-assigned managed identity is not
+  offered: on a host that runs the server it is the server's own.
+- **Not the server's:** a client ID equal to `keyVault.managedIdentityClientID`, to `AZURE_CLIENT_ID` in the
+  server's environment, or to `entra.clientID` (the sign-in app) is refused with 422 for every kind.
+- **The certificate:** the PEM (the certificate and its unencrypted RSA private key; Entra accepts only RSA) is write-only. It is sealed with
+  the envelope like the internal CA key (AAD `cloud_connections:<id>:certificate`), opened in memory to build
+  the credential, and never returned, logged or written to the activity log; the API shows its SHA-1
+  thumbprint (as Entra shows it) and its expiry. Replacing it needs the whole PEM again.
+- **The token file:** workload identity federation reads a service account token from a path the admin
+  sets. The path must be absolute, under `/var/run/secrets/` (where Kubernetes projects tokens), with no
+  `..`; the file is read at each token request, must be at most 16 KiB and look like a JWT (three base64url
+  parts), and its content is never logged, stored or put in an error. This keeps the setting from turning
+  into a way to send another file on the server to the token endpoint.
+- **Scope of the token:** azidentity is asked for `https://management.azure.com/.default` only. The token
+  lives in azidentity's in-memory cache and is never stored. Its `oid` claim (the identity's object ID) is
+  stored and shown; nothing else of the token is kept.
+- **Token requests** go through azidentity, whose HTTP client has its own allowlist: HTTPS to
+  `login.microsoftonline.com` (token, instance discovery and OpenID configuration), and for a managed
+  identity the endpoint the host gives (`http://169.254.169.254/metadata/identity/oauth2/token`, or
+  `IDENTITY_ENDPOINT` on App Service and Container Apps). Any other host is refused.
+
+### The ARM client and the allowlist
+
+Every call to Azure goes through one client, `internal/clouds/azure/arm`: an azcore pipeline whose
+transport checks each request against the list below **before** it is sent, and refuses anything else with
+an error that names the call. The transport is an `http.Transport` used as a round tripper, so a redirect
+is never followed (azcore's own retries go through the same check). No other file in `internal/clouds`
+builds an `http.Client`, an `http.Transport` or a dialer, and none uses `http.DefaultClient` or
+`http.Get`; a source check fails the build otherwise (`TestNoOtherHTTPClient`).
+
+The check, in order:
+
+1. **Scheme and host:** `https`, host `management.azure.com`, no port other than 443, no user info, no
+   fragment. Sovereign clouds are not supported in v0.10.
+2. **Path shape:** no percent-encoding (the raw path equals the decoded one), no empty, `.` or `..`
+   segment, no trailing slash, at most 32 segments.
+3. **No `list`:** a segment that starts with `list`, in any case, is refused whatever the method, even if a
+   row below would match.
+4. **Method and path:** one of the rows below, matched without case (ARM paths are case-insensitive).
+   `{guid}` is a GUID, `{name}` an ARM name (`[A-Za-z0-9._()-]{1,90}`, not `.` or `..`), `{location}`
+   lower-case letters and digits.
+5. **Query:** `api-version` is required and must be the row's; other parameters only as the row lists them,
+   each at most once, with the shape given. Nothing else, and no repeated key.
+6. **Body:** none on `GET`. A `POST` body is built by Olympos (a query it wrote) and is at most 64 KiB.
+
+| Method | Path | `api-version` | Other query | Since | What it reads |
+|---|---|---|---|---|---|
+| `GET` | `/tenants` | `2022-12-01` | `$skiptoken` | C1 | The tenant's default domain, shown in *Settings › Clouds* |
+| `GET` | `/subscriptions` | `2022-12-01` | `$skiptoken` | C1 | The subscriptions the identity can read, their state and tags |
+| `GET` | `/subscriptions/{guid}/providers/Microsoft.Authorization/roleAssignments` | `2022-04-01` | `$filter` = `assignedTo('{guid}')` with the identity's own object ID; `$skiptoken` | C1 | The identity's own role assignments at, above and below the subscription |
+| `GET` | `[/subscriptions/{guid} \| /providers/Microsoft.Management/managementGroups/{name}]/providers/Microsoft.Authorization/roleDefinitions/{guid}` | `2022-04-01` | — | C1 | The definition of a role assigned to the identity |
+| `GET` | `/subscriptions/{guid}/providers/Microsoft.ContainerService/locations/{location}/kubernetesVersions` | `2024-02-01` | — | C1 | Supported AKS versions, for end of support |
+| `POST` | `/providers/Microsoft.ResourceGraph/resources` | `2021-03-01` | — | C1 | Resource Graph queries (inventory in C1; posture, Defender, Policy, Advisor, `resourcechanges` in C2) |
+| `GET` | `/subscriptions/{guid}/providers/Microsoft.Security/pricings` | planned | — | C2 | Defender plans on or off |
+| `GET` | `/subscriptions/{guid}/providers/Microsoft.Insights/eventtypes/management/values` | planned | `$filter` (a time range and nothing else), `$skiptoken` | C2 | The Activity Log, for risky changes |
+| `POST` | `/subscriptions/{guid}/providers/Microsoft.CostManagement/query` | planned | — | C3 | Actual and amortized cost |
+| `POST` | `/subscriptions/{guid}/providers/Microsoft.CostManagement/forecast` | planned | — | C3 | The month's forecast |
+| `GET` | `/subscriptions/{guid}/providers/Microsoft.Consumption/budgets` | planned | `$skiptoken` | C3 | Azure budgets |
+
+A row marked *planned* is not in the code until its milestone, which fixes its `api-version` here.
+`$skiptoken` is opaque, at most 4,096 characters, printable ASCII. ARM's `nextLink` is an absolute URL
+and goes through the same check; a `nextLink` to another host or path is refused. Resource Graph paging
+uses `$skipToken` in the body, not in the query.
+
+**Why a positive list of paths, not all `GET`s.** A `GET` in ARM can return more than metadata: some older
+API versions return credentials on `GET` (AKS `accessProfiles`), and `Microsoft.Web`'s configuration and
+`Microsoft.Automation`'s variables hold values. The identity's roles should prevent these reads, but the
+contract must not depend on the roles: Olympos asks only what it shows.
+
+**Limits:** each call has 60 s; a body over 16 MiB fails and is never used in part; `429` and `503` are
+retried after `Retry-After`, at most 3 times and at most 60 s each, and Resource Graph's
+`x-ms-user-quota-remaining: 0` waits for `x-ms-user-quota-resets-after`. A subscription's inventory run
+reads at most `clouds.maxResources` resources (50,000 by default, up to 200,000) and has 10 minutes; at most
+4 subscriptions are read at once. Each Resource Graph page (1,000 rows) is decoded into a positive list of
+fields and written before the next is read, so memory is bounded by a page, not by the subscription.
+
+**Tests:** a table of allowed and refused calls for every rule above (methods, hosts, ports, user info,
+encodings, dotted and empty segments, `list` in every case and position, every row with a wrong
+`api-version`, a missing, extra or repeated parameter, a `$filter` naming another object ID, a body on
+`GET`, a redirect); every collector runs against a recording transport that serves recorded responses and
+fails the test on any call outside the allowlist; `TestNoOtherHTTPClient` reads the package's sources.
+
+### The read-only guarantee
+
+Olympos cannot write to Azure because the only code path to Azure refuses every request but the listed
+reads, whatever roles the identity holds. Least privilege is the second line: the install guide
+([clouds.md](clouds.md), from C1) assigns `Reader`, `Security Reader` and `Cost Management Reader` only, by
+az CLI or Bicep. The **self-check** watches the second line: at connect, on *Check again* and every 24 h,
+Olympos reads its own role assignments (the `roleAssignments` row) and their definitions. A role is
+**write-capable** when it is not one of the three roles above (matched by their built-in definition IDs)
+and any of its `actions` or `dataActions` that its `notActions` or `notDataActions` do not remove is not a
+read: `*`, a provider wildcard (`Microsoft.Support/*`), `*/write`, `*/delete` or `*/action`. The three
+roles are exempt by ID because their non-read actions do not change resources: `Cost Management Reader`
+holds `Microsoft.Support/*` (support tickets), `Security Reader` a few IoT download actions. A
+write-capable role shows a banner on every Clouds page and in *Settings › Clouds*, naming the role, its
+scope and its first non-read actions; sends `cloud.self_write_access` at most once a day per connection;
+and from C2 opens a high cloud finding. Collection goes on: the banner says the identity is wider than it
+needs to be, not that Olympos used it.
+
+### What is stored, and what never is
+
+| Stored | Where | Shown to |
+|---|---|---|
+| Tenant ID and default domain, identity kind, client ID, object ID, token file path, certificate thumbprint and expiry | `cloud_connections` | Admins (*Settings › Clouds*) |
+| The certificate PEM | `cloud_connections`, sealed with the envelope | Never shown; opened in memory to build the credential |
+| Subscription ID, name, state, tags, monitored flag, roles held, write-capable roles found, last runs | `cloud_subscriptions` | Readers of the subscription; the roles and write-capable roles to admins |
+| Resources: ID, type, name, resource group, location, kind, SKU name, tags; for AKS the positive list of SPEC §22.5 | `cloud_resources`, 90 days after deletion | Readers of the subscription |
+| Inventory runs: counts by type, added, changed, removed, errors | `cloud_inventory_runs`, 90 days | Readers of the subscription |
+
+Never stored: the token, a key, secret, connection string or credential of any resource (never read),
+names of users, groups or service principals (no Graph), resource properties outside the positive list,
+and Resource Graph answers as they came. **Tags** are stored and shown as Azure returns them: they are what
+any `Reader` of the subscription sees, but they are user content, so they are rendered as text, never as
+HTML or a link, and they are not put in event messages. Events name the subscription, the resource and the
+link to the screen, never a tag, a caller's address or a value read from a resource's properties.
+
+### Who can read it
+
+- A subscription carries the labels `{olympos.io/subscription: <id>, env: <env tag>}`, and a grant's scope
+  is matched against them as against a cluster's (SPEC §22.8). Keys under `olympos.io/` are reserved on
+  clusters, so no cluster can carry `olympos.io/subscription` and a grant scoped to a subscription covers no
+  cluster; a scope of other cluster labels covers no subscription. An untagged subscription counts as
+  production but carries no `env` label, as an unlabelled cluster does today: a scope `env!=prod` covers it.
+  `internal/authz` gains a helper that builds these labels; `Scope` is unchanged.
+- Every Clouds route needs `read` on some scope, and each handler checks the subscription's; outside the
+  caller's scope is 404. The connection, the subscriptions' monitored flags and the intervals need `admin`
+  with scope all.
+
+### Residual risks
+
+- **A compromised server holds the Clouds token.** Whoever runs code in the server process can use the
+  token for anything the identity's roles allow, past the allowlist. With the three read roles that is
+  reading ARM metadata of the monitored subscriptions (and, through `Reader`, other `*/read` paths such as
+  resource properties Olympos does not ask for), not keys or secrets. A write-capable role widens this,
+  which is why the self-check exists. The certificate in the database is as safe as the envelope's KEK.
+- **Groups and deny assignments.** The self-check reads what `assignedTo` returns, which includes the
+  identity's group memberships per Microsoft's API; it does not evaluate deny assignments, so it may report
+  a write action that a deny assignment blocks (a false alarm, never a miss).
+- **Tags are user content** shown to readers of a subscription; they can name people or systems. They are
+  what Azure shows any `Reader`.
+- **Resource Graph freshness:** ARG can lag ARM by minutes; the inventory may show a resource briefly after
+  it was deleted.
 
 ## Residual risks / accepted trade-offs
 
