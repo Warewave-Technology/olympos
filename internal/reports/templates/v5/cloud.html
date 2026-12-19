@@ -1,0 +1,69 @@
+{{define "increases"}}<div><div class="h2">Top services by increase</div>
+{{if .Increases}}<table class="tab"><thead><tr><th>Service</th><th class="num">Cost</th><th class="num">Increase</th></tr></thead><tbody>{{range .Increases}}
+<tr><td>{{.Service}}<div class="cs">{{.Subscription}}</div></td><td class="num">{{.Cost}}</td><td class="num">{{.Change}}</td></tr>{{end}}
+</tbody></table>{{else}}<p class="sub">No service cost more than the period before.</p>{{end}}</div>{{end}}
+
+{{define "budgets"}}<table class="tab">
+<thead><tr><th>Subscription</th><th class="num">Cost</th><th class="num">{{.ChangeHeader}}</th><th class="num">Forecast</th><th class="num">Budget</th><th style="width: 80px">Of budget</th></tr></thead>
+<tbody>{{range .Rows}}
+<tr><td>{{.Subscription}}<div class="cs">{{.Env}}</div></td><td class="num">{{.Cost}}</td><td class="num">{{.Change}}</td><td class="num">{{.Forecast}}</td><td class="num">{{.Budget}}</td><td><span class="rag {{.Class}}">{{.Pct}}</span></td></tr>{{end}}
+</tbody></table>{{end}}
+
+{{define "execcloud"}}<div class="pg">
+{{template "head" .PageHead}}
+{{template "kpis" .KPIs}}
+<div>
+<div class="h2">{{.Title}}</div>
+{{if .Rows}}{{template "budgets" .}}
+{{with .More}}<div class="sub">{{.}}</div>{{end}}{{else}}<p class="sub">{{.Empty}}</p>{{end}}
+</div>
+<div class="two">{{template "chart" .Trend}}
+{{template "increases" .}}</div>
+{{template "foot" .Foot}}
+</div>
+{{end}}
+
+{{define "cloudcost"}}<div class="pg">
+{{template "head" .PageHead}}
+<p class="lead">{{range .Lead}}{{if .Strong}}<b>{{.Text}}</b>{{else}}{{.Text}}{{end}}{{end}}</p>
+{{template "kpis" .KPIs}}
+<div class="two">
+{{template "chart" .Trend}}
+{{template "increases" .}}
+</div>
+<div>
+<div class="h2">{{.BudgetTitle}}</div>
+{{if .Budgets}}<table class="tab">
+<thead><tr><th>Subscription</th><th class="num">Cost</th><th class="num">{{.ChangeHeader}}</th><th class="num">Forecast</th><th class="num">Budget</th><th style="width: 80px">Of budget</th></tr></thead>
+<tbody>{{range .Budgets}}
+<tr><td>{{.Subscription}}<div class="cs">{{.Env}}</div></td><td class="num">{{.Cost}}</td><td class="num">{{.Change}}</td><td class="num">{{.Forecast}}</td><td class="num">{{.Budget}}</td><td><span class="rag {{.Class}}">{{.Pct}}</span></td></tr>{{end}}
+</tbody></table>
+{{with .BudgetsMore}}<div class="sub">{{.}}</div>{{end}}{{else}}<p class="sub">{{.Empty}}</p>{{end}}
+</div>
+{{template "foot" .Foot}}
+</div>
+{{end}}
+
+{{define "cloudposture"}}<div class="pg">
+{{template "head" .PageHead}}
+{{template "kpis" .KPIs}}
+<div>
+<div class="h2">Posture by subscription</div>
+{{if .Rows}}<table class="tab">
+<thead><tr><th>Subscription</th><th class="num">Secure score</th><th class="num">Defender plans</th><th class="num">High open</th><th class="num">Over 30 d</th><th class="num">Opened / resolved</th><th class="num">Exposed</th><th class="num">AKS not in Olympos</th><th class="num">Risky changes</th></tr></thead>
+<tbody>{{range .Rows}}
+<tr><td>{{.Subscription}}<div class="cs">{{.Env}}</div></td><td class="num">{{.Score}}</td><td class="num">{{.Defender}}</td><td class="num">{{.High}}</td><td class="num">{{.Old}}</td><td class="num">{{.Findings}}</td><td class="num">{{.Exposed}}</td><td class="num">{{.AKS}}</td><td class="num">{{.Changes}}</td></tr>{{end}}
+</tbody></table>
+{{with .More}}<div class="sub">{{.}}</div>{{end}}{{else}}<p class="sub">{{.Empty}}</p>{{end}}
+</div>
+<div>
+<div class="h2">{{.IdleTitle}}</div>
+{{if .Idle}}<table class="tab"><thead><tr><th>Resource</th><th class="num">A month</th></tr></thead><tbody>{{range .Idle}}
+<tr><td><span class="mono">{{.Resource}}</span><div class="cs">{{.Where}}</div></td><td class="num">{{.Monthly}}</td></tr>{{end}}
+</tbody></table>
+{{with .IdleMore}}<div class="sub">{{.}}</div>{{end}}{{end}}
+<p class="sub">{{.IdleNote}}</p>
+</div>
+{{template "foot" .Foot}}
+</div>
+{{end}}

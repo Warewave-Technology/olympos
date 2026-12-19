@@ -1,0 +1,28 @@
+{{define "security"}}<div class="pg">
+{{template "head" .PageHead}}
+{{template "kpis" .KPIs}}
+<div class="two">
+{{template "chart" .Trend}}
+<div><div class="h2">Riskiest images</div>
+{{if .Images}}<table class="tab"><thead><tr><th>Image</th><th class="num">Crit.</th><th>Fix</th></tr></thead><tbody>{{range .Images}}
+<tr><td class="mono">{{.Image}}</td><td class="num">{{.Critical}}</td><td class="mono">{{.Fix}}</td></tr>{{end}}
+</tbody></table>{{else}}<p class="sub">No open critical CVE in a running image.</p>{{end}}</div>
+</div>
+<div>
+<div class="h2">Change and access evidence</div>
+<table class="tab">
+<thead><tr><th>Control</th><th>This period</th><th style="width: 80px">Status</th></tr></thead>
+<tbody>{{range .Evidence}}
+<tr><td>{{.Control}}</td><td>{{.Period}}</td><td><span class="rag {{.Class}}">{{.Status}}</span></td></tr>{{end}}{{range .Runtime}}
+<tr><td>{{.Control}}</td><td>{{.Period}}</td><td><span class="rag {{.Class}}">{{.Status}}</span></td></tr>{{end}}
+</tbody></table>
+</div>
+<div>
+<div class="h2">CIS benchmark by cluster (kube-bench)</div>
+{{if .Scores}}<table class="tab"><thead><tr><th>Cluster</th><th class="num">Score</th><th class="num">vs {{.PrevName}}</th></tr></thead><tbody>{{range .Scores}}
+<tr><td class="mono">{{.Cluster}}</td><td class="num">{{.Score}}</td><td class="num{{with .Trend}} {{.}}{{end}}">{{.Change}}</td></tr>{{end}}
+</tbody></table>{{else}}<p class="sub">No kube-bench run this period.</p>{{end}}
+</div>
+{{template "foot" .Foot}}
+</div>
+{{end}}
