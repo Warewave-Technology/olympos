@@ -538,9 +538,16 @@ type Clouds struct {
 	// MaxResources bounds the resources one subscription's run keeps
 	// (default 50,000, at most 200,000).
 	MaxResources int `yaml:"maxResources"`
-	// InventoryRetention keeps inventory runs, deleted resources and gone
-	// subscriptions (default 2160h, 90 days; at least 24h).
+	// InventoryRetention keeps inventory runs, deleted resources, risky
+	// changes and gone subscriptions (default 2160h, 90 days; at least 24h).
 	InventoryRetention time.Duration `yaml:"inventoryRetention"`
+	// PostureInterval: how often each monitored subscription's posture is
+	// read (Defender, Policy, Advisor, the Olympos rules; default 1h, 15m
+	// to 24h).
+	PostureInterval time.Duration `yaml:"postureInterval"`
+	// ChangesInterval: how often the Activity Log and resource changes
+	// are read for risky changes (default 15m, 5m to 24h).
+	ChangesInterval time.Duration `yaml:"changesInterval"`
 }
 
 func (c *Clouds) defaults() {
@@ -552,6 +559,12 @@ func (c *Clouds) defaults() {
 	}
 	if c.InventoryRetention == 0 {
 		c.InventoryRetention = 90 * 24 * time.Hour
+	}
+	if c.PostureInterval == 0 {
+		c.PostureInterval = time.Hour
+	}
+	if c.ChangesInterval == 0 {
+		c.ChangesInterval = 15 * time.Minute
 	}
 }
 
@@ -565,6 +578,12 @@ func (c *Clouds) validate() []string {
 	}
 	if c.InventoryRetention < 24*time.Hour {
 		errs = append(errs, "clouds.inventoryRetention must be at least 24h")
+	}
+	if c.PostureInterval < 15*time.Minute || c.PostureInterval > 24*time.Hour {
+		errs = append(errs, "clouds.postureInterval must be between 15m and 24h")
+	}
+	if c.ChangesInterval < 5*time.Minute || c.ChangesInterval > 24*time.Hour {
+		errs = append(errs, "clouds.changesInterval must be between 5m and 24h")
 	}
 	return errs
 }
