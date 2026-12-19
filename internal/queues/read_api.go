@@ -56,8 +56,10 @@ type loaded struct {
 	ErrorKind    string
 	LastError    string
 	LastAttempt  *time.Time
-	// FirstSeen is when the workload was found.
+	// FirstSeen is when the workload was found; Started when its latest
+	// collection started (nil: none since v0.9.2).
 	FirstSeen time.Time
+	Started   *time.Time
 	// Findings are the diagnoses' findings (active or not); OpenAlerts
 	// the firing alerts, OpenAlertFirst the newest one's title.
 	Findings       []Finding
@@ -126,7 +128,7 @@ type overviewSnapshot struct {
 }
 
 const loadSelect = `SELECT q.id, q.broker, q.cluster_id, c.name, c.labels, q.namespace, q.kind, q.name, q.display_name, q.queue_id,
-	q.replicas, q.monitor_port, q.pods, q.first_seen_at, s.collected_at, s.parts, s.clients_total,
+	q.replicas, q.monitor_port, q.pods, q.first_seen_at, q.collection_started_at, s.collected_at, s.parts, s.clients_total,
 	st.health, st.failures, st.error_kind, st.last_error, st.last_attempt_at
 	FROM queue_clusters q JOIN clusters c ON c.id = q.cluster_id
 	LEFT JOIN queue_snapshots s ON s.queue_cluster_id = q.id
@@ -185,7 +187,7 @@ func scanLoaded(ctx context.Context, conn *pgxpool.Conn, sub *authz.Subject, rd 
 		var clientsTotal, failures *int
 		var health, errKind, lastErr *string
 		dest := []any{&l.ID, &l.Broker, &l.ClusterID, &l.ClusterName, &l.Labels, &l.Namespace, &l.Kind, &l.Name, &l.DisplayName, &l.QueueID,
-			&l.Replicas, &l.MonitorPort, &pods, &l.FirstSeen, &l.CollectedAt, &cluster, &nodes, &dests, &readers, &slow, &clientsTotal}
+			&l.Replicas, &l.MonitorPort, &pods, &l.FirstSeen, &l.Started, &l.CollectedAt, &cluster, &nodes, &dests, &readers, &slow, &clientsTotal}
 		if withClients {
 			dest = append(dest, &clients)
 		}
@@ -316,14 +318,25 @@ func (a *API) now() time.Time {
 // health says how the cluster is, and why it is not collected when it is
 // not. A cluster whose collection has not started for LateAfter(iv) is
 // late: what is stored of it is no longer kept up to date
-// (docs/security-review-v0.9.md finding 31).
+// (docs/security-review-v0.9.md finding 31). It counts from the latest
+// start the database knows: of the last stored attempt or of a collection
+// still running (written as it starts); before either, from the workload's
+// discovery. The
+// last stored attempt alone is written only when a collection ends, so a
+// cluster whose collections took close to their timeout was late for part
+// of every cycle while one ran (finding 36).
 func (l *loaded) health(now time.Time, iv time.Duration) (health, kind, detail string) {
 	if p := Problem(l.MonitorPort); p != "" {
 		return "unknown", "not_read", p
 	}
-	since := l.FirstSeen
-	if l.LastAttempt != nil {
-		since = *l.LastAttempt
+	var since time.Time
+	for _, t := range []*time.Time{l.LastAttempt, l.Started} {
+		if t != nil && t.After(since) {
+			since = *t
+		}
+	}
+	if since.IsZero() {
+		since = l.FirstSeen
 	}
 	if !since.IsZero() && now.Sub(since) > LateAfter(iv) {
 		if iv <= 0 {
