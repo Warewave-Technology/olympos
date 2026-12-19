@@ -40,6 +40,9 @@ import { RestoreRunnersPage } from './pages/settings/RestoreRunners';
 import { QueuesSettingsPage } from './pages/settings/Queues';
 import { QueuesOverviewPage } from './pages/queues/QueuesOverview';
 import { QueueClusterPage } from './pages/queues/QueueClusterPage';
+import { CloudsOverviewPage } from './pages/clouds/CloudsOverview';
+import { CloudSubscriptionPage } from './pages/clouds/SubscriptionPage';
+import { CloudsSettingsPage } from './pages/settings/Clouds';
 import { QUEUE_RANGES } from './ui/queues';
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v !== '' ? v : typeof v === 'number' ? String(v) : undefined);
@@ -359,6 +362,59 @@ export const queueClusterRoute = createRoute({
   component: QueueClusterPage,
 });
 
+/** Clouds (v0.10, SPEC §22.7, docs/design/clouds-overview.html): the Azure subscriptions, filters and table state in the URL. */
+export const CLOUD_ATTENTION = ['aks_not_in_olympos', 'missing_role', 'partly_collected', 'collection_failed'] as const;
+export const cloudsRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/clouds',
+  validateSearch: opt(
+    (s) =>
+      ({ q: str(s.q), env: str(s.env), attention: pick(s.attention, CLOUD_ATTENTION), ...tableSearch(s) }) as {
+        q?: string;
+        env?: string;
+        attention?: (typeof CLOUD_ATTENTION)[number];
+        sort?: string;
+        order?: 'asc' | 'desc';
+        page?: number;
+        per_page?: number;
+      },
+  ),
+  component: CloudsOverviewPage,
+});
+
+/** The tabs of a subscription in C1 (Security, Cost and Changes come with C2 and C3). */
+export const CLOUD_SUBSCRIPTION_TABS = ['overview', 'inventory'] as const;
+export type CloudSubscriptionTab = (typeof CLOUD_SUBSCRIPTION_TABS)[number];
+/** One Azure subscription (docs/design/clouds-subscription.html): tab; the Inventory tab's filters, sort and page. */
+export const cloudSubscriptionRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/clouds/azure/$subscriptionId',
+  validateSearch: opt(
+    (s) =>
+      ({
+        tab: pick(s.tab, CLOUD_SUBSCRIPTION_TABS),
+        q: str(s.q),
+        type: str(s.type),
+        resource_group: str(s.resource_group),
+        location: str(s.location),
+        deleted: s.deleted === true || s.deleted === 'true' || s.deleted === 1 || s.deleted === '1' ? true : undefined,
+        ...tableSearch(s),
+      }) as {
+        tab?: CloudSubscriptionTab;
+        q?: string;
+        type?: string;
+        resource_group?: string;
+        location?: string;
+        deleted?: true;
+        sort?: string;
+        order?: 'asc' | 'desc';
+        page?: number;
+        per_page?: number;
+      },
+  ),
+  component: CloudSubscriptionPage,
+});
+
 /** Reports (docs/design/reports-list.html): Schedules and Archive. definition filters the archive to one definition's runs
  * (the link of report.scope_refused); run marks one run in it (the link of report.archive_failed). */
 export const REPORT_TABS = ['schedules', 'archive'] as const;
@@ -400,6 +456,7 @@ export const clustersSettingsRoute = createRoute({
   component: ClustersSettingsPage,
 });
 export const queuesSettingsRoute = createRoute({ getParentRoute: () => appRoute, path: '/settings/queues', component: QueuesSettingsPage });
+export const cloudsSettingsRoute = createRoute({ getParentRoute: () => appRoute, path: '/settings/clouds', component: CloudsSettingsPage });
 
 export const syntheticSettingsRoute = createRoute({
   getParentRoute: () => appRoute,
@@ -434,6 +491,8 @@ export const routeTree = rootRoute.addChildren([
     monitoringEditorRoute,
     queuesRoute,
     queueClusterRoute,
+    cloudsRoute,
+    cloudSubscriptionRoute,
     reportsRoute,
     reportEditorRoute,
     reportViewRoute,
@@ -446,6 +505,7 @@ export const routeTree = rootRoute.addChildren([
     registriesRoute,
     clustersSettingsRoute,
     queuesSettingsRoute,
+    cloudsSettingsRoute,
     syntheticSettingsRoute,
     restoreRunnersRoute,
   ]),
