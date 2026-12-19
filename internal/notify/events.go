@@ -134,6 +134,10 @@ const (
 	QueueCollectionFailed         = "queue.collection_failed"
 	QueueCollectionFailedResolved = "queue.collection_failed_resolved"
 
+	// Clouds (SPEC §22, v0.10). No default route.
+	CloudSelfWriteAccess  = "cloud.self_write_access"
+	CloudCollectionFailed = "cloud.collection_failed"
+
 	// ReportDelivery is not in the catalog and never routed: it is the work
 	// of delivering one report run to one channel, done by a Handler.
 	ReportDelivery = "report.delivery"
@@ -157,6 +161,7 @@ var Catalog = []string{
 	QueueSlowConsumer, QueueSlowConsumerResolved, QueueServerDown, QueueServerDownResolved, QueueRouteDown, QueueRouteDownResolved,
 	QueueReplicaBehind, QueueReplicaBehindResolved, QueueStorageHigh, QueueStorageHighResolved, QueueCollectionFailed,
 	QueueCollectionFailedResolved,
+	CloudSelfWriteAccess, CloudCollectionFailed,
 }
 
 // Event is what modules emit. Payload MUST NOT contain secret values or

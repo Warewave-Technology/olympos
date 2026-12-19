@@ -42,7 +42,8 @@ type Options struct {
 
 // Client calls ARM through the allowlist.
 type Client struct {
-	pl runtime.Pipeline
+	pl   runtime.Pipeline
+	cred azcore.TokenCredential
 
 	mu         sync.Mutex
 	oid        string
@@ -51,7 +52,7 @@ type Client struct {
 
 // New builds a Client. Every request it sends passes Check.
 func New(o Options) *Client {
-	c := &Client{}
+	c := &Client{cred: o.Credential}
 	inner := o.Transport
 	if inner == nil {
 		inner = newHTTPTransport()
@@ -70,6 +71,10 @@ func New(o Options) *Client {
 	})
 	return c
 }
+
+// Credential is the client's token credential (to read the token's
+// claims; the token is cached by the credential).
+func (c *Client) Credential() azcore.TokenCredential { return c.cred }
 
 // SetObjectID sets the identity's own object ID, the only one whose role
 // assignments may be read.

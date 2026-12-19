@@ -107,6 +107,8 @@ var descriptions = map[string]string{
 	QueueStorageHighResolved:      "A NATS server's JetStream store is below its threshold again.",
 	QueueCollectionFailed:         "No NATS server of a cluster answered 3 collections in a row (not while its agent is offline: agent.offline alerts for that).",
 	QueueCollectionFailedResolved: "A NATS cluster is collected again after a queue.collection_failed alert.",
+	CloudSelfWriteAccess:          "Olympos's Azure identity for Clouds holds a role that can write on a monitored subscription (at most once a day). Clouds never writes, but the identity should be read-only.",
+	CloudCollectionFailed:         "The inventory of an Azure subscription failed 3 times in a row.",
 }
 
 // IsOptIn reports whether an event type is opt-in.

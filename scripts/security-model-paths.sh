@@ -88,6 +88,7 @@ paths=(
   deploy/bicep/keyvault.bicep
   internal/clouds
   deploy/bicep/clouds-reader.bicep
+  internal/store/migrations/00053_clouds.sql
 )
 
 case "${1:-}" in
