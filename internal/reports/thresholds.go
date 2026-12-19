@@ -57,6 +57,14 @@ type Thresholds struct {
 	// break-glass restores.
 	OutsideChangesWatch int64 `json:"outside_changes_watch"`
 	UnapprovedAct       int64 `json:"unapproved_act"`
+	// Cloud (template 5): Watch when a subscription's forecast is above
+	// CloudForecastWatchPct percent of its budget, Act above
+	// CloudForecastActPct; Watch too at CloudExposedProdWatch exposed
+	// resources in production subscriptions, and with a high finding open
+	// for more than 30 days (CloudFindingAge).
+	CloudForecastWatchPct float64 `json:"cloud_forecast_watch_pct"`
+	CloudForecastActPct   float64 `json:"cloud_forecast_act_pct"`
+	CloudExposedProdWatch int64   `json:"cloud_exposed_prod_watch"`
 }
 
 // DefaultThresholds are the defaults of spec §6, with the Security and
@@ -83,6 +91,9 @@ var DefaultThresholds = Thresholds{
 	PastEOLAct:                   1,
 	OutsideChangesWatch:          1,
 	UnapprovedAct:                1,
+	CloudForecastWatchPct:        90,
+	CloudForecastActPct:          100,
+	CloudExposedProdWatch:        1,
 }
 
 // UnackedGrace and SensorGrace are how long an incident must have been open,

@@ -161,4 +161,9 @@ func TestParseThresholds(t *testing.T) {
 	if th, err := ParseThresholds([]byte(`{}`)); err != nil || th != DefaultThresholds {
 		t.Fatalf("%+v %v", th, err)
 	}
+	// The cloud thresholds (template 5), and their defaults.
+	th, err = ParseThresholds([]byte(`{"cloud_forecast_act_pct": 110}`))
+	if err != nil || th.CloudForecastActPct != 110 || th.CloudForecastWatchPct != 90 || th.CloudExposedProdWatch != 1 {
+		t.Fatalf("%+v %v", th, err)
+	}
 }

@@ -111,20 +111,26 @@ func Subject(s *Snapshot, test bool) string {
 }
 
 // ScopeText says what a snapshot covers: "all 14 clusters", "the 3
-// clusters of team=payments".
+// clusters of team=payments"; with cloud subscriptions (schema 5) "all 14
+// clusters and 3 subscriptions", "the 2 clusters and 1 subscription of
+// env=prod".
 func ScopeText(s *Snapshot) string {
 	n := len(s.Scope.Clusters)
 	noun := "clusters"
 	if n == 1 {
 		noun = "cluster"
 	}
+	subs := ""
+	if m := len(s.Scope.Subscriptions); m > 0 {
+		subs = " and " + plural(int64(m), "subscription", "subscriptions")
+	}
 	if s.Scope.Selector == "all" {
-		if n == 1 {
+		if n == 1 && subs == "" {
 			return "the 1 cluster"
 		}
-		return fmt.Sprintf("all %d %s", n, noun)
+		return fmt.Sprintf("all %d %s%s", n, noun, subs)
 	}
-	return fmt.Sprintf("the %d %s of %s", n, noun, s.Scope.Selector)
+	return fmt.Sprintf("the %d %s%s of %s", n, noun, subs, s.Scope.Selector)
 }
 
 // PDFName is the PDF's file name: olympos-executive-2026-11-01.pdf.

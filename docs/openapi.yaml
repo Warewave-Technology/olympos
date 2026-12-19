@@ -5440,6 +5440,9 @@ components:
         past_eol_act: {type: integer, minimum: 0}
         outside_changes_watch: {type: integer, minimum: 0}
         unapproved_act: {type: integer, minimum: 0}
+        cloud_forecast_watch_pct: {type: number, minimum: 0, maximum: 1000, description: "Cloud is Watch when a subscription's forecast is above this percentage of its budget; default 90"}
+        cloud_forecast_act_pct: {type: number, minimum: 0, maximum: 1000, description: "Cloud is Act above this percentage; at least the Watch value; default 100"}
+        cloud_exposed_prod_watch: {type: integer, minimum: 0, description: "Cloud is Watch at this many exposed resources in production subscriptions; default 1"}
     EmailTestResult:
       type: object
       properties:
@@ -5475,8 +5478,8 @@ components:
       required: [name, type, cadence, archive_destination_id]
       properties:
         name: {type: string, maxLength: 120, description: No line breaks or control characters}
-        type: {type: string, enum: [executive, backups, security], description: "availability and platform come later (422)"}
-        scope_selector: {type: string, description: '"all" (default) or a label selector over cluster labels, as for grants'}
+        type: {type: string, enum: [executive, backups, security, cloud], description: "cloud is Cloud cost & posture; availability and platform come later (422)"}
+        scope_selector: {type: string, description: '"all" (default) or a label selector over cluster labels, as for grants; the executive summary and the cloud report cover the cloud subscriptions it matches (olympos.io/subscription, env from the env tag)'}
         cadence: {type: string, enum: [weekly, monthly, quarterly]}
         send_day: {type: integer, description: "ISO weekday 1-7 (weekly), else day 1-28 of the month after; default 1"}
         send_time: {type: string, pattern: "^([01][0-9]|2[0-3]):[0-5][0-9]$", description: Default 08:00}
@@ -5500,7 +5503,7 @@ components:
       properties:
         id: {type: string, format: uuid}
         name: {type: string}
-        type: {type: string, enum: [executive, backups, security]}
+        type: {type: string, enum: [executive, backups, security, cloud]}
         scope_selector: {type: string}
         clusters: {type: integer, description: Clusters the scope matches now}
         cadence: {type: string, enum: [weekly, monthly, quarterly]}
@@ -5530,7 +5533,7 @@ components:
         id: {type: string, format: uuid}
         definition_id: {type: string, format: uuid}
         definition_name: {type: string}
-        type: {type: string}
+        type: {type: string, enum: [executive, backups, security, cloud]}
         period_start: {type: string, format: date}
         period_end: {type: string, format: date}
         send_at: {type: string, format: date-time}
