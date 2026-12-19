@@ -2680,7 +2680,7 @@ paths:
     parameters: [{$ref: "#/components/parameters/subscriptionId"}]
     get:
       tags: [clouds]
-      summary: "A subscription's Overview tab (C1: inventory parts): resources by type and region, its AKS clusters matched to Olympos, the last runs."
+      summary: "A subscription's Overview tab: resources by type and region, its AKS clusters matched to Olympos, the last runs (C1); the secure score, Defender plans, findings and risky changes (C2)."
       responses:
         "200": {description: Subscription, content: {application/json: {schema: {$ref: "#/components/schemas/CloudSubscription"}}}}
         "404": {description: "Unknown, not monitored, or outside the caller's scope"}
@@ -2688,7 +2688,7 @@ paths:
       tags: [clouds]
       summary: >-
         Settings › Clouds: monitor a subscription or stop. Admin with scope all. Unticking deletes the subscription's
-        resources and runs at once (SPEC §22.4). Activity log `cloud.subscription.updated`.
+        resources, runs, findings and changes at once (SPEC §22.4). Activity log `cloud.subscription.updated`.
       requestBody:
         required: true
         content: {application/json: {schema: {type: object, required: [monitored], additionalProperties: false, properties: {monitored: {type: boolean}}}}}
@@ -2713,6 +2713,80 @@ paths:
         - {name: per_page, in: query, schema: {type: integer, enum: [25, 50, 100], default: 50}}
       responses:
         "200": {description: Resources, content: {application/json: {schema: {$ref: "#/components/schemas/CloudResourcePage"}}}}
+        "404": {description: "Unknown, not monitored, or outside the caller's scope"}
+        "422": {description: Invalid filter or page, content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
+  /clouds/azure/subscriptions/{subscriptionId}/findings:
+    parameters: [{$ref: "#/components/parameters/subscriptionId"}]
+    get:
+      tags: [clouds]
+      summary: >-
+        The Security tab (C2, SPEC §22.6): the subscription's cloud findings from the Olympos rules, Defender for
+        Cloud, Azure Policy and Advisor, one per resource and rule with every source's label; filtered, sorted and
+        paged on the server, with the counts of the quick filters. `can_accept` says whether the caller may accept
+        findings here (security-admin on the subscription).
+      parameters:
+        - {name: state, in: query, schema: {type: string, enum: [new, open, accepted, resolved]}, description: "Empty: every unresolved finding, accepted ones included. new: open, not accepted, first seen in the last 7 days; open: not accepted"}
+        - {name: severity, in: query, schema: {type: string, enum: [high, medium, low]}}
+        - {name: source, in: query, schema: {type: string, enum: [olympos, defender, policy, advisor]}}
+        - {name: quick, in: query, schema: {type: string, enum: [exposed, rbac]}}
+        - {name: type, in: query, schema: {type: string, maxLength: 200}, description: An ARM type}
+        - {name: q, in: query, schema: {type: string, maxLength: 200}, description: Matches resource names and IDs, titles and rule IDs}
+        - {name: sort, in: query, schema: {type: string, enum: [severity, first_seen, resource, title], default: severity}}
+        - {name: dir, in: query, schema: {type: string, enum: [asc, desc]}, description: "Default asc; desc for first_seen"}
+        - {name: page, in: query, schema: {type: integer, minimum: 1, maximum: 1000000, default: 1}}
+        - {name: per_page, in: query, schema: {type: integer, enum: [25, 50, 100], default: 50}}
+      responses:
+        "200": {description: Findings, content: {application/json: {schema: {$ref: "#/components/schemas/CloudFindingPage"}}}}
+        "404": {description: "Unknown, not monitored, or outside the caller's scope"}
+        "422": {description: Invalid filter or page, content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
+  /clouds/azure/subscriptions/{subscriptionId}/findings/{findingId}/acceptance:
+    parameters:
+      - {$ref: "#/components/parameters/subscriptionId"}
+      - {name: findingId, in: path, required: true, schema: {type: string, format: uuid}}
+    put:
+      tags: [clouds]
+      summary: >-
+        Accept an open cloud finding: a reason and an end date at most 365 days ahead (C2, owner decision 2).
+        security-admin (or admin) on the subscription; not a guest. While accepted, the finding counts in no total
+        and sends no event; it is open again when the date passes. Activity log `cloud.finding.accepted`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason, until]
+              additionalProperties: false
+              properties:
+                reason: {type: string, minLength: 3, maxLength: 500}
+                until: {type: string, format: date-time, description: After now and at most 365 days ahead}
+      responses:
+        "200": {description: Accepted, content: {application/json: {schema: {$ref: "#/components/schemas/CloudFinding"}}}}
+        "403": {description: Not security-admin on the subscription}
+        "404": {description: "No such open finding, or the subscription is outside the caller's scope"}
+        "422": {description: Invalid reason or date, content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
+    delete:
+      tags: [clouds]
+      summary: Remove an acceptance. security-admin (or admin) on the subscription. Activity log `cloud.finding.acceptance_removed`.
+      responses:
+        "200": {description: Not accepted any more, content: {application/json: {schema: {$ref: "#/components/schemas/CloudFinding"}}}}
+        "403": {description: Not security-admin on the subscription}
+        "404": {description: "No accepted finding with this ID, or the subscription is outside the caller's scope"}
+  /clouds/azure/subscriptions/{subscriptionId}/changes:
+    parameters: [{$ref: "#/components/parameters/subscriptionId"}]
+    get:
+      tags: [clouds]
+      summary: >-
+        The Changes tab (C2): risky changes from the Activity Log and Resource Graph `resourcechanges`, newest first,
+        kept 90 days. `caller` is shown here only; no event names it.
+      parameters:
+        - {name: kind, in: query, schema: {type: string, enum: [nsg_rule, role_assignment, public_access, key_vault_access, lock_deleted, diagnostic_deleted]}}
+        - {name: days, in: query, schema: {type: integer, minimum: 1, maximum: 90}}
+        - {name: q, in: query, schema: {type: string, maxLength: 200}, description: Matches resource names and IDs and callers}
+        - {name: page, in: query, schema: {type: integer, minimum: 1, maximum: 1000000, default: 1}}
+        - {name: per_page, in: query, schema: {type: integer, enum: [25, 50, 100], default: 50}}
+      responses:
+        "200": {description: Changes, content: {application/json: {schema: {$ref: "#/components/schemas/CloudChangePage"}}}}
         "404": {description: "Unknown, not monitored, or outside the caller's scope"}
         "422": {description: Invalid filter or page, content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
   /clouds/azure/connection:
@@ -2762,16 +2836,19 @@ paths:
   /clouds/settings:
     get:
       tags: [clouds]
-      summary: Collection settings (C1 the inventory interval; C2 and C3 add theirs). Admin with scope all.
+      summary: Collection settings (C1 the inventory interval; C2 the posture and risky changes intervals; C3 adds its own). Admin with scope all.
       responses:
         "200": {description: Settings, content: {application/json: {schema: {$ref: "#/components/schemas/CloudSettings"}}}}
         "403": {description: Not an admin with scope all}
     put:
       tags: [clouds]
-      summary: Change the collection settings (the settings row `clouds_collection`, over the config file's defaults). Admin with scope all. Activity log `cloud.settings.updated`.
+      summary: >-
+        Change the collection settings (the settings row `clouds_collection`, over the config file's defaults). Admin
+        with scope all. The posture and changes intervals may be left out, which keeps them. Activity log
+        `cloud.settings.updated`.
       requestBody:
         required: true
-        content: {application/json: {schema: {$ref: "#/components/schemas/CloudSettings"}}}
+        content: {application/json: {schema: {$ref: "#/components/schemas/CloudSettingsInput"}}}
       responses:
         "200": {description: Saved, content: {application/json: {schema: {$ref: "#/components/schemas/CloudSettings"}}}}
         "403": {description: Not an admin with scope all}
@@ -4110,6 +4187,17 @@ components:
       properties:
         inventory_interval_minutes: {type: integer, minimum: 5, maximum: 1440, description: Default 15}
         max_resources: {type: integer, minimum: 1000, maximum: 200000, description: Per subscription; default 50,000}
+        posture_interval_minutes: {type: integer, minimum: 15, maximum: 1440, description: Default 60}
+        changes_interval_minutes: {type: integer, minimum: 5, maximum: 1440, description: Default 15}
+    CloudSettingsInput:
+      type: object
+      required: [inventory_interval_minutes, max_resources]
+      additionalProperties: false
+      properties:
+        inventory_interval_minutes: {type: integer, minimum: 5, maximum: 1440}
+        max_resources: {type: integer, minimum: 1000, maximum: 200000}
+        posture_interval_minutes: {type: integer, minimum: 15, maximum: 1440, description: Left out keeps it}
+        changes_interval_minutes: {type: integer, minimum: 5, maximum: 1440, description: Left out keeps it}
     CloudSubscriptionRow:
       type: object
       properties:
@@ -4124,6 +4212,20 @@ components:
         attention: {type: array, items: {type: string, enum: [aks_not_in_olympos, missing_role, partly_collected, collection_failed]}}
         last_inventory_at: {type: string, format: date-time}
         last_inventory_error: {type: string}
+        findings:
+          type: object
+          description: Open findings that are not accepted, by severity (C2)
+          properties: {high: {type: integer}, medium: {type: integer}, low: {type: integer}}
+        exposed: {type: integer, description: Resources with an open exposure finding that is not accepted}
+        secure_score: {type: number, description: "Defender's secure score; absent without Defender"}
+        secure_score_max: {type: number}
+        posture_sources:
+          type: object
+          description: "The state of each posture source at the last run: ok, forbidden (the identity's roles do not allow the read), failed or partial (cut at a limit). Empty before the first run."
+          additionalProperties: {type: string, enum: [ok, forbidden, failed, partial]}
+        posture_at: {type: string, format: date-time}
+        posture_status: {type: string, enum: ["", ok, partial, failed]}
+        posture_error: {type: string}
     CloudSubscriptionList:
       type: object
       properties:
@@ -4135,6 +4237,8 @@ components:
             subscriptions: {type: integer}
             resources: {type: integer}
             aks_not_in_olympos: {type: integer}
+            exposed: {type: integer}
+            high_findings: {type: integer}
         inventory_at: {type: string, format: date-time, description: The oldest last inventory run of the listed subscriptions}
         items: {type: array, items: {$ref: "#/components/schemas/CloudSubscriptionRow"}}
     CloudAKS:
@@ -4172,6 +4276,11 @@ components:
             types: {type: array, maxItems: 50, items: {type: object, properties: {key: {type: string, description: An ARM type}, resources: {type: integer}}}}
             aks: {type: array, items: {$ref: "#/components/schemas/CloudAKS"}}
             runs: {type: array, maxItems: 10, items: {$ref: "#/components/schemas/CloudInventoryRun"}}
+            defender_plans: {type: object, additionalProperties: {type: string, enum: [Free, Standard]}, description: "Defender plans; absent when Defender cannot be read"}
+            risky_changes_7d: {type: integer}
+            changes_at: {type: string, format: date-time}
+            changes_status: {type: string, enum: ["", ok, partial, failed]}
+            changes_error: {type: string}
     CloudInventoryRun:
       type: object
       properties:
@@ -4196,6 +4305,69 @@ components:
         tags: {type: object, additionalProperties: {type: string}, description: As Azure returns them; shown as text}
         first_seen: {type: string, format: date-time}
         deleted_at: {type: string, format: date-time}
+    CloudFinding:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        resource_id: {type: string, description: The ARM ID, lower-case}
+        resource_type: {type: string}
+        resource_name: {type: string}
+        rule_id: {type: string, description: "An Olympos rule (azure.<area>.<name>, docs/clouds.md), or defender:<assessment key>, policy:<definition name> or advisor:<recommendation type> for an item no Olympos rule covers"}
+        severity: {type: string, enum: [high, medium, low]}
+        title: {type: string}
+        remediation: {type: string}
+        sources: {type: array, items: {type: string, enum: [olympos, defender, policy, advisor]}}
+        exposed: {type: boolean, description: The resource is reachable from the internet}
+        state: {type: string, enum: [new, open, accepted, resolved]}
+        first_seen: {type: string, format: date-time}
+        last_seen: {type: string, format: date-time}
+        resolved_at: {type: string, format: date-time}
+        accepted:
+          type: object
+          properties:
+            reason: {type: string}
+            until: {type: string, format: date-time}
+            by: {type: string, description: Who accepted it}
+            at: {type: string, format: date-time}
+    CloudFindingPage:
+      type: object
+      properties:
+        items: {type: array, items: {$ref: "#/components/schemas/CloudFinding"}}
+        total: {type: integer}
+        page: {type: integer}
+        per_page: {type: integer}
+        counts:
+          type: object
+          description: The subscription's unresolved findings, for the quick filters; accepted ones only in accepted
+          properties:
+            high: {type: integer}
+            medium: {type: integer}
+            low: {type: integer}
+            exposed: {type: integer}
+            new: {type: integer}
+            rbac: {type: integer}
+            accepted: {type: integer}
+        can_accept: {type: boolean}
+    CloudChange:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        source: {type: string, enum: [activity_log, resource_changes]}
+        at: {type: string, format: date-time}
+        kind: {type: string, enum: [nsg_rule, role_assignment, public_access, key_vault_access, lock_deleted, diagnostic_deleted]}
+        operation: {type: string, example: NSG rule created or changed}
+        resource_id: {type: string}
+        resource_type: {type: string}
+        resource_name: {type: string}
+        caller: {type: string, description: "Who made the change as Azure records it (an e-mail address or an app ID). Shown here only, never in an event."}
+        detail: {type: string}
+    CloudChangePage:
+      type: object
+      properties:
+        items: {type: array, items: {$ref: "#/components/schemas/CloudChange"}}
+        total: {type: integer}
+        page: {type: integer}
+        per_page: {type: integer}
     CloudResourcePage:
       type: object
       properties:

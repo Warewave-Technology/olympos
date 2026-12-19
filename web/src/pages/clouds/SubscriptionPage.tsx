@@ -1,20 +1,38 @@
-// An Azure subscription (docs/design/clouds-subscription.html, SPEC §22.7, C1): the header, the Overview tab (AKS
-// clusters matched to Olympos, resources by type and region, recent inventory runs) and the Inventory tab, filtered,
-// sorted and paged on the server. Security, Cost and Changes come with C2 and C3. Every Azure string is plain text.
+// An Azure subscription (docs/design/clouds-subscription.html, SPEC §22.7): the header, the Overview tab (posture
+// cards, AKS clusters matched to Olympos, exposed resources, Defender plans, resources by type and region, recent
+// inventory runs), the Security and Changes tabs (C2) and the Inventory tab, filtered, sorted and paged on the server.
+// Cost comes with C3. Every Azure string is plain text.
 import { Link } from '@tanstack/react-router';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { api } from '../../api/client';
-import type { CloudAKS, CloudInventoryRun, CloudResource, CloudResourcePage, CloudSubscription } from '../../api/types';
+import type { CloudAKS, CloudFinding, CloudFindingPage, CloudInventoryRun, CloudResource, CloudResourcePage, CloudSubscription } from '../../api/types';
 import { useCan } from '../../auth/me';
-import { between, date, duration, plural, relDateTime } from '../../lib/format';
+import { ago, between, date, duration, plural, relDateTime } from '../../lib/format';
 import { cloudSubscriptionRoute, type CloudSubscriptionTab } from '../../router';
-import { CloudAttentionBadges, CloudEnvBadge, cloudSubscriptionKey, cloudSubscriptionRefreshKeys, useCloudSubscriptions, WriteAccessBanner } from '../../ui/clouds';
+import {
+  ArmType,
+  CloudAttentionBadges,
+  CloudEnvBadge,
+  cloudFindingsKey,
+  cloudSubscriptionKey,
+  cloudSubscriptionRefreshKeys,
+  noScoreReason,
+  PostureSourceNotes,
+  secureScorePct,
+  SeverityCounts,
+  SourceLabel,
+  useCloudSubscriptions,
+  WriteAccessBanner,
+} from '../../ui/clouds';
 import { DataTable, type Column } from '../../ui/DataTable';
-import { Badge, Chip, EmptyState, ErrorState, Loading, type Tone } from '../../ui/kit';
+import { IconCheck, IconCross } from '../../ui/icons';
+import { Badge, Chip, EmptyState, ErrorState, Loading, useNow, type Tone } from '../../ui/kit';
 import { RefreshControl } from '../../ui/RefreshControl';
 import { Select } from '../../ui/Select';
 import { useSetSearch, useTableUrlState } from '../../ui/tableState';
 import { UrlFilterInput } from '../vaults/KeysTable';
+import { ChangesTab } from './ChangesTab';
+import { SecurityTab } from './SecurityTab';
 
 export function useCloudSubscription(id: string) {
   return useQuery({ queryKey: cloudSubscriptionKey(id), queryFn: ({ signal }) => api.get<CloudSubscription>(`/clouds/azure/subscriptions/${encodeURIComponent(id)}`, undefined, signal) });
@@ -51,6 +69,7 @@ export function CloudSubscriptionPage() {
               <>
                 <CloudEnvBadge environment={s.environment} />
                 {s.state && s.state !== 'Enabled' && <Badge tone={s.state === 'Warned' ? 'warn' : 'crit'}>{s.state}</Badge>}
+                <DefenderLabel s={s} />
               </>
             )}
           </h1>
@@ -83,7 +102,7 @@ export function CloudSubscriptionPage() {
               {s!.last_inventory_error && <span className="muted small">{s!.last_inventory_error}</span>}
             </div>
           )}
-          {tab === 'overview' ? <OverviewTab s={s!} /> : <InventoryTab s={s!} />}
+          {tab === 'overview' ? <OverviewTab s={s!} /> : tab === 'security' ? <SecurityTab s={s!} /> : tab === 'changes' ? <ChangesTab s={s!} /> : <InventoryTab s={s!} />}
         </>
       )}
     </>
@@ -93,7 +112,9 @@ export function CloudSubscriptionPage() {
 function SubscriptionTabs({ id, active, resources }: { id: string; active: CloudSubscriptionTab; resources: number }) {
   const tabs: { id: CloudSubscriptionTab; label: string }[] = [
     { id: 'overview', label: 'Overview' },
+    { id: 'security', label: 'Security' },
     { id: 'inventory', label: `Inventory · ${resources.toLocaleString('en-US')}` },
+    { id: 'changes', label: 'Changes' },
   ];
   return (
     <nav className="tabs" aria-label="Subscription sections">
@@ -114,7 +135,200 @@ function SubscriptionTabs({ id, active, resources }: { id: string; active: Cloud
   );
 }
 
+/** "Defender · 2 plans" next to the name: how many paid Defender plans are on; nothing when Defender is not read. */
+function DefenderLabel({ s }: { s: CloudSubscription }) {
+  if (!s.defender_plans) return null;
+  const on = Object.values(s.defender_plans).filter((t) => t === 'Standard').length;
+  return (
+    <SourceLabel source="defender">
+      Defender · {on > 0 ? plural(on, 'plan') : 'free CSPM'}
+    </SourceLabel>
+  );
+}
+
 // ------------------------------------------------------------ Overview
+
+/** Readable names of the Defender for Cloud plans (Microsoft.Security/pricings); others show as Azure names them. */
+const PLAN_LABEL: Record<string, string> = {
+  CloudPosture: 'Defender CSPM',
+  VirtualMachines: 'Servers',
+  Containers: 'Containers',
+  StorageAccounts: 'Storage',
+  SqlServers: 'Azure SQL databases',
+  SqlServerVirtualMachines: 'SQL servers on machines',
+  OpenSourceRelationalDatabases: 'Open-source relational databases',
+  CosmosDbs: 'Azure Cosmos DB',
+  KeyVaults: 'Key Vault',
+  Arm: 'Resource Manager',
+  AppServices: 'App Service',
+  Dns: 'DNS',
+  Api: 'APIs',
+  AI: 'AI services',
+};
+
+/** The posture cards (C2): secure score, open findings, exposed resources and risky changes in 7 days. */
+function PostureStats({ s }: { s: CloudSubscription }) {
+  const now = useNow(60_000);
+  const pct = secureScorePct(s);
+  const open = s.findings.high + s.findings.medium + s.findings.low;
+  const ran = !!s.posture_at;
+  return (
+    <section className="stats four" aria-label="Posture">
+      <div className="card stat">
+        <div className="k">Secure score</div>
+        <div className="v">{pct !== undefined ? `${pct} %` : '—'}</div>
+        <div className="d">{pct !== undefined ? `${s.secure_score} of ${s.secure_score_max} points · Defender` : noScoreReason(s)}</div>
+      </div>
+      <div className="card stat">
+        <div className="k">Open findings</div>
+        <div className={`v${s.findings.high ? ' crit' : ''}`}>{ran ? open.toLocaleString('en-US') : '—'}</div>
+        <div className="d inline-sm wrap-gap">
+          {ran ? (
+            <>
+              <SeverityCounts f={s.findings} />
+              <Link to="/clouds/azure/$subscriptionId" params={{ subscriptionId: s.subscription_id }} search={{ tab: 'security' }}>
+                view
+              </Link>
+            </>
+          ) : (
+            'after the first posture run'
+          )}
+        </div>
+      </div>
+      <div className="card stat">
+        <div className="k">Exposed resources</div>
+        <div className={`v${s.exposed ? ' crit' : ''}`}>{ran ? s.exposed : '—'}</div>
+        <div className="d">{s.posture_at ? `reachable from the internet · posture ${ago(s.posture_at, now)}` : 'after the first posture run'}</div>
+      </div>
+      <div className="card stat">
+        <div className="k">Risky changes · 7 d</div>
+        <div className={`v${s.risky_changes_7d ? ' warn' : ''}`}>{s.changes_at ? s.risky_changes_7d : '—'}</div>
+        <div className="d">
+          {s.changes_status === 'failed' ? (
+            <span className="crit-text">{s.changes_error || 'the last read failed'}</span>
+          ) : s.changes_at ? (
+            <>
+              read {ago(s.changes_at, now)} ·{' '}
+              <Link to="/clouds/azure/$subscriptionId" params={{ subscriptionId: s.subscription_id }} search={{ tab: 'changes', days: 7 }}>
+                view
+              </Link>
+            </>
+          ) : (
+            'not read yet'
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+/** Exposed to the internet: the open exposure findings, one per resource and reason. */
+function ExposedCard({ s }: { s: CloudSubscription }) {
+  const params = { quick: 'exposed', state: 'open', sort: 'severity', dir: 'asc', page: 1, per_page: 25 };
+  const q = useQuery({
+    queryKey: [...cloudFindingsKey(s.subscription_id), params],
+    queryFn: ({ signal }) => api.get<CloudFindingPage>(`/clouds/azure/subscriptions/${encodeURIComponent(s.subscription_id)}/findings`, params, signal),
+    enabled: !!s.posture_at,
+  });
+  const columns: Column<CloudFinding>[] = [
+    {
+      id: 'resource',
+      header: 'Resource',
+      className: 'wrap',
+      cell: (f) => (
+        <>
+          <span className="mono" title={f.resource_id}>
+            {f.resource_name}
+          </span>
+          <div className="muted small mono">
+            <ArmType type={f.resource_type} />
+          </div>
+        </>
+      ),
+    },
+    { id: 'why', header: 'Why it is exposed', className: 'wrap', cell: (f) => f.title },
+    { id: 'since', header: 'Since', className: 'mono', cell: (f) => date(f.first_seen) },
+  ];
+  return (
+    <section className="card" aria-labelledby="exposed-t">
+      <div className="card-head">
+        <div>
+          <h2 id="exposed-t">Exposed to the internet</h2>
+          <div className="desc">Open findings that make a resource reachable from the internet.</div>
+        </div>
+        <Link to="/clouds/azure/$subscriptionId" params={{ subscriptionId: s.subscription_id }} search={{ tab: 'security', quick: 'exposed' }} className="small">
+          All findings →
+        </Link>
+      </div>
+      <DataTable
+        label="Exposed to the internet"
+        what="exposed resources"
+        rows={s.posture_at ? q.data?.items : []}
+        loading={!!s.posture_at && q.isPending}
+        error={q.isError && !q.data ? q.error : undefined}
+        onRetry={() => void q.refetch()}
+        columns={columns}
+        rowKey={(f) => f.id}
+        pageSize={false}
+        footNote={q.data && q.data.total > q.data.items.length ? `${q.data.total} in all` : undefined}
+        empty={
+          s.posture_at ? (
+            <EmptyState title="Nothing exposed">The last posture run found no resource reachable from the internet.</EmptyState>
+          ) : (
+            <EmptyState title="Not checked yet">Posture runs every hour once the subscription is monitored.</EmptyState>
+          )
+        }
+      />
+    </section>
+  );
+}
+
+/** Defender for Cloud plans, on (Standard) or off (Free); or why they cannot be shown. */
+function DefenderPlansCard({ s }: { s: CloudSubscription }) {
+  const plans = Object.entries(s.defender_plans ?? {}).sort(([a, ta], [b, tb]) => Number(tb === 'Standard') - Number(ta === 'Standard') || (PLAN_LABEL[a] ?? a).localeCompare(PLAN_LABEL[b] ?? b));
+  const d = s.posture_sources?.defender;
+  return (
+    <section className="card" aria-labelledby="plans-t">
+      <div className="card-head">
+        <h2 id="plans-t">Defender for Cloud plans</h2>
+      </div>
+      <div className="card-body stack-sm">
+        {s.defender_plans ? (
+          plans.length === 0 ? (
+            <span className="muted">Defender returned no plans for this subscription.</span>
+          ) : (
+            <ul className="plan-list" aria-label="Defender plans">
+              {plans.map(([name, tier]) =>
+                tier === 'Standard' ? (
+                  <li key={name}>
+                    <IconCheck className="ico ico-ok" label="On" /> {PLAN_LABEL[name] ?? name}
+                  </li>
+                ) : (
+                  <li key={name}>
+                    <IconCross className="ico ico-crit" label="Off" /> {PLAN_LABEL[name] ?? name} <span className="muted small">{tier}</span>
+                  </li>
+                ),
+              )}
+            </ul>
+          )
+        ) : (
+          <span className="muted">
+            {d === 'forbidden'
+              ? 'Not read: the identity’s roles do not allow it. Assign Security Reader to Olympos’s Azure identity on this subscription.'
+              : d === 'failed'
+                ? 'Not read: the last Defender read failed.'
+                : s.posture_at
+                  ? 'Not read on the last posture run.'
+                  : 'Read on the first posture run.'}
+          </span>
+        )}
+        <div className="note" role="note">
+          Without a paid plan, Olympos&rsquo;s own rules still cover exposure, storage, Key Vault, AKS, databases and RBAC.
+        </div>
+      </div>
+    </section>
+  );
+}
 
 function apiServer(k: CloudAKS) {
   if (k.private_cluster) return <span>Private</span>;
@@ -239,6 +453,8 @@ function OverviewTab({ s }: { s: CloudSubscription }) {
   ];
   return (
     <>
+      <PostureStats s={s} />
+      <PostureSourceNotes s={s} />
       <section className="card" aria-labelledby="aks-t">
         <div className="card-head">
           <div>
@@ -257,6 +473,10 @@ function OverviewTab({ s }: { s: CloudSubscription }) {
           empty={<EmptyState title="No AKS clusters">The last inventory found no AKS cluster in this subscription.</EmptyState>}
         />
       </section>
+      <div className="cols-2">
+        <ExposedCard s={s} />
+        <DefenderPlansCard s={s} />
+      </div>
       <div className="cols-2">
         <TopList title="Resources by type" id="types-t" items={s.types} empty="No resources in the last inventory." />
         <TopList title="By region" id="regions-t" items={s.locations} empty="No resources in the last inventory." />

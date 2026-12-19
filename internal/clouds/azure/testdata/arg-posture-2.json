@@ -1,0 +1,40 @@
+{
+  "totalRecords": 2,
+  "count": 2,
+  "resultTruncated": "false",
+  "data": [
+    {
+      "id": "/subscriptions/8f21a3d4-0000-4c1e-9a02-00000000c04a/resourceGroups/rg-shop/providers/Microsoft.Network/networkSecurityGroups/nsg-shop",
+      "name": "nsg-shop",
+      "type": "microsoft.network/networksecuritygroups",
+      "resourceGroup": "rg-shop",
+      "location": "westeurope",
+      "props": {
+        "securityRules": [
+          {
+            "name": "ssh",
+            "properties": {
+              "access": "Allow",
+              "direction": "Inbound",
+              "protocol": "Tcp",
+              "sourceAddressPrefix": "Internet",
+              "destinationPortRange": "22",
+              "priority": 100
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "/subscriptions/8f21a3d4-0000-4c1e-9a02-00000000c04a/resourceGroups/rg-shop/providers/Microsoft.Compute/disks/olddisk",
+      "name": "olddisk",
+      "type": "microsoft.compute/disks",
+      "resourceGroup": "rg-shop",
+      "location": "westeurope",
+      "props": {
+        "diskState": "Unattached",
+        "diskSizeGB": 256
+      }
+    }
+  ]
+}

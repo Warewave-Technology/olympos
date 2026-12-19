@@ -15,6 +15,18 @@ file with a real capture when it differs, after removing anything that names a r
 | `role-definition-*.json` | `GET …/providers/Microsoft.Authorization/roleDefinitions/<id>` (Reader, Security Reader, Cost Management Reader, Contributor, a custom role) |
 | `arg-inventory-1.json`, `arg-inventory-2.json` | `POST /providers/Microsoft.ResourceGraph/resources`, two pages (`$skipToken`) |
 | `kubernetes-versions-northeurope.json` | `GET /subscriptions/<sub>/providers/Microsoft.ContainerService/locations/northeurope/kubernetesVersions` |
+| `arg-posture-1.json`, `arg-posture-2.json` | Resource Graph `resources`, the posture query (C2), two pages |
+| `arg-authorization.json` | Resource Graph `authorizationresources`: role assignments and custom roles |
+| `arg-defender.json`, `arg-securescore.json` | Resource Graph `securityresources`: unhealthy assessments and the secure score |
+| `arg-policy.json` | Resource Graph `policyresources`: non-compliant policy states |
+| `arg-advisor.json` | Resource Graph `advisorresources`: security recommendations |
+| `arg-resourcechanges.json` | Resource Graph `resourcechanges`: changes that opened public access |
+| `pricings.json` | `GET /subscriptions/<sub>/providers/Microsoft.Security/pricings` (Defender plans) |
+| `activity-log-1.json`, `activity-log-2.json` | `GET /subscriptions/<sub>/providers/Microsoft.Insights/eventtypes/management/values`, two pages (`nextLink`) |
 
 The AKS cluster in `arg-inventory-1.json` carries canary properties (`servicePrincipalProfile`,
 `identityProfile`, `windowsProfile`, `linuxProfile`, `addonProfiles`) that the positive list must never keep.
+
+Each posture query projects its own positive list, so its recorded rows hold only those properties. The
+Activity Log events carry canary fields (`claims`, `httpRequest`, `properties.responseBody`) that the reader must
+never keep.

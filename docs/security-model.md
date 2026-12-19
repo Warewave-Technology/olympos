@@ -1392,8 +1392,8 @@ alerts are ordinary outbox events.
 Clouds (SPEC §22, [design](design/clouds-azure.md), [#204](https://github.com/Warewave-Technology/olympos/issues/204))
 shows Azure subscriptions: their inventory, posture and cost. It adds the first **outbound identity** that
 Olympos uses to read a customer's cloud on its own initiative, and the first data source outside the
-clusters. This section is the contract that milestone C1 implements and the release's security review
-checks; C2 and C3 add rows to the allowlist below, nothing else.
+clusters. This section is the contract that milestones C1 and C2 implement and the release's security
+review checks; C3 adds rows to the allowlist below, nothing else.
 
 **What Olympos never does.** It never writes to Azure: no `PUT`, `PATCH` or `DELETE`, no `POST` but three
 read endpoints, and no action. It never calls a `list*` action (`listKeys`, `listSecrets`,
@@ -1461,13 +1461,30 @@ The check, in order:
 | `GET` | `[/subscriptions/{guid} \| /providers/Microsoft.Management/managementGroups/{name}]/providers/Microsoft.Authorization/roleDefinitions/{guid}` | `2022-04-01` | — | C1 | The definition of a role assigned to the identity |
 | `GET` | `/subscriptions/{guid}/providers/Microsoft.ContainerService/locations/{location}/kubernetesVersions` | `2024-02-01` | — | C1 | Supported AKS versions, for end of support |
 | `POST` | `/providers/Microsoft.ResourceGraph/resources` | `2021-03-01` | — | C1 | Resource Graph queries (inventory in C1; posture, Defender, Policy, Advisor, `resourcechanges` in C2) |
-| `GET` | `/subscriptions/{guid}/providers/Microsoft.Security/pricings` | planned | — | C2 | Defender plans on or off |
-| `GET` | `/subscriptions/{guid}/providers/Microsoft.Insights/eventtypes/management/values` | planned | `$filter` (a time range and nothing else), `$skiptoken` | C2 | The Activity Log, for risky changes |
+| `GET` | `/subscriptions/{guid}/providers/Microsoft.Security/pricings` | `2024-01-01` | — | C2 | Defender plans on or off |
+| `GET` | `/subscriptions/{guid}/providers/Microsoft.Insights/eventtypes/management/values` | `2015-04-01` | `$filter`: exactly `eventTimestamp ge '<UTC time>' and eventTimestamp le '<UTC time>'`; `$skiptoken` | C2 | The Activity Log, for risky changes |
 | `POST` | `/subscriptions/{guid}/providers/Microsoft.CostManagement/query` | planned | — | C3 | Actual and amortized cost |
 | `POST` | `/subscriptions/{guid}/providers/Microsoft.CostManagement/forecast` | planned | — | C3 | The month's forecast |
 | `GET` | `/subscriptions/{guid}/providers/Microsoft.Consumption/budgets` | planned | `$skiptoken` | C3 | Azure budgets |
 
-A row marked *planned* is not in the code until its milestone, which fixes its `api-version` here.
+A row marked *planned* is not in the code until its milestone, which fixes its `api-version` here. The
+Activity Log's `$filter` takes no other clause (no `resourceGroupName`, `resourceUri`, `caller` or
+`correlationId`) and is read without `$select`; its times are UTC with a `Z`.
+
+**What the C2 queries read.** Every Resource Graph query is written by Olympos and projects, per resource
+type, a positive list of properties in the query itself (`pack(...)`), so the answer holds nothing else:
+the network access, TLS, shared key, soft delete, purge protection and RBAC settings of storage accounts and
+Key Vaults; the rules of NSGs (addresses, ports, direction, access); which VM a network interface is attached
+to and whether it has a public IP (by ID); the state of disks, public IPs, snapshots and VMs; the public
+access, backup and high availability settings of PostgreSQL flexible servers and SQL servers;
+`authorizationresources` role assignments (principal ID and type, role, scope) and custom roles (name and
+permissions); Defender's unhealthy assessments (key, resource ID, title, severity, the policy it comes from,
+remediation text) and secure score; Policy's non-compliant states (resource, definition, assignment name);
+Advisor's security recommendations (resource, type, problem, solution, impact); and `resourcechanges` that
+set `publicNetworkAccess`, `allowBlobPublicAccess` or a firewall's default action to open (change ID, time,
+resource, `changedBy`, the new values). The Activity Log answer carries more (claims, the HTTP request with
+the caller's IP address, the response body); the reader decodes only the event ID, time, operation, status,
+caller, resource ID and type, and drops the rest (a test serves canary values in those fields).
 `$skiptoken` is opaque, at most 4,096 characters, printable ASCII. ARM's `nextLink` is an absolute URL
 and goes through the same check; a `nextLink` to another host or path is refused. Resource Graph paging
 uses `$skipToken` in the body, not in the query.
@@ -1504,7 +1521,8 @@ roles are exempt by ID because their non-read actions do not change resources: `
 holds `Microsoft.Support/*` (support tickets), `Security Reader` a few IoT download actions. A
 write-capable role shows a banner on every Clouds page and in *Settings › Clouds*, naming the role, its
 scope and its first non-read actions; sends `cloud.self_write_access` at most once a day per connection;
-and from C2 opens a high cloud finding. Collection goes on: the banner says the identity is wider than it
+and opens a high cloud finding (`azure.clouds.identity_can_write`, C2) on each monitored subscription it
+covers. Collection goes on: the banner says the identity is wider than it
 needs to be, not that Olympos used it.
 
 ### What is stored, and what never is
@@ -1516,10 +1534,14 @@ needs to be, not that Olympos used it.
 | Subscription ID, name, state, tags, monitored flag, roles held, write-capable roles found, last runs | `cloud_subscriptions` | Readers of the subscription; the roles and write-capable roles to admins |
 | Resources: ID, type, name, resource group, location, kind, SKU name, tags; for AKS the positive list of SPEC §22.5 | `cloud_resources`, 90 days after deletion | Readers of the subscription |
 | Inventory runs: counts by type, added, changed, removed, errors | `cloud_inventory_runs`, 90 days | Readers of the subscription |
+| Cloud findings (C2): resource ID, type and name, rule, severity, title, remediation, source labels, exposed, first and last seen, resolved; an acceptance's reason, end date, who and when | `cloud_findings`; a resolved finding is deleted 90 days after it was resolved once its resource is gone | Readers of the subscription; accepting needs `security-admin` on it |
+| Secure score, Defender plans, each posture source's state and error | `cloud_subscriptions` | Readers of the subscription |
+| Risky changes (C2): time, kind, operation, resource, the caller as Azure records it (an e-mail address or an app ID), the new values of a public access change | `cloud_changes`, 90 days | Readers of the subscription; the caller is in the UI and the API only |
 
 Never stored: the token, a key, secret, connection string or credential of any resource (never read),
-names of users, groups or service principals (no Graph), resource properties outside the positive list,
-and Resource Graph answers as they came. **Tags** are stored and shown as Azure returns them: they are what
+names of users, groups or service principals (no Graph; the RBAC findings name a service principal by
+its object ID), resource properties outside the positive list, the Activity Log's claims, HTTP request and
+response body, and Resource Graph answers as they came. **Tags** are stored and shown as Azure returns them: they are what
 any `Reader` of the subscription sees, but they are user content, so they are rendered as text, never as
 HTML or a link, and they are not put in event messages. Events name the subscription, the resource and the
 link to the screen, never a tag, a caller's address or a value read from a resource's properties.
@@ -1535,6 +1557,10 @@ link to the screen, never a tag, a caller's address or a value read from a resou
 - Every Clouds route needs `read` on some scope, and each handler checks the subscription's; outside the
   caller's scope is 404. The connection, the subscriptions' monitored flags and the intervals need `admin`
   with scope all.
+- **Accepting a cloud finding** (C2) needs `PermCloudFindingAccept` on the subscription, which
+  `security-admin` and `admin` hold (owner decision 2), never a guest. An acceptance has a reason and an end
+  date at most 365 days ahead; while it lasts the finding counts in no total and sends no event; it ends by
+  itself. Accepting and removing an acceptance are in the activity log.
 
 ### Residual risks
 
@@ -1550,6 +1576,11 @@ link to the screen, never a tag, a caller's address or a value read from a resou
   what Azure shows any `Reader`.
 - **Resource Graph freshness:** ARG can lag ARM by minutes; the inventory may show a resource briefly after
   it was deleted.
+- **Callers are personal data.** A risky change shows who made it as the Activity Log records it, often an
+  e-mail address, to readers of the subscription, as Azure shows it to any `Reader`. It is kept 90 days and
+  never sent in an event (Slack or e-mail messages name the resource and the change only).
+- **An accepted finding is silenced.** A `security-admin` can hide a real exposure for up to a year; the
+  activity log records who did it and why, and the Security tab lists accepted findings with their reason.
 
 ## Metrics: the Prometheus tunnel and display tokens (v0.11)
 

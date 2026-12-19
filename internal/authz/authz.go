@@ -82,6 +82,9 @@ const (
 	// A report for all clusters needs it with scope all; one with a selector
 	// needs it through a grant whose scope contains the selector.
 	PermReportEdit
+	// PermCloudFindingAccept: accept a cloud finding (a reason and an end
+	// date) on a subscription (SPEC §22.8, owner decision 2 of Clouds).
+	PermCloudFindingAccept
 )
 
 var rolePerms = map[Role][]Permission{
@@ -89,9 +92,9 @@ var rolePerms = map[Role][]Permission{
 	RoleOperator:        {PermRead, PermOperate, PermRuntimeTriage},
 	RoleVaultMaker:      {PermRead, PermVaultMake},
 	RoleVaultApprover:   {PermRead, PermVaultApprove},
-	RoleAdmin:           {PermRead, PermOperate, PermVaultMake, PermVaultApprove, PermAdmin, PermSyntheticEdit, PermRuntimeTriage, PermRuntimeExceptions, PermReportEdit},
+	RoleAdmin:           {PermRead, PermOperate, PermVaultMake, PermVaultApprove, PermAdmin, PermSyntheticEdit, PermRuntimeTriage, PermRuntimeExceptions, PermReportEdit, PermCloudFindingAccept},
 	RoleSyntheticEditor: {PermRead, PermSyntheticEdit},
-	RoleSecurityAdmin:   {PermRead, PermRuntimeTriage, PermRuntimeExceptions},
+	RoleSecurityAdmin:   {PermRead, PermRuntimeTriage, PermRuntimeExceptions, PermCloudFindingAccept},
 	RoleReportAdmin:     {PermRead, PermReportEdit},
 }
 
@@ -221,6 +224,10 @@ func (s *Subject) permAllowed(p Permission) bool {
 	}
 	// An exception silences detection: not for guests either.
 	if p == PermRuntimeExceptions && s.Principal.IsGuest() {
+		return false
+	}
+	// Accepting a cloud finding silences it, as an exception does.
+	if p == PermCloudFindingAccept && s.Principal.IsGuest() {
 		return false
 	}
 	// A report reaches people without an Olympos login: a guest does not

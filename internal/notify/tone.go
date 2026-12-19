@@ -120,6 +120,10 @@ var tones = map[string]Tone{
 
 	CloudSelfWriteAccess:  ToneWarning,
 	CloudCollectionFailed: ToneFailure,
+	CloudFindingNew:       ToneWarning,
+	CloudExposureNew:      ToneWarning,
+	CloudAKSUnmanaged:     ToneWarning,
+	CloudRiskyChange:      ToneWarning,
 }
 
 // ToneOf returns an event type's tone; an event outside the Catalog is info.
