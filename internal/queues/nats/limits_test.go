@@ -308,8 +308,8 @@ func TestLimitsTinyElements(t *testing.T) {
 	case len(cd.MetaPeers) > 256 || len(d.Peers) > 8 || len(d.Subjects) > 64 || d.SubjectsTotal != 100001 || len(d.Sources) > 64:
 		t.Errorf("stream: %d meta peers, %d peers, %d subjects of %d, %d sources", len(cd.MetaPeers), len(d.Peers), len(d.Subjects),
 			d.SubjectsTotal, len(d.Sources))
-	case len(r.FilterSubjects) > 16:
-		t.Errorf("%d filter subjects", len(r.FilterSubjects))
+	case len(r.FilterSubjects) > 16 || r.FilterSubjectsTotal != 100001:
+		t.Errorf("%d filter subjects of %d", len(r.FilterSubjects), r.FilterSubjectsTotal)
 	case len(s.SlowClients) != 0:
 		t.Errorf("%d slow clients from empty closed connections", len(s.SlowClients))
 	case !truncated(s, "accounts: ") || !truncated(s, "connections: more than 500"):
