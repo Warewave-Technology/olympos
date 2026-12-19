@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.9.2] - unreleased
+
+The five issues v0.9.1 left open, from the seventh check of v0.9.0's fixes and the v0.9.1-rc.1 lab test: *late*
+showed for a cluster whose collections take more than about 70 s, one NATS workload that does not answer made the
+other NATS clusters of its Kubernetes cluster late, up to 8 collections wrote their samples at once and PostgreSQL
+held more memory than in v0.9.0, the `go-memory` job could pass without measuring, and the web UI did not show a
+consumer's filter subjects. Release candidate: v0.9.2-rc.1 (`internal/queues` is on the security-model list).
+
 ### Fixed
 - Queues: a cluster whose collections take close to their 90 s timeout no longer shows *late* while one runs
   ([#281](https://github.com/Warewave-Technology/olympos/issues/281), finding 36 of
