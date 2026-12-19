@@ -1,0 +1,106 @@
+# NATS
+# Checked against prometheus-nats-exporter 0.20.3 (nats chart 2.15.3, promExporter with its PodMonitor) in front of
+# a 3-server JetStream cluster, scraped by kube-prometheus-stack 96.8.2; recorded answers in
+# internal/dashboards/testdata/components-2612.
+id: nats
+version: 1
+title: NATS
+group: components
+description: Messages, connections, slow consumers, JetStream, consumer pending (history)
+sources: prometheus-nats-exporter (nats_* metrics)
+requires:
+  - any: [nats_varz_in_msgs]
+variables:
+  - name: namespace
+    label: Namespace
+    query: label_values(nats_varz_in_msgs, namespace)
+  - name: pod
+    label: Server
+    query: label_values(nats_varz_in_msgs{namespace="$namespace"}, pod)
+    all: true
+panels:
+  - id: connections
+    type: stat
+    title: Connections
+    span: 3
+    unit: count
+    sparkline: true
+    queries:
+      - expr: sum(nats_varz_connections{namespace="$namespace", pod=~"$pod"})
+    expects: [nats_varz_connections]
+  - id: slow
+    type: stat
+    title: Slow consumers
+    subtitle: since the servers started
+    span: 3
+    unit: count
+    thresholds: [{value: 1, state: warn}]
+    queries:
+      - expr: sum(nats_varz_slow_consumers{namespace="$namespace", pod=~"$pod"})
+    expects: [nats_varz_slow_consumers]
+  - id: js-storage
+    type: stat
+    title: JetStream storage
+    span: 3
+    unit: bytes
+    queries:
+      - expr: sum(nats_varz_jetstream_stats_storage{namespace="$namespace", pod=~"$pod"})
+    expects: [nats_varz_jetstream_stats_storage]
+  - id: routes
+    type: stat
+    title: Routes
+    span: 3
+    unit: count
+    queries:
+      - expr: sum(nats_varz_routes{namespace="$namespace", pod=~"$pod"})
+    expects: [nats_varz_routes]
+  - id: msgs
+    type: timeseries
+    title: Messages
+    span: 6
+    unit: ops
+    queries:
+      - expr: sum(rate(nats_varz_in_msgs{namespace="$namespace", pod=~"$pod"}[5m]))
+        legend: in
+      - expr: sum(rate(nats_varz_out_msgs{namespace="$namespace", pod=~"$pod"}[5m]))
+        legend: out
+    expects: [nats_varz_in_msgs]
+  - id: bytes
+    type: timeseries
+    title: Bytes
+    span: 6
+    unit: Bps
+    queries:
+      - expr: sum(rate(nats_varz_in_bytes{namespace="$namespace", pod=~"$pod"}[5m]))
+        legend: in
+      - expr: sum(rate(nats_varz_out_bytes{namespace="$namespace", pod=~"$pod"}[5m]))
+        legend: out
+    expects: [nats_varz_in_bytes]
+  - id: pending
+    type: timeseries
+    title: Consumer pending
+    subtitle: from each consumer's leader
+    span: 12
+    unit: count
+    queries:
+      # the exporter reports each consumer from every server; the leader's number is the consumer's
+      - expr: max by (stream_name, consumer_name) (nats_consumer_num_pending{namespace="$namespace", is_consumer_leader="true"})
+        legend: "{{stream_name}} › {{consumer_name}}"
+    expects: [nats_consumer_num_pending]
+    hint: the exporter reads JetStream with -jsz=all
+  - id: streams
+    type: table
+    title: Streams
+    span: 12
+    rowLabels: [stream_name]
+    columns:
+      - {label: Messages, query: 0, unit: count}
+      - {label: Bytes, query: 1, unit: bytes}
+      - {label: Consumers, query: 2, unit: count}
+    sort: desc
+    limit: 50
+    queries:
+      - expr: max by (stream_name) (nats_stream_total_messages{namespace="$namespace", is_stream_leader="true"})
+      - expr: max by (stream_name) (nats_stream_total_bytes{namespace="$namespace", is_stream_leader="true"})
+      - expr: max by (stream_name) (nats_stream_consumer_count{namespace="$namespace", is_stream_leader="true"})
+    expects: [nats_stream_total_messages]

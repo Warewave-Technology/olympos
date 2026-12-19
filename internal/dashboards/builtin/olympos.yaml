@@ -1,0 +1,81 @@
+# Olympos agent & probe
+# Checked against Olympos's own /metrics (internal/metrics/metrics.go): the agent and the probe have no metrics
+# port, so this reads the server's, where a cluster's Prometheus scrapes the Olympos server. The answers in
+# internal/dashboards/testdata/components-2612 are shaped from the metric names (no server was scraped in kind).
+id: olympos
+version: 1
+title: Olympos agent & probe
+group: components
+description: Tunnel sessions, reconnects, probe runs
+sources: the Olympos server's /metrics, where a cluster's Prometheus scrapes it
+requires:
+  - any: [olympos_agents_online]
+panels:
+  - id: agents
+    type: stat
+    title: Agents online
+    span: 3
+    unit: count
+    sparkline: true
+    queries:
+      - expr: max(olympos_agents_online)
+    expects: [olympos_agents_online]
+  - id: tunnels
+    type: stat
+    title: Tunnels open
+    span: 3
+    unit: count
+    sparkline: true
+    queries:
+      - expr: sum(olympos_tunnels_open)
+    expects: [olympos_tunnels_open]
+  - id: reconnects-1h
+    type: stat
+    title: Agent reconnects · 1 h
+    span: 3
+    unit: count
+    thresholds: [{value: 5, state: warn}]
+    queries:
+      - expr: round(sum(increase(olympos_agent_reconnects_total[1h])))
+    expects: [olympos_agent_reconnects_total]
+  - id: probe-failed-1h
+    type: stat
+    title: Failed probe runs · 1 h
+    span: 3
+    unit: count
+    thresholds: [{value: 1, state: warn}]
+    queries:
+      - expr: round(sum(increase(olympos_probe_runs_total{result="failed"}[1h]))) or vector(0)
+    expects: [olympos_probe_runs_total]
+  - id: tunnel-sessions
+    type: timeseries
+    title: Tunnel sessions
+    span: 6
+    unit: count
+    queries:
+      - expr: sum(olympos_tunnels_open)
+        legend: open tunnels
+      - expr: max(olympos_agents_online)
+        legend: agents online
+    expects: [olympos_tunnels_open]
+  - id: reconnects
+    type: timeseries
+    title: Agent reconnects
+    subtitle: per cluster, per hour
+    span: 6
+    unit: count
+    queries:
+      - expr: sum by (cluster) (increase(olympos_agent_reconnects_total[1h])) > 0
+        legend: "{{cluster}}"
+    expects: [olympos_agent_reconnects_total]
+  - id: probe-runs
+    type: timeseries
+    title: Probe runs
+    subtitle: per minute, by result
+    span: 12
+    unit: count
+    stack: true
+    queries:
+      - expr: sum by (result) (rate(olympos_probe_runs_total[5m])) * 60
+        legend: "{{result}}"
+    expects: [olympos_probe_runs_total]

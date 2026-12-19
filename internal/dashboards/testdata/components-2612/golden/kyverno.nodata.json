@@ -1,0 +1,76 @@
+{
+ "admission": {
+  "status": "no_data",
+  "step_seconds": 20,
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "kyverno_admission_requests_total"
+  ],
+  "queries": [
+   "sum by (request_allowed) (rate(kyverno_admission_requests_total[5m]))"
+  ]
+ },
+ "background": {
+  "status": "no_data",
+  "step_seconds": 20,
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "kyverno_validating_policy_execution_duration_seconds_count",
+   "kyverno_policy_execution_duration_seconds_count"
+  ],
+  "queries": [
+   "sum(rate(kyverno_validating_policy_execution_duration_seconds_count{execution_cause=\"background_scan\"}[5m])) or sum(rate(kyverno_policy_execution_duration_seconds_count{rule_execution_cause=\"background_scan\"}[5m]))",
+   "sum(rate(kyverno_validating_policy_execution_duration_seconds_count{execution_cause=\"admission_request\"}[5m])) or sum(rate(kyverno_policy_execution_duration_seconds_count{rule_execution_cause=\"admission_request\"}[5m]))"
+  ]
+ },
+ "by-policy": {
+  "status": "no_data",
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "kyverno_validating_policy_results_total",
+   "kyverno_policy_results_total"
+  ],
+  "queries": [
+   "round(sum by (policy_name) (increase(kyverno_validating_policy_results_total{result=\"fail\"}[1h])) or sum by (policy_name) (increase(kyverno_policy_results_total{rule_result=\"fail\"}[1h]))) \u003e 0"
+  ]
+ },
+ "latency": {
+  "status": "no_data",
+  "step_seconds": 20,
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "kyverno_admission_review_duration_seconds_bucket"
+  ],
+  "queries": [
+   "histogram_quantile(0.95, sum by (le) (rate(kyverno_admission_review_duration_seconds_bucket[5m])))",
+   "histogram_quantile(0.5, sum by (le) (rate(kyverno_admission_review_duration_seconds_bucket[5m])))"
+  ]
+ },
+ "results": {
+  "status": "no_data",
+  "step_seconds": 20,
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "kyverno_validating_policy_results_total",
+   "kyverno_policy_results_total"
+  ],
+  "queries": [
+   "sum by (result) (rate(kyverno_validating_policy_results_total[5m])) or sum by (rule_result) (rate(kyverno_policy_results_total[5m]))"
+  ]
+ }
+}

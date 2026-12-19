@@ -1,0 +1,99 @@
+{
+ "agents": {
+  "status": "no_data",
+  "step_seconds": 20,
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "olympos_agents_online"
+  ],
+  "queries": [
+   "max(olympos_agents_online)"
+  ]
+ },
+ "probe-failed-1h": {
+  "status": "no_data",
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "olympos_probe_runs_total"
+  ],
+  "queries": [
+   "round(sum(increase(olympos_probe_runs_total{result=\"failed\"}[1h]))) or vector(0)"
+  ]
+ },
+ "probe-runs": {
+  "status": "no_data",
+  "step_seconds": 20,
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "olympos_probe_runs_total"
+  ],
+  "queries": [
+   "sum by (result) (rate(olympos_probe_runs_total[5m])) * 60"
+  ]
+ },
+ "reconnects": {
+  "status": "no_data",
+  "step_seconds": 20,
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "olympos_agent_reconnects_total"
+  ],
+  "queries": [
+   "sum by (cluster) (increase(olympos_agent_reconnects_total[1h])) \u003e 0"
+  ]
+ },
+ "reconnects-1h": {
+  "status": "no_data",
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "olympos_agent_reconnects_total"
+  ],
+  "queries": [
+   "round(sum(increase(olympos_agent_reconnects_total[1h])))"
+  ]
+ },
+ "tunnel-sessions": {
+  "status": "no_data",
+  "step_seconds": 20,
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "olympos_tunnels_open"
+  ],
+  "queries": [
+   "sum(olympos_tunnels_open)",
+   "max(olympos_agents_online)"
+  ]
+ },
+ "tunnels": {
+  "status": "no_data",
+  "step_seconds": 20,
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "olympos_tunnels_open"
+  ],
+  "queries": [
+   "sum(olympos_tunnels_open)"
+  ]
+ }
+}

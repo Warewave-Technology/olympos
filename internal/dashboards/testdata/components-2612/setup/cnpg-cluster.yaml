@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: Namespace
+metadata: {name: billing}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata: {name: billing-pg, namespace: billing}
+spec:
+  instances: 2
+  storage: {size: 1Gi}
+  monitoring: {enablePodMonitor: true}
+  resources: {requests: {cpu: 50m, memory: 128Mi}, limits: {memory: 512Mi}}

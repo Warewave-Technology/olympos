@@ -1,0 +1,77 @@
+# Falco
+# Checked against Falco 0.45.2 (chart 9.2.2, modern eBPF driver, metrics.enabled and its ServiceMonitor), scraped
+# by kube-prometheus-stack 96.8.2; recorded answers in internal/dashboards/testdata/components-2612. Falco's
+# priority label is the syslog number: 0 emergency … 4 warning … 7 debug.
+id: falco
+version: 1
+title: Falco
+group: components
+description: Events by rule and priority, drops
+sources: Falco's /metrics (falcosecurity_* metrics)
+requires:
+  - any: [falcosecurity_falco_rules_matches_total]
+panels:
+  - id: events
+    type: stat
+    title: Events · 1 h
+    span: 3
+    unit: count
+    queries:
+      - expr: round(sum(increase(falcosecurity_falco_rules_matches_total[1h])))
+    expects: [falcosecurity_falco_rules_matches_total]
+  - id: drops
+    type: stat
+    title: Kernel event drops · 1 h
+    span: 3
+    unit: count
+    thresholds: [{value: 1, state: warn}]
+    queries:
+      - expr: round(sum(increase(falcosecurity_scap_n_drops_total[1h])))
+    expects: [falcosecurity_scap_n_drops_total]
+  - id: output-drops
+    type: stat
+    title: Output queue drops · 1 h
+    span: 3
+    unit: count
+    thresholds: [{value: 1, state: warn}]
+    queries:
+      - expr: round(sum(increase(falcosecurity_falco_outputs_queue_num_drops_total[1h])))
+    expects: [falcosecurity_falco_outputs_queue_num_drops_total]
+  - id: sensors
+    type: stat
+    title: Sensors
+    span: 3
+    unit: count
+    queries:
+      - expr: count(falcosecurity_falco_kernel_release_info)
+    expects: [falcosecurity_falco_kernel_release_info]
+  - id: by-rule
+    type: timeseries
+    title: Events by rule
+    span: 6
+    unit: ops
+    queries:
+      - expr: sum by (rule_name) (rate(falcosecurity_falco_rules_matches_total[5m]))
+        legend: "{{rule_name}}"
+    expects: [falcosecurity_falco_rules_matches_total]
+  - id: by-priority
+    type: bar
+    title: Events by priority
+    subtitle: last hour
+    span: 6
+    unit: count
+    queries:
+      - expr: round(sum by (priority) (increase(falcosecurity_falco_rules_matches_total[1h])))
+        legend: "priority {{priority}}"
+    expects: [falcosecurity_falco_rules_matches_total]
+  - id: processed
+    type: timeseries
+    title: Kernel events processed and dropped
+    span: 12
+    unit: ops
+    queries:
+      - expr: sum(rate(falcosecurity_scap_n_evts_total[5m]))
+        legend: processed
+      - expr: sum(rate(falcosecurity_scap_n_drops_total[5m]))
+        legend: dropped
+    expects: [falcosecurity_scap_n_evts_total]

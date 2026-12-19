@@ -1,0 +1,107 @@
+# ClickHouse
+# Checked against ClickHouse 25.8 (its built-in Prometheus endpoint: <prometheus> on port 9363, metrics, events
+# and asynchronous metrics), scraped by kube-prometheus-stack 96.8.2; recorded answers in
+# internal/dashboards/testdata/components-2612.
+id: clickhouse
+version: 1
+title: ClickHouse
+group: components
+description: Queries, inserts, merges, parts, replication queue, memory
+sources: ClickHouse's built-in /metrics, scraped by Prometheus
+requires:
+  - any: [ClickHouseProfileEvents_Query]
+variables:
+  - name: namespace
+    label: Namespace
+    query: label_values(ClickHouseProfileEvents_Query, namespace)
+  - name: pod
+    label: Pod
+    query: label_values(ClickHouseProfileEvents_Query{namespace="$namespace"}, pod)
+    all: true
+panels:
+  - id: queries
+    type: stat
+    title: Queries
+    span: 3
+    unit: ops
+    sparkline: true
+    queries:
+      - expr: sum(rate(ClickHouseProfileEvents_Query{namespace="$namespace", pod=~"$pod"}[5m]))
+    expects: [ClickHouseProfileEvents_Query]
+  - id: failed
+    type: stat
+    title: Failed queries
+    span: 3
+    unit: ops
+    thresholds: [{value: 0.01, state: warn}]
+    queries:
+      - expr: sum(rate(ClickHouseProfileEvents_FailedQuery{namespace="$namespace", pod=~"$pod"}[5m]))
+    expects: [ClickHouseProfileEvents_FailedQuery]
+  - id: parts
+    type: stat
+    title: Most parts in a partition
+    span: 3
+    unit: count
+    thresholds: [{value: 150, state: warn}, {value: 300, state: crit}]
+    queries:
+      - expr: max(ClickHouseAsyncMetrics_MaxPartCountForPartition{namespace="$namespace", pod=~"$pod"})
+    expects: [ClickHouseAsyncMetrics_MaxPartCountForPartition]
+  - id: replication-queue
+    type: stat
+    title: Replication queue
+    span: 3
+    unit: count
+    queries:
+      - expr: max(ClickHouseAsyncMetrics_ReplicasMaxQueueSize{namespace="$namespace", pod=~"$pod"})
+    expects: [ClickHouseAsyncMetrics_ReplicasMaxQueueSize]
+  - id: query-rate
+    type: timeseries
+    title: Queries by kind
+    span: 6
+    unit: ops
+    queries:
+      - expr: sum(rate(ClickHouseProfileEvents_SelectQuery{namespace="$namespace", pod=~"$pod"}[5m]))
+        legend: select
+      - expr: sum(rate(ClickHouseProfileEvents_InsertQuery{namespace="$namespace", pod=~"$pod"}[5m]))
+        legend: insert
+      - expr: sum(rate(ClickHouseProfileEvents_FailedQuery{namespace="$namespace", pod=~"$pod"}[5m]))
+        legend: failed
+    expects: [ClickHouseProfileEvents_SelectQuery]
+  - id: inserts
+    type: timeseries
+    title: Inserted rows
+    span: 6
+    unit: ops
+    queries:
+      - expr: sum(rate(ClickHouseProfileEvents_InsertedRows{namespace="$namespace", pod=~"$pod"}[5m]))
+        legend: rows
+    expects: [ClickHouseProfileEvents_InsertedRows]
+  - id: merges
+    type: timeseries
+    title: Merges
+    span: 6
+    unit: ops
+    queries:
+      - expr: sum(rate(ClickHouseProfileEvents_Merge{namespace="$namespace", pod=~"$pod"}[5m]))
+        legend: merges
+      - expr: sum(ClickHouseMetrics_BackgroundMergesAndMutationsPoolTask{namespace="$namespace", pod=~"$pod"})
+        legend: running
+    expects: [ClickHouseProfileEvents_Merge]
+  - id: memory
+    type: timeseries
+    title: Memory
+    span: 6
+    unit: bytes
+    queries:
+      - expr: sum by (pod) (ClickHouseMetrics_MemoryTracking{namespace="$namespace", pod=~"$pod"})
+        legend: "{{pod}}"
+    expects: [ClickHouseMetrics_MemoryTracking]
+  - id: parts-total
+    type: timeseries
+    title: Parts of MergeTree tables
+    span: 12
+    unit: count
+    queries:
+      - expr: sum by (pod) (ClickHouseAsyncMetrics_TotalPartsOfMergeTreeTables{namespace="$namespace", pod=~"$pod"})
+        legend: "{{pod}}"
+    expects: [ClickHouseAsyncMetrics_TotalPartsOfMergeTreeTables]

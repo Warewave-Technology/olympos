@@ -1,0 +1,115 @@
+{
+ "bytes": {
+  "status": "no_data",
+  "step_seconds": 20,
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "nats_varz_in_bytes"
+  ],
+  "queries": [
+   "sum(rate(nats_varz_in_bytes{namespace=\"messaging\", pod=~\".*\"}[5m]))",
+   "sum(rate(nats_varz_out_bytes{namespace=\"messaging\", pod=~\".*\"}[5m]))"
+  ]
+ },
+ "connections": {
+  "status": "no_data",
+  "step_seconds": 20,
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "nats_varz_connections"
+  ],
+  "queries": [
+   "sum(nats_varz_connections{namespace=\"messaging\", pod=~\".*\"})"
+  ]
+ },
+ "js-storage": {
+  "status": "no_data",
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "nats_varz_jetstream_stats_storage"
+  ],
+  "queries": [
+   "sum(nats_varz_jetstream_stats_storage{namespace=\"messaging\", pod=~\".*\"})"
+  ]
+ },
+ "msgs": {
+  "status": "no_data",
+  "step_seconds": 20,
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "nats_varz_in_msgs"
+  ],
+  "queries": [
+   "sum(rate(nats_varz_in_msgs{namespace=\"messaging\", pod=~\".*\"}[5m]))",
+   "sum(rate(nats_varz_out_msgs{namespace=\"messaging\", pod=~\".*\"}[5m]))"
+  ]
+ },
+ "pending": {
+  "status": "no_data",
+  "step_seconds": 20,
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "nats_consumer_num_pending"
+  ],
+  "hint": "the exporter reads JetStream with -jsz=all",
+  "queries": [
+   "max by (stream_name, consumer_name) (nats_consumer_num_pending{namespace=\"messaging\", is_consumer_leader=\"true\"})"
+  ]
+ },
+ "routes": {
+  "status": "no_data",
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "nats_varz_routes"
+  ],
+  "queries": [
+   "sum(nats_varz_routes{namespace=\"messaging\", pod=~\".*\"})"
+  ]
+ },
+ "slow": {
+  "status": "no_data",
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "nats_varz_slow_consumers"
+  ],
+  "queries": [
+   "sum(nats_varz_slow_consumers{namespace=\"messaging\", pod=~\".*\"})"
+  ]
+ },
+ "streams": {
+  "status": "no_data",
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "nats_stream_total_messages"
+  ],
+  "queries": [
+   "max by (stream_name) (nats_stream_total_messages{namespace=\"messaging\", is_stream_leader=\"true\"})",
+   "max by (stream_name) (nats_stream_total_bytes{namespace=\"messaging\", is_stream_leader=\"true\"})",
+   "max by (stream_name) (nats_stream_consumer_count{namespace=\"messaging\", is_stream_leader=\"true\"})"
+  ]
+ }
+}

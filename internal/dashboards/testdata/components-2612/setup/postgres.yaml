@@ -1,0 +1,52 @@
+apiVersion: v1
+kind: Namespace
+metadata: {name: data}
+---
+apiVersion: v1
+kind: Secret
+metadata: {name: pg-main, namespace: data}
+stringData: {password: goldens-only-password}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: pg-main, namespace: data}
+spec:
+  serviceName: pg-main
+  replicas: 1
+  selector: {matchLabels: {app: pg-main}}
+  template:
+    metadata: {labels: {app: pg-main}}
+    spec:
+      containers:
+      - name: postgres
+        image: postgres:17.7
+        env:
+        - {name: POSTGRES_PASSWORD, valueFrom: {secretKeyRef: {name: pg-main, key: password}}}
+        - {name: POSTGRES_DB, value: orders}
+        ports: [{containerPort: 5432, name: postgres}]
+        resources: {requests: {cpu: 50m, memory: 128Mi}, limits: {memory: 512Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: pg-main, namespace: data}
+spec:
+  selector: {app: pg-main}
+  ports: [{name: postgres, port: 5432}]
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: pgbench, namespace: data}
+spec:
+  schedule: "*/2 * * * *"
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+          - name: pgbench
+            image: postgres:17.7
+            env:
+            - {name: PGPASSWORD, valueFrom: {secretKeyRef: {name: pg-main, key: password}}}
+            command: ["sh", "-c", "pgbench -h pg-main -U postgres -i -s 2 orders >/dev/null 2>&1 || true; pgbench -h pg-main -U postgres -c 4 -T 90 orders"]

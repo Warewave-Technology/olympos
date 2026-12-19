@@ -1,0 +1,17 @@
+{
+ "status": "success",
+ "data": {
+  "resultType": "vector",
+  "result": [
+   {
+    "metric": {
+     "stream_name": "ORDERS"
+    },
+    "value": [
+     1797688620,
+     "1"
+    ]
+   }
+  ]
+ }
+}

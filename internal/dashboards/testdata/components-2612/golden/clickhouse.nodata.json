@@ -1,0 +1,128 @@
+{
+ "failed": {
+  "status": "no_data",
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "ClickHouseProfileEvents_FailedQuery"
+  ],
+  "queries": [
+   "sum(rate(ClickHouseProfileEvents_FailedQuery{namespace=\"analytics\", pod=~\".*\"}[5m]))"
+  ]
+ },
+ "inserts": {
+  "status": "no_data",
+  "step_seconds": 20,
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "ClickHouseProfileEvents_InsertedRows"
+  ],
+  "queries": [
+   "sum(rate(ClickHouseProfileEvents_InsertedRows{namespace=\"analytics\", pod=~\".*\"}[5m]))"
+  ]
+ },
+ "memory": {
+  "status": "no_data",
+  "step_seconds": 20,
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "ClickHouseMetrics_MemoryTracking"
+  ],
+  "queries": [
+   "sum by (pod) (ClickHouseMetrics_MemoryTracking{namespace=\"analytics\", pod=~\".*\"})"
+  ]
+ },
+ "merges": {
+  "status": "no_data",
+  "step_seconds": 20,
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "ClickHouseProfileEvents_Merge"
+  ],
+  "queries": [
+   "sum(rate(ClickHouseProfileEvents_Merge{namespace=\"analytics\", pod=~\".*\"}[5m]))",
+   "sum(ClickHouseMetrics_BackgroundMergesAndMutationsPoolTask{namespace=\"analytics\", pod=~\".*\"})"
+  ]
+ },
+ "parts": {
+  "status": "no_data",
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "ClickHouseAsyncMetrics_MaxPartCountForPartition"
+  ],
+  "queries": [
+   "max(ClickHouseAsyncMetrics_MaxPartCountForPartition{namespace=\"analytics\", pod=~\".*\"})"
+  ]
+ },
+ "parts-total": {
+  "status": "no_data",
+  "step_seconds": 20,
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "ClickHouseAsyncMetrics_TotalPartsOfMergeTreeTables"
+  ],
+  "queries": [
+   "sum by (pod) (ClickHouseAsyncMetrics_TotalPartsOfMergeTreeTables{namespace=\"analytics\", pod=~\".*\"})"
+  ]
+ },
+ "queries": {
+  "status": "no_data",
+  "step_seconds": 20,
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "ClickHouseProfileEvents_Query"
+  ],
+  "queries": [
+   "sum(rate(ClickHouseProfileEvents_Query{namespace=\"analytics\", pod=~\".*\"}[5m]))"
+  ]
+ },
+ "query-rate": {
+  "status": "no_data",
+  "step_seconds": 20,
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "ClickHouseProfileEvents_SelectQuery"
+  ],
+  "queries": [
+   "sum(rate(ClickHouseProfileEvents_SelectQuery{namespace=\"analytics\", pod=~\".*\"}[5m]))",
+   "sum(rate(ClickHouseProfileEvents_InsertQuery{namespace=\"analytics\", pod=~\".*\"}[5m]))",
+   "sum(rate(ClickHouseProfileEvents_FailedQuery{namespace=\"analytics\", pod=~\".*\"}[5m]))"
+  ]
+ },
+ "replication-queue": {
+  "status": "no_data",
+  "from": "2026-12-19T07:57:00Z",
+  "to": "2026-12-19T13:57:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "ClickHouseAsyncMetrics_ReplicasMaxQueueSize"
+  ],
+  "queries": [
+   "max(ClickHouseAsyncMetrics_ReplicasMaxQueueSize{namespace=\"analytics\", pod=~\".*\"})"
+  ]
+ }
+}

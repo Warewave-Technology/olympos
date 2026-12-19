@@ -29,6 +29,12 @@ All notable changes to this project are documented here. The format follows
   hand-written SVG with a crosshair synced across the dashboard and a legend that isolates a series; the panel menu
   copies the query or the panel as JSON and opens it full screen. Variables are placed by the server, escaped and
   only inside quoted label matchers.
+- Metrics, milestone M3 ([#287](https://github.com/Warewave-Technology/olympos/issues/287)): component dashboards
+  for PostgreSQL (postgres_exporter or CloudNativePG), Vault · OpenBao, ClickHouse, NATS (prometheus-nats-exporter),
+  Kyverno, Falco and the Olympos agent & probe, each with goldens recorded against the exporter's version it names.
+  A vault and a Queues NATS cluster get a **Metrics** tab, and Backups target rows a *Metrics* link, where the
+  cluster has a Prometheus Olympos reads. The server counts agent reconnects (`olympos_agent_reconnects_total`) and
+  probe runs by result (`olympos_probe_runs_total`).
 
 ### Changed
 - The agent's ClusterRole gains one rule, `list` and `watch` on `prometheuses.monitoring.coreos.com` (SPEC §4.2);

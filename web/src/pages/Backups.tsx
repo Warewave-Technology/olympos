@@ -1,3 +1,4 @@
+import { TargetMetricsLink } from '../ui/metrics/MetricsView';
 import { useState } from 'react';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -274,7 +275,10 @@ function CandidatesTab({
                   .filter((t) => t.engine && inCluster(t.cluster_id))
                   .map((t) => (
                     <tr key={t.id}>
-                      <td className="mono">{t.service}</td>
+                      <td className="mono">
+                        {t.service}
+                        <TargetMetricsLink t={t} />
+                      </td>
                       <td className="mono">
                         {t.cluster_name} / {t.namespace}
                       </td>
@@ -296,7 +300,10 @@ function CandidatesTab({
                   ))}
                 {jobs.map((j) => (
                   <tr key={j.id}>
-                    <td className="mono">{j.target.service}</td>
+                    <td className="mono">
+                      {j.target.service}
+                      <TargetMetricsLink t={j.target} />
+                    </td>
                     <td className="mono">
                       {j.target.cluster_name} / {j.target.namespace}
                     </td>

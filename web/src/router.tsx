@@ -122,7 +122,8 @@ export const vaultsRoute = createRoute({
 });
 
 /** The sections of one vault; without tab a configured vault opens on secrets, any other on connection. */
-export const VAULT_TABS = ['secrets', 'requests', 'connection'] as const;
+/** A vault's tabs; metrics shows only where its cluster has a Prometheus Olympos reads (v0.11). */
+export const VAULT_TABS = ['secrets', 'requests', 'connection', 'metrics'] as const;
 /** GET /vaults/{id}/secrets: status filter and sort columns (docs/openapi.yaml). */
 export const SECRET_STATUSES = ['waiting', 'drift', 'never_changed'] as const;
 export const SECRET_SORTS = ['path', 'keys', 'version', 'changed', 'written_by', 'status'] as const;
@@ -293,7 +294,7 @@ export const queuesRoute = createRoute({
 });
 
 /** The tabs of a NATS cluster (docs/design/queues-cluster.html). */
-export const QUEUE_TABS = ['overview', 'streams', 'consumers', 'connections', 'subjects', 'accounts', 'alerts'] as const;
+export const QUEUE_TABS = ['overview', 'streams', 'consumers', 'connections', 'subjects', 'accounts', 'alerts', 'metrics'] as const;
 export type QueueTab = (typeof QUEUE_TABS)[number];
 export const QUEUE_QUICK = ['near_limit', 'behind', 'r1', 'follower'] as const;
 /**
