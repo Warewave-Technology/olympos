@@ -44,7 +44,10 @@ done < <(git diff --name-status --no-renames --diff-filter=MDT "$base"...HEAD --
 # Every migration of the latest release of this branch's line, byte for byte:
 # the newest v* tag HEAD contains (a maintenance branch such as
 # release/v0.7.x does not contain main's newer releases, nor their migrations).
-tag=$(git tag --list 'v*' --merged HEAD --sort=-v:refname | head -1)
+# A release sorts above its candidates (versionsort.suffix): plain
+# --sort=-v:refname put v0.9.0-rc.7 above v0.9.0 (docs/security-review-v0.9.md
+# finding 38).
+tag=$(git -c versionsort.suffix=-rc. tag --list 'v*' --merged HEAD --sort=-v:refname | head -1)
 if [ -n "$tag" ]; then
   while read -r status f _; do
     immutable "$status" "$f" "since release $tag"
