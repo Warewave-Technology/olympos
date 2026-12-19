@@ -514,15 +514,17 @@ database should take from one workload.
 
 [Clouds](clouds.md) (v0.10): how often Olympos reads the inventory of each monitored Azure subscription, how much one
 run keeps, and how long the history stays. Nothing runs until an admin connects Azure in *Settings › Clouds*; the
-identity is configured there, never in this file. The interval and the limit are the **defaults**: an admin can
-change both in *Settings › Clouds* › Collection (5 minutes to 24 hours, 1,000 to 200,000 resources), which is stored
-in the database and wins over the file until changed again.
+identity is configured there, never in this file. The intervals and the limit are the **defaults**: an admin can
+change them in *Settings › Clouds* › Collection, which is stored in the database and wins over the file until
+changed again.
 
 | Key | Type | Default | Required | Description |
 |---|---|---|---|---|
 | `clouds.inventoryInterval` | duration | `15m` | no | How often each monitored subscription's inventory is read through Azure Resource Graph, between `5m` and `24h`. At most 4 subscriptions are read at once; the subscriptions due longest go first. |
 | `clouds.maxResources` | int | `50000` | no | The most resources one run keeps of a subscription, 1,000 to 200,000. A run that reaches it stops, marks the subscription *Partly collected* and marks nothing deleted. |
-| `clouds.inventoryRetention` | duration | `2160h` (90 days) | no | Keeps inventory runs, deleted resources and subscriptions the identity no longer lists. At least `24h`. |
+| `clouds.inventoryRetention` | duration | `2160h` (90 days) | no | Keeps inventory runs, deleted resources, risky changes and subscriptions the identity no longer lists. At least `24h`. |
+| `clouds.postureInterval` | duration | `1h` | no | How often each monitored subscription's posture is read: the Olympos rules, Defender for Cloud, Azure Policy and Advisor, between `15m` and `24h`. Settable in *Settings › Clouds*. |
+| `clouds.changesInterval` | duration | `15m` | no | How often the Activity Log and resource changes are read for risky changes, between `5m` and `24h`. Settable in *Settings › Clouds*. |
 
 ### `restoreRunners`
 

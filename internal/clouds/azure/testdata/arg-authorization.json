@@ -1,0 +1,34 @@
+{
+  "totalRecords": 2,
+  "count": 2,
+  "resultTruncated": "false",
+  "data": [
+    {
+      "id": "/subscriptions/8f21a3d4-0000-4c1e-9a02-00000000c04a/providers/Microsoft.Authorization/roleAssignments/a1",
+      "type": "microsoft.authorization/roleassignments",
+      "props": {
+        "principalType": "ServicePrincipal",
+        "principalId": "9a9a9a9a-0000-4000-8000-000000000001",
+        "roleDefinitionId": "/subscriptions/8f21a3d4-0000-4c1e-9a02-00000000c04a/providers/Microsoft.Authorization/roleDefinitions/b24988ac-6180-42a0-ab88-20f7382dd24c",
+        "scope": "/subscriptions/8f21a3d4-0000-4c1e-9a02-00000000c04a"
+      }
+    },
+    {
+      "id": "/subscriptions/8f21a3d4-0000-4c1e-9a02-00000000c04a/providers/Microsoft.Authorization/roleDefinitions/c0c0c0c0-0000-4000-8000-000000000002",
+      "type": "microsoft.authorization/roledefinitions",
+      "props": {
+        "roleName": "Shop operators",
+        "permissions": [
+          {
+            "actions": [
+              "*"
+            ],
+            "notActions": [],
+            "dataActions": [],
+            "notDataActions": []
+          }
+        ]
+      }
+    }
+  ]
+}
