@@ -1252,7 +1252,7 @@ The design and its six mockups are in `docs/design/clouds-azure.md` ([#204](http
 ### 22.2 The connection (C1)
 - One Azure connection per install, to one tenant (`cloud_connections`, §8). An admin chooses one identity:
   - **Managed identity**, user-assigned, by its client ID. A system-assigned identity is not offered, and a client ID equal to one of the server's own (`keyVault.managedIdentityClientID` or `AZURE_CLIENT_ID`, the identity of Key Vault, Blob and Graph, or `entra.clientID`, the sign-in app) is refused (422), for every identity type: Clouds never uses the server's identity.
-  - **Service principal with a certificate**: tenant ID, client ID and a PEM holding the certificate and its private key (unencrypted PKCS #8, PKCS #1 or SEC 1). The PEM is write-only, sealed with the envelope (AAD `cloud_connections:<id>:certificate`) and never returned; the API shows its thumbprint and expiry.
+  - **Service principal with a certificate**: tenant ID, client ID and a PEM holding the certificate and its unencrypted RSA private key (PKCS #8 or PKCS #1; Entra signs client assertions with RSA only). The PEM is write-only, sealed with the envelope (AAD `cloud_connections:<id>:certificate`) and never returned; the API shows its thumbprint and expiry.
   - **Workload identity federation**: tenant ID, client ID and the path of the projected service account token (default `/var/run/secrets/azure/tokens/azure-identity-token`), read at each token request.
   - **No client secret** path exists in the UI, the API or the configuration.
 - Tokens are asked for one scope only, `https://management.azure.com/.default`. The connection stores the identity's object ID from the token's `oid` claim (no Graph call); it is shown, and used by the self-check.

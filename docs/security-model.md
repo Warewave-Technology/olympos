@@ -1393,7 +1393,7 @@ anything else.
   offered: on a host that runs the server it is the server's own.
 - **Not the server's:** a client ID equal to `keyVault.managedIdentityClientID`, to `AZURE_CLIENT_ID` in the
   server's environment, or to `entra.clientID` (the sign-in app) is refused with 422 for every kind.
-- **The certificate:** the PEM (certificate and an unencrypted private key) is write-only. It is sealed with
+- **The certificate:** the PEM (the certificate and its unencrypted RSA private key; Entra accepts only RSA) is write-only. It is sealed with
   the envelope like the internal CA key (AAD `cloud_connections:<id>:certificate`), opened in memory to build
   the credential, and never returned, logged or written to the activity log; the API shows its SHA-1
   thumbprint (as Entra shows it) and its expiry. Replacing it needs the whole PEM again.

@@ -3801,7 +3801,7 @@ components:
         tenant_id: {type: string, format: uuid}
         kind: {type: string, enum: [managed_identity, certificate, workload_identity]}
         client_id: {type: string, format: uuid}
-        certificate_pem: {type: string, writeOnly: true, maxLength: 65536, description: "Certificate only: the certificate and its unencrypted private key. Required on the first save of this kind; omitted, the sealed one stays."}
+        certificate_pem: {type: string, writeOnly: true, maxLength: 65536, description: "Certificate only: the certificate and its unencrypted RSA private key. Required on the first save of this kind; omitted, the sealed one stays."}
         token_file: {type: string, maxLength: 512, description: "Workload identity federation only: an absolute path under /var/run/secrets/, default /var/run/secrets/azure/tokens/azure-identity-token"}
     CloudSettings:
       type: object
