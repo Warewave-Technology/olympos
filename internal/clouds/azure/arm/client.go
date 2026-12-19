@@ -126,6 +126,16 @@ func (c *Client) Post(ctx context.Context, path string, query url.Values, body, 
 	return c.do(ctx, http.MethodPost, "https://"+Host+path+"?"+query.Encode(), b, out)
 }
 
+// PostNext sends body again to a nextLink (Cost Management pages a query
+// that way). The link goes through the same check as every request.
+func (c *Client) PostNext(ctx context.Context, nextLink string, body, out any) error {
+	b, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	return c.do(ctx, http.MethodPost, nextLink, b, out)
+}
+
 // page is ARM's list shape.
 type page struct {
 	Value    []json.RawMessage `json:"value"`

@@ -1,6 +1,7 @@
 // Clouds (docs/design/clouds-overview.html, SPEC §22.7, C1): the provider tabs, the write-access banner, the KPIs and
 // the Azure subscriptions the user reads. Everything comes from what the collector stored; this page asks Azure
-// nothing. C2 adds posture: secure score, open findings H/M/L and exposed resources; cost comes with C3.
+// nothing. C2 adds posture: secure score, open findings H/M/L and exposed resources; C3 the month's cost, forecast and
+// budget.
 import { useMemo } from 'react';
 import { Link, useNavigate } from '@tanstack/react-router';
 import type { CloudSubscriptionList, CloudSubscriptionRow } from '../../api/types';
@@ -9,10 +10,17 @@ import { ago, plural } from '../../lib/format';
 import { CLOUD_ATTENTION, CLOUD_POSTURE_FILTERS, cloudsRoute } from '../../router';
 import {
   ATTENTION_LABEL,
+  BudgetMeter,
+  budgetPct,
   CloudAttentionBadges,
   CloudEnvBadge,
   CLOUDS_REFRESH_KEYS,
+  CostChange,
+  costMoney,
+  costShortReason,
+  dayLabel,
   defenderRead,
+  monthName,
   noScoreReason,
   ProviderTabs,
   RolesCell,
@@ -76,8 +84,16 @@ export function CloudsOverviewPage() {
         : undefined,
     [filtered, search.env, search.attention, search.posture],
   );
-  // the oldest posture run of the listed subscriptions, like inventory_at
+  // the oldest posture run of the listed subscriptions, like inventory_at; and the oldest last day of cost data
   const postureAt = useMemo(() => (items ?? []).map((s) => s.posture_at).filter((x): x is string => !!x).sort()[0], [items]);
+  const costUpTo = useMemo(() => (items ?? []).map((s) => s.cost?.up_to).filter((x): x is string => !!x).sort()[0], [items]);
+  /** The subscription's cost when it has data, else undefined. */
+  const costOf = (s: CloudSubscriptionRow) => (s.cost && !costShortReason(s.cost) ? s.cost : undefined);
+  const noCost = (s: CloudSubscriptionRow) => (
+    <span className="muted" title={`No cost: ${costShortReason(s.cost)}`}>
+      —
+    </span>
+  );
 
   const columns: Column<CloudSubscriptionRow>[] = [
     {
@@ -133,6 +149,57 @@ export function CloudsOverviewPage() {
       cell: (s) => (s.posture_at ? <SeverityCounts f={s.findings} /> : <span className="muted">—</span>),
     },
     { id: 'exposed', header: 'Exposed', align: 'num', className: 'mono', defaultDir: 'desc', sortValue: (s) => s.exposed, cell: (s) => (s.posture_at ? s.exposed : '—') },
+    {
+      id: 'cost',
+      header: 'Cost MTD',
+      headerText: 'Cost this month to date, against the same days last month',
+      align: 'num',
+      className: 'mono',
+      defaultDir: 'desc',
+      sortValue: (s) => costOf(s)?.mtd ?? null,
+      cell: (s) => {
+        const c = costOf(s);
+        if (!c) return noCost(s);
+        return (
+          <>
+            {costMoney(c.mtd, c.currency)}
+            <div className="small">
+              <CostChange now={c.mtd} last={c.last_month_same_days} arrow={false} />
+            </div>
+          </>
+        );
+      },
+    },
+    {
+      id: 'forecast',
+      header: 'Forecast',
+      headerText: 'Forecast for the month',
+      align: 'num',
+      className: 'mono',
+      defaultDir: 'desc',
+      sortValue: (s) => costOf(s)?.forecast ?? null,
+      cell: (s) => {
+        const c = costOf(s);
+        if (!c) return noCost(s);
+        return c.forecast !== undefined ? costMoney(c.forecast, c.currency) : <span className="muted">—</span>;
+      },
+    },
+    {
+      id: 'budget',
+      header: 'Budget',
+      headerText: 'Forecast as a part of the budget',
+      defaultDir: 'desc',
+      sortValue: (s) => {
+        const c = costOf(s);
+        return c ? (budgetPct(c.forecast ?? c.mtd, c.budget?.amount) ?? null) : null;
+      },
+      cell: (s) => {
+        const c = costOf(s);
+        if (!c) return noCost(s);
+        const pct = budgetPct(c.forecast ?? c.mtd, c.budget?.amount);
+        return <BudgetMeter pct={pct} label={c.budget ? `Forecast ${pct} % of the ${c.budget.source === 'azure' ? 'Azure' : 'Olympos'} budget (${costMoney(c.budget.amount, c.currency)})` : undefined} />;
+      },
+    },
     { id: 'resources', header: 'Resources', align: 'num', className: 'mono', defaultDir: 'desc', sortValue: (s) => s.resources, cell: (s) => s.resources.toLocaleString('en-US') },
     {
       id: 'roles',
@@ -167,6 +234,7 @@ export function CloudsOverviewPage() {
               <span className="muted small">
                 Inventory {ago(d.inventory_at, now)}
                 {postureAt && <> · security {ago(postureAt, now)}</>}
+                {costUpTo && <> · cost data up to {dayLabel(costUpTo)}</>}
               </span>
             )}
             {admin && (
@@ -208,7 +276,7 @@ export function CloudsOverviewPage() {
             </section>
           ) : (
             <>
-              <Kpis d={d!} />
+              <Kpis d={d!} month={monthName(costUpTo)} />
               <section className="card">
                 <div className="dt-bar">
                   <UrlFilterInput value={search.q ?? ''} onChange={(v) => set({ q: v || undefined, page: undefined })} placeholder="Filter subscriptions by name or ID" label="Filter subscriptions" width={280} />
@@ -257,7 +325,8 @@ export function CloudsOverviewPage() {
               <p className="muted small">
                 AKS: in Olympos / not in Olympos. Findings: high · medium · low, open and not accepted, from Olympos&rsquo;s own rules on every subscription plus Defender for Cloud, Azure Policy and Azure Advisor where the
                 identity can read them. Exposed: resources with an open exposure finding. Roles: Reader, Security Reader and Cost Management Reader of Olympos&rsquo;s identity. Environment comes from the subscription tag{' '}
-                <span className="mono">env</span>; no tag is treated as production. The inventory is read every 15 minutes and the posture every hour by default.
+                <span className="mono">env</span>; no tag is treated as production. Cost MTD: this month to the last day with data, against the same days last month; Budget: the
+                forecast against the Azure budget, else the Olympos budget. The inventory is read every 15 minutes, the posture every hour and the cost every 6 hours by default.
               </p>
             </>
           )}
@@ -267,11 +336,13 @@ export function CloudsOverviewPage() {
   );
 }
 
-function Kpis({ d }: { d: CloudSubscriptionList }) {
+function Kpis({ d, month }: { d: CloudSubscriptionList; month: string }) {
   const k = d.kpis;
+  const c = k.cost;
   const aks = d.items.reduce((n, s) => n + s.aks_in_olympos + s.aks_not_in_olympos, 0);
+  const over = d.items.filter((s) => s.attention.includes('forecast_over_budget')).length;
   return (
-    <section className="stats" aria-label="Azure totals">
+    <section className={c ? 'stats seven' : 'stats'} aria-label="Azure totals">
       <div className="card stat">
         <div className="k">Subscriptions</div>
         <div className="v">{k.subscriptions.toLocaleString('en-US')}</div>
@@ -297,6 +368,32 @@ function Kpis({ d }: { d: CloudSubscriptionList }) {
         <div className={`v${k.high_findings ? ' crit' : ''}`}>{k.high_findings.toLocaleString('en-US')}</div>
         <div className="d">open, not accepted</div>
       </div>
+      {c && (
+        <>
+          <div className="card stat">
+            <div className="k">Cost this month</div>
+            <div className="v">{costMoney(c.mtd, c.currency)}</div>
+            <div className="d">
+              <CostChange now={c.mtd} last={c.last_month_same_days} /> vs same days last month
+            </div>
+          </div>
+          <div className="card stat">
+            <div className="k">Forecast{month ? ` · ${month}` : ''}</div>
+            <div className={`v${c.budget > 0 && c.forecast > c.budget ? ' crit' : ''}`}>{costMoney(c.forecast, c.currency)}</div>
+            <div className="d">
+              {c.budget > 0 ? `budget ${costMoney(c.budget, c.currency)}` : 'no budget'}
+              {over > 0 && (
+                <>
+                  {' · '}
+                  <Link to="/clouds" search={{ attention: 'forecast_over_budget' }}>
+                    {over} over
+                  </Link>
+                </>
+              )}
+            </div>
+          </div>
+        </>
+      )}
     </section>
   );
 }

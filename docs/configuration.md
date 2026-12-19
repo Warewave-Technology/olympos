@@ -524,6 +524,7 @@ changed again.
 | `clouds.maxResources` | int | `50000` | no | The most resources one run keeps of a subscription, 1,000 to 200,000. A run that reaches it stops, marks the subscription *Partly collected* and marks nothing deleted. |
 | `clouds.inventoryRetention` | duration | `2160h` (90 days) | no | Keeps inventory runs, deleted resources, risky changes and subscriptions the identity no longer lists. At least `24h`. |
 | `clouds.postureInterval` | duration | `1h` | no | How often each monitored subscription's posture is read: the Olympos rules, Defender for Cloud, Azure Policy and Advisor, between `15m` and `24h`. Settable in *Settings › Clouds*. |
+| `clouds.costInterval` | duration | `6h` | no | How often each monitored subscription's cost, forecast and budgets are read from Cost Management, between `1h` and `24h`. Settable in *Settings › Clouds*. |
 | `clouds.changesInterval` | duration | `15m` | no | How often the Activity Log and resource changes are read for risky changes, between `5m` and `24h`. Settable in *Settings › Clouds*. |
 
 ### `restoreRunners`

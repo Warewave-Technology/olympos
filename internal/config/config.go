@@ -548,6 +548,9 @@ type Clouds struct {
 	// ChangesInterval: how often the Activity Log and resource changes
 	// are read for risky changes (default 15m, 5m to 24h).
 	ChangesInterval time.Duration `yaml:"changesInterval"`
+	// CostInterval: how often each monitored subscription's cost, forecast
+	// and budgets are read (default 6h, 1h to 24h).
+	CostInterval time.Duration `yaml:"costInterval"`
 }
 
 func (c *Clouds) defaults() {
@@ -565,6 +568,9 @@ func (c *Clouds) defaults() {
 	}
 	if c.ChangesInterval == 0 {
 		c.ChangesInterval = 15 * time.Minute
+	}
+	if c.CostInterval == 0 {
+		c.CostInterval = 6 * time.Hour
 	}
 }
 
@@ -584,6 +590,9 @@ func (c *Clouds) validate() []string {
 	}
 	if c.ChangesInterval < 5*time.Minute || c.ChangesInterval > 24*time.Hour {
 		errs = append(errs, "clouds.changesInterval must be between 5m and 24h")
+	}
+	if c.CostInterval < time.Hour || c.CostInterval > 24*time.Hour {
+		errs = append(errs, "clouds.costInterval must be between 1h and 24h")
 	}
 	return errs
 }

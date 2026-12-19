@@ -41,6 +41,11 @@ func (a *API) Routes(r chi.Router) {
 		r.Put("/azure/subscriptions/{subscriptionId}/findings/{findingId}/acceptance", a.acceptFinding)
 		r.Delete("/azure/subscriptions/{subscriptionId}/findings/{findingId}/acceptance", a.unacceptFinding)
 		r.Get("/azure/subscriptions/{subscriptionId}/changes", a.listChanges)
+		r.Get("/azure/subscriptions/{subscriptionId}/cost", a.getCost)
+		r.Put("/azure/subscriptions/{subscriptionId}/budget", a.putBudget)
+		r.Delete("/azure/subscriptions/{subscriptionId}/budget", a.deleteBudget)
+		r.Get("/azure/subscriptions/{subscriptionId}/cost-alerts", a.getCostRules)
+		r.Put("/azure/subscriptions/{subscriptionId}/cost-alerts", a.putCostRules)
 		r.Get("/azure/connection", a.getConnection)
 		r.Put("/azure/connection", a.putConnection)
 		r.Delete("/azure/connection", a.deleteConnection)
@@ -240,6 +245,9 @@ func (a *API) putConnection(w http.ResponseWriter, r *http.Request) {
 	err = store.Tx(ctx, a.DB, func(tx pgx.Tx) error {
 		// Another tenant or identity: what the old one read goes.
 		if old.ID != uuid.Nil && (old.TenantID != in.TenantID || old.ClientID != in.ClientID || old.Kind != in.Kind) {
+			if _, err := tx.Exec(ctx, `DELETE FROM metrics_daily WHERE cluster_id IS NULL AND metric IN ($1, $2)`, MetricCostActual, MetricCostAmortized); err != nil {
+				return err
+			}
 			if _, err := tx.Exec(ctx, `DELETE FROM cloud_subscriptions WHERE connection_id = $1`, connID); err != nil {
 				return err
 			}
@@ -347,6 +355,10 @@ func (a *API) deleteConnection(w http.ResponseWriter, r *http.Request) {
 		if _, err := tx.Exec(ctx, `DELETE FROM cloud_connections WHERE id = $1`, c.ID); err != nil {
 			return err
 		}
+		// The cost rows of metrics_daily (SPEC §22.2).
+		if _, err := tx.Exec(ctx, `DELETE FROM metrics_daily WHERE cluster_id IS NULL AND metric IN ($1, $2)`, MetricCostActual, MetricCostAmortized); err != nil {
+			return err
+		}
 		return httpx.Record(r, tx, "cloud.connection.removed", "cloud_connection", c.ID.String(), nil,
 			map[string]any{"tenant_id": c.TenantID, "client_id": c.ClientID, "kind": c.Kind})
 	})
@@ -400,9 +412,14 @@ func (a *API) patchSubscription(w http.ResponseWriter, r *http.Request) {
 		if !*in.Monitored {
 			for _, q := range []string{`DELETE FROM cloud_resources WHERE subscription_id = $1`, `DELETE FROM cloud_inventory_runs WHERE subscription_id = $1`,
 				`DELETE FROM cloud_findings WHERE subscription_id = $1`, `DELETE FROM cloud_changes WHERE subscription_id = $1`,
+				`DELETE FROM cloud_resource_costs WHERE subscription_id = $1`,
+				`DELETE FROM metrics_daily WHERE cluster_id IS NULL AND metric IN ('cloud.cost.actual', 'cloud.cost.amortized')
+				   AND dims->>'subscription' = (SELECT subscription_id FROM cloud_subscriptions WHERE id = $1)`,
 				`UPDATE cloud_subscriptions SET last_inventory_at = NULL, last_inventory_status = '', last_inventory_error = '', failures = 0,
 				  secure_score = NULL, secure_score_max = NULL, defender_plans = NULL, posture_at = NULL, posture_status = '', posture_error = '',
-				  posture_sources = '{}', posture_failures = 0, changes_until = NULL, changes_at = NULL, changes_status = '', changes_error = ''
+				  posture_sources = '{}', posture_failures = 0, changes_until = NULL, changes_at = NULL, changes_status = '', changes_error = '',
+				  cost_at = NULL, cost_status = '', cost_error = '', cost_failures = 0, cost_currency = '', cost_up_to = NULL,
+				  cost_backfilled = false, forecast = NULL, azure_budget = NULL
 				  WHERE id = $1`} {
 				if _, err := tx.Exec(ctx, q, id); err != nil {
 					return err
@@ -444,11 +461,13 @@ type SettingsView struct {
 	MaxResources             int `json:"max_resources"`
 	PostureIntervalMinutes   int `json:"posture_interval_minutes"`
 	ChangesIntervalMinutes   int `json:"changes_interval_minutes"`
+	CostIntervalMinutes      int `json:"cost_interval_minutes"`
 }
 
 func settingsView(s Collection) SettingsView {
 	return SettingsView{InventoryIntervalMinutes: int(s.InventoryInterval / time.Minute), MaxResources: s.MaxResources,
-		PostureIntervalMinutes: int(s.PostureInterval / time.Minute), ChangesIntervalMinutes: int(s.ChangesInterval / time.Minute)}
+		PostureIntervalMinutes: int(s.PostureInterval / time.Minute), ChangesIntervalMinutes: int(s.ChangesInterval / time.Minute),
+		CostIntervalMinutes: int(s.CostInterval / time.Minute)}
 }
 
 // settingsInput is PUT /clouds/settings: the posture and changes
@@ -458,6 +477,7 @@ type settingsInput struct {
 	MaxResources             int  `json:"max_resources"`
 	PostureIntervalMinutes   *int `json:"posture_interval_minutes"`
 	ChangesIntervalMinutes   *int `json:"changes_interval_minutes"`
+	CostIntervalMinutes      *int `json:"cost_interval_minutes"`
 }
 
 func (a *API) getSettings(w http.ResponseWriter, r *http.Request) {
@@ -490,6 +510,9 @@ func (a *API) putSettings(w http.ResponseWriter, r *http.Request) {
 	if _, ok := minutes(in.ChangesIntervalMinutes, MinChangesInterval, MaxInventoryInterval); in.ChangesIntervalMinutes != nil && !ok {
 		f["changes_interval_minutes"] = "From 5 to 1440 minutes."
 	}
+	if _, ok := minutes(in.CostIntervalMinutes, MinCostInterval, MaxInventoryInterval); in.CostIntervalMinutes != nil && !ok {
+		f["cost_interval_minutes"] = "From 60 to 1440 minutes."
+	}
 	if len(f) > 0 {
 		httpx.FieldErrors(w, "Invalid collection settings.", f)
 		return
@@ -505,9 +528,13 @@ func (a *API) putSettings(w http.ResponseWriter, r *http.Request) {
 	if in.ChangesIntervalMinutes != nil {
 		after.ChangesIntervalMinutes = *in.ChangesIntervalMinutes
 	}
+	if in.CostIntervalMinutes != nil {
+		after.CostIntervalMinutes = *in.CostIntervalMinutes
+	}
 	err := store.Tx(ctx, a.DB, func(tx pgx.Tx) error {
 		val, _ := json.Marshal(collectionJSON{InventoryIntervalMinutes: &after.InventoryIntervalMinutes, MaxResources: &after.MaxResources,
-			PostureIntervalMinutes: &after.PostureIntervalMinutes, ChangesIntervalMinutes: &after.ChangesIntervalMinutes})
+			PostureIntervalMinutes: &after.PostureIntervalMinutes, ChangesIntervalMinutes: &after.ChangesIntervalMinutes,
+			CostIntervalMinutes: &after.CostIntervalMinutes})
 		if _, err := tx.Exec(ctx, `INSERT INTO settings (key, value) VALUES ($1, $2)
 			ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, CollectionSettingsKey, val); err != nil {
 			return err

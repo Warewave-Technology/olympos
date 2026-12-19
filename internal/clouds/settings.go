@@ -31,6 +31,9 @@ const (
 	// Risky changes (C2): the Activity Log and resource changes.
 	MinChangesInterval     = 5 * time.Minute
 	DefaultChangesInterval = 15 * time.Minute
+	// Cost (C3): Cost Management query, forecast and budgets.
+	MinCostInterval     = time.Hour
+	DefaultCostInterval = 6 * time.Hour
 )
 
 // Collection is what the collector uses.
@@ -39,6 +42,7 @@ type Collection struct {
 	MaxResources      int
 	PostureInterval   time.Duration
 	ChangesInterval   time.Duration
+	CostInterval      time.Duration
 }
 
 type collectionJSON struct {
@@ -46,6 +50,7 @@ type collectionJSON struct {
 	MaxResources             *int `json:"max_resources,omitempty"`
 	PostureIntervalMinutes   *int `json:"posture_interval_minutes,omitempty"`
 	ChangesIntervalMinutes   *int `json:"changes_interval_minutes,omitempty"`
+	CostIntervalMinutes      *int `json:"cost_interval_minutes,omitempty"`
 }
 
 // minutes reads an interval in minutes within lo..hi.
@@ -84,6 +89,9 @@ func (s *Settings) Get(ctx context.Context) Collection {
 	if d.ChangesInterval == 0 {
 		d.ChangesInterval = DefaultChangesInterval
 	}
+	if d.CostInterval == 0 {
+		d.CostInterval = DefaultCostInterval
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if time.Since(s.at) < 10*time.Second {
@@ -110,6 +118,9 @@ func (s *Settings) Get(ctx context.Context) Collection {
 		}
 		if iv, ok := minutes(j.ChangesIntervalMinutes, MinChangesInterval, MaxInventoryInterval); ok {
 			v.ChangesInterval = iv
+		}
+		if iv, ok := minutes(j.CostIntervalMinutes, MinCostInterval, MaxInventoryInterval); ok {
+			v.CostInterval = iv
 		}
 	}
 	s.at, s.val = time.Now(), v

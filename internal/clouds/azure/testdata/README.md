@@ -23,6 +23,10 @@ file with a real capture when it differs, after removing anything that names a r
 | `arg-resourcechanges.json` | Resource Graph `resourcechanges`: changes that opened public access |
 | `pricings.json` | `GET /subscriptions/<sub>/providers/Microsoft.Security/pricings` (Defender plans) |
 | `activity-log-1.json`, `activity-log-2.json` | `GET /subscriptions/<sub>/providers/Microsoft.Insights/eventtypes/management/values`, two pages (`nextLink`) |
+| `cost-daily-1.json`, `cost-daily-2.json` | `POST /subscriptions/<sub>/providers/Microsoft.CostManagement/query` (C3), daily by service and resource group, two pages (`nextLink`) |
+| `cost-resources.json` | The same, the month by resource |
+| `cost-forecast.json` | `POST /subscriptions/<sub>/providers/Microsoft.CostManagement/forecast` |
+| `budgets.json` | `GET /subscriptions/<sub>/providers/Microsoft.Consumption/budgets`; its notifications carry a canary address that must never be kept |
 
 The AKS cluster in `arg-inventory-1.json` carries canary properties (`servicePrincipalProfile`,
 `identityProfile`, `windowsProfile`, `linuxProfile`, `addonProfiles`) that the positive list must never keep.
