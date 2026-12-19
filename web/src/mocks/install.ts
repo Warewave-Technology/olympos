@@ -24,10 +24,12 @@ export function installMocks(mode: string) {
       localStorage.setItem('olympos.mock.signedOut', '1');
       return new Response(null, { status: 204 });
     }
-    if (!url.pathname.startsWith('/api/v1/')) return realFetch(input, init);
-    const path = url.pathname.slice('/api/v1'.length);
+    // The display API (/display/api/v1) is answered by the handlers under /display.
+    const display = url.pathname.startsWith('/display/api/v1/');
+    if (!display && !url.pathname.startsWith('/api/v1/')) return realFetch(input, init);
+    const path = display ? '/display' + url.pathname.slice('/display/api/v1'.length) : url.pathname.slice('/api/v1'.length);
     if (!full && !UNIMPLEMENTED.some((p) => path.startsWith(p))) return realFetch(input, init);
-    if (full && localStorage.getItem('olympos.mock.signedOut') === '1') {
+    if (full && !display && localStorage.getItem('olympos.mock.signedOut') === '1') {
       return json(401, { error: 'not signed in' });
     }
 
@@ -42,7 +44,7 @@ export function installMocks(mode: string) {
         return json(400, { error: 'invalid JSON' });
       }
     }
-    if (method !== 'GET') {
+    if (method !== 'GET' && !display) {
       const h = new Headers(init?.headers);
       if (!h.get('X-CSRF-Token') && full) return json(403, { error: 'missing or invalid CSRF token' });
     }

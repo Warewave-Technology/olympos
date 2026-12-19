@@ -2880,3 +2880,50 @@ export interface FiringList {
   unavailable: { cluster_id: string; cluster_name: string; reason: string }[];
   sources_failed?: string[];
 }
+
+/** A display's playlist item (SPEC §23.8): the dashboard, its cluster (none for the war room), variables and range, fixed when saved. */
+export interface MetricsPlaylistItem {
+  dashboard: string;
+  cluster?: string | null;
+  variables?: Record<string, string[]>;
+  range?: '1h' | '3h' | '6h' | '12h' | '24h' | '7d';
+}
+export interface MetricsDisplayInput {
+  name: string;
+  playlist: MetricsPlaylistItem[];
+  rotation_seconds: number;
+  /** A cluster label selector, as a grant's: all, env=prod. */
+  scope: string;
+  ip_allowlist: string[];
+}
+export type MetricsDisplayStatus = 'not_paired' | 'pairing' | 'online' | 'offline' | 'expired' | 'revoked';
+/** A display as Monitoring › Displays lists it. Never a token. */
+export interface MetricsDisplay extends MetricsDisplayInput {
+  id: string;
+  created_by: string;
+  owner_id: string;
+  owner_name: string;
+  can_manage: boolean;
+  status: MetricsDisplayStatus;
+  paired_at: string | null;
+  paired_by: string | null;
+  paired_by_name: string | null;
+  token_expires_at: string | null;
+  last_seen_at: string | null;
+  last_seen_ip: string | null;
+  offline_since: string | null;
+  revoked_at: string | null;
+  revoked_reason: 'operator' | 'admin' | 'owner_access' | null;
+  cluster_names: Record<string, string>;
+  created_at: string;
+  updated_at: string;
+}
+/** What a paired screen reads about itself (GET /display/api/v1/me). */
+export interface MetricsDisplayMe {
+  id: string;
+  name: string;
+  rotation_seconds: number;
+  expires_at: string;
+  playlist: (MetricsPlaylistItem & { cluster_name?: string })[];
+  dashboards: Record<string, MetricsDashboard>;
+}

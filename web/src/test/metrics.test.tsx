@@ -17,7 +17,7 @@ describe('Monitoring › Metrics', () => {
   it('is the first tab, with its own header, the dashboards, the alerts firing in Prometheus and Prometheus per cluster', async () => {
     await renderApp('/monitoring');
     const tabs = await screen.findByRole('navigation', { name: 'Monitoring sections' }, T);
-    expect(within(tabs).getAllByRole('link').map((l) => l.textContent)).toEqual(['Metrics', 'Synthetic']);
+    expect(within(tabs).getAllByRole('link').map((l) => l.textContent)).toEqual(['Metrics', 'Synthetic', 'Displays']);
     expect(within(tabs).getByRole('link', { name: 'Metrics' }).getAttribute('aria-current')).toBe('page');
     expect(screen.getByText(/Ready dashboards on each cluster’s own Prometheus/)).toBeTruthy();
     expect(await screen.findByRole('link', { name: 'Cluster' }, T)).toBeTruthy();

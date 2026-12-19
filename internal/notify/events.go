@@ -134,6 +134,13 @@ const (
 	QueueCollectionFailed         = "queue.collection_failed"
 	QueueCollectionFailedResolved = "queue.collection_failed_resolved"
 
+	// Metrics displays (SPEC §23.8): routed like grant.changed on upgrade
+	// (migration 00063).
+	DisplayPaired  = "display.paired"
+	DisplayRevoked = "display.revoked"
+	DisplayRenewed = "display.renewed"
+	DisplayOffline = "display.offline"
+
 	// ReportDelivery is not in the catalog and never routed: it is the work
 	// of delivering one report run to one channel, done by a Handler.
 	ReportDelivery = "report.delivery"
@@ -156,7 +163,7 @@ var Catalog = []string{
 	QueueConsumerLag, QueueConsumerLagResolved, QueueConsumerStuck, QueueConsumerStuckResolved, QueueStreamLimit, QueueStreamLimitResolved,
 	QueueSlowConsumer, QueueSlowConsumerResolved, QueueServerDown, QueueServerDownResolved, QueueRouteDown, QueueRouteDownResolved,
 	QueueReplicaBehind, QueueReplicaBehindResolved, QueueStorageHigh, QueueStorageHighResolved, QueueCollectionFailed,
-	QueueCollectionFailedResolved,
+	QueueCollectionFailedResolved, DisplayPaired, DisplayRevoked, DisplayRenewed, DisplayOffline,
 }
 
 // Event is what modules emit. Payload MUST NOT contain secret values or

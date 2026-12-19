@@ -26,6 +26,7 @@ import { MonitoringPage } from './pages/monitoring/MonitoringPage';
 import { DashboardPage as MetricsDashboardPage } from './pages/monitoring/metrics/DashboardPage';
 import { ExplorePage } from './pages/monitoring/metrics/ExplorePage';
 import { WarRoomPage } from './pages/warroom/WarRoomPage';
+import { DisplayPage } from './pages/display/DisplayPage';
 import { ScenarioEditorPage } from './pages/monitoring/ScenarioEditor';
 import { ReportsPage } from './pages/reports/ReportsPage';
 import { ReportEditorPage } from './pages/reports/ReportEditor';
@@ -73,6 +74,8 @@ const appRoute = createRoute({ getParentRoute: () => rootRoute, id: 'app', compo
 
 /** The war room (v0.11, SPEC §23.7): full screen, without the navigation; a signed-in user's session and scope. */
 export const warRoomRoute = createRoute({ getParentRoute: () => rootRoute, path: '/war-room', component: WarRoomPage });
+/** A paired screen (SPEC §23.8): no session, no shell; its own token in a cookie the page never sees. */
+export const displayRoute = createRoute({ getParentRoute: () => rootRoute, path: '/display', component: DisplayPage });
 
 export const dashboardRoute = createRoute({
   getParentRoute: () => appRoute,
@@ -251,8 +254,9 @@ export const MONITORING_STATUS = ['failing', 'degraded', 'paused'] as const;
 export const monitoringRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/monitoring',
-  // tab: one of MONITORING_TABS (pages/monitoring/tabs.ts); scenario: its detail; run: the run dialog
-  validateSearch: opt((s) => ({ tab: str(s.tab), status: pick(s.status, MONITORING_STATUS), q: str(s.q), scenario: str(s.scenario), run: str(s.run) })),
+  // tab: one of MONITORING_TABS (pages/monitoring/tabs.ts); scenario: its detail; run: the run dialog; display: a
+  // display's editor (Displays tab; "new" for a new one)
+  validateSearch: opt((s) => ({ tab: str(s.tab), status: pick(s.status, MONITORING_STATUS), q: str(s.q), scenario: str(s.scenario), run: str(s.run), display: str(s.display) })),
   component: MonitoringPage,
 });
 
@@ -416,6 +420,7 @@ export const routeTree = rootRoute.addChildren([
   loginRoute,
   setupRoute,
   warRoomRoute,
+  displayRoute,
   appRoute.addChildren([
     dashboardRoute,
     backupsRoute,

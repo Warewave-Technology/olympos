@@ -98,7 +98,7 @@ func (s *Server) Handler() http.Handler {
 	r.Handle("/auth/*", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { httpx.NotFound(w) }))
 
 	r.Route("/api/v1", func(api chi.Router) {
-		api.Use(s.authenticate)
+		api.Use(refuseDisplays, s.authenticate)
 		api.Get("/me", s.handleMe)
 		api.Get("/grants", s.handleListGrants)
 		api.Post("/grants", s.handleCreateGrant)
@@ -116,6 +116,11 @@ func (s *Server) Handler() http.Handler {
 		})
 	})
 	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
+	for _, m := range s.Modules {
+		if rm, ok := m.(RootModule); ok {
+			rm.RootRoutes(r)
+		}
+	}
 	r.Handle("/*", s.spaHandler())
 	return r
 }

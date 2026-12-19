@@ -128,7 +128,8 @@ export interface RequestOptions {
 }
 
 export function buildUrl(path: string, query?: RequestOptions['query']): string {
-  const url = (path.startsWith('/api/') || path.startsWith('/auth/') ? path : API_BASE + path);
+  // The display API (/display/api/v1, SPEC §23.8) lives outside /api/v1.
+  const url = path.startsWith('/api/') || path.startsWith('/auth/') || path.startsWith('/display/') ? path : API_BASE + path;
   if (!query) return url;
   const qs = new URLSearchParams();
   for (const [k, v] of Object.entries(query)) {

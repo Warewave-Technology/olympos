@@ -1704,15 +1704,16 @@ and it can do only what those routes do.
 - **What it can read:** `GET /display/api/v1/me` (its name, playlist and the definitions of its dashboards),
   `GET /display/api/v1/screens/{i}/panels/{p}` (one panel of one playlist item) and
   `GET /display/api/v1/firing`. The dashboard, its variables, the cluster and the range come from the
-  playlist item stored on the server, never from the request, so a display can read nothing its playlist
-  does not name: no Explore, no other dashboard or variable, no Vaults, no settings, no activity log, no
-  user data.
-- **Its scope:** the display's allowed cluster labels, which must lie within its creator's grant when it is
-  saved (`authz.Within`); a cluster outside it is never read, a war room fans out only inside it, and
-  *Firing now* is filtered by it.
+  playlist item stored on the server, never from the request (a query string is refused), so a display can
+  read nothing its playlist does not name: no Explore, no other dashboard or variable, no Vaults, no
+  settings, no activity log, no user data.
+- **Its scope:** the display's allowed clusters, a label selector that must lie within one of its owner's
+  `operator` grants when it is saved (`authz.Within`; the owner is its creator, or whoever paired it last).
+  A cluster outside it is never read, also when its labels change after the display was saved; a war room
+  fans out only inside it, and *Firing now* is filtered by it.
 - **Every request** checks that the token is known, not revoked and not expired, that the client address
   (as `listen.trustedProxyHops` reads it) is in the display's IP allowlist when it has one, and that its
-  creator still holds `operator` on the display's scope. A creator who lost it suspends the display
+  owner still holds `operator` on the display's scope. An owner who lost it suspends the display
   (`display.revoked`, reason `owner_access`) until an admin pairs it again (owner decision 3).
 - **`/api/v1` refuses it:** the session middleware answers **403** to any request that carries a display
   credential (the cookie or an `olyd1_` bearer), before it reads a session, and the display middleware

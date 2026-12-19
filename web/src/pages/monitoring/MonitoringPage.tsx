@@ -1,5 +1,5 @@
 // Monitoring (docs/design/monitoring-overview.html, metrics-home.html): a tab bar driven by MONITORING_TABS (Metrics,
-// Synthetic), each tab with its own header; the scenario detail (?scenario=) and the run dialog (?run=) over either.
+// Synthetic, Displays), each tab with its own header; the scenario detail (?scenario=) and the run dialog (?run=) over either.
 import { Link, useNavigate } from '@tanstack/react-router';
 import { useCan } from '../../auth/me';
 import { monitoringRoute } from '../../router';
