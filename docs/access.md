@@ -54,7 +54,7 @@ Azure subscriptions in [Clouds](clouds.md#who-can-see-what) (v0.10) carry the la
 same way. A grant scoped `env=prod` covers prod subscriptions as well as prod clusters, and one scoped
 `olympos.io/subscription=<id>` covers one subscription and no cluster. A scope of other cluster labels, such
 as `team=payments`, covers no subscription. Accepting a cloud finding needs `security-admin` (or `admin`) on
-the subscription.
+the subscription; its Olympos budget and cost alert rules need `operator`.
 
 Some objects belong to no cluster, so changing them needs a role with scope `all`:
 

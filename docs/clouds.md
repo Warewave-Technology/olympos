@@ -2,8 +2,8 @@
 
 **Clouds** shows your Azure subscriptions in Olympos: what runs in each one, which AKS clusters are not in
 Olympos yet, what is exposed to the internet and how the posture looks, from Olympos's own rules, Defender for
-Cloud, Azure Policy and Advisor, and which risky changes were made. Later milestones of v0.10 add cost and
-reports. The panel is read-only.
+Cloud, Azure Policy and Advisor, which risky changes were made, and what each subscription costs. A later milestone of v0.10
+adds reports. The panel is read-only.
 Olympos never writes to Azure and never reads a key, a secret or a connection string. It uses an Azure
 identity of its own for Clouds, never the server's, and it does not use Microsoft Graph.
 
@@ -18,6 +18,8 @@ identity of its own for Clouds, never the server's, and it does not use Microsof
 - [Security](#security)
 - [Accepting a finding](#accepting-a-finding)
 - [Risky changes](#risky-changes)
+- [Cost](#cost)
+- [Cost alerts](#cost-alerts)
 - [Settings › Clouds](#settings--clouds)
 - [Who can see what](#who-can-see-what)
 - [When something is missing](#when-something-is-missing)
@@ -97,7 +99,7 @@ CLOUDS_OBJECT_ID=$(az ad sp list --display-name olympos-clouds --query "[0].id" 
 
 Clouds needs **Reader** on each subscription it shows: the inventory, the Olympos rules, Azure Policy, Advisor
 and the risky changes need nothing more. **Security Reader** adds Defender for Cloud (its recommendations,
-secure score and plans), and **Cost Management Reader** adds cost, which a later milestone of v0.10 uses. Assign them on each subscription,
+secure score and plans), and **Cost Management Reader** adds cost. Assign them on each subscription,
 or once on a management group that holds the subscriptions. Assign nothing else: Olympos warns when the
 identity can write ([the self-check](#the-write-access-self-check)).
 
@@ -287,15 +289,58 @@ The **Changes** tab lists them with who made them, as Azure records it (an e-mai
 Each new change sends `cloud.risky_change`, which names the resource and the change but never who made it.
 The first run reads the last 24 hours as a baseline and sends nothing.
 
+## Cost
+
+Every 6 hours (`clouds.costInterval`), Olympos reads each monitored subscription's cost from Cost Management:
+the daily cost by service and resource group, actual and amortized, the month's cost by resource, the forecast
+of the rest of the month, and the subscription's Azure budgets. The first read goes back six months. Cost data
+lags Azure by 8 to 24 hours, so Olympos reads up to yesterday and the screens say up to which day; today is
+never shown as actual. The month before is read again until the 5th, for Azure's late corrections. The daily
+cost is kept 25 months.
+
+The **Cost** tab shows:
+
+- this month to date against the same days of the month before, the month's forecast, and how much of the
+  budget is used;
+- a bar chart of the month: actual cost per day, the forecast after the last day with data, the daily budget
+  pace, and a day whose cost spiked;
+- the cost by service, by resource group or by AKS cluster (the cluster and its node resource group), against
+  the same days of the month before; *Amortized* spreads reservations and savings plans over the days they
+  cover;
+- **idle and orphaned** resources (the hygiene rules of [Security](#the-olympos-rules)) with their monthly cost.
+  Olympos only lists them; it never deletes anything.
+
+**Budget:** the subscription's Azure budget (a monthly cost budget on the subscription; with several, the
+smallest), else an **Olympos budget**: an `operator` on the subscription sets a monthly amount in the
+subscription's cost currency on the Cost tab. An Azure budget, when there is one, wins.
+
+Without Cost Management Reader the Cost tab says so, and the other tabs work.
+
+## Cost alerts
+
+An `operator` on the subscription sets its cost alert rules on the Cost tab. Each is checked after every cost
+read, not on a subscription's first one, and sends at most one event a day:
+
+| Rule | Sends | Default |
+|---|---|---|
+| Budget | `cost.budget_threshold` when the month's cost reaches a threshold of the budget, once a month per threshold | 80 % and 100 % |
+| Forecast | `cost.forecast_over_budget` when the month's forecast is above the budget | On |
+| Daily spike | `cost.daily_spike` when a service's cost of the last day is above *k* × its median of the 14 days before **and** at least *n* more | 1.5 × and 100 |
+| New costly resource | `cost.new_costly_resource` when a resource first seen in the last *N* days costs more than *X* a month | 500 a month, 7 days |
+| Idle resource | `cost.idle_resource` when a new idle or orphaned resource costs more than *Y* a month | 50 a month |
+
+Amounts are in the subscription's currency. Route the events to channels in *Settings › Notifications*.
+
 ## Settings › Clouds
 
 - **Subscriptions:** every subscription the identity can read, with a tick for each of Reader, Security
   Reader and Cost Management Reader, and a status. A new subscription is monitored by default. Untick one to
-  stop collecting it: its inventory, history, findings and changes are deleted at once. A subscription the identity can no
+  stop collecting it: its inventory, history, findings, changes and cost are deleted at once. A subscription the identity can no
   longer read is shown as *No longer listed*, and its data is deleted after 90 days.
 - **Collection:** how often the inventory runs (5 minutes to 24 hours, default 15 minutes), the posture (15
-  minutes to 24 hours, default 1 hour) and the risky changes (5 minutes to 24 hours, default 15 minutes), and the
-  most resources one run keeps of a subscription (1,000 to 200,000, default 50,000). The defaults come from
+  minutes to 24 hours, default 1 hour), the risky changes (5 minutes to 24 hours, default 15 minutes) and the cost
+  (1 to 24 hours, default 6 hours), and the most resources one run keeps of a subscription (1,000 to 200,000,
+  default 50,000). The defaults come from
   `clouds.*` in the [server configuration](configuration.md#clouds).
 - **Disconnect** stops every Clouds job and deletes all Clouds data. Type the tenant ID to confirm.
 
@@ -313,7 +358,8 @@ and `env=<its env tag>` (when the tag is set). So:
 - a grant on other cluster labels, such as `team=payments`, covers no subscription.
 
 `viewer` and up read the subscriptions in their scope; a subscription outside it answers *not found*.
-Accepting a finding needs `security-admin` (or `admin`) on the subscription. Connecting Azure, choosing
+Accepting a finding needs `security-admin` (or `admin`) on the subscription; the Olympos budget and the cost
+alert rules need `operator`. Connecting Azure, choosing
 subscriptions and the collection settings need `admin` with scope `all`.
 
 ## When something is missing
@@ -334,6 +380,9 @@ subscriptions and the collection settings need `admin` with scope `all`.
   or Azure refused the read: the Overview says which. Assign Security Reader if it is missing.
 - **A source shows *failed*:** the error is on the subscription's Overview. The source's findings stay as they
   were until a run reads it again. Three failed posture runs in a row send `cloud.collection_failed`.
+- **The Cost tab says Cost Management Reader is missing:** assign it on the subscription; the next cost read
+  (within 6 hours) fills the tab.
+- **The cost of today is missing:** Azure's cost data lags 8 to 24 hours; the tab shows up to yesterday.
 - **No risky changes:** the Activity Log can take a few minutes to show an operation, and only the changes in
   the table above are kept. Changes made before the subscription was first read are not shown, except the
   last 24 hours.

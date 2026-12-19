@@ -31,7 +31,7 @@ func req(t *testing.T, method, rawURL string, body string) *http.Request {
 }
 
 // TestAllowlist is the table of SPEC §22.3 and docs/security-model.md ›
-// Clouds: every call Clouds makes in C1 and C2 is allowed, and everything else is
+// Clouds: every call Clouds makes in C1 to C3 is allowed, and everything else is
 // refused before it is sent.
 func TestAllowlist(t *testing.T) {
 	base := "https://management.azure.com"
@@ -54,6 +54,11 @@ func TestAllowlist(t *testing.T) {
 		{"GET", base + "/subscriptions/" + sub + "/providers/Microsoft.Insights/eventtypes/management/values?api-version=2015-04-01&$filter=" + al, ""},
 		{"GET", base + "/subscriptions/" + sub + "/providers/microsoft.insights/eventTypes/management/values?api-version=2015-04-01&%24filter=" + strings.ReplaceAll(al, " ", "+") + "&%24skiptoken=next1", ""},
 		{"GET", base + "/subscriptions/" + sub + "/providers/Microsoft.Insights/eventtypes/management/values?api-version=2015-04-01&$filter=eventTimestamp+ge+%272026-12-20T10%3A00%3A00.123Z%27+and+eventTimestamp+le+%272026-12-20T10%3A15%3A00Z%27", ""},
+		// C3.
+		{"POST", base + "/subscriptions/" + sub + "/providers/Microsoft.CostManagement/query?api-version=2025-03-01", `{"type":"ActualCost"}`},
+		{"POST", base + "/subscriptions/" + sub + "/providers/Microsoft.CostManagement/query?api-version=2025-03-01&$skiptoken=AQAAAA", `{"type":"ActualCost"}`},
+		{"POST", base + "/subscriptions/" + sub + "/providers/Microsoft.CostManagement/forecast?api-version=2025-03-01", `{"type":"ActualCost"}`},
+		{"GET", base + "/subscriptions/" + sub + "/providers/Microsoft.Consumption/budgets?api-version=2024-08-01", ""},
 	}
 	for _, c := range allowed {
 		if err := Check(req(t, c.method, c.url, c.body), oid); err != nil {
@@ -87,9 +92,19 @@ func TestAllowlist(t *testing.T) {
 		{"accessProfiles GET", "GET", base + "/subscriptions/" + sub + "/resourceGroups/rg/providers/Microsoft.ContainerService/managedClusters/aks/accessProfiles/clusterAdmin?api-version=2020-01-01", ""},
 		{"any other GET", "GET", base + "/subscriptions/" + sub + "/resourceGroups?api-version=2022-12-01", ""},
 		{"a resource GET", "GET", base + "/subscriptions/" + sub + "/resourceGroups/rg/providers/Microsoft.Web/sites/app/config/web?api-version=2023-01-01", ""},
-		{"cost before C3", "POST", base + "/subscriptions/" + sub + "/providers/Microsoft.CostManagement/query?api-version=2023-11-01", "{}"},
-		{"cost forecast before C3", "POST", base + "/subscriptions/" + sub + "/providers/Microsoft.CostManagement/forecast?api-version=2023-11-01", "{}"},
-		{"budgets before C3", "GET", base + "/subscriptions/" + sub + "/providers/Microsoft.Consumption/budgets?api-version=2023-05-01", ""},
+		// C3 rows, refused shapes.
+		{"cost query wrong version", "POST", base + "/subscriptions/" + sub + "/providers/Microsoft.CostManagement/query?api-version=2023-11-01", "{}"},
+		{"cost query GET", "GET", base + "/subscriptions/" + sub + "/providers/Microsoft.CostManagement/query?api-version=2025-03-01", ""},
+		{"cost query empty", "POST", base + "/subscriptions/" + sub + "/providers/Microsoft.CostManagement/query?api-version=2025-03-01", ""},
+		{"cost query at a resource group", "POST", base + "/subscriptions/" + sub + "/resourceGroups/rg/providers/Microsoft.CostManagement/query?api-version=2025-03-01", "{}"},
+		{"cost query at the billing account", "POST", base + "/providers/Microsoft.Billing/billingAccounts/1/providers/Microsoft.CostManagement/query?api-version=2025-03-01", "{}"},
+		{"cost query with a filter", "POST", base + "/subscriptions/" + sub + "/providers/Microsoft.CostManagement/query?api-version=2025-03-01&$filter=x", "{}"},
+		{"forecast with a skiptoken", "POST", base + "/subscriptions/" + sub + "/providers/Microsoft.CostManagement/forecast?api-version=2025-03-01&$skiptoken=a", "{}"},
+		{"exports", "GET", base + "/subscriptions/" + sub + "/providers/Microsoft.CostManagement/exports?api-version=2025-03-01", ""},
+		{"a budget PUT", "PUT", base + "/subscriptions/" + sub + "/providers/Microsoft.Consumption/budgets/b1?api-version=2024-08-01", "{}"},
+		{"one budget", "GET", base + "/subscriptions/" + sub + "/providers/Microsoft.Consumption/budgets/b1?api-version=2024-08-01", ""},
+		{"budgets wrong version", "GET", base + "/subscriptions/" + sub + "/providers/Microsoft.Consumption/budgets?api-version=2023-05-01", ""},
+		{"usage details", "GET", base + "/subscriptions/" + sub + "/providers/Microsoft.Consumption/usageDetails?api-version=2024-08-01", ""},
 		// C2 rows, refused shapes.
 		{"one pricing", "GET", base + "/subscriptions/" + sub + "/providers/Microsoft.Security/pricings/VirtualMachines?api-version=2024-01-01", ""},
 		{"pricings wrong version", "GET", base + "/subscriptions/" + sub + "/providers/Microsoft.Security/pricings?api-version=2023-01-01", ""},
