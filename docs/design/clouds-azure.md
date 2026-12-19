@@ -144,7 +144,7 @@ Recorded in milestone C3 (2026-12-20), Claude Code's choices while building cost
     like every other event.
 
 Recorded in milestone C4 (2026-12-20), Claude Code's choices while building reports, which the owner may overrule
-(`docs/spec-changes.md` row 67):
+(`docs/spec-changes.md` row 68):
 
 28. **The executive summary's Cloud section is a page of its own** after its first page, not a block on it: the
     first page must stay one PDF page. The *Cloud* area row is on the first page with the others.
