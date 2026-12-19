@@ -88,6 +88,10 @@ paths=(
   deploy/bicep/keyvault.bicep
   internal/clouds
   deploy/bicep/clouds-reader.bicep
+  internal/promread
+  internal/displays
+  internal/dashboards/interpolate.go
+  internal/server/display_auth.go
 )
 
 case "${1:-}" in

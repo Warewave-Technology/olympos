@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Metrics, planned for v0.11 ([#287](https://github.com/Warewave-Technology/olympos/issues/287)): the approved design
+  and its six mockups, and the contracts the code will follow: SPEC §23, the agent's one new RBAC rule (`list` and
+  `watch` on `prometheuses`), the Prometheus tunnel and its allowlist, the query guard, displays as a principal of
+  their own, and the planned API ([design](docs/design/metrics-prometheus.md),
+  [security model](docs/security-model.md#metrics-the-prometheus-tunnel-and-display-tokens-v011)). No code yet.
+
 ### Fixed
 - Queues: a cluster whose collections take close to their 90 s timeout no longer shows *late* while one runs
   ([#281](https://github.com/Warewave-Technology/olympos/issues/281), finding 36 of
