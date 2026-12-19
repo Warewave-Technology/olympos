@@ -196,6 +196,10 @@ type Server struct {
 	// Metrics: the reads of each cluster's Prometheus (SPEC §23.4, §23.6).
 	Metrics Metrics `yaml:"metrics"`
 
+	// Clouds: the Azure collector (SPEC §22). Nothing runs until an admin
+	// connects Azure in Settings › Clouds.
+	Clouds Clouds `yaml:"clouds"`
+
 	// RestoreRunners: the restore runners' alert debounce
 	// (docs/design/restore-tests.md).
 	RestoreRunners struct {
@@ -632,6 +636,47 @@ func (m *Metrics) validate() []string {
 	return errs
 }
 
+// Clouds configures the collection of Clouds (SPEC §22.5). An admin's
+// choice in Settings › Clouds (the settings row clouds_collection) is read
+// over these defaults.
+type Clouds struct {
+	// InventoryInterval: how often each monitored subscription's
+	// inventory is read (default 15m, 5m to 24h).
+	InventoryInterval time.Duration `yaml:"inventoryInterval"`
+	// MaxResources bounds the resources one subscription's run keeps
+	// (default 50,000, at most 200,000).
+	MaxResources int `yaml:"maxResources"`
+	// InventoryRetention keeps inventory runs, deleted resources and gone
+	// subscriptions (default 2160h, 90 days; at least 24h).
+	InventoryRetention time.Duration `yaml:"inventoryRetention"`
+}
+
+func (c *Clouds) defaults() {
+	if c.InventoryInterval == 0 {
+		c.InventoryInterval = 15 * time.Minute
+	}
+	if c.MaxResources == 0 {
+		c.MaxResources = 50000
+	}
+	if c.InventoryRetention == 0 {
+		c.InventoryRetention = 90 * 24 * time.Hour
+	}
+}
+
+func (c *Clouds) validate() []string {
+	var errs []string
+	if c.InventoryInterval < 5*time.Minute || c.InventoryInterval > 24*time.Hour {
+		errs = append(errs, "clouds.inventoryInterval must be between 5m and 24h")
+	}
+	if c.MaxResources < 1000 || c.MaxResources > 200000 {
+		errs = append(errs, "clouds.maxResources must be between 1000 and 200000")
+	}
+	if c.InventoryRetention < 24*time.Hour {
+		errs = append(errs, "clouds.inventoryRetention must be at least 24h")
+	}
+	return errs
+}
+
 // Load reads path (may be empty) and applies defaults and env overrides.
 func Load(path string) (*Server, error) {
 	c := &Server{}
@@ -764,6 +809,7 @@ func (c *Server) defaults() {
 	c.Synthetic.defaults()
 	c.Queues.defaults()
 	c.Metrics.defaults()
+	c.Clouds.defaults()
 	if c.RestoreTests.StartWindow == 0 {
 		c.RestoreTests.StartWindow = 2 * time.Hour
 	}
@@ -884,6 +930,7 @@ func (c *Server) Validate() error {
 	errs = append(errs, c.Synthetic.validate()...)
 	errs = append(errs, c.Queues.validate()...)
 	errs = append(errs, c.Metrics.validate()...)
+	errs = append(errs, c.Clouds.validate()...)
 	if c.Auth.Mode == AuthLocal {
 		errs = append(errs, c.Auth.Local.validate()...)
 	}
