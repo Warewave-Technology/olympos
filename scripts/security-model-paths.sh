@@ -90,6 +90,7 @@ paths=(
   deploy/bicep/clouds-reader.bicep
   internal/store/migrations/00054_clouds.sql
   internal/store/migrations/00055_clouds_posture.sql
+  internal/store/migrations/00056_clouds_cost.sql
   internal/promread
   internal/displays
   internal/dashboards/interpolate.go

@@ -2672,7 +2672,7 @@ paths:
       parameters:
         - {name: q, in: query, schema: {type: string, maxLength: 200}, description: Matches subscription names and IDs}
         - {name: env, in: query, schema: {type: string}, description: "The environment's label (Production, Staging, No env, …), case-insensitive"}
-        - {name: attention, in: query, schema: {type: string, enum: [aks_not_in_olympos, missing_role, partly_collected, collection_failed]}}
+        - {name: attention, in: query, schema: {type: string, enum: [aks_not_in_olympos, missing_role, partly_collected, collection_failed, forecast_over_budget]}}
       responses:
         "200": {description: Subscriptions, content: {application/json: {schema: {$ref: "#/components/schemas/CloudSubscriptionList"}}}}
         "422": {description: Invalid filter, content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
@@ -2789,6 +2789,79 @@ paths:
         "200": {description: Changes, content: {application/json: {schema: {$ref: "#/components/schemas/CloudChangePage"}}}}
         "404": {description: "Unknown, not monitored, or outside the caller's scope"}
         "422": {description: Invalid filter or page, content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
+  /clouds/azure/subscriptions/{subscriptionId}/cost:
+    parameters: [{$ref: "#/components/parameters/subscriptionId"}]
+    get:
+      tags: [clouds]
+      summary: >-
+        The Cost tab (C3, SPEC §22.6): this month to the last day with cost data (never today), the same days of the
+        month before, the forecast, the budget (Azure's, else the Olympos budget), the daily chart, a breakdown and the
+        idle and orphaned resources with their monthly cost. Read on the subscription; `can_edit` is operator on it.
+        Served from what the collector stored.
+      parameters:
+        - {name: view, in: query, schema: {type: string, enum: [actual, amortized], default: actual}}
+        - {name: group, in: query, schema: {type: string, enum: [service, resource_group, aks], default: service}}
+      responses:
+        "200": {description: Cost, content: {application/json: {schema: {$ref: "#/components/schemas/CloudCost"}}}}
+        "404": {description: "Unknown, not monitored, or outside the caller's scope"}
+        "422": {description: Invalid view or group, content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
+  /clouds/azure/subscriptions/{subscriptionId}/budget:
+    parameters: [{$ref: "#/components/parameters/subscriptionId"}]
+    put:
+      tags: [clouds]
+      summary: >-
+        Set the Olympos budget of a subscription (monthly), used when it has no Azure budget. Operator on the
+        subscription. The currency must be the subscription's cost currency once known. Activity log `cloud.budget.updated`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount, currency]
+              additionalProperties: false
+              properties:
+                amount: {type: number, exclusiveMinimum: 0, maximum: 1000000000}
+                currency: {type: string, pattern: "^[A-Za-z]{3}$"}
+      responses:
+        "200": {description: Saved, content: {application/json: {schema: {type: object, properties: {amount: {type: number}, currency: {type: string}}}}}}
+        "403": {description: Not operator on the subscription}
+        "404": {description: "Unknown, not monitored, or outside the caller's scope"}
+        "422": {description: Invalid amount or currency, content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
+    delete:
+      tags: [clouds]
+      summary: Remove the Olympos budget. Operator on the subscription. Activity log `cloud.budget.removed`.
+      responses:
+        "204": {description: Removed}
+        "403": {description: Not operator on the subscription}
+        "404": {description: No Olympos budget, or the subscription is outside the caller's scope}
+  /clouds/azure/subscriptions/{subscriptionId}/cost-alerts:
+    parameters: [{$ref: "#/components/parameters/subscriptionId"}]
+    get:
+      tags: [clouds]
+      summary: The cost alert rules of a subscription, over their defaults (C3). Read on the subscription; `can_edit` is operator on it.
+      responses:
+        "200": {description: Rules, content: {application/json: {schema: {$ref: "#/components/schemas/CloudCostRules"}}}}
+        "404": {description: "Unknown, not monitored, or outside the caller's scope"}
+    put:
+      tags: [clouds]
+      summary: >-
+        Change some or all cost alert rules. Operator on the subscription. Each rule sends at most one event a day (a
+        budget threshold once a month), routed in Settings › Notifications. Activity log `cloud.cost_alerts.updated`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [rules]
+              additionalProperties: false
+              properties: {rules: {type: array, maxItems: 5, items: {$ref: "#/components/schemas/CloudCostRule"}}}
+      responses:
+        "200": {description: Saved, content: {application/json: {schema: {$ref: "#/components/schemas/CloudCostRules"}}}}
+        "403": {description: Not operator on the subscription}
+        "404": {description: "Unknown, not monitored, or outside the caller's scope"}
+        "422": {description: "Invalid rule; fields are rules.<rule>", content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
   /clouds/azure/connection:
     get:
       tags: [clouds]
@@ -2836,7 +2909,7 @@ paths:
   /clouds/settings:
     get:
       tags: [clouds]
-      summary: Collection settings (C1 the inventory interval; C2 the posture and risky changes intervals; C3 adds its own). Admin with scope all.
+      summary: Collection settings (C1 the inventory interval; C2 the posture and risky changes intervals; C3 the cost interval). Admin with scope all.
       responses:
         "200": {description: Settings, content: {application/json: {schema: {$ref: "#/components/schemas/CloudSettings"}}}}
         "403": {description: Not an admin with scope all}
@@ -4189,6 +4262,7 @@ components:
         max_resources: {type: integer, minimum: 1000, maximum: 200000, description: Per subscription; default 50,000}
         posture_interval_minutes: {type: integer, minimum: 15, maximum: 1440, description: Default 60}
         changes_interval_minutes: {type: integer, minimum: 5, maximum: 1440, description: Default 15}
+        cost_interval_minutes: {type: integer, minimum: 60, maximum: 1440, description: Default 360}
     CloudSettingsInput:
       type: object
       required: [inventory_interval_minutes, max_resources]
@@ -4198,6 +4272,7 @@ components:
         max_resources: {type: integer, minimum: 1000, maximum: 200000}
         posture_interval_minutes: {type: integer, minimum: 15, maximum: 1440, description: Left out keeps it}
         changes_interval_minutes: {type: integer, minimum: 5, maximum: 1440, description: Left out keeps it}
+        cost_interval_minutes: {type: integer, minimum: 60, maximum: 1440, description: Left out keeps it}
     CloudSubscriptionRow:
       type: object
       properties:
@@ -4209,7 +4284,7 @@ components:
         aks_in_olympos: {type: integer}
         aks_not_in_olympos: {type: integer}
         roles: {$ref: "#/components/schemas/CloudRoles"}
-        attention: {type: array, items: {type: string, enum: [aks_not_in_olympos, missing_role, partly_collected, collection_failed]}}
+        attention: {type: array, items: {type: string, enum: [aks_not_in_olympos, missing_role, partly_collected, collection_failed, forecast_over_budget]}}
         last_inventory_at: {type: string, format: date-time}
         last_inventory_error: {type: string}
         findings:
@@ -4226,6 +4301,17 @@ components:
         posture_at: {type: string, format: date-time}
         posture_status: {type: string, enum: ["", ok, partial, failed]}
         posture_error: {type: string}
+        cost:
+          type: object
+          description: "C3: this month's cost to the last day with data; absent before the first cost run"
+          properties:
+            status: {type: string, enum: [ok, partial, failed, forbidden]}
+            currency: {type: string}
+            up_to: {type: string, format: date}
+            mtd: {type: number}
+            last_month_same_days: {type: number}
+            forecast: {type: number}
+            budget: {$ref: "#/components/schemas/CloudBudget"}
     CloudSubscriptionList:
       type: object
       properties:
@@ -4239,6 +4325,15 @@ components:
             aks_not_in_olympos: {type: integer}
             exposed: {type: integer}
             high_findings: {type: integer}
+            cost:
+              type: object
+              description: The listed subscriptions' cost, when it is in one currency
+              properties:
+                currency: {type: string}
+                mtd: {type: number}
+                last_month_same_days: {type: number}
+                forecast: {type: number}
+                budget: {type: number}
         inventory_at: {type: string, format: date-time, description: The oldest last inventory run of the listed subscriptions}
         items: {type: array, items: {$ref: "#/components/schemas/CloudSubscriptionRow"}}
     CloudAKS:
@@ -4305,6 +4400,75 @@ components:
         tags: {type: object, additionalProperties: {type: string}, description: As Azure returns them; shown as text}
         first_seen: {type: string, format: date-time}
         deleted_at: {type: string, format: date-time}
+    CloudBudget:
+      type: object
+      properties:
+        source: {type: string, enum: [azure, olympos]}
+        name: {type: string, description: The Azure budget's name}
+        amount: {type: number}
+    CloudCost:
+      type: object
+      properties:
+        status: {type: string, enum: ["", ok, partial, failed, forbidden], description: "Empty before the first cost run; forbidden: the identity lacks Cost Management Reader"}
+        error: {type: string}
+        cost_at: {type: string, format: date-time}
+        view: {type: string, enum: [actual, amortized]}
+        group: {type: string, enum: [service, resource_group, aks]}
+        currency: {type: string}
+        month: {type: string, example: "2026-12"}
+        up_to: {type: string, format: date, description: The last day with cost data; never today}
+        mtd: {type: number}
+        last_month_same_days: {type: number}
+        forecast: {type: number, description: "The month's expected total (actual view only)"}
+        budget: {$ref: "#/components/schemas/CloudBudget"}
+        daily_budget_pace: {type: number}
+        days:
+          type: array
+          items:
+            type: object
+            properties:
+              day: {type: string, format: date}
+              actual: {type: number}
+              forecast: {type: number}
+              spike: {type: boolean}
+        groups:
+          type: array
+          maxItems: 100
+          items: {type: object, properties: {key: {type: string}, mtd: {type: number}, last_month_same_days: {type: number}}}
+        idle:
+          type: array
+          items:
+            type: object
+            properties:
+              resource_id: {type: string}
+              resource_name: {type: string}
+              resource_type: {type: string}
+              rule_id: {type: string}
+              title: {type: string}
+              monthly_cost: {type: number}
+              first_seen: {type: string, format: date-time}
+        idle_total: {type: number}
+        olympos_budget: {type: object, properties: {amount: {type: number}, currency: {type: string}}}
+        can_edit: {type: boolean}
+    CloudCostRule:
+      type: object
+      required: [rule, enabled, params]
+      properties:
+        rule: {type: string, enum: [budget, forecast, daily_spike, new_costly_resource, idle_resource]}
+        enabled: {type: boolean}
+        params:
+          type: object
+          properties:
+            thresholds: {type: array, minItems: 1, maxItems: 5, items: {type: integer, minimum: 1, maximum: 200}, description: "budget: percentages, default 80 and 100"}
+            factor: {type: number, minimum: 1.1, maximum: 100, description: "daily_spike: × the 14-day median, default 1.5"}
+            min_increase: {type: number, minimum: 0, description: "daily_spike: and at least this much more, default 100"}
+            monthly_cost: {type: number, minimum: 0, description: "new_costly_resource (default 500) and idle_resource (default 50): per month"}
+            within_days: {type: integer, minimum: 1, maximum: 30, description: "new_costly_resource: of its first days, default 7"}
+    CloudCostRules:
+      type: object
+      properties:
+        rules: {type: array, items: {$ref: "#/components/schemas/CloudCostRule"}}
+        can_edit: {type: boolean}
     CloudFinding:
       type: object
       properties:

@@ -2,10 +2,19 @@
 // tenant with three monitored subscriptions and one that is not, one AKS cluster in Olympos and one not (past its
 // end of support, public API server), and a write-capable role so the banner shows. Posture (C2): prod reads every
 // source (with merged findings, an accepted and resolved ones), staging's Policy read failed, legacy has no Security
-// Reader so Defender is forbidden and there is no secure score; risky changes of every kind.
+// Reader so Defender is forbidden and there is no secure score; risky changes of every kind. Cost (C3): prod has an
+// Azure budget and a spike on its last day, staging an Olympos budget only (its forecast is over it), legacy has no
+// Cost Management Reader (forbidden) and the sandbox, once monitored, has no cost yet; amortized differs from actual.
 // Start disconnected: localStorage.setItem('olympos.mock.cloudsOff', '1').
 import type {
   CloudAKS,
+  CloudBudget,
+  CloudCost,
+  CloudCostRow,
+  CloudCostRule,
+  CloudCostRuleId,
+  CloudCostStatus,
+  CloudIdleResource,
   CloudChange,
   CloudChangeKind,
   CloudFinding,
@@ -132,6 +141,32 @@ interface Fixture {
   posture: Posture;
   findings: StoredFinding[];
   changes: CloudChange[];
+  cost: CostFixture;
+  /** The Olympos budget. */
+  budget?: CloudBudget;
+  rules: CloudCostRule[];
+}
+
+/** How a subscription's cost is made up (C3). */
+interface CostFixture {
+  status: CloudCostStatus;
+  error?: string;
+  currency: string;
+  /** A day's actual cost, about. */
+  daily: number;
+  /** This month against the same days of the month before: 0.126 is +12.6 %. */
+  growth: number;
+  /** The last day with data is this many times a usual day. */
+  spike?: number;
+  azureBudget?: { name: string; amount: number };
+  /** Name, share of the month, growth. */
+  services: [string, number, number][];
+  resourceGroups: [string, number, number][];
+  /** AKS cluster, share of the month. */
+  aks: [string, number][];
+  /** The monthly cost of the open hygiene findings, by resource name. */
+  idle: Record<string, number>;
+  at?: string;
 }
 
 interface Posture {
@@ -521,8 +556,8 @@ function build(): Fixture[] {
     ...extra,
   });
   return [
-    { sub: sub(SUB_PROD, 'contoso-prod-weu', ALL), tags: { env: 'prod', owner: 'platform' }, status: 'ok', aks: [prodAks], resources: prodRes, runs: runs(118, 'ok'), ...prodPosture() },
-    { sub: sub(SUB_STAGING, 'contoso-staging', ALL), tags: { Env: 'staging' }, status: 'ok', aks: [batch], resources: stagingRes, runs: runs(34, 'ok'), ...stagingPosture() },
+    { sub: sub(SUB_PROD, 'contoso-prod-weu', ALL), tags: { env: 'prod', owner: 'platform' }, status: 'ok', aks: [prodAks], resources: prodRes, runs: runs(118, 'ok'), ...prodPosture(), ...prodCost() },
+    { sub: sub(SUB_STAGING, 'contoso-staging', ALL), tags: { Env: 'staging' }, status: 'ok', aks: [batch], resources: stagingRes, runs: runs(34, 'ok'), ...stagingPosture(), ...stagingCost() },
     {
       sub: sub(SUB_LEGACY, 'contoso-legacy', READER_ONLY, true, { write_roles: [CONTRIBUTOR] }),
       tags: {},
@@ -532,8 +567,18 @@ function build(): Fixture[] {
       resources: legacyRes,
       runs: runs(21, 'partial', 'Partly collected: the run stopped after 10 minutes'),
       ...legacyPosture(),
+      ...noCost('forbidden'),
     },
-    { sub: sub(SUB_SANDBOX, 'contoso-sandbox-ali', { reader: true, security_reader: false, cost_management_reader: false }, false), tags: { env: 'dev' }, status: '', aks: [], resources: [], runs: [], ...NO_POSTURE() },
+    {
+      sub: sub(SUB_SANDBOX, 'contoso-sandbox-ali', { reader: true, security_reader: false, cost_management_reader: false }, false),
+      tags: { env: 'dev' },
+      status: '',
+      aks: [],
+      resources: [],
+      runs: [],
+      ...NO_POSTURE(),
+      ...noCost(''),
+    },
   ];
 }
 
@@ -573,7 +618,7 @@ function fresh(): State {
     client_id: '6c1e2d3f-4a5b-4c6d-8e7f-0a1b2c3d9a02',
     object_id: 'b7e3c1d2-9f8a-4e6b-a5c4-d3e2f1a0b9c8',
     last_check_at: at(6 * MIN),
-    settings: { inventory_interval_minutes: 15, max_resources: 50_000, posture_interval_minutes: 60, changes_interval_minutes: 15 },
+    settings: { inventory_interval_minutes: 15, max_resources: 50_000, posture_interval_minutes: 60, changes_interval_minutes: 15, cost_interval_minutes: 360 },
     fixtures: build(),
   };
 }
@@ -620,6 +665,16 @@ export function noPostureYet(id: string) {
   const f = state.fixtures.find((x) => x.sub.subscription_id === id);
   if (f) Object.assign(f, NO_POSTURE());
 }
+/** A subscription before its first cost run (tests). */
+export function noCostYet(id: string) {
+  const f = state.fixtures.find((x) => x.sub.subscription_id === id);
+  if (f) Object.assign(f, noCost(''));
+}
+/** A subscription whose last cost read failed; its earlier data stays (tests). */
+export function costReadFails(id: string, error: string) {
+  const f = state.fixtures.find((x) => x.sub.subscription_id === id);
+  if (f) Object.assign(f.cost, { status: 'failed', error });
+}
 
 const monitored = () => state.fixtures.filter((f) => f.sub.monitored);
 const find = (id: string) => monitored().find((f) => f.sub.subscription_id === id.toLowerCase());
@@ -632,6 +687,8 @@ function row(f: Fixture): CloudSubscriptionRow {
   if (!f.sub.roles.reader) attention.push('missing_role');
   if (f.status === 'partial') attention.push('partly_collected');
   if (f.status === 'failed') attention.push('collection_failed');
+  const cost = costRow(f);
+  if (cost?.forecast !== undefined && cost.budget && cost.forecast > cost.budget.amount) attention.push('forecast_over_budget');
   const last = f.runs.find((r) => r.status !== 'running');
   const open = f.findings.filter((x) => isOpen(x) && !isAccepted(x));
   const p = f.posture;
@@ -655,6 +712,7 @@ function row(f: Fixture): CloudSubscriptionRow {
     posture_at: p.at,
     posture_status: p.status,
     posture_error: p.error,
+    cost,
   };
 }
 
@@ -714,6 +772,7 @@ export const cloudRoutes: [string, string, Handler][] = [
             aks_not_in_olympos: items.reduce((n, r) => n + r.aks_not_in_olympos, 0),
             exposed: items.reduce((n, r) => n + r.exposed, 0),
             high_findings: items.reduce((n, r) => n + r.findings.high, 0),
+            cost: costKPI(items),
           },
           inventory_at: inventory,
           items,
@@ -761,7 +820,8 @@ export const cloudRoutes: [string, string, Handler][] = [
         f.aks = [];
         f.status = '';
         f.error = undefined;
-        Object.assign(f, NO_POSTURE());
+        Object.assign(f, NO_POSTURE(), noCost(''));
+        f.budget = undefined;
       }
       db.record('cloud.subscription.updated', 'cloud_subscription', f.sub.name, f.sub.monitored ? 'monitored' : 'not monitored');
       return { status: 200, body: { ...f.sub, status: statusOf(f.sub) } };
@@ -799,6 +859,11 @@ export const cloudRoutes: [string, string, Handler][] = [
   ['PUT', '/clouds/azure/subscriptions/:id/findings/:fid/acceptance', (req, p) => accept(req, p.id, p.fid)],
   ['DELETE', '/clouds/azure/subscriptions/:id/findings/:fid/acceptance', (_req, p) => unaccept(p.id, p.fid)],
   ['GET', '/clouds/azure/subscriptions/:id/changes', (req, p) => listChanges(req, p.id)],
+  ['GET', '/clouds/azure/subscriptions/:id/cost', (req, p) => getCost(req, p.id)],
+  ['PUT', '/clouds/azure/subscriptions/:id/budget', (req, p) => putBudget(req, p.id)],
+  ['DELETE', '/clouds/azure/subscriptions/:id/budget', (_req, p) => deleteBudget(p.id)],
+  ['GET', '/clouds/azure/subscriptions/:id/cost-alerts', (_req, p) => getCostRules(p.id)],
+  ['PUT', '/clouds/azure/subscriptions/:id/cost-alerts', (req, p) => putCostRules(req, p.id)],
   ['GET', '/clouds/azure/connection', () => (db.me().permissions.admin_global ? { status: 200, body: connectionView() } : forbidden)],
   [
     'PUT',
@@ -872,14 +937,16 @@ export const cloudRoutes: [string, string, Handler][] = [
       // the posture and changes intervals may be left out: they are kept
       const piv = req.body?.posture_interval_minutes === undefined ? state.settings.posture_interval_minutes : Number(req.body.posture_interval_minutes);
       const civ = req.body?.changes_interval_minutes === undefined ? state.settings.changes_interval_minutes : Number(req.body.changes_interval_minutes);
+      const cost = req.body?.cost_interval_minutes === undefined ? state.settings.cost_interval_minutes : Number(req.body.cost_interval_minutes);
       const fields: Record<string, string> = {};
       if (!Number.isInteger(iv) || iv < 5 || iv > 1440) fields.inventory_interval_minutes = 'From 5 to 1440 minutes.';
       if (!Number.isInteger(max) || max < 1000 || max > 200_000) fields.max_resources = 'From 1,000 to 200,000.';
       if (!Number.isInteger(piv) || piv < 15 || piv > 1440) fields.posture_interval_minutes = 'From 15 to 1440 minutes.';
       if (!Number.isInteger(civ) || civ < 5 || civ > 1440) fields.changes_interval_minutes = 'From 5 to 1440 minutes.';
+      if (!Number.isInteger(cost) || cost < 60 || cost > 1440) fields.cost_interval_minutes = 'From 60 to 1440 minutes.';
       if (Object.keys(fields).length) return invalid('Invalid collection settings.', fields);
-      state.settings = { inventory_interval_minutes: iv, max_resources: max, posture_interval_minutes: piv, changes_interval_minutes: civ };
-      db.record('cloud.settings.updated', 'settings', 'clouds_collection', `inventory every ${iv} min, at most ${max} resources, posture every ${piv} min, changes every ${civ} min`);
+      state.settings = { inventory_interval_minutes: iv, max_resources: max, posture_interval_minutes: piv, changes_interval_minutes: civ, cost_interval_minutes: cost };
+      db.record('cloud.settings.updated', 'settings', 'clouds_collection', `inventory every ${iv} min, at most ${max} resources, posture every ${piv} min, changes every ${civ} min, cost every ${cost} min`);
       return { status: 200, body: state.settings };
     },
   ],
@@ -1011,4 +1078,315 @@ function listChanges(req: MockReq, id: string): MockRes {
     .filter((c) => !text || c.resource_name.toLowerCase().includes(text) || c.resource_id.includes(text) || c.caller.toLowerCase().includes(text))
     .sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || a.id.localeCompare(b.id));
   return { status: 200, body: { items: list.slice((page - 1) * per, page * per), total: list.length, page, per_page: per } };
+}
+
+// ------------------------------------------------------------ cost (C3): the Cost tab, the Olympos budget, the rules
+
+/** The rules of a subscription without rows (DefaultCostRules). */
+function defaultRules(): CloudCostRule[] {
+  return [
+    { rule: 'budget', enabled: true, params: { thresholds: [80, 100] } },
+    { rule: 'forecast', enabled: true, params: {} },
+    { rule: 'daily_spike', enabled: true, params: { factor: 1.5, min_increase: 100 } },
+    { rule: 'new_costly_resource', enabled: true, params: { monthly_cost: 500, within_days: 7 } },
+    { rule: 'idle_resource', enabled: true, params: { monthly_cost: 50 } },
+  ];
+}
+
+function noCost(status: CloudCostStatus): Pick<Fixture, 'cost' | 'rules'> {
+  return { cost: { status, currency: '', daily: 0, growth: 0, services: [], resourceGroups: [], aks: [], idle: {} }, rules: defaultRules() };
+}
+
+function prodCost(): Pick<Fixture, 'cost' | 'rules'> {
+  return {
+    cost: {
+      status: 'ok',
+      currency: 'EUR',
+      daily: 460,
+      growth: 0.126,
+      spike: 1.8,
+      azureBudget: { name: 'bdg-prod-weu', amount: 16_000 },
+      services: [
+        ['Virtual Machines', 0.52, 0.041],
+        ['Azure Database for PostgreSQL', 0.17, 0.38],
+        ['Storage', 0.11, -0.023],
+        ['Bandwidth', 0.07, 0.615],
+        ['Log Analytics', 0.05, 0.012],
+        ['Azure Kubernetes Service', 0.04, 0],
+        ['Key Vault', 0.04, -0.05],
+      ],
+      resourceGroups: [
+        ['mc_rg-aks-prod_aks-prod-weu-01_westeurope', 0.55, 0.05],
+        ['rg-data', 0.24, 0.31],
+        ['rg-network', 0.12, 0.4],
+        ['rg-shared', 0.09, -0.02],
+      ],
+      aks: [['aks-prod-weu-01', 0.6]],
+      idle: { 'disk-shared-004': 41.2, 'pip-network-003': 3.65 },
+      at: at(2 * 60 * MIN),
+    },
+    rules: defaultRules(),
+  };
+}
+
+function stagingCost(): Pick<Fixture, 'cost' | 'rules' | 'budget'> {
+  const rules = defaultRules();
+  rules[3].enabled = false;
+  return {
+    cost: {
+      status: 'ok',
+      currency: 'EUR',
+      daily: 310,
+      growth: -0.052,
+      services: [
+        ['Virtual Machines', 0.64, -0.08],
+        ['Storage', 0.2, 0.03],
+        ['Bandwidth', 0.16, 0.1],
+      ],
+      resourceGroups: [
+        ['mc_rg-batch_aks-batch-neu_northeurope', 0.7, -0.06],
+        ['rg-batch', 0.18, -0.04],
+        ['rg-staging', 0.12, 0.02],
+      ],
+      aks: [['aks-batch-neu', 0.72]],
+      idle: {},
+      at: at(3 * 60 * MIN),
+    },
+    budget: { amount: 8000, currency: 'EUR' },
+    rules,
+  };
+}
+
+const r2 = (v: number) => Math.round(v * 100) / 100;
+const pad2 = (n: number) => String(n).padStart(2, '0');
+const isoDay = (y: number, m: number, d: number) => `${y}-${pad2(m + 1)}-${pad2(d)}`;
+
+/** The month of the last day with data: yesterday (UTC); today is never in the data. */
+function costMonth() {
+  const now = new Date(Date.now());
+  const up = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - 1));
+  const y = up.getUTCFullYear();
+  const m = up.getUTCMonth();
+  return { y, m, upDay: up.getUTCDate(), days: new Date(Date.UTC(y, m + 1, 0)).getUTCDate() };
+}
+
+/** A day's actual cost: the usual day with a small wave; the spike on the last day with data. */
+function actualOn(c: CostFixture, d: number, upDay: number): number {
+  if (c.spike && d === upDay) return r2(c.daily * c.spike);
+  return r2(c.daily * (1 + 0.06 * Math.sin(d * 1.3)));
+}
+
+/** Amortized spreads the reservations: a little lower each day. */
+const AMORTIZED = 0.92;
+
+interface Summary {
+  currency: string;
+  month: string;
+  upTo: string;
+  days: number;
+  mtd: number;
+  last: number;
+  forecast: number;
+  byDay: { day: string; actual?: number; forecast?: number; spike?: boolean }[];
+  budget?: { source: 'azure' | 'olympos'; name?: string; amount: number };
+}
+
+function summary(f: Fixture, amortized: boolean): Summary | undefined {
+  const c = f.cost;
+  if (c.status === '' || c.status === 'forbidden' || !c.currency) return undefined;
+  const { y, m, upDay, days } = costMonth();
+  const k = amortized ? AMORTIZED : 1;
+  const byDay: Summary['byDay'] = [];
+  let mtd = 0;
+  let rest = 0;
+  for (let d = 1; d <= days; d++) {
+    if (d <= upDay) {
+      const v = r2(actualOn(c, d, upDay) * k);
+      mtd += v;
+      byDay.push({ day: isoDay(y, m, d), actual: v, spike: !amortized && !!c.spike && d === upDay ? true : undefined });
+    } else if (!amortized) {
+      const v = r2(c.daily * 1.02);
+      rest += v;
+      byDay.push({ day: isoDay(y, m, d), forecast: v });
+    } else {
+      byDay.push({ day: isoDay(y, m, d) });
+    }
+  }
+  mtd = r2(mtd);
+  const budget = c.azureBudget ? { source: 'azure' as const, name: c.azureBudget.name, amount: c.azureBudget.amount } : f.budget ? { source: 'olympos' as const, amount: f.budget.amount } : undefined;
+  return { currency: c.currency, month: `${y}-${pad2(m + 1)}`, upTo: isoDay(y, m, upDay), days, mtd, last: r2(mtd / (1 + c.growth)), forecast: r2(mtd + rest), byDay, budget };
+}
+
+/** A subscription's cost on the overview; undefined before its first cost run. */
+function costRow(f: Fixture): CloudCostRow | undefined {
+  const c = f.cost;
+  if (c.status === '') return undefined;
+  const s = summary(f, false);
+  if (!s) return { status: c.status, mtd: 0, last_month_same_days: 0 };
+  return { status: c.status, currency: s.currency, up_to: s.upTo, mtd: s.mtd, last_month_same_days: s.last, forecast: s.forecast, budget: s.budget };
+}
+
+/** The overview's cost KPIs: absent when the currencies differ or none has cost. */
+function costKPI(items: CloudSubscriptionRow[]) {
+  const withCost = items.map((r) => r.cost).filter((c): c is CloudCostRow => !!c?.currency);
+  if (withCost.length === 0 || new Set(withCost.map((c) => c.currency)).size > 1) return undefined;
+  return {
+    currency: withCost[0].currency!,
+    mtd: r2(withCost.reduce((n, c) => n + c.mtd, 0)),
+    last_month_same_days: r2(withCost.reduce((n, c) => n + c.last_month_same_days, 0)),
+    forecast: r2(withCost.reduce((n, c) => n + (c.forecast ?? 0), 0)),
+    budget: r2(withCost.reduce((n, c) => n + (c.budget?.amount ?? 0), 0)),
+  };
+}
+
+/** Operator on the subscription (admin holds it): may set the budget and the rules. */
+const canOperate = () => !!db.me().permissions.operate;
+const costForbidden: MockRes = { status: 403, body: { error: 'Budgets and cost alert rules need operator on the subscription.' } };
+
+function getCost(req: MockReq, id: string): MockRes {
+  const f = find(id);
+  if (!f) return notFound;
+  const view = req.query.get('view') || 'actual';
+  const group = req.query.get('group') || 'service';
+  const fields: Record<string, string> = {};
+  if (view !== 'actual' && view !== 'amortized') fields.view = 'actual or amortized.';
+  if (!['service', 'resource_group', 'aks'].includes(group)) fields.group = 'service, resource_group or aks.';
+  if (Object.keys(fields).length) return invalid('Invalid view.', fields);
+  const c = f.cost;
+  const body: CloudCost = {
+    status: c.status,
+    error: c.error,
+    cost_at: c.status ? c.at : undefined,
+    view: view as CloudCost['view'],
+    group: group as CloudCost['group'],
+    mtd: 0,
+    last_month_same_days: 0,
+    days: [],
+    groups: [],
+    idle: [],
+    idle_total: 0,
+    olympos_budget: f.budget,
+    can_edit: canOperate(),
+  };
+  const s = summary(f, view === 'amortized');
+  if (!s) return { status: 200, body };
+  body.currency = s.currency;
+  body.month = s.month;
+  body.up_to = s.upTo;
+  body.mtd = s.mtd;
+  body.last_month_same_days = s.last;
+  if (view === 'actual') body.forecast = s.forecast;
+  if (s.budget) {
+    body.budget = s.budget;
+    body.daily_budget_pace = r2(s.budget.amount / s.days);
+  }
+  body.days = s.byDay;
+  if (group === 'aks') {
+    body.groups = c.aks.map(([key, share]) => ({ key, mtd: r2(s.mtd * share) })).sort((a, b) => b.mtd - a.mtd || a.key.localeCompare(b.key));
+  } else {
+    const list = group === 'service' ? c.services : c.resourceGroups;
+    body.groups = list
+      .map(([key, share, g]) => {
+        const mtd = r2(s.mtd * share);
+        return { key, mtd, last_month_same_days: r2(mtd / (1 + g)) };
+      })
+      .sort((a, b) => b.mtd - a.mtd || a.key.localeCompare(b.key))
+      .slice(0, 100);
+  }
+  const idle: CloudIdleResource[] = f.findings
+    .filter((x) => x.rule_id.startsWith('azure.hygiene.') && isOpen(x) && !isAccepted(x))
+    .map((x) => ({ resource_id: x.resource_id, resource_name: x.resource_name, resource_type: x.resource_type, rule_id: x.rule_id, title: x.title, monthly_cost: c.idle[x.resource_name] ?? 0, first_seen: x.first_seen }))
+    .sort((a, b) => b.monthly_cost - a.monthly_cost);
+  body.idle = idle;
+  body.idle_total = r2(idle.reduce((n, x) => n + x.monthly_cost, 0));
+  return { status: 200, body };
+}
+
+/** A JSON number, or 0 as Go decodes null. */
+const numOr0 = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+
+function putBudget(req: MockReq, id: string): MockRes {
+  const f = find(id);
+  if (!f) return notFound;
+  if (!canOperate()) return costForbidden;
+  const amount = numOr0(req.body?.amount);
+  const currency = String(req.body?.currency ?? '')
+    .trim()
+    .toUpperCase();
+  const fields: Record<string, string> = {};
+  if (amount <= 0 || amount > 1e9) fields.amount = 'More than 0 and at most 1,000,000,000.';
+  if (!/^[A-Z]{3}$/.test(currency)) fields.currency = 'A three-letter currency code.';
+  else if (f.cost.currency && currency !== f.cost.currency) fields.currency = `The subscription's cost is in ${f.cost.currency}.`;
+  if (Object.keys(fields).length) return invalid('Invalid budget.', fields);
+  f.budget = { amount: r2(amount), currency };
+  db.record('cloud.budget.updated', 'cloud_subscription', f.sub.subscription_id, `${f.budget.amount} ${currency}`);
+  return { status: 200, body: f.budget };
+}
+
+function deleteBudget(id: string): MockRes {
+  const f = find(id);
+  if (!f) return notFound;
+  if (!canOperate()) return costForbidden;
+  if (!f.budget) return notFound;
+  f.budget = undefined;
+  db.record('cloud.budget.removed', 'cloud_subscription', f.sub.subscription_id, '');
+  return { status: 204 };
+}
+
+function getCostRules(id: string): MockRes {
+  const f = find(id);
+  if (!f) return notFound;
+  return { status: 200, body: { rules: f.rules, can_edit: canOperate() } };
+}
+
+const RULES: CloudCostRuleId[] = ['budget', 'forecast', 'daily_spike', 'new_costly_resource', 'idle_resource'];
+
+function putCostRules(req: MockReq, id: string): MockRes {
+  const f = find(id);
+  if (!f) return notFound;
+  if (!canOperate()) return costForbidden;
+  const list: CloudCostRule[] = Array.isArray(req.body?.rules) ? req.body.rules : [];
+  const fields: Record<string, string> = {};
+  const seen = new Set<string>();
+  const clean: CloudCostRule[] = [];
+  for (const r of list) {
+    if (seen.has(r.rule)) fields.rules = 'A rule is given twice.';
+    seen.add(r.rule);
+    const p = r.params ?? {};
+    const k = `rules.${r.rule}`;
+    const thresholds = Array.isArray(p.thresholds) ? p.thresholds.map(numOr0) : [];
+    const factor = numOr0(p.factor);
+    const minIncrease = numOr0(p.min_increase);
+    const monthly = numOr0(p.monthly_cost);
+    const within = numOr0(p.within_days);
+    switch (r.rule) {
+      case 'budget':
+        if (thresholds.length === 0 || thresholds.length > 5) fields[k] = 'From 1 to 5 thresholds.';
+        if (thresholds.some((t) => t < 1 || t > 200 || !Number.isInteger(t))) fields[k] = 'Thresholds from 1 to 200 %.';
+        clean.push({ rule: r.rule, enabled: !!r.enabled, params: { thresholds: [...thresholds].sort((a, b) => a - b) } });
+        break;
+      case 'forecast':
+        clean.push({ rule: r.rule, enabled: !!r.enabled, params: {} });
+        break;
+      case 'daily_spike':
+        if (factor < 1.1 || factor > 100 || minIncrease < 0 || minIncrease > 1e9) fields[k] = 'A factor from 1.1 to 100 and an increase from 0.';
+        clean.push({ rule: r.rule, enabled: !!r.enabled, params: { factor, min_increase: minIncrease } });
+        break;
+      case 'new_costly_resource':
+        if (monthly <= 0 || monthly > 1e9 || within < 1 || within > 30 || !Number.isInteger(within)) fields[k] = 'A monthly cost above 0 and 1 to 30 days.';
+        clean.push({ rule: r.rule, enabled: !!r.enabled, params: { monthly_cost: monthly, within_days: within } });
+        break;
+      case 'idle_resource':
+        if (monthly < 0 || monthly > 1e9) fields[k] = 'A monthly cost from 0.';
+        clean.push({ rule: r.rule, enabled: !!r.enabled, params: { monthly_cost: monthly } });
+        break;
+      default:
+        fields.rules = `Unknown rule ${String(r.rule)}.`;
+    }
+  }
+  if (Object.keys(fields).length) return invalid('Invalid cost alert rules.', fields);
+  for (const r of clean) f.rules = f.rules.map((x) => (x.rule === r.rule ? r : x));
+  f.rules.sort((a, b) => RULES.indexOf(a.rule) - RULES.indexOf(b.rule));
+  db.record('cloud.cost_alerts.updated', 'cloud_subscription', f.sub.subscription_id, clean.map((r) => `${r.rule} ${r.enabled ? 'on' : 'off'}`).join(', '));
+  return { status: 200, body: { rules: f.rules, can_edit: true } };
 }

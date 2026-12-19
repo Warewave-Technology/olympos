@@ -1392,8 +1392,8 @@ alerts are ordinary outbox events.
 Clouds (SPEC §22, [design](design/clouds-azure.md), [#204](https://github.com/Warewave-Technology/olympos/issues/204))
 shows Azure subscriptions: their inventory, posture and cost. It adds the first **outbound identity** that
 Olympos uses to read a customer's cloud on its own initiative, and the first data source outside the
-clusters. This section is the contract that milestones C1 and C2 implement and the release's security
-review checks; C3 adds rows to the allowlist below, nothing else.
+clusters. This section is the contract that milestones C1 to C3 implement and the release's security review
+checks.
 
 **What Olympos never does.** It never writes to Azure: no `PUT`, `PATCH` or `DELETE`, no `POST` but three
 read endpoints, and no action. It never calls a `list*` action (`listKeys`, `listSecrets`,
@@ -1463,9 +1463,9 @@ The check, in order:
 | `POST` | `/providers/Microsoft.ResourceGraph/resources` | `2021-03-01` | — | C1 | Resource Graph queries (inventory in C1; posture, Defender, Policy, Advisor, `resourcechanges` in C2) |
 | `GET` | `/subscriptions/{guid}/providers/Microsoft.Security/pricings` | `2024-01-01` | — | C2 | Defender plans on or off |
 | `GET` | `/subscriptions/{guid}/providers/Microsoft.Insights/eventtypes/management/values` | `2015-04-01` | `$filter`: exactly `eventTimestamp ge '<UTC time>' and eventTimestamp le '<UTC time>'`; `$skiptoken` | C2 | The Activity Log, for risky changes |
-| `POST` | `/subscriptions/{guid}/providers/Microsoft.CostManagement/query` | planned | — | C3 | Actual and amortized cost |
-| `POST` | `/subscriptions/{guid}/providers/Microsoft.CostManagement/forecast` | planned | — | C3 | The month's forecast |
-| `GET` | `/subscriptions/{guid}/providers/Microsoft.Consumption/budgets` | planned | `$skiptoken` | C3 | Azure budgets |
+| `POST` | `/subscriptions/{guid}/providers/Microsoft.CostManagement/query` | `2025-03-01` | `$skiptoken` (a next page: the same query posted to its `nextLink`) | C3 | Actual and amortized cost |
+| `POST` | `/subscriptions/{guid}/providers/Microsoft.CostManagement/forecast` | `2025-03-01` | — | C3 | The month's forecast |
+| `GET` | `/subscriptions/{guid}/providers/Microsoft.Consumption/budgets` | `2024-08-01` | `$skiptoken` | C3 | Azure budgets |
 
 A row marked *planned* is not in the code until its milestone, which fixes its `api-version` here. The
 Activity Log's `$filter` takes no other clause (no `resourceGroupName`, `resourceUri`, `caller` or
@@ -1485,6 +1485,13 @@ set `publicNetworkAccess`, `allowBlobPublicAccess` or a firewall's default actio
 resource, `changedBy`, the new values). The Activity Log answer carries more (claims, the HTTP request with
 the caller's IP address, the response body); the reader decodes only the event ID, time, operation, status,
 caller, resource ID and type, and drops the rest (a test serves canary values in those fields).
+
+**What the C3 reads return.** Cost Management queries are written by Olympos: the daily cost by service and
+resource group (actual and amortized), the month's cost by resource ID, and the daily forecast of the rest of
+the month, all at subscription scope and never for today. Budgets are read for their name, category, amount,
+time grain, period and current spend; their notifications, which hold contact e-mail addresses, groups and
+roles, are never decoded (a test serves a canary address there). The queries and the forecast are `POST`s
+because Cost Management takes its query in the body; they read and change nothing.
 `$skiptoken` is opaque, at most 4,096 characters, printable ASCII. ARM's `nextLink` is an absolute URL
 and goes through the same check; a `nextLink` to another host or path is refused. Resource Graph paging
 uses `$skipToken` in the body, not in the query.
@@ -1537,6 +1544,9 @@ needs to be, not that Olympos used it.
 | Cloud findings (C2): resource ID, type and name, rule, severity, title, remediation, source labels, exposed, first and last seen, resolved; an acceptance's reason, end date, who and when | `cloud_findings`; a resolved finding is deleted 90 days after it was resolved once its resource is gone | Readers of the subscription; accepting needs `security-admin` on it |
 | Secure score, Defender plans, each posture source's state and error | `cloud_subscriptions` | Readers of the subscription |
 | Risky changes (C2): time, kind, operation, resource, the caller as Azure records it (an e-mail address or an app ID), the new values of a public access change | `cloud_changes`, 90 days | Readers of the subscription; the caller is in the UI and the API only |
+| Cost (C3): the daily cost per service and resource group, actual and amortized | `metrics_daily` (`cloud.cost.*`, `cluster_id` NULL), 25 months | Readers of the subscription; reports from C4 |
+| Each resource's cost of the month and the month before; the forecast of the month; the Azure budget used (name, amount, current spend); the cost run's state | `cloud_resource_costs`, `cloud_subscriptions` | Readers of the subscription |
+| The Olympos budget and the cost alert rules | `cloud_budgets`, `cloud_cost_alert_rules` | Readers of the subscription; set by `operator` on it |
 
 Never stored: the token, a key, secret, connection string or credential of any resource (never read),
 names of users, groups or service principals (no Graph; the RBAC findings name a service principal by
@@ -1561,6 +1571,8 @@ link to the screen, never a tag, a caller's address or a value read from a resou
   `security-admin` and `admin` hold (owner decision 2), never a guest. An acceptance has a reason and an end
   date at most 365 days ahead; while it lasts the finding counts in no total and sends no event; it ends by
   itself. Accepting and removing an acceptance are in the activity log.
+- **The Olympos budget and the cost alert rules** (C3) need `operator` on the subscription, as the design's
+  *Roles* says; both are in the activity log. They change what Olympos alerts on, never Azure.
 
 ### Residual risks
 
