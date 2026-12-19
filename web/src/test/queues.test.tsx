@@ -143,6 +143,31 @@ describe('Streams and the stream page', () => {
     // The facts under the chart, without a diagnosis.
     expect(screen.getByText(/at the max: NATS sends nothing new/)).toBeTruthy();
   });
+
+  it("shows a consumer's filter subjects, and how many were not read when the list was cut (#284)", async () => {
+    const user = userEvent.setup();
+    await renderApp(`/queues/${prod().id}?tab=streams&stream=ORDERS&account=APP&consumer=orders-worker&range=24h`);
+    await screen.findByRole('img', { name: /Pending and ack pending of orders-worker/ }, T);
+    // The panel: all 16 kept, and the one more not read.
+    const panel = screen.getByText('Filter subjects:').closest('p')!;
+    expect(panel.textContent).toContain('orders.region-a, orders.region-b');
+    expect(panel.textContent).toContain('orders.region-p');
+    expect(panel.textContent).toContain('(1 more not read: the collector keeps the first 16)');
+    // The table: the first three and how many more, by the total.
+    const table = screen.getByRole('table', { name: 'Consumers of the stream' });
+    const worker = within(table).getByRole('row', { name: 'Chart orders-worker' });
+    expect(within(worker).getByText(/orders\.region-a, orders\.region-b, orders\.region-c/).textContent).toBe('orders.region-a, orders.region-b, orders.region-c +14');
+    const projector = within(table).getByRole('row', { name: 'Chart orders-projector' });
+    expect(within(projector).getByText('orders.created, orders.paid')).toBeTruthy();
+    // A consumer without filter subjects reads the whole stream.
+    await user.click(within(table).getByRole('row', { name: 'Chart orders-debug-7f3a' }));
+    await screen.findByRole('img', { name: /Pending and ack pending of orders-debug-7f3a/ }, T);
+    expect(screen.getByText('None: it reads every subject of the stream')).toBeTruthy();
+    // A filter subject finds its consumer.
+    await user.type(screen.getByLabelText('Filter consumers'), 'orders.paid');
+    await waitFor(() => expect(within(table).queryByRole('row', { name: 'Chart orders-worker' })).toBeNull());
+    expect(within(table).getByRole('row', { name: 'Chart orders-projector' })).toBeTruthy();
+  });
 });
 
 describe('Consumers, Subjects and Accounts', () => {
