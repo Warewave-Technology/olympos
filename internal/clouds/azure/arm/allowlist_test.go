@@ -36,7 +36,7 @@ func TestAllowlist(t *testing.T) {
 		{"GET", base + "/tenants?api-version=2022-12-01", ""},
 		{"GET", base + "/tenants?api-version=2022-12-01&%24skiptoken=abc", ""},
 		{"GET", base + "/subscriptions?api-version=2022-12-01", ""},
-		{"GET", base + "/subscriptions?api-version=2022-12-01&$skiptoken=eyJuZXh0IjoxfQ==", ""},
+		{"GET", base + "/subscriptions?api-version=2022-12-01&$skiptoken=eyJuZXh0IjoxfQ==", ""}, // gitleaks:allow (a paging token)
 		{"GET", base + "/Subscriptions?api-version=2022-12-01", ""},
 		{"GET", base + "/subscriptions/" + sub + "/providers/Microsoft.Authorization/roleAssignments?api-version=2022-04-01&$filter=assignedTo('" + oid + "')", ""},
 		{"GET", base + "/subscriptions/" + sub + "/providers/Microsoft.Authorization/roleAssignments?api-version=2022-04-01&%24filter=assignedTo%28%27" + oid + "%27%29&%24skipToken=x1", ""},
