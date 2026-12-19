@@ -734,3 +734,83 @@ v0.9.1 has rc.1's code (0ada609); only documentation changed after it.
 - **Accepted:** 34 and 35.
 - **Lab:** the rc.1 lab test passed 13 of 13, with the bundled PostgreSQL at most 178 MiB of its own memory and no
   OOM kill.
+
+## Verification of the fixes (v0.9.2-rc.1): the eighth check
+
+An independent reviewer who did not write the code checked v0.9.2-rc.1 (218223b) on 2026-12-19. That is v0.9.1
+(c3d207f) plus:
+- #290: #282 and #283, findings 37 and 38;
+- #289: #281 and #285, finding 36 and the log line of finding 38;
+- #291: #284;
+- #295: a gitleaks entry.
+
+#284 and #285 come from the v0.9.1-rc.1 lab test. The verdicts rest on the code and on tests and measurements run
+against it, compared with v0.9.1 under the same harness:
+- the collector's own loop over the test gateway, with its limit of 2 monitor tunnels per Kubernetes cluster, and
+  the real monitor timeouts;
+- the chart's PostgreSQL (`postgres:16.11-bookworm`), with and without its 1 GiB limit;
+- the web tests.
+
+No Kubernetes cluster was used: the lab test ran at the same time.
+
+### Findings
+
+| # | Verdict | Evidence |
+|---|---|---|
+| #281 (36) | **Verified**, with new finding 39 | Three clusters whose collections take 85 s at a 30 s interval, the overview read every 3 s. On v0.9.1, 76 of 414 looks were *late* while a collection ran; on rc.1, none. *Late* still fires for a collection that hangs, a server that crashes mid-collection, a collector that stops, a restored dump without the new column and a new cluster. Migration 00053 goes down and up again and leaves every other table unchanged by checksum. The `behind` log line: 3 lines in 4 minutes with 64 clusters at the bound (v0.9.1-rc.1: 178 `late` lines). |
+| #282 (37) | **Verified** | 8 writers at the bound and 3 page readers, in the 1 GiB container. PostgreSQL's own memory peaked at 355–362 MiB (v0.9.1: 506–509), and at 169 MiB without readers (313). The docs' figures hold. The new test fails on v0.9.1's code. The writes are slower, but under the real collector 32 clusters at the bound were each stored every 35 s at worst. The semaphore is always taken in the same order and given back on every return, so it cannot deadlock. |
+| #283 (38) | **Verified**, with Info points | The six ways the job could pass without measuring now fail, either in `TestGoMemoryJobRunsTheMemoryTests` or in the memory tests themselves. The mirror image is pulled by digest. CI ran the 6 tests on the chart's image with none skipped. |
+| #284 | **Verified** | The API gives `filter_subjects_total`. The panel and the table show hostile subjects as text, and the table's filter finds them. A stream's page stays within the documented 80 and 230 MiB. |
+| #285 | **Partly** | Fixed for pods that never answer, once the server has learnt them: with 3 such workloads, a healthy workload's collections took 0.1–0.2 s, where they took up to 35.9 s on v0.9.1. Not fixed: pods that answer `/varz` and then stall, the first rounds after every start of the server, and a healthy pod that stalls once (finding 40). |
+
+### New findings
+
+| # | Severity | Finding | Recommendation |
+|---|---|---|---|
+| 39 | Low | ***Late* does not show when a cluster's collections start but none is stored.** The start of each collection is written before anything else, and *late* counts from it. So when every write of a collection fails, a cluster shows the health and numbers of its last stored collection, however old, with no note. With every write failing for 6 minutes, v0.9.1 showed *late* after 180 s and rc.1 showed *Healthy* throughout. Possible causes: a `statement_timeout` on an external database, or a backend that is OOM-killed at every collection. The server logs each failure. | Let a running collection delay *late* by at most one `CollectTimeout`, or store a failed attempt. |
+| 40 | Low | **The stall lane covers one shape of #285, and can keep a recovered pod unread.** Only a pod's first read (`/varz`) decides whether it is stalled. Pods that answer it and then stall held a healthy workload's collections at 70–85 s, in v0.9.1 and rc.1 alike. The lane is kept in memory, so the first rounds after a restart are as slow as in v0.9.1. The lane serves the pod *attempted* longest ago, and an attempt left unread counts, so a healthy pod that stalled for 40 s beside 30 stalled pods stayed unread for up to 270 s, and its cluster stayed *Degraded* meanwhile. [Security model](security-model.md) says such pods "cannot keep the other NATS workloads … from being read"; that holds only for pods that never answer `/varz`, once they are learnt. It costs monitoring freshness, not data. | Serve the lane by the last read. Decide stalling on any read of a pod, not only the first. Correct the security model. |
+| 41 | Info | **Small points.** Some visible edits of `ci.yml` still pass the CI test of the `go-memory` job. `chartPostgres` accepts any PostgreSQL 16 on glibc. The CI test's floor of 10 MiB is low. A consumer with both `filter_subject` and `filter_subjects` keeps 17 subjects. `clean` keeps format characters such as U+202E; this is not new, but filter subjects are now shown too. "(1 more not read)" could be plainer. A lookup can mark a healthy pod as stalled. | None needed for the release. |
+
+### Verdict
+
+#281 to #284 are fixed, and #285 is partly fixed. 39 and 40 are Low and 41 is Info. They affect how fresh the
+monitoring is, not security, and none threatens the server, the database or the agent. **rc.1 is fit to become
+v0.9.2 once its lab test passes.** That test should restart a NATS pod of a healthy workload while another
+workload's pods do not answer, and check that it is read again.
+
+### Resolution of findings 36 to 41 (v0.9.2)
+
+No code changed after rc.1. **The rc.1 lab test** (2026-12-19) passed 14 of 15 tests. It upgraded the lab from
+v0.9.1 with five NATS clusters, one of 9,000 connections with a 32 MiB snapshot and one with 5,000 consumers of 17
+filter subjects, and collected them every 30 s with Queues pages open.
+- **No cluster went *late*.** A cluster whose collections took 81 s was *late* in 8 of 48 looks on v0.9.1 and in
+  0 of 187 on rc.1.
+- **Memory.** The bundled PostgreSQL was never OOM-killed and held at most 212 MiB of its own memory, for one
+  sample of three page reads at once. The server peaked at 532 MiB (v0.9.1-rc.1: 608 MiB).
+- **Migration 00053** ran on v0.9.1's data and went down on a copy of the lab's database in 9 ms.
+- **T285 failed as written.** When 28 stalled pods appeared, the healthy clusters of their Kubernetes cluster
+  waited 90–105 s between collections for 3 minutes. After each server restart they waited 60–120 s. Then they
+  were collected every 25–30 s.
+- **Finding 40 was confirmed.** A NATS pod frozen for 40 s stayed unread for 3 collections after it answered
+  again. Pods that stall after `/varz` held the healthy clusters' collections at 46–71 s.
+
+| # | Resolution |
+|---|---|
+| 36 | **Fixed** in v0.9.2 ([#281](https://github.com/Warewave-Technology/olympos/issues/281)). |
+| 37 | **Fixed** in v0.9.2 ([#282](https://github.com/Warewave-Technology/olympos/issues/282)). |
+| 38 | **Fixed** in v0.9.2: the CI job and the scripts ([#283](https://github.com/Warewave-Technology/olympos/issues/283)), and the log volume ([#281](https://github.com/Warewave-Technology/olympos/issues/281)). |
+| 39 | **Open,** [#303](https://github.com/Warewave-Technology/olympos/issues/303). [Queues](queues.md) names it. |
+| 40 | **Open,** [#304](https://github.com/Warewave-Technology/olympos/issues/304), with the lab test's measurements. [Queues](queues.md) says what the lane does not cover. The [security model](security-model.md)'s claim is corrected with the fix, since that file changes only with a release candidate. |
+| 41 | **Accepted.** |
+
+## Final state (v0.9.2)
+
+v0.9.2 has rc.1's code (218223b); only documentation changed after it.
+
+- **Fixed in v0.9.2:** findings 36 to 38, and #284. #285 is fixed for pods that never answer, once the server has
+  learnt them; what is left is #304.
+- **Open, milestone *Later*:** 20 (#264), 23 (#265) and 29 (#268).
+- **Open, for a later patch release:** 39 (#303) and 40 (#304), and the flaky CI tests (#275).
+- **Accepted:** 34, 35 and 41.
+- **Lab:** the rc.1 lab test passed 14 of 15; T285 failed on finding 40's first-minutes delay, and no cluster went
+  *late*.
