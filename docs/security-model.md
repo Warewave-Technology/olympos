@@ -1591,9 +1591,10 @@ fixed queries select, which is aggregates by namespace, workload, pod, node and 
   the checked values**, never copied. The agent keeps at most 2 Prometheus tunnels open; the gateway
   reserves them apart from the queue monitor's 2 (each kind has its own count, never the other's slots),
   both within the agent's limit of 16 concurrent tunnels.
-- **Size and time:** `timeout` is at most **30 s**, each request has **35 s** (3 s to connect). A body past
-  `max_response_bytes` (16 MiB by default, never more than **64 MiB** whatever the server asks) **resets the
-  stream**: the server treats it as a failure and shows nothing of it, never a part passed on as a whole.
+- **Size and time:** `timeout` is at most **30 s**, each request has **35 s** (3 s to connect). An answer past
+  `max_response_bytes` (16 MiB by default, never more than **64 MiB** whatever the server asks) is never passed on as
+  a whole: when Prometheus gives its length, the agent answers 502 itself; otherwise it **resets the stream** at the
+  first byte past the cap, and the server treats it as a failure and shows nothing of it.
   The answer's status and body go back as data with `Content-Type: application/json` and no other header of
   Prometheus's. An answer the agent makes itself, a refusal (403) or a failure (502, 504), carries
   `X-Olympos-Prometheus: refused` or `failed`, so it is never mistaken for Prometheus's.
