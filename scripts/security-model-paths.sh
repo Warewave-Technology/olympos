@@ -86,6 +86,8 @@ paths=(
   internal/gateway/gateway.go
   deploy/runner
   deploy/bicep/keyvault.bicep
+  internal/clouds
+  deploy/bicep/clouds-reader.bicep
 )
 
 case "${1:-}" in
