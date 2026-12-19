@@ -2857,3 +2857,26 @@ export interface MetricsOverview {
     reason?: string;
   }[];
 }
+
+/** A tv panel's answer (the war room): every cluster's series, labelled olympos_cluster, and each cluster's status. */
+export interface MetricsFanPanelData extends MetricsPanelData {
+  clusters: { cluster_id: string; cluster_name: string; env: string; status: 'ok' | 'no_data' | 'refused' | 'late' | 'unavailable' | 'no_prometheus'; reason?: string }[];
+}
+
+/** Firing now (SPEC §23.7): Prometheus alerts and Olympos's own. */
+export interface FiringItem {
+  source: 'prometheus' | 'queues' | 'backups' | 'synthetic' | 'runtime' | 'clouds';
+  olympos: boolean;
+  name: string;
+  severity: 'critical' | 'warning' | 'info';
+  cluster_id: string | null;
+  cluster_name: string | null;
+  object: string;
+  since: string;
+  link: string | null;
+}
+export interface FiringList {
+  items: FiringItem[];
+  unavailable: { cluster_id: string; cluster_name: string; reason: string }[];
+  sources_failed?: string[];
+}

@@ -93,6 +93,10 @@ func (f *fakeProm) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	file := filepath.Join(f.dir, key+".json")
+	if _, err := os.Stat(file); f.record != "" && os.Getenv("METRICS_RECORD_MISSING") == "1" && err == nil {
+		f.record = "" // keep what was recorded; ask only for answers missing
+		defer func() { f.record = os.Getenv("METRICS_RECORD") }()
+	}
 	if f.record != "" {
 		resp, err := http.PostForm(f.record+r.URL.Path, form)
 		if err != nil {
@@ -237,7 +241,7 @@ func TestGolden(t *testing.T) {
 		if only != "" && filepath.Base(dir) != only {
 			rec = ""
 		}
-		if rec != "" {
+		if rec != "" && os.Getenv("METRICS_RECORD_MISSING") != "1" {
 			m.Now = time.Now().UTC().Truncate(time.Minute)
 			b, _ := json.MarshalIndent(m, "", " ")
 			_ = os.WriteFile(filepath.Join(dir, "meta.json"), append(b, '\n'), 0o644)

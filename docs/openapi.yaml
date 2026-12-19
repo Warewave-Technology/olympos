@@ -2712,7 +2712,9 @@ paths:
         One panel's data (M2). The server builds the PromQL from the definition and the variables, escaped and only
         inside quoted matchers; the caller never sends PromQL. Dashboards: range at most 7 days, the step raised so that
         a series has at most 1,100 points, at most 500 series and 16 MiB. A `layout: tv` dashboard (the war room) takes
-        no `cluster` and fans out to every cluster in scope; a late cluster is reported per cluster. Read on the cluster.
+        no `cluster` and fans out to every cluster in scope at once, each within its own limits and 10 s; its series carry
+        `olympos_cluster` and `olympos_cluster_id`, and `clusters` gives each cluster's status (late, no Prometheus, …).
+        Read on the cluster.
       parameters:
         - {name: cluster, in: query, schema: {type: string, format: uuid}, description: "Required unless the dashboard's layout is tv"}
         - {name: from, in: query, schema: {type: string}, description: "RFC 3339, or relative (now-6h); default now-6h"}
@@ -2784,6 +2786,15 @@ paths:
       summary: The caller's last 50 distinct queries, from the activity log (M4). Explore role on some scope.
       responses:
         "200": {description: History, content: {application/json: {schema: {$ref: "#/components/schemas/ExploreHistory"}}}}
+
+  /metrics/firing:
+    get:
+      tags: [metrics]
+      summary: >-
+        Firing now (M5, SPEC §23.7): Prometheus alerts of every cluster in scope merged with Olympos's own firing alerts
+        (Queues, Backups, Synthetic, Runtime; Clouds when it ships), each source filtered by the caller's scope.
+      responses:
+        "200": {description: Firing now, content: {application/json: {schema: {$ref: "#/components/schemas/FiringList"}}}}
 
 # Planned operations (SPEC §22, Clouds, v0.10): each moves into `paths` when its route lands
 # (TestOpenAPIListsEveryRoute fails on an operation in `paths` with no route). C1 below; C2 and C3 add theirs.
@@ -2904,16 +2915,8 @@ x-planned-paths:
         "403": {description: Not an admin with scope all}
         "422": {description: Out of bounds, content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
 
-  # Metrics (SPEC §23, v0.11): M5 the war room's Firing now; M6 displays. Each moves into `paths` when its route
-  # lands (M1's instances, M2's dashboards, Metrics home and alerts, and M4's Explore are in `paths`).
-  /metrics/firing:
-    get:
-      tags: [metrics]
-      summary: >-
-        Firing now (M5, SPEC §23.7): Prometheus alerts of every cluster in scope merged with Olympos's own firing alerts
-        (Queues, Backups, Synthetic, Runtime; Clouds when it ships), each source filtered by the caller's scope.
-      responses:
-        "200": {description: Firing now, content: {application/json: {schema: {$ref: "#/components/schemas/FiringList"}}}}
+  # Metrics (SPEC §23, v0.11): M6 displays. Each moves into `paths` when its route lands (M1's instances, M2's
+  # dashboards, Metrics home and alerts, M4's Explore and M5's Firing now are in `paths`).
   /metrics/displays:
     get:
       tags: [metrics]
@@ -5796,10 +5799,11 @@ components:
               severity: {type: string, enum: [critical, warning, info]}
               cluster_id: {type: [string, "null"], format: uuid}
               cluster_name: {type: [string, "null"]}
-              object: {type: string, description: "What it is about (namespace/pod, stream › consumer, job)"}
+              object: {type: string, description: "What it is about (namespace/pod, NATS cluster › stream › consumer, namespace/service)"}
               since: {type: string, format: date-time}
               link: {type: [string, "null"], description: A path in Olympos}
         unavailable: {type: array, items: {type: object, properties: {cluster_id: {type: string, format: uuid}, cluster_name: {type: string}, reason: {type: string}}}}
+        sources_failed: {type: array, items: {type: string}, description: Olympos sources that could not be read now}
     MetricsDashboardSummary:
       type: object
       properties:

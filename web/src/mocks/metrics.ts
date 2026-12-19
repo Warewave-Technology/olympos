@@ -1,5 +1,5 @@
 // DEV-ONLY fixtures and handlers for Metrics (docs/design/metrics-*.html, SPEC §23).
-import type { MetricsAlert, MetricsClusterInstances, MetricsDashboard, MetricsInstance, MetricsOverview, MetricsPanelData } from '../api/types';
+import type { FiringItem, FiringList, MetricsAlert, MetricsClusterInstances, MetricsDashboard, MetricsFanPanelData, MetricsInstance, MetricsOverview, MetricsPanelData } from '../api/types';
 import * as db from './db';
 import fixtures from './metricsFixtures.json';
 import type { MockReq, MockRes } from './handlers';
@@ -133,8 +133,56 @@ function firing(): MetricsAlert[] {
     .sort((x, y) => (x.severity === 'critical' ? 0 : 1) - (y.severity === 'critical' ? 0 : 1));
 }
 
+/** A tv panel (the war room): the recorded answer for each usable cluster, scaled a little per cluster. */
+export function fanPanel(dash: string, panel: string, from: string | null): MetricsFanPanelData | { status: 'no_data'; series: []; clusters: [] } {
+  const data = FIX.panels[dash]?.[panel];
+  const views = db.clusters.map((c) => view(c.id)).filter((v): v is MetricsClusterInstances => v !== null);
+  const clusters = views.map((v) => ({
+    cluster_id: v.cluster_id,
+    cluster_name: v.cluster_name,
+    env: db.clusters.find((c) => c.id === v.cluster_id)?.labels?.env ?? '',
+    status: (v.usable ? 'ok' : v.problem === 'agent_offline' ? 'unavailable' : 'no_prometheus') as 'ok' | 'unavailable' | 'no_prometheus',
+    reason: v.usable ? undefined : (v.problem ?? undefined),
+  }));
+  if (!data) return { status: 'no_data', series: [], clusters: [] };
+  const base = shifted(data, from);
+  const unit = FIX.dashboards.find((d) => d.id === dash)?.panels.find((x) => x.id === panel)?.unit;
+  const series = views
+    .filter((v) => v.usable)
+    .flatMap((v, i) =>
+      base.series.map((s) => {
+        const k = unit === 'count' ? 1 : 1 + ((i * 37) % 60) / 100;
+        const labels = { ...s.labels, olympos_cluster: v.cluster_name, olympos_cluster_id: v.cluster_id };
+        return { ...s, labels, legend: s.legend.replace(/^[^ ]*/, v.cluster_name) || v.cluster_name, values: s.values.map(([t, y]) => [t, y == null ? null : y * k] as [number, number | null]) };
+      }),
+    );
+  return { ...base, series, clusters };
+}
+
 const exploreHistory: { query: string; cluster_id: string; cluster_name: string; at: string }[] = [];
 const dedupe = <T extends { query: string; cluster_id: string }>(xs: T[]) => xs.filter((x, i) => xs.findIndex((y) => y.query === x.query && y.cluster_id === x.cluster_id) === i);
+
+/** Firing now: the recorded Prometheus alerts and a few of Olympos's own. */
+export function firingNow(): FiringList {
+  const prod = db.byName('prod-aks-weu-01');
+  const items: FiringItem[] = [
+    ...firing().map((a) => ({
+      source: 'prometheus' as const,
+      olympos: false,
+      name: a.name,
+      severity: (a.severity === 'critical' ? 'critical' : a.severity === 'warning' ? 'warning' : 'info') as FiringItem['severity'],
+      cluster_id: a.cluster_id,
+      cluster_name: a.cluster_name,
+      object: a.labels.namespace && a.labels.pod ? `${a.labels.namespace}/${a.labels.pod}` : a.labels.job || a.labels.namespace || '',
+      since: a.active_at ?? at(0),
+      link: null,
+    })),
+    { source: 'queues', olympos: true, name: 'Consumer stuck on acks', severity: 'critical', cluster_id: prod.id, cluster_name: prod.name, object: 'ORDERS › orders-worker', since: at(42 * 60_000), link: null },
+    { source: 'backups', olympos: true, name: 'Backup failed', severity: 'warning', cluster_id: prod.id, cluster_name: prod.name, object: 'data/pg-main', since: at(3 * 3_600_000), link: '/backups?tab=runs' },
+  ];
+  items.sort((x, y) => (x.severity === 'critical' ? 0 : x.severity === 'warning' ? 1 : 2) - (y.severity === 'critical' ? 0 : y.severity === 'warning' ? 1 : 2));
+  return { items, unavailable: [], sources_failed: [] };
+}
 
 export const metricsRoutes: [string, string, Handler][] = [
   ['GET', '/metrics/dashboards', () => ({ status: 200, body: { items: FIX.dashboards.map(({ id, version, title, group, description, layout }) => ({ id, version, title, group, description, layout })) } })],
@@ -150,6 +198,7 @@ export const metricsRoutes: [string, string, Handler][] = [
     'GET',
     '/metrics/dashboards/:id/panels/:panel',
     (req, p) => {
+      if (FIX.dashboards.find((d) => d.id === p.id)?.layout === 'tv') return { status: 200, body: fanPanel(p.id, p.panel, req.query.get('from')) };
       const c = view(req.query.get('cluster') ?? '');
       const data = FIX.panels[p.id]?.[p.panel];
       if (!c) return { status: 404, body: { error: 'not found' } };
@@ -204,6 +253,7 @@ export const metricsRoutes: [string, string, Handler][] = [
     },
   ],
   ['GET', '/metrics/alerts', () => ({ status: 200, body: { items: firing(), unavailable: [] } })],
+  ['GET', '/metrics/firing', () => ({ status: 200, body: firingNow() })],
   [
     'POST',
     '/metrics/explore/query',
