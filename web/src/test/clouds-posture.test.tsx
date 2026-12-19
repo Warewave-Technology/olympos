@@ -41,11 +41,9 @@ describe('Clouds overview posture', () => {
     // legacy has no Security Reader: Olympos rules only, no secure score, and why
     const legacy = row('contoso-legacy');
     expect(within(legacy).getByText('Olympos rules only')).toBeTruthy();
-    expect(within(legacy).getByText('—').getAttribute('title')).toBe('No secure score: Defender not read: assign Security Reader');
+    expect(within(legacy).getByTitle('No secure score: Defender not read: assign Security Reader').textContent).toBe('—');
     expect(within(legacy).getByRole('img', { name: '1 high, 1 medium, 1 low' })).toBeTruthy();
-    // no cost column in C2
-    expect(within(table).queryByRole('columnheader', { name: /Cost/ })).toBeNull();
-    expect(screen.getByText(/^Inventory \d+ min ago · security \d+ min ago$/)).toBeTruthy();
+    expect(screen.getByText(/^Inventory \d+ min ago · security \d+ min ago · cost data up to \w+ \d+$/)).toBeTruthy();
   });
 
   it('filters by posture source from the URL', async () => {
@@ -66,7 +64,11 @@ describe('A subscription: posture on the Overview tab', () => {
     expect(within(stats).getByRole('img', { name: '2 high, 5 medium, 3 low' })).toBeTruthy();
     expect(stats.textContent).toContain('Exposed resources3');
     expect(stats.textContent).toContain('Risky changes · 7 d3');
-    expect(within(stats).getAllByRole('link', { name: 'view' }).map((a) => a.getAttribute('href'))).toEqual([`/clouds/azure/${SUB_PROD}?tab=security`, `/clouds/azure/${SUB_PROD}?tab=changes&days=7`]);
+    expect(within(stats).getAllByRole('link', { name: 'view' }).map((a) => a.getAttribute('href'))).toEqual([
+      `/clouds/azure/${SUB_PROD}?tab=security`,
+      `/clouds/azure/${SUB_PROD}?tab=cost`,
+      `/clouds/azure/${SUB_PROD}?tab=changes&days=7`,
+    ]);
     // every source read: no note
     expect(screen.queryByRole('note', { name: 'Posture sources' })).toBeNull();
     // the header says how many paid Defender plans are on

@@ -1,0 +1,39 @@
+{
+ "id": "/subscriptions/8f21a3d4-0000-4c1e-9a02-00000000c04a/providers/Microsoft.CostManagement/query/q1",
+ "name": "q1",
+ "type": "Microsoft.CostManagement/query",
+ "properties": {
+  "nextLink": null,
+  "columns": [
+   {
+    "name": "Cost",
+    "type": "Number"
+   },
+   {
+    "name": "ResourceId",
+    "type": "String"
+   },
+   {
+    "name": "Currency",
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    612.4,
+    "/subscriptions/8f21a3d4-0000-4c1e-9a02-00000000c04a/resourcegroups/mc_rg-aks-prod_aks-prod-neu-01_northeurope/providers/microsoft.compute/virtualmachinescalesets/aks-system",
+    "EUR"
+   ],
+   [
+    38.2,
+    "/subscriptions/8f21a3d4-0000-4c1e-9a02-00000000c04a/resourceGroups/rg-shop/providers/Microsoft.Compute/disks/olddisk",
+    "EUR"
+   ],
+   [
+    5.0,
+    "/subscriptions/0c0ffee0-1111-4222-8333-444444444444/resourcegroups/rg/providers/microsoft.compute/disks/x",
+    "EUR"
+   ]
+  ]
+ }
+}

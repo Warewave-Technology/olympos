@@ -1,0 +1,53 @@
+{
+ "id": "/subscriptions/8f21a3d4-0000-4c1e-9a02-00000000c04a/providers/Microsoft.CostManagement/query/q1",
+ "name": "q1",
+ "type": "Microsoft.CostManagement/query",
+ "properties": {
+  "nextLink": "https://management.azure.com/subscriptions/8f21a3d4-0000-4c1e-9a02-00000000c04a/providers/Microsoft.CostManagement/query?api-version=2025-03-01&$skiptoken=page2",
+  "columns": [
+   {
+    "name": "Cost",
+    "type": "Number"
+   },
+   {
+    "name": "UsageDate",
+    "type": "Number"
+   },
+   {
+    "name": "ServiceName",
+    "type": "String"
+   },
+   {
+    "name": "ResourceGroupName",
+    "type": "String"
+   },
+   {
+    "name": "Currency",
+    "type": "String"
+   }
+  ],
+  "rows": [
+   [
+    41.25,
+    20261201,
+    "Azure Kubernetes Service",
+    "mc_rg-aks-prod_aks-prod-neu-01_northeurope",
+    "EUR"
+   ],
+   [
+    12.5,
+    20261201,
+    "Storage",
+    "RG-DATA",
+    "EUR"
+   ],
+   [
+    40.75,
+    20261202,
+    "Azure Kubernetes Service",
+    "mc_rg-aks-prod_aks-prod-neu-01_northeurope",
+    "EUR"
+   ]
+  ]
+ }
+}

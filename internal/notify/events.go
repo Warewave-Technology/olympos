@@ -142,6 +142,12 @@ const (
 	CloudExposureNew  = "cloud.exposure_new"
 	CloudAKSUnmanaged = "cloud.aks_unmanaged"
 	CloudRiskyChange  = "cloud.risky_change"
+	// C3: cost. At most one per rule and subscription a day.
+	CostBudgetThreshold    = "cost.budget_threshold"
+	CostForecastOverBudget = "cost.forecast_over_budget"
+	CostDailySpike         = "cost.daily_spike"
+	CostNewCostlyResource  = "cost.new_costly_resource"
+	CostIdleResource       = "cost.idle_resource"
 
 	// ReportDelivery is not in the catalog and never routed: it is the work
 	// of delivering one report run to one channel, done by a Handler.
@@ -167,6 +173,7 @@ var Catalog = []string{
 	QueueReplicaBehind, QueueReplicaBehindResolved, QueueStorageHigh, QueueStorageHighResolved, QueueCollectionFailed,
 	QueueCollectionFailedResolved,
 	CloudSelfWriteAccess, CloudCollectionFailed, CloudFindingNew, CloudExposureNew, CloudAKSUnmanaged, CloudRiskyChange,
+	CostBudgetThreshold, CostForecastOverBudget, CostDailySpike, CostNewCostlyResource, CostIdleResource,
 }
 
 // Event is what modules emit. Payload MUST NOT contain secret values or

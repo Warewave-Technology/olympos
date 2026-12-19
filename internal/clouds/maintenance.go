@@ -35,6 +35,9 @@ func (m *Maintenance) Tick(ctx context.Context) error {
 		`DELETE FROM cloud_resources WHERE deleted_at < now() - make_interval(secs => $1)`,
 		`DELETE FROM cloud_subscriptions WHERE gone_at < now() - make_interval(secs => $1)`,
 		`DELETE FROM cloud_changes WHERE created_at < now() - make_interval(secs => $1)`,
+		// The cost rows of a subscription that is gone (deleted above).
+		`DELETE FROM metrics_daily m WHERE m.cluster_id IS NULL AND m.metric IN ('cloud.cost.actual', 'cloud.cost.amortized')
+		   AND $1 > 0 AND NOT EXISTS (SELECT 1 FROM cloud_subscriptions s WHERE s.subscription_id = m.dims->>'subscription')`,
 		// Resolved findings are kept, as internal/findings keeps them; a
 		// resolved finding of a resource deleted past the retention goes.
 		`DELETE FROM cloud_findings f WHERE f.state = 'resolved' AND f.resolved_at < now() - make_interval(secs => $1)
