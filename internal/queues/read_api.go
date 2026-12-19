@@ -746,6 +746,7 @@ func (a *API) getStream(w http.ResponseWriter, r *http.Request) {
 	writeWith(w, streamHead{StreamDetail: out}, "consumer_list", func(yield func(streamConsumer) bool) {
 		for rd := range readers.all() {
 			c := consumerOfReader(rd.Reader, rd.Details.natsReader, pods, l.serverOf)
+			c.FilterSubjectsTotal = max(c.FilterSubjectsTotal, rd.Details.FilterSubjects.count())
 			withConsumerFindings(&c, l.Findings)
 			if !yield(streamConsumer{Consumer: c, FilterSubjects: rd.Details.FilterSubjects}) {
 				return
@@ -803,20 +804,34 @@ func (r rawSubjects) MarshalJSON() ([]byte, error) {
 	return r, nil
 }
 
+// count is the number of subjects in the array.
+func (r rawSubjects) count() int {
+	n, _ := stringsIn(r)
+	return n
+}
+
 // stringArray reports whether the valid JSON value b is an array whose
 // elements are all strings.
 func stringArray(b []byte) bool {
+	_, ok := stringsIn(b)
+	return ok
+}
+
+// stringsIn says whether the valid JSON value b is an array whose elements
+// are all strings, and how many it has.
+func stringsIn(b []byte) (n int, ok bool) {
 	if len(b) < 2 || b[0] != '[' || b[len(b)-1] != ']' {
-		return false
+		return 0, false
 	}
 	i := skipSpace(b, 1)
 	if b[i] == ']' {
-		return i == len(b)-1
+		return 0, i == len(b)-1
 	}
 	for {
 		if b[i] != '"' {
-			return false
+			return n, false
 		}
+		n++
 		// The end of the string: valid JSON escapes a quote in a
 		// string as \".
 		for i++; b[i] != '"'; i++ {
@@ -827,11 +842,11 @@ func stringArray(b []byte) bool {
 		i = skipSpace(b, i+1)
 		switch b[i] {
 		case ']':
-			return i == len(b)-1
+			return n, i == len(b)-1
 		case ',':
 			i = skipSpace(b, i+1)
 		default:
-			return false
+			return n, false
 		}
 	}
 }
@@ -887,7 +902,8 @@ type listedReader struct {
 // filter subjects (filter_subjects is left out; a stream's page has them).
 type listedConsumer struct {
 	Consumer
-	FilterSubjects []string `json:"filter_subjects,omitempty"`
+	FilterSubjects      []string `json:"filter_subjects,omitempty"`
+	FilterSubjectsTotal int      `json:"filter_subjects_total,omitempty"`
 }
 
 func (a *API) listConsumers(w http.ResponseWriter, r *http.Request) {

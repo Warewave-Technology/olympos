@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- Queues: a stream's page shows each consumer's filter subjects, in the consumer's panel under the chart and, the
+  first three with how many more, in the consumers table, whose filter also finds a consumer by one
+  ([#284](https://github.com/Warewave-Technology/olympos/issues/284), found by the v0.9.1-rc.1 lab test). The API
+  returned them, but the web UI left them out. The collector keeps 16 of a consumer's filter subjects, and nothing
+  said when a list was cut: the API now gives each consumer's `filter_subjects_total` on a stream's page, as
+  `subjects_total` does for a stream's subjects, and the panel says how many were not read.
+
 ## [0.9.1] - 2026-12-19
 
 The four findings that the sixth check of v0.9.0's fixes left for v0.9.1: a stream's page could cost more memory

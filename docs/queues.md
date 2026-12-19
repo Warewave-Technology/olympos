@@ -140,12 +140,16 @@ A stream's page:
   how much (*ack pending (×20)*). Markers show when ack pending reached the consumer's `max_ack_pending` (NATS then
   sends nothing new to it until some are acknowledged or time out), a change of the stream's leader, and a server
   restart. Choose the consumer with the selector or by clicking its row. A stream without consumers charts its
-  messages. Under the chart, the consumer's numbers now: ack pending of its maximum, pending, last delivery, last
-  ack, and its clients or waiting pull requests; then, when there is one, the diagnosis (for example *orders-worker
-  is stuck on acks … Looks stuck on acks, not slow on delivery*).
+  messages. Under the chart, the consumer's **filter subjects** (*None: it reads every subject of the stream*
+  when it has none); then its numbers now: ack pending of its maximum, pending, last delivery, last ack, and its
+  clients or waiting pull requests; then, when there is one, the diagnosis (for example *orders-worker is stuck on
+  acks … Looks stuck on acks, not slow on delivery*). The collector keeps a consumer's first 16 filter subjects;
+  for one with more, the panel says how many were not read (*(1 more not read …)*), and the API gives the number
+  as `filter_subjects_total`.
 - The **configuration**: subjects, account, replicas and leader, storage, retention and discard, messages and bytes
   of their maximums, maximum age, the limit, first and last sequence, the duplicate window, a mirror or sources.
-- **Consumers**: type (pull or push, durable or ephemeral, ack policy and wait), ack pending of its maximum,
+- **Consumers**: the name with the first three filter subjects and how many more (the text filter finds a
+  consumer by a filter subject too), type (pull or push, durable or ephemeral, ack policy and wait), ack pending of its maximum,
   pending, redelivered, last delivery, last ack, and **clients · waiting**: a push consumer's bound clients (the
   connections subscribed to its deliver subject), a pull consumer's waiting pull requests. NATS does not say which
   connections serve a pull consumer, so Olympos does not guess. **State**: *OK*, *Stuck on acks*, *Redelivery
@@ -158,7 +162,8 @@ hour). A gap in the line is a time with no sample: the leader did not answer, or
 
 ![Consumers of every stream](images/queues-06-consumers.png)
 
-**Consumers** lists the consumers of every stream with the same columns and the stream. Filter by text, account,
+**Consumers** lists the consumers of every stream with the same columns and the stream, but without the filter
+subjects, which can be most of a consumer's weight: its stream's page has them. Filter by text, account,
 stream, type and state; a row opens the stream with that consumer on the chart.
 
 ## Connections and "Who receives a subject?"
