@@ -25,17 +25,36 @@ const (
 	DefaultMaxResources  = 50000
 	DefaultInterval      = 15 * time.Minute
 	DefaultRetention     = 90 * 24 * time.Hour
+	// Posture (C2): Defender, Policy, Advisor and the Olympos rules.
+	MinPostureInterval     = 15 * time.Minute
+	DefaultPostureInterval = time.Hour
+	// Risky changes (C2): the Activity Log and resource changes.
+	MinChangesInterval     = 5 * time.Minute
+	DefaultChangesInterval = 15 * time.Minute
 )
 
 // Collection is what the collector uses.
 type Collection struct {
 	InventoryInterval time.Duration
 	MaxResources      int
+	PostureInterval   time.Duration
+	ChangesInterval   time.Duration
 }
 
 type collectionJSON struct {
 	InventoryIntervalMinutes *int `json:"inventory_interval_minutes,omitempty"`
 	MaxResources             *int `json:"max_resources,omitempty"`
+	PostureIntervalMinutes   *int `json:"posture_interval_minutes,omitempty"`
+	ChangesIntervalMinutes   *int `json:"changes_interval_minutes,omitempty"`
+}
+
+// minutes reads an interval in minutes within lo..hi.
+func minutes(m *int, lo, hi time.Duration) (time.Duration, bool) {
+	if m == nil {
+		return 0, false
+	}
+	iv := time.Duration(*m) * time.Minute
+	return iv, iv >= lo && iv <= hi
 }
 
 // Settings reads the collection settings over Defaults, for a few seconds
@@ -59,6 +78,12 @@ func (s *Settings) Get(ctx context.Context) Collection {
 	if d.MaxResources == 0 {
 		d.MaxResources = DefaultMaxResources
 	}
+	if d.PostureInterval == 0 {
+		d.PostureInterval = DefaultPostureInterval
+	}
+	if d.ChangesInterval == 0 {
+		d.ChangesInterval = DefaultChangesInterval
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if time.Since(s.at) < 10*time.Second {
@@ -79,6 +104,12 @@ func (s *Settings) Get(ctx context.Context) Collection {
 		}
 		if m := j.MaxResources; m != nil && *m >= MinMaxResources && *m <= CeilMaxResources {
 			v.MaxResources = *m
+		}
+		if iv, ok := minutes(j.PostureIntervalMinutes, MinPostureInterval, MaxInventoryInterval); ok {
+			v.PostureInterval = iv
+		}
+		if iv, ok := minutes(j.ChangesIntervalMinutes, MinChangesInterval, MaxInventoryInterval); ok {
+			v.ChangesInterval = iv
 		}
 	}
 	s.at, s.val = time.Now(), v

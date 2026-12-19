@@ -137,6 +137,11 @@ const (
 	// Clouds (SPEC §22, v0.10). No default route.
 	CloudSelfWriteAccess  = "cloud.self_write_access"
 	CloudCollectionFailed = "cloud.collection_failed"
+	// C2: posture and risky changes.
+	CloudFindingNew   = "cloud.finding_new"
+	CloudExposureNew  = "cloud.exposure_new"
+	CloudAKSUnmanaged = "cloud.aks_unmanaged"
+	CloudRiskyChange  = "cloud.risky_change"
 
 	// ReportDelivery is not in the catalog and never routed: it is the work
 	// of delivering one report run to one channel, done by a Handler.
@@ -161,7 +166,7 @@ var Catalog = []string{
 	QueueSlowConsumer, QueueSlowConsumerResolved, QueueServerDown, QueueServerDownResolved, QueueRouteDown, QueueRouteDownResolved,
 	QueueReplicaBehind, QueueReplicaBehindResolved, QueueStorageHigh, QueueStorageHighResolved, QueueCollectionFailed,
 	QueueCollectionFailedResolved,
-	CloudSelfWriteAccess, CloudCollectionFailed,
+	CloudSelfWriteAccess, CloudCollectionFailed, CloudFindingNew, CloudExposureNew, CloudAKSUnmanaged, CloudRiskyChange,
 }
 
 // Event is what modules emit. Payload MUST NOT contain secret values or

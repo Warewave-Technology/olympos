@@ -159,6 +159,10 @@ const (
 	LockCloudsCheck int64 = 0x4f4c59f1
 	// LockCloudsMaintenance: the 90-day retention of Clouds.
 	LockCloudsMaintenance int64 = 0x4f4c59f2
+	// LockCloudsPosture: the posture collector of Clouds (SPEC §22.6).
+	LockCloudsPosture int64 = 0x4f4c59f3
+	// LockCloudsChanges: the risky changes collector of Clouds (SPEC §22.6).
+	LockCloudsChanges int64 = 0x4f4c59f4
 )
 
 // AllLocks lists every key (for the uniqueness test, which also checks that
@@ -166,7 +170,8 @@ const (
 var AllLocks = []int64{LockBackupScheduler, LockAuditScheduler, LockMaintenance, LockSASExpiry, LockBackupClaim, LockVaults, LockScanner, LockSelfBackup, LockRestores,
 	LockSyntheticScheduler, LockSyntheticAlerts, LockSyntheticMaintenance, LockRuntimeMaintenance, LockLocalUsers, LockReportsRollup,
 	LockReportsScheduler, LockRunnerAlerts, LockRunnerRecords, LockRestoreTests, LockQueuesCollector, LockQueuesMaintenance,
-	LockQueuesPartitions, LockCloudsInventory, LockCloudsCheck, LockCloudsMaintenance}
+	LockQueuesPartitions, LockCloudsInventory, LockCloudsCheck, LockCloudsMaintenance,
+	LockCloudsPosture, LockCloudsChanges}
 
 // RunLeader runs tick every interval while holding the advisory lock. Only
 // one replica holds it at a time; others retry each interval.

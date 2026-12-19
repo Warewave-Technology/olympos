@@ -1,0 +1,11 @@
+{
+  "totalRecords": 1,
+  "count": 1,
+  "resultTruncated": "false",
+  "data": [
+    {
+      "current": 31.5,
+      "max": 58
+    }
+  ]
+}

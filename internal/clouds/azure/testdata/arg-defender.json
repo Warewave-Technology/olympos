@@ -1,0 +1,31 @@
+{
+  "totalRecords": 3,
+  "count": 3,
+  "resultTruncated": "false",
+  "data": [
+    {
+      "key": "a1b2c3d4-0000-4000-8000-0000000000aa",
+      "resourceId": "/subscriptions/8f21a3d4-0000-4c1e-9a02-00000000c04a/resourcegroups/rg-shop/providers/microsoft.storage/storageaccounts/stshopdata",
+      "title": "Storage accounts should prevent shared key access",
+      "severity": "Medium",
+      "policy": "/providers/microsoft.authorization/policydefinitions/8c6a50c6-9ffd-4ae7-986f-5fa6111f9a54",
+      "remediation": "Disallow shared key access."
+    },
+    {
+      "key": "a1b2c3d4-0000-4000-8000-0000000000bb",
+      "resourceId": "/subscriptions/8f21a3d4-0000-4c1e-9a02-00000000c04a/resourcegroups/rg-shop/providers/microsoft.network/networksecuritygroups/nsg-shop",
+      "title": "Internet-facing virtual machines should be protected with network security groups",
+      "severity": "High",
+      "policy": "",
+      "remediation": ""
+    },
+    {
+      "key": "a1b2c3d4-0000-4000-8000-0000000000cc",
+      "resourceId": "/subscriptions/0c0ffee0-1111-4222-8333-444444444444/resourcegroups/rg/providers/microsoft.compute/disks/x",
+      "title": "Elsewhere",
+      "severity": "Low",
+      "policy": "",
+      "remediation": ""
+    }
+  ]
+}

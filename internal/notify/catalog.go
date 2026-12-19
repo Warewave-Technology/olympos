@@ -108,7 +108,11 @@ var descriptions = map[string]string{
 	QueueCollectionFailed:         "No NATS server of a cluster answered 3 collections in a row (not while its agent is offline: agent.offline alerts for that).",
 	QueueCollectionFailedResolved: "A NATS cluster is collected again after a queue.collection_failed alert.",
 	CloudSelfWriteAccess:          "Olympos's Azure identity for Clouds holds a role that can write on a monitored subscription (at most once a day). Clouds never writes, but the identity should be read-only.",
-	CloudCollectionFailed:         "The inventory of an Azure subscription failed 3 times in a row.",
+	CloudCollectionFailed:         "The inventory or the posture of an Azure subscription failed 3 times in a row.",
+	CloudFindingNew:               "A new high cloud finding on an Azure subscription (an Olympos rule, Defender for Cloud, Azure Policy or Advisor).",
+	CloudExposureNew:              "An Azure resource became reachable from the internet (a new exposure finding).",
+	CloudAKSUnmanaged:             "An AKS cluster that is not in Olympos appeared in an Azure subscription.",
+	CloudRiskyChange:              "A risky change in an Azure subscription: an NSG rule, a role assignment, public access, Key Vault access, a deleted resource lock or a deleted diagnostic setting.",
 }
 
 // IsOptIn reports whether an event type is opt-in.
