@@ -18,16 +18,35 @@ import { queueClusterKey } from './QueueClusterPage';
 const STATE_RANK: Record<QueueConsumer['state'], number> = { stuck: 5, redelivery: 4, lag: 3, inactive: 2, unknown: 1, ok: 0 };
 
 /** The consumer columns of the stream page and of the Consumers tab. */
+/** How many filter subjects the consumer has: more than it lists when the collector kept only the first 16. */
+export function filterTotal(c: QueueConsumer): number {
+  return Math.max(c.filter_subjects_total ?? 0, c.filter_subjects?.length ?? 0);
+}
+
+/** The consumer's filter subjects, saying how many were not read when the list was cut. */
+export function filterSubjectsText(c: QueueConsumer): string {
+  const shown = c.filter_subjects ?? [];
+  if (shown.length === 0) return 'None: it reads every subject of the stream';
+  const more = filterTotal(c) - shown.length;
+  return `${shown.join(', ')}${more > 0 ? ` (${more} more not read)` : ''}`;
+}
+
 export function consumerColumns(now: number, withStream: boolean): Column<QueueConsumer>[] {
   return [
     {
       id: 'name',
       header: 'Consumer',
       sortValue: (c) => c.name,
-      searchText: (c) => `${c.name} ${c.stream}`,
+      searchText: (c) => `${c.name} ${c.stream} ${(c.filter_subjects ?? []).join(' ')}`,
       cell: (c) => (
         <>
           <span className="mono">{c.name}</span>
+          {c.filter_subjects && c.filter_subjects.length > 0 && (
+            <div className="mono muted small" title={filterSubjectsText(c)}>
+              {c.filter_subjects.slice(0, 3).join(', ')}
+              {filterTotal(c) > 3 && ` +${filterTotal(c) - 3}`}
+            </div>
+          )}
           {!c.from_leader && (
             <div>
               <Badge tone="warn" title="The consumer's leader did not answer the last collection: these numbers come from a follower and may be behind.">

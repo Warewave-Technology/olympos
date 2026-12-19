@@ -14,7 +14,7 @@ import { clientsOrWaiting, count, KIND_LABEL, maxAge, pct, RANGE_LABEL, RANGE_MS
 import { Select } from '../../ui/Select';
 import { useSetSearch, useTableUrlState } from '../../ui/tableState';
 import { UrlFilterInput } from '../vaults/KeysTable';
-import { consumerColumns } from './ConsumersTab';
+import { consumerColumns, filterSubjectsText, filterTotal } from './ConsumersTab';
 import { queueClusterKey } from './QueueClusterPage';
 import { limitText, StreamNotes } from './StreamsTab';
 
@@ -233,6 +233,7 @@ function HistoryCard({ c, s, consumer, range, now }: { c: QueueCluster; s: Queue
           label={consumer ? `Pending and ack pending of ${consumer.name}, last ${RANGE_LABEL[range]}` : `Messages in ${s.name}, last ${RANGE_LABEL[range]}`}
         />
       )}
+      {consumer && <FilterSubjects x={consumer} />}
       {consumer && <ConsumerFacts x={consumer} now={now} hourly={h.data?.resolution === 'hourly'} />}
       {consumer && <Diagnoses items={consumer.attention} />}
     </section>
@@ -250,6 +251,25 @@ function Diagnoses({ items }: { items: QueueAttention[] }) {
         </p>
       ))}
     </>
+  );
+}
+
+/** The subjects the charted consumer reads; the collector keeps 16, and says how many more there are. */
+function FilterSubjects({ x }: { x: QueueConsumer }) {
+  const shown = x.filter_subjects ?? [];
+  const more = filterTotal(x) - shown.length;
+  return (
+    <p className="note" style={{ marginBottom: 0 }}>
+      <b>{filterTotal(x) === 1 ? 'Filter subject' : 'Filter subjects'}:</b>{' '}
+      {shown.length === 0 ? (
+        filterSubjectsText(x)
+      ) : (
+        <>
+          <span className="mono wrap">{shown.join(', ')}</span>
+          {more > 0 && ` (${more} more not read: the collector keeps the first ${shown.length})`}
+        </>
+      )}
+    </p>
   );
 }
 
