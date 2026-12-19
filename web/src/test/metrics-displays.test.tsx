@@ -24,7 +24,8 @@ describe('Monitoring › Displays', () => {
     const table = await screen.findByRole('table', { name: 'Displays' }, T);
     const noc = (await within(table).findByText('NOC wall', {}, T)).closest('tr')!;
     expect(within(noc).getByText('Online')).toBeTruthy();
-    expect(within(noc).getByText(/War room → Cluster \(prod-aks-weu-01\)/)).toBeTruthy();
+    // The dashboards' titles come with their own read.
+    expect(await within(noc).findByText(/War room → Cluster \(prod-aks-weu-01\)/, {}, T)).toBeTruthy();
     const tv = within(table).getByText('Payments team TV').closest('tr')!;
     expect(within(tv).getByText(/expires in 10 days/)).toBeTruthy();
     const lobby = within(table).getByText('Office lobby').closest('tr')!;

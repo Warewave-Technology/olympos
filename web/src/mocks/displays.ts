@@ -62,7 +62,8 @@ function seed(): MetricsDisplay[] {
       created_by: 'b7d1e0c2-4f3a-4c55-8e21-0a9d6f3c2e11',
       owner_id: 'b7d1e0c2-4f3a-4c55-8e21-0a9d6f3c2e11',
       owner_name: 'Can Demir',
-      token_expires_at: new Date(Date.now() + 10 * DAY).toISOString(),
+      // 10 days and an hour: the list says 10 days however long the page stays open.
+      token_expires_at: new Date(Date.now() + 10 * DAY + 3_600_000).toISOString(),
       last_seen_at: at(120_000),
       last_seen_ip: '10.20.31.7',
     },
