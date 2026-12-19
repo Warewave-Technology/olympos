@@ -75,9 +75,12 @@ type Collector struct {
 	// how many of them subject lookups may hold.
 	tunnels map[uuid.UUID]chan struct{}
 	lookups map[uuid.UUID]chan struct{}
-	// late: the clusters logged as late, until their collection starts.
-	late map[uuid.UUID]bool
-	wg   sync.WaitGroup
+	// stalls: the stall lane of each Kubernetes cluster (stallLane).
+	stalls map[uuid.UUID]*stallLane
+	// behindLogged: when the collector last logged that clusters wait for
+	// a slot.
+	behindLogged time.Time
+	wg           sync.WaitGroup
 	// partsUntil: the partitions exist up to this day (UTC).
 	partsUntil time.Time
 }
@@ -108,7 +111,7 @@ func (c *Collector) init() {
 		c.slots = make(chan struct{}, MaxCollections)
 		c.tunnels = map[uuid.UUID]chan struct{}{}
 		c.lookups = map[uuid.UUID]chan struct{}{}
-		c.late = map[uuid.UUID]bool{}
+		c.stalls = map[uuid.UUID]*stallLane{}
 	}
 }
 
@@ -233,20 +236,21 @@ func (c *Collector) Tick(ctx context.Context) error {
 	// collections outlasted the interval (docs/security-review-v0.9.md
 	// finding 31).
 	sort.SliceStable(due, func(i, j int) bool { return due[i].next.Before(due[j].next) })
+	// waiting: the clusters that have waited a whole interval or more for a
+	// slot, longest how long the first of them has.
+	waiting, longest := 0, time.Duration(0)
 	for _, d := range due {
 		t, next := d.target, d.next
 		select {
 		case c.slots <- struct{}{}:
 		default:
 			// Every slot is busy: tried again next tick.
-			if now.Sub(next) >= iv && !c.late[t.QueueClusterID] {
-				c.late[t.QueueClusterID] = true
-				c.Log.Warn("queue collection: late, every collection slot is busy", "queue_cluster_id", t.QueueClusterID,
-					"due_since", next, "slots", MaxCollections)
+			if w := now.Sub(next); w >= iv {
+				waiting++
+				longest = max(longest, w)
 			}
 			continue
 		}
-		delete(c.late, t.QueueClusterID)
 		// The next time keeps the cluster's place; a missed one is skipped.
 		for !next.After(now) {
 			next = next.Add(iv)
@@ -267,14 +271,27 @@ func (c *Collector) Tick(ctx context.Context) error {
 			}
 		}(t)
 	}
+	// One line for every cluster that waits, at most once a minute while
+	// the collector stays behind. Once per cluster and cycle, a lasting
+	// overload logged 178 lines in 4 minutes for 64 clusters
+	// (docs/security-review-v0.9.md finding 38). The API says late only
+	// later, after LateAfter.
+	if waiting > 0 && now.Sub(c.behindLogged) >= behindLogEvery {
+		c.behindLogged = now
+		c.Log.Warn("queue collection: behind, every collection slot is busy", "clusters_waiting", waiting,
+			"longest_wait", longest.Round(time.Second).String(), "slots", MaxCollections, "late_after", LateAfter(iv).String())
+	}
 	for id := range c.next {
 		if !present[id] {
 			delete(c.next, id)
-			delete(c.late, id)
 		}
 	}
 	return nil
 }
+
+// behindLogEvery: while clusters wait for a collection slot, the collector
+// says so at most this often.
+const behindLogEvery = time.Minute
 
 // ensureParts creates today's and tomorrow's partitions once a day.
 func (c *Collector) ensureParts(ctx context.Context, now time.Time) error {
@@ -294,8 +311,9 @@ func (c *Collector) ensureParts(ctx context.Context, now time.Time) error {
 	return nil
 }
 
-// clusterTunnels is the semaphore of a Kubernetes cluster's tunnels.
-func (c *Collector) clusterTunnels(cluster uuid.UUID) chan struct{} {
+// monitor is a reader of one workload's pods through the tunnels of its
+// Kubernetes cluster: their semaphore and stall lane.
+func (c *Collector) monitor(cluster uuid.UUID, queueID string) *tunnelMonitor {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	sem := c.tunnels[cluster]
@@ -303,7 +321,12 @@ func (c *Collector) clusterTunnels(cluster uuid.UUID) chan struct{} {
 		sem = make(chan struct{}, TunnelsPerCluster)
 		c.tunnels[cluster] = sem
 	}
-	return sem
+	stalls := c.stalls[cluster]
+	if stalls == nil {
+		stalls = newStallLane()
+		c.stalls[cluster] = stalls
+	}
+	return newTunnelMonitor(c.Gateway, cluster, queueID, sem, stalls)
 }
 
 // collectSafe is collect that survives a panic: the panic is logged with
@@ -329,6 +352,13 @@ func (c *Collector) collectSafe(ctx context.Context, t target) (err error) {
 func (c *Collector) collect(ctx context.Context, t target) error {
 	start := c.now().UTC()
 	o := Outcome{QueueClusterID: t.QueueClusterID, At: start}
+	// The start is written now, the attempt only when it ends: the API
+	// counts lateness from the later of the two (loaded.health). A failure
+	// here leaves only that count behind; the collection goes on.
+	if _, err := c.DB.Exec(ctx, `UPDATE queue_clusters SET collection_started_at = $2 WHERE id = $1`, t.QueueClusterID, start); err != nil &&
+		ctx.Err() == nil {
+		c.Log.Warn("queue collection: start not stored", "queue_cluster_id", t.QueueClusterID, "err", err)
+	}
 	p := c.Providers[t.broker]
 	switch {
 	case p == nil:
@@ -337,7 +367,7 @@ func (c *Collector) collect(ctx context.Context, t target) error {
 		o.FailKind, o.Err = FailAgentOffline, "the cluster's agent is not connected"
 	default:
 		cctx, cancel := context.WithTimeout(ctx, CollectTimeout)
-		s, err := p.Collect(cctx, t.Target, newTunnelMonitor(c.Gateway, t.ClusterID, t.QueueID, c.clusterTunnels(t.ClusterID)))
+		s, err := p.Collect(cctx, t.Target, c.monitor(t.ClusterID, t.QueueID))
 		cancel()
 		if s != nil {
 			// What the snapshot holds is given back once it is stored and
@@ -438,7 +468,7 @@ func (c *Collector) Connected(clusterID uuid.UUID) bool { return c.Gateway.Conne
 // servers down (docs/security-review-v0.9.md finding 4).
 func (c *Collector) Monitor(clusterID uuid.UUID, queueID string) Monitor {
 	c.init()
-	m := newTunnelMonitor(c.Gateway, clusterID, queueID, c.clusterTunnels(clusterID))
+	m := c.monitor(clusterID, queueID)
 	c.mu.Lock()
 	sem := c.lookups[clusterID]
 	if sem == nil {

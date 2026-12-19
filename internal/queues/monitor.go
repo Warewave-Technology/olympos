@@ -24,6 +24,14 @@ const (
 	MaxResponse = 8 << 20
 	// RequestTimeout is a little over the agent's 10 s per request.
 	RequestTimeout = 12 * time.Second
+	// StallTimeout is how long the first answer of a pod that did not
+	// answer its last read may take (its tunnel opened and /varz read):
+	// a NATS server answers /varz at once, so 5 s is ample for one that
+	// is back.
+	StallTimeout = 5 * time.Second
+	// StallWait is how long such a pod waits for the stall lane before it
+	// is left unread this time.
+	StallWait = 10 * time.Second
 	// TunnelsPerCluster is how many monitor tunnels a collection holds
 	// open at once (gateway.MaxQueueMonitors).
 	TunnelsPerCluster = gateway.MaxQueueMonitors
@@ -52,19 +60,40 @@ type tunnelMonitor struct {
 	sem     chan struct{}
 	// first, when set, is taken before sem (the lookups' share).
 	first chan struct{}
+	// stalls, when set, is the Kubernetes cluster's stall lane.
+	stalls *stallLane
 }
 
-func newTunnelMonitor(d Dialer, cluster uuid.UUID, queueID string, sem chan struct{}) *tunnelMonitor {
-	return &tunnelMonitor{dialer: d, cluster: cluster, queueID: queueID, sem: sem}
+func newTunnelMonitor(d Dialer, cluster uuid.UUID, queueID string, sem chan struct{}, stalls *stallLane) *tunnelMonitor {
+	return &tunnelMonitor{dialer: d, cluster: cluster, queueID: queueID, sem: sem, stalls: stalls}
 }
 
 // Pod waits for a free tunnel and returns a reader of pod. The tunnel opens
-// with the first read.
+// with the first read. A pod that did not answer its last read goes
+// through the stall lane first (stallLane).
 func (m *tunnelMonitor) Pod(ctx context.Context, pod string) (PodMonitor, error) {
+	key := m.queueID + "\x00" + pod
+	stalled := m.stalls != nil && m.stalls.stalled(key)
+	if stalled {
+		ok, err := m.stalls.acquire(ctx, key)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, fmt.Errorf("%w: not read this time: its monitoring port did not answer the last read, and other pods of this "+
+				"Kubernetes cluster that did not answer were being read", ErrMonitorFailed)
+		}
+	}
+	unstall := func() {
+		if stalled {
+			m.stalls.release()
+		}
+	}
 	if m.first != nil {
 		select {
 		case m.first <- struct{}{}:
 		case <-ctx.Done():
+			unstall()
 			return nil, ctx.Err()
 		}
 	}
@@ -74,6 +103,7 @@ func (m *tunnelMonitor) Pod(ctx context.Context, pod string) (PodMonitor, error)
 		if m.first != nil {
 			<-m.first
 		}
+		unstall()
 		return nil, ctx.Err()
 	}
 	tr := &http.Transport{
@@ -85,10 +115,10 @@ func (m *tunnelMonitor) Pod(ctx context.Context, pod string) (PodMonitor, error)
 		MaxConnsPerHost:       1,
 		MaxIdleConnsPerHost:   1,
 		DisableCompression:    true,
-		ResponseHeaderTimeout: RequestTimeout,
+		ResponseHeaderTimeout: requestTimeout(),
 		IdleConnTimeout:       30 * time.Second,
 	}
-	return &tunnelPod{tr: tr, client: &http.Client{
+	p := &tunnelPod{tr: tr, client: &http.Client{
 		Transport: tr,
 		// The agent follows no redirect; neither does the server.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -97,7 +127,13 @@ func (m *tunnelMonitor) Pod(ctx context.Context, pod string) (PodMonitor, error)
 		if m.first != nil {
 			<-m.first
 		}
-	}}, nil
+		unstall()
+	}}
+	if m.stalls != nil {
+		p.first, p.stalled = true, stalled
+		p.answered = func(ok bool) { m.stalls.mark(key, !ok) }
+	}
+	return p, nil
 }
 
 // Retries of a tunnel that the gateway or the agent refuses as one too
@@ -136,15 +172,41 @@ type tunnelPod struct {
 	tr      *http.Transport
 	client  *http.Client
 	release func()
+	// first: the next read is the pod's first (its tunnel opens with it);
+	// stalled: the pod did not answer its last read; answered, when set,
+	// is told whether the first read was answered.
+	first, stalled bool
+	answered       func(ok bool)
 }
 
 // Get sends one GET through the tunnel. The host name is a placeholder: the
 // agent names the pod's address itself.
 func (p *tunnelPod) Get(ctx context.Context, pathQuery string) (Response, error) {
+	if !p.first || p.answered == nil {
+		return p.get(ctx, pathQuery, requestTimeout())
+	}
+	// The first read says whether the pod answers: one that failed after
+	// StallTimeout or more did not, and its next reads go through the
+	// stall lane. A stalled pod's first read has StallTimeout only.
+	p.first = false
+	timeout := requestTimeout()
+	if p.stalled {
+		timeout = stallTimeout()
+	}
+	start := time.Now()
+	resp, err := p.get(ctx, pathQuery, timeout)
+	p.answered(err == nil || time.Since(start) < stallTimeout())
+	if err != nil && p.stalled && time.Since(start) >= timeout {
+		return resp, fmt.Errorf("%w: did not answer within %s, nor at its last read", ErrMonitorFailed, timeout)
+	}
+	return resp, err
+}
+
+func (p *tunnelPod) get(ctx context.Context, pathQuery string, timeout time.Duration) (Response, error) {
 	if !strings.HasPrefix(pathQuery, "/") {
 		return Response{}, errors.New("a monitor path starts with /")
 	}
-	ctx, cancel := context.WithTimeout(ctx, RequestTimeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://queue-monitor"+pathQuery, nil)
 	if err != nil {
