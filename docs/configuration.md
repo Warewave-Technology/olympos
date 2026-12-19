@@ -359,7 +359,7 @@ all three in *Settings › Queues* › Collection (interval 15 s – 5 min, full
 
 | Key | Type | Default | Required | Description |
 |---|---|---|---|---|
-| `queues.interval` | duration | `30s` | no | How often each NATS cluster is read, between `15s` and `5m`. Each cluster has its own fixed offset within the interval, so clusters are not all read at once. A cluster still being read when it is due again is skipped that time. |
+| `queues.interval` | duration | `30s` | no | How often each NATS cluster is read, between `15s` and `5m`. Each cluster has its own fixed offset within the interval, so clusters are not all read at once. A cluster still being read when it is due again waits: its next collection starts as soon as that one ends, and keeps its place after. |
 | `queues.sampleRetention` | duration | `336h` (14 days) | no | Keeps the samples of servers, streams and consumers (one per collection). Whole days, at least `24h`: the samples are stored in one partition per UTC day, and the oldest day is dropped whole. |
 | `queues.hourlyRetention` | duration | `2160h` (90 days) | no | Keeps the hourly values rolled up from the samples. At least `queues.sampleRetention`. Streams and consumers not seen for this long are forgotten. |
 | `queues.maxStreams` | int | `5000` | no | The most streams (KV buckets and object stores included) one collection keeps of a NATS cluster, 1 to 50,000. |
