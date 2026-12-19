@@ -111,7 +111,8 @@ func (r *Reader) instance(ctx context.Context, cluster uuid.UUID) (Instance, err
 		r.mu.Unlock()
 	}
 	if e.problem != "" {
-		return Instance{}, &Unavailable{Reason: e.problem, RetryAfter: usingTTL}
+		// A state of the cluster, not a moment: no Retry-After.
+		return Instance{}, &Unavailable{Reason: e.problem}
 	}
 	return e.inst, nil
 }
@@ -250,7 +251,7 @@ func (r *Reader) fetch(ctx context.Context, q Query, inst Instance, maxSeries in
 	defer resp.Body.Close()
 	switch resp.Header.Get("X-Olympos-Prometheus") {
 	case "refused":
-		return nil, &Unavailable{Reason: ReasonRefused, RetryAfter: usingTTL}
+		return nil, &Unavailable{Reason: ReasonRefused}
 	case "failed":
 		if resp.StatusCode == http.StatusGatewayTimeout {
 			g.timedOut(r.Now())
@@ -298,11 +299,11 @@ func (r *Reader) fetch(ctx context.Context, q Query, inst Instance, maxSeries in
 func dialError(err error) error {
 	switch {
 	case errors.Is(err, gateway.ErrAgentOffline):
-		return &Unavailable{Reason: ProblemAgentOffline, RetryAfter: 30 * time.Second}
+		return &Unavailable{Reason: ProblemAgentOffline}
 	case errors.Is(err, gateway.ErrNoPrometheusSupport):
-		return &Unavailable{Reason: ProblemAgentTooOld, RetryAfter: time.Minute}
+		return &Unavailable{Reason: ProblemAgentTooOld}
 	case errors.Is(err, gateway.ErrTunnelRejected):
-		return &Unavailable{Reason: ReasonRefused, RetryAfter: usingTTL}
+		return &Unavailable{Reason: ReasonRefused}
 	}
 	return &Unavailable{Reason: ReasonTunnel, RetryAfter: 5 * time.Second}
 }

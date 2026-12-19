@@ -31,7 +31,8 @@ const (
 	DecodeBudget = 128 << 20
 )
 
-// Unavailable: a cluster cannot be read now (503 with Retry-After).
+// Unavailable: a cluster cannot be read now (503; with Retry-After when it
+// is a moment, busy or not answering, rather than a state).
 type Unavailable struct {
 	// Reason: a Problem* of the cluster's instance, or one of
 	// ReasonBusy, ReasonNotAnswering, ReasonTunnel, ReasonRefused.

@@ -198,11 +198,15 @@ func WriteError(w http.ResponseWriter, r *http.Request, log *slog.Logger, err er
 		return
 	}
 	if u, ok := AsUnavailable(err); ok {
-		secs := int(u.RetryAfter.Round(time.Second) / time.Second)
-		if secs < 1 {
-			secs = 1
+		// Retry-After only for a moment (busy, not answering): a state of
+		// the cluster (no Prometheus, an old agent) has none.
+		if u.RetryAfter > 0 {
+			secs := int(u.RetryAfter.Round(time.Second) / time.Second)
+			if secs < 1 {
+				secs = 1
+			}
+			w.Header().Set("Retry-After", strconv.Itoa(secs))
 		}
-		w.Header().Set("Retry-After", strconv.Itoa(secs))
 		httpx.JSON(w, http.StatusServiceUnavailable, map[string]any{"error": UnavailableText(u.Reason), "unavailable": map[string]any{"reason": u.Reason}})
 		return
 	}
