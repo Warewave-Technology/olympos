@@ -84,7 +84,7 @@ Each rule has a stable id (`azure.<area>.<name>`), a severity, a one-line findin
 Any write or remediation action; AWS and GCP (later, via the same `CloudProvider` interface: inventory, findings, cost); Entra ID objects (users, sign-ins) because they need Graph; per-resource cost allocation inside AKS (namespace cost) — later, possibly via OpenCost data from the agent.
 
 ## Changes after approval
-Recorded in milestone C0 (2026-12-19). Decisions 1–3 are the owner's of 2026-12-12 (`SPEC.md` §22); the rest are Claude Code's choices while writing the contracts, which the owner may overrule. Each is in `docs/spec-changes.md` (row 62).
+Recorded in milestone C0 (2026-12-19). Decisions 1–3 are the owner's of 2026-12-12 (`SPEC.md` §22); the rest are Claude Code's choices while writing the contracts, which the owner may overrule. Each is in `docs/spec-changes.md` (row 63).
 
 1. **Identity (owner decision 1).** Clouds always uses its own identity, configured in *Settings › Clouds*: a user-assigned managed identity (by client ID), a service principal with a certificate, or workload identity federation. The server's identity (Key Vault, Blob, the Graph app role) is never used; a client ID equal to one of the server's is refused, and a system-assigned identity is not offered.
 2. **Accepting a cloud finding needs `security-admin`** on the subscription (owner decision 2), like runtime exceptions, not `operator` as *Roles* above says.
