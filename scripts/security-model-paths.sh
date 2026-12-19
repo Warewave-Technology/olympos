@@ -52,6 +52,9 @@ paths=(
   internal/reports/snapshot.go
   internal/reports/summary.go
   internal/reports/render.go
+  internal/reports/cloud.go
+  internal/reports/cloud_summary.go
+  internal/reports/cloud_render.go
   internal/reports/pdf.go
   internal/reports/templates
   internal/reports/archive.go
@@ -91,6 +94,7 @@ paths=(
   internal/store/migrations/00054_clouds.sql
   internal/store/migrations/00055_clouds_posture.sql
   internal/store/migrations/00056_clouds_cost.sql
+  internal/store/migrations/00057_reports_cloud.sql
   internal/promread
   internal/displays
   internal/dashboards/interpolate.go
