@@ -224,31 +224,34 @@ type ConsumerClient struct {
 
 // Consumer is a JetStream consumer.
 type Consumer struct {
-	Account         string           `json:"account"`
-	Stream          string           `json:"stream"`
-	Name            string           `json:"name"`
-	Kind            string           `json:"kind"` // pull, push
-	Durable         bool             `json:"durable"`
-	AckPolicy       string           `json:"ack_policy"`
-	AckWaitSeconds  int64            `json:"ack_wait_seconds"`
-	DeliverPolicy   string           `json:"deliver_policy"`
-	MaxAckPending   int64            `json:"max_ack_pending"`
-	MaxDeliver      int64            `json:"max_deliver"`
-	FilterSubjects  []string         `json:"filter_subjects"`
-	AckPending      int64            `json:"ack_pending"`
-	Pending         int64            `json:"pending"`
-	Redelivered     int64            `json:"redelivered"`
-	Delivered       int64            `json:"delivered"`
-	Waiting         *int64           `json:"waiting"`
-	BoundClients    *int             `json:"bound_clients"`
-	Clients         []ConsumerClient `json:"clients"`
-	LastDelivery    *time.Time       `json:"last_delivery"`
-	LastAck         *time.Time       `json:"last_ack"`
-	Leader          string           `json:"leader"`
-	FromLeader      bool             `json:"from_leader"`
-	Replicas        int              `json:"replicas"`
-	Created         *time.Time       `json:"created"`
-	InactiveSeconds int64            `json:"inactive_threshold_seconds"`
+	Account        string   `json:"account"`
+	Stream         string   `json:"stream"`
+	Name           string   `json:"name"`
+	Kind           string   `json:"kind"` // pull, push
+	Durable        bool     `json:"durable"`
+	AckPolicy      string   `json:"ack_policy"`
+	AckWaitSeconds int64    `json:"ack_wait_seconds"`
+	DeliverPolicy  string   `json:"deliver_policy"`
+	MaxAckPending  int64    `json:"max_ack_pending"`
+	MaxDeliver     int64    `json:"max_deliver"`
+	FilterSubjects []string `json:"filter_subjects"`
+	// FilterSubjectsTotal is the consumer's number of filter subjects:
+	// more than FilterSubjects when the collector kept only the first 16.
+	FilterSubjectsTotal int              `json:"filter_subjects_total"`
+	AckPending          int64            `json:"ack_pending"`
+	Pending             int64            `json:"pending"`
+	Redelivered         int64            `json:"redelivered"`
+	Delivered           int64            `json:"delivered"`
+	Waiting             *int64           `json:"waiting"`
+	BoundClients        *int             `json:"bound_clients"`
+	Clients             []ConsumerClient `json:"clients"`
+	LastDelivery        *time.Time       `json:"last_delivery"`
+	LastAck             *time.Time       `json:"last_ack"`
+	Leader              string           `json:"leader"`
+	FromLeader          bool             `json:"from_leader"`
+	Replicas            int              `json:"replicas"`
+	Created             *time.Time       `json:"created"`
+	InactiveSeconds     int64            `json:"inactive_threshold_seconds"`
 	// State: ok, stuck (on acks), redelivery (storm), lag (growing) or
 	// inactive, from the active findings; unknown when its numbers are not
 	// from its leader.
@@ -370,16 +373,17 @@ type natsStream struct {
 }
 
 type natsReader struct {
-	Type              string     `json:"type"`
-	Durable           bool       `json:"durable"`
-	AckPolicy         string     `json:"ack_policy"`
-	AckWait           string     `json:"ack_wait"`
-	DeliverPolicy     string     `json:"deliver_policy"`
-	MaxDeliver        int64      `json:"max_deliver"`
-	FilterSubjects    []string   `json:"filter_subjects"`
-	InactiveThreshold string     `json:"inactive_threshold"`
-	Replicas          int        `json:"replicas"`
-	Created           *time.Time `json:"created"`
+	Type                string     `json:"type"`
+	Durable             bool       `json:"durable"`
+	AckPolicy           string     `json:"ack_policy"`
+	AckWait             string     `json:"ack_wait"`
+	DeliverPolicy       string     `json:"deliver_policy"`
+	MaxDeliver          int64      `json:"max_deliver"`
+	FilterSubjects      []string   `json:"filter_subjects"`
+	FilterSubjectsTotal int        `json:"filter_subjects_total"`
+	InactiveThreshold   string     `json:"inactive_threshold"`
+	Replicas            int        `json:"replicas"`
+	Created             *time.Time `json:"created"`
 }
 
 func decode[T any](raw json.RawMessage) T {
@@ -470,7 +474,7 @@ func consumerView(r Reader, pods func(ip string) *PodRef, serverOf func(pod stri
 func consumerOfReader(r Reader, rd natsReader, pods func(ip string) *PodRef, serverOf func(pod string) string) Consumer {
 	c := Consumer{Account: r.Account, Stream: r.Destination, Name: r.Name, Kind: rd.Type, Durable: rd.Durable,
 		AckPolicy: rd.AckPolicy, AckWaitSeconds: seconds(rd.AckWait), DeliverPolicy: rd.DeliverPolicy, MaxAckPending: r.MaxInFlight,
-		MaxDeliver: rd.MaxDeliver, FilterSubjects: rd.FilterSubjects, AckPending: r.InFlight, Pending: r.Backlog,
+		MaxDeliver: rd.MaxDeliver, FilterSubjects: rd.FilterSubjects, FilterSubjectsTotal: max(rd.FilterSubjectsTotal, len(rd.FilterSubjects)), AckPending: r.InFlight, Pending: r.Backlog,
 		Redelivered: r.Redelivered, Delivered: r.Delivered, LastDelivery: r.LastDelivery, LastAck: r.LastAck, Leader: r.Leader,
 		FromLeader: r.FromLeader, Replicas: rd.Replicas, Created: rd.Created, InactiveSeconds: seconds(rd.InactiveThreshold),
 		Clients: []ConsumerClient{}, State: "ok", Attention: []Attention{}}
