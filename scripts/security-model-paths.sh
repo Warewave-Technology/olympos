@@ -92,6 +92,7 @@ paths=(
   internal/displays
   internal/dashboards/interpolate.go
   internal/server/display_auth.go
+  internal/store/migrations/00063_displays.sql
 )
 
 case "${1:-}" in

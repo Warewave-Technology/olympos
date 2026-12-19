@@ -4,9 +4,10 @@ import type { ComponentType } from 'react';
 import type { RefreshKeys } from '../../ui/RefreshControl';
 import { METRICS_HOME_REFRESH_KEYS, MetricsActions, MetricsHome } from './metrics/MetricsHome';
 import { SyntheticOverview } from './SyntheticOverview';
+import { DISPLAYS_REFRESH_KEYS, DisplaysActions, DisplaysTab } from './displays/DisplaysTab';
 
 export interface MonitoringTab {
-  id: 'metrics' | 'synthetic';
+  id: 'metrics' | 'synthetic' | 'displays';
   label: string;
   component: ComponentType;
   sub: string;
@@ -33,6 +34,14 @@ export const MONITORING_TABS: MonitoringTab[] = [
     component: SyntheticOverview,
     sub: 'Synthetic scenarios run from inside every cluster, so you see what each cluster sees.',
     refresh: { queryKeys: MONITORING_REFRESH_KEYS, pageId: 'monitoring' },
+  },
+  {
+    id: 'displays',
+    label: 'Displays',
+    component: DisplaysTab,
+    sub: 'Screens on a wall, each paired once, that show a playlist of dashboards read-only without anyone signed in.',
+    refresh: { queryKeys: DISPLAYS_REFRESH_KEYS, pageId: 'monitoring-displays' },
+    actions: DisplaysActions,
   },
 ];
 

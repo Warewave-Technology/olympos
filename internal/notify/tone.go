@@ -117,6 +117,11 @@ var tones = map[string]Tone{
 	QueueStorageHighResolved:      ToneSuccess,
 	QueueCollectionFailed:         ToneFailure,
 	QueueCollectionFailedResolved: ToneSuccess,
+
+	DisplayPaired:  ToneInfo,
+	DisplayRevoked: ToneInfo,
+	DisplayRenewed: ToneInfo,
+	DisplayOffline: ToneWarning,
 }
 
 // ToneOf returns an event type's tone; an event outside the Catalog is info.

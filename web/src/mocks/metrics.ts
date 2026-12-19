@@ -184,6 +184,28 @@ export function firingNow(): FiringList {
   return { items, unavailable: [], sources_failed: [] };
 }
 
+/** A panel's answer as the server gives it: a tv panel fans out; a grid panel reads one cluster. */
+export function panelAnswer(id: string, panel: string, cluster: string, from: string | null): MockRes {
+  if (FIX.dashboards.find((d) => d.id === id)?.layout === 'tv') return { status: 200, body: fanPanel(id, panel, from) };
+  const c = view(cluster);
+  const data = FIX.panels[id]?.[panel];
+  if (!c) return { status: 404, body: { error: 'not found' } };
+  if (!c.usable) return { status: 503, body: { error: 'No Prometheus was found in this cluster.', unavailable: { reason: c.problem ?? 'no_instance' } } };
+  if (!data) return { status: 404, body: { error: 'not found' } };
+  if ((from ?? '').endsWith('-7d') && panel === 'cpu-by-namespace') {
+    return { status: 422, body: { error: 'Refused: more than 500 series; narrow the variables or the query', refused: { limit: 'series', max: 500, got: 501 } } };
+  }
+  const body = shifted(data, from);
+  // Row links name the recorded cluster: point them at the one asked for.
+  if (body.rows) body.rows = body.rows.map((r) => (r.link ? { ...r, link: r.link.replace(/cluster=[0-9a-f-]+/, `cluster=${c.cluster_id}`) } : r));
+  return { status: 200, body };
+}
+
+/** A recorded dashboard definition. */
+export function mockDashboard(id: string): MetricsDashboard | undefined {
+  return FIX.dashboards.find((d) => d.id === id);
+}
+
 export const metricsRoutes: [string, string, Handler][] = [
   ['GET', '/metrics/dashboards', () => ({ status: 200, body: { items: FIX.dashboards.map(({ id, version, title, group, description, layout }) => ({ id, version, title, group, description, layout })) } })],
   [
@@ -194,25 +216,7 @@ export const metricsRoutes: [string, string, Handler][] = [
       return d ? { status: 200, body: d } : { status: 404, body: { error: 'not found' } };
     },
   ],
-  [
-    'GET',
-    '/metrics/dashboards/:id/panels/:panel',
-    (req, p) => {
-      if (FIX.dashboards.find((d) => d.id === p.id)?.layout === 'tv') return { status: 200, body: fanPanel(p.id, p.panel, req.query.get('from')) };
-      const c = view(req.query.get('cluster') ?? '');
-      const data = FIX.panels[p.id]?.[p.panel];
-      if (!c) return { status: 404, body: { error: 'not found' } };
-      if (!c.usable) return { status: 503, body: { error: 'No Prometheus was found in this cluster.', unavailable: { reason: c.problem ?? 'no_instance' } } };
-      if (!data) return { status: 404, body: { error: 'not found' } };
-      if ((req.query.get('from') ?? '').endsWith('-7d') && p.panel === 'cpu-by-namespace') {
-        return { status: 422, body: { error: 'Refused: more than 500 series; narrow the variables or the query', refused: { limit: 'series', max: 500, got: 501 } } };
-      }
-      const body = shifted(data, req.query.get('from'));
-      // Row links name the recorded cluster: point them at the one asked for.
-      if (body.rows) body.rows = body.rows.map((r) => (r.link ? { ...r, link: r.link.replace(/cluster=[0-9a-f-]+/, `cluster=${c.cluster_id}`) } : r));
-      return { status: 200, body };
-    },
-  ],
+  ['GET', '/metrics/dashboards/:id/panels/:panel', (req, p) => panelAnswer(p.id, p.panel, req.query.get('cluster') ?? '', req.query.get('from'))],
   ['GET', '/metrics/dashboards/:id/variables/:name', (_req, p) => ({ status: 200, body: { values: VARIABLE_VALUES[p.name] ?? [] } })],
   [
     'GET',

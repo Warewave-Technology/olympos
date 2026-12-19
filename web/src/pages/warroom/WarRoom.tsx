@@ -19,6 +19,18 @@ export interface WarRoomSource {
   firing: string;
   /** Read again every this many ms (a display); a person's page uses the refresh control instead. */
   poll?: number;
+  /** A display: a 401 is not a session that ended (no sign-in redirect); this is called instead. */
+  onUnauthorized?: () => void;
+}
+
+/** Reads one of the source's URLs. */
+async function read<T>(src: WarRoomSource, path: string, signal: AbortSignal): Promise<T> {
+  try {
+    return await request<T>(path, { signal, noBusyRetry: true, noRedirect: !!src.onUnauthorized });
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 401) src.onUnauthorized?.();
+    throw e;
+  }
 }
 
 /** The tile panels, in the order of a tile's lines. */
@@ -26,10 +38,33 @@ const TILE_PANELS = ['cpu', 'memory', 'not-ready', 'restarts-1h'] as const;
 /** How often the war room reads again: a live screen. */
 export const WAR_ROOM_REFRESH_MS = 30_000;
 
+/**
+ * How stale a polling screen's data is (SPEC §23.8): amber after 2 missed refreshes, red after 5 minutes. The last
+ * data stays on screen through short outages.
+ */
+export function staleTone(updatedAt: number, now: number, pollMs: number): '' | 'warn' | 'crit' {
+  if (!updatedAt) return '';
+  const age = now - updatedAt;
+  if (age > 5 * 60_000) return 'crit';
+  if (age > 2 * pollMs + 5_000) return 'warn';
+  return '';
+}
+
+/** "updated 12 s ago", coloured by staleTone. */
+export function UpdatedAgo({ updatedAt, now, pollMs }: { updatedAt: number; now: number; pollMs: number }) {
+  const tone = staleTone(updatedAt, now, pollMs);
+  return (
+    <span className={`wr-updated${tone ? ' ' + tone : ''}`} role="status">
+      {updatedAt ? `updated ${age(new Date(updatedAt).toISOString(), now)} ago` : 'loading…'}
+      {tone && <span className="sr-only">{tone === 'crit' ? ' (not updated for more than 5 minutes)' : ' (missed refreshes)'}</span>}
+    </span>
+  );
+}
+
 function usePanel(src: WarRoomSource, id: string, enabled: boolean) {
   return useQuery({
     queryKey: ['warroom', src.key, 'panel', id],
-    queryFn: ({ signal }) => request<MetricsFanPanelData>(src.panel(id), { signal, noBusyRetry: true }),
+    queryFn: ({ signal }) => read<MetricsFanPanelData>(src, src.panel(id), signal),
     enabled,
     refetchInterval: src.poll,
     retry: false,
@@ -91,7 +126,7 @@ export function WarRoom({ src, def, title, extra, onUpdated }: { src: WarRoomSou
   const charts = def.panels.filter((p) => p.type === 'timeseries');
   const firing = useQuery({
     queryKey: ['warroom', src.key, 'firing'],
-    queryFn: ({ signal }) => request<FiringList>(src.firing, { signal, noBusyRetry: true }),
+    queryFn: ({ signal }) => read<FiringList>(src, src.firing, signal),
     refetchInterval: src.poll,
     retry: false,
   });
@@ -114,7 +149,7 @@ export function WarRoom({ src, def, title, extra, onUpdated }: { src: WarRoomSou
         </div>
         <div className="wr-meta">
           {extra}
-          {src.poll !== undefined && <span className="muted">{updated ? `updated ${age(new Date(updated).toISOString(), now.getTime())} ago` : 'loading…'}</span>}
+          {src.poll !== undefined && <UpdatedAgo updatedAt={updated} now={now.getTime()} pollMs={src.poll} />}
           <span className="wr-clock" aria-label="Time">
             {pad2(now.getHours())}:{pad2(now.getMinutes())}
           </span>

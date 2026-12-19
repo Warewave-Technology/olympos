@@ -107,6 +107,10 @@ var descriptions = map[string]string{
 	QueueStorageHighResolved:      "A NATS server's JetStream store is below its threshold again.",
 	QueueCollectionFailed:         "No NATS server of a cluster answered 3 collections in a row (not while its agent is offline: agent.offline alerts for that).",
 	QueueCollectionFailedResolved: "A NATS cluster is collected again after a queue.collection_failed alert.",
+	DisplayPaired:                 "A display (a screen showing a Metrics playlist without anyone signed in) was paired.",
+	DisplayRevoked:                "A display's token was revoked: by its operator, an admin, or because its owner lost operator on its clusters.",
+	DisplayRenewed:                "A display was renewed for another 90 days.",
+	DisplayOffline:                "A paired display has not been seen for 24 hours (once until it is seen again).",
 }
 
 // IsOptIn reports whether an event type is opt-in.
