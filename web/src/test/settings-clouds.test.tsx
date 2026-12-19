@@ -165,7 +165,7 @@ describe('Settings › Clouds', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Change collection' })).toBeNull(), T);
     const put = fetchSpy.mock.calls.filter((c) => (c[1] as RequestInit | undefined)?.method === 'PUT' && String(c[0]).includes('/clouds/settings')).pop()!;
-    expect(JSON.parse(String((put[1] as RequestInit).body))).toEqual({ inventory_interval_minutes: 15, max_resources: 50000, posture_interval_minutes: 120, changes_interval_minutes: 30 });
+    expect(JSON.parse(String((put[1] as RequestInit).body))).toEqual({ inventory_interval_minutes: 15, max_resources: 50000, posture_interval_minutes: 120, changes_interval_minutes: 30, cost_interval_minutes: 360 });
     expect(await screen.findByText(/every 120 minutes; risky changes from the Activity Log every 30 minutes/, {}, T)).toBeTruthy();
   });
 

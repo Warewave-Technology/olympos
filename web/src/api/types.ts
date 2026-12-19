@@ -2906,7 +2906,7 @@ export interface CloudRoles {
   cost_management_reader: boolean;
 }
 
-export type CloudAttention = 'aks_not_in_olympos' | 'missing_role' | 'partly_collected' | 'collection_failed';
+export type CloudAttention = 'aks_not_in_olympos' | 'missing_role' | 'partly_collected' | 'collection_failed' | 'forecast_over_budget';
 
 /** A row of the Clouds overview. */
 export interface CloudSubscriptionRow {
@@ -2934,6 +2934,8 @@ export interface CloudSubscriptionRow {
   posture_at?: string;
   posture_status?: '' | 'ok' | 'partial' | 'failed';
   posture_error?: string;
+  /** Cost (C3); absent before the subscription's first cost run. */
+  cost?: CloudCostRow;
 }
 
 export interface CloudSeverities {
@@ -2952,7 +2954,15 @@ export interface CloudSubscriptionList {
   connected: boolean;
   /** The self-check's banner; empty when none. */
   write_roles: CloudWriteRole[];
-  kpis: { subscriptions: number; resources: number; aks_not_in_olympos: number; exposed: number; high_findings: number };
+  kpis: {
+    subscriptions: number;
+    resources: number;
+    aks_not_in_olympos: number;
+    exposed: number;
+    high_findings: number;
+    /** The listed subscriptions' cost summed; absent when their currencies differ or none has cost. */
+    cost?: CloudCostKPI;
+  };
   /** The oldest last inventory run of the listed subscriptions. */
   inventory_at?: string;
   items: CloudSubscriptionRow[];
@@ -3170,6 +3180,131 @@ export interface CloudConnectionInput {
   token_file?: string;
 }
 
+// ------------------------------------------------------------ Clouds: cost (C3, SPEC §22)
+
+/** '' before the first cost read; forbidden: the identity lacks Cost Management Reader. */
+export type CloudCostStatus = '' | 'ok' | 'partial' | 'failed' | 'forbidden';
+
+/** The month's budget: the Azure budget when there is one, else the Olympos budget. */
+export interface CloudCostBudget {
+  source: 'azure' | 'olympos';
+  /** The Azure budget's name. */
+  name?: string;
+  amount: number;
+}
+
+/** A subscription's cost on the overview and its Overview tab. Amounts are in currency. */
+export interface CloudCostRow {
+  status: CloudCostStatus;
+  currency?: string;
+  /** The last day with data (YYYY-MM-DD); never today. Absent: no data. */
+  up_to?: string;
+  mtd: number;
+  last_month_same_days: number;
+  /** The month's total: month to date and the forecast of the remaining days. */
+  forecast?: number;
+  budget?: CloudCostBudget;
+}
+
+export interface CloudCostKPI {
+  currency: string;
+  mtd: number;
+  last_month_same_days: number;
+  forecast: number;
+  budget: number;
+}
+
+export type CloudCostViewKind = 'actual' | 'amortized';
+export type CloudCostGroupBy = 'service' | 'resource_group' | 'aks';
+
+/** A day of the month: actual up to up_to, forecast after. */
+export interface CloudCostDay {
+  day: string;
+  actual?: number;
+  forecast?: number;
+  spike?: boolean;
+}
+
+export interface CloudCostGroup {
+  /** A service, a resource group or an AKS cluster's name. */
+  key: string;
+  mtd: number;
+  /** Absent when grouped by AKS cluster. */
+  last_month_same_days?: number;
+}
+
+/** An idle or orphaned resource: an open hygiene finding with its monthly cost. */
+export interface CloudIdleResource {
+  resource_id: string;
+  resource_name: string;
+  resource_type: string;
+  rule_id: string;
+  title: string;
+  monthly_cost: number;
+  first_seen: string;
+}
+
+/** GET /clouds/azure/subscriptions/{id}/cost. */
+export interface CloudCost {
+  status: CloudCostStatus;
+  error?: string;
+  cost_at?: string;
+  view: CloudCostViewKind;
+  group: CloudCostGroupBy;
+  currency?: string;
+  /** YYYY-MM. */
+  month?: string;
+  /** The last day with data (YYYY-MM-DD); never today. Absent: no data. */
+  up_to?: string;
+  mtd: number;
+  last_month_same_days: number;
+  /** The month's total (actual view only). */
+  forecast?: number;
+  budget?: CloudCostBudget;
+  /** The budget divided by the days of the month. */
+  daily_budget_pace?: number;
+  days: CloudCostDay[];
+  /** The top 100. */
+  groups: CloudCostGroup[];
+  idle: CloudIdleResource[];
+  idle_total: number;
+  olympos_budget?: CloudBudget;
+  can_edit: boolean;
+}
+
+/** PUT /clouds/azure/subscriptions/{id}/budget. */
+export interface CloudBudget {
+  amount: number;
+  currency: string;
+}
+
+export type CloudCostRuleId = 'budget' | 'forecast' | 'daily_spike' | 'new_costly_resource' | 'idle_resource';
+
+export interface CloudCostRuleParams {
+  /** budget: percentages of the budget, 1–200, 1 to 5 of them. */
+  thresholds?: number[];
+  /** daily_spike: × the 14-day median, 1.1–100. */
+  factor?: number;
+  /** daily_spike: and at least this much more. */
+  min_increase?: number;
+  /** new_costly_resource and idle_resource: per month. */
+  monthly_cost?: number;
+  /** new_costly_resource: of its first days, 1–30. */
+  within_days?: number;
+}
+
+export interface CloudCostRule {
+  rule: CloudCostRuleId;
+  enabled: boolean;
+  params: CloudCostRuleParams;
+}
+
+/** GET and PUT /clouds/azure/subscriptions/{id}/cost-alerts. */
+export interface CloudCostRules {
+  rules: CloudCostRule[];
+  can_edit: boolean;
+}
+
 export interface CloudSettings {
   /** 5–1440; default 15. */
   inventory_interval_minutes: number;
@@ -3179,4 +3314,6 @@ export interface CloudSettings {
   posture_interval_minutes: number;
   /** Risky changes: 5–1440; default 15. */
   changes_interval_minutes: number;
+  /** Cost Management: 60–1440; default 360. */
+  cost_interval_minutes: number;
 }
