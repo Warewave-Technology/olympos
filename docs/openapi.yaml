@@ -42,6 +42,8 @@ tags:
   - {name: reports}
   - {name: queues}
   - {name: clouds}
+  - {name: metrics}
+  - {name: displays, description: The display API under /display/api/v1 (x-display-paths)}
   - {name: settings}
 
 paths:
@@ -2744,11 +2746,302 @@ x-planned-paths:
         "403": {description: Not an admin with scope all}
         "422": {description: Out of bounds, content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
 
+  # Metrics (SPEC §23, v0.11): M1 the instances and the choice; M2 dashboards and Metrics home; M4 Explore;
+  # M5 the war room's Firing now; M6 displays. Each moves into `paths` when its route lands.
+  /metrics/instances:
+    get:
+      tags: [metrics]
+      summary: >-
+        Settings › Clusters & agents (M1, SPEC §23.2): the Prometheus instances each agent found, the one in use per
+        cluster and why (chosen by an admin, automatic, none), and whether the cluster can use it (agent version, TLS,
+        ready endpoints). Read, scoped by cluster labels.
+      parameters:
+        - {name: cluster, in: query, schema: {type: string, format: uuid}, description: One cluster}
+      responses:
+        "200": {description: Instances per cluster, content: {application/json: {schema: {$ref: "#/components/schemas/MetricsClusterInstanceList"}}}}
+  /metrics/clusters/{id}/instance:
+    parameters: [{$ref: "#/components/parameters/id"}]
+    put:
+      tags: [metrics]
+      summary: >-
+        Choose a cluster's Prometheus, or none (`instance_id` null), or go back to the automatic one (`automatic`
+        true). Admin with scope all. An instance with TLS is 422. Activity log `metrics.instance.chosen`.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/MetricsInstanceChoice"}}}
+      responses:
+        "200": {description: Chosen, content: {application/json: {schema: {$ref: "#/components/schemas/MetricsClusterInstances"}}}}
+        "403": {description: Not an admin with scope all}
+        "404": {description: Unknown cluster}
+        "422": {description: Unknown instance, or one with TLS, content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
+  /metrics/overview:
+    get:
+      tags: [metrics]
+      summary: >-
+        Metrics home (M2, SPEC §23.5): the built-in dashboards with the clusters where their metrics were found
+        (the daily check), and the Prometheus per cluster (instance, version, retention, targets up, health, alerts).
+        Read, scoped; clusters outside the scope are left out.
+      parameters:
+        - {name: cluster, in: query, schema: {type: string, format: uuid}, description: One cluster instead of all in scope}
+      responses:
+        "200": {description: Overview, content: {application/json: {schema: {$ref: "#/components/schemas/MetricsOverview"}}}}
+  /metrics/alerts:
+    get:
+      tags: [metrics]
+      summary: >-
+        Alerts firing in each cluster's Prometheus (`/api/v1/alerts`), read-only (M2). Read, scoped. A cluster whose
+        Prometheus did not answer is listed in `unavailable` with its reason; the others are returned.
+      parameters:
+        - {name: cluster, in: query, schema: {type: string, format: uuid}}
+      responses:
+        "200": {description: Firing alerts, content: {application/json: {schema: {$ref: "#/components/schemas/MetricsAlertList"}}}}
+  /metrics/firing:
+    get:
+      tags: [metrics]
+      summary: >-
+        Firing now (M5, SPEC §23.7): Prometheus alerts of every cluster in scope merged with Olympos's own firing alerts
+        (Queues, Backups, Synthetic, Runtime; Clouds when it ships), each source filtered by the caller's scope.
+      responses:
+        "200": {description: Firing now, content: {application/json: {schema: {$ref: "#/components/schemas/FiringList"}}}}
+  /metrics/dashboards:
+    get:
+      tags: [metrics]
+      summary: The built-in dashboards (M2), without their panels. Read (viewer and up on some scope).
+      responses:
+        "200": {description: Dashboards, content: {application/json: {schema: {$ref: "#/components/schemas/MetricsDashboardSummaryList"}}}}
+  /metrics/dashboards/{dashboardId}:
+    parameters: [{$ref: "#/components/parameters/dashboardId"}]
+    get:
+      tags: [metrics]
+      summary: A built-in dashboard's definition (the YAML's schema, as JSON), with its queries. Read.
+      responses:
+        "200": {description: Definition, content: {application/json: {schema: {$ref: "#/components/schemas/MetricsDashboard"}}}}
+        "404": {description: Unknown dashboard}
+  /metrics/dashboards/{dashboardId}/variables/{name}:
+    parameters: [{$ref: "#/components/parameters/dashboardId"}, {name: name, in: path, required: true, schema: {type: string, pattern: "^[a-z][a-z0-9_]{0,31}$"}}]
+    get:
+      tags: [metrics]
+      summary: >-
+        A variable's values on a cluster, from its `label_values` query (cached 15 s). The values of the variables it
+        depends on come as `var-<name>`. Read on the cluster.
+      parameters:
+        - {name: cluster, in: query, required: true, schema: {type: string, format: uuid}}
+        - {name: var-*, in: query, schema: {type: string, maxLength: 1024}, description: "Other variables' values, one parameter each (var-namespace=payments)"}
+      responses:
+        "200": {description: Values, content: {application/json: {schema: {type: object, properties: {values: {type: array, items: {type: string}}}}}}}
+        "404": {description: Unknown dashboard or variable, or a cluster outside the caller's scope}
+        "422": {description: Refused by the guard, content: {application/json: {schema: {$ref: "#/components/schemas/MetricsRefusal"}}}}
+        "503": {description: "The cluster has no usable Prometheus, or it is busy or not answering; try again after Retry-After", headers: {Retry-After: {schema: {type: integer}}}}
+  /metrics/dashboards/{dashboardId}/panels/{panelId}:
+    parameters: [{$ref: "#/components/parameters/dashboardId"}, {$ref: "#/components/parameters/panelId"}]
+    get:
+      tags: [metrics]
+      summary: >-
+        One panel's data (M2). The server builds the PromQL from the definition and the variables, escaped and only
+        inside quoted matchers; the caller never sends PromQL. Dashboards: range at most 7 days, the step raised so that
+        a series has at most 1,100 points, at most 500 series and 16 MiB. A `layout: tv` dashboard (the war room) takes
+        no `cluster` and fans out to every cluster in scope; a late cluster is reported per cluster. Read on the cluster.
+      parameters:
+        - {name: cluster, in: query, schema: {type: string, format: uuid}, description: "Required unless the dashboard's layout is tv"}
+        - {name: from, in: query, schema: {type: string}, description: "RFC 3339, or relative (now-6h); default now-6h"}
+        - {name: to, in: query, schema: {type: string}, description: "RFC 3339, or now (default)"}
+        - {name: var-*, in: query, schema: {type: string, maxLength: 1024}, description: Variables' values, one parameter each}
+      responses:
+        "200": {description: Panel data, content: {application/json: {schema: {$ref: "#/components/schemas/PanelData"}}}}
+        "404": {description: Unknown dashboard or panel, or a cluster outside the caller's scope}
+        "422": {description: Refused by the guard (its limit, maximum and value), content: {application/json: {schema: {$ref: "#/components/schemas/MetricsRefusal"}}}}
+        "503": {description: "No usable Prometheus, busy (no slot within 2 s) or not answering (30 s after three timeouts in a minute); try again after Retry-After", headers: {Retry-After: {schema: {type: integer}}}}
+        "504": {description: Prometheus did not answer within the query's timeout}
+  /metrics/explore/query:
+    post:
+      tags: [metrics]
+      summary: >-
+        Explore (M4, SPEC §23.6): run a PromQL query on a cluster. `metrics.exploreRole` on the cluster (operator by
+        default). Range at most 7 days, at most 11,000 points per series (a smaller step is 422), 2,000 series, 16 MiB,
+        30 s. At most 30 a minute per person (429). Every run writes the activity row `metrics.explore.query`, refused
+        ones included.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/ExploreQuery"}}}
+      responses:
+        "200": {description: Result, content: {application/json: {schema: {$ref: "#/components/schemas/ExploreResult"}}}}
+        "400": {description: "Prometheus refused the query (bad_data: its message)", content: {application/json: {schema: {$ref: "#/components/schemas/MetricsPrometheusError"}}}}
+        "403": {description: Below metrics.exploreRole on the cluster}
+        "404": {description: A cluster outside the caller's scope}
+        "422": {description: Refused by the guard, content: {application/json: {schema: {$ref: "#/components/schemas/MetricsRefusal"}}}}
+        "429": {description: More than 30 queries in a minute, headers: {Retry-After: {schema: {type: integer}}}}
+        "503": {description: No usable Prometheus, busy or not answering, headers: {Retry-After: {schema: {type: integer}}}}
+        "504": {description: Prometheus did not answer within the query's timeout}
+  /metrics/explore/labels:
+    get:
+      tags: [metrics]
+      summary: The metric browser (M4) — label names on a cluster (`/api/v1/labels`), optionally for a selector. Explore role.
+      parameters:
+        - {name: cluster, in: query, required: true, schema: {type: string, format: uuid}}
+        - {name: match, in: query, schema: {type: string, maxLength: 4096}, description: A series selector}
+      responses:
+        "200": {description: Names, content: {application/json: {schema: {type: object, properties: {values: {type: array, items: {type: string}}}}}}}
+        "403": {description: Below metrics.exploreRole}
+  /metrics/explore/label-values:
+    get:
+      tags: [metrics]
+      summary: A label's values on a cluster (`/api/v1/label/<name>/values`); `name=__name__` lists metric names. Explore role.
+      parameters:
+        - {name: cluster, in: query, required: true, schema: {type: string, format: uuid}}
+        - {name: name, in: query, required: true, schema: {type: string, pattern: "^[a-zA-Z_][a-zA-Z0-9_]*$"}}
+        - {name: match, in: query, schema: {type: string, maxLength: 4096}}
+      responses:
+        "200": {description: "Values (more than 2,000 is refused with 422, never cut)", content: {application/json: {schema: {type: object, properties: {values: {type: array, items: {type: string}}}}}}}
+        "403": {description: Below metrics.exploreRole}
+        "422": {description: Refused by the guard, content: {application/json: {schema: {$ref: "#/components/schemas/MetricsRefusal"}}}}
+  /metrics/explore/series:
+    get:
+      tags: [metrics]
+      summary: Series of a metric (`/api/v1/series`, the last hour, at most 2,000) for the metric browser. Explore role.
+      parameters:
+        - {name: cluster, in: query, required: true, schema: {type: string, format: uuid}}
+        - {name: match, in: query, required: true, schema: {type: string, maxLength: 4096}}
+      responses:
+        "200": {description: Series, content: {application/json: {schema: {type: object, properties: {items: {type: array, items: {type: object, additionalProperties: {type: string}}}}}}}}
+        "403": {description: Below metrics.exploreRole}
+        "422": {description: Refused by the guard, content: {application/json: {schema: {$ref: "#/components/schemas/MetricsRefusal"}}}}
+  /metrics/explore/history:
+    get:
+      tags: [metrics]
+      summary: The caller's last 50 distinct queries, from the activity log (M4). Explore role on some scope.
+      responses:
+        "200": {description: History, content: {application/json: {schema: {$ref: "#/components/schemas/ExploreHistory"}}}}
+  /metrics/displays:
+    get:
+      tags: [metrics]
+      summary: >-
+        Monitoring › Displays (M6, SPEC §23.8): an operator sees the displays they created, an admin all. Never a token.
+      responses:
+        "200": {description: Displays, content: {application/json: {schema: {$ref: "#/components/schemas/DisplayList"}}}}
+        "403": {description: Below operator on every scope}
+    post:
+      tags: [metrics]
+      summary: >-
+        New display (operator). Its scope must lie within the caller's grant and each playlist item's cluster within
+        its scope (422). Not paired until a code is entered. Activity log `display.created`.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/DisplayInput"}}}
+      responses:
+        "201": {description: Created, content: {application/json: {schema: {$ref: "#/components/schemas/Display"}}}}
+        "403": {description: Below operator}
+        "422": {description: Invalid input, or a scope wider than the caller's grant, content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
+  /metrics/displays/{id}:
+    parameters: [{$ref: "#/components/parameters/id"}]
+    get:
+      tags: [metrics]
+      summary: A display (its creator, or an admin).
+      responses:
+        "200": {description: Display, content: {application/json: {schema: {$ref: "#/components/schemas/Display"}}}}
+        "404": {description: Unknown, or not the caller's and the caller is not an admin}
+    put:
+      tags: [metrics]
+      summary: Edit name, playlist, rotation, scope and IP allowlist (its creator, or an admin). Activity log `display.updated`.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/DisplayInput"}}}
+      responses:
+        "200": {description: Saved, content: {application/json: {schema: {$ref: "#/components/schemas/Display"}}}}
+        "404": {description: Unknown, or not the caller's}
+        "422": {description: Invalid input, content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
+    delete:
+      tags: [metrics]
+      summary: Delete a display; its token stops working at once. Activity log `display.deleted` and the event `display.revoked` (reason `deleted`) when it was paired.
+      responses:
+        "204": {description: Deleted}
+        "404": {description: Unknown, or not the caller's}
+  /metrics/displays/{id}/pair:
+    parameters: [{$ref: "#/components/parameters/id"}]
+    post:
+      tags: [metrics]
+      summary: >-
+        Pair the screen that shows `code` (operator, its creator; an admin for a suspended display, who then owns it).
+        Single use, 10 minutes; replaces an earlier token. At most 5 codes a minute per person (429). Event
+        `display.paired`.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, required: [code], additionalProperties: false, properties: {code: {type: string, pattern: "^[A-Za-z0-9]{3}-?[A-Za-z0-9]{3}$"}}}}}
+      responses:
+        "200": {description: Paired; the screen receives its token on its next poll, content: {application/json: {schema: {$ref: "#/components/schemas/Display"}}}}
+        "404": {description: Unknown display, or not the caller's}
+        "422": {description: No screen waits with this code}
+        "429": {description: More than 5 codes in a minute, headers: {Retry-After: {schema: {type: integer}}}}
+  /metrics/displays/{id}/renew:
+    parameters: [{$ref: "#/components/parameters/id"}]
+    post:
+      tags: [metrics]
+      summary: Renew a paired display's token for 90 days from now (its creator, or an admin). Event `display.renewed`.
+      responses:
+        "200": {description: Renewed, content: {application/json: {schema: {$ref: "#/components/schemas/Display"}}}}
+        "404": {description: Unknown, or not the caller's}
+        "409": {description: Not paired, or revoked}
+  /metrics/displays/{id}/revoke:
+    parameters: [{$ref: "#/components/parameters/id"}]
+    post:
+      tags: [metrics]
+      summary: Revoke a display's token; the screen's next request fails (its creator, or an admin). Event `display.revoked`.
+      responses:
+        "200": {description: Revoked, content: {application/json: {schema: {$ref: "#/components/schemas/Display"}}}}
+        "404": {description: Unknown, or not the caller's}
+
+# The display API (SPEC §23.8, M6): served under /display/api/v1, outside /api/v1, for the display token only.
+# /api/v1 answers 403 to a request with a display credential; these answer 401 to anything but a display token.
+x-display-paths:
+  /pair:
+    post:
+      tags: [displays]
+      summary: >-
+        A screen asks for a pairing code (no credential). Sets the claim cookie `olympos_display_claim` (HttpOnly,
+        Secure, Strict, Path=/display). At most 5 an hour per address and 100 waiting in all (429).
+      responses:
+        "201": {description: A code, content: {application/json: {schema: {type: object, properties: {code: {type: string, example: K7Q-4MX}, expires_at: {type: string, format: date-time}}}}}}
+        "429": {description: Too many codes, headers: {Retry-After: {schema: {type: integer}}}}
+    get:
+      tags: [displays]
+      summary: >-
+        The screen polls with its claim cookie. Once an operator entered the code, answers 200 once, sets
+        `olympos_display` (the token; HttpOnly, Secure, Strict, Path=/display) and deletes the claim.
+      responses:
+        "200": {description: Paired}
+        "202": {description: Still waiting}
+        "410": {description: Expired or already used}
+  /me:
+    get:
+      tags: [displays]
+      summary: The display's name, rotation, playlist with its dashboards' definitions, and expiry.
+      responses:
+        "200": {description: The display, content: {application/json: {schema: {$ref: "#/components/schemas/DisplayMe"}}}}
+        "401": {description: No valid display token (revoked, expired, suspended, or an address outside its allowlist)}
+  /screens/{index}/panels/{panelId}:
+    get:
+      tags: [displays]
+      summary: >-
+        One panel of the playlist item `index`, with the item's cluster, variables and range; nothing comes from the
+        request. Cached and guarded as for dashboards.
+      responses:
+        "200": {description: Panel data, content: {application/json: {schema: {$ref: "#/components/schemas/PanelData"}}}}
+        "401": {description: No valid display token}
+        "403": {description: Not a panel of that item}
+  /firing:
+    get:
+      tags: [displays]
+      summary: Firing now, filtered by the display's scope.
+      responses:
+        "200": {description: Firing now, content: {application/json: {schema: {$ref: "#/components/schemas/FiringList"}}}}
+        "401": {description: No valid display token}
+
 components:
   parameters:
     id: {name: id, in: path, required: true, schema: {type: string, format: uuid}}
     subscriptionId: {name: subscriptionId, in: path, required: true, schema: {type: string, format: uuid}, description: An Azure subscription ID}
     queueAlert: {name: alert, in: path, required: true, schema: {$ref: "#/components/schemas/QueueAlertName"}}
+    dashboardId: {name: dashboardId, in: path, required: true, schema: {type: string, pattern: "^[a-z0-9][a-z0-9-]{0,62}$"}, description: A built-in dashboard}
+    panelId: {name: panelId, in: path, required: true, schema: {type: string, pattern: "^[a-z0-9][a-z0-9-]{0,62}$"}}
 
   schemas:
     Role: {type: string, enum: [viewer, operator, vault-maker, vault-approver, admin, synthetic-editor, security-admin, report-admin]}
@@ -5391,3 +5684,246 @@ components:
         problem: {type: string, description: "Monitored only, when set: why nothing is read (a monitor port that is not a number, or one of NATS's default ports 4222, 6222, 7422, 7222, 1883 and 8883)"}
         annotation: {type: string, description: The annotation to add (YAML), for a workload that is not monitored}
         updated_at: {type: string, format: date-time, description: When the agent last reported it}
+    MetricsRefusal:
+      type: object
+      description: A query the guard refused (SPEC §23.4); never a cut answer.
+      properties:
+        error: {type: string, example: "Refused: more than 500 series; narrow the variables"}
+        refused:
+          type: object
+          properties:
+            limit: {type: string, enum: [range, points, series, bytes, query]}
+            max: {type: integer}
+            got: {type: integer, description: "What the query asked for or returned so far (series and bytes: the first value past the cap)"}
+    MetricsPrometheusError:
+      type: object
+      properties:
+        error: {type: string}
+        prometheus: {type: object, properties: {type: {type: string, example: bad_data}, message: {type: string}}}
+    MetricsInstance:
+      type: object
+      properties:
+        instance_id: {type: string, pattern: "^[0-9a-f]{32}$"}
+        kind: {type: string, enum: [operator, annotation]}
+        namespace: {type: string}
+        name: {type: string}
+        service: {type: string}
+        port: {type: integer}
+        route_prefix: {type: string}
+        version: {type: string}
+        retention: {type: string}
+        kube_prometheus_stack: {type: boolean}
+        tls: {type: boolean, description: "true: not supported in v1, never used"}
+        ready_endpoints: {type: integer}
+        seen_at: {type: string, format: date-time}
+    MetricsClusterInstances:
+      type: object
+      properties:
+        cluster_id: {type: string, format: uuid}
+        cluster_name: {type: string}
+        agent_supports: {type: boolean, description: "false: the agent is too old for the Prometheus tunnel (update the agent)"}
+        instances: {type: array, items: {$ref: "#/components/schemas/MetricsInstance"}}
+        in_use: {type: [string, "null"], description: The instance ID used for this cluster}
+        choice: {type: string, enum: [admin, automatic, none]}
+        chosen_by: {type: [string, "null"]}
+        usable: {type: boolean}
+        problem: {type: [string, "null"], enum: [no_instance, several_instances, annotation_only, tls, no_ready_endpoint, agent_too_old, agent_offline, null]}
+    MetricsClusterInstanceList:
+      type: object
+      properties: {items: {type: array, items: {$ref: "#/components/schemas/MetricsClusterInstances"}}}
+    MetricsInstanceChoice:
+      type: object
+      additionalProperties: false
+      properties:
+        instance_id: {type: [string, "null"], description: "null: no Prometheus for this cluster"}
+        automatic: {type: boolean, description: "true: forget the admin's choice"}
+    MetricsOverview:
+      type: object
+      properties:
+        dashboards:
+          type: array
+          items:
+            allOf:
+              - {$ref: "#/components/schemas/MetricsDashboardSummary"}
+              - type: object
+                properties:
+                  data_in:
+                    type: array
+                    items: {type: object, properties: {cluster_id: {type: string, format: uuid}, cluster_name: {type: string}, state: {type: string, enum: [all, some, none]}, missing: {type: array, items: {type: string}}, checked_at: {type: string, format: date-time}}}
+        clusters:
+          type: array
+          items:
+            type: object
+            properties:
+              cluster_id: {type: string, format: uuid}
+              cluster_name: {type: string}
+              env: {type: string}
+              instance: {oneOf: [{$ref: "#/components/schemas/MetricsInstance"}, {type: "null"}]}
+              targets_up: {type: [integer, "null"]}
+              targets: {type: [integer, "null"]}
+              alerts_firing: {type: [integer, "null"]}
+              health: {type: string, enum: [ok, targets_down, not_answering, no_prometheus, agent_offline, update_agent]}
+    MetricsAlert:
+      type: object
+      properties:
+        cluster_id: {type: string, format: uuid}
+        cluster_name: {type: string}
+        name: {type: string}
+        severity: {type: string}
+        state: {type: string, enum: [firing, pending]}
+        active_at: {type: string, format: date-time}
+        labels: {type: object, additionalProperties: {type: string}, description: The alert's labels but alertname and severity}
+        summary: {type: string, description: "The summary annotation, as text"}
+    MetricsAlertList:
+      type: object
+      properties:
+        items: {type: array, items: {$ref: "#/components/schemas/MetricsAlert"}}
+        unavailable: {type: array, items: {type: object, properties: {cluster_id: {type: string, format: uuid}, cluster_name: {type: string}, reason: {type: string}}}}
+    FiringList:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              source: {type: string, enum: [prometheus, queues, backups, synthetic, runtime, clouds]}
+              olympos: {type: boolean, description: "true: an Olympos alert, labelled as such"}
+              name: {type: string}
+              severity: {type: string, enum: [critical, warning, info]}
+              cluster_id: {type: [string, "null"], format: uuid}
+              cluster_name: {type: [string, "null"]}
+              object: {type: string, description: "What it is about (namespace/pod, stream › consumer, job)"}
+              since: {type: string, format: date-time}
+              link: {type: [string, "null"], description: A path in Olympos}
+        unavailable: {type: array, items: {type: object, properties: {cluster_id: {type: string, format: uuid}, cluster_name: {type: string}, reason: {type: string}}}}
+    MetricsDashboardSummary:
+      type: object
+      properties:
+        id: {type: string, example: k8s-cluster}
+        version: {type: integer}
+        title: {type: string}
+        group: {type: string, enum: [kubernetes, components, war-room]}
+        description: {type: string}
+        layout: {type: string, enum: [grid, tv]}
+    MetricsDashboardSummaryList:
+      type: object
+      properties: {items: {type: array, items: {$ref: "#/components/schemas/MetricsDashboardSummary"}}}
+    MetricsDashboard:
+      allOf:
+        - {$ref: "#/components/schemas/MetricsDashboardSummary"}
+        - type: object
+          description: The definition's schema (internal/dashboards/schema.json); Copy as panel JSON exports a panel of it.
+          properties:
+            requires: {type: array, items: {type: object, properties: {any: {type: array, items: {type: string}}}}}
+            variables:
+              type: array
+              items: {type: object, properties: {name: {type: string}, label: {type: string}, query: {type: string, description: "label_values(<selector>, <label>)"}, all: {type: boolean}, multi: {type: boolean}}}
+            panels:
+              type: array
+              items:
+                type: object
+                properties:
+                  id: {type: string}
+                  type: {type: string, enum: [stat, timeseries, bar, gauge, table, text]}
+                  title: {type: string}
+                  subtitle: {type: string}
+                  span: {type: integer, minimum: 1, maximum: 12}
+                  unit: {type: string}
+                  thresholds: {type: array, items: {type: object, properties: {value: {type: number}, state: {type: string, enum: [warn, crit]}}}}
+                  queries: {type: array, items: {type: object, properties: {expr: {type: string}, legend: {type: string}, instant: {type: boolean}}}}
+                  expects: {type: array, items: {type: string}}
+                  hint: {type: string}
+                  links: {type: array, items: {type: object, properties: {title: {type: string}, to: {type: string}}}}
+    PanelData:
+      type: object
+      properties:
+        status: {type: string, enum: [ok, no_data, refused, unavailable]}
+        step_seconds: {type: integer}
+        from: {type: string, format: date-time}
+        to: {type: string, format: date-time}
+        cached: {type: boolean}
+        series:
+          type: array
+          items:
+            type: object
+            properties:
+              query: {type: integer, description: Index of the panel's query}
+              labels: {type: object, additionalProperties: {type: string}}
+              legend: {type: string}
+              values: {type: array, items: {type: array, prefixItems: [{type: number, description: Unix seconds}, {type: [number, "null"]}]}}
+        expects: {type: array, items: {type: string}, description: "no_data: the metrics the panel expected"}
+        hint: {type: string}
+        refused: {$ref: "#/components/schemas/MetricsRefusal"}
+        clusters:
+          type: array
+          description: "layout tv only: each cluster's own status; a late cluster does not hold the others"
+          items: {type: object, properties: {cluster_id: {type: string, format: uuid}, cluster_name: {type: string}, status: {type: string, enum: [ok, no_data, refused, late, unavailable, no_prometheus]}}}
+    ExploreQuery:
+      type: object
+      required: [cluster, query]
+      additionalProperties: false
+      properties:
+        cluster: {type: string, format: uuid}
+        query: {type: string, maxLength: 16384}
+        instant: {type: boolean, default: false}
+        from: {type: string, description: RFC 3339 or relative}
+        to: {type: string}
+        step_seconds: {type: integer, minimum: 1}
+    ExploreResult:
+      allOf:
+        - {$ref: "#/components/schemas/PanelData"}
+        - type: object
+          properties:
+            stats: {type: array, items: {type: object, properties: {last: {type: [number, "null"]}, min: {type: [number, "null"]}, max: {type: [number, "null"]}, mean: {type: [number, "null"]}}}}
+            points: {type: integer}
+            bytes: {type: integer}
+            duration_ms: {type: integer}
+    ExploreHistory:
+      type: object
+      properties:
+        items: {type: array, maxItems: 50, items: {type: object, properties: {query: {type: string}, cluster_id: {type: string, format: uuid}, cluster_name: {type: string}, at: {type: string, format: date-time}}}}
+    PlaylistItem:
+      type: object
+      required: [dashboard]
+      additionalProperties: false
+      properties:
+        dashboard: {type: string}
+        cluster: {type: [string, "null"], format: uuid, description: "null for a tv layout: every cluster in the display's scope"}
+        variables: {type: object, additionalProperties: {type: string}}
+        range: {type: string, enum: [1h, 3h, 6h, 12h, 24h, 7d], default: 6h}
+    DisplayInput:
+      type: object
+      required: [name, playlist, rotation_seconds, scope]
+      additionalProperties: false
+      properties:
+        name: {type: string, minLength: 1, maxLength: 80}
+        playlist: {type: array, minItems: 1, maxItems: 20, items: {$ref: "#/components/schemas/PlaylistItem"}}
+        rotation_seconds: {type: integer, enum: [15, 30, 60, 120, 300]}
+        scope: {type: object, additionalProperties: {type: string}, description: "Cluster labels ({} = all); within the caller's grant"}
+        ip_allowlist: {type: array, maxItems: 20, items: {type: string, description: An address or a CIDR}}
+    Display:
+      allOf:
+        - {$ref: "#/components/schemas/DisplayInput"}
+        - type: object
+          properties:
+            id: {type: string, format: uuid}
+            created_by: {type: string}
+            owner: {type: string}
+            status: {type: string, enum: [not_paired, online, offline, revoked, suspended, expired]}
+            paired_at: {type: [string, "null"], format: date-time}
+            paired_by: {type: [string, "null"]}
+            expires_at: {type: [string, "null"], format: date-time}
+            last_seen_at: {type: [string, "null"], format: date-time}
+            last_seen_ip: {type: [string, "null"]}
+            revoked_reason: {type: [string, "null"], enum: [operator, admin, owner_access, deleted, null]}
+    DisplayList:
+      type: object
+      properties: {items: {type: array, items: {$ref: "#/components/schemas/Display"}}}
+    DisplayMe:
+      type: object
+      properties:
+        name: {type: string}
+        rotation_seconds: {type: integer}
+        expires_at: {type: string, format: date-time}
+        playlist: {type: array, items: {allOf: [{$ref: "#/components/schemas/PlaylistItem"}, {type: object, properties: {definition: {$ref: "#/components/schemas/MetricsDashboard"}, cluster_name: {type: [string, "null"]}}}]}}
