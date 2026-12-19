@@ -1098,6 +1098,7 @@ GET    /api/v1/queues/clusters?q=&env=&health=   GET /{id}   (v0.9, §21: read, 
 GET    /api/v1/queues/clusters/{id}/streams   /stream?account=&name=   /consumers   /connections (paged)   /accounts   /history  (3 snapshot reads at once per server: 503)
 POST   /api/v1/queues/clusters/{id}/subject-lookup  {subject, account}  (read; literal subject; 10/min per user: 429)
 GET    /api/v1/queues/workloads   (Settings › Queues: discovered NATS workloads and candidates, with the annotation to add)
+GET    /api/v1/clouds/status   (v0.10: {azure: {connected}}; the navigation)
 GET    /api/v1/clouds/azure/subscriptions?q=&env=&attention=   GET /{subscriptionId}   GET /{subscriptionId}/resources (paged)  (v0.10, §22: read, scoped by subscription labels; out of scope 404)
 GET    PUT   DELETE   /api/v1/clouds/azure/connection   POST /check   PATCH /api/v1/clouds/azure/subscriptions/{subscriptionId}   GET PUT /api/v1/clouds/settings  (admin, scope all; the certificate write-only)
 ```
@@ -1286,7 +1287,7 @@ The design and its six mockups are in `docs/design/clouds-azure.md` ([#204](http
 
 ### 22.7 Screens and the read API
 - **C1:** the overview (provider tabs, KPIs, the subscriptions table: name and short ID, environment, AKS in and not in Olympos, resources, roles, last collection; filters `q`, environment and attention; sort and paging in the URL), a subscription's *Overview* (resources by type and region, the AKS clusters) and *Inventory* (filtered, sorted and paged on the server) tabs, and *Settings › Clouds* (admins). Security, Cost and Changes come with C2 and C3. Every page has the refresh control (§15); lists are data tables with their state in the URL.
-- Endpoints (`docs/openapi.yaml` › clouds; planned operations sit under `x-planned-paths` until their route lands): `GET /clouds/azure/subscriptions`, `GET /clouds/azure/subscriptions/{subscriptionId}`, `GET …/resources`; admin: `GET`, `PUT` and `DELETE /clouds/azure/connection`, `POST /clouds/azure/connection/check`, `PATCH /clouds/azure/subscriptions/{subscriptionId}` (monitored), `GET` and `PUT /clouds/settings`. Every page reads only what the collector stored; none calls Azure.
+- Endpoints (`docs/openapi.yaml` › clouds; planned operations sit under `x-planned-paths` until their route lands): `GET /clouds/status` (whether Azure is connected: the navigation shows Clouds to readers only then, and to admins with scope all always), `GET /clouds/azure/subscriptions`, `GET /clouds/azure/subscriptions/{subscriptionId}`, `GET …/resources`; admin: `GET`, `PUT` and `DELETE /clouds/azure/connection`, `POST /clouds/azure/connection/check`, `PATCH /clouds/azure/subscriptions/{subscriptionId}` (monitored), `GET` and `PUT /clouds/settings`. Every page reads only what the collector stored; none calls Azure.
 
 ### 22.8 Access
 - A subscription carries the labels `{olympos.io/subscription: <subscription ID>, env: <its env tag>}` (the `env` label only when the tag is set), and a grant's scope is matched against them as against a cluster's labels: `all`, `env=prod` and `olympos.io/subscription=<id>` work, and a scope of other cluster labels covers no subscription. A grant scoped `env=prod` covers the prod subscriptions after the upgrade (owner decision 3). A subscription outside the caller's scope answers 404.
