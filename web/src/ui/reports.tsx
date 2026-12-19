@@ -9,13 +9,18 @@ export const REPORT_TYPE_LABEL: Record<ReportType, string> = {
   executive: 'Executive summary',
   backups: 'Backups & recoverability',
   security: 'Security & compliance',
+  cloud: 'Cloud cost & posture',
 };
 
 export const REPORT_TYPE_DESC: Record<ReportType, string> = {
   executive: 'One page: status per area, change vs last period, top actions',
   backups: 'Coverage, success, RPO, restore tests',
   security: 'CVEs and MTTR, policies, CIS, change and access evidence',
+  cloud: 'Cost and trend per subscription, budgets, idle resources, findings, Defender',
 };
+
+/** The report types that cover cloud subscriptions as well as clusters. */
+export const CLOUD_TYPES: ReportType[] = ['executive', 'cloud'];
 
 /** Spec §2's later types: shown as cards that cannot be picked yet. */
 export const LATER_TYPES = [
@@ -186,6 +191,21 @@ export const THRESHOLD_ROWS: ThresholdRow[] = [
     watch: { key: 'outside_changes_watch', prefix: '≥', unit: 'outside', step: 1 },
     act: { key: 'unapproved_act', prefix: '≥', unit: 'unapproved', step: 1 },
   },
+  {
+    area: 'Cloud',
+    metric: 'A subscription’s forecast against its budget',
+    types: ['executive', 'cloud'],
+    watch: { key: 'cloud_forecast_watch_pct', prefix: '>', unit: '% of budget', step: 1 },
+    act: { key: 'cloud_forecast_act_pct', prefix: '>', unit: '% of budget', step: 1 },
+  },
+  {
+    area: 'Cloud',
+    metric: 'Exposed resources in production subscriptions',
+    types: ['executive', 'cloud'],
+    watch: { key: 'cloud_exposed_prod_watch', prefix: '≥', unit: 'resources', step: 1 },
+    act: { text: '—' },
+  },
+  { area: 'Cloud', metric: 'High findings open over 30 days', types: ['executive', 'cloud'], watch: { text: 'at least 1' }, act: { text: '—' } },
 ];
 
 /** The archive state of a run, as a badge. */

@@ -1930,7 +1930,7 @@ export interface RuntimeExceptionResult {
 
 // ------------------------------------------------------------ scheduled reports (docs/design/scheduled-reports.md)
 
-export type ReportType = 'executive' | 'backups' | 'security';
+export type ReportType = 'executive' | 'backups' | 'security' | 'cloud';
 export type ReportCadence = 'weekly' | 'monthly' | 'quarterly';
 
 /** The status thresholds of spec §6: percentages in percent, durations in the unit of their name; a count of 0 turns its condition off. */
@@ -1956,6 +1956,11 @@ export interface ReportThresholds {
   past_eol_act: number;
   outside_changes_watch: number;
   unapproved_act: number;
+  /** Cloud (executive summary and cloud report): a subscription's forecast in percent of its budget, above these. */
+  cloud_forecast_watch_pct: number;
+  cloud_forecast_act_pct: number;
+  /** Cloud: Watch at this many exposed resources in production subscriptions (0 turns it off). */
+  cloud_exposed_prod_watch: number;
 }
 
 export interface ReportDefinitionInput {
