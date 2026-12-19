@@ -19,13 +19,24 @@ All notable changes to this project are documented here. The format follows
   at `metrics.maxResponseBytes`. The server reads through it with a guard (range, points, series, size, query length),
   isolation per cluster (8 queries in flight, 4 per person, fail-fast after three timeouts) and a 15 s cache shared by
   every viewer. *Settings › Clusters & agents* shows which Prometheus each cluster uses; an admin chooses another,
-  or none. New `metrics.*` keys ([configuration](docs/configuration.md#metrics)). No dashboard yet.
+  or none. New `metrics.*` keys ([configuration](docs/configuration.md#metrics)).
+- Metrics, milestone M2 ([#287](https://github.com/Warewave-Technology/olympos/issues/287)): *Monitoring › Metrics*,
+  now the first Monitoring tab, lists the built-in dashboards with the clusters where their metrics were found today,
+  the alerts firing in each cluster's Prometheus (read-only) and the Prometheus per cluster. Eight Kubernetes
+  dashboards: Cluster, Nodes, Namespaces & workloads, Pod, Volumes, CoreDNS, Ingress NGINX and Prometheus, each a
+  versioned YAML definition whose queries were checked against kube-prometheus-stack 96 and recorded for golden
+  tests. Panels show *No data* with the metric they expected, refusals in grey with their reason; charts are
+  hand-written SVG with a crosshair synced across the dashboard and a legend that isolates a series; the panel menu
+  copies the query or the panel as JSON and opens it full screen. Variables are placed by the server, escaped and
+  only inside quoted label matchers.
 
 ### Changed
 - The agent's ClusterRole gains one rule, `list` and `watch` on `prometheuses.monitoring.coreos.com` (SPEC §4.2);
   upgrading the agent's chart applies it. An agent older than v0.11 keeps working; its cluster shows *update the
   agent* for Metrics. The gateway now counts queue monitor and Prometheus tunnels per kind, so neither takes the
   other's slots.
+- *Monitoring* opens on *Metrics*; Synthetic moved to `/monitoring?tab=synthetic` (links to a scenario still open
+  it).
 
 ### Fixed
 - Queues: a cluster whose collections take close to their 90 s timeout no longer shows *late* while one runs

@@ -2760,3 +2760,98 @@ export interface MetricsClusterInstances {
   usable: boolean;
   problem: MetricsProblem | null;
 }
+
+/** Metrics (v0.11, SPEC §23.5): a built-in dashboard without its panels. */
+export interface MetricsDashboardSummary {
+  id: string;
+  version: number;
+  title: string;
+  group: 'kubernetes' | 'components' | 'war-room';
+  description: string;
+  layout: 'grid' | 'tv';
+}
+
+export type MetricsUnit = '' | 'none' | 'percent' | 'percentunit' | 'bytes' | 'Bps' | 'bitsps' | 'seconds' | 'ms' | 'cores' | 'ops' | 'reqps' | 'count' | 'days';
+
+export interface MetricsPanel {
+  id: string;
+  type: 'stat' | 'timeseries' | 'bar' | 'gauge' | 'table' | 'text';
+  title: string;
+  subtitle: string;
+  span: number;
+  rows: number;
+  unit: MetricsUnit;
+  max?: number;
+  thresholds: { value: number; state: 'warn' | 'crit' }[] | null;
+  queries: { expr: string; legend: string }[] | null;
+  sparkline: boolean;
+  stack: boolean;
+  area: boolean;
+  row_labels: string[] | null;
+  columns: { label: string; query: number; unit: MetricsUnit }[] | null;
+  sort: '' | 'asc' | 'desc';
+  limit: number;
+  expects: string[] | null;
+  hint: string;
+  text: string;
+  links: { title: string; to: string }[] | null;
+  row_link?: { title: string; to: string };
+}
+
+export interface MetricsDashboard extends MetricsDashboardSummary {
+  sources: string;
+  requires: { any: string[] }[] | null;
+  variables: { name: string; label: string; query: string; all: boolean; multi: boolean }[] | null;
+  panels: MetricsPanel[];
+}
+
+/** [unix seconds, value or null (NaN, ±Inf)] */
+export type MetricsSample = [number, number | null];
+
+export interface MetricsPanelData {
+  status: 'ok' | 'no_data';
+  step_seconds?: number;
+  from: string;
+  to: string;
+  cached: boolean;
+  series: { query: number; labels: Record<string, string>; legend: string; values: MetricsSample[] }[];
+  rows?: { labels: Record<string, string>; values: (number | null)[]; link?: string }[];
+  expects?: string[];
+  hint?: string;
+  queries: string[];
+}
+
+/** A refusal of the guard (422) or an unavailable cluster (503). */
+export interface MetricsRefusal {
+  error: string;
+  refused?: { limit: 'range' | 'points' | 'series' | 'bytes' | 'query'; max: number; got: number };
+  unavailable?: { reason: string };
+}
+
+export interface MetricsAlert {
+  cluster_id: string;
+  cluster_name: string;
+  name: string;
+  severity: string;
+  state: string;
+  active_at: string | null;
+  labels: Record<string, string>;
+  summary: string;
+}
+
+export interface MetricsOverview {
+  dashboards: (MetricsDashboardSummary & {
+    data_in: { cluster_id: string; cluster_name: string; state: 'all' | 'some' | 'none'; missing: string[] | null; checked_at: string }[];
+  })[];
+  clusters: {
+    cluster_id: string;
+    cluster_name: string;
+    env: string;
+    instance: MetricsInstance | null;
+    targets_up: number | null;
+    targets: number | null;
+    alerts_firing: number | null;
+    health: 'ok' | 'targets_down' | 'not_answering' | 'no_prometheus' | 'agent_offline' | 'update_agent';
+    reason?: string;
+  }[];
+}

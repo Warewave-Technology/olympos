@@ -1,0 +1,91 @@
+{
+ "cpu": {
+  "status": "no_data",
+  "step_seconds": 20,
+  "from": "2026-12-19T07:31:00Z",
+  "to": "2026-12-19T13:31:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "container_cpu_usage_seconds_total"
+  ],
+  "queries": [
+   "sum by (namespace) (rate(container_cpu_usage_seconds_total{namespace=~\".*\", container!=\"\"}[5m]))"
+  ]
+ },
+ "memory": {
+  "status": "no_data",
+  "step_seconds": 20,
+  "from": "2026-12-19T07:31:00Z",
+  "to": "2026-12-19T13:31:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "container_memory_working_set_bytes"
+  ],
+  "queries": [
+   "sum by (namespace) (container_memory_working_set_bytes{namespace=~\".*\", container!=\"\"})"
+  ]
+ },
+ "network": {
+  "status": "no_data",
+  "step_seconds": 20,
+  "from": "2026-12-19T07:31:00Z",
+  "to": "2026-12-19T13:31:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "container_network_receive_bytes_total"
+  ],
+  "queries": [
+   "sum by (namespace) (rate(container_network_receive_bytes_total{namespace=~\".*\"}[5m]))"
+  ]
+ },
+ "requests": {
+  "status": "no_data",
+  "from": "2026-12-19T07:31:00Z",
+  "to": "2026-12-19T13:31:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "container_cpu_usage_seconds_total",
+   "kube_pod_container_resource_requests"
+  ],
+  "queries": [
+   "sum by (namespace) (rate(container_cpu_usage_seconds_total{namespace=~\".*\", container!=\"\"}[5m]))",
+   "sum by (namespace) (kube_pod_container_resource_requests{namespace=~\".*\", resource=\"cpu\"})",
+   "sum by (namespace) (kube_pod_container_resource_limits{namespace=~\".*\", resource=\"cpu\"})",
+   "sum by (namespace) (container_memory_working_set_bytes{namespace=~\".*\", container!=\"\"})",
+   "sum by (namespace) (kube_pod_container_resource_requests{namespace=~\".*\", resource=\"memory\"})",
+   "sum by (namespace) (kube_pod_container_resource_limits{namespace=~\".*\", resource=\"memory\"})"
+  ]
+ },
+ "restarts": {
+  "status": "no_data",
+  "from": "2026-12-19T07:31:00Z",
+  "to": "2026-12-19T13:31:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "kube_pod_container_status_restarts_total"
+  ],
+  "queries": [
+   "round(sum by (namespace, pod) (increase(kube_pod_container_status_restarts_total{namespace=~\".*\"}[1h]))) \u003e 0"
+  ]
+ },
+ "workload-cpu": {
+  "status": "no_data",
+  "from": "2026-12-19T07:31:00Z",
+  "to": "2026-12-19T13:31:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "container_cpu_usage_seconds_total",
+   "kube_pod_owner"
+  ],
+  "queries": [
+   "sum by (namespace, owner_name) (rate(container_cpu_usage_seconds_total{namespace=~\".*\", container!=\"\"}[5m]) * on (namespace, pod) group_left (owner_name) max by (namespace, pod, owner_name) (kube_pod_owner))",
+   "sum by (namespace, owner_name) (rate(container_cpu_cfs_throttled_periods_total{namespace=~\".*\", container!=\"\"}[5m]) * on (namespace, pod) group_left (owner_name) max by (namespace, pod, owner_name) (kube_pod_owner)) / sum by (namespace, owner_name) (rate(container_cpu_cfs_periods_total{namespace=~\".*\", container!=\"\"}[5m]) * on (namespace, pod) group_left (owner_name) max by (namespace, pod, owner_name) (kube_pod_owner))"
+  ]
+ }
+}

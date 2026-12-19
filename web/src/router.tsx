@@ -23,6 +23,7 @@ import { NetpolNamespacePage } from './pages/NetpolNamespace';
 import { RuntimeIncidentPage } from './pages/RuntimeIncident';
 import { RuntimeSensorsPage } from './pages/RuntimeSensors';
 import { MonitoringPage } from './pages/monitoring/MonitoringPage';
+import { DashboardPage as MetricsDashboardPage } from './pages/monitoring/metrics/DashboardPage';
 import { ScenarioEditorPage } from './pages/monitoring/ScenarioEditor';
 import { ReportsPage } from './pages/reports/ReportsPage';
 import { ReportEditorPage } from './pages/reports/ReportEditor';
@@ -249,6 +250,25 @@ export const monitoringRoute = createRoute({
   component: MonitoringPage,
 });
 
+/**
+ * A built-in Metrics dashboard (v0.11, SPEC §23.5): cluster, from, to, and each variable as var-<name> (repeated
+ * for several values). Unknown keys are dropped.
+ */
+export const metricsDashboardRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/monitoring/metrics/$id',
+  validateSearch: (s: Record<string, unknown>) => {
+    const out: Record<string, string | string[] | undefined> = { cluster: str(s.cluster), from: str(s.from), to: str(s.to) };
+    for (const [k, v] of Object.entries(s)) {
+      if (!/^var-[a-z][a-z0-9_]{0,31}$/.test(k)) continue;
+      if (Array.isArray(v)) out[k] = v.filter((x): x is string => typeof x === 'string' && x !== '').slice(0, 100);
+      else out[k] = str(v);
+    }
+    return out as { cluster?: string; from?: string; to?: string } & Record<string, string | string[] | undefined>;
+  },
+  component: MetricsDashboardPage,
+});
+
 export const monitoringEditorRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/monitoring/editor',
@@ -399,6 +419,7 @@ export const routeTree = rootRoute.addChildren([
     runtimeIncidentRoute,
     runtimeSensorsRoute,
     monitoringRoute,
+    metricsDashboardRoute,
     monitoringEditorRoute,
     queuesRoute,
     queueClusterRoute,

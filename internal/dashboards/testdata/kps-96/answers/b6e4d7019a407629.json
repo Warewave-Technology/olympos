@@ -1,0 +1,62 @@
+{
+ "status": "success",
+ "data": {
+  "resultType": "vector",
+  "result": [
+   {
+    "metric": {
+     "namespace": "monitoring"
+    },
+    "value": [
+     1797687060,
+     "395104256"
+    ]
+   },
+   {
+    "metric": {
+     "namespace": "ingress-nginx"
+    },
+    "value": [
+     1797687060,
+     "242556928"
+    ]
+   },
+   {
+    "metric": {
+     "namespace": "kube-system"
+    },
+    "value": [
+     1797687060,
+     "843632640"
+    ]
+   },
+   {
+    "metric": {
+     "namespace": "local-path-storage"
+    },
+    "value": [
+     1797687060,
+     "9891840"
+    ]
+   },
+   {
+    "metric": {
+     "namespace": "payments"
+    },
+    "value": [
+     1797687060,
+     "27738112"
+    ]
+   },
+   {
+    "metric": {
+     "namespace": "search"
+    },
+    "value": [
+     1797687060,
+     "405504"
+    ]
+   }
+  ]
+ }
+}

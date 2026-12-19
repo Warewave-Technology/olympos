@@ -1,0 +1,37 @@
+{
+ "now": "2026-12-19T13:31:00Z",
+ "cluster": "3f0c8e2a-1d6b-4c7e-9a51-0b2f6d8e4c11",
+ "variables": {
+  "k8s-ingress-nginx": {
+   "ingress": [
+    "$__all"
+   ]
+  },
+  "k8s-nodes": {
+   "node": [
+    "$__all"
+   ]
+  },
+  "k8s-pod": {
+   "namespace": [
+    "payments"
+   ],
+   "pod": [
+    "refund-worker-768ff44d55-r5hhv"
+   ]
+  },
+  "k8s-volumes": {
+   "namespace": [
+    "$__all"
+   ]
+  },
+  "k8s-workloads": {
+   "namespace": [
+    "$__all"
+   ]
+  }
+ },
+ "shaped": [
+  "k8s-volumes"
+ ]
+}

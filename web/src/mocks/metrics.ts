@@ -1,6 +1,7 @@
 // DEV-ONLY fixtures and handlers for Metrics (docs/design/metrics-*.html, SPEC §23).
-import type { MetricsClusterInstances, MetricsInstance } from '../api/types';
+import type { MetricsAlert, MetricsClusterInstances, MetricsDashboard, MetricsInstance, MetricsOverview, MetricsPanelData } from '../api/types';
 import * as db from './db';
+import fixtures from './metricsFixtures.json';
 import type { MockReq, MockRes } from './handlers';
 
 type Handler = (req: MockReq, params: Record<string, string>) => MockRes | Promise<MockRes>;
@@ -79,7 +80,126 @@ function view(clusterId: string): MetricsClusterInstances | null {
   };
 }
 
+// The recorded kind cluster (internal/dashboards/testdata/kps-96): definitions, panel answers and alerts, written by
+// TestWebFixtures. Times are moved to now.
+const FIX = fixtures as unknown as {
+  dashboards: MetricsDashboard[];
+  panels: Record<string, Record<string, MetricsPanelData>>;
+  alerts: { data: { alerts: { labels: Record<string, string>; annotations?: Record<string, string>; state: string; activeAt?: string }[] } };
+};
+
+const UNIT_S: Record<string, number> = { s: 1, m: 60, h: 3600, d: 86400, w: 604800 };
+
+/** A recorded panel answer, its times moved so that it ends now, cut to the range asked (from=now-1h). */
+function shifted(p: MetricsPanelData, from: string | null): MetricsPanelData {
+  const shift = Math.round((Date.now() - Date.parse(p.to)) / 1000);
+  const move = (iso: string) => new Date(Date.parse(iso) + shift * 1000).toISOString();
+  const m = /^now-(\d+)([smhdw])$/.exec(from ?? '');
+  const start = m ? Date.now() / 1000 - Number(m[1]) * UNIT_S[m[2]] : Date.parse(move(p.from)) / 1000;
+  return {
+    ...p,
+    from: new Date(Math.max(start, Date.parse(move(p.from)) / 1000) * 1000).toISOString(),
+    to: move(p.to),
+    series: p.series.map((s) => ({ ...s, values: s.values.map(([t, v]) => [t + shift, v] as [number, number | null]).filter(([t], i, all) => t >= start || i === all.length - 1) })),
+  };
+}
+
+const VARIABLE_VALUES: Record<string, string[]> = {
+  namespace: ['ingress-nginx', 'kube-system', 'local-path-storage', 'monitoring', 'payments', 'search'],
+  pod: ['api-6d9f7b5c4d-2xk8p', 'refund-worker-768ff44d55-r5hhv', 'traffic-5b7c9d8f6-q4wzt'],
+  node: ['metrics-goldens-control-plane'],
+  ingress: ['api', 'legacy'],
+};
+
+function firing(): MetricsAlert[] {
+  const prod = db.byName('prod-aks-weu-01');
+  return FIX.alerts.data.alerts
+    .filter((a) => a.state === 'firing' && a.labels.alertname !== 'Watchdog' && a.labels.alertname !== 'InfoInhibitor')
+    .map((a) => {
+      const keep: Record<string, string> = {};
+      for (const k of ['namespace', 'pod', 'container', 'job', 'node', 'persistentvolumeclaim', 'service', 'instance']) if (a.labels[k]) keep[k] = a.labels[k];
+      return {
+        cluster_id: prod.id,
+        cluster_name: prod.name,
+        name: a.labels.alertname,
+        severity: a.labels.severity ?? '',
+        state: a.state,
+        active_at: a.activeAt ? new Date(Date.now() - 18 * 60_000).toISOString() : null,
+        labels: keep,
+        summary: a.annotations?.summary ?? '',
+      };
+    })
+    .sort((x, y) => (x.severity === 'critical' ? 0 : 1) - (y.severity === 'critical' ? 0 : 1));
+}
+
 export const metricsRoutes: [string, string, Handler][] = [
+  ['GET', '/metrics/dashboards', () => ({ status: 200, body: { items: FIX.dashboards.map(({ id, version, title, group, description, layout }) => ({ id, version, title, group, description, layout })) } })],
+  [
+    'GET',
+    '/metrics/dashboards/:id',
+    (_req, p) => {
+      const d = FIX.dashboards.find((x) => x.id === p.id);
+      return d ? { status: 200, body: d } : { status: 404, body: { error: 'not found' } };
+    },
+  ],
+  [
+    'GET',
+    '/metrics/dashboards/:id/panels/:panel',
+    (req, p) => {
+      const c = view(req.query.get('cluster') ?? '');
+      const data = FIX.panels[p.id]?.[p.panel];
+      if (!c) return { status: 404, body: { error: 'not found' } };
+      if (!c.usable) return { status: 503, body: { error: 'No Prometheus was found in this cluster.', unavailable: { reason: c.problem ?? 'no_instance' } } };
+      if (!data) return { status: 404, body: { error: 'not found' } };
+      if ((req.query.get('from') ?? '').endsWith('-7d') && p.panel === 'cpu-by-namespace') {
+        return { status: 422, body: { error: 'Refused: more than 500 series; narrow the variables or the query', refused: { limit: 'series', max: 500, got: 501 } } };
+      }
+      const body = shifted(data, req.query.get('from'));
+      // Row links name the recorded cluster: point them at the one asked for.
+      if (body.rows) body.rows = body.rows.map((r) => (r.link ? { ...r, link: r.link.replace(/cluster=[0-9a-f-]+/, `cluster=${c.cluster_id}`) } : r));
+      return { status: 200, body };
+    },
+  ],
+  ['GET', '/metrics/dashboards/:id/variables/:name', (_req, p) => ({ status: 200, body: { values: VARIABLE_VALUES[p.name] ?? [] } })],
+  [
+    'GET',
+    '/metrics/overview',
+    () => {
+      const views = db.clusters.map((c) => view(c.id)).filter((v): v is MetricsClusterInstances => v !== null);
+      const alerts = firing();
+      const body: MetricsOverview = {
+        dashboards: FIX.dashboards
+          .filter((d) => d.layout === 'grid')
+          .map(({ id, version, title, group, description, layout }) => ({
+            id,
+            version,
+            title,
+            group,
+            description,
+            layout,
+            data_in: views
+              .filter((v) => v.usable)
+              .map((v) => ({ cluster_id: v.cluster_id, cluster_name: v.cluster_name, state: id === 'k8s-volumes' ? ('none' as const) : ('all' as const), missing: id === 'k8s-volumes' ? ['kubelet_volume_stats_capacity_bytes'] : null, checked_at: at(3_600_000) })),
+          })),
+        clusters: views.map((v) => {
+          const inst = v.instances.find((i) => i.instance_id === v.in_use) ?? null;
+          const first = v.cluster_name === 'prod-aks-weu-01';
+          return {
+            cluster_id: v.cluster_id,
+            cluster_name: v.cluster_name,
+            env: db.clusters.find((c) => c.id === v.cluster_id)?.labels?.env ?? '',
+            instance: inst,
+            targets_up: v.usable ? (first ? 12 : 54) : null,
+            targets: v.usable ? 16 + (first ? 0 : 38) : null,
+            alerts_firing: v.usable ? (first ? alerts.length : 0) : null,
+            health: !v.usable ? (v.problem === 'agent_offline' ? 'agent_offline' : 'no_prometheus') : first ? 'targets_down' : 'ok',
+          };
+        }),
+      };
+      return { status: 200, body };
+    },
+  ],
+  ['GET', '/metrics/alerts', () => ({ status: 200, body: { items: firing(), unavailable: [] } })],
   [
     'GET',
     '/metrics/instances',

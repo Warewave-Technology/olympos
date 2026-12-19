@@ -1,0 +1,48 @@
+{
+ "status": "success",
+ "data": {
+  "resultType": "vector",
+  "result": [
+   {
+    "metric": {
+     "namespace": "payments",
+     "pod": "api-6cbfb5b769-hbkfj"
+    },
+    "value": [
+     1797687060,
+     "0.2"
+    ]
+   },
+   {
+    "metric": {
+     "namespace": "search",
+     "pod": "indexer-7c8bf57f99-9dwdb"
+    },
+    "value": [
+     1797687060,
+     "0.1"
+    ]
+   },
+   {
+    "metric": {
+     "namespace": "payments",
+     "pod": "api-6cbfb5b769-r9pct"
+    },
+    "value": [
+     1797687060,
+     "0.2"
+    ]
+   },
+   {
+    "metric": {
+     "namespace": "search",
+     "pod": "indexer-7c8bf57f99-7c955"
+    },
+    "value": [
+     1797687060,
+     "0.1"
+    ]
+   }
+  ]
+ }
+}

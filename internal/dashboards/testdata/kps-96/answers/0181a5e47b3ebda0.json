@@ -1,0 +1,28 @@
+{
+ "status": "success",
+ "data": {
+  "resultType": "vector",
+  "result": [
+   {
+    "metric": {
+     "namespace": "payments",
+     "pod": "refund-worker-768ff44d55-r5hhv"
+    },
+    "value": [
+     1797687060,
+     "8"
+    ]
+   },
+   {
+    "metric": {
+     "namespace": "search",
+     "pod": "cache-filler-c779db8d6-4tm9k"
+    },
+    "value": [
+     1797687060,
+     "8"
+    ]
+   }
+  ]
+ }
+}

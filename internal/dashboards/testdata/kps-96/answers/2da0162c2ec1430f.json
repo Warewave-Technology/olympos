@@ -1,0 +1,38 @@
+{
+ "status": "success",
+ "data": {
+  "resultType": "vector",
+  "result": [
+   {
+    "metric": {
+     "condition": "MemoryPressure",
+     "node": "metrics-goldens-control-plane"
+    },
+    "value": [
+     1797687060,
+     "0"
+    ]
+   },
+   {
+    "metric": {
+     "condition": "DiskPressure",
+     "node": "metrics-goldens-control-plane"
+    },
+    "value": [
+     1797687060,
+     "0"
+    ]
+   },
+   {
+    "metric": {
+     "condition": "PIDPressure",
+     "node": "metrics-goldens-control-plane"
+    },
+    "value": [
+     1797687060,
+     "0"
+    ]
+   }
+  ]
+ }
+}

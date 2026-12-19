@@ -1,0 +1,117 @@
+{
+ "down-by-job": {
+  "status": "no_data",
+  "from": "2026-12-19T07:31:00Z",
+  "to": "2026-12-19T13:31:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "up"
+  ],
+  "queries": [
+   "count by (job) (up == 0)",
+   "count by (job) (up)"
+  ]
+ },
+ "head-series": {
+  "status": "no_data",
+  "step_seconds": 20,
+  "from": "2026-12-19T07:31:00Z",
+  "to": "2026-12-19T13:31:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "prometheus_tsdb_head_series"
+  ],
+  "queries": [
+   "sum(prometheus_tsdb_head_series)"
+  ]
+ },
+ "rule-failures": {
+  "status": "no_data",
+  "step_seconds": 20,
+  "from": "2026-12-19T07:31:00Z",
+  "to": "2026-12-19T13:31:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "prometheus_rule_evaluation_failures_total"
+  ],
+  "queries": [
+   "sum by (rule_group) (rate(prometheus_rule_evaluation_failures_total[5m])) \u003e 0",
+   "sum(rate(prometheus_rule_evaluation_failures_total[5m]))"
+  ]
+ },
+ "scrape-failures": {
+  "status": "no_data",
+  "step_seconds": 20,
+  "from": "2026-12-19T07:31:00Z",
+  "to": "2026-12-19T13:31:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "prometheus_target_scrapes_exceeded_sample_limit_total"
+  ],
+  "queries": [
+   "sum(rate(prometheus_target_scrapes_exceeded_sample_limit_total[5m]))",
+   "sum(rate(prometheus_target_scrapes_sample_out_of_order_total[5m]))",
+   "sum(rate(prometheus_target_scrapes_sample_duplicate_timestamp_total[5m]))",
+   "sum(rate(prometheus_target_scrape_pool_exceeded_target_limit_total[5m]))"
+  ]
+ },
+ "series": {
+  "status": "no_data",
+  "step_seconds": 20,
+  "from": "2026-12-19T07:31:00Z",
+  "to": "2026-12-19T13:31:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "prometheus_tsdb_head_series"
+  ],
+  "queries": [
+   "sum(prometheus_tsdb_head_series)",
+   "sum(prometheus_tsdb_head_chunks)"
+  ]
+ },
+ "storage": {
+  "status": "no_data",
+  "from": "2026-12-19T07:31:00Z",
+  "to": "2026-12-19T13:31:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "prometheus_tsdb_storage_blocks_bytes"
+  ],
+  "queries": [
+   "sum(prometheus_tsdb_storage_blocks_bytes)"
+  ]
+ },
+ "targets-down": {
+  "status": "no_data",
+  "from": "2026-12-19T07:31:00Z",
+  "to": "2026-12-19T13:31:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "up"
+  ],
+  "queries": [
+   "count(up == 0) or vector(0)"
+  ]
+ },
+ "targets-up": {
+  "status": "no_data",
+  "from": "2026-12-19T07:31:00Z",
+  "to": "2026-12-19T13:31:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "up"
+  ],
+  "queries": [
+   "count(up == 1)",
+   "count(up)"
+  ]
+ }
+}

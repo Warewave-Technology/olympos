@@ -1,0 +1,48 @@
+{
+ "claims": {
+  "status": "no_data",
+  "from": "2026-12-19T07:31:00Z",
+  "to": "2026-12-19T13:31:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "kubelet_volume_stats_used_bytes",
+   "kubelet_volume_stats_capacity_bytes"
+  ],
+  "hint": "kubelet reports volume stats only for volumes whose driver does (CSI); hostPath and local-path volumes have none",
+  "queries": [
+   "max by (namespace, persistentvolumeclaim) (kubelet_volume_stats_used_bytes{namespace=~\".*\"} / kubelet_volume_stats_capacity_bytes{namespace=~\".*\"})",
+   "max by (namespace, persistentvolumeclaim) (kubelet_volume_stats_capacity_bytes{namespace=~\".*\"})",
+   "max by (namespace, persistentvolumeclaim) (kubelet_volume_stats_inodes_used{namespace=~\".*\"} / kubelet_volume_stats_inodes{namespace=~\".*\"})",
+   "max by (namespace, persistentvolumeclaim) (kubelet_volume_stats_available_bytes{namespace=~\".*\"} / clamp_min(-deriv(kubelet_volume_stats_available_bytes{namespace=~\".*\"}[6h]), 1e-9) / 86400 and deriv(kubelet_volume_stats_available_bytes{namespace=~\".*\"}[6h]) \u003c 0)"
+  ]
+ },
+ "inodes": {
+  "status": "no_data",
+  "step_seconds": 20,
+  "from": "2026-12-19T07:31:00Z",
+  "to": "2026-12-19T13:31:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "kubelet_volume_stats_inodes_used"
+  ],
+  "queries": [
+   "max by (namespace, persistentvolumeclaim) (kubelet_volume_stats_inodes_used{namespace=~\".*\"} / kubelet_volume_stats_inodes{namespace=~\".*\"})"
+  ]
+ },
+ "used": {
+  "status": "no_data",
+  "step_seconds": 20,
+  "from": "2026-12-19T07:31:00Z",
+  "to": "2026-12-19T13:31:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "kubelet_volume_stats_used_bytes"
+  ],
+  "queries": [
+   "max by (namespace, persistentvolumeclaim) (kubelet_volume_stats_used_bytes{namespace=~\".*\"} / kubelet_volume_stats_capacity_bytes{namespace=~\".*\"})"
+  ]
+ }
+}
