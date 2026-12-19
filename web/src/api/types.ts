@@ -2567,6 +2567,8 @@ export interface QueueConsumer {
   max_deliver: number;
   /** On a stream's page; the Consumers tab's list leaves them out (they can be most of a consumer's weight). */
   filter_subjects?: string[];
+  /** With filter_subjects: how many the consumer has, more than filter_subjects when the collector kept only the first 16. */
+  filter_subjects_total?: number;
   ack_pending: number;
   pending: number;
   redelivered: number;
