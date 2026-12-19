@@ -7,6 +7,7 @@ import (
 	"html/template"
 	"math"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -63,11 +64,17 @@ func RenderHTML(s *Snapshot) ([]byte, error) {
 
 // The view: what the templates print, formatted from the snapshot.
 type view struct {
-	Title       string
-	Executive   *execView
-	Backups     *backupsView
-	Security    *securityView
-	Definitions *defsView
+	Title     string
+	Executive *execView
+	// ExecCloud is the executive summary's Cloud page (template 5); nil
+	// without cloud facts.
+	ExecCloud *execCloudView
+	Backups   *backupsView
+	Security  *securityView
+	// CloudCost and CloudPosture are the cloud report's pages (template 5).
+	CloudCost    *cloudCostView
+	CloudPosture *cloudPostureView
+	Definitions  *defsView
 }
 
 // PageHead is a page's heading and footer.
@@ -164,9 +171,13 @@ type defsView struct {
 	Thresholds []thresholdRow
 	Days       string
 	Version    string
+	// ClusterTerms and CloudTerms are which definitions the page gives
+	// (template 5): the cloud report's are the cloud ones only.
+	ClusterTerms, CloudTerms bool
 }
 
-var reportNames = map[Type]string{Executive: "executive summary", Backups: "backups and recoverability", Security: "security and compliance"}
+var reportNames = map[Type]string{Executive: "executive summary", Backups: "backups and recoverability", Security: "security and compliance",
+	Cloud: "cloud cost and posture"}
 
 var cadenceNames = map[Cadence]string{Weekly: "Weekly", Monthly: "Monthly", Quarterly: "Quarterly"}
 
@@ -189,12 +200,15 @@ func newView(s *Snapshot) (*view, error) {
 	}
 	name := cadenceNames[s.Report.Cadence] + " " + reportNames[s.Report.Type]
 	scope := "All clusters"
+	if len(s.Scope.Subscriptions) > 0 {
+		scope = "All clusters and subscriptions"
+	}
 	if s.Scope.Selector != "all" {
 		scope = "Scope " + s.Scope.Selector
 	}
 	v := &view{Title: fmt.Sprintf("Olympos — %s, %s", name, s.Period.Label)}
 	f := foot{
-		Text: fmt.Sprintf("%s · %s (%s) · generated %s %s", s.Report.Name, scope, plural(int64(len(s.Scope.Clusters)), "cluster", "clusters"),
+		Text: fmt.Sprintf("%s · %s (%s) · generated %s %s", s.Report.Name, scope, scopeCount(s),
 			gen.Format("Jan 02 2006 15:04"), s.Report.Timezone),
 		Note: "UTC days " + s.Period.UTCStart + " to " + dayBefore(s.Period.UTCEnd) + " · template " + s.TemplateVersion,
 	}
@@ -213,6 +227,10 @@ func newView(s *Snapshot) (*view, error) {
 		v.Executive.PageHead = head(s.Period.Label)
 		v.Executive.Kicker = capital(name)
 		heads = append(heads, &v.Executive.PageHead)
+		if v.ExecCloud = execCloud(s); v.ExecCloud != nil {
+			v.ExecCloud.PageHead = head("Cloud")
+			heads = append(heads, &v.ExecCloud.PageHead)
+		}
 	}
 	if backups {
 		v.Backups = backupsPage(s)
@@ -224,8 +242,17 @@ func newView(s *Snapshot) (*view, error) {
 		v.Security.PageHead = head("Security and compliance")
 		heads = append(heads, &v.Security.PageHead)
 	}
-	v.Definitions = &defsView{Thresholds: thresholdRows(s.Report.Thresholds, s.TemplateVersion),
-		Days: s.Period.UTCStart + " to " + dayBefore(s.Period.UTCEnd), Version: s.TemplateVersion}
+	if s.Report.Type == Cloud {
+		v.CloudCost = cloudCostPage(s)
+		v.CloudCost.PageHead = head("Cloud cost")
+		heads = append(heads, &v.CloudCost.PageHead)
+		v.CloudPosture = cloudPosturePage(s)
+		v.CloudPosture.PageHead = head("Cloud posture")
+		heads = append(heads, &v.CloudPosture.PageHead)
+	}
+	v.Definitions = &defsView{Thresholds: thresholdRows(s.Report.Thresholds, s.TemplateVersion, s.Report.Type),
+		Days: s.Period.UTCStart + " to " + dayBefore(s.Period.UTCEnd), Version: s.TemplateVersion,
+		ClusterTerms: s.Report.Type != Cloud, CloudTerms: hasCloud(s.Report.Type)}
 	v.Definitions.PageHead = head("Definitions")
 	heads = append(heads, &v.Definitions.PageHead)
 	for _, h := range heads {
@@ -710,10 +737,19 @@ func inNames(l []Object, n int64) string {
 }
 
 // thresholdRows are the table of a snapshot's thresholds, as its template
-// version had them: an archived report renders as it was made.
-func thresholdRows(t Thresholds, version string) []thresholdRow {
+// version had them: an archived report renders as it was made. Template 5
+// adds the Cloud rows to the reports with the Cloud area; the cloud
+// report has those only.
+func thresholdRows(t Thresholds, version string, typ Type) []thresholdRow {
 	if version == "1" || version == "2" {
 		return thresholdRowsV2(t)
+	}
+	var cloud []thresholdRow
+	if v, _ := strconv.Atoi(version); v >= 5 && hasCloud(typ) {
+		cloud = cloudThresholdRows(t)
+		if typ == Cloud {
+			return cloud
+		}
 	}
 	n := func(v int64) string { return num(v) }
 	// least is a count condition; 0 turns it off.
@@ -723,7 +759,7 @@ func thresholdRows(t Thresholds, version string) []thresholdRow {
 		}
 		return "at least " + num(v) + what
 	}
-	return []thresholdRow{
+	return append([]thresholdRow{
 		{"Backups: run success", "below " + pct(t.BackupSuccessWatch, 1), "below " + pct(t.BackupSuccessAct, 1)},
 		{"Recoverability: backups not restore-tested in 90 days", "more than " + n(t.UntestedWatch), "more than " + pct(t.UntestedActPercent, 0) + " of covered"},
 		{"Availability: customer-facing", "below " + pct(t.AvailabilityWatch, 2), "a scenario below its SLO"},
@@ -736,7 +772,7 @@ func thresholdRows(t Thresholds, version string) []thresholdRow {
 		{"Runtime: median time to acknowledge", "over " + decimal(t.RuntimeTTAWatchHours, 0) + " h", "over " + decimal(t.RuntimeTTAActHours, 0) + " h"},
 		{"Platform: clusters", least(t.EOLSoonWatch, " reaching end of life in 90 days"), least(t.PastEOLAct, " past end of life")},
 		{"Change control", least(t.OutsideChangesWatch, " change outside Olympos"), least(t.UnapprovedAct, " unapproved change or break-glass restore")},
-	}
+	}, cloud...)
 }
 
 // each is one count condition per value, or "at least n each" when they

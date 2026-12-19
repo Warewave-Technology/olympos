@@ -111,13 +111,23 @@ type collector struct {
 	inScope  []uuid.UUID // the clusters of the scope (all known ones for All)
 	clusters map[uuid.UUID]cluster
 	data     *Data
+	now      time.Time
+	// subs are the cloud subscriptions of the scope (cloud.go), for the
+	// types that read cloud data; cloudPeriods the trend's UTC periods.
+	subs         []*cloudSub
+	cloudPeriods []Period
 }
 
 // Collect builds the snapshot of run.
 func Collect(ctx context.Context, q store.Querier, def *Definition, run Run, now time.Time) (*Snapshot, error) {
-	c := &collector{ctx: ctx, q: q, def: def, clusters: map[uuid.UUID]cluster{}}
+	c := &collector{ctx: ctx, q: q, def: def, clusters: map[uuid.UUID]cluster{}, now: now}
 	if err := c.loadClusters(); err != nil {
 		return nil, fmt.Errorf("clusters: %w", err)
+	}
+	if hasCloud(def.Type) {
+		if err := c.loadSubscriptions(); err != nil {
+			return nil, fmt.Errorf("cloud subscriptions: %w", err)
+		}
 	}
 	sch := def.Schedule
 	p := run.Period
@@ -132,6 +142,9 @@ func Collect(ctx context.Context, q store.Querier, def *Definition, run Run, now
 	var err error
 	if c.data, err = Load(ctx, q, Period{Start: periods[0].UTC().Start, End: p.UTC().End}, f); err != nil {
 		return nil, fmt.Errorf("metrics: %w", err)
+	}
+	if err := c.loadCloudCost(f.StatePeriods); err != nil {
+		return nil, fmt.Errorf("cloud cost: %w", err)
 	}
 	loc := sch.Location
 	next := sch.Next(p)
@@ -158,13 +171,18 @@ func Collect(ctx context.Context, q store.Querier, def *Definition, run Run, now
 	}
 	for _, tp := range periods {
 		u := tp.UTC()
-		b := BackupRunSuccess(c.data, u, c.scope)
-		open, _ := c.criticalOpen(u)
-		r := c.restores(u)
-		s.Trend = append(s.Trend, TrendPoint{
-			Label: sch.ShortLabel(tp), BackupSuccess: ratioFact(b.Ratio),
-			CriticalOpen: open, Restores: CountFact{N: r.Succeeded, Coverage: r.Coverage},
-		})
+		point := TrendPoint{Label: sch.ShortLabel(tp), BackupSuccess: RatioFact{Coverage: CoverageNone},
+			CriticalOpen: CountFact{Coverage: CoverageNone}, Restores: CountFact{Coverage: CoverageNone}}
+		if def.Type != Cloud {
+			b := BackupRunSuccess(c.data, u, c.scope)
+			open, _ := c.criticalOpen(u)
+			r := c.restores(u)
+			point.BackupSuccess, point.CriticalOpen, point.Restores = ratioFact(b.Ratio), open, CountFact{N: r.Succeeded, Coverage: r.Coverage}
+		}
+		if hasCloud(def.Type) {
+			point.CloudCost = c.cloudCost(u)
+		}
+		s.Trend = append(s.Trend, point)
 	}
 	s.Summary = Summarize(s)
 	cut(&s.Objects)
@@ -254,6 +272,7 @@ func (c *collector) scopeInfo() ScopeInfo {
 		info.Clusters = append(info.Clusters, ClusterInfo{Name: cl.name, Team: cl.team, Prod: cl.prod})
 	}
 	sort.Slice(info.Clusters, func(i, j int) bool { return info.Clusters[i].Name < info.Clusters[j].Name })
+	info.Subscriptions = c.cloudScope()
 	return info
 }
 
@@ -292,7 +311,10 @@ func countFact(n Count) CountFact { return CountFact{N: n.N, Coverage: n.Coverag
 // wider scope's clusters into its next report; one whose type changed holds
 // other sections. An older snapshot's Restore-tested counted restores only
 // (schema 4 counts restore tests too): the first v4 report compares with
-// the period before recomputed, not with a lower figure.
+// the period before recomputed, not with a lower figure. A schema 4
+// snapshot has no cloud facts (nor one made before a subscription was in
+// the scope): the report computes the period before's from the cloud
+// tables, of the subscriptions in its own scope.
 func (c *collector) previous(p LocalPeriod, selector string) (*Facts, error) {
 	var raw []byte
 	err := c.q.QueryRow(c.ctx, `SELECT snapshot FROM report_runs WHERE definition_id = $1 AND period_start = $2 AND snapshot IS NOT NULL`,
@@ -303,6 +325,16 @@ func (c *collector) previous(p LocalPeriod, selector string) (*Facts, error) {
 			if b := prev.Current.Backups; b != nil {
 				// The period before's restore tests compare with nothing.
 				b.RestoreTests, b.RestoreTestsTotal = nil, 0
+			}
+			switch {
+			case prev.Current.Cloud == nil && hasCloud(c.def.Type):
+				if prev.Current.Cloud, err = c.cloudFacts(p.UTC(), false); err != nil {
+					return nil, fmt.Errorf("previous cloud facts: %w", err)
+				}
+			case prev.Current.Cloud != nil:
+				// Its lists compare with nothing.
+				cf := prev.Current.Cloud
+				cf.Subscriptions, cf.TopIncreases, cf.Idle = nil, nil, nil
 			}
 			return &prev.Current, nil
 		}
@@ -316,23 +348,29 @@ func (c *collector) previous(p LocalPeriod, selector string) (*Facts, error) {
 	return &f, nil
 }
 
-// sections are the facts each report type holds.
+// sections are the facts each report type holds (and hasCloud).
 func sections(t Type) (backups, security bool) {
 	switch t {
 	case Backups:
 		return true, false
 	case Security:
 		return false, true
+	case Cloud:
+		return false, false
 	}
 	return true, true
 }
 
 // typeMetrics are the metrics_daily metrics a report type reads (nil: all
-// of them, for the executive summary). Each type also reads backup runs,
-// restores and open critical CVEs for its trend.
+// of them but the cloud ones, for the executive summary). Each type but
+// cloud also reads backup runs, restores and open critical CVEs for its
+// trend. The cloud cost is read apart, as sums (cloud.go): Load never reads
+// it.
 func typeMetrics(t Type) []string {
 	trend := []string{MetricBackupRuns, MetricRestores, MetricCVEOpen}
 	switch t {
+	case Cloud:
+		return []string{}
 	case Backups:
 		return append(trend, MetricPointFirst, MetricPointLast, MetricPointMaxGap, MetricTargetRPO, MetricTarget)
 	case Security:
@@ -402,6 +440,13 @@ func (c *collector) facts(p Period, current bool) (Facts, Objects, error) {
 				return f, o, fmt.Errorf("runtime objects: %w", err)
 			}
 		}
+	}
+	if hasCloud(c.def.Type) {
+		cf, err := c.cloudFacts(p, current)
+		if err != nil {
+			return f, o, fmt.Errorf("cloud facts: %w", err)
+		}
+		f.Cloud = cf
 	}
 	return f, o, nil
 }

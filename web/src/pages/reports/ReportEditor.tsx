@@ -17,7 +17,8 @@ import { reportEditorRoute } from '../../router';
 import { useClusterList } from '../../ui/clusterScope';
 import { IconCheck } from '../../ui/icons';
 import { ErrorState, ForbiddenState, FormError, Loading, Modal, aria, useAction, useToast } from '../../ui/kit';
-import { CADENCE_LABEL, LATER_TYPES, REPORT_TYPE_DESC, REPORT_TYPE_LABEL, ReportFrame, THRESHOLD_ROWS, WEEKDAYS, coversText, nextReport, ordinal } from '../../ui/reports';
+import { subscriptionLabels, useCloudSubscriptions } from '../../ui/clouds';
+import { CADENCE_LABEL, CLOUD_TYPES, LATER_TYPES, REPORT_TYPE_DESC, REPORT_TYPE_LABEL, ReportFrame, THRESHOLD_ROWS, WEEKDAYS, coversText, nextReport, ordinal } from '../../ui/reports';
 import { Select } from '../../ui/Select';
 import { PageHead } from '../../ui/status';
 import { ScopeInput, TagInput } from '../../ui/TagInput';
@@ -130,6 +131,13 @@ function Editor({ initial }: { initial: Draft }) {
   const next = nextReport(d.cadence, d.send_day, d.send_time, d.timezone);
   const scope = d.scope_selector.trim();
   const matching = clusters.filter((c) => !scope || matchesSelector(scope, c.labels ?? {})).length;
+  // The cloud subscriptions the scope covers (the executive summary and the cloud report), from those the user may
+  // read: only once Azure is connected.
+  const subsQ = useCloudSubscriptions();
+  const cloud = CLOUD_TYPES.includes(d.type) && !!subsQ.data?.connected;
+  const subs = subsQ.data?.items ?? [];
+  const matchingSubs = subs.filter((s) => !scope || matchesSelector(scope, subscriptionLabels(s))).length;
+  const scopeCount = (n: number) => plural(n, 'cluster') + (cloud ? ` and ${plural(scope ? matchingSubs : subs.length, 'subscription')}` : '');
   const ownScopes = me.grants.filter((g) => g.role === 'report-admin' || g.role === 'admin').map((g) => g.scope);
 
   const setCadence = (cadence: ReportCadence) => setD((x) => ({ ...x, cadence, send_day: cadence === 'weekly' ? Math.min(x.send_day, 7) : x.send_day }));
@@ -196,7 +204,7 @@ function Editor({ initial }: { initial: Draft }) {
               <legend className="sr-only">Report type</legend>
               {types.map((t) => (
                 <label className="opt" key={t}>
-                  <input type="radio" name="rtype" checked={d.type === t} onChange={() => set({ type: t })} />
+                  <input type="radio" name="rtype" checked={d.type === t} onChange={() => set(t === 'cloud' ? { type: t, cadence: 'monthly' } : { type: t })} />
                   <span>
                     <span className="t1">{REPORT_TYPE_LABEL[t]}</span>
                     <span className="t2">{REPORT_TYPE_DESC[t]}</span>
@@ -250,13 +258,29 @@ function Editor({ initial }: { initial: Draft }) {
               <label className="lbl" htmlFor="rs">
                 Scope
               </label>
-              <ScopeInput id="rs" value={d.scope_selector} onChange={(v) => set({ scope_selector: v })} placeholder={global ? 'All clusters · add team=payments' : 'add team=payments'} hideCount error={fields.scope_selector} hintId="rs-hint" />
+              <ScopeInput
+                id="rs"
+                value={d.scope_selector}
+                onChange={(v) => set({ scope_selector: v })}
+                placeholder={global ? (cloud ? 'All clusters and subscriptions · add env=prod' : 'All clusters · add team=payments') : 'add team=payments'}
+                hideCount
+                error={fields.scope_selector}
+                hintId="rs-hint"
+              />
               <div className="spread small" style={{ marginTop: 6 }}>
                 <span className="muted" id="rs-hint">
-                  {global ? 'All clusters, or the clusters whose labels match.' : `Must lie inside your report-admin scope: ${ownScopes.join(' or ')}.`}
+                  {global
+                    ? CLOUD_TYPES.includes(d.type)
+                      ? 'All clusters and cloud subscriptions, or those whose labels match: env=prod covers the subscriptions tagged env=prod, team labels none.'
+                      : 'All clusters, or the clusters whose labels match.'
+                    : `Must lie inside your report-admin scope: ${ownScopes.join(' or ')}.`}
                 </span>
                 <span className="muted" aria-live="polite">
-                  {clustersQ.isPending ? '' : scope ? `Matches ${plural(matching, 'cluster')} today` : `All clusters · ${plural(clusters.length, 'cluster')} today`}
+                  {clustersQ.isPending || (CLOUD_TYPES.includes(d.type) && subsQ.isPending)
+                    ? ''
+                    : scope
+                      ? `Matches ${scopeCount(matching)} today`
+                      : `All ${cloud ? 'clusters and subscriptions' : 'clusters'} · ${scopeCount(clusters.length)} today`}
                 </span>
               </div>
               {fields.scope_selector && (

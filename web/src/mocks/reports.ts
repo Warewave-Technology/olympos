@@ -35,6 +35,9 @@ export const DEFAULT_THRESHOLDS: ReportThresholds = {
   past_eol_act: 1,
   outside_changes_watch: 1,
   unapproved_act: 1,
+  cloud_forecast_watch_pct: 90,
+  cloud_forecast_act_pct: 100,
+  cloud_exposed_prod_watch: 1,
 };
 
 const sha = (seed: string) => [...Array(64)].map((_, i) => ((seed.charCodeAt(i % seed.length) * (i + 7)) % 16).toString(16)).join('');
@@ -263,6 +266,7 @@ function check(b: ReportDefinitionInput, existing?: ReportDefinition, archive = 
   const t = { ...DEFAULT_THRESHOLDS, ...(b.thresholds ?? {}) };
   for (const [k, v] of Object.entries(t)) if (typeof v !== 'number' || Number.isNaN(v) || v < 0) fields[`thresholds.${k}`] = 'a number, 0 or more';
   if (t.backup_success_act > t.backup_success_watch) fields['thresholds.backup_success_act'] = 'at most the Watch value: Act is below Watch';
+  if (t.cloud_forecast_act_pct < t.cloud_forecast_watch_pct) fields['thresholds.cloud_forecast_act_pct'] = 'at least the Watch value: Act is above Watch';
   Object.assign(fields, recipientFields(b));
   if (Object.keys(fields).length) return { status: 422, body: { error: 'invalid report definition', fields } };
   const scope = b.scope_selector?.trim() || 'all';
