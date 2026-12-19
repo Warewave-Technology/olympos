@@ -6,6 +6,42 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Clouds, first part ([#204](https://github.com/Warewave-Technology/olympos/issues/204),
+  `docs/design/clouds-azure.md`): the server can read Azure, read-only, with an identity of its own: a managed
+  identity, a certificate with an RSA key, or a workload identity token file, never the server's identity and never
+  a client secret. Every call to Azure goes through an allowlist: `GET` on listed Azure Resource Manager paths and the
+  Resource Graph query, never a `list*` action, and a refused call is never sent (`docs/security-model.md` › Clouds).
+  Connecting checks which subscriptions the identity can read and raises `cloud.self_write_access` when its roles can
+  change any of them. The inventory of each monitored subscription is read every 15 minutes
+  (`clouds.inventoryInterval`), up to 50,000 resources a run (`clouds.maxResources`), and kept with first seen, last
+  seen and deleted times for 90 days; an AKS cluster is matched to the Olympos cluster that runs in it.
+  `cloud.collection_failed` fires after 3 failed runs in a row. Migration 00054 adds the tables. The API is in
+  `docs/openapi.yaml`; the pages follow.
+
+## [0.9.2] - 2026-12-19
+
+The five issues v0.9.1 left open, from the seventh check of v0.9.0's fixes and the v0.9.1-rc.1 lab test: *late*
+showed for a cluster whose collections take more than about 70 s, one NATS workload that does not answer made the
+other NATS clusters of its Kubernetes cluster late, up to 8 collections wrote their samples at once and PostgreSQL
+held more memory than in v0.9.0, the `go-memory` job could pass without measuring, and the web UI did not show a
+consumer's filter subjects. `internal/queues` is on the security-model list, so v0.9.2-rc.1 came first. An
+independent eighth check verified #281 to #284, found #285 partly fixed, and found two Low findings and one Info;
+its appendix is in [docs/security-review-v0.9.md](docs/security-review-v0.9.md). The rc.1 lab test passed 14 of 15:
+a cluster whose collections took 81 s was never *late* (v0.9.1: 8 of 48 looks), and the bundled PostgreSQL held at
+most 212 MiB of its own memory. v0.9.2 has rc.1's code. Open for a later patch release:
+- *late* does not show when a cluster's collections start but none is stored, for example when every write of
+  them fails ([#303](https://github.com/Warewave-Technology/olympos/issues/303), finding 39);
+- #285 is fixed for pods that never answer, once the server has learnt them. Three cases are left
+  ([#304](https://github.com/Warewave-Technology/olympos/issues/304), finding 40, confirmed by the lab test):
+  - pods that answer `/varz` and then stall still slow the other workloads of their Kubernetes cluster;
+  - for the first minutes after new stalled pods appear or the server restarts, the healthy clusters wait up to
+    about 2 minutes between collections;
+  - a pod that stalled once can stay unread for several collections beside many stalled pods.
+
+  [Queues](docs/queues.md) says what the lane covers. The [security model](docs/security-model.md) claims more,
+  and is corrected with the fix, since that file changes only with a release candidate.
+
 ### Fixed
 - Queues: a cluster whose collections take close to their 90 s timeout no longer shows *late* while one runs
   ([#281](https://github.com/Warewave-Technology/olympos/issues/281), finding 36 of
@@ -44,6 +80,12 @@ All notable changes to this project are documented here. The format follows
   exactly the chart's image, and the script reads `postgresql.image` only, not an `image:` nested deeper under
   `postgresql:` (`TestChartPostgresImage`). `scripts/check-migrations.sh` takes a final release over its release
   candidates as the latest release: it checked against `v0.9.0-rc.7` instead of `v0.9.0`.
+- Queues: a stream's page shows each consumer's filter subjects, in the consumer's panel under the chart and, the
+  first three with how many more, in the consumers table, whose filter also finds a consumer by one
+  ([#284](https://github.com/Warewave-Technology/olympos/issues/284), found by the v0.9.1-rc.1 lab test). The API
+  returned them, but the web UI left them out. The collector keeps 16 of a consumer's filter subjects, and nothing
+  said when a list was cut: the API now gives each consumer's `filter_subjects_total` on a stream's page, as
+  `subjects_total` does for a stream's subjects, and the panel says how many were not read.
 
 ### Upgrade notes
 - Migration 00053 runs at start-up and adds `queue_clusters.collection_started_at`.
@@ -1785,7 +1827,8 @@ For anyone testing the release candidates. Nothing here needs action when upgrad
   referenceable.
 - Findings of the independent review fixed or accepted: [docs/security-review-v0.1.md](docs/security-review-v0.1.md).
 
-[Unreleased]: https://github.com/Warewave-Technology/olympos/compare/v0.9.1...HEAD
+[Unreleased]: https://github.com/Warewave-Technology/olympos/compare/v0.9.2...HEAD
+[0.9.2]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.9.2
 [0.9.1]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.9.1
 [0.9.0]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.9.0
 [0.8.1]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.8.1

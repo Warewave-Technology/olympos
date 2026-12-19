@@ -140,12 +140,16 @@ A stream's page:
   how much (*ack pending (×20)*). Markers show when ack pending reached the consumer's `max_ack_pending` (NATS then
   sends nothing new to it until some are acknowledged or time out), a change of the stream's leader, and a server
   restart. Choose the consumer with the selector or by clicking its row. A stream without consumers charts its
-  messages. Under the chart, the consumer's numbers now: ack pending of its maximum, pending, last delivery, last
-  ack, and its clients or waiting pull requests; then, when there is one, the diagnosis (for example *orders-worker
-  is stuck on acks … Looks stuck on acks, not slow on delivery*).
+  messages. Under the chart, the consumer's **filter subjects** (*None: it reads every subject of the stream*
+  when it has none); then its numbers now: ack pending of its maximum, pending, last delivery, last ack, and its
+  clients or waiting pull requests; then, when there is one, the diagnosis (for example *orders-worker is stuck on
+  acks … Looks stuck on acks, not slow on delivery*). The collector keeps a consumer's first 16 filter subjects;
+  for one with more, the panel says how many were not read (*(1 more not read …)*), and the API gives the number
+  as `filter_subjects_total`.
 - The **configuration**: subjects, account, replicas and leader, storage, retention and discard, messages and bytes
   of their maximums, maximum age, the limit, first and last sequence, the duplicate window, a mirror or sources.
-- **Consumers**: type (pull or push, durable or ephemeral, ack policy and wait), ack pending of its maximum,
+- **Consumers**: the name with the first three filter subjects and how many more (the text filter finds a
+  consumer by a filter subject too), type (pull or push, durable or ephemeral, ack policy and wait), ack pending of its maximum,
   pending, redelivered, last delivery, last ack, and **clients · waiting**: a push consumer's bound clients (the
   connections subscribed to its deliver subject), a pull consumer's waiting pull requests. NATS does not say which
   connections serve a pull consumer, so Olympos does not guess. **State**: *OK*, *Stuck on acks*, *Redelivery
@@ -158,7 +162,8 @@ hour). A gap in the line is a time with no sample: the leader did not answer, or
 
 ![Consumers of every stream](images/queues-06-consumers.png)
 
-**Consumers** lists the consumers of every stream with the same columns and the stream. Filter by text, account,
+**Consumers** lists the consumers of every stream with the same columns and the stream, but without the filter
+subjects, which can be most of a consumer's weight: its stream's page has them. Filter by text, account,
 stream, type and state; a row opens the stream with that consumer on the chart.
 
 ## Connections and "Who receives a subject?"
@@ -285,7 +290,7 @@ kept in the URL.
 | No NATS clusters | The workload carries `olympos.io/queue: nats` (*Settings › Queues* lists it), and the agent is connected |
 | *Unknown*, the agent is not connected | *Settings › Clusters & agents*: the agent's status |
 | *Down*, no server answered | A NetworkPolicy lets the agent's namespace reach the pods on the monitoring port; the port is the one NATS serves its monitoring on (`http_port`, 8222 by default) |
-| *Unknown*, no collection has started for … minutes | The server that collects (the leader of its replicas) is behind or not running. It counts from the start of the latest collection, also one still running, so a cluster whose collections are slow is not late while one runs. When every collection slot is busy, its log says *queue collection: behind* at most once a minute, with how many clusters wait and the longest wait; the API says *late* only after two intervals and 90 s. The clusters waiting longest are collected first, so a server that is only behind catches up; one that stays behind has too many large clusters for `queues.interval` (raise it, or lower `queues.maxConsumers` and `queues.maxConnections`). All NATS workloads of one Kubernetes cluster share its agent's two monitor tunnels. A NATS pod that accepts on its monitoring port and never answers shows *Down* in its own cluster, and its next reads hold at most one of the two tunnels with a 5 s timeout, so the other workloads keep one; with many such pods, some are not read again at every collection and keep their last error |
+| *Unknown*, no collection has started for … minutes | The server that collects (the leader of its replicas) is behind or not running. It counts from the start of the latest collection, also one still running, so a cluster whose collections are slow is not late while one runs. When every collection slot is busy, its log says *queue collection: behind* at most once a minute, with how many clusters wait and the longest wait; the API says *late* only after two intervals and 90 s. The clusters waiting longest are collected first, so a server that is only behind catches up; one that stays behind has too many large clusters for `queues.interval` (raise it, or lower `queues.maxConsumers` and `queues.maxConnections`). All NATS workloads of one Kubernetes cluster share its agent's two monitor tunnels. A NATS pod that accepts on its monitoring port and never answers shows *Down* in its own cluster, and its next reads hold at most one of the two tunnels with a 5 s timeout, so the other workloads keep one; with many such pods, some are not read again at every collection and keep their last error. The lane does not cover everything ([#304](https://github.com/Warewave-Technology/olympos/issues/304)): a pod is put on it only after one of its reads timed out, and the lane is kept in memory, so for the first minutes after new such pods appear or the server restarts the other workloads can wait up to about 2 minutes between collections; a pod that answers `/varz` and then does not answer the other paths is not put on it and still slows the others; and a pod that stopped answering for a moment can stay unread for several collections beside many such pods. When every collection of a cluster starts but cannot be stored, the cluster is not shown *late*; the server logs each failed write as *queue collection* at error level ([#303](https://github.com/Warewave-Technology/olympos/issues/303)) |
 | *Unknown*, the port is not read | The annotation names port 4222, 6222, 7422, 7222, 1883 or 8883; set `olympos.io/queue-monitor-port` to the monitoring port |
 | *Not from the leader* | The stream's or consumer's leader did not answer the last collection; its numbers come from a follower and may be behind |
 | A pod is *— (not a pod in this cluster)* | The client runs outside this Kubernetes cluster, on the host network, or its pod has ended |
