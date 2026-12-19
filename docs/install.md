@@ -121,6 +121,26 @@ Vault Crypto User* on `olympos-manifest` ([The manifest key](#the-manifest-key))
 reports on `olympos-report-signing` ([The report signing key](#the-report-signing-key)); the Bicep template does
 all of them.
 
+### Azure subscriptions for Clouds (optional)
+
+[Clouds](clouds.md) (v0.10) reads Azure subscriptions with an identity of its own: a managed identity, a
+service principal with a certificate, or workload identity federation. Never use the server's identity
+for it, and never a client secret. The identity needs **Reader** on each subscription (or on a management
+group), and from later milestones of v0.10 **Security Reader** and **Cost Management Reader**. Nothing
+else: Olympos warns when the identity can write. With az CLI, per subscription:
+
+```bash
+for ROLE in "Reader" "Security Reader" "Cost Management Reader"; do
+  az role assignment create --assignee-object-id $CLOUDS_OBJECT_ID --assignee-principal-type ServicePrincipal \
+    --role "$ROLE" --scope /subscriptions/$SUBSCRIPTION_ID
+done
+```
+
+With Bicep: `az deployment sub create --subscription $SUBSCRIPTION_ID -l $LOC -f deploy/bicep/clouds-reader.bicep
+-p principalId=$CLOUDS_OBJECT_ID`. [Clouds](clouds.md#create-the-identity) shows how to create each kind of
+identity. Then connect it in *Settings › Clouds*. The server needs outbound HTTPS to `management.azure.com`
+and `login.microsoftonline.com`.
+
 ## 2. Server
 
 ```yaml
