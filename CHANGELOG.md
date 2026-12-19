@@ -6,6 +6,19 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Clouds, first part ([#204](https://github.com/Warewave-Technology/olympos/issues/204),
+  `docs/design/clouds-azure.md`): the server can read Azure, read-only, with an identity of its own: a managed
+  identity, a certificate with an RSA key, or a workload identity token file, never the server's identity and never
+  a client secret. Every call to Azure goes through an allowlist: `GET` on listed Azure Resource Manager paths and the
+  Resource Graph query, never a `list*` action, and a refused call is never sent (`docs/security-model.md` › Clouds).
+  Connecting checks which subscriptions the identity can read and raises `cloud.self_write_access` when its roles can
+  change any of them. The inventory of each monitored subscription is read every 15 minutes
+  (`clouds.inventoryInterval`), up to 50,000 resources a run (`clouds.maxResources`), and kept with first seen, last
+  seen and deleted times for 90 days; an AKS cluster is matched to the Olympos cluster that runs in it.
+  `cloud.collection_failed` fires after 3 failed runs in a row. Migration 00054 adds the tables. The API is in
+  `docs/openapi.yaml`; the pages follow.
+
 ## [0.9.2] - 2026-12-19
 
 The five issues v0.9.1 left open, from the seventh check of v0.9.0's fixes and the v0.9.1-rc.1 lab test: *late*
