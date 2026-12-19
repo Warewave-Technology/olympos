@@ -118,6 +118,9 @@ var tones = map[string]Tone{
 	QueueCollectionFailed:         ToneFailure,
 	QueueCollectionFailedResolved: ToneSuccess,
 
+	CloudSelfWriteAccess:  ToneWarning,
+	CloudCollectionFailed: ToneFailure,
+
 	DisplayPaired:  ToneInfo,
 	DisplayRevoked: ToneInfo,
 	DisplayRenewed: ToneInfo,

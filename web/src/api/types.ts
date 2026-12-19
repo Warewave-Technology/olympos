@@ -2929,3 +2929,191 @@ export interface MetricsDisplayMe {
   playlist: (MetricsPlaylistItem & { cluster_name?: string })[];
   dashboards: Record<string, MetricsDashboard>;
 }
+
+// ------------------------------------------------------------ Clouds: Azure (v0.10, SPEC §22, docs/openapi.yaml › clouds)
+
+/** GET /clouds/status: the navigation shows Clouds only when a cloud is connected. */
+export interface CloudStatus {
+  azure: { connected: boolean };
+}
+
+/** A write-capable role the self-check found (SPEC §22.4). Names come from the role definition, never from Graph. */
+export interface CloudWriteRole {
+  role: string;
+  role_definition_id: string;
+  /** A management group, subscription or resource group ID. */
+  scope: string;
+  /** Its first non-read actions (at most 5). */
+  actions: string[];
+}
+
+export interface CloudRoles {
+  reader: boolean;
+  security_reader: boolean;
+  cost_management_reader: boolean;
+}
+
+export type CloudAttention = 'aks_not_in_olympos' | 'missing_role' | 'partly_collected' | 'collection_failed';
+
+/** A row of the Clouds overview. */
+export interface CloudSubscriptionRow {
+  subscription_id: string;
+  name: string;
+  environment: Environment;
+  /** As Azure returns them; shown as text only. */
+  tags: Record<string, string>;
+  resources: number;
+  aks_in_olympos: number;
+  aks_not_in_olympos: number;
+  roles: CloudRoles;
+  attention: CloudAttention[];
+  last_inventory_at?: string;
+  last_inventory_error?: string;
+}
+
+export interface CloudSubscriptionList {
+  /** False, with no items, until an admin connects Azure. */
+  connected: boolean;
+  /** The self-check's banner; empty when none. */
+  write_roles: CloudWriteRole[];
+  kpis: { subscriptions: number; resources: number; aks_not_in_olympos: number };
+  /** The oldest last inventory run of the listed subscriptions. */
+  inventory_at?: string;
+  items: CloudSubscriptionRow[];
+}
+
+export interface CloudAKSPool {
+  name: string;
+  count: number;
+  mode: string;
+  vm_size: string;
+  os_type: string;
+  version: string;
+}
+
+/** An AKS cluster and the positive list of its properties (SPEC §22.5). */
+export interface CloudAKS {
+  resource_id: string;
+  name: string;
+  resource_group: string;
+  location: string;
+  version: string;
+  /** Absent when the location's supported versions could not be read. */
+  past_end_of_support?: boolean;
+  support_plan: string;
+  node_resource_group: string;
+  pools: CloudAKSPool[];
+  nodes: number;
+  private_cluster: boolean;
+  public_network_access: string;
+  /** How many; the ranges are not stored. */
+  authorized_ip_ranges: number;
+  rbac: boolean;
+  azure_rbac: boolean;
+  local_accounts: boolean;
+  network_policy: string;
+  network_plugin: string;
+  upgrade_channel: string;
+  in_olympos: boolean;
+  /** The enrolled cluster whose nodes are in its node resource group; only when the caller reads that cluster. */
+  olympos_cluster?: { id: string; name: string };
+}
+
+export interface CloudInventoryRun {
+  started_at: string;
+  finished_at?: string;
+  status: 'running' | 'ok' | 'partial' | 'failed';
+  error?: string;
+  resources: number;
+  added: number;
+  changed: number;
+  removed: number;
+}
+
+/** A subscription's Overview tab (C1: the inventory parts). */
+export interface CloudSubscription extends CloudSubscriptionRow {
+  /** Azure's state: Enabled, Warned, PastDue, Disabled, Deleted. */
+  state: string;
+  locations: { key: string; resources: number }[];
+  types: { key: string; resources: number }[];
+  aks: CloudAKS[];
+  runs: CloudInventoryRun[];
+}
+
+export interface CloudResource {
+  /** The ARM resource ID. */
+  id: string;
+  name: string;
+  type: string;
+  resource_group: string;
+  location: string;
+  kind: string;
+  sku: string;
+  /** As Azure returns them; shown as text only. */
+  tags: Record<string, string>;
+  first_seen: string;
+  deleted_at?: string;
+}
+
+export interface CloudResourcePage {
+  items: CloudResource[];
+  total: number;
+  page: number;
+  per_page: number;
+}
+
+export type CloudIdentityKind = 'managed_identity' | 'certificate' | 'workload_identity';
+
+/** A subscription as Settings › Clouds lists it, with its role matrix. */
+export interface CloudConnectionSubscription {
+  subscription_id: string;
+  name: string;
+  state: string;
+  monitored: boolean;
+  /** No longer listed for the identity; its data is deleted after 90 days. */
+  gone: boolean;
+  roles: CloudRoles;
+  write_roles: CloudWriteRole[];
+  /** Why the role assignments could not be read (the last matrix stays). */
+  roles_error?: string;
+  /** OK, Reader only, No Security Reader, No Cost Management Reader, No Reader, Not monitored, No longer listed. */
+  status: string;
+}
+
+/** GET /clouds/azure/connection (admin with scope all). The certificate is never returned. */
+export interface CloudConnection {
+  connected: boolean;
+  tenant_id?: string;
+  tenant_domain?: string;
+  identity?: {
+    kind: CloudIdentityKind;
+    client_id: string;
+    /** From the token's oid claim; empty until the first token. */
+    object_id: string;
+    certificate_thumbprint?: string;
+    certificate_expires_at?: string;
+    token_file?: string;
+  };
+  graph: 'not_used';
+  last_check_at?: string;
+  last_check_error?: string;
+  write_roles: CloudWriteRole[];
+  subscriptions: CloudConnectionSubscription[];
+}
+
+/** PUT /clouds/azure/connection. There is no client secret: managed identity, a certificate or workload identity only. */
+export interface CloudConnectionInput {
+  tenant_id: string;
+  kind: CloudIdentityKind;
+  client_id: string;
+  /** Write-only; omitted, the sealed one stays. */
+  certificate_pem?: string;
+  token_file?: string;
+}
+
+export interface CloudSettings {
+  /** 5–1440; default 15. */
+  inventory_interval_minutes: number;
+  /** 1,000–200,000 per subscription; default 50,000. */
+  max_resources: number;
+}

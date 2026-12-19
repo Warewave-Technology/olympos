@@ -134,6 +134,10 @@ const (
 	QueueCollectionFailed         = "queue.collection_failed"
 	QueueCollectionFailedResolved = "queue.collection_failed_resolved"
 
+	// Clouds (SPEC §22, v0.10). No default route.
+	CloudSelfWriteAccess  = "cloud.self_write_access"
+	CloudCollectionFailed = "cloud.collection_failed"
+
 	// Metrics displays (SPEC §23.8): routed like grant.changed on upgrade
 	// (migration 00063).
 	DisplayPaired  = "display.paired"
@@ -163,7 +167,8 @@ var Catalog = []string{
 	QueueConsumerLag, QueueConsumerLagResolved, QueueConsumerStuck, QueueConsumerStuckResolved, QueueStreamLimit, QueueStreamLimitResolved,
 	QueueSlowConsumer, QueueSlowConsumerResolved, QueueServerDown, QueueServerDownResolved, QueueRouteDown, QueueRouteDownResolved,
 	QueueReplicaBehind, QueueReplicaBehindResolved, QueueStorageHigh, QueueStorageHighResolved, QueueCollectionFailed,
-	QueueCollectionFailedResolved, DisplayPaired, DisplayRevoked, DisplayRenewed, DisplayOffline,
+	QueueCollectionFailedResolved,
+	CloudSelfWriteAccess, CloudCollectionFailed, DisplayPaired, DisplayRevoked, DisplayRenewed, DisplayOffline,
 }
 
 // Event is what modules emit. Payload MUST NOT contain secret values or

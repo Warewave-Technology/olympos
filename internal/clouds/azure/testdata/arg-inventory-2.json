@@ -1,0 +1,3 @@
+{"totalRecords":4,"count":1,"resultTruncated":"false","facets":[],"data":[
+ {"id":"/subscriptions/8f21a3d4-0000-4c1e-9a02-00000000c04a/resourceGroups/rg-data/providers/Microsoft.DBforPostgreSQL/flexibleServers/psql-reporting-neu","name":"psql-reporting-neu","type":"microsoft.dbforpostgresql/flexibleservers","location":"westeurope","resourceGroup":"rg-data","kind":"","sku":"Standard_D2ds_v5","tags":{},"props":null}
+]}

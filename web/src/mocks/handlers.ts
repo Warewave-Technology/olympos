@@ -13,6 +13,7 @@ import { applyRestoreTest, restoreTestRoutes } from './restoreTests';
 import { queueAlertRoutes, queueRoutes } from './queues';
 import { metricsRoutes } from './metrics';
 import { displayRoutes } from './displays';
+import { cloudRoutes } from './clouds';
 
 export interface MockReq {
   method: string;
@@ -446,6 +447,7 @@ const routes: [string, string, Handler][] = [
   ...queueAlertRoutes,
   ...metricsRoutes,
   ...displayRoutes,
+  ...cloudRoutes,
   ['GET', '/me', () => ok(db.me())],
   ['GET', '/dashboard', () => ok(dashboard())],
   ['GET', '/clusters', () => items(liveClusters())],
