@@ -4,11 +4,22 @@
 import { Link } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
 import { request } from '../../../api/client';
+import { useCan } from '../../../auth/me';
 import type { MetricsAlert, MetricsOverview } from '../../../api/types';
 import { age } from '../../../lib/format';
 import type { RefreshKeys } from '../../../ui/RefreshControl';
 import { Badge, Chip, EmptyState, useNow } from '../../../ui/kit';
 import { GROUP_LABEL } from './DashboardPage';
+
+/** The Metrics tab's header actions: Explore for its role (metrics.exploreRole). */
+export function MetricsActions() {
+  const canExplore = useCan('metrics_explore');
+  return canExplore ? (
+    <Link to="/monitoring/metrics/explore" className="btn">
+      Explore
+    </Link>
+  ) : null;
+}
 
 /** What Refresh re-reads on Monitoring › Metrics. */
 export const METRICS_HOME_REFRESH_KEYS = [['metrics', 'overview'], ['metrics', 'alerts']] as const satisfies RefreshKeys;

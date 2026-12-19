@@ -69,6 +69,9 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		// that a report's scope lies inside the caller's report-admin scope.
 		"report_edit":        subj.CanAny(authz.PermReportEdit),
 		"report_edit_global": subj.CanGlobal(authz.PermReportEdit),
+		// Metrics' Explore (SPEC §23.6): metrics.exploreRole on some
+		// cluster; the API checks it on the cluster asked.
+		"metrics_explore": subj.CanAny(s.ExplorePerm),
 	}
 	if c, err := r.Cookie(sessionCookie); err == nil {
 		_ = s.DB.QueryRow(r.Context(), `SELECT csrf_token FROM sessions WHERE id = $1`, hashSession(c.Value)).Scan(&me.CSRFToken)
