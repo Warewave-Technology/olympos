@@ -4986,3 +4986,71 @@ fieldset.opts.report-types {
   max-width: 260px;
   overflow-wrap: anywhere;
 }
+
+/* ------------------------------------------------------------ clouds posture (v0.10, C2) */
+.src-label {
+  display: inline-block;
+  font-size: 11px;
+  line-height: 1.5;
+  padding: 1px 7px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  color: var(--fg-soft);
+  white-space: nowrap;
+}
+.src-label.defender {
+  border-color: var(--info-fg);
+  color: var(--info-fg);
+}
+.src-label.olympos {
+  border-color: var(--accent-strong);
+  color: var(--accent);
+}
+.src-label.policy {
+  border-color: var(--ok-fg);
+  color: var(--ok-fg);
+}
+.src-labels {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.sev-hml {
+  display: inline-flex;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.sev-hml > span {
+  min-width: 24px;
+  text-align: center;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-raised);
+}
+.sev-hml .h {
+  color: var(--crit-fg);
+}
+.sev-hml .m {
+  color: var(--warn-fg);
+}
+.sev-hml .l {
+  color: var(--info-fg);
+}
+.sev-hml .zero {
+  color: var(--fg-muted);
+}
+.plan-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+}
+.plan-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}

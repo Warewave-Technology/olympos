@@ -1,0 +1,14 @@
+{
+  "totalRecords": 1,
+  "count": 1,
+  "resultTruncated": "false",
+  "data": [
+    {
+      "resourceId": "/subscriptions/8f21a3d4-0000-4c1e-9a02-00000000c04a/resourcegroups/rg-shop/providers/microsoft.keyvault/vaults/kv-shop",
+      "typeId": "88bbc99c-e5af-ddd7-6105-6150b2bfa519",
+      "problem": "Enable logging in Key Vault",
+      "solution": "Turn on diagnostic logs",
+      "impact": "Medium"
+    }
+  ]
+}

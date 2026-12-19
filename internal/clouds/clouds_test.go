@@ -470,13 +470,13 @@ func TestSettingsAndDisconnect(t *testing.T) {
 	if code := a.Do("GET", "/api/v1/clouds/settings", nil, &s); code != 200 || s.InventoryIntervalMinutes != 15 || s.MaxResources != 50000 {
 		t.Fatalf("%d %+v", code, s)
 	}
-	if code := a.Do("PUT", "/api/v1/clouds/settings", SettingsView{InventoryIntervalMinutes: 4, MaxResources: 50000}, nil); code != 422 {
+	if code := a.Do("PUT", "/api/v1/clouds/settings", map[string]int{"inventory_interval_minutes": 4, "max_resources": 50000}, nil); code != 422 {
 		t.Fatal(code)
 	}
-	if code := a.Do("PUT", "/api/v1/clouds/settings", SettingsView{InventoryIntervalMinutes: 30, MaxResources: 200001}, nil); code != 422 {
+	if code := a.Do("PUT", "/api/v1/clouds/settings", map[string]int{"inventory_interval_minutes": 30, "max_resources": 200001}, nil); code != 422 {
 		t.Fatal(code)
 	}
-	if code := a.Do("PUT", "/api/v1/clouds/settings", SettingsView{InventoryIntervalMinutes: 30, MaxResources: 10000}, &s); code != 200 || s.InventoryIntervalMinutes != 30 {
+	if code := a.Do("PUT", "/api/v1/clouds/settings", map[string]int{"inventory_interval_minutes": 30, "max_resources": 10000}, &s); code != 200 || s.InventoryIntervalMinutes != 30 {
 		t.Fatal(code)
 	}
 	connect(t, x)

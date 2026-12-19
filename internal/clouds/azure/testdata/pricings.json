@@ -1,0 +1,31 @@
+{
+  "value": [
+    {
+      "id": "/subscriptions/8f21a3d4-0000-4c1e-9a02-00000000c04a/providers/Microsoft.Security/pricings/VirtualMachines",
+      "name": "VirtualMachines",
+      "type": "Microsoft.Security/pricings",
+      "properties": {
+        "pricingTier": "Standard",
+        "subPlan": "P2",
+        "freeTrialRemainingTime": "PT0S"
+      }
+    },
+    {
+      "id": "/subscriptions/8f21a3d4-0000-4c1e-9a02-00000000c04a/providers/Microsoft.Security/pricings/StorageAccounts",
+      "name": "StorageAccounts",
+      "type": "Microsoft.Security/pricings",
+      "properties": {
+        "pricingTier": "Free",
+        "freeTrialRemainingTime": "P30D"
+      }
+    },
+    {
+      "id": "/subscriptions/8f21a3d4-0000-4c1e-9a02-00000000c04a/providers/Microsoft.Security/pricings/Containers",
+      "name": "Containers",
+      "type": "Microsoft.Security/pricings",
+      "properties": {
+        "pricingTier": "Standard"
+      }
+    }
+  ]
+}

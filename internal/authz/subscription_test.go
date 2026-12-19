@@ -35,3 +35,44 @@ func TestSubscriptionScopes(t *testing.T) {
 		}
 	}
 }
+
+// Accepting a cloud finding needs security-admin (or admin) on the
+// subscription (owner decision 2 of Clouds); operator and viewer cannot,
+// and a guest cannot whatever its role.
+func TestCloudFindingAccept(t *testing.T) {
+	sub := "8f21a3d4-0000-4c1e-9a02-00000000c04a"
+	prod := SubscriptionLabels(sub, map[string]string{"env": "prod"})
+	dev := SubscriptionLabels(sub, map[string]string{"env": "dev"})
+	subject := func(role Role, scope, userType string) *Subject {
+		sc, err := ParseScope(scope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &Subject{ActiveIssuer: IssuerLocal, Principal: Principal{Issuer: IssuerLocal, AccountEnabled: true, UserType: userType},
+			Grants: []Grant{{Role: role, Scope: sc}}}
+	}
+	for _, c := range []struct {
+		role   Role
+		scope  string
+		guest  bool
+		labels map[string]string
+		can    bool
+	}{
+		{RoleSecurityAdmin, "env=prod", false, prod, true},
+		{RoleSecurityAdmin, "env=prod", false, dev, false},
+		{RoleSecurityAdmin, "olympos.io/subscription=" + sub, false, dev, true},
+		{RoleAdmin, "all", false, dev, true},
+		{RoleOperator, "all", false, prod, false},
+		{RoleViewer, "all", false, prod, false},
+		{RoleReportAdmin, "all", false, prod, false},
+		{RoleAdmin, "all", true, prod, false},
+	} {
+		ut := ""
+		if c.guest {
+			ut = "Guest"
+		}
+		if got := subject(c.role, c.scope, ut).Can(PermCloudFindingAccept, c.labels); got != c.can {
+			t.Errorf("%s %s guest=%v on %v: %v", c.role, c.scope, c.guest, c.labels, got)
+		}
+	}
+}
