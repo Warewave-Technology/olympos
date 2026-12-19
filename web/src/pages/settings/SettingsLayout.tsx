@@ -16,6 +16,8 @@ const SECTIONS = [
   { to: '/settings/clusters', label: 'Clusters & agents', key: 'clusters' },
   // NATS workloads the agents found (read-only).
   { to: '/settings/queues', label: 'Queues', key: 'queues' },
+  // The Azure connection; global admins only.
+  { to: '/settings/clouds', label: 'Clouds', key: 'clouds' },
   { to: '/settings/synthetic', label: 'Synthetic monitoring', key: 'synthetic' },
   // Restore test runners; global admins only.
   { to: '/settings/restore-runners', label: 'Restore runners', key: 'runners' },
@@ -23,10 +25,10 @@ const SECTIONS = [
 
 export type SettingsSection = (typeof SECTIONS)[number]['key'];
 
-/** `refresh`: only sections that show collected data (Clusters & agents, Queues), never a pure settings form. */
+/** `refresh`: only sections that show collected data (Clusters & agents, Queues, Clouds), never a pure settings form. */
 export function SettingsLayout({ current, sub, actions, refresh, children }: { current: SettingsSection; sub: ReactNode; actions?: ReactNode; refresh?: RefreshControlProps; children: ReactNode }) {
   const me = useMaybeMe();
-  const sections = SECTIONS.filter((s) => (s.key !== 'users' || me?.auth_mode === 'local') && ((s.key !== 'email' && s.key !== 'runners') || !!me?.permissions.admin_global));
+  const sections = SECTIONS.filter((s) => (s.key !== 'users' || me?.auth_mode === 'local') && ((s.key !== 'email' && s.key !== 'runners' && s.key !== 'clouds') || !!me?.permissions.admin_global));
   return (
     <>
       <PageHead title="Settings" sub={sub} actions={actions} refresh={refresh} />

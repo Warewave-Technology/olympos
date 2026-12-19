@@ -3881,7 +3881,7 @@ components:
       properties:
         started_at: {type: string, format: date-time}
         finished_at: {type: string, format: date-time}
-        status: {type: string, enum: [ok, partial, failed]}
+        status: {type: string, enum: [running, ok, partial, failed]}
         error: {type: string}
         resources: {type: integer}
         added: {type: integer}
