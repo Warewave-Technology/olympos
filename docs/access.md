@@ -20,7 +20,7 @@ sign-in mode* until revoked, so nothing is deleted.
 | `vault-maker` | Read, and send Vault change requests: change the keys of a secret, add a secret, destroy old versions. Withdraw their own request while it is pending |
 | `vault-approver` | Read, and approve or reject Vault change requests **opened by someone else** |
 | `synthetic-editor` | Read, and create, edit, run, test and delete [synthetic monitoring](synthetic-monitoring.md) scenarios on the clusters in scope, using the existing credentials |
-| `security-admin` | Read, acknowledge and resolve runtime incidents, and create, edit and delete runtime exceptions on the clusters in scope ([Runtime detection](runtime-security.md#who-can-do-what)) |
+| `security-admin` | Read, acknowledge and resolve runtime incidents, and create, edit and delete runtime exceptions on the clusters in scope ([Runtime detection](runtime-security.md#who-can-do-what)); accept cloud findings on the Azure subscriptions in scope ([Clouds](clouds.md#accepting-a-finding)) |
 | `report-admin` | Read, and create, edit, enable, disable and preview [scheduled reports](reports.md) whose scope lies inside its own, view their archived reports and retry a failed archive |
 | `admin` | All of the above, plus grants, clusters and agents (and their probes), destinations, registries, Vault configuration, the synthetic host allowlist and credentials, and accepting changed target TLS names |
 
@@ -53,7 +53,8 @@ Azure subscriptions in [Clouds](clouds.md#who-can-see-what) (v0.10) carry the la
 `olympos.io/subscription=<subscription ID>` and `env=<their env tag>`, and grants are matched against them the
 same way. A grant scoped `env=prod` covers prod subscriptions as well as prod clusters, and one scoped
 `olympos.io/subscription=<id>` covers one subscription and no cluster. A scope of other cluster labels, such
-as `team=payments`, covers no subscription.
+as `team=payments`, covers no subscription. Accepting a cloud finding needs `security-admin` (or `admin`) on
+the subscription.
 
 Some objects belong to no cluster, so changing them needs a role with scope `all`:
 
@@ -151,8 +152,8 @@ Notifications*. Failed sign-ins are summed per username and 10 minutes.
 
 - **Guests** (Entra B2B, `userType: Guest` or `#EXT#` in the UPN) cannot be given `vault-approver`,
   `synthetic-editor`, `security-admin`, `report-admin` or `admin`. Whatever grant they hold, they can never
-  approve a change request, edit a synthetic scenario, make a runtime exception, make or view a scheduled report
-  or act as admin. An `admin` grant made by typed
+  approve a change request, edit a synthetic scenario, make a runtime exception, accept a cloud finding, make or
+  view a scheduled report or act as admin. An `admin` grant made by typed
   object ID (without Graph), or held by a member who later became a guest, still gives the other permissions
   of the role, but not admin, and it does not count as the last admin. (An editor attaches credentials that admins
   created and sees the headers and bodies of credentialed steps. An exception silences runtime detection. A

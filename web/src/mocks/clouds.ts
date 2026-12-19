@@ -1,9 +1,16 @@
 // DEV-ONLY fixtures and handlers for Clouds (docs/design/clouds-*.html, settings-clouds.html, SPEC §22): a connected
 // tenant with three monitored subscriptions and one that is not, one AKS cluster in Olympos and one not (past its
-// end of support, public API server), and a write-capable role so the banner shows.
+// end of support, public API server), and a write-capable role so the banner shows. Posture (C2): prod reads every
+// source (with merged findings, an accepted and resolved ones), staging's Policy read failed, legacy has no Security
+// Reader so Defender is forbidden and there is no secure score; risky changes of every kind.
 // Start disconnected: localStorage.setItem('olympos.mock.cloudsOff', '1').
 import type {
   CloudAKS,
+  CloudChange,
+  CloudChangeKind,
+  CloudFinding,
+  CloudPostureSource,
+  CloudSourceState,
   CloudConnection,
   CloudConnectionSubscription,
   CloudIdentityKind,
@@ -122,7 +129,327 @@ interface Fixture {
   aks: CloudAKS[];
   resources: CloudResource[];
   runs: CloudInventoryRun[];
+  posture: Posture;
+  findings: StoredFinding[];
+  changes: CloudChange[];
 }
+
+interface Posture {
+  sources: Partial<Record<CloudPostureSource, CloudSourceState>>;
+  at?: string;
+  status: '' | 'ok' | 'partial' | 'failed';
+  error?: string;
+  score?: number;
+  max?: number;
+  plans?: Record<string, string>;
+  changes_at?: string;
+  changes_status?: string;
+  changes_error?: string;
+}
+
+/** A finding as the mock keeps it: its state is worked out when it is read. */
+type StoredFinding = Omit<CloudFinding, 'state'>;
+
+const DAY = 24 * 60 * MIN;
+const NEW_WINDOW = 7 * DAY;
+const MAX_ACCEPTANCE = 365 * DAY;
+
+function stateOf(f: StoredFinding): CloudFinding['state'] {
+  if (f.resolved_at) return 'resolved';
+  if (f.accepted && Date.parse(f.accepted.until) > Date.now()) return 'accepted';
+  return Date.now() - Date.parse(f.first_seen) < NEW_WINDOW ? 'new' : 'open';
+}
+const view = (f: StoredFinding): CloudFinding => ({ ...f, state: stateOf(f) });
+const isOpen = (f: StoredFinding) => !f.resolved_at;
+const isAccepted = (f: StoredFinding) => stateOf(f) === 'accepted';
+const isRBAC = (f: StoredFinding) => f.rule_id.startsWith('azure.rbac.') || f.rule_id === 'azure.clouds.identity_can_write';
+
+let fid = 0;
+/** A finding of a subscription; ids are stable across a reset so links in tests stay valid. */
+function finding(sub: string, o: Partial<StoredFinding> & Pick<StoredFinding, 'resource_type' | 'resource_name' | 'rule_id' | 'severity' | 'title' | 'remediation'> & { rg?: string; ageDays: number }): StoredFinding {
+  fid++;
+  const { rg = 'rg-shared', ageDays, ...rest } = o;
+  const subScope = o.resource_type === 'microsoft.resources/subscriptions';
+  return {
+    id: `0f1c2d3e-${String(fid).padStart(4, '0')}-4a5b-8c6d-${sub.slice(-12)}`,
+    resource_id: subScope ? `/subscriptions/${sub}` : `/subscriptions/${sub}/resourceGroups/${rg}/providers/${o.resource_type}/${o.resource_name}`,
+    sources: ['olympos'],
+    exposed: false,
+    first_seen: at(ageDays * DAY),
+    last_seen: at(38 * MIN),
+    ...rest,
+  };
+}
+
+function change(sub: string, minutesAgo: number, kind: CloudChangeKind, operation: string, type: string, name: string, caller: string, o: { rg?: string; detail?: string; source?: CloudChange['source'] } = {}): CloudChange {
+  const subScope = type === 'microsoft.resources/subscriptions';
+  return {
+    id: `7c6b5a49-${String(minutesAgo).padStart(4, '0').slice(-4)}-4d3e-9f2a-${sub.slice(-12)}`,
+    source: o.source ?? 'activity_log',
+    at: at(minutesAgo * MIN),
+    kind,
+    operation,
+    resource_id: subScope ? `/subscriptions/${sub}` : `/subscriptions/${sub}/resourceGroups/${o.rg ?? 'rg-shared'}/providers/${type}/${name}`,
+    resource_type: type,
+    resource_name: name,
+    caller,
+    detail: o.detail,
+  };
+}
+
+function prodPosture(): Pick<Fixture, 'posture' | 'findings' | 'changes'> {
+  const S = SUB_PROD;
+  const findings: StoredFinding[] = [
+    finding(S, {
+      resource_type: 'microsoft.storage/storageaccounts',
+      resource_name: 'stdataexportsweu',
+      rg: 'rg-data',
+      rule_id: 'azure.storage.public_blob_access',
+      severity: 'high',
+      title: 'Storage account allows anonymous blob access and is reachable from the internet',
+      remediation: "Set allowBlobPublicAccess to false, or restrict the account's network access.",
+      sources: ['defender', 'olympos', 'policy'],
+      exposed: true,
+      ageDays: 2,
+    }),
+    finding(S, {
+      resource_type: 'microsoft.network/networksecuritygroups',
+      resource_name: 'nsg-network-002',
+      rg: 'rg-network',
+      rule_id: 'azure.network.nsg_open_admin_port',
+      severity: 'high',
+      title: 'NSG opens an administration or database port to the internet',
+      remediation: 'Remove the inbound rule, or restrict its source to known addresses.',
+      sources: ['defender', 'olympos'],
+      exposed: true,
+      ageDays: 1,
+    }),
+    finding(S, {
+      resource_type: 'microsoft.dbforpostgresql/flexibleservers',
+      resource_name: 'psql-data-006',
+      rg: 'rg-data',
+      rule_id: 'azure.postgresql.public_network',
+      severity: 'medium',
+      title: 'PostgreSQL flexible server allows public network access',
+      remediation: 'Use private access (VNet integration or private endpoints).',
+      exposed: true,
+      ageDays: 21,
+    }),
+    finding(S, {
+      resource_type: 'microsoft.resources/subscriptions',
+      resource_name: S,
+      rule_id: 'azure.rbac.privileged_service_principal',
+      severity: 'high',
+      title: 'Service principal is Owner or Contributor at subscription scope',
+      remediation: 'Give the service principal a narrower role or a narrower scope.',
+      ageDays: 90,
+      accepted: { reason: 'The CI deployer needs Contributor until the pipelines move to per-resource-group roles.', until: new Date(Date.now() + 80 * DAY).toISOString(), by: 'secops@contoso.com', at: at(10 * DAY) },
+    }),
+    finding(S, {
+      resource_type: 'microsoft.resources/subscriptions',
+      resource_name: S,
+      rule_id: 'azure.rbac.too_many_owners',
+      severity: 'medium',
+      title: 'More than 2 Owners at subscription scope',
+      remediation: 'Keep at most 2 Owners at subscription scope; use narrower roles for the rest.',
+      ageDays: 63,
+    }),
+    finding(S, {
+      resource_type: 'microsoft.keyvault/vaults',
+      resource_name: 'kv-data-005',
+      rg: 'rg-data',
+      rule_id: 'policy:key-vaults-should-have-deletion-protection-enabled',
+      severity: 'medium',
+      title: 'Key vaults should have deletion protection enabled',
+      remediation: 'Enable purge protection on the vault.',
+      sources: ['policy'],
+      ageDays: 140,
+    }),
+    finding(S, {
+      resource_type: 'microsoft.compute/virtualmachines',
+      resource_name: 'vm-jump-01',
+      rg: 'rg-shared',
+      rule_id: 'defender:c0f5316d-5ac5-4b6e-b4b8-9f1b9b3e2d4a',
+      severity: 'medium',
+      title: 'Machines should have vulnerability findings resolved',
+      remediation: 'Install the latest security updates on the machine, as Defender for Cloud lists them.',
+      sources: ['defender'],
+      ageDays: 33,
+    }),
+    finding(S, {
+      resource_type: 'microsoft.storage/storageaccounts',
+      resource_name: 'staks-prod-000',
+      rg: 'rg-aks-prod',
+      rule_id: 'azure.storage.min_tls',
+      severity: 'medium',
+      title: 'Storage account accepts TLS older than 1.2',
+      remediation: 'Set the minimum TLS version to 1.2.',
+      sources: ['olympos', 'policy'],
+      ageDays: 200,
+    }),
+    finding(S, {
+      resource_type: 'microsoft.compute/virtualmachines',
+      resource_name: 'vm-jump-01',
+      rg: 'rg-shared',
+      rule_id: 'advisor:7a6b1f2e-3c4d-4e5f-8a9b-0c1d2e3f4a5b',
+      severity: 'low',
+      title: 'Use availability zones for better resiliency and availability',
+      remediation: 'Deploy the virtual machine across availability zones.',
+      sources: ['advisor'],
+      ageDays: 45,
+    }),
+    finding(S, {
+      resource_type: 'microsoft.compute/disks',
+      resource_name: 'disk-shared-004',
+      rg: 'rg-shared',
+      rule_id: 'azure.hygiene.unattached_disk',
+      severity: 'low',
+      title: 'Managed disk is not attached',
+      remediation: 'Delete the disk, or snapshot it first if it is needed.',
+      ageDays: 12,
+    }),
+    finding(S, {
+      resource_type: 'microsoft.network/publicipaddresses',
+      resource_name: 'pip-network-003',
+      rg: 'rg-network',
+      rule_id: 'azure.hygiene.unassociated_public_ip',
+      severity: 'low',
+      title: 'Public IP address is not associated',
+      remediation: 'Delete the public IP address.',
+      ageDays: 5,
+    }),
+    finding(S, {
+      resource_type: 'microsoft.keyvault/vaults',
+      resource_name: 'kv-shared-007',
+      rg: 'rg-shared',
+      rule_id: 'azure.keyvault.public_network',
+      severity: 'high',
+      title: 'Key Vault is reachable from the internet with no firewall',
+      remediation: "Disable public network access, or set the firewall's default action to Deny.",
+      exposed: true,
+      ageDays: 30,
+      resolved_at: at(4 * DAY),
+    }),
+    finding(S, {
+      resource_type: 'microsoft.compute/snapshots',
+      resource_name: 'snap-data-2025-11',
+      rg: 'rg-data',
+      rule_id: 'azure.hygiene.old_snapshot',
+      severity: 'low',
+      title: 'Snapshot is older than 180 days',
+      remediation: 'Delete the snapshot if it is no longer needed.',
+      ageDays: 60,
+      resolved_at: at(9 * DAY),
+    }),
+  ];
+  const changes: CloudChange[] = [
+    change(S, 95, 'nsg_rule', 'NSG rule created or changed', 'microsoft.network/networksecuritygroups/securityrules', 'allow-ssh-any', 'ops-oncall@contoso.com', { rg: 'rg-network' }),
+    change(S, 26 * 60, 'public_access', 'Public access opened', 'microsoft.storage/storageaccounts', 'stdataexportsweu', '1b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e', {
+      rg: 'rg-data',
+      source: 'resource_changes',
+      detail: 'public network access enabled, anonymous blob access allowed',
+    }),
+    change(S, 3 * 24 * 60, 'role_assignment', 'Role assignment created', 'microsoft.authorization/roleassignments', '4c1e7d2a-9b3f-4e5a-8c6d-2f1e0d9ca07f', 'platform-lead@contoso.com', { rg: 'rg-shared' }),
+    change(S, 9 * 24 * 60, 'key_vault_access', 'Key Vault access policies changed', 'microsoft.keyvault/vaults', 'kv-data-005', 'data-team@contoso.com', { rg: 'rg-data' }),
+    change(S, 15 * 24 * 60, 'lock_deleted', 'Resource lock deleted', 'microsoft.authorization/locks', 'lock-do-not-delete', 'platform-lead@contoso.com', { rg: 'rg-aks-prod' }),
+    change(S, 40 * 24 * 60, 'diagnostic_deleted', 'Diagnostic setting deleted', 'microsoft.insights/diagnosticsettings', 'send-to-law', '1b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e', { rg: 'rg-shared' }),
+    change(S, 60 * 24 * 60, 'nsg_rule', 'NSG rule deleted', 'microsoft.network/networksecuritygroups/securityrules', 'deny-all-inbound', 'ops-oncall@contoso.com', { rg: 'rg-network' }),
+  ];
+  return {
+    posture: {
+      sources: { olympos: 'ok', defender: 'ok', policy: 'ok', advisor: 'ok' },
+      at: at(38 * MIN),
+      status: 'ok',
+      score: 31.5,
+      max: 58,
+      plans: { CloudPosture: 'Free', VirtualMachines: 'Standard', Containers: 'Standard', StorageAccounts: 'Free', KeyVaults: 'Free', OpenSourceRelationalDatabases: 'Free', Arm: 'Free' },
+      changes_at: at(7 * MIN),
+      changes_status: 'ok',
+    },
+    findings,
+    changes,
+  };
+}
+
+function stagingPosture(): Pick<Fixture, 'posture' | 'findings' | 'changes'> {
+  const S = SUB_STAGING;
+  const aksF = (rule: string, severity: StoredFinding['severity'], title: string, remediation: string, ageDays: number, exposed = false, sources: CloudPostureSource[] = ['olympos']) =>
+    finding(S, { resource_type: 'microsoft.containerservice/managedclusters', resource_name: 'aks-batch-neu', rg: 'rg-batch', rule_id: rule, severity, title, remediation, ageDays, exposed, sources });
+  return {
+    posture: {
+      sources: { olympos: 'ok', defender: 'ok', policy: 'failed', advisor: 'ok' },
+      at: at(41 * MIN),
+      status: 'partial',
+      error: 'Policy: the Resource Graph query failed (429 Too Many Requests)',
+      score: 19,
+      max: 52,
+      plans: { CloudPosture: 'Free', VirtualMachines: 'Free', Containers: 'Free', StorageAccounts: 'Free' },
+      changes_at: at(9 * MIN),
+      changes_status: 'ok',
+    },
+    findings: [
+      aksF('azure.aks.public_api_server', 'high', 'AKS API server is public with no authorized IP ranges', 'Make the cluster private, or set authorized IP ranges on the API server.', 40, true, ['defender', 'olympos']),
+      aksF('azure.aks.past_end_of_support', 'high', 'AKS cluster runs a Kubernetes version past its end of support', 'Upgrade the cluster to a supported minor version.', 25),
+      aksF('azure.aks.local_accounts', 'medium', 'AKS cluster has local accounts enabled', 'Disable local accounts and sign in with Microsoft Entra ID.', 40),
+      aksF('azure.aks.azure_rbac_off', 'medium', 'AKS cluster does not use Azure RBAC for Kubernetes authorization', 'Enable Azure RBAC for Kubernetes authorization.', 40),
+      aksF('azure.aks.no_network_policy', 'medium', 'AKS cluster has no network policy engine', 'Enable a network policy engine (Azure, Calico or Cilium).', 40),
+      aksF('azure.aks.not_in_olympos', 'medium', 'AKS cluster is not in Olympos', 'Add the cluster to Olympos.', 40),
+      aksF('azure.aks.no_auto_upgrade', 'low', 'AKS cluster has no automatic upgrade channel', 'Set an automatic upgrade channel such as patch or stable.', 40),
+    ],
+    changes: [
+      change(S, 5 * 60, 'role_assignment', 'Role assignment deleted', 'microsoft.authorization/roleassignments', '9d8c7b6a-5f4e-4d3c-8b2a-1f0e9d8c7b6a', 'platform-lead@contoso.com', { rg: 'rg-batch' }),
+      change(S, 4 * 24 * 60, 'nsg_rule', 'NSG created or changed', 'microsoft.network/networksecuritygroups', 'nsg-batch-004', 'ops-oncall@contoso.com', { rg: 'rg-batch' }),
+    ],
+  };
+}
+
+function legacyPosture(): Pick<Fixture, 'posture' | 'findings' | 'changes'> {
+  const S = SUB_LEGACY;
+  return {
+    posture: {
+      sources: { olympos: 'ok', defender: 'forbidden', policy: 'ok', advisor: 'ok' },
+      at: at(44 * MIN),
+      status: 'partial',
+      changes_at: at(11 * MIN),
+      changes_status: 'ok',
+    },
+    findings: [
+      finding(S, {
+        resource_type: 'microsoft.resources/subscriptions',
+        resource_name: S,
+        rule_id: 'azure.clouds.identity_can_write',
+        severity: 'high',
+        title: 'The Clouds identity can change this subscription',
+        remediation: 'Assign the Clouds identity Reader, Security Reader and Cost Management Reader only.',
+        ageDays: 3,
+      }),
+      finding(S, {
+        resource_type: 'microsoft.compute/virtualmachines',
+        resource_name: 'vm-legacy-app-01',
+        rg: 'rg-legacy-app',
+        rule_id: 'azure.network.vm_public_ip',
+        severity: 'medium',
+        title: 'Virtual machine has a public IP address',
+        remediation: 'Remove the public IP and reach the VM through Bastion or a private network.',
+        exposed: true,
+        ageDays: 300,
+      }),
+      finding(S, {
+        resource_type: 'microsoft.compute/virtualmachines',
+        resource_name: 'vm-legacy-app-01',
+        rg: 'rg-legacy-app',
+        rule_id: 'azure.hygiene.stopped_allocated_vm',
+        severity: 'low',
+        title: 'Virtual machine is stopped but still allocated (and billed)',
+        remediation: 'Deallocate the VM, or delete it.',
+        ageDays: 18,
+      }),
+    ],
+    changes: [change(S, 2 * 24 * 60, 'role_assignment', 'Role assignment created', 'microsoft.authorization/roleassignments', '2e3f4a5b-6c7d-4e8f-9a0b-1c2d3e4f5a6b', 'legacy-admin@contoso.com', { rg: 'rg-legacy-ops' })],
+  };
+}
+
+const NO_POSTURE = (): Pick<Fixture, 'posture' | 'findings' | 'changes'> => ({ posture: { sources: {}, status: '' }, findings: [], changes: [] });
 
 function runs(n: number, last: CloudInventoryRun['status'], error?: string): CloudInventoryRun[] {
   return Array.from({ length: 5 }, (_, i) => {
@@ -142,6 +469,7 @@ function runs(n: number, last: CloudInventoryRun['status'], error?: string): Clo
 }
 
 function build(): Fixture[] {
+  fid = 0;
   const prodCluster = db.clusters.find((c) => c.name === 'prod-aks-weu-01');
   const prodAks = aks(SUB_PROD, {
     name: 'aks-prod-weu-01',
@@ -193,8 +521,8 @@ function build(): Fixture[] {
     ...extra,
   });
   return [
-    { sub: sub(SUB_PROD, 'contoso-prod-weu', ALL), tags: { env: 'prod', owner: 'platform' }, status: 'ok', aks: [prodAks], resources: prodRes, runs: runs(118, 'ok') },
-    { sub: sub(SUB_STAGING, 'contoso-staging', ALL), tags: { Env: 'staging' }, status: 'ok', aks: [batch], resources: stagingRes, runs: runs(34, 'ok') },
+    { sub: sub(SUB_PROD, 'contoso-prod-weu', ALL), tags: { env: 'prod', owner: 'platform' }, status: 'ok', aks: [prodAks], resources: prodRes, runs: runs(118, 'ok'), ...prodPosture() },
+    { sub: sub(SUB_STAGING, 'contoso-staging', ALL), tags: { Env: 'staging' }, status: 'ok', aks: [batch], resources: stagingRes, runs: runs(34, 'ok'), ...stagingPosture() },
     {
       sub: sub(SUB_LEGACY, 'contoso-legacy', READER_ONLY, true, { write_roles: [CONTRIBUTOR] }),
       tags: {},
@@ -203,8 +531,9 @@ function build(): Fixture[] {
       aks: [],
       resources: legacyRes,
       runs: runs(21, 'partial', 'Partly collected: the run stopped after 10 minutes'),
+      ...legacyPosture(),
     },
-    { sub: sub(SUB_SANDBOX, 'contoso-sandbox-ali', { reader: true, security_reader: false, cost_management_reader: false }, false), tags: { env: 'dev' }, status: '', aks: [], resources: [], runs: [] },
+    { sub: sub(SUB_SANDBOX, 'contoso-sandbox-ali', { reader: true, security_reader: false, cost_management_reader: false }, false), tags: { env: 'dev' }, status: '', aks: [], resources: [], runs: [], ...NO_POSTURE() },
   ];
 }
 
@@ -244,7 +573,7 @@ function fresh(): State {
     client_id: '6c1e2d3f-4a5b-4c6d-8e7f-0a1b2c3d9a02',
     object_id: 'b7e3c1d2-9f8a-4e6b-a5c4-d3e2f1a0b9c8',
     last_check_at: at(6 * MIN),
-    settings: { inventory_interval_minutes: 15, max_resources: 50_000 },
+    settings: { inventory_interval_minutes: 15, max_resources: 50_000, posture_interval_minutes: 60, changes_interval_minutes: 15 },
     fixtures: build(),
   };
 }
@@ -286,6 +615,11 @@ export function disconnectClouds() {
 export function emptyClouds() {
   state.fixtures = [];
 }
+/** A subscription before its first posture and changes runs (tests). */
+export function noPostureYet(id: string) {
+  const f = state.fixtures.find((x) => x.sub.subscription_id === id);
+  if (f) Object.assign(f, NO_POSTURE());
+}
 
 const monitored = () => state.fixtures.filter((f) => f.sub.monitored);
 const find = (id: string) => monitored().find((f) => f.sub.subscription_id === id.toLowerCase());
@@ -299,6 +633,8 @@ function row(f: Fixture): CloudSubscriptionRow {
   if (f.status === 'partial') attention.push('partly_collected');
   if (f.status === 'failed') attention.push('collection_failed');
   const last = f.runs.find((r) => r.status !== 'running');
+  const open = f.findings.filter((x) => isOpen(x) && !isAccepted(x));
+  const p = f.posture;
   return {
     subscription_id: f.sub.subscription_id,
     name: f.sub.name,
@@ -311,6 +647,14 @@ function row(f: Fixture): CloudSubscriptionRow {
     attention,
     last_inventory_at: last?.finished_at,
     last_inventory_error: f.error,
+    findings: { high: open.filter((x) => x.severity === 'high').length, medium: open.filter((x) => x.severity === 'medium').length, low: open.filter((x) => x.severity === 'low').length },
+    exposed: new Set(open.filter((x) => x.exposed).map((x) => x.resource_id)).size,
+    secure_score: p.score,
+    secure_score_max: p.max,
+    posture_sources: p.sources,
+    posture_at: p.at,
+    posture_status: p.status,
+    posture_error: p.error,
   };
 }
 
@@ -351,7 +695,7 @@ export const cloudRoutes: [string, string, Handler][] = [
     'GET',
     '/clouds/azure/subscriptions',
     (req) => {
-      if (!state.connected) return { status: 200, body: { connected: false, write_roles: [], kpis: { subscriptions: 0, resources: 0, aks_not_in_olympos: 0 }, items: [] } };
+      if (!state.connected) return { status: 200, body: { connected: false, write_roles: [], kpis: { subscriptions: 0, resources: 0, aks_not_in_olympos: 0, exposed: 0, high_findings: 0 }, items: [] } };
       const q = (req.query.get('q') ?? '').trim().toLowerCase();
       const e = (req.query.get('env') ?? '').trim().toLowerCase();
       const attn = req.query.get('attention') ?? '';
@@ -364,7 +708,13 @@ export const cloudRoutes: [string, string, Handler][] = [
         body: {
           connected: true,
           write_roles: monitored().flatMap((f) => f.sub.write_roles),
-          kpis: { subscriptions: items.length, resources: items.reduce((n, r) => n + r.resources, 0), aks_not_in_olympos: items.reduce((n, r) => n + r.aks_not_in_olympos, 0) },
+          kpis: {
+            subscriptions: items.length,
+            resources: items.reduce((n, r) => n + r.resources, 0),
+            aks_not_in_olympos: items.reduce((n, r) => n + r.aks_not_in_olympos, 0),
+            exposed: items.reduce((n, r) => n + r.exposed, 0),
+            high_findings: items.reduce((n, r) => n + r.findings.high, 0),
+          },
           inventory_at: inventory,
           items,
         },
@@ -378,7 +728,20 @@ export const cloudRoutes: [string, string, Handler][] = [
       const f = find(p.id);
       if (!f) return notFound;
       const live = f.resources.filter((r) => !r.deleted_at);
-      const body: CloudSubscription = { ...row(f), state: f.sub.state, locations: countBy(live, 'location'), types: countBy(live, 'type'), aks: f.aks, runs: f.runs };
+      const week = Date.now() - 7 * DAY;
+      const body: CloudSubscription = {
+        ...row(f),
+        state: f.sub.state,
+        locations: countBy(live, 'location'),
+        types: countBy(live, 'type'),
+        aks: f.aks,
+        runs: f.runs,
+        defender_plans: f.posture.plans,
+        risky_changes_7d: f.changes.filter((c) => Date.parse(c.at) > week).length,
+        changes_at: f.posture.changes_at,
+        changes_status: f.posture.changes_status,
+        changes_error: f.posture.changes_error,
+      };
       return { status: 200, body };
     },
   ],
@@ -398,6 +761,7 @@ export const cloudRoutes: [string, string, Handler][] = [
         f.aks = [];
         f.status = '';
         f.error = undefined;
+        Object.assign(f, NO_POSTURE());
       }
       db.record('cloud.subscription.updated', 'cloud_subscription', f.sub.name, f.sub.monitored ? 'monitored' : 'not monitored');
       return { status: 200, body: { ...f.sub, status: statusOf(f.sub) } };
@@ -431,6 +795,10 @@ export const cloudRoutes: [string, string, Handler][] = [
       return { status: 200, body: { items: list.slice((page - 1) * per, page * per), total: list.length, page, per_page: per } };
     },
   ],
+  ['GET', '/clouds/azure/subscriptions/:id/findings', (req, p) => listFindings(req, p.id)],
+  ['PUT', '/clouds/azure/subscriptions/:id/findings/:fid/acceptance', (req, p) => accept(req, p.id, p.fid)],
+  ['DELETE', '/clouds/azure/subscriptions/:id/findings/:fid/acceptance', (_req, p) => unaccept(p.id, p.fid)],
+  ['GET', '/clouds/azure/subscriptions/:id/changes', (req, p) => listChanges(req, p.id)],
   ['GET', '/clouds/azure/connection', () => (db.me().permissions.admin_global ? { status: 200, body: connectionView() } : forbidden)],
   [
     'PUT',
@@ -501,13 +869,146 @@ export const cloudRoutes: [string, string, Handler][] = [
       if (!db.me().permissions.admin_global) return forbidden;
       const iv = Number(req.body?.inventory_interval_minutes);
       const max = Number(req.body?.max_resources);
+      // the posture and changes intervals may be left out: they are kept
+      const piv = req.body?.posture_interval_minutes === undefined ? state.settings.posture_interval_minutes : Number(req.body.posture_interval_minutes);
+      const civ = req.body?.changes_interval_minutes === undefined ? state.settings.changes_interval_minutes : Number(req.body.changes_interval_minutes);
       const fields: Record<string, string> = {};
       if (!Number.isInteger(iv) || iv < 5 || iv > 1440) fields.inventory_interval_minutes = 'From 5 to 1440 minutes.';
       if (!Number.isInteger(max) || max < 1000 || max > 200_000) fields.max_resources = 'From 1,000 to 200,000.';
-      if (Object.keys(fields).length) return invalid('out of bounds', fields);
-      state.settings = { inventory_interval_minutes: iv, max_resources: max };
-      db.record('cloud.settings.updated', 'settings', 'clouds_collection', `inventory every ${iv} min, at most ${max} resources`);
+      if (!Number.isInteger(piv) || piv < 15 || piv > 1440) fields.posture_interval_minutes = 'From 15 to 1440 minutes.';
+      if (!Number.isInteger(civ) || civ < 5 || civ > 1440) fields.changes_interval_minutes = 'From 5 to 1440 minutes.';
+      if (Object.keys(fields).length) return invalid('Invalid collection settings.', fields);
+      state.settings = { inventory_interval_minutes: iv, max_resources: max, posture_interval_minutes: piv, changes_interval_minutes: civ };
+      db.record('cloud.settings.updated', 'settings', 'clouds_collection', `inventory every ${iv} min, at most ${max} resources, posture every ${piv} min, changes every ${civ} min`);
       return { status: 200, body: state.settings };
     },
   ],
 ];
+
+// ------------------------------------------------------------ posture (C2): findings, acceptance, risky changes
+
+/** security-admin on the subscription (admin holds it): may accept findings. */
+const canAccept = () => db.me().roles.some((r) => r === 'admin' || r === 'security-admin');
+
+/** page and per_page as the API reads them, into fields. */
+function paging(q: URLSearchParams, fields: Record<string, string>): [number, number] {
+  const page = q.has('page') ? Number(q.get('page')) : 1;
+  const per = q.has('per_page') ? Number(q.get('per_page')) : 50;
+  if (!Number.isInteger(page) || page < 1 || page > 1_000_000) fields.page = 'From 1 to 1,000,000.';
+  if (![25, 50, 100].includes(per)) fields.per_page = '25, 50 or 100.';
+  return [page, per];
+}
+
+const SEV_RANK: Record<string, number> = { high: 0, medium: 1, low: 2 };
+
+function listFindings(req: MockReq, id: string): MockRes {
+  const f = find(id);
+  if (!f) return notFound;
+  const q = req.query;
+  const fields: Record<string, string> = {};
+  const [page, per] = paging(q, fields);
+  const sort = q.get('sort') || 'severity';
+  if (!['severity', 'first_seen', 'resource', 'title'].includes(sort)) fields.sort = 'severity, first_seen, resource or title.';
+  const dir = (q.get('dir') || (sort === 'first_seen' ? 'desc' : 'asc')).toLowerCase();
+  if (dir !== 'asc' && dir !== 'desc') fields.dir = 'asc or desc.';
+  const st = q.get('state') ?? '';
+  if (!['', 'new', 'open', 'accepted', 'resolved'].includes(st)) fields.state = 'new, open, accepted or resolved.';
+  const sev = q.get('severity') ?? '';
+  if (sev && !['high', 'medium', 'low'].includes(sev)) fields.severity = 'high, medium or low.';
+  const src = q.get('source') ?? '';
+  if (src && !['olympos', 'defender', 'policy', 'advisor'].includes(src)) fields.source = 'olympos, defender, policy or advisor.';
+  const quick = q.get('quick') ?? '';
+  if (quick && quick !== 'exposed' && quick !== 'rbac') fields.quick = 'exposed or rbac.';
+  for (const k of ['q', 'type']) if ((q.get(k) ?? '').length > 200) fields[k] = 'Too long.';
+  if (Object.keys(fields).length) return invalid('Invalid filter or page.', fields);
+  const type = (q.get('type') ?? '').toLowerCase();
+  const text = (q.get('q') ?? '').trim().toLowerCase();
+  const list = f.findings
+    .filter((x) => {
+      const s = stateOf(x);
+      if (st === '' && s === 'resolved') return false;
+      if (st === 'open' && (s === 'resolved' || s === 'accepted')) return false;
+      if (st && st !== 'open' && s !== st) return false;
+      return true;
+    })
+    .filter((x) => (!sev || x.severity === sev) && (!src || x.sources.includes(src as CloudPostureSource)) && (!type || x.resource_type === type))
+    .filter((x) => quick !== 'exposed' || x.exposed)
+    .filter((x) => quick !== 'rbac' || isRBAC(x))
+    .filter((x) => !text || x.resource_name.toLowerCase().includes(text) || x.title.toLowerCase().includes(text) || x.rule_id.includes(text) || x.resource_id.includes(text))
+    .sort((a, b) => {
+      const k = (x: StoredFinding) => (sort === 'severity' ? SEV_RANK[x.severity] : sort === 'first_seen' ? Date.parse(x.first_seen) : sort === 'resource' ? x.resource_name.toLowerCase() : x.title.toLowerCase());
+      const ka = k(a);
+      const kb = k(b);
+      const c = typeof ka === 'number' && typeof kb === 'number' ? ka - kb : String(ka).localeCompare(String(kb));
+      return (dir === 'desc' ? -c : c) || Date.parse(b.first_seen) - Date.parse(a.first_seen) || a.id.localeCompare(b.id);
+    });
+  const open = f.findings.filter(isOpen);
+  const notAcc = open.filter((x) => !isAccepted(x));
+  const counts = {
+    high: notAcc.filter((x) => x.severity === 'high').length,
+    medium: notAcc.filter((x) => x.severity === 'medium').length,
+    low: notAcc.filter((x) => x.severity === 'low').length,
+    exposed: notAcc.filter((x) => x.exposed).length,
+    new: notAcc.filter((x) => Date.now() - Date.parse(x.first_seen) < NEW_WINDOW).length,
+    rbac: notAcc.filter(isRBAC).length,
+    accepted: open.filter(isAccepted).length,
+  };
+  return { status: 200, body: { items: list.slice((page - 1) * per, page * per).map(view), total: list.length, page, per_page: per, counts, can_accept: canAccept() } };
+}
+
+function acceptable(id: string, findingId: string): [Fixture, StoredFinding] | MockRes {
+  const f = find(id);
+  if (!f) return notFound;
+  if (!canAccept()) return { status: 403, body: { error: 'Accepting a cloud finding needs security-admin on the subscription.' } };
+  const x = f.findings.find((y) => y.id === findingId);
+  if (!x) return notFound;
+  return [f, x];
+}
+
+function accept(req: MockReq, id: string, findingId: string): MockRes {
+  const found = acceptable(id, findingId);
+  if (!Array.isArray(found)) return found;
+  const [f, x] = found;
+  if (!isOpen(x)) return notFound;
+  const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+  const until = typeof req.body?.until === 'string' ? Date.parse(req.body.until) : NaN;
+  const fields: Record<string, string> = {};
+  if ([...reason].length < 3 || [...reason].length > 500) fields.reason = 'From 3 to 500 characters.';
+  if (!Number.isFinite(until) || until <= Date.now() || until - Date.now() > MAX_ACCEPTANCE) fields.until = 'A date after now and at most 365 days ahead.';
+  if (Object.keys(fields).length) return invalid('Invalid acceptance.', fields);
+  x.accepted = { reason, until: new Date(until).toISOString(), by: db.me().principal.upn ?? '', at: new Date().toISOString() };
+  db.record('cloud.finding.accepted', 'cloud_finding', x.id, `${f.sub.name} · ${x.rule_id} · until ${x.accepted.until.slice(0, 10)}`);
+  return { status: 200, body: view(x) };
+}
+
+function unaccept(id: string, findingId: string): MockRes {
+  const found = acceptable(id, findingId);
+  if (!Array.isArray(found)) return found;
+  const [f, x] = found;
+  if (!x.accepted) return notFound;
+  x.accepted = undefined;
+  db.record('cloud.finding.acceptance_removed', 'cloud_finding', x.id, `${f.sub.name} · ${x.rule_id}`);
+  return { status: 200, body: view(x) };
+}
+
+const CHANGE_KINDS: CloudChangeKind[] = ['nsg_rule', 'role_assignment', 'public_access', 'key_vault_access', 'lock_deleted', 'diagnostic_deleted'];
+
+function listChanges(req: MockReq, id: string): MockRes {
+  const f = find(id);
+  if (!f) return notFound;
+  const q = req.query;
+  const fields: Record<string, string> = {};
+  const [page, per] = paging(q, fields);
+  const kind = q.get('kind') ?? '';
+  if (kind && !CHANGE_KINDS.includes(kind as CloudChangeKind)) fields.kind = 'nsg_rule, role_assignment, public_access, key_vault_access, lock_deleted or diagnostic_deleted.';
+  const days = q.has('days') ? Number(q.get('days')) : 0;
+  if (q.has('days') && (!Number.isInteger(days) || days < 1 || days > 90)) fields.days = 'From 1 to 90.';
+  if ((q.get('q') ?? '').length > 200) fields.q = 'Too long.';
+  if (Object.keys(fields).length) return invalid('Invalid filter or page.', fields);
+  const text = (q.get('q') ?? '').trim().toLowerCase();
+  const list = f.changes
+    .filter((c) => (!kind || c.kind === kind) && (!days || Date.parse(c.at) > Date.now() - days * DAY))
+    .filter((c) => !text || c.resource_name.toLowerCase().includes(text) || c.resource_id.includes(text) || c.caller.toLowerCase().includes(text))
+    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || a.id.localeCompare(b.id));
+  return { status: 200, body: { items: list.slice((page - 1) * per, page * per), total: list.length, page, per_page: per } };
+}

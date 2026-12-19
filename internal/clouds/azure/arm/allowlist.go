@@ -29,6 +29,8 @@ const (
 	APIVersionAuthorization  = "2022-04-01" // roleAssignments, roleDefinitions
 	APIVersionResourceGraph  = "2021-03-01"
 	APIVersionContainerSvc   = "2024-02-01" // kubernetesVersions
+	APIVersionSecurity       = "2024-01-01" // Defender pricings (C2)
+	APIVersionActivityLog    = "2015-04-01" // Activity Log (C2)
 	guid                     = `[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`
 	armName                  = `[a-z0-9_()-][a-z0-9._()-]{0,89}`
 	location                 = `[a-z0-9]{1,40}`
@@ -44,12 +46,13 @@ type rule struct {
 	apiVersion string
 	skipToken  bool // may carry $skiptoken (or $skipToken)
 	ownFilter  bool // must carry $filter=assignedTo('<own object id>')
+	timeFilter bool // must carry $filter=<a time range, nothing else>
 	what       string
 }
 
 func path(p string) *regexp.Regexp { return regexp.MustCompile(`^` + p + `$`) }
 
-// rules is the allowlist of milestone C1. C2 and C3 add their rows here and
+// rules is the allowlist of milestones C1 and C2. C3 adds its rows here and
 // in docs/security-model.md, nowhere else.
 var rules = []rule{
 	{method: http.MethodGet, path: path(`/tenants`), apiVersion: APIVersionResources, skipToken: true, what: "tenants"},
@@ -61,6 +64,20 @@ var rules = []rule{
 	{method: http.MethodGet, path: path(`/subscriptions/` + guid + `/providers/microsoft\.containerservice/locations/` + location + `/kubernetesversions`),
 		apiVersion: APIVersionContainerSvc, what: "AKS versions"},
 	{method: http.MethodPost, path: path(`/providers/microsoft\.resourcegraph/resources`), apiVersion: APIVersionResourceGraph, what: "Resource Graph"},
+	// C2: posture.
+	{method: http.MethodGet, path: path(`/subscriptions/` + guid + `/providers/microsoft\.security/pricings`),
+		apiVersion: APIVersionSecurity, what: "Defender plans"},
+	{method: http.MethodGet, path: path(`/subscriptions/` + guid + `/providers/microsoft\.insights/eventtypes/management/values`),
+		apiVersion: APIVersionActivityLog, skipToken: true, timeFilter: true, what: "the Activity Log"},
+}
+
+// timeRange is the only $filter the Activity Log is read with: a window of
+// event times in UTC, as Olympos writes it.
+var timeRange = regexp.MustCompile(`^eventTimestamp ge '\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z' and eventTimestamp le '\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z'$`)
+
+// ActivityLogFilter is the $filter of an Activity Log read from..to.
+func ActivityLogFilter(from, to string) string {
+	return "eventTimestamp ge '" + from + "' and eventTimestamp le '" + to + "'"
 }
 
 // plainPath is what a path may hold at all: letters, digits and the
@@ -158,6 +175,10 @@ func Check(req *http.Request, ownObjectID string) error {
 			if ownObjectID == "" || v != fmt.Sprintf(assignedToFilterTemplate, ownObjectID) {
 				return refuse("$filter is not assignedTo(<own object id>)")
 			}
+		case r.timeFilter && k == filterParam:
+			if !timeRange.MatchString(v) {
+				return refuse("$filter is not a time range")
+			}
 		default:
 			return refuse("query parameter " + k + " is not allowed here")
 		}
@@ -168,7 +189,7 @@ func Check(req *http.Request, ownObjectID string) error {
 	if skip > 1 {
 		return refuse("two skip tokens")
 	}
-	if _, ok := q[filterParam]; r.ownFilter && !ok {
+	if _, ok := q[filterParam]; (r.ownFilter || r.timeFilter) && !ok {
 		return refuse("no $filter")
 	}
 	// Body.

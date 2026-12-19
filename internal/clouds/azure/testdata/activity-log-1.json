@@ -1,0 +1,164 @@
+{
+  "value": [
+    {
+      "authorization": {
+        "action": "Microsoft.Network/networkSecurityGroups/securityRules/write",
+        "scope": "/subscriptions/8f21a3d4-0000-4c1e-9a02-00000000c04a/resourceGroups/rg-shop/providers/Microsoft.Network/networkSecurityGroups/nsg-shop/securityRules/ssh"
+      },
+      "caller": "ops@contoso.example",
+      "channels": "Operation",
+      "claims": {
+        "aud": "https://management.core.windows.net/",
+        "appid": "canary-claim"
+      },
+      "correlationId": "c0000000-0000-4000-8000-000000000001",
+      "eventDataId": "e0000000-0000-4000-8000-000000000001",
+      "eventName": {
+        "value": "EndRequest",
+        "localizedValue": "End request"
+      },
+      "eventTimestamp": "2026-12-20T10:01:00.1234567Z",
+      "id": "/subscriptions/8f21a3d4-0000-4c1e-9a02-00000000c04a/resourceGroups/rg-shop/providers/Microsoft.Network/networkSecurityGroups/nsg-shop/securityRules/ssh/events/e1",
+      "level": "Informational",
+      "operationId": "o1",
+      "operationName": {
+        "value": "Microsoft.Network/networkSecurityGroups/securityRules/write",
+        "localizedValue": "Microsoft.Network/networkSecurityGroups/securityRules/write"
+      },
+      "resourceGroupName": "rg-shop",
+      "resourceProviderName": {
+        "value": "Microsoft.Network"
+      },
+      "resourceType": {
+        "value": "Microsoft.Network/networkSecurityGroups/securityRules",
+        "localizedValue": "Microsoft.Network/networkSecurityGroups/securityRules"
+      },
+      "resourceId": "/subscriptions/8f21a3d4-0000-4c1e-9a02-00000000c04a/resourceGroups/rg-shop/providers/Microsoft.Network/networkSecurityGroups/nsg-shop/securityRules/ssh",
+      "status": {
+        "value": "Started",
+        "localizedValue": "Started"
+      },
+      "subStatus": {
+        "value": "OK"
+      },
+      "submissionTimestamp": "2026-12-20T10:01:30Z",
+      "subscriptionId": "8f21a3d4-0000-4c1e-9a02-00000000c04a",
+      "properties": {
+        "statusCode": "OK",
+        "responseBody": "{\"canary\":\"never stored\"}"
+      },
+      "httpRequest": {
+        "clientRequestId": "x",
+        "clientIpAddress": "203.0.113.7",
+        "method": "PUT"
+      }
+    },
+    {
+      "authorization": {
+        "action": "Microsoft.Network/networkSecurityGroups/securityRules/write",
+        "scope": "/subscriptions/8f21a3d4-0000-4c1e-9a02-00000000c04a/resourceGroups/rg-shop/providers/Microsoft.Network/networkSecurityGroups/nsg-shop/securityRules/ssh"
+      },
+      "caller": "ops@contoso.example",
+      "channels": "Operation",
+      "claims": {
+        "aud": "https://management.core.windows.net/",
+        "appid": "canary-claim"
+      },
+      "correlationId": "c0000000-0000-4000-8000-000000000002",
+      "eventDataId": "e0000000-0000-4000-8000-000000000002",
+      "eventName": {
+        "value": "EndRequest",
+        "localizedValue": "End request"
+      },
+      "eventTimestamp": "2026-12-20T10:02:00.1234567Z",
+      "id": "/subscriptions/8f21a3d4-0000-4c1e-9a02-00000000c04a/resourceGroups/rg-shop/providers/Microsoft.Network/networkSecurityGroups/nsg-shop/securityRules/ssh/events/e2",
+      "level": "Informational",
+      "operationId": "o2",
+      "operationName": {
+        "value": "Microsoft.Network/networkSecurityGroups/securityRules/write",
+        "localizedValue": "Microsoft.Network/networkSecurityGroups/securityRules/write"
+      },
+      "resourceGroupName": "rg-shop",
+      "resourceProviderName": {
+        "value": "Microsoft.Network"
+      },
+      "resourceType": {
+        "value": "Microsoft.Network/networkSecurityGroups/securityRules",
+        "localizedValue": "Microsoft.Network/networkSecurityGroups/securityRules"
+      },
+      "resourceId": "/subscriptions/8f21a3d4-0000-4c1e-9a02-00000000c04a/resourceGroups/rg-shop/providers/Microsoft.Network/networkSecurityGroups/nsg-shop/securityRules/ssh",
+      "status": {
+        "value": "Succeeded",
+        "localizedValue": "Succeeded"
+      },
+      "subStatus": {
+        "value": "OK"
+      },
+      "submissionTimestamp": "2026-12-20T10:02:30Z",
+      "subscriptionId": "8f21a3d4-0000-4c1e-9a02-00000000c04a",
+      "properties": {
+        "statusCode": "OK",
+        "responseBody": "{\"canary\":\"never stored\"}"
+      },
+      "httpRequest": {
+        "clientRequestId": "x",
+        "clientIpAddress": "203.0.113.7",
+        "method": "PUT"
+      }
+    },
+    {
+      "authorization": {
+        "action": "Microsoft.Compute/virtualMachines/write",
+        "scope": "/subscriptions/8f21a3d4-0000-4c1e-9a02-00000000c04a/resourceGroups/rg-shop/providers/Microsoft.Compute/virtualMachines/vm1"
+      },
+      "caller": "ops@contoso.example",
+      "channels": "Operation",
+      "claims": {
+        "aud": "https://management.core.windows.net/",
+        "appid": "canary-claim"
+      },
+      "correlationId": "c0000000-0000-4000-8000-000000000003",
+      "eventDataId": "e0000000-0000-4000-8000-000000000003",
+      "eventName": {
+        "value": "EndRequest",
+        "localizedValue": "End request"
+      },
+      "eventTimestamp": "2026-12-20T10:03:00.1234567Z",
+      "id": "/subscriptions/8f21a3d4-0000-4c1e-9a02-00000000c04a/resourceGroups/rg-shop/providers/Microsoft.Compute/virtualMachines/vm1/events/e3",
+      "level": "Informational",
+      "operationId": "o3",
+      "operationName": {
+        "value": "Microsoft.Compute/virtualMachines/write",
+        "localizedValue": "Microsoft.Compute/virtualMachines/write"
+      },
+      "resourceGroupName": "rg-shop",
+      "resourceProviderName": {
+        "value": "Microsoft.Compute"
+      },
+      "resourceType": {
+        "value": "Microsoft.Compute/virtualMachines",
+        "localizedValue": "Microsoft.Compute/virtualMachines"
+      },
+      "resourceId": "/subscriptions/8f21a3d4-0000-4c1e-9a02-00000000c04a/resourceGroups/rg-shop/providers/Microsoft.Compute/virtualMachines/vm1",
+      "status": {
+        "value": "Succeeded",
+        "localizedValue": "Succeeded"
+      },
+      "subStatus": {
+        "value": "OK"
+      },
+      "submissionTimestamp": "2026-12-20T10:03:30Z",
+      "subscriptionId": "8f21a3d4-0000-4c1e-9a02-00000000c04a",
+      "properties": {
+        "statusCode": "OK",
+        "responseBody": "{\"canary\":\"never stored\"}"
+      },
+      "httpRequest": {
+        "clientRequestId": "x",
+        "clientIpAddress": "203.0.113.7",
+        "method": "PUT"
+      }
+    }
+  ],
+  "nextLink": "https://management.azure.com/subscriptions/8f21a3d4-0000-4c1e-9a02-00000000c04a/providers/Microsoft.Insights/eventtypes/management/values?api-version=2015-04-01&$filter=eventTimestamp+ge+%272026-12-20T09%3A45%3A00Z%27+and+eventTimestamp+le+%272026-12-20T10%3A15%3A00Z%27&$skiptoken=page2"
+}

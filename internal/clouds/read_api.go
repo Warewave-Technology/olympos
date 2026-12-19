@@ -39,6 +39,16 @@ type SubscriptionRow struct {
 	Attention          []string                `json:"attention"`
 	LastInventoryAt    *time.Time              `json:"last_inventory_at,omitempty"`
 	LastInventoryError string                  `json:"last_inventory_error,omitempty"`
+	// Posture (C2): open findings not accepted, by severity; exposed
+	// resources; Defender's secure score; each source's state.
+	Findings       Severities        `json:"findings"`
+	Exposed        int               `json:"exposed"`
+	SecureScore    *float64          `json:"secure_score,omitempty"`
+	SecureScoreMax *float64          `json:"secure_score_max,omitempty"`
+	PostureSources map[string]string `json:"posture_sources"`
+	PostureAt      *time.Time        `json:"posture_at,omitempty"`
+	PostureStatus  string            `json:"posture_status,omitempty"`
+	PostureError   string            `json:"posture_error,omitempty"`
 
 	id     uuid.UUID
 	status string
@@ -84,8 +94,13 @@ func nodeGroups(ctx context.Context, q store.Querier) (map[string]clusterRef, er
 func (a *API) readable(ctx context.Context, s *authz.Subject) ([]sub, error) {
 	rows, err := a.DB.Query(ctx, `SELECT cs.id, cs.subscription_id, cs.name, cs.tags, cs.roles, cs.last_inventory_at, cs.last_inventory_status,
 		  cs.last_inventory_error,
-		  (SELECT count(*) FROM cloud_resources r WHERE r.subscription_id = cs.id AND r.deleted_at IS NULL)
+		  (SELECT count(*) FROM cloud_resources r WHERE r.subscription_id = cs.id AND r.deleted_at IS NULL),
+		  cs.secure_score, cs.secure_score_max, cs.posture_sources, cs.posture_at, cs.posture_status, cs.posture_error,
+		  f.high, f.medium, f.low, f.exposed
 		FROM cloud_subscriptions cs JOIN cloud_connections cc ON cc.id = cs.connection_id
+		LEFT JOIN LATERAL (SELECT count(*) FILTER (WHERE severity = 'high') AS high, count(*) FILTER (WHERE severity = 'medium') AS medium,
+		    count(*) FILTER (WHERE severity = 'low') AS low, count(DISTINCT resource_id) FILTER (WHERE exposed) AS exposed
+		  FROM cloud_findings WHERE subscription_id = cs.id AND state = 'open' AND (accepted_until IS NULL OR accepted_until <= now())) f ON true
 		WHERE cc.provider = 'azure' AND cs.monitored AND cs.gone_at IS NULL ORDER BY lower(cs.name), cs.subscription_id`)
 	if err != nil {
 		return nil, err
@@ -94,7 +109,9 @@ func (a *API) readable(ctx context.Context, s *authz.Subject) ([]sub, error) {
 	var out []sub
 	for rows.Next() {
 		var x sub
-		if err := rows.Scan(&x.id, &x.SubscriptionID, &x.Name, &x.Tags, &x.Roles, &x.LastInventoryAt, &x.status, &x.LastInventoryError, &x.Resources); err != nil {
+		if err := rows.Scan(&x.id, &x.SubscriptionID, &x.Name, &x.Tags, &x.Roles, &x.LastInventoryAt, &x.status, &x.LastInventoryError, &x.Resources,
+			&x.SecureScore, &x.SecureScoreMax, &x.PostureSources, &x.PostureAt, &x.PostureStatus, &x.PostureError,
+			&x.Findings.High, &x.Findings.Medium, &x.Findings.Low, &x.Exposed); err != nil {
 			return nil, err
 		}
 		if x.Tags == nil {
@@ -208,11 +225,20 @@ type SubscriptionList struct {
 	Items       []SubscriptionRow `json:"items"`
 }
 
-// KPIs of the overview (C1: inventory).
+// KPIs of the overview (C1: inventory; C2: posture).
 type KPIs struct {
 	Subscriptions   int `json:"subscriptions"`
 	Resources       int `json:"resources"`
 	AKSNotInOlympos int `json:"aks_not_in_olympos"`
+	Exposed         int `json:"exposed"`
+	HighFindings    int `json:"high_findings"`
+}
+
+// Severities counts findings by severity.
+type Severities struct {
+	High   int `json:"high"`
+	Medium int `json:"medium"`
+	Low    int `json:"low"`
 }
 
 func (a *API) listSubscriptions(w http.ResponseWriter, r *http.Request) {
@@ -270,6 +296,8 @@ func (a *API) listSubscriptions(w http.ResponseWriter, r *http.Request) {
 		out.KPIs.Subscriptions++
 		out.KPIs.Resources += x.Resources
 		out.KPIs.AKSNotInOlympos += x.AKSNotInOlympos
+		out.KPIs.Exposed += x.Exposed
+		out.KPIs.HighFindings += x.Findings.High
 		if x.LastInventoryAt != nil && (out.InventoryAt == nil || x.LastInventoryAt.Before(*out.InventoryAt)) {
 			out.InventoryAt = x.LastInventoryAt
 		}
@@ -329,11 +357,18 @@ type RunView struct {
 // SubscriptionView is GET /clouds/azure/subscriptions/{id}.
 type SubscriptionView struct {
 	SubscriptionRow
-	State     string    `json:"state"`
-	Locations []Count   `json:"locations"`
-	Types     []Count   `json:"types"`
-	AKS       []AKSView `json:"aks"`
-	Runs      []RunView `json:"runs"`
+	State string `json:"state"`
+	// C2: Defender plans (name → Free or Standard; absent without
+	// Defender) and the risky changes of the last 7 days.
+	DefenderPlans map[string]string `json:"defender_plans,omitempty"`
+	RiskyChanges7 int               `json:"risky_changes_7d"`
+	ChangesAt     *time.Time        `json:"changes_at,omitempty"`
+	ChangesStatus string            `json:"changes_status,omitempty"`
+	ChangesError  string            `json:"changes_error,omitempty"`
+	Locations     []Count           `json:"locations"`
+	Types         []Count           `json:"types"`
+	AKS           []AKSView         `json:"aks"`
+	Runs          []RunView         `json:"runs"`
 }
 
 func (a *API) getSubscription(w http.ResponseWriter, r *http.Request) {
@@ -354,7 +389,9 @@ func (a *API) getSubscription(w http.ResponseWriter, r *http.Request) {
 	}
 	a.attention(x, v.AKS)
 	v.SubscriptionRow = x.SubscriptionRow
-	if err := a.DB.QueryRow(ctx, `SELECT state FROM cloud_subscriptions WHERE id = $1`, x.id).Scan(&v.State); err != nil {
+	if err := a.DB.QueryRow(ctx, `SELECT state, defender_plans, changes_at, changes_status, changes_error,
+		  (SELECT count(*) FROM cloud_changes c WHERE c.subscription_id = $1 AND c.at > now() - interval '7 days')
+		FROM cloud_subscriptions WHERE id = $1`, x.id).Scan(&v.State, &v.DefenderPlans, &v.ChangesAt, &v.ChangesStatus, &v.ChangesError, &v.RiskyChanges7); err != nil {
 		httpx.Internal(w, r, a.Log, err)
 		return
 	}

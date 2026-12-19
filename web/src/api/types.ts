@@ -2897,14 +2897,37 @@ export interface CloudSubscriptionRow {
   attention: CloudAttention[];
   last_inventory_at?: string;
   last_inventory_error?: string;
+  /** Open findings that are not accepted, by severity (C2). */
+  findings: CloudSeverities;
+  /** Resources with an open exposure finding. */
+  exposed: number;
+  /** Defender's secure score: current points of secure_score_max. Both absent without Defender. */
+  secure_score?: number;
+  secure_score_max?: number;
+  /** How each posture source's last read went; empty before the first posture run. */
+  posture_sources: Partial<Record<CloudPostureSource, CloudSourceState>>;
+  posture_at?: string;
+  posture_status?: '' | 'ok' | 'partial' | 'failed';
+  posture_error?: string;
 }
+
+export interface CloudSeverities {
+  high: number;
+  medium: number;
+  low: number;
+}
+
+/** Where a finding comes from: Olympos's own rules, Defender for Cloud, Azure Policy, Azure Advisor. */
+export type CloudPostureSource = 'olympos' | 'defender' | 'policy' | 'advisor';
+/** forbidden: the identity's roles do not allow the read; partial: cut at a limit. */
+export type CloudSourceState = 'ok' | 'forbidden' | 'failed' | 'partial';
 
 export interface CloudSubscriptionList {
   /** False, with no items, until an admin connects Azure. */
   connected: boolean;
   /** The self-check's banner; empty when none. */
   write_roles: CloudWriteRole[];
-  kpis: { subscriptions: number; resources: number; aks_not_in_olympos: number };
+  kpis: { subscriptions: number; resources: number; aks_not_in_olympos: number; exposed: number; high_findings: number };
   /** The oldest last inventory run of the listed subscriptions. */
   inventory_at?: string;
   items: CloudSubscriptionRow[];
@@ -2966,6 +2989,89 @@ export interface CloudSubscription extends CloudSubscriptionRow {
   types: { key: string; resources: number }[];
   aks: CloudAKS[];
   runs: CloudInventoryRun[];
+  /** Defender plan name → Free or Standard; absent when Defender cannot be read. */
+  defender_plans?: Record<string, string>;
+  /** Risky changes in the last 7 days. */
+  risky_changes_7d: number;
+  changes_at?: string;
+  changes_status?: string;
+  changes_error?: string;
+}
+
+export type CloudFindingState = 'new' | 'open' | 'accepted' | 'resolved';
+
+export interface CloudAcceptance {
+  reason: string;
+  until: string;
+  /** Who accepted it (their UPN). */
+  by: string;
+  at: string;
+}
+
+/** A finding of a subscription (C2): one per resource and rule, merged across sources. */
+export interface CloudFinding {
+  id: string;
+  resource_id: string;
+  /** The ARM type, lower-case. */
+  resource_type: string;
+  resource_name: string;
+  /** azure.<area>.<name> for Olympos rules, else defender:<key>, policy:<name>, advisor:<id>. */
+  rule_id: string;
+  severity: 'high' | 'medium' | 'low';
+  title: string;
+  remediation: string;
+  /** Sorted, e.g. ["defender", "olympos", "policy"]. */
+  sources: CloudPostureSource[];
+  exposed: boolean;
+  state: CloudFindingState;
+  first_seen: string;
+  last_seen: string;
+  resolved_at?: string;
+  accepted?: CloudAcceptance;
+}
+
+export interface CloudFindingPage {
+  items: CloudFinding[];
+  total: number;
+  page: number;
+  per_page: number;
+  /** Over every open finding of the subscription, whatever the filter; all but accepted leave accepted ones out. */
+  counts: { high: number; medium: number; low: number; exposed: number; new: number; rbac: number; accepted: number };
+  /** security-admin on the subscription: may accept findings and remove acceptances. */
+  can_accept: boolean;
+}
+
+/** PUT …/findings/{id}/acceptance. */
+export interface CloudAcceptanceInput {
+  /** 3–500 characters. */
+  reason: string;
+  /** After now and at most 365 days ahead. */
+  until: string;
+}
+
+export type CloudChangeKind = 'nsg_rule' | 'role_assignment' | 'public_access' | 'key_vault_access' | 'lock_deleted' | 'diagnostic_deleted';
+
+/** A risky change (C2), from the Activity Log or Resource Graph resource changes. */
+export interface CloudChange {
+  id: string;
+  source: 'activity_log' | 'resource_changes';
+  at: string;
+  kind: CloudChangeKind;
+  /** "NSG rule created or changed", "Role assignment created", "Public access opened". */
+  operation: string;
+  resource_id: string;
+  resource_type: string;
+  resource_name: string;
+  /** As Azure records it: an e-mail address or an app ID. Shown here only. */
+  caller: string;
+  detail?: string;
+}
+
+export interface CloudChangePage {
+  items: CloudChange[];
+  total: number;
+  page: number;
+  per_page: number;
 }
 
 export interface CloudResource {
@@ -3044,4 +3150,8 @@ export interface CloudSettings {
   inventory_interval_minutes: number;
   /** 1,000–200,000 per subscription; default 50,000. */
   max_resources: number;
+  /** Defender, Policy, Advisor and the Olympos rules: 15–1440; default 60. */
+  posture_interval_minutes: number;
+  /** Risky changes: 5–1440; default 15. */
+  changes_interval_minutes: number;
 }

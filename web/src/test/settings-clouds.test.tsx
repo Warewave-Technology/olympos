@@ -142,6 +142,33 @@ describe('Settings › Clouds', () => {
     expect(screen.queryByRole('table', { name: 'Subscriptions the identity reads' })).toBeNull();
   });
 
+  it('saves the posture and risky changes intervals with the collection, and shows their field errors', async () => {
+    const user = userEvent.setup();
+    const fetchSpy = vi.spyOn(window, 'fetch');
+    await renderApp('/settings/clouds');
+    expect(await screen.findByText(/Posture \(Olympos rules, Defender, Policy and Advisor\) every 60 minutes; risky changes from the Activity Log every 15 minutes/, {}, T)).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Change collection' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Change collection' });
+    const posture = within(dialog).getByLabelText('Posture interval (minutes)') as HTMLInputElement;
+    const changes = within(dialog).getByLabelText('Risky changes interval (minutes)') as HTMLInputElement;
+    expect(posture.value).toBe('60');
+    expect(changes.value).toBe('15');
+    await user.clear(posture);
+    await user.type(posture, '10');
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+    expect(await within(dialog).findByText('From 15 to 1440 minutes.', {}, T)).toBeTruthy();
+    expect(posture.getAttribute('aria-invalid')).toBe('true');
+    await user.clear(posture);
+    await user.type(posture, '120');
+    await user.clear(changes);
+    await user.type(changes, '30');
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Change collection' })).toBeNull(), T);
+    const put = fetchSpy.mock.calls.filter((c) => (c[1] as RequestInit | undefined)?.method === 'PUT' && String(c[0]).includes('/clouds/settings')).pop()!;
+    expect(JSON.parse(String((put[1] as RequestInit).body))).toEqual({ inventory_interval_minutes: 15, max_resources: 50000, posture_interval_minutes: 120, changes_interval_minutes: 30 });
+    expect(await screen.findByText(/every 120 minutes; risky changes from the Activity Log every 30 minutes/, {}, T)).toBeTruthy();
+  });
+
   it('is not in the settings of a non-admin, and the page says so', async () => {
     localStorage.setItem('olympos.mock.role', 'operator');
     await renderApp('/settings/clouds');
