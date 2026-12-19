@@ -481,6 +481,10 @@ func TestSettingsAndDisconnect(t *testing.T) {
 	}
 	connect(t, x)
 	collect(t, x)
+	var st0 struct{ Azure struct{ Connected bool } }
+	if code := x.e.Login(x.e.Principal("v0", "Member", "viewer@env=dev")).Do("GET", "/api/v1/clouds/status", nil, &st0); code != 200 || !st0.Azure.Connected {
+		t.Fatalf("status: %d %+v", code, st0)
+	}
 	if code := a.Do("DELETE", "/api/v1/clouds/azure/connection", map[string]any{"confirm_tenant_id": "x"}, nil); code != 422 {
 		t.Fatal(code)
 	}
@@ -495,6 +499,11 @@ func TestSettingsAndDisconnect(t *testing.T) {
 	var list SubscriptionList
 	if code := a.Do("GET", "/api/v1/clouds/azure/subscriptions", nil, &list); code != 200 || list.Connected {
 		t.Fatal(code)
+	}
+	var st struct{ Azure struct{ Connected bool } }
+	viewer := x.e.Login(x.e.Principal("v", "Member", "viewer@env=dev"))
+	if code := viewer.Do("GET", "/api/v1/clouds/status", nil, &st); code != 200 || st.Azure.Connected {
+		t.Fatalf("status after disconnect: %d %+v", code, st)
 	}
 }
 

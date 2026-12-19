@@ -2624,6 +2624,14 @@ paths:
           headers: {Retry-After: {schema: {type: integer}}}
         "502": {description: No NATS server answered}
         "503": {description: "Busy: the server reads as many stored snapshots as it may at once (3) and none freed up within 5 s; try again after Retry-After (seconds)", headers: {Retry-After: {schema: {type: integer}}}}
+  /clouds/status:
+    get:
+      tags: [clouds]
+      summary: "Whether a cloud is connected (v0.10, SPEC §22.1): the navigation shows Clouds only then. Read on some scope."
+      responses:
+        "200":
+          description: Status
+          content: {application/json: {schema: {type: object, properties: {azure: {type: object, properties: {connected: {type: boolean}}}}}}}
   /clouds/azure/subscriptions:
     get:
       tags: [clouds]
