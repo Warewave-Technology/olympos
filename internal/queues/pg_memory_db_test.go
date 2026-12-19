@@ -22,9 +22,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	pb "github.com/Warewave-Technology/olympos/internal/gen/olympos/v1"
 	"github.com/Warewave-Technology/olympos/internal/queues"
+	"github.com/Warewave-Technology/olympos/internal/targetid"
 )
 
 // backends samples the private memory of the database's backends (all but
@@ -79,6 +82,19 @@ func chartPostgres(t *testing.T, admin *pgxpool.Pool) {
 	}
 }
 
+// raceSkip skips a measurement under the race detector, which slows
+// decoding and changes what is measured, but fails it when
+// OLYMPOS_REQUIRE_CHART_PG is set: the go-memory job must measure, and with
+// -race added every measurement would skip and the job pass
+// (docs/security-review-v0.9.md finding 38).
+func raceSkip(t *testing.T) {
+	t.Helper()
+	if os.Getenv("OLYMPOS_REQUIRE_CHART_PG") != "" {
+		t.Fatal("OLYMPOS_REQUIRE_CHART_PG is set, but the tests run with the race detector: the memory tests measure without it")
+	}
+	t.Skip("a measurement, not run with the race detector")
+}
+
 // anon is each backend's RssAnon in bytes, by pid. A backend that ends
 // meanwhile is left out; so is every one when the query fails.
 func (b *backends) anon(ctx context.Context) map[int]int64 {
@@ -108,16 +124,34 @@ func (b *backends) anon(ctx context.Context) map[int]int64 {
 // during runs f and says the most private memory one backend held while
 // it ran, and the most one held after.
 func (b *backends) during(f func()) (peak, after int64) {
+	peak, after, _ = b.duringAll(f)
+	return peak, after
+}
+
+// duringAll is during that also says the most the backends held together
+// at one time. It fails the test when it read no backend's memory while f
+// ran: a sampler whose every query fails would measure 0 and pass
+// (docs/security-review-v0.9.md finding 38).
+func (b *backends) duringAll(f func()) (peak, after, together int64) {
+	b.t.Helper()
 	ctx := context.Background()
 	done := make(chan struct{})
 	var wg sync.WaitGroup
+	read := 0
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
 		for {
-			for _, v := range b.anon(ctx) {
-				peak = max(peak, v)
+			m := b.anon(ctx)
+			if len(m) > 0 {
+				read++
 			}
+			sum := int64(0)
+			for _, v := range m {
+				peak = max(peak, v)
+				sum += v
+			}
+			together = max(together, sum)
 			select {
 			case <-done:
 				return
@@ -128,6 +162,9 @@ func (b *backends) during(f func()) (peak, after int64) {
 	f()
 	close(done)
 	wg.Wait()
+	if read == 0 {
+		b.t.Fatal("the sampler read no backend's memory while the work ran")
+	}
 	// A connection closed by the server ends its backend at once, but not
 	// before this asks.
 	time.Sleep(250 * time.Millisecond)
@@ -135,7 +172,7 @@ func (b *backends) during(f func()) (peak, after int64) {
 		after = max(after, v)
 		peak = max(peak, v)
 	}
-	return peak, after
+	return peak, after, together
 }
 
 // labSnapshot is the snapshot of the rc.6 lab test's cluster (defect P1):
@@ -227,6 +264,9 @@ const (
 	dbWrite = 160
 	dbRead  = 96
 	dbKept  = 16
+	// dbMeasured: less than this, writing or reading the lab's snapshot,
+	// is no measurement (its write took about 40 MiB).
+	dbMeasured = 10
 )
 
 // TestDatabaseMemoryOfASnapshot: a backend that stores a snapshot, or reads
@@ -243,7 +283,7 @@ const (
 // collections writing at once, the bundled PostgreSQL's 1 GiB was gone.
 func TestDatabaseMemoryOfASnapshot(t *testing.T) {
 	if raceOn {
-		t.Skip("a measurement of the database, not of the server's code")
+		raceSkip(t)
 	}
 	for _, c := range []struct {
 		name string
@@ -310,10 +350,105 @@ func TestDatabaseMemoryOfASnapshot(t *testing.T) {
 				readPeak, readAfter = max(readPeak, p), max(readAfter, a)
 			}
 			t.Logf("worst: write %d MiB, %d MiB after; read %d MiB, %d MiB after", writePeak>>20, writeAfter>>20, readPeak>>20, readAfter>>20)
+			// A sampler that misses the writes and reads would pass the
+			// bounds below with nothing measured (finding 38).
+			if writePeak < dbMeasured<<20 || readPeak < dbMeasured<<20 {
+				t.Fatalf("a backend held at most %d MiB writing and %d MiB reading: under %d MiB, so nothing was measured",
+					writePeak>>20, readPeak>>20, dbMeasured)
+			}
 			if writePeak > dbWrite<<20 || readPeak > dbRead<<20 || max(writeAfter, readAfter) > dbKept<<20 {
 				t.Errorf("a backend held up to %d MiB writing and %d MiB reading, and kept %d MiB; the bounds are %d, %d and %d MiB",
 					writePeak>>20, readPeak>>20, max(writeAfter, readAfter)>>20, dbWrite, dbRead, dbKept)
 			}
 		})
+	}
+}
+
+// dbWritesTogether is what the backends of MaxCollections collections that
+// write snapshots of 95,000 consumers at the bound may hold together (MiB).
+// Measured on PostgreSQL 16.11 (glibc, the chart's image): 175 to 200 MiB;
+// 389 to 474 MiB when every collection wrote its samples at once (v0.9.1).
+const dbWritesTogether = 256
+
+// TestDatabaseMemoryOfConcurrentWrites: MaxCollections collections that
+// end at once, each with a snapshot of 95,000 consumers at the bound,
+// write it and its samples together. What their backends hold together is
+// bounded: one snapshot is written at a time, and at most
+// queues.MaxSampleWrites collections write their samples at once
+// (docs/security-review-v0.9.md finding 37). In v0.9.1 every collection
+// wrote its samples at once, and the backends held about twice as much.
+func TestDatabaseMemoryOfConcurrentWrites(t *testing.T) {
+	if raceOn {
+		raceSkip(t)
+	}
+	r := newReadEnv(t)
+	b := newBackends(t, r)
+	ctx := context.Background()
+	var cluster uuid.UUID
+	if err := r.e.DB.QueryRow(ctx, `SELECT cluster_id FROM queue_clusters`).Scan(&cluster); err != nil {
+		t.Fatal(err)
+	}
+	var ws []*pb.QueueWorkload
+	for i := range queues.MaxCollections {
+		name := "nats"
+		if i > 0 {
+			name = fmt.Sprintf("nats-%d", i)
+		}
+		ws = append(ws, &pb.QueueWorkload{QueueId: targetid.QueueID(cluster.String(), "msg", "StatefulSet", name), Namespace: "msg",
+			Kind: "StatefulSet", Name: name, Replicas: 3, Image: "nats:2.11.17", MonitorPort: 8222, DisplayName: name, Annotated: true,
+			Pods: []*pb.QueuePod{{Name: "n1", Ready: true}, {Name: "n2", Ready: true}, {Name: "n3", Ready: true}}})
+	}
+	if err := (&queues.Service{DB: r.e.DB, Log: quiet()}).Workloads(ctx, cluster, &pb.QueueWorkloads{Workloads: ws}); err != nil {
+		t.Fatal(err)
+	}
+	var ids []uuid.UUID
+	rows, err := r.e.DB.Query(ctx, `SELECT id FROM queue_clusters WHERE status = 'present'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if len(ids) != queues.MaxCollections {
+		t.Fatalf("%d workloads", len(ids))
+	}
+	s := boundSnapshot(t, "consumers")
+	before := count(t, r.e.DB, `SELECT count(*) FROM queue_consumer_samples`)
+	var peak, together int64
+	for round := range 2 {
+		r.e.DB.Reset()
+		at := r.now.Add(time.Duration(round+1) * 30 * time.Second)
+		start := time.Now()
+		p, _, sum := b.duringAll(func() {
+			var wg sync.WaitGroup
+			for _, id := range ids {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					if _, err := queues.WriteOutcome(ctx, r.e.DB, queues.Outcome{QueueClusterID: id, At: at, Duration: time.Second, Snapshot: s}); err != nil {
+						t.Error(err)
+					}
+				}()
+			}
+			wg.Wait()
+		})
+		t.Logf("round %d: %d writes in %s; one backend held at most %d MiB, all together %d MiB", round+1, len(ids),
+			time.Since(start).Round(time.Millisecond), p>>20, sum>>20)
+		peak, together = max(peak, p), max(together, sum)
+	}
+	if n := count(t, r.e.DB, `SELECT count(*) FROM queue_consumer_samples`) - before; n != 2*len(ids)*len(s.Readers) {
+		t.Fatalf("%d consumer samples written, want %d", n, 2*len(ids)*len(s.Readers))
+	}
+	if peak < dbMeasured<<20 {
+		t.Fatalf("a backend held at most %d MiB: nothing was measured", peak>>20)
+	}
+	if peak > dbWrite<<20 || together > dbWritesTogether<<20 {
+		t.Errorf("one backend held up to %d MiB and all together %d MiB; the bounds are %d and %d MiB",
+			peak>>20, together>>20, dbWrite, dbWritesTogether)
 	}
 }

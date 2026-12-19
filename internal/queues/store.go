@@ -72,6 +72,12 @@ func WriteOutcome(ctx context.Context, db *store.DB, o Outcome) (Streak, error) 
 	// long, which left the clusters the collector visits last uncollected
 	// when the writes outlasted the interval (docs/security-review-v0.9.md
 	// finding 31).
+	//
+	// The samples are written by at most MaxSampleWrites collections at
+	// once: with every collection writing them together, PostgreSQL's
+	// backends held about twice as much at the bounds
+	// (docs/security-review-v0.9.md finding 37). That slot is taken first
+	// and held to the end, so no connection waits for it.
 	var parts *snapParts
 	held := false
 	release := func() {
@@ -82,6 +88,12 @@ func WriteOutcome(ctx context.Context, db *store.DB, o Outcome) (Streak, error) 
 	}
 	defer release()
 	if !failed {
+		select {
+		case sampleWrites <- struct{}{}:
+			defer func() { <-sampleWrites }()
+		case <-ctx.Done():
+			return st, ctx.Err()
+		}
 		select {
 		case snapshotWrites <- struct{}{}:
 			held = true
@@ -192,6 +204,13 @@ type storedSnapshot struct {
 //     the largest allocation it freed, which in each of the pool's
 //     connections added up to more than the database's memory.
 var snapshotWrites = make(chan struct{}, 1)
+
+// MaxSampleWrites is how many collections of a server write their snapshot
+// and samples at once (sampleWrites); one of them writes its snapshot at a
+// time.
+const MaxSampleWrites = 2
+
+var sampleWrites = make(chan struct{}, MaxSampleWrites)
 
 // BigSnapshotBytes is the size of a snapshot's JSON from which the
 // connection that wrote or read it is closed after.
