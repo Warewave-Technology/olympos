@@ -142,3 +142,17 @@ Recorded in milestone C3 (2026-12-20), Claude Code's choices while building cost
 26. **Budget thresholds:** one event per threshold and month, the highest reached; other rules one a day.
 27. **Cost alert rules have no channel of their own:** their `cost.*` events are routed in *Settings › Notifications*
     like every other event.
+
+Recorded in milestone C4 (2026-12-20), Claude Code's choices while building reports, which the owner may overrule
+(`docs/spec-changes.md` row 68):
+
+28. **The executive summary's Cloud section is a page of its own** after its first page, not a block on it: the
+    first page must stay one PDF page. The *Cloud* area row is on the first page with the others.
+29. **No Cloud area without a subscription in scope** (or without Clouds): otherwise every install without Azure
+    would carry a permanent *No data* row.
+30. **Only the executive summary and the cloud type read subscriptions;** the backups and security reports keep
+    their clusters-only scope text.
+31. **Amounts need one currency;** with several, only per-subscription amounts; counts always add up.
+32. **The cloud report has two pages** (cost, posture); one did not fit at full size. Its definitions page lists only
+    the terms and thresholds it uses.
+33. **Cloud top actions** (`CL1`–`CL5`) go to the report's process owner: a subscription has no team label.
