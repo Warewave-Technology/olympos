@@ -370,26 +370,29 @@ type DestinationDetails struct {
 // ReaderDetails is the NATS part of queues.Reader (a consumer).
 type ReaderDetails struct {
 	// Type is push or pull; Durable false for an ephemeral consumer.
-	Type              string     `json:"type"`
-	Durable           bool       `json:"durable"`
-	AckPolicy         string     `json:"ack_policy,omitempty"`
-	AckWait           string     `json:"ack_wait,omitempty"`
-	DeliverPolicy     string     `json:"deliver_policy,omitempty"`
-	ReplayPolicy      string     `json:"replay_policy,omitempty"`
-	MaxDeliver        int64      `json:"max_deliver,omitempty"`
-	MaxWaiting        int64      `json:"max_waiting,omitempty"`
-	FilterSubjects    []string   `json:"filter_subjects,omitempty"`
-	DeliverSubject    string     `json:"deliver_subject,omitempty"`
-	DeliverGroup      string     `json:"deliver_group,omitempty"`
-	PushBound         bool       `json:"push_bound,omitempty"`
-	InactiveThreshold string     `json:"inactive_threshold,omitempty"`
-	Replicas          int        `json:"replicas"`
-	Created           *time.Time `json:"created,omitempty"`
-	DeliveredStream   int64      `json:"delivered_stream_seq"`
-	AckFloorConsumer  int64      `json:"ack_floor_consumer_seq"`
-	AckFloorStream    int64      `json:"ack_floor_stream_seq"`
-	LeaderSince       *time.Time `json:"leader_since,omitempty"`
-	Peers             []Peer     `json:"peers,omitempty"`
+	Type           string   `json:"type"`
+	Durable        bool     `json:"durable"`
+	AckPolicy      string   `json:"ack_policy,omitempty"`
+	AckWait        string   `json:"ack_wait,omitempty"`
+	DeliverPolicy  string   `json:"deliver_policy,omitempty"`
+	ReplayPolicy   string   `json:"replay_policy,omitempty"`
+	MaxDeliver     int64    `json:"max_deliver,omitempty"`
+	MaxWaiting     int64    `json:"max_waiting,omitempty"`
+	FilterSubjects []string `json:"filter_subjects,omitempty"`
+	// FilterSubjectsTotal is the consumer's number of filter subjects
+	// when FilterSubjects keeps fewer (16 at most, #284).
+	FilterSubjectsTotal int        `json:"filter_subjects_total,omitempty"`
+	DeliverSubject      string     `json:"deliver_subject,omitempty"`
+	DeliverGroup        string     `json:"deliver_group,omitempty"`
+	PushBound           bool       `json:"push_bound,omitempty"`
+	InactiveThreshold   string     `json:"inactive_threshold,omitempty"`
+	Replicas            int        `json:"replicas"`
+	Created             *time.Time `json:"created,omitempty"`
+	DeliveredStream     int64      `json:"delivered_stream_seq"`
+	AckFloorConsumer    int64      `json:"ack_floor_consumer_seq"`
+	AckFloorStream      int64      `json:"ack_floor_stream_seq"`
+	LeaderSince         *time.Time `json:"leader_since,omitempty"`
+	Peers               []Peer     `json:"peers,omitempty"`
 }
 
 // merge builds the snapshot of one collection within sb: the servers
@@ -916,6 +919,13 @@ func reader(k consumerKey, v view[consumerInf], fromLeader bool) (queues.Reader,
 			if rd.FilterSubjects, ok = appendText(rd.FilterSubjects, clean(f, maxSubject), maxStreamSubjects, &used); !ok {
 				break
 			}
+		}
+		total := cfg.FilterSubjects.Total
+		if cfg.FilterSubject != "" {
+			total++
+		}
+		if total > len(rd.FilterSubjects) {
+			rd.FilterSubjectsTotal = total
 		}
 		rd.DeliverSubject, rd.DeliverGroup = clean(cfg.DeliverSubject, maxSubject), clean(cfg.DeliverGroup, maxName)
 		rd.InactiveThreshold = dur(cfg.InactiveThreshold)

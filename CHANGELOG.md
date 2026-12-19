@@ -44,6 +44,12 @@ All notable changes to this project are documented here. The format follows
   exactly the chart's image, and the script reads `postgresql.image` only, not an `image:` nested deeper under
   `postgresql:` (`TestChartPostgresImage`). `scripts/check-migrations.sh` takes a final release over its release
   candidates as the latest release: it checked against `v0.9.0-rc.7` instead of `v0.9.0`.
+- Queues: a stream's page shows each consumer's filter subjects, in the consumer's panel under the chart and, the
+  first three with how many more, in the consumers table, whose filter also finds a consumer by one
+  ([#284](https://github.com/Warewave-Technology/olympos/issues/284), found by the v0.9.1-rc.1 lab test). The API
+  returned them, but the web UI left them out. The collector keeps 16 of a consumer's filter subjects, and nothing
+  said when a list was cut: the API now gives each consumer's `filter_subjects_total` on a stream's page, as
+  `subjects_total` does for a stream's subjects, and the panel says how many were not read.
 
 ### Upgrade notes
 - Migration 00053 runs at start-up and adds `queue_clusters.collection_started_at`.
