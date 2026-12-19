@@ -2725,6 +2725,66 @@ paths:
         "503": {description: "No usable Prometheus, busy (no slot within 2 s) or not answering (30 s after three timeouts in a minute); try again after Retry-After", headers: {Retry-After: {schema: {type: integer}}}}
         "504": {description: Prometheus did not answer within the query's timeout}
 
+  /metrics/explore/query:
+    post:
+      tags: [metrics]
+      summary: >-
+        Explore (M4, SPEC §23.6): run a PromQL query on a cluster. `metrics.exploreRole` on the cluster (operator by
+        default). Range at most 7 days, at most 11,000 points per series (a smaller step is 422), 2,000 series, 16 MiB,
+        30 s. At most 30 a minute per person (429). Every run writes the activity row `metrics.explore.query`, refused
+        ones included.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/ExploreQuery"}}}
+      responses:
+        "200": {description: Result, content: {application/json: {schema: {$ref: "#/components/schemas/ExploreResult"}}}}
+        "400": {description: "Prometheus refused the query (bad_data: its message)", content: {application/json: {schema: {$ref: "#/components/schemas/MetricsPrometheusError"}}}}
+        "403": {description: Below metrics.exploreRole on the cluster}
+        "404": {description: A cluster outside the caller's scope}
+        "422": {description: Refused by the guard, content: {application/json: {schema: {$ref: "#/components/schemas/MetricsRefusal"}}}}
+        "429": {description: More than 30 queries in a minute, headers: {Retry-After: {schema: {type: integer}}}}
+        "503": {description: No usable Prometheus, busy or not answering, headers: {Retry-After: {schema: {type: integer}}}}
+        "504": {description: Prometheus did not answer within the query's timeout}
+  /metrics/explore/labels:
+    get:
+      tags: [metrics]
+      summary: The metric browser (M4) — label names on a cluster (`/api/v1/labels`), optionally for a selector. Explore role.
+      parameters:
+        - {name: cluster, in: query, required: true, schema: {type: string, format: uuid}}
+        - {name: match, in: query, schema: {type: string, maxLength: 4096}, description: A series selector}
+      responses:
+        "200": {description: Names, content: {application/json: {schema: {type: object, properties: {values: {type: array, items: {type: string}}}}}}}
+        "403": {description: Below metrics.exploreRole}
+  /metrics/explore/label-values:
+    get:
+      tags: [metrics]
+      summary: A label's values on a cluster (`/api/v1/label/<name>/values`); `name=__name__` lists metric names. Explore role.
+      parameters:
+        - {name: cluster, in: query, required: true, schema: {type: string, format: uuid}}
+        - {name: name, in: query, required: true, schema: {type: string, pattern: "^[a-zA-Z_][a-zA-Z0-9_]*$"}}
+        - {name: match, in: query, schema: {type: string, maxLength: 4096}}
+      responses:
+        "200": {description: "Values (more than 10,000 is refused with 422, never cut)", content: {application/json: {schema: {type: object, properties: {values: {type: array, items: {type: string}}}}}}}
+        "403": {description: Below metrics.exploreRole}
+        "422": {description: Refused by the guard, content: {application/json: {schema: {$ref: "#/components/schemas/MetricsRefusal"}}}}
+  /metrics/explore/series:
+    get:
+      tags: [metrics]
+      summary: Series of a metric (`/api/v1/series`, the last hour, at most 2,000) for the metric browser. Explore role.
+      parameters:
+        - {name: cluster, in: query, required: true, schema: {type: string, format: uuid}}
+        - {name: match, in: query, required: true, schema: {type: string, maxLength: 4096}}
+      responses:
+        "200": {description: Series, content: {application/json: {schema: {type: object, properties: {items: {type: array, items: {type: object, additionalProperties: {type: string}}}}}}}}
+        "403": {description: Below metrics.exploreRole}
+        "422": {description: Refused by the guard, content: {application/json: {schema: {$ref: "#/components/schemas/MetricsRefusal"}}}}
+  /metrics/explore/history:
+    get:
+      tags: [metrics]
+      summary: The caller's last 50 distinct queries, from the activity log (M4). Explore role on some scope.
+      responses:
+        "200": {description: History, content: {application/json: {schema: {$ref: "#/components/schemas/ExploreHistory"}}}}
+
 # Planned operations (SPEC §22, Clouds, v0.10): each moves into `paths` when its route lands
 # (TestOpenAPIListsEveryRoute fails on an operation in `paths` with no route). C1 below; C2 and C3 add theirs.
 x-planned-paths:
@@ -2844,8 +2904,8 @@ x-planned-paths:
         "403": {description: Not an admin with scope all}
         "422": {description: Out of bounds, content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
 
-  # Metrics (SPEC §23, v0.11): M4 Explore; M5 the war room's Firing now; M6 displays. Each moves into `paths`
-  # when its route lands (M1's instances and M2's dashboards, Metrics home and alerts are in `paths`).
+  # Metrics (SPEC §23, v0.11): M5 the war room's Firing now; M6 displays. Each moves into `paths` when its route
+  # lands (M1's instances, M2's dashboards, Metrics home and alerts, and M4's Explore are in `paths`).
   /metrics/firing:
     get:
       tags: [metrics]
@@ -2854,65 +2914,6 @@ x-planned-paths:
         (Queues, Backups, Synthetic, Runtime; Clouds when it ships), each source filtered by the caller's scope.
       responses:
         "200": {description: Firing now, content: {application/json: {schema: {$ref: "#/components/schemas/FiringList"}}}}
-  /metrics/explore/query:
-    post:
-      tags: [metrics]
-      summary: >-
-        Explore (M4, SPEC §23.6): run a PromQL query on a cluster. `metrics.exploreRole` on the cluster (operator by
-        default). Range at most 7 days, at most 11,000 points per series (a smaller step is 422), 2,000 series, 16 MiB,
-        30 s. At most 30 a minute per person (429). Every run writes the activity row `metrics.explore.query`, refused
-        ones included.
-      requestBody:
-        required: true
-        content: {application/json: {schema: {$ref: "#/components/schemas/ExploreQuery"}}}
-      responses:
-        "200": {description: Result, content: {application/json: {schema: {$ref: "#/components/schemas/ExploreResult"}}}}
-        "400": {description: "Prometheus refused the query (bad_data: its message)", content: {application/json: {schema: {$ref: "#/components/schemas/MetricsPrometheusError"}}}}
-        "403": {description: Below metrics.exploreRole on the cluster}
-        "404": {description: A cluster outside the caller's scope}
-        "422": {description: Refused by the guard, content: {application/json: {schema: {$ref: "#/components/schemas/MetricsRefusal"}}}}
-        "429": {description: More than 30 queries in a minute, headers: {Retry-After: {schema: {type: integer}}}}
-        "503": {description: No usable Prometheus, busy or not answering, headers: {Retry-After: {schema: {type: integer}}}}
-        "504": {description: Prometheus did not answer within the query's timeout}
-  /metrics/explore/labels:
-    get:
-      tags: [metrics]
-      summary: The metric browser (M4) — label names on a cluster (`/api/v1/labels`), optionally for a selector. Explore role.
-      parameters:
-        - {name: cluster, in: query, required: true, schema: {type: string, format: uuid}}
-        - {name: match, in: query, schema: {type: string, maxLength: 4096}, description: A series selector}
-      responses:
-        "200": {description: Names, content: {application/json: {schema: {type: object, properties: {values: {type: array, items: {type: string}}}}}}}
-        "403": {description: Below metrics.exploreRole}
-  /metrics/explore/label-values:
-    get:
-      tags: [metrics]
-      summary: A label's values on a cluster (`/api/v1/label/<name>/values`); `name=__name__` lists metric names. Explore role.
-      parameters:
-        - {name: cluster, in: query, required: true, schema: {type: string, format: uuid}}
-        - {name: name, in: query, required: true, schema: {type: string, pattern: "^[a-zA-Z_][a-zA-Z0-9_]*$"}}
-        - {name: match, in: query, schema: {type: string, maxLength: 4096}}
-      responses:
-        "200": {description: "Values (more than 2,000 is refused with 422, never cut)", content: {application/json: {schema: {type: object, properties: {values: {type: array, items: {type: string}}}}}}}
-        "403": {description: Below metrics.exploreRole}
-        "422": {description: Refused by the guard, content: {application/json: {schema: {$ref: "#/components/schemas/MetricsRefusal"}}}}
-  /metrics/explore/series:
-    get:
-      tags: [metrics]
-      summary: Series of a metric (`/api/v1/series`, the last hour, at most 2,000) for the metric browser. Explore role.
-      parameters:
-        - {name: cluster, in: query, required: true, schema: {type: string, format: uuid}}
-        - {name: match, in: query, required: true, schema: {type: string, maxLength: 4096}}
-      responses:
-        "200": {description: Series, content: {application/json: {schema: {type: object, properties: {items: {type: array, items: {type: object, additionalProperties: {type: string}}}}}}}}
-        "403": {description: Below metrics.exploreRole}
-        "422": {description: Refused by the guard, content: {application/json: {schema: {$ref: "#/components/schemas/MetricsRefusal"}}}}
-  /metrics/explore/history:
-    get:
-      tags: [metrics]
-      summary: The caller's last 50 distinct queries, from the activity log (M4). Explore role on some scope.
-      responses:
-        "200": {description: History, content: {application/json: {schema: {$ref: "#/components/schemas/ExploreHistory"}}}}
   /metrics/displays:
     get:
       tags: [metrics]
@@ -5886,14 +5887,27 @@ components:
         to: {type: string}
         step_seconds: {type: integer, minimum: 1}
     ExploreResult:
-      allOf:
-        - {$ref: "#/components/schemas/PanelData"}
-        - type: object
-          properties:
-            stats: {type: array, items: {type: object, properties: {last: {type: [number, "null"]}, min: {type: [number, "null"]}, max: {type: [number, "null"]}, mean: {type: [number, "null"]}}}}
-            points: {type: integer}
-            bytes: {type: integer}
-            duration_ms: {type: integer}
+      type: object
+      properties:
+        status: {type: string, enum: [ok, no_data]}
+        result_type: {type: string, enum: [matrix, vector, scalar, string]}
+        step_seconds: {type: integer}
+        from: {type: string, format: date-time}
+        to: {type: string, format: date-time}
+        cached: {type: boolean}
+        series:
+          type: array
+          items:
+            type: object
+            properties:
+              labels: {type: object, additionalProperties: {type: string}}
+              legend: {type: string, description: "The label set, as {a=\"b\"}"}
+              values: {type: array, items: {type: array, prefixItems: [{type: number}, {type: [number, "null"]}]}}
+        stats: {type: array, items: {type: object, properties: {last: {type: [number, "null"]}, min: {type: [number, "null"]}, max: {type: [number, "null"]}, mean: {type: [number, "null"]}}}}
+        points: {type: integer}
+        bytes: {type: integer}
+        duration_ms: {type: integer}
+        warnings: {type: array, items: {type: string}}
     ExploreHistory:
       type: object
       properties:

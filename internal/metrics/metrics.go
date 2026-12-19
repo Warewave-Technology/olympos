@@ -62,6 +62,11 @@ var (
 	ProbeRuns = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "olympos_probe_runs_total", Help: "Synthetic runs reported by the probes, by result: passed, failed, error.",
 	}, []string{"result"})
+	// ExploreRateLimited counts Explore queries refused by the per-person
+	// rate (SPEC §23.6): counted here, never written to the activity log.
+	ExploreRateLimited = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "olympos_explore_rate_limited_total", Help: "Explore queries refused because a person ran more than metrics.exploreQueriesPerMinute.",
+	})
 	PrometheusQueries = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "olympos_prometheus_queries_total", Help: "Reads of the clusters' Prometheus by result.",
 	}, []string{"result"})
@@ -73,7 +78,7 @@ var Registry = prometheus.NewRegistry()
 func init() {
 	Registry.MustRegister(prometheus.NewGoCollector(), prometheus.NewProcessCollector(prometheus.ProcessCollectorOpts{}),
 		AgentsOnline, Tunnels, BackupRuns, BackupDuration, BackupCopies, SchedulerLag, OutboxBacklog, ChangeRequests, AuditRuns, ImageScans,
-		RestoreTestRuns, RestoreTestLastSuccess, RestoreRunnerUp, RestoreTestCleanupPending, PrometheusQueries, AgentConnects, ProbeRuns)
+		RestoreTestRuns, RestoreTestLastSuccess, RestoreRunnerUp, RestoreTestCleanupPending, PrometheusQueries, AgentConnects, ProbeRuns, ExploreRateLimited)
 	// Every result has its series from the start, so that increase() sees
 	// the first of each after a restart.
 	for _, r := range []string{"succeeded", "partly", "failed", "missed", "cancelled"} {

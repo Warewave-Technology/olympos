@@ -44,6 +44,8 @@ export interface Permissions {
   report_edit?: boolean;
   /** The same with scope all: reports over all clusters. */
   report_edit_global?: boolean;
+  /** Metrics' Explore (metrics.exploreRole on some cluster, v0.11). */
+  metrics_explore?: boolean;
 }
 export type Permission = keyof Permissions;
 

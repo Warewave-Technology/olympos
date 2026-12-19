@@ -34,6 +34,9 @@ type Module interface {
 type Server struct {
 	DB  *store.DB
 	Log *slog.Logger
+	// ExplorePerm is metrics.exploreRole as a permission (/me's
+	// metrics_explore: Explore and its menu entries are shown).
+	ExplorePerm authz.Permission
 	// Mode is the sign-in mode, config.AuthLocal or config.AuthEntra. The
 	// other mode's routes do not exist (404), and principals of the other
 	// mode's issuer are never authorized.

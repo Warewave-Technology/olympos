@@ -39,11 +39,15 @@ export function MonitoringPage() {
             sub={tab.sub}
             refresh={tab.refresh}
             actions={
-              tab.id === 'synthetic' &&
-              canEdit && (
-                <Link to="/monitoring/editor" className="btn pri">
-                  New scenario
-                </Link>
+              tab.actions ? (
+                <tab.actions />
+              ) : (
+                tab.id === 'synthetic' &&
+                canEdit && (
+                  <Link to="/monitoring/editor" className="btn pri">
+                    New scenario
+                  </Link>
+                )
               )
             }
           />

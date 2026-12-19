@@ -4819,3 +4819,132 @@ fieldset.opts.report-types {
 .strong-link {
   font-weight: 600;
 }
+.xeditor {
+  position: relative;
+  min-height: 84px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--bg-page);
+}
+.xeditor pre,
+.xeditor textarea {
+  margin: 0;
+  padding: 12px 14px;
+  font-size: 13px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  border: 0;
+  min-height: 84px;
+}
+.xeditor pre {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  color: var(--fg);
+  overflow: hidden;
+}
+.xeditor textarea {
+  position: relative;
+  width: 100%;
+  display: block;
+  resize: vertical;
+  background: transparent;
+  color: transparent;
+  caret-color: var(--fg-strong);
+  outline: none;
+}
+.xeditor:focus-within {
+  border-color: var(--accent-strong);
+}
+.pq-string {
+  color: #b8bb26;
+}
+.pq-number,
+.pq-duration {
+  color: #d3869b;
+}
+.pq-function {
+  color: #8ec07c;
+}
+.pq-keyword {
+  color: #fe8019;
+}
+.pq-label {
+  color: #83a598;
+}
+.pq-metric {
+  color: #fbf1c7;
+}
+.pq-operator,
+.pq-punct {
+  color: #a89984;
+}
+.pq-comment {
+  color: #7c6f64;
+  font-style: italic;
+}
+.xpop {
+  min-width: 280px;
+  max-height: 380px;
+  overflow: auto;
+  left: 0;
+  right: auto;
+  top: 36px;
+}
+.xlist {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+.xlist button {
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: 0;
+  color: var(--fg);
+  font: inherit;
+  font-size: 12.5px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.xlist button:hover,
+.xlist button:focus-visible {
+  background: var(--bg-hover);
+}
+.seg {
+  display: inline-flex;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  overflow: hidden;
+}
+.seg button {
+  background: none;
+  border: 0;
+  color: var(--fg-muted);
+  font: inherit;
+  font-size: 12.5px;
+  padding: 6px 12px;
+  cursor: pointer;
+}
+.seg button.on {
+  background: var(--bg-raised);
+  color: var(--fg-strong);
+}
+.pmenu-list .pmenu-link {
+  color: var(--fg);
+  text-decoration: none;
+  font-size: 13px;
+  padding: 7px 10px;
+  border-radius: 6px;
+}
+.pmenu-list .pmenu-link:hover,
+.pmenu-list .pmenu-link:focus-visible {
+  background: var(--bg-hover);
+}

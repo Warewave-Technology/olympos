@@ -1688,7 +1688,8 @@ server decodes. `internal/promread` bounds both.
   one included, writes an activity row `metrics.explore.query`: the person, the cluster, the query text, the
   range and step, the series and bytes of the answer, the duration, the refusal and whether it came from
   the cache. The log is append-only and never purged (owner decision: one row per run, auto refreshes
-  included; Explore auto-refreshes at most once a minute). Refusals of the rate limit (429) are only
+  included; Explore auto-refreshes at most once a minute). The metric browser's reads of label names, label
+  values and series (Explore role, cached, guarded) are not logged: they run no PromQL. Refusals of the rate limit (429) are only
   counted, in `/metrics`, so that a script cannot fill the log faster than 30 rows a minute per person.
 - Explore reads only what the allowlist allows: a query can name any metric the cluster's Prometheus holds,
   but cannot read its configuration, its targets' credentials or another cluster.

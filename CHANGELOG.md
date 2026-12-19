@@ -35,6 +35,12 @@ All notable changes to this project are documented here. The format follows
   A vault and a Queues NATS cluster get a **Metrics** tab, and Backups target rows a *Metrics* link, where the
   cluster has a Prometheus Olympos reads. The server counts agent reconnects (`olympos_agent_reconnects_total`) and
   probe runs by result (`olympos_probe_runs_total`).
+- Metrics, milestone M4 ([#287](https://github.com/Warewave-Technology/olympos/issues/287)): **Explore**, free PromQL
+  on one cluster for `metrics.exploreRole` (`operator` by default): a highlighted editor (Ctrl+Enter runs), the metric
+  browser, the caller's last 50 queries, graph and table views with last, min, max and mean per series, and *Copy as
+  panel JSON*; a dashboard panel's menu opens its query in Explore. Every run, refused ones included, writes
+  `metrics.explore.query` to the activity log; more than `metrics.exploreQueriesPerMinute` a minute is 429 and only
+  counted (`olympos_explore_rate_limited_total`). Explore's auto refresh offers only 1 and 5 minutes.
 
 ### Changed
 - The agent's ClusterRole gains one rule, `list` and `watch` on `prometheuses.monitoring.coreos.com` (SPEC §4.2);

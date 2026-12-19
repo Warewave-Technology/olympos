@@ -133,6 +133,9 @@ function firing(): MetricsAlert[] {
     .sort((x, y) => (x.severity === 'critical' ? 0 : 1) - (y.severity === 'critical' ? 0 : 1));
 }
 
+const exploreHistory: { query: string; cluster_id: string; cluster_name: string; at: string }[] = [];
+const dedupe = <T extends { query: string; cluster_id: string }>(xs: T[]) => xs.filter((x, i) => xs.findIndex((y) => y.query === x.query && y.cluster_id === x.cluster_id) === i);
+
 export const metricsRoutes: [string, string, Handler][] = [
   ['GET', '/metrics/dashboards', () => ({ status: 200, body: { items: FIX.dashboards.map(({ id, version, title, group, description, layout }) => ({ id, version, title, group, description, layout })) } })],
   [
@@ -201,6 +204,40 @@ export const metricsRoutes: [string, string, Handler][] = [
     },
   ],
   ['GET', '/metrics/alerts', () => ({ status: 200, body: { items: firing(), unavailable: [] } })],
+  [
+    'POST',
+    '/metrics/explore/query',
+    (req) => {
+      const body = (req.body ?? {}) as { cluster?: string; query?: string; from?: string; step_seconds?: number; instant?: boolean };
+      const c = view(body.cluster ?? '');
+      if (!c) return { status: 404, body: { error: 'not found' } };
+      if (!c.usable) return { status: 503, body: { error: 'No Prometheus was found in this cluster.', unavailable: { reason: 'no_instance' } } };
+      const q = (body.query ?? '').trim();
+      if (!q) return { status: 400, body: { error: 'no query' } };
+      if ((body.from ?? '').endsWith('-8d')) return { status: 422, body: { error: 'Refused: a range of 8 days, more than 7 days', refused: { limit: 'range', max: 604800, got: 691200 } } };
+      if ((q.match(/\(/g) ?? []).length !== (q.match(/\)/g) ?? []).length) return { status: 400, body: { error: 'Prometheus: 1:14: parse error: unclosed left parenthesis', prometheus: { type: 'bad_data', message: '1:14: parse error: unclosed left parenthesis' } } };
+      exploreHistory.unshift({ query: q, cluster_id: c.cluster_id, cluster_name: c.cluster_name, at: new Date().toISOString() });
+      const src = shifted(FIX.panels['k8s-cluster']['cpu-by-namespace'], body.from ?? 'now-1h');
+      const series = src.series.map((x) => ({ labels: x.labels, legend: `{namespace="${x.labels.namespace}"}`, values: x.values }));
+      const stats = series.map((x) => {
+        const v = x.values.map(([, y]) => y).filter((y): y is number => y != null);
+        return { last: v.at(-1) ?? null, min: v.length ? Math.min(...v) : null, max: v.length ? Math.max(...v) : null, mean: v.length ? v.reduce((a, b) => a + b, 0) / v.length : null };
+      });
+      return { status: 200, body: { status: 'ok', result_type: 'matrix', step_seconds: 20, from: src.from, to: src.to, cached: false, series, stats, points: series.reduce((n, x) => n + x.values.length, 0), bytes: 18_432, duration_ms: 184 } };
+    },
+  ],
+  ['GET', '/metrics/explore/history', () => ({ status: 200, body: { items: dedupe(exploreHistory).slice(0, 50) } })],
+  [
+    'GET',
+    '/metrics/explore/label-values',
+    () => {
+      const names = new Set<string>();
+      for (const d of FIX.dashboards) for (const p of d.panels) for (const e of p.expects ?? []) names.add(e);
+      return { status: 200, body: { values: [...names].sort() } };
+    },
+  ],
+  ['GET', '/metrics/explore/labels', () => ({ status: 200, body: { values: ['container', 'job', 'namespace', 'node', 'pod'] } })],
+  ['GET', '/metrics/explore/series', () => ({ status: 200, body: { items: [] } })],
   [
     'GET',
     '/metrics/instances',

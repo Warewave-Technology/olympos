@@ -2,7 +2,9 @@
 // in the normal style (never as an error), a refusal of the guard in grey with its reason, and a cluster that cannot
 // be read with why. The panel menu copies the query or the panel as JSON and opens the panel full screen.
 import { useEffect, useRef, useState } from 'react';
+import { Link } from '@tanstack/react-router';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { useCan } from '../../auth/me';
 import { ApiError, request } from '../../api/client';
 import type { MetricsDashboard, MetricsPanel, MetricsPanelData, MetricsRefusal } from '../../api/types';
 import { Modal, useToast } from '../kit';
@@ -72,7 +74,8 @@ export function panelJSON(p: MetricsPanel): string {
   return JSON.stringify(out, null, 2);
 }
 
-function PanelMenu({ p, data, onFull }: { p: MetricsPanel; data?: MetricsPanelData; onFull: () => void }) {
+function PanelMenu({ p, data, scope, onFull }: { p: MetricsPanel; data?: MetricsPanelData; scope: PanelScope; onFull: () => void }) {
+  const canExplore = useCan('metrics_explore');
   const [open, setOpen] = useState(false);
   const toast = useToast();
   const ref = useRef<HTMLDivElement>(null);
@@ -101,6 +104,11 @@ function PanelMenu({ p, data, onFull }: { p: MetricsPanel; data?: MetricsPanelDa
       </button>
       {open && (
         <div className="pmenu-list" role="menu">
+          {p.type !== 'text' && canExplore && (
+            <Link role="menuitem" className="pmenu-link" to="/monitoring/metrics/explore" search={{ cluster: scope.cluster, q: queries[0], from: scope.from }} onClick={() => setOpen(false)}>
+              Explore this query
+            </Link>
+          )}
           {p.type !== 'text' && (
             <button type="button" role="menuitem" onClick={() => copy(queries.join('\n\n'), queries.length > 1 ? 'queries' : 'query')}>
               Copy query
@@ -136,7 +144,7 @@ export function PanelCard({ d, p, scope }: { d: MetricsDashboard; p: MetricsPane
           {p.title}
           {p.subtitle && <span className="muted psub"> {p.subtitle}</span>}
         </span>
-        <PanelMenu p={p} data={q.data} onFull={() => setFull(true)} />
+        <PanelMenu p={p} data={q.data} scope={scope} onFull={() => setFull(true)} />
       </h3>
       <PanelBody p={p} q={q} />
       {full && (

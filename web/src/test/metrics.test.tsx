@@ -66,7 +66,7 @@ describe('Monitoring › Metrics', () => {
     expect(first.getAttribute('aria-pressed')).toBe('false');
     await user.click(within(panel).getByRole('button', { name: 'Panel menu of CPU by namespace' }));
     const menu = screen.getByRole('menu');
-    expect(within(menu).getAllByRole('menuitem').map((m) => m.textContent)).toEqual(['Copy query', 'Copy as panel JSON', 'Full screen']);
+    expect(within(menu).getAllByRole('menuitem').map((m) => m.textContent)).toEqual(['Explore this query', 'Copy query', 'Copy as panel JSON', 'Full screen']);
   });
 
   it('shows a refusal in grey with its reason, and a cluster without Prometheus with why', async () => {

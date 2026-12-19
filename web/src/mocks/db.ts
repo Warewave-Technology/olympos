@@ -231,6 +231,7 @@ export function me(): Me {
       runtime_exceptions_global: has('security-admin') || has('admin'),
       report_edit: has('report-admin') || has('admin'),
       report_edit_global: has('admin'),
+      metrics_explore: has('admin') || has('operator'),
     },
     csrf_token: 'mock-csrf',
     dev_mode: true,
