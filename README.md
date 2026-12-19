@@ -26,6 +26,9 @@ stolen agent token could read values ([trade-offs](docs/security-review-v0.1.md#
 > synthetic monitoring and v0.2's restore from the UI, on one server instance with Azure Key Vault.
 > v0.9.1 keeps a stream's page within its documented memory, collects every cluster's Queues when snapshot writes
 > are slow, and lets a database go down past migration 00051 in little memory.
+> v0.9.2-rc.1 is the release candidate for v0.9.2: no *late* while a long collection runs, a NATS workload that does
+> not answer no longer delays the others, less database memory for the samples, and a consumer's filter subjects
+> in the web UI.
 > Changes are in [CHANGELOG.md](CHANGELOG.md), what comes next under [Roadmap](#roadmap).
 
 ## Is it for you?
