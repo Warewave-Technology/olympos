@@ -98,7 +98,7 @@ New tunnel type with an allowlist; status/config/flags endpoints excluded becaus
 User-made dashboards and Grafana JSON import (the panel JSON from Explore prepares for it); central Thanos/Mimir/VictoriaMetrics endpoints reached from the server (needs credentials, own design); routing Prometheus alerts through Olympos notifications; logs and traces.
 
 ## Changes after approval
-Recorded in milestone M0 (2026-12-19). Decisions 1–5 are the owner's of 2026-12-19, approved with the plan; the rest are Claude Code's choices while writing the contracts, which the owner may overrule. Each is in `SPEC.md` §23 and `docs/spec-changes.md` (row 65).
+Recorded in milestone M0 (2026-12-19). Decisions 1–5 are the owner's of 2026-12-19, approved with the plan; the rest are Claude Code's choices while writing the contracts, which the owner may overrule. Each is in `SPEC.md` §23 and `docs/spec-changes.md` (row 67).
 
 1. **When it merges (owner decision 1).** M0 merges after Clouds' C0; M1–M6 only after v0.10.0 is tagged, so that v0.10's security-model RC carries no half-built tunnel. Target release: v0.11.0.
 2. **Explore and the activity log (owner decision 2).** One `metrics.explore.query` row per run, auto refreshes included, kept as the log is (append-only, never purged). So that refreshes do not fill the log, Explore's auto refresh offers only *off*, 1 min and 5 min; `metrics-explore.html` now shows *Auto: off*.

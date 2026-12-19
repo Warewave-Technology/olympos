@@ -8,6 +8,9 @@ import (
 	"testing"
 )
 
+// al is an Activity Log window as the collector writes it.
+var al = ActivityLogFilter("2026-12-20T10:00:00Z", "2026-12-20T10:15:00Z")
+
 const (
 	sub  = "8f21a3d4-0000-4c1e-9a02-00000000c04a"
 	oid  = "5b0f1a2c-3d4e-4f50-8a6b-7c8d9e0f1a2b"
@@ -28,7 +31,7 @@ func req(t *testing.T, method, rawURL string, body string) *http.Request {
 }
 
 // TestAllowlist is the table of SPEC §22.3 and docs/security-model.md ›
-// Clouds: every call Clouds makes in C1 is allowed, and everything else is
+// Clouds: every call Clouds makes in C1 and C2 is allowed, and everything else is
 // refused before it is sent.
 func TestAllowlist(t *testing.T) {
 	base := "https://management.azure.com"
@@ -46,6 +49,11 @@ func TestAllowlist(t *testing.T) {
 		{"GET", base + "/subscriptions/" + sub + "/providers/Microsoft.ContainerService/locations/northeurope/kubernetesVersions?api-version=2024-02-01", ""},
 		{"POST", base + "/providers/Microsoft.ResourceGraph/resources?api-version=2021-03-01", `{"query":"resources"}`},
 		{"GET", "https://management.azure.com:443/subscriptions?api-version=2022-12-01", ""},
+		// C2.
+		{"GET", base + "/subscriptions/" + sub + "/providers/Microsoft.Security/pricings?api-version=2024-01-01", ""},
+		{"GET", base + "/subscriptions/" + sub + "/providers/Microsoft.Insights/eventtypes/management/values?api-version=2015-04-01&$filter=" + al, ""},
+		{"GET", base + "/subscriptions/" + sub + "/providers/microsoft.insights/eventTypes/management/values?api-version=2015-04-01&%24filter=" + strings.ReplaceAll(al, " ", "+") + "&%24skiptoken=next1", ""},
+		{"GET", base + "/subscriptions/" + sub + "/providers/Microsoft.Insights/eventtypes/management/values?api-version=2015-04-01&$filter=eventTimestamp+ge+%272026-12-20T10%3A00%3A00.123Z%27+and+eventTimestamp+le+%272026-12-20T10%3A15%3A00Z%27", ""},
 	}
 	for _, c := range allowed {
 		if err := Check(req(t, c.method, c.url, c.body), oid); err != nil {
@@ -80,7 +88,22 @@ func TestAllowlist(t *testing.T) {
 		{"any other GET", "GET", base + "/subscriptions/" + sub + "/resourceGroups?api-version=2022-12-01", ""},
 		{"a resource GET", "GET", base + "/subscriptions/" + sub + "/resourceGroups/rg/providers/Microsoft.Web/sites/app/config/web?api-version=2023-01-01", ""},
 		{"cost before C3", "POST", base + "/subscriptions/" + sub + "/providers/Microsoft.CostManagement/query?api-version=2023-11-01", "{}"},
-		{"pricings before C2", "GET", base + "/subscriptions/" + sub + "/providers/Microsoft.Security/pricings?api-version=2024-01-01", ""},
+		{"cost forecast before C3", "POST", base + "/subscriptions/" + sub + "/providers/Microsoft.CostManagement/forecast?api-version=2023-11-01", "{}"},
+		{"budgets before C3", "GET", base + "/subscriptions/" + sub + "/providers/Microsoft.Consumption/budgets?api-version=2023-05-01", ""},
+		// C2 rows, refused shapes.
+		{"one pricing", "GET", base + "/subscriptions/" + sub + "/providers/Microsoft.Security/pricings/VirtualMachines?api-version=2024-01-01", ""},
+		{"pricings wrong version", "GET", base + "/subscriptions/" + sub + "/providers/Microsoft.Security/pricings?api-version=2023-01-01", ""},
+		{"pricings with a filter", "GET", base + "/subscriptions/" + sub + "/providers/Microsoft.Security/pricings?api-version=2024-01-01&$filter=x", ""},
+		{"security assessments GET", "GET", base + "/subscriptions/" + sub + "/providers/Microsoft.Security/assessments?api-version=2021-06-01", ""},
+		{"activity log without a filter", "GET", base + "/subscriptions/" + sub + "/providers/Microsoft.Insights/eventtypes/management/values?api-version=2015-04-01", ""},
+		{"activity log with $select", "GET", base + "/subscriptions/" + sub + "/providers/Microsoft.Insights/eventtypes/management/values?api-version=2015-04-01&$filter=" + al + "&$select=caller", ""},
+		{"activity log filter by caller", "GET", base + "/subscriptions/" + sub + "/providers/Microsoft.Insights/eventtypes/management/values?api-version=2015-04-01&$filter=" + al + " and caller eq 'x'", ""},
+		{"activity log filter on a resource group", "GET", base + "/subscriptions/" + sub + "/providers/Microsoft.Insights/eventtypes/management/values?api-version=2015-04-01&$filter=" + al + " and resourceGroupName eq 'rg'", ""},
+		{"activity log one-sided filter", "GET", base + "/subscriptions/" + sub + "/providers/Microsoft.Insights/eventtypes/management/values?api-version=2015-04-01&$filter=eventTimestamp ge '2026-12-20T10:00:00Z'", ""},
+		{"activity log local time", "GET", base + "/subscriptions/" + sub + "/providers/Microsoft.Insights/eventtypes/management/values?api-version=2015-04-01&$filter=eventTimestamp ge '2026-12-20T10:00:00+01:00' and eventTimestamp le '2026-12-20T11:00:00+01:00'", ""},
+		{"activity log at tenant", "GET", base + "/providers/Microsoft.Insights/eventtypes/management/values?api-version=2015-04-01&$filter=" + al, ""},
+		{"activity log wrong version", "GET", base + "/subscriptions/" + sub + "/providers/Microsoft.Insights/eventtypes/management/values?api-version=2017-03-01-preview&$filter=" + al, ""},
+		{"diagnostic settings", "GET", base + "/subscriptions/" + sub + "/providers/Microsoft.Insights/diagnosticSettings?api-version=2021-05-01-preview", ""},
 		// Path shape.
 		{"encoded slash", "GET", base + "/subscriptions%2F" + sub + "?api-version=2022-12-01", ""},
 		{"encoded letter", "GET", base + "/%73ubscriptions?api-version=2022-12-01", ""},

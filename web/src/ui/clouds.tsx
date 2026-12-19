@@ -1,10 +1,11 @@
 // Shared parts of the Clouds pages (SPEC §22, docs/design/clouds-*.html): the query keys, the provider tabs, the
 // write-access banner of the self-check, the attention and role cells. Every Azure-provided string (names, tags,
 // roles, scopes, types) is rendered as React text: never as HTML and never as a link target.
+import type { ReactNode } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../api/client';
-import type { CloudAttention, CloudRoles, CloudSubscriptionList, CloudSubscriptionRow, CloudWriteRole, Environment } from '../api/types';
+import type { CloudAttention, CloudFinding, CloudPostureSource, CloudRoles, CloudSeverities, CloudSourceState, CloudSubscriptionList, CloudSubscriptionRow, CloudWriteRole, Environment } from '../api/types';
 import { plural, shortId } from '../lib/format';
 import { envTone } from './EnvBadge';
 import { IconCheck } from './icons';
@@ -15,6 +16,9 @@ export const cloudsKey = ['clouds'] as const;
 export const cloudStatusKey = ['clouds', 'status'] as const;
 export const cloudSubscriptionsKey = ['clouds', 'azure', 'subscriptions'] as const;
 export const cloudSubscriptionKey = (id: string) => ['clouds', 'azure', 'subscription', id] as const;
+/** Below the subscription's key, so Refresh and an acceptance re-read them with it. */
+export const cloudFindingsKey = (id: string) => [...cloudSubscriptionKey(id), 'findings'] as const;
+export const cloudChangesKey = (id: string) => [...cloudSubscriptionKey(id), 'changes'] as const;
 export const cloudConnectionKey = ['clouds', 'azure', 'connection'] as const;
 export const cloudSettingsKey = ['clouds', 'settings'] as const;
 
@@ -130,5 +134,133 @@ export function RolesCell({ roles }: { roles: CloudRoles }) {
         <RoleTick key={k} ok={roles[k]} role={name} />
       ))}
     </span>
+  );
+}
+
+// ------------------------------------------------------------ posture (C2)
+
+/** An ARM type that may break after each "/" (microsoft.network/<wbr>networksecuritygroups). */
+export function ArmType({ type }: { type: string }) {
+  const parts = type.split('/');
+  return (
+    <>
+      {parts.map((p, i) => (
+        <span key={i}>
+          {p}
+          {i < parts.length - 1 && (
+            <>
+              /<wbr />
+            </>
+          )}
+        </span>
+      ))}
+    </>
+  );
+}
+
+export const SOURCE_LABEL: Record<CloudPostureSource, string> = { olympos: 'Olympos', defender: 'Defender', policy: 'Policy', advisor: 'Advisor' };
+export const SOURCE_ORDER: CloudPostureSource[] = ['olympos', 'defender', 'policy', 'advisor'];
+/** The role whose absence makes a source's reads forbidden. */
+const SOURCE_ROLE: Record<CloudPostureSource, string> = { olympos: 'Reader', defender: 'Security Reader', policy: 'Reader', advisor: 'Reader' };
+
+/** A source label: Olympos, Defender, Policy, Advisor. */
+export function SourceLabel({ source, children }: { source: CloudPostureSource; children?: ReactNode }) {
+  return <span className={`src-label ${source}`}>{children ?? SOURCE_LABEL[source] ?? source}</span>;
+}
+
+/** The labels of a finding: the same issue from two sources is one finding with both labels. */
+export function SourceLabels({ sources }: { sources: CloudPostureSource[] }) {
+  return (
+    <span className="src-labels">
+      {sources.map((s) => (
+        <SourceLabel key={s} source={s} />
+      ))}
+    </span>
+  );
+}
+
+export const SEVERITY_LABEL: Record<CloudFinding['severity'], [string, Tone]> = { high: ['High', 'crit'], medium: ['Medium', 'warn'], low: ['Low', 'info'] };
+
+export function SeverityBadge({ severity }: { severity: CloudFinding['severity'] }) {
+  const [label, tone] = SEVERITY_LABEL[severity] ?? [severity, 'mute'];
+  return <Badge tone={tone}>{label}</Badge>;
+}
+
+/** Open findings as three counts, high · medium · low, with a text alternative. */
+export function SeverityCounts({ f }: { f: CloudSeverities }) {
+  const text = `${f.high} high, ${f.medium} medium, ${f.low} low`;
+  return (
+    <span className="sev-hml" role="img" aria-label={text} title={text}>
+      <span className={f.high ? 'h' : 'zero'}>{f.high}</span>
+      <span className={f.medium ? 'm' : 'zero'}>{f.medium}</span>
+      <span className={f.low ? 'l' : 'zero'}>{f.low}</span>
+    </span>
+  );
+}
+
+/** The secure score in percent, or undefined without Defender. */
+export function secureScorePct(s: Pick<CloudSubscriptionRow, 'secure_score' | 'secure_score_max'>): number | undefined {
+  if (s.secure_score === undefined || s.secure_score === null || !s.secure_score_max) return undefined;
+  return Math.round((s.secure_score / s.secure_score_max) * 100);
+}
+
+/** Defender's reads succeeded on the last posture run. */
+export const defenderRead = (s: Pick<CloudSubscriptionRow, 'posture_sources'>) => s.posture_sources?.defender === 'ok' || s.posture_sources?.defender === 'partial';
+
+/** Why the secure score is "—". */
+export function noScoreReason(s: Pick<CloudSubscriptionRow, 'posture_sources' | 'posture_at'>): string {
+  const d = s.posture_sources?.defender;
+  if (!s.posture_at && !d) return 'after the first posture run';
+  if (d === 'forbidden') return 'Defender not read: assign Security Reader';
+  if (d === 'failed') return 'the Defender read failed';
+  return 'no secure score from Defender';
+}
+
+export interface SourceProblem {
+  source: CloudPostureSource;
+  state: CloudSourceState;
+  text: string;
+}
+
+/** The sources of the last posture run that are not ok, each with what to do. */
+export function sourceProblems(s: Pick<CloudSubscriptionRow, 'posture_sources' | 'posture_error'>): SourceProblem[] {
+  const out: SourceProblem[] = [];
+  for (const src of SOURCE_ORDER) {
+    const st = s.posture_sources?.[src];
+    if (!st || st === 'ok') continue;
+    const label = SOURCE_LABEL[src];
+    const text =
+      st === 'forbidden'
+        ? `${label}: not read. The identity’s roles do not allow it: assign ${SOURCE_ROLE[src]} to Olympos’s Azure identity on this subscription.${src === 'defender' ? ' Olympos’s own rules still run.' : ''}`
+        : st === 'failed'
+          ? `${label}: the last read failed${s.posture_error ? `. ${s.posture_error}` : '.'}`
+          : `${label}: partly read; the read stopped at a limit.`;
+    out.push({ source: src, state: st, text });
+  }
+  return out;
+}
+
+/** The posture source states that are not ok, with the reason; nothing when all are. */
+export function PostureSourceNotes({ s }: { s: Pick<CloudSubscriptionRow, 'posture_sources' | 'posture_error' | 'posture_status'> }) {
+  const problems = sourceProblems(s);
+  if (problems.length === 0) {
+    if (s.posture_status === 'failed' && s.posture_error)
+      return (
+        <div className="note crit" role="note" aria-label="Posture sources">
+          <b>The last posture run failed.</b> {s.posture_error}
+        </div>
+      );
+    return null;
+  }
+  const crit = problems.some((p) => p.state === 'failed');
+  return (
+    <div className={`note ${crit ? 'crit' : 'warn'}`} role="note" aria-label="Posture sources">
+      <b>Not every posture source was read.</b>
+      <ul className="note-list">
+        {problems.map((p) => (
+          <li key={p.source}>{p.text}</li>
+        ))}
+      </ul>
+    </div>
   );
 }

@@ -120,6 +120,10 @@ var tones = map[string]Tone{
 
 	CloudSelfWriteAccess:  ToneWarning,
 	CloudCollectionFailed: ToneFailure,
+	CloudFindingNew:       ToneWarning,
+	CloudExposureNew:      ToneWarning,
+	CloudAKSUnmanaged:     ToneWarning,
+	CloudRiskyChange:      ToneWarning,
 
 	DisplayPaired:  ToneInfo,
 	DisplayRevoked: ToneInfo,

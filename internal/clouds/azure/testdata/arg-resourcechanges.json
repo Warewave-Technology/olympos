@@ -1,0 +1,17 @@
+{
+  "totalRecords": 1,
+  "count": 1,
+  "resultTruncated": "false",
+  "data": [
+    {
+      "id": "08584000000000000001_00000000-0000-0000-0000-000000000001_1",
+      "at": "2026-12-20T09:58:11.512Z",
+      "resourceId": "/subscriptions/8f21a3d4-0000-4c1e-9a02-00000000c04a/resourcegroups/rg-shop/providers/microsoft.storage/storageaccounts/stshopdata",
+      "resourceType": "microsoft.storage/storageaccounts",
+      "changedBy": "devops@contoso.example",
+      "publicNetworkAccess": "",
+      "allowBlobPublicAccess": "true",
+      "defaultAction": ""
+    }
+  ]
+}
