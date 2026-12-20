@@ -156,7 +156,8 @@ baseline. *Settings › Clouds* asks before it saves. Replacing the certificate 
 
 ## The overview
 
-**Clouds** appears in the navigation once Azure is connected. The overview lists the subscriptions you may
+**Clouds** appears in the navigation once Azure is connected. Admins with scope `all` see it before, too: until
+Azure is connected, the page says so and links to *Settings › Clouds*. The overview lists the subscriptions you may
 read, with their environment, the AKS clusters in and not in Olympos, the number of resources, the roles the
 identity holds, and when the inventory last ran. Badges point at what needs attention:
 
