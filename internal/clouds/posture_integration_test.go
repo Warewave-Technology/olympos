@@ -446,6 +446,60 @@ func TestRiskyChanges(t *testing.T) {
 	}
 }
 
+// TestRiskyChangesCut: a run that reaches the event limit is partial, says
+// what it did not read, and moves the window only as far as it read from
+// its start, so the next run reads the rest (security review of v0.10,
+// finding 3). The recorded Activity Log ignores the window, so the second
+// pass gets the same events, makes no progress and stops.
+func TestRiskyChangesCut(t *testing.T) {
+	x := newEnv(t)
+	connect(t, x)
+	postureFixtures(t, x)
+	ctx := context.Background()
+	conn, err := LoadConnection(ctx, x.e.DB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := subID(t, x, prodSub)
+	now := time.Date(2026, 12, 20, 10, 15, 0, 0, time.UTC)
+	cut := &Changes{Service: x.svc, maxEvents: 2}
+	if err := cut.Collect(ctx, conn, id, prodSub, now); err != nil {
+		t.Fatal(err)
+	}
+	var until time.Time
+	var status, msg string
+	state := func() {
+		t.Helper()
+		if err := x.e.DB.QueryRow(ctx, `SELECT changes_until, changes_status, changes_error FROM cloud_subscriptions WHERE id = $1`, id).
+			Scan(&until, &status, &msg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state()
+	// The first two events (10:01 and 10:02) were read: the window ends at
+	// the second, not at now.
+	if last := time.Date(2026, 12, 20, 10, 2, 0, 123456000, time.UTC); status != "partial" || !until.Equal(last) {
+		t.Fatalf("cut run: %s until %v", status, until)
+	}
+	if !strings.Contains(msg, "not read") || !strings.Contains(msg, "2026-12-20 10:02") || !strings.Contains(msg, "10:15 UTC") {
+		t.Fatalf("cut run message: %q", msg)
+	}
+	if n := count(t, x.e.DB, `SELECT count(*) FROM cloud_changes`); n != 2 {
+		t.Fatalf("cut run changes: %d", n)
+	}
+	// The next run reads the rest, and its window ends at its now.
+	if err := (&Changes{Service: x.svc}).Collect(ctx, conn, id, prodSub, now.Add(15*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	state()
+	if status != "ok" || msg != "" || !until.Equal(now.Add(15*time.Minute)) {
+		t.Fatalf("next run: %s %q until %v", status, msg, until)
+	}
+	if n := count(t, x.e.DB, `SELECT count(*) FROM cloud_changes`); n != 4 {
+		t.Fatalf("next run changes: %d", n)
+	}
+}
+
 // The posture and changes intervals are settings, and a PUT without them
 // keeps them.
 func TestPostureSettings(t *testing.T) {

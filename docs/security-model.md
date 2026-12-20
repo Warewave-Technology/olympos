@@ -1506,7 +1506,13 @@ retried after `Retry-After`, at most 3 times and at most 60 s each, and Resource
 `x-ms-user-quota-remaining: 0` waits for `x-ms-user-quota-resets-after`. A subscription's inventory run
 reads at most `clouds.maxResources` resources (50,000 by default, up to 200,000) and has 10 minutes; at most
 4 subscriptions are read at once. Each Resource Graph page (1,000 rows) is decoded into a positive list of
-fields and written before the next is read, so memory is bounded by a page, not by the subscription.
+fields and written before the next is read, so memory is bounded by a page, not by the subscription. A
+risky-changes run reads at most 20,000 Activity Log events a pass and 5 passes, and 20,000 resource changes.
+A run that stops there is `partial`, says which interval it did not read, and moves its window
+(`changes_until`) only as far as it read every event from the window's start, never past an unread one:
+whoever floods the Activity Log with writes delays the risky changes behind them but cannot hide them from
+the next runs, unless the flood lasts the 7 days a window reaches back (`TestReadActivity`,
+`TestRiskyChangesCut`).
 
 **Tests:** a table of allowed and refused calls for every rule above (methods, hosts, ports, user info,
 encodings, dotted and empty segments, `list` in every case and position, every row with a wrong

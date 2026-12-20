@@ -288,7 +288,14 @@ Graph's resource changes and keeps the changes that matter for security, for 90 
 
 The **Changes** tab lists them with who made them, as Azure records it (an e-mail address or an app ID).
 Each new change sends `cloud.risky_change`, which names the resource and the change but never who made it.
-The first run reads the last 24 hours as a baseline and sends nothing.
+The first run reads the last 24 hours as a baseline and sends nothing. Each later run reads from where the
+last one ended, minus 30 minutes for events that reach the Activity Log late.
+
+A run reads at most 20,000 Activity Log events at a time, and up to five times that in parts. When a busy
+subscription has more, the run is *partial*: the Changes tab says which part of the window it did not read,
+and the next run starts where every event was read. Resource changes are read the same way, up to 20,000 a
+run. A window reaches back at most 7 days, so only a subscription that stays over the limit that long loses
+changes.
 
 ## Cost
 

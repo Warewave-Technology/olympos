@@ -5,7 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { noPostureYet, resetClouds, SUB_LEGACY, SUB_PROD, SUB_STAGING } from '../mocks/clouds';
+import { changesReadPartly, noPostureYet, resetClouds, SUB_LEGACY, SUB_PROD, SUB_STAGING } from '../mocks/clouds';
 import { renderApp } from './renderApp';
 import '../mocks/handlers';
 
@@ -292,5 +292,15 @@ describe('A subscription: Changes tab', () => {
     noPostureYet(SUB_PROD);
     await renderApp(`/clouds/azure/${SUB_PROD}?tab=changes`);
     expect(await screen.findByText('No risky changes read yet', {}, T)).toBeTruthy();
+  });
+
+  it('says which part of the window the last read did not reach', async () => {
+    const msg = 'More changes than one run reads: not read yet: the Activity Log from 2026-12-20 10:02 UTC to 2026-12-20 10:15 UTC.';
+    changesReadPartly(SUB_PROD, msg);
+    await renderApp(`/clouds/azure/${SUB_PROD}?tab=changes`);
+    const note = await screen.findByRole('note', { name: 'Risky changes read' }, T);
+    expect(note.textContent).toContain('Some risky changes are not read yet.');
+    expect(note.textContent).toContain(msg);
+    expect(await screen.findByRole('table', { name: 'Risky changes' }, T)).toBeTruthy();
   });
 });
