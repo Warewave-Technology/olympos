@@ -243,6 +243,8 @@ The first run of a subscription is a baseline and sends no events. After that, a
 `cloud.finding_new` when it is high; at most 20 events per subscription and run. Accepted findings send
 nothing. Messages name the resource and the finding, never a tag or a value read from Azure.
 
+![The Security tab: findings with their severity, resource, sources and state, filters and quick filters](images/clouds-04-security.png)
+
 ### The Olympos rules
 
 | Rule | Severity | Finding | Remediation |
@@ -319,6 +321,8 @@ subscription has more, the run is *partial*: the Changes tab says which part of 
 and the next run starts where every event was read. Resource changes are read the same way, up to 20,000 a
 run. A window reaches back at most 7 days, so only a subscription that stays over the limit that long loses
 changes.
+
+![The Changes tab: risky changes from the Activity Log with when, what, the resource and who made it](images/clouds-05-changes.png)
 
 ## Cost
 
