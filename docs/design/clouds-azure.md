@@ -16,7 +16,7 @@ A new top-level **Clouds** panel (nav: after Monitoring) that shows, **per Azure
 
 ## Identity and access
 - Options: **Managed Identity** (recommended when Olympos runs in Azure), **service principal with a certificate**, or **workload identity federation**. No client secrets.
-- Roles per subscription, or once on a management group: `Reader`, `Security Reader` (Defender data), `Cost Management Reader` (cost). Each one missing switches off only its part for that subscription; *Settings › Clouds* shows a matrix.
+- Roles per subscription, or once on a management group: `Reader`, `Security Reader` (Defender data), `Cost Management Reader` (cost). A part is switched off for a subscription only when Azure refuses its reads (403), naming the role to assign; *Settings › Clouds* shows a matrix (see point 12 of *Changes after approval*).
 - **No Microsoft Graph and no admin consent.** These are Azure RBAC roles. Role assignments show object ID and principal type. Names are not shown (consistent with local mode).
 - **Self-check:** at connect and daily, Olympos reads its own role assignments. Any write-capable role (`Owner`, `Contributor`, `*/write` in a custom role) on any scope → a high finding and a banner. Olympos keeps working.
 - **Never call `list*` / POST actions** (`listKeys`, `listSecrets`, `listCredentials`, `listConnectionStrings`, …), even where `Reader` would allow them. Enforce it in one HTTP client wrapper (method + path allowlist: GET, plus `POST` only to the Resource Graph and Cost Management query endpoints) with a test that fails on any other call.
@@ -95,9 +95,9 @@ Recorded in milestone C0 (2026-12-19). Decisions 1–3 are the owner's of 2026-1
 7. **Risky changes** show the Activity Log's caller (an e-mail address or an app ID) on the page only; Slack messages name the resource, the change and the link.
 8. **The allowlist names paths, not every `GET`.** Some `GET`s in ARM return values (older AKS `accessProfiles`, `Microsoft.Web` configuration); the contract should not depend on the identity's roles, so the client allows only the reads Clouds shows (`docs/security-model.md`).
 9. **Inventory history** is each run's counts and changes plus first seen, last seen and deleted per resource, not a full copy of the inventory per run: 50,000 resources every 15 minutes for 90 days would be about 90 GB. A run that read only part of a subscription marks nothing deleted.
-10. **Navigation:** Clouds sits after Queues (Queues took the place after Monitoring in v0.9) and shows once an admin has connected Azure.
+10. **Navigation:** Clouds sits after Queues (Queues took the place after Monitoring in v0.9) and shows once an admin has connected Azure; admins with scope `all` see it before too, to connect it.
 11. **Scope of v0.10:** one Azure connection (one tenant) per install, Azure public cloud only (`management.azure.com`).
-12. **Roles and parts (open for the owner).** `Reader` holds `*/read`, which already reads Defender data and Cost Management, so an identity with `Reader` alone can usually read what `Security Reader` and `Cost Management Reader` add. Olympos switches a part off when its reads are refused (403), with the role to assign, and the matrix shows which roles are assigned. It does not switch off a part whose reads succeed. The C1 lab test with a Reader-only identity shows what Azure actually allows.
+12. **Roles and parts (open for the owner).** `Reader` holds `*/read`, which already reads Defender data and Cost Management, so an identity with `Reader` alone can usually read what `Security Reader` and `Cost Management Reader` add. Olympos switches a part off when its reads are refused (403), with the role to assign, and the matrix shows which roles are assigned. It does not switch off a part whose reads succeed. **The lab's answer (v0.10.0-rc.1, 2026-12-20):** with `Reader` alone on a real subscription, Azure allowed Defender's plans (`pricings`, 200), the posture's Resource Graph queries including Defender's `securityresources`, Policy, Advisor, the Activity Log and Cost Management `query` (200); nothing was refused with 403 for any identity. The forecast and budgets were not reached with `Reader` alone (throttling stopped the run first), so whether `Reader` may read them is still open. The docs and *Settings › Clouds* therefore recommend `Security Reader` and `Cost Management Reader`, because some tenants and offers restrict those reads to them, and say that a part goes off only on a 403.
 13. **Self-check:** `Reader`, `Security Reader` and `Cost Management Reader` are exempt by their built-in IDs (`Cost Management Reader` holds `Microsoft.Support/*`, `Security Reader` a few IoT download actions); any other role with an action that is not a read is write-capable.
 
 Recorded in milestone C2 (2026-12-20), Claude Code's choices while building posture, which the owner may overrule
@@ -156,3 +156,25 @@ Recorded in milestone C4 (2026-12-20), Claude Code's choices while building repo
 32. **The cloud report has two pages** (cost, posture); one did not fit at full size. Its definitions page lists only
     the terms and thresholds it uses.
 33. **Cloud top actions** (`CL1`–`CL5`) go to the report's process owner: a subscription has no team label.
+
+Recorded after the v0.10.0-rc.1 lab test against a real Azure subscription (2026-12-20), Claude Code's choices
+while fixing what it found, which the owner may overrule (`docs/spec-changes.md` row 70):
+
+34. **One retry loop, in the ARM client.** Cost Management throttles with its own headers
+    (`x-ms-ratelimit-microsoft.costmanagement-clienttype-retry-after` and `…-entity-retry-after`, 10–53 s in the lab)
+    and no `Retry-After`, which azcore's retry policy does not read. The client's own loop waits for the largest
+    retry-after header of any kind, at most 3 retries; a wait over 90 s or past the run's deadline is not started,
+    and the call fails so the run can stop cleanly. The 60 s timeout bounds each try, not the waits.
+35. **The six-month backfill resumes, newest month first.** Each run reads the current month, the cost by resource,
+    the forecast and the budgets first, so the Cost tab fills on the first run, then goes back one month at a time
+    from the oldest month stored (`cost_backfill_from`, migration 00058). A run that stops part-way is `partial` and
+    due again after 15 minutes, not after the cost interval. The cost alert rules wait until the six months are in
+    (they were skipped on the first run only), so a spike is never measured against a history that is not there.
+36. **Only the current month's daily cost can fail a cost run.** A forecast Azure cannot make yet (`424`, *not enough
+    cost training data*, as for the lab's new subscription) is no forecast and no failure; the Cost tab says *no
+    forecast yet*. Any other failure of the cost by resource, the forecast or the budgets keeps their last values
+    and makes the run `partial`, naming what is missing.
+37. **The tenant is named by its domain, else its display name, else its ID.** Azure's `/tenants` answer to the lab's
+    service principal had neither `defaultDomain` nor `displayName`. Graph would have the domain, but Clouds does not
+    use Graph (*Identity and access* above), so the page falls back instead; the display name is kept in
+    `cloud_connections.tenant_name` (migration 00059).

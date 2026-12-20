@@ -108,7 +108,7 @@ var descriptions = map[string]string{
 	QueueCollectionFailed:         "No NATS server of a cluster answered 3 collections in a row (not while its agent is offline: agent.offline alerts for that).",
 	QueueCollectionFailedResolved: "A NATS cluster is collected again after a queue.collection_failed alert.",
 	CloudSelfWriteAccess:          "Olympos's Azure identity for Clouds holds a role that can write on a monitored subscription (at most once a day). Clouds never writes, but the identity should be read-only.",
-	CloudCollectionFailed:         "The inventory or the posture of an Azure subscription failed 3 times in a row.",
+	CloudCollectionFailed:         "The inventory, the posture or the cost read of an Azure subscription failed 3 times in a row.",
 	CostBudgetThreshold:           "An Azure subscription's cost this month reached a threshold of its budget (Azure's, else the Olympos budget; 80 % and 100 % by default), once a month per threshold.",
 	CostForecastOverBudget:        "An Azure subscription's cost forecast for the month is above its budget (at most once a day).",
 	CostDailySpike:                "A service's daily cost in an Azure subscription was far above its 14-day median (1.5 × and 100 more by default; at most once a day).",

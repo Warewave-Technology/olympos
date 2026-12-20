@@ -179,6 +179,9 @@ const PLAN_LABEL: Record<string, string> = {
   Dns: 'DNS',
   Api: 'APIs',
   AI: 'AI services',
+  FoundationalCspm: 'Foundational CSPM',
+  ContainerRegistry: 'Container registries (deprecated)',
+  KubernetesService: 'Kubernetes Service (deprecated)',
 };
 
 /** The month's cost (C3): month to date, the forecast and the forecast's part of the budget; or why there is none. */
