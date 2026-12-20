@@ -149,6 +149,11 @@ answer to a service principal may carry neither the domain nor the name, and Oly
 Graph for them.
 It runs again every 24 hours and whenever you click **Check again**. The inventory starts within a minute.
 
+**Switching to another identity deletes the Clouds data.** Saving another tenant ID, identity type or client ID
+deletes everything the old identity read: the subscriptions, their resources and runs, the findings with their
+acceptances, the risky changes and the cost. The new identity starts from scratch, and its first runs are a new
+baseline. *Settings › Clouds* asks before it saves. Replacing the certificate of the same identity keeps the data.
+
 ## The overview
 
 **Clouds** appears in the navigation once Azure is connected. The overview lists the subscriptions you may
