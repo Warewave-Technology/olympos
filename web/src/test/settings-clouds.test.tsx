@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { resetClouds, SUB_STAGING, TENANT_ID } from '../mocks/clouds';
+import { resetClouds, SUB_STAGING, TENANT_ID, tenantWithoutDomain } from '../mocks/clouds';
 import { lastQueryClient, renderApp } from './renderApp';
 import '../mocks/handlers';
 
@@ -47,7 +47,11 @@ describe('Settings › Clouds', () => {
     expect(within(subs).getByText('Reader only')).toBeTruthy();
     expect(within(subs).getByText('Not monitored')).toBeTruthy();
     expect(within(subs).getAllByRole('img', { name: 'Security Reader: not assigned' }).length).toBe(2);
-    expect(screen.getByText(/Without Security Reader, Defender data is skipped and Olympos rules still run/)).toBeTruthy();
+    // what the roles do, as Azure decides it: a part goes off only when Azure refuses its reads
+    const foot = screen.getByText(/Olympos switches a part off for a subscription only when Azure refuses its reads \(403\)/);
+    expect(foot.textContent).toContain('Security Reader for Defender, Cost Management Reader for cost');
+    expect(foot.textContent).toContain('some tenants and offers allow those reads only with them');
+    expect(screen.queryByText(/Defender data is skipped/)).toBeNull();
     expect(screen.getByText(/never calls/).textContent).toMatch(/listKeys.*listSecrets/);
     expect(await screen.findByText(/Inventory every 15 minutes, at most 50,000 resources per subscription/, {}, T)).toBeTruthy();
   });
@@ -62,6 +66,9 @@ describe('Settings › Clouds', () => {
     await user.click(pem);
     await user.paste(PEM);
     await user.click(screen.getByRole('button', { name: 'Save' }));
+    // another identity type: Olympos asks first, since the old identity's data goes
+    const sw = await screen.findByRole('dialog', { name: 'Switch to another identity?' });
+    await user.click(within(sw).getByRole('button', { name: 'Switch and delete the data' }));
     await waitFor(() => expect(fetchSpy.mock.calls.some((c) => (c[1] as RequestInit | undefined)?.method === 'PUT')).toBe(true), T);
     const put = fetchSpy.mock.calls.find((c) => (c[1] as RequestInit | undefined)?.method === 'PUT')!;
     const body = JSON.parse(String((put[1] as RequestInit).body));
@@ -74,9 +81,11 @@ describe('Settings › Clouds', () => {
     expect(JSON.stringify(lastQueryClient!.getQueryCache().getAll().map((q) => q.state.data))).not.toContain('PRIVATE KEY');
     expect(JSON.stringify(lastQueryClient!.getMutationCache().getAll().map((m) => m.state.variables))).not.toContain('PRIVATE KEY');
 
-    // saved again with the box left empty: the sealed certificate stays, nothing is sent for it
+    // saved again with the box left empty: the sealed certificate stays, nothing is sent for it, and the same
+    // identity needs no confirmation
     fetchSpy.mockClear();
     await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(screen.queryByRole('dialog', { name: 'Switch to another identity?' })).toBeNull();
     await waitFor(() => expect(fetchSpy.mock.calls.some((c) => (c[1] as RequestInit | undefined)?.method === 'PUT')).toBe(true), T);
     const again = JSON.parse(String((fetchSpy.mock.calls.find((c) => (c[1] as RequestInit | undefined)?.method === 'PUT')![1] as RequestInit).body));
     expect(again.certificate_pem).toBeUndefined();
@@ -92,10 +101,32 @@ describe('Settings › Clouds', () => {
     await user.clear(client);
     await user.type(client, '5d0c7a11-2f4e-4b8a-9c3d-0e6f1a2b3c4d');
     await user.click(screen.getByRole('button', { name: 'Save' }));
+    await user.click(within(await screen.findByRole('dialog', { name: 'Switch to another identity?' })).getByRole('button', { name: 'Switch and delete the data' }));
     expect(await screen.findByText(/A tenant ID is a GUID/, {}, T)).toBeTruthy();
     expect(screen.getByText(/one of the server’s own identities/)).toBeTruthy();
     expect(tenant.getAttribute('aria-invalid')).toBe('true');
     expect(screen.getByText('Invalid connection.')).toBeTruthy();
+  });
+
+  it('warns before saving another client ID: every Clouds record of the old identity goes, acceptances included', async () => {
+    const user = userEvent.setup();
+    const fetchSpy = vi.spyOn(window, 'fetch');
+    const puts = () => fetchSpy.mock.calls.filter((c) => (c[1] as RequestInit | undefined)?.method === 'PUT');
+    await renderApp('/settings/clouds');
+    const client = (await screen.findByLabelText('Client ID', {}, T)) as HTMLInputElement;
+    await user.clear(client);
+    await user.type(client, '7e1f2a3b-4c5d-4e6f-8a9b-0c1d2e3f4a5b');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Switch to another identity?' });
+    expect(dialog.textContent).toContain('deletes every Clouds record the current identity read');
+    expect(dialog.textContent).toContain('accepted findings with their reasons');
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(puts()).toHaveLength(0);
+    expect(client.value).toBe('7e1f2a3b-4c5d-4e6f-8a9b-0c1d2e3f4a5b');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await user.click(within(await screen.findByRole('dialog', { name: 'Switch to another identity?' })).getByRole('button', { name: 'Switch and delete the data' }));
+    await waitFor(() => expect(puts()).toHaveLength(1), T);
+    expect(JSON.parse(String((puts()[0][1] as RequestInit).body)).client_id).toBe('7e1f2a3b-4c5d-4e6f-8a9b-0c1d2e3f4a5b');
   });
 
   it('asks before unticking a subscription, and sends nothing when cancelled', async () => {
@@ -107,7 +138,7 @@ describe('Settings › Clouds', () => {
     const patched = () => fetchSpy.mock.calls.filter((c) => (c[1] as RequestInit | undefined)?.method === 'PATCH');
     await user.click(box);
     let dialog = await screen.findByRole('dialog', { name: 'Stop monitoring contoso-staging?' });
-    expect(dialog.textContent).toMatch(/deletes its resources, AKS clusters and inventory runs now/);
+    expect(dialog.textContent).toMatch(/deletes its resources, AKS clusters, inventory runs, findings \(accepted ones too\), risky changes and cost now/);
     await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     expect(patched()).toHaveLength(0);
     expect((screen.getByRole('checkbox', { name: 'Monitor contoso-staging' }) as HTMLInputElement).checked).toBe(true);
@@ -124,6 +155,19 @@ describe('Settings › Clouds', () => {
     await user.click(screen.getByRole('checkbox', { name: 'Monitor contoso-sandbox-ali' }));
     await waitFor(() => expect(patched()).toHaveLength(2), T);
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('names the tenant by its display name when Azure returns no domain, else by its ID', async () => {
+    tenantWithoutDomain('Contoso Ltd');
+    await renderApp('/settings/clouds');
+    let card = await screen.findByRole('region', { name: 'Azure · tenant Contoso Ltd' }, T);
+    expect(within(card).queryByText('contoso.onmicrosoft.com')).toBeNull();
+    cleanup();
+    resetClouds();
+    tenantWithoutDomain('');
+    await renderApp('/settings/clouds');
+    card = await screen.findByRole('region', { name: `Azure · tenant ${TENANT_ID}` }, T);
+    expect(card).toBeTruthy();
   });
 
   it('disconnects only once the tenant ID is typed', async () => {

@@ -36,6 +36,61 @@ func TestSubscriptionScopes(t *testing.T) {
 	}
 }
 
+// The env label is the tag's value written one way (environment.Value):
+// trimmed, lower-cased, prod for production. A production subscription
+// tagged in another case or spelling is covered by env=prod and not by
+// env!=prod, as its badge says Production.
+func TestSubscriptionEnvLabel(t *testing.T) {
+	const sub = "8f21a3d4-0000-4c1e-9a02-00000000c04a"
+	for _, c := range []struct {
+		tags map[string]string
+		env  string // "" = no env label
+	}{
+		{map[string]string{"env": "prod"}, "prod"},
+		{map[string]string{"Env": "Prod"}, "prod"},
+		{map[string]string{"env": " prod "}, "prod"},
+		{map[string]string{"ENV": "PROD"}, "prod"},
+		{map[string]string{"env": "Production"}, "prod"},
+		{map[string]string{"Env": "PRODUCTION"}, "prod"},
+		{map[string]string{"env": "Stg"}, "staging"},
+		{map[string]string{"env": "Dev"}, "dev"},
+		{map[string]string{"env": "  "}, ""},
+		{map[string]string{"team": "payments"}, ""},
+		{nil, ""},
+	} {
+		l := SubscriptionLabels(sub, c.tags)
+		if got, ok := l["env"]; got != c.env || ok != (c.env != "") {
+			t.Errorf("%v: env label %q (set %v), want %q", c.tags, got, ok, c.env)
+		}
+	}
+
+	subject := func(role Role, scope string) *Subject {
+		sc, err := ParseScope(scope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &Subject{ActiveIssuer: IssuerLocal, Principal: Principal{Issuer: IssuerLocal, AccountEnabled: true},
+			Grants: []Grant{{Role: role, Scope: sc}}}
+	}
+	prodViewer, devOperator := subject(RoleViewer, "env=prod"), subject(RoleOperator, "env!=prod")
+	for _, tags := range []map[string]string{
+		{"Env": "Prod"}, {"env": " prod "}, {"ENV": "PROD"}, {"env": "Production"},
+	} {
+		l := SubscriptionLabels(sub, tags)
+		if !prodViewer.Can(PermRead, l) {
+			t.Errorf("%v: a viewer scoped env=prod cannot read it", tags)
+		}
+		if devOperator.Can(PermRead, l) || devOperator.Can(PermOperate, l) {
+			t.Errorf("%v: an operator scoped env!=prod can read or operate it", tags)
+		}
+	}
+	// No tag: no env label, as an unlabelled cluster (SPEC §22.8).
+	untagged := SubscriptionLabels(sub, nil)
+	if prodViewer.Can(PermRead, untagged) || !devOperator.Can(PermRead, untagged) {
+		t.Error("an untagged subscription")
+	}
+}
+
 // Accepting a cloud finding needs security-admin (or admin) on the
 // subscription (owner decision 2 of Clouds); operator and viewer cannot,
 // and a guest cannot whatever its role.

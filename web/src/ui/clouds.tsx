@@ -45,14 +45,26 @@ export function useCloudSubscriptions() {
   return useQuery({ queryKey: cloudSubscriptionsKey, queryFn: ({ signal }) => api.get<CloudSubscriptionList>('/clouds/azure/subscriptions', undefined, signal) });
 }
 
+/** An env value written one way, as the server's environment.Value: trimmed, lower case, production as prod, stg as staging. */
+export function envValue(v: string | undefined): string {
+  const s = (v ?? '').trim().toLowerCase();
+  return s === 'production' ? 'prod' : s === 'stg' ? 'staging' : s;
+}
+
 /**
  * The labels a scope selector is matched against for a subscription, as the server's authz.SubscriptionLabels: its ID
- * (lower case) and env from its env tag (the tag name without case), when set.
+ * (lower case) and env from its env tag (the tag name without case; the value as envValue writes it), when set.
  */
 export function subscriptionLabels(s: Pick<CloudSubscriptionRow, 'subscription_id' | 'tags'>): Record<string, string> {
   const labels: Record<string, string> = { 'olympos.io/subscription': s.subscription_id.toLowerCase() };
   const tags = s.tags ?? {};
-  const env = tags.env?.trim() ? tags.env : Object.entries(tags).find(([k, v]) => k.toLowerCase() === 'env' && v.trim())?.[1];
+  const env =
+    envValue(tags.env) ||
+    Object.keys(tags)
+      .filter((k) => k.toLowerCase() === 'env')
+      .sort()
+      .map((k) => envValue(tags[k]))
+      .find((v) => v);
   if (env) labels.env = env;
   return labels;
 }

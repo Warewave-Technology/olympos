@@ -93,7 +93,7 @@ function HeaderActions({ c, saving }: { c: CloudConnection; saving: boolean }) {
           </button>
         </>
       )}
-      {disconnecting && c.tenant_id && <DisconnectDialog tenantId={c.tenant_id} domain={c.tenant_domain} onClose={() => setDisconnecting(false)} />}
+      {disconnecting && c.tenant_id && <DisconnectDialog tenantId={c.tenant_id} domain={c.tenant_domain || c.tenant_name} onClose={() => setDisconnecting(false)} />}
     </>
   );
 }
@@ -118,7 +118,7 @@ function DisconnectDialog({ tenantId, domain, onClose }: { tenantId: string; dom
       eyebrow="Disconnect Azure"
       eyebrowTone="crit"
       title={`Disconnect ${domain || 'the tenant'}?`}
-      description="Stops every Clouds job and deletes all Clouds data: the subscriptions, their resources, AKS clusters and inventory runs. Nothing changes in Azure: remove the identity's role assignments there yourself."
+      description="Stops every Clouds job and deletes all Clouds data: the subscriptions, their resources, AKS clusters and inventory runs, findings (accepted ones too), risky changes and cost. Nothing changes in Azure: remove the identity's role assignments there yourself."
       closeOnBackdrop={false}
     >
       <form
@@ -178,6 +178,10 @@ function ConnectionCard({ c, setSaving }: { c: CloudConnection; setSaving: (v: b
   const fe = (k: string) => fieldError(save.error, k);
   const storedCert = id?.kind === 'certificate' && !!id.certificate_thumbprint;
   const hint = KINDS.find((k) => k.kind === kind)!.hint;
+  const [switching, setSwitching] = useState(false);
+  // another tenant, identity type or client ID: the server deletes what the old identity read
+  const same = (a: string | undefined, b: string) => (a ?? '').trim().toLowerCase() === b.trim().toLowerCase();
+  const otherIdentity = c.connected && !!id && (!same(c.tenant_id, tenant) || id.kind !== kind || !same(id.client_id, clientId));
 
   const onSave = async () => {
     const body: CloudConnectionInput = { tenant_id: tenant.trim(), kind, client_id: clientId.trim() };
@@ -204,7 +208,13 @@ function ConnectionCard({ c, setSaving }: { c: CloudConnection; setSaving: (v: b
       <div className="card-head">
         <div>
           <h2 id="cc-t">
-            Azure{c.connected && (c.tenant_domain || c.tenant_id) ? <> · tenant <span className="mono">{c.tenant_domain || c.tenant_id}</span></> : null}
+            Azure
+            {c.connected && (c.tenant_domain || c.tenant_name || c.tenant_id) ? (
+              <>
+                {' '}
+                · tenant <span className={c.tenant_domain || !c.tenant_name ? 'mono' : undefined}>{c.tenant_domain || c.tenant_name || c.tenant_id}</span>
+              </>
+            ) : null}
           </h2>
           <div className="desc">Olympos&rsquo;s own identity, never the server&rsquo;s. Saving runs the connection check at once.</div>
         </div>
@@ -217,7 +227,8 @@ function ConnectionCard({ c, setSaving }: { c: CloudConnection; setSaving: (v: b
           className="stack"
           onSubmit={(e) => {
             e.preventDefault();
-            void onSave();
+            if (otherIdentity) setSwitching(true);
+            else void onSave();
           }}
         >
           <FormError error={save.error} />
@@ -325,6 +336,36 @@ function ConnectionCard({ c, setSaving }: { c: CloudConnection; setSaving: (v: b
           )}
         </dl>
       </div>
+      {switching && (
+        <Modal
+          open
+          onClose={() => setSwitching(false)}
+          danger
+          eyebrow="Another identity"
+          eyebrowTone="crit"
+          title="Switch to another identity?"
+          description="Saving another tenant, identity type or client ID deletes every Clouds record the current identity read: the subscriptions, their resources and inventory runs, findings (accepted findings with their reasons too), risky changes and cost. The new identity starts from scratch, and its first runs are a new baseline. Nothing changes in Azure."
+        >
+          <div className="foot-actions">
+            <span />
+            <div className="inline">
+              <button type="button" className="btn" onClick={() => setSwitching(false)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn danger"
+                onClick={() => {
+                  setSwitching(false);
+                  void onSave();
+                }}
+              >
+                Switch and delete the data
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
     </section>
   );
 }
@@ -433,7 +474,9 @@ function SubscriptionsCard({ c }: { c: CloudConnection }) {
           </EmptyState>
         }
       />
-      <div className="card-foot">Without Security Reader, Defender data is skipped and Olympos rules still run. Without Cost Management Reader, the Cost tab and cost alerts are off for that subscription.</div>
+      <div className="card-foot">
+        Reader often reads everything Clouds shows. Olympos switches a part off for a subscription only when Azure refuses its reads (403), and names the role to assign there: Security Reader for Defender, Cost Management Reader for cost. Assign both anyway: some tenants and offers allow those reads only with them.
+      </div>
       {stopping && (
         <Modal
           open
@@ -442,7 +485,7 @@ function SubscriptionsCard({ c }: { c: CloudConnection }) {
           eyebrow="Stop monitoring"
           eyebrowTone="crit"
           title={`Stop monitoring ${stopping.name}?`}
-          description="Olympos stops collecting this subscription and deletes its resources, AKS clusters and inventory runs now. Tick it again to collect it from scratch at the next inventory. Nothing changes in Azure."
+          description="Olympos stops collecting this subscription and deletes its resources, AKS clusters, inventory runs, findings (accepted ones too), risky changes and cost now. Tick it again to collect it from scratch at the next inventory. Nothing changes in Azure."
         >
           {patch.error ? <FormError error={patch.error} /> : null}
           <div className="foot-actions">

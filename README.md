@@ -17,16 +17,18 @@ stolen agent token could read values ([trade-offs](docs/security-review-v0.1.md#
 
 ![Fleet overview](docs/images/dashboard.png)
 
-> **Status:** v0.9.2 is the latest release: Queues, a read-only view of NATS streams, consumers and connections in
-> your clusters, with alerts, read through the agent from NATS's monitoring port only, and a refresh control on
-> every data page. It comes on top of v0.8's Vaults v2, where one change request changes one secret, all of its keys
-> written as one new version, v0.7's restore tests, which restore a job's latest backup on a schedule into a
-> throwaway PostgreSQL or ClickHouse server on a restore runner and check what came back, v0.6's scheduled reports
-> for leadership, v0.5's local accounts and runtime detection with Falco, v0.4's native ClickHouse backups, v0.3's
-> synthetic monitoring and v0.2's restore from the UI, on one server instance with Azure Key Vault.
-> v0.9.2 shows no *late* while a long collection runs, keeps a NATS workload that does not answer from delaying
-> the others once the server has learnt its pods, writes the samples in less database memory, and shows a
-> consumer's filter subjects in the web UI.
+> **Status:** v0.10.0 is the latest release: Clouds, a read-only view of your Azure subscriptions next to the
+> clusters, with their inventory, posture, risky changes and cost, alerts and a Cloud part in the scheduled reports,
+> read with an Azure identity of Olympos's own through an allowlist of reads. It comes on top of v0.9's Queues, a
+> read-only view of NATS streams, consumers and connections in your clusters, with alerts, read through the agent
+> from NATS's monitoring port only, and a refresh control on every data page, v0.8's Vaults v2, where one change
+> request changes one secret, all of its keys written as one new version, v0.7's restore tests, which restore a
+> job's latest backup on a schedule into a throwaway PostgreSQL or ClickHouse server on a restore runner and check
+> what came back, v0.6's scheduled reports for leadership, v0.5's local accounts and runtime detection with Falco,
+> v0.4's native ClickHouse backups, v0.3's synthetic monitoring and v0.2's restore from the UI, on one server
+> instance with Azure Key Vault.
+> v0.10.0 went through an independent security review and two release candidates tested against a real Azure
+> subscription ([security review v0.10](docs/security-review-v0.10.md)).
 > Changes are in [CHANGELOG.md](CHANGELOG.md), what comes next under [Roadmap](#roadmap).
 
 ## Is it for you?
@@ -105,7 +107,13 @@ scans, with a screenshot for every step. `./test/e2e/env.sh down` removes the la
 
 ## Roadmap
 
-Released in v0.9 ([all roadmap issues](https://github.com/Warewave-Technology/olympos/issues?q=is%3Aissue+label%3Aroadmap)):
+Released in v0.10 ([all roadmap issues](https://github.com/Warewave-Technology/olympos/issues?q=is%3Aissue+label%3Aroadmap)):
+
+- Clouds: Azure subscriptions next to the clusters, read-only with an identity of Olympos's own: inventory, AKS
+  clusters not in Olympos, posture, risky changes and cost, with alerts and reports
+  ([#204](https://github.com/Warewave-Technology/olympos/issues/204), [Clouds](docs/clouds.md))
+
+Released in v0.9:
 
 - Queues: health, streams, consumers and connections of NATS with JetStream, read-only through the agent, with
   alerts ([#245](https://github.com/Warewave-Technology/olympos/issues/245), [Queues](docs/queues.md))
