@@ -7,6 +7,7 @@ import userEvent from '@testing-library/user-event';
 import { disconnectClouds, emptyClouds, resetClouds, SUB_LEGACY, SUB_PROD, SUB_STAGING } from '../mocks/clouds';
 import * as db from '../mocks/db';
 import { renderApp } from './renderApp';
+import { subscriptionLabels } from '../ui/clouds';
 import '../mocks/handlers';
 
 const T = { timeout: 4000 };
@@ -195,5 +196,20 @@ describe('A subscription', () => {
     expect(within(table).getByText('owner: <b>not html</b>')).toBeTruthy();
     expect(table.querySelector('b')).toBeNull();
     expect(screen.getByRole('button', { name: 'Deleted · last 90 days' }).getAttribute('aria-pressed')).toBe('true');
+  });
+});
+
+describe('subscriptionLabels', () => {
+  it('writes the env tag as the server does: trimmed, lower case, prod for production; no tag, no env label', () => {
+    const id = '8F21A3D4-0000-4C1E-9A02-00000000C04A';
+    const env = (tags: Record<string, string> | null) => subscriptionLabels({ subscription_id: id, tags: tags as Record<string, string> }).env;
+    expect(subscriptionLabels({ subscription_id: id, tags: { Env: 'Prod' } })).toEqual({ 'olympos.io/subscription': id.toLowerCase(), env: 'prod' });
+    expect(env({ env: ' prod ' })).toBe('prod');
+    expect(env({ ENV: 'PRODUCTION' })).toBe('prod');
+    expect(env({ env: 'Stg' })).toBe('staging');
+    expect(env({ env: 'Dev' })).toBe('dev');
+    expect(env({ env: '  ' })).toBeUndefined();
+    expect(env({ team: 'payments' })).toBeUndefined();
+    expect(env(null)).toBeUndefined();
   });
 });

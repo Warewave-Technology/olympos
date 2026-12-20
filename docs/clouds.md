@@ -156,7 +156,8 @@ identity holds, and when the inventory last ran. Badges point at what needs atte
 | *Collection failed* | The last run failed. Three failures in a row send `cloud.collection_failed`. |
 
 The environment comes from the subscription's `env` tag, with the same values as a cluster's `env` label.
-The tag name is matched without case, as Azure matches it. A subscription without the tag counts as
+The tag name is matched without case, as Azure matches it, and its value is read without case or surrounding
+spaces: `Prod`, ` prod ` and `PRODUCTION` are all *Production*. A subscription without the tag counts as
 production.
 
 ## A subscription
@@ -350,12 +351,25 @@ Every change is in the activity log (`cloud.connection.updated`, `cloud.connecti
 ## Who can see what
 
 A subscription carries two labels that grants are matched against: `olympos.io/subscription=<subscription ID>`
-and `env=<its env tag>` (when the tag is set). So:
+and `env=<its env tag>` (when the tag is set). The `env` label is the tag's value trimmed and in lower case,
+with `production` written `prod` and `stg` written `staging`, as the environment badge reads them: a
+subscription tagged `Env: Production` has the label `env=prod`. So:
 
 - a grant with scope `all` covers every subscription;
-- a grant scoped `env=prod` covers the subscriptions tagged `env: prod`, as it covers prod clusters;
+- a grant scoped `env=prod` covers the subscriptions tagged `env: prod` (or `Prod`, `production`, …), as it
+  covers prod clusters, and a grant scoped `env!=prod` does not;
+- a grant scoped `env!=prod` covers a subscription without the tag, as it covers a cluster without the label;
 - `olympos.io/subscription=<id>` covers one subscription and no cluster;
 - a grant on other cluster labels, such as `team=payments`, covers no subscription.
+
+Scheduled reports choose their subscriptions the same way.
+
+**The `env` tag is set in Azure, not in Olympos.** Anyone who may tag the subscription in Azure (`Owner`,
+`Contributor` or `Tag Contributor` on it) decides which `env` grants cover it, without any Olympos role:
+retagging a production subscription `env: dev` takes it out of `env=prod` grants and puts it in `env!=prod`
+ones at the next connection check (daily, or **Check again**). A cluster's labels, by contrast, are set by its
+admins in Olympos. Where that matters, scope grants and reports with `olympos.io/subscription=<id>`, which no
+tag changes.
 
 `viewer` and up read the subscriptions in their scope; a subscription outside it answers *not found*.
 Accepting a finding needs `security-admin` (or `admin`) on the subscription; the Olympos budget and the cost

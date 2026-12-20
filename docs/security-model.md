@@ -1563,7 +1563,21 @@ link to the screen, never a tag, a caller's address or a value read from a resou
   clusters, so no cluster can carry `olympos.io/subscription` and a grant scoped to a subscription covers no
   cluster; a scope of other cluster labels covers no subscription. An untagged subscription counts as
   production but carries no `env` label, as an unlabelled cluster does today: a scope `env!=prod` covers it.
-  `internal/authz` gains a helper that builds these labels; `Scope` is unchanged.
+  `internal/authz.SubscriptionLabels` builds these labels; `Scope` is unchanged.
+- **The `env` label is the tag's value written one way.** The tag's name is matched without case (Azure
+  keeps one tag per name, without case), and its value is trimmed and lower-cased, with the values the
+  environment badge treats alike written as one: `production` as `prod`, `stg` as `staging`
+  (`environment.Value`, which `environment.Classify` uses too). So `Env: Prod`, `env: " prod "` and
+  `ENV: PRODUCTION` all give `env=prod`: an `env=prod` grant covers the subscription and an `env!=prod` grant
+  does not, as its *Production* badge says. A blank value is no tag. The API's scope checks, the posture
+  rules' production flag and a report's scope all use these labels, so they cannot disagree
+  (`TestSubscriptionEnvLabel`, `TestCloudSnapshotOutOfScope`).
+- **Whoever may tag the subscription in Azure decides which `env` grants cover it.** A cluster's labels are
+  set in Olympos by its admins; a subscription's `env` tag is set in Azure by anyone with `Owner`,
+  `Contributor` or `Tag Contributor` on it, who needs no Olympos role, and Olympos cannot correct it.
+  Retagging a production subscription `env: dev` moves it out of `env=prod` grants and into `env!=prod` ones
+  at the next connection check, which reads the tags (daily, or **Check again**). Where that matters, scope
+  grants and reports with `olympos.io/subscription=<id>`, which no tag changes.
 - Every Clouds route needs `read` on some scope, and each handler checks the subscription's; outside the
   caller's scope is 404. The connection, the subscriptions' monitored flags and the intervals need `admin`
   with scope all.
