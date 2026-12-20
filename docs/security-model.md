@@ -1434,7 +1434,7 @@ anything else.
 Every call to Azure goes through one client, `internal/clouds/azure/arm`: an azcore pipeline whose
 transport checks each request against the list below **before** it is sent, and refuses anything else with
 an error that names the call. The transport is an `http.Transport` used as a round tripper, so a redirect
-is never followed (azcore's own retries go through the same check). No other file in `internal/clouds`
+is never followed (the client's retries go through the same check). No other file in `internal/clouds`
 builds an `http.Client`, an `http.Transport` or a dialer, and none uses `http.DefaultClient` or
 `http.Get`; a source check fails the build otherwise (`TestNoOtherHTTPClient`).
 
@@ -1455,7 +1455,7 @@ The check, in order:
 
 | Method | Path | `api-version` | Other query | Since | What it reads |
 |---|---|---|---|---|---|
-| `GET` | `/tenants` | `2022-12-01` | `$skiptoken` | C1 | The tenant's default domain, shown in *Settings › Clouds* |
+| `GET` | `/tenants` | `2022-12-01` | `$skiptoken` | C1 | The tenant's default domain and display name, when Azure returns them (its answer to a service principal may have neither), to name the tenant in *Settings › Clouds* |
 | `GET` | `/subscriptions` | `2022-12-01` | `$skiptoken` | C1 | The subscriptions the identity can read, their state and tags |
 | `GET` | `/subscriptions/{guid}/providers/Microsoft.Authorization/roleAssignments` | `2022-04-01` | `$filter` = `assignedTo('{guid}')` with the identity's own object ID; `$skiptoken` | C1 | The identity's own role assignments at, above and below the subscription |
 | `GET` | `[/subscriptions/{guid} \| /providers/Microsoft.Management/managementGroups/{name}]/providers/Microsoft.Authorization/roleDefinitions/{guid}` | `2022-04-01` | — | C1 | The definition of a role assigned to the identity |
@@ -1501,12 +1501,24 @@ API versions return credentials on `GET` (AKS `accessProfiles`), and `Microsoft.
 `Microsoft.Automation`'s variables hold values. The identity's roles should prevent these reads, but the
 contract must not depend on the roles: Olympos asks only what it shows.
 
-**Limits:** each call has 60 s; a body over 16 MiB fails and is never used in part; `429` and `503` are
-retried after `Retry-After`, at most 3 times and at most 60 s each, and Resource Graph's
-`x-ms-user-quota-remaining: 0` waits for `x-ms-user-quota-resets-after`. A subscription's inventory run
+**Limits:** each try of a call has 60 s; a body over 16 MiB fails and is never used in part. A `408`, `429`,
+`500`, `502`, `503` or `504` answer, or a transport error, is tried again at most 3 times, in one place (the
+client's loop; azcore's retry policy is off), after the longest wait the answer asks for: `Retry-After`,
+`retry-after-ms`, `x-ms-retry-after-ms` or any `x-ms-ratelimit-…-retry-after`. Cost Management throttles with
+`x-ms-ratelimit-microsoft.costmanagement-clienttype-retry-after` and `…-entity-retry-after` only, in seconds
+(10 to 53 in the v0.10.0-rc.1 lab test). A wait over 90 s, or past the run's deadline, is not started: the
+call fails at once, and the run keeps what it stored and continues next time (the cost backfill resumes from
+the oldest month it stored). Resource Graph's `x-ms-user-quota-remaining: 0` waits for
+`x-ms-user-quota-resets-after`. A subscription's inventory run
 reads at most `clouds.maxResources` resources (50,000 by default, up to 200,000) and has 10 minutes; at most
 4 subscriptions are read at once. Each Resource Graph page (1,000 rows) is decoded into a positive list of
-fields and written before the next is read, so memory is bounded by a page, not by the subscription.
+fields and written before the next is read, so memory is bounded by a page, not by the subscription. A
+risky-changes run reads at most 20,000 Activity Log events a pass and 5 passes, and 20,000 resource changes.
+A run that stops there is `partial`, says which interval it did not read, and moves its window
+(`changes_until`) only as far as it read every event from the window's start, never past an unread one:
+whoever floods the Activity Log with writes delays the risky changes behind them but cannot hide them from
+the next runs, unless the flood lasts the 7 days a window reaches back (`TestReadActivity`,
+`TestRiskyChangesCut`).
 
 **Tests:** a table of allowed and refused calls for every rule above (methods, hosts, ports, user info,
 encodings, dotted and empty segments, `list` in every case and position, every row with a wrong
@@ -1536,7 +1548,7 @@ needs to be, not that Olympos used it.
 
 | Stored | Where | Shown to |
 |---|---|---|
-| Tenant ID and default domain, identity kind, client ID, object ID, token file path, certificate thumbprint and expiry | `cloud_connections` | Admins (*Settings › Clouds*) |
+| Tenant ID, default domain and display name, identity kind, client ID, object ID, token file path, certificate thumbprint and expiry | `cloud_connections` | Admins (*Settings › Clouds*) |
 | The certificate PEM | `cloud_connections`, sealed with the envelope | Never shown; opened in memory to build the credential |
 | Subscription ID, name, state, tags, monitored flag, roles held, write-capable roles found, last runs | `cloud_subscriptions` | Readers of the subscription; the roles and write-capable roles to admins |
 | Resources: ID, type, name, resource group, location, kind, SKU name, tags; for AKS the positive list of SPEC §22.5 | `cloud_resources`, 90 days after deletion | Readers of the subscription |
@@ -1563,14 +1575,30 @@ link to the screen, never a tag, a caller's address or a value read from a resou
   clusters, so no cluster can carry `olympos.io/subscription` and a grant scoped to a subscription covers no
   cluster; a scope of other cluster labels covers no subscription. An untagged subscription counts as
   production but carries no `env` label, as an unlabelled cluster does today: a scope `env!=prod` covers it.
-  `internal/authz` gains a helper that builds these labels; `Scope` is unchanged.
+  `internal/authz.SubscriptionLabels` builds these labels; `Scope` is unchanged.
+- **The `env` label is the tag's value written one way.** The tag's name is matched without case (Azure
+  keeps one tag per name, without case), and its value is trimmed and lower-cased, with the values the
+  environment badge treats alike written as one: `production` as `prod`, `stg` as `staging`
+  (`environment.Value`, which `environment.Classify` uses too). So `Env: Prod`, `env: " prod "` and
+  `ENV: PRODUCTION` all give `env=prod`: an `env=prod` grant covers the subscription and an `env!=prod` grant
+  does not, as its *Production* badge says. A blank value is no tag. The API's scope checks, the posture
+  rules' production flag and a report's scope all use these labels, so they cannot disagree
+  (`TestSubscriptionEnvLabel`, `TestCloudSnapshotOutOfScope`).
+- **Whoever may tag the subscription in Azure decides which `env` grants cover it.** A cluster's labels are
+  set in Olympos by its admins; a subscription's `env` tag is set in Azure by anyone with `Owner`,
+  `Contributor` or `Tag Contributor` on it, who needs no Olympos role, and Olympos cannot correct it.
+  Retagging a production subscription `env: dev` moves it out of `env=prod` grants and into `env!=prod` ones
+  at the next connection check, which reads the tags (daily, or **Check again**). Where that matters, scope
+  grants and reports with `olympos.io/subscription=<id>`, which no tag changes.
 - Every Clouds route needs `read` on some scope, and each handler checks the subscription's; outside the
   caller's scope is 404. The connection, the subscriptions' monitored flags and the intervals need `admin`
   with scope all.
 - **Accepting a cloud finding** (C2) needs `PermCloudFindingAccept` on the subscription, which
   `security-admin` and `admin` hold (owner decision 2), never a guest. An acceptance has a reason and an end
   date at most 365 days ahead; while it lasts the finding counts in no total and sends no event; it ends by
-  itself. Accepting and removing an acceptance are in the activity log.
+  itself, and when the finding resolves (a finding that comes back is new, and no earlier acceptance covers
+  it: `TestAcceptanceEndsWhenResolved`). Accepting and removing an acceptance are in the activity log, and so
+  is the end of one when its finding resolves (`cloud.finding.acceptance_removed`, by the system).
 - **The Olympos budget and the cost alert rules** (C3) need `operator` on the subscription, as the design's
   *Roles* says; both are in the activity log. They change what Olympos alerts on, never Azure.
 - **Reports** (C4): a scheduled report's scope covers a subscription when its selector matches the
@@ -1608,6 +1636,7 @@ link to the screen, never a tag, a caller's address or a value read from a resou
   never sent in an event (Slack or e-mail messages name the resource and the change only).
 - **An accepted finding is silenced.** A `security-admin` can hide a real exposure for up to a year; the
   activity log records who did it and why, and the Security tab lists accepted findings with their reason.
+  The acceptance covers that finding only while it is open: once it resolves, a return is not silenced.
 
 ## Metrics: the Prometheus tunnel and display tokens (v0.11)
 

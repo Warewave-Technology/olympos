@@ -3051,7 +3051,7 @@ paths:
               additionalProperties: false
               properties:
                 amount: {type: number, exclusiveMinimum: 0, maximum: 1000000000}
-                currency: {type: string, pattern: "^[A-Za-z]{3}$"}
+                currency: {type: string, pattern: "^[A-Za-z]{3}$", description: "ISO 4217, not XXX; the subscription's cost currency once it is known (422 otherwise)"}
       responses:
         "200": {description: Saved, content: {application/json: {schema: {type: object, properties: {amount: {type: number}, currency: {type: string}}}}}}
         "403": {description: Not operator on the subscription}
@@ -4241,7 +4241,8 @@ components:
       properties:
         connected: {type: boolean}
         tenant_id: {type: string, format: uuid}
-        tenant_domain: {type: string, description: "The tenant's default domain (GET /tenants)"}
+        tenant_domain: {type: string, description: "The tenant's default domain (GET /tenants), when Azure returns it; its answer to a service principal may have none"}
+        tenant_name: {type: string, description: "The tenant's display name (GET /tenants), when Azure returns it. The page names the tenant by its domain, else this, else its ID"}
         identity:
           type: object
           properties:
@@ -4421,7 +4422,7 @@ components:
     CloudCost:
       type: object
       properties:
-        status: {type: string, enum: ["", ok, partial, failed, forbidden], description: "Empty before the first cost run; forbidden: the identity lacks Cost Management Reader"}
+        status: {type: string, enum: ["", ok, partial, failed, forbidden], description: "Empty before the first cost run; forbidden: Azure refused the cost reads (403; assign Cost Management Reader); partial: a part could not be read (the six-month backfill, the cost by resource, the forecast or the budgets), and error says which"}
         error: {type: string}
         cost_at: {type: string, format: date-time}
         view: {type: string, enum: [actual, amortized]}
@@ -4432,6 +4433,7 @@ components:
         mtd: {type: number}
         last_month_same_days: {type: number}
         forecast: {type: number, description: "The month's expected total (actual view only)"}
+        forecast_note: {type: string, enum: [not_enough_data], description: "Why there is no forecast (actual view only): Azure has too little cost history of the subscription to forecast yet (it answered 424)"}
         budget: {$ref: "#/components/schemas/CloudBudget"}
         daily_budget_pace: {type: number}
         days:

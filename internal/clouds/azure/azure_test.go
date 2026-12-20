@@ -35,9 +35,9 @@ func TestTenantAndSubscriptions(t *testing.T) {
 		}
 		return 200, nil, mustRead(t, f)
 	})
-	d, err := r.TenantDomain(context.Background(), testTenant)
-	if err != nil || d != "contoso.onmicrosoft.com" {
-		t.Fatalf("%q %v", d, err)
+	tn, err := r.Tenant(context.Background(), testTenant)
+	if err != nil || tn.DefaultDomain != "contoso.onmicrosoft.com" || tn.DisplayName != "Contoso" {
+		t.Fatalf("%+v %v", tn, err)
 	}
 	subs, err := r.Subscriptions(context.Background(), testTenant)
 	if err != nil {
@@ -207,5 +207,21 @@ func TestNodeGroup(t *testing.T) {
 		if _, _, ok := NodeGroup(bad); ok {
 			t.Errorf("%q parsed", bad)
 		}
+	}
+}
+
+// A service principal's /tenants answer may carry neither defaultDomain nor
+// displayName (the v0.10.0-rc.1 lab test: tenantId, tenantCategory, id):
+// the tenant is still found, with both empty.
+func TestTenantWithoutDomain(t *testing.T) {
+	r, rec := reader(t)
+	rec.JSON("GET", "/tenants", 200, `{"value":[{"id":"/tenants/`+testTenant+`","tenantId":"`+testTenant+`","tenantCategory":"Home"}]}`)
+	tn, err := r.Tenant(context.Background(), testTenant)
+	if err != nil || tn.TenantID != testTenant || tn.DefaultDomain != "" || tn.DisplayName != "" {
+		t.Fatalf("%+v %v", tn, err)
+	}
+	rec.JSON("GET", "/tenants", 200, `{"value":[{"tenantId":"`+testTenant+`","displayName":"Contoso Ltd"}]}`)
+	if tn, err := r.Tenant(context.Background(), testTenant); err != nil || tn.DisplayName != "Contoso Ltd" {
+		t.Fatalf("%+v %v", tn, err)
 	}
 }

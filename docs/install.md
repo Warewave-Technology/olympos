@@ -126,8 +126,9 @@ all of them.
 [Clouds](clouds.md) (v0.10) reads Azure subscriptions with an identity of its own: a managed identity, a
 service principal with a certificate, or workload identity federation. Never use the server's identity
 for it, and never a client secret. The identity needs **Reader** on each subscription (or on a management
-group), and from later milestones of v0.10 **Security Reader** and **Cost Management Reader**. Nothing
-else: Olympos warns when the identity can write. With az CLI, per subscription:
+group), and **Security Reader** and **Cost Management Reader** are recommended: some tenants and offers allow
+Defender and cost reads only with them ([Assign the roles](clouds.md#assign-the-roles)). Nothing else: Olympos
+warns when the identity can write. With az CLI, per subscription:
 
 ```bash
 for ROLE in "Reader" "Security Reader" "Cost Management Reader"; do
