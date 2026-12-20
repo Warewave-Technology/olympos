@@ -399,7 +399,7 @@ function prodPosture(): Pick<Fixture, 'posture' | 'findings' | 'changes'> {
       status: 'ok',
       score: 31.5,
       max: 58,
-      plans: { CloudPosture: 'Free', VirtualMachines: 'Standard', Containers: 'Standard', StorageAccounts: 'Free', KeyVaults: 'Free', OpenSourceRelationalDatabases: 'Free', Arm: 'Free' },
+      plans: { CloudPosture: 'Free', VirtualMachines: 'Standard', Containers: 'Standard', StorageAccounts: 'Free', KeyVaults: 'Free', OpenSourceRelationalDatabases: 'Free', Arm: 'Free', ContainerRegistry: 'Free' },
       changes_at: at(7 * MIN),
       changes_status: 'ok',
     },

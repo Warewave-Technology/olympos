@@ -346,7 +346,7 @@ function BudgetCard({ d, onEdit }: { d: CloudCost; onEdit: () => void }) {
       <div className="card-head">
         <div>
           <h2 id="budget-t">Budget</h2>
-          <div className="desc">The month&rsquo;s budget for budget used, the daily pace and the budget alerts. An Azure budget, when there is one, wins over the Olympos budget.</div>
+          <div className="desc">The monthly budget that Budget used, the daily budget pace and the budget alerts measure against. An Azure budget, when there is one, wins over the Olympos budget.</div>
         </div>
         {d.can_edit && (
           <button type="button" className="btn sm" onClick={onEdit}>

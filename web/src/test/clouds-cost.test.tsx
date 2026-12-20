@@ -157,6 +157,7 @@ describe('A subscription: Cost tab', () => {
     await renderApp(`/clouds/azure/${SUB_PROD}?tab=cost`);
     const card = await screen.findByRole('region', { name: 'Budget' }, T);
     expect(card.textContent).toContain('Azure budget bdg-prod-weu: €16,000.00 a month, read from Azure (read-only)');
+    expect(card.textContent).toContain('The monthly budget that Budget used, the daily budget pace and the budget alerts measure against.');
     await user.click(within(card).getByRole('button', { name: 'Set Olympos budget' }));
     const dialog = await screen.findByRole('dialog', { name: 'Set Olympos budget' });
     expect(dialog.textContent).toContain('The Azure budget bdg-prod-weu wins while it exists');

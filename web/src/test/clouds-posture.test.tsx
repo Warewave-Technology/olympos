@@ -77,6 +77,9 @@ describe('A subscription: posture on the Overview tab', () => {
     expect(within(plans).getAllByRole('img', { name: 'On' })).toHaveLength(2);
     expect(within(plans).getByText(/Servers/).closest('li')!.querySelector('[aria-label="On"]')).toBeTruthy();
     expect(within(plans).getByText(/Key Vault/).closest('li')!.querySelector('[aria-label="Off"]')).toBeTruthy();
+    // Azure's legacy plan names read like the others
+    expect(within(plans).getByText(/Container registries \(deprecated\)/)).toBeTruthy();
+    expect(within(plans).queryByText(/ContainerRegistry/)).toBeNull();
     // exposed to the internet: the open exposure findings
     const exposed = await screen.findByRole('table', { name: 'Exposed to the internet' }, T);
     await waitFor(() => expect(within(exposed).getAllByRole('row')).toHaveLength(4), T);
