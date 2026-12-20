@@ -6,6 +6,17 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.10.0] - unreleased
+
+Clouds ([#204](https://github.com/Warewave-Technology/olympos/issues/204), [design](docs/design/clouds-azure.md),
+[guide](docs/clouds.md)): a read-only view of your Azure subscriptions next to the clusters. The server reads each
+monitored subscription with an identity of its own (never its own identity, never a client secret) through an
+allowlist of `GET` reads, and keeps the inventory, the posture from 31 Olympos rules, Defender for Cloud, Azure
+Policy and Advisor, the risky changes from the Activity Log, and the cost with its forecast and budgets, with
+alerts and a Cloud part in the scheduled reports. The Azure allowlist is new in `docs/security-model.md`, so the
+release goes through an independent security review and v0.10.0-rc.1 is tested in the lab before the final tag.
+The agent does not change: v0.9 agents work with this server.
+
 ### Added
 - Clouds, first part ([#204](https://github.com/Warewave-Technology/olympos/issues/204),
   `docs/design/clouds-azure.md`): the server can read Azure, read-only, with an identity of its own: a managed
@@ -65,6 +76,15 @@ All notable changes to this project are documented here. The format follows
   `watch` on `prometheuses`), the Prometheus tunnel and its allowlist, the query guard, displays as a principal of
   their own, and the planned API ([design](docs/design/metrics-prometheus.md),
   [security model](docs/security-model.md#metrics-the-prometheus-tunnel-and-display-tokens-v011)). No code yet.
+
+### Upgrade notes
+- Migrations 00054 to 00057 add the Clouds tables and the Cloud cost & posture report type. Nothing is read from
+  Azure until an admin connects an identity in *Settings › Clouds*; until then the Clouds pages say so.
+- Clouds needs outbound HTTPS from the server to `management.azure.com` and `login.microsoftonline.com`
+  ([Install](docs/install.md#azure-subscriptions-for-clouds-optional)).
+- No `cloud.*` or `cost.*` event is routed after the upgrade. Pick the channels in *Settings › Notifications*.
+- Reports made with template 4 keep their pages; reports made after the upgrade use template 5, with the *Cloud*
+  area in the Executive summary when the report's scope covers a subscription.
 
 ## [0.9.2] - 2026-12-19
 

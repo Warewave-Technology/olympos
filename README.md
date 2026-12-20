@@ -27,6 +27,8 @@ stolen agent token could read values ([trade-offs](docs/security-review-v0.1.md#
 > v0.9.2 shows no *late* while a long collection runs, keeps a NATS workload that does not answer from delaying
 > the others once the server has learnt its pods, writes the samples in less database memory, and shows a
 > consumer's filter subjects in the web UI.
+> v0.10.0-rc.1, Clouds (a read-only view of Azure subscriptions: inventory, posture, risky changes and cost, with
+> alerts and a Cloud part in the reports), is in testing.
 > Changes are in [CHANGELOG.md](CHANGELOG.md), what comes next under [Roadmap](#roadmap).
 
 ## Is it for you?
