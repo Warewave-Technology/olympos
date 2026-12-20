@@ -339,8 +339,10 @@ func TestCloudSnapshotOutOfScope(t *testing.T) {
 		t.Fatalf("October runs %v", oct)
 	}
 
-	// Narrowed to env=prod; 1 December: the November reports.
+	// Narrowed to env=prod; 1 December: the November reports. shop-prod is
+	// now tagged as people often tag it: the env=prod scope still covers it.
 	r.exec(`UPDATE report_definitions SET scope_selector = 'env=prod' WHERE id = $1`, def)
+	r.exec(`UPDATE cloud_subscriptions SET tags = '{"Env":" Production ","owner":"CANARY-sub-tag"}' WHERE subscription_id = $1`, shopSub)
 	now = ts("2026-12-01T03:00:00Z")
 	if err := service(db, &now).Rollup(ctx); err != nil {
 		t.Fatal(err)
