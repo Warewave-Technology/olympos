@@ -80,7 +80,7 @@ func (s *Service) check(ctx context.Context, c Connection) error {
 	}
 	cl.SetObjectID(claims.OID)
 	r := &azure.Reader{C: cl}
-	domain, err := r.TenantDomain(ctx, c.TenantID)
+	tn, err := r.Tenant(ctx, c.TenantID)
 	if err != nil {
 		return fmt.Errorf("tenants: %w", err)
 	}
@@ -88,7 +88,7 @@ func (s *Service) check(ctx context.Context, c Connection) error {
 	if err != nil {
 		return fmt.Errorf("subscriptions: %w", err)
 	}
-	if err := s.storeSubscriptions(ctx, c.ID, domain, subs); err != nil {
+	if err := s.storeSubscriptions(ctx, c.ID, tn, subs); err != nil {
 		return err
 	}
 	// Roles and the self-check, per subscription. A subscription whose
@@ -143,9 +143,9 @@ func (s *Service) assess(ctx context.Context, r *azure.Reader, subID string, def
 
 // storeSubscriptions writes what GET /subscriptions listed: new ones are
 // monitored, listed ones are no longer gone, the others become gone.
-func (s *Service) storeSubscriptions(ctx context.Context, connID any, domain string, subs []azure.Subscription) error {
+func (s *Service) storeSubscriptions(ctx context.Context, connID any, tn azure.Tenant, subs []azure.Subscription) error {
 	return store.Tx(ctx, s.DB, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `UPDATE cloud_connections SET tenant_domain = $2 WHERE id = $1`, connID, domain); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE cloud_connections SET tenant_domain = $2, tenant_name = $3 WHERE id = $1`, connID, tn.DefaultDomain, tn.DisplayName); err != nil {
 			return err
 		}
 		ids := make([]string, 0, len(subs))

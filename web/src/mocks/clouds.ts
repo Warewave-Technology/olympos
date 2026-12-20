@@ -159,6 +159,8 @@ interface CostFixture {
   /** The last day with data is this many times a usual day. */
   spike?: number;
   azureBudget?: { name: string; amount: number };
+  /** Azure cannot forecast yet: too little cost history (its 424). */
+  forecastNote?: 'not_enough_data';
   /** Name, share of the month, growth. */
   services: [string, number, number][];
   resourceGroups: [string, number, number][];
@@ -397,7 +399,7 @@ function prodPosture(): Pick<Fixture, 'posture' | 'findings' | 'changes'> {
       status: 'ok',
       score: 31.5,
       max: 58,
-      plans: { CloudPosture: 'Free', VirtualMachines: 'Standard', Containers: 'Standard', StorageAccounts: 'Free', KeyVaults: 'Free', OpenSourceRelationalDatabases: 'Free', Arm: 'Free' },
+      plans: { CloudPosture: 'Free', VirtualMachines: 'Standard', Containers: 'Standard', StorageAccounts: 'Free', KeyVaults: 'Free', OpenSourceRelationalDatabases: 'Free', Arm: 'Free', ContainerRegistry: 'Free' },
       changes_at: at(7 * MIN),
       changes_status: 'ok',
     },
@@ -597,6 +599,7 @@ interface State {
   connected: boolean;
   tenant_id: string;
   tenant_domain: string;
+  tenant_name: string;
   kind: CloudIdentityKind;
   client_id: string;
   object_id: string;
@@ -614,6 +617,7 @@ function fresh(): State {
     connected: true,
     tenant_id: TENANT_ID,
     tenant_domain: 'contoso.onmicrosoft.com',
+    tenant_name: 'Contoso',
     kind: 'managed_identity',
     client_id: '6c1e2d3f-4a5b-4c6d-8e7f-0a1b2c3d9a02',
     object_id: 'b7e3c1d2-9f8a-4e6b-a5c4-d3e2f1a0b9c8',
@@ -637,6 +641,7 @@ function disconnect(s: State) {
   s.connected = false;
   s.tenant_id = '';
   s.tenant_domain = '';
+  s.tenant_name = '';
   s.client_id = '';
   s.object_id = '';
   s.thumbprint = undefined;
@@ -674,6 +679,16 @@ export function changesReadPartly(id: string, error: string) {
 export function noCostYet(id: string) {
   const f = state.fixtures.find((x) => x.sub.subscription_id === id);
   if (f) Object.assign(f, noCost(''));
+}
+/** Azure's /tenants answer without a default domain, with this display name or none (tests). */
+export function tenantWithoutDomain(name: string) {
+  state.tenant_domain = '';
+  state.tenant_name = name;
+}
+/** A subscription Azure cannot forecast yet: too little cost history (tests). */
+export function noForecastYet(id: string) {
+  const f = state.fixtures.find((x) => x.sub.subscription_id === id);
+  if (f) f.cost.forecastNote = 'not_enough_data';
 }
 /** A subscription whose last cost read failed; its earlier data stays (tests). */
 export function costReadFails(id: string, error: string) {
@@ -733,7 +748,8 @@ function connectionView(): CloudConnection {
   return {
     connected: true,
     tenant_id: state.tenant_id,
-    tenant_domain: state.tenant_domain,
+    tenant_domain: state.tenant_domain || undefined,
+    tenant_name: state.tenant_name || undefined,
     identity: {
       kind: state.kind,
       client_id: state.client_id,
@@ -894,6 +910,7 @@ export const cloudRoutes: [string, string, Handler][] = [
       state.connected = true;
       state.tenant_id = b.tenant_id.toLowerCase();
       state.tenant_domain = state.tenant_id === TENANT_ID ? 'contoso.onmicrosoft.com' : '';
+      state.tenant_name = state.tenant_id === TENANT_ID ? 'Contoso' : '';
       state.kind = b.kind;
       state.client_id = b.client_id.toLowerCase();
       state.object_id = 'b7e3c1d2-9f8a-4e6b-a5c4-d3e2f1a0b9c8';
@@ -1191,7 +1208,7 @@ interface Summary {
   days: number;
   mtd: number;
   last: number;
-  forecast: number;
+  forecast?: number;
   byDay: { day: string; actual?: number; forecast?: number; spike?: boolean }[];
   budget?: { source: 'azure' | 'olympos'; name?: string; amount: number };
 }
@@ -1209,7 +1226,7 @@ function summary(f: Fixture, amortized: boolean): Summary | undefined {
       const v = r2(actualOn(c, d, upDay) * k);
       mtd += v;
       byDay.push({ day: isoDay(y, m, d), actual: v, spike: !amortized && !!c.spike && d === upDay ? true : undefined });
-    } else if (!amortized) {
+    } else if (!amortized && !c.forecastNote) {
       const v = r2(c.daily * 1.02);
       rest += v;
       byDay.push({ day: isoDay(y, m, d), forecast: v });
@@ -1219,7 +1236,7 @@ function summary(f: Fixture, amortized: boolean): Summary | undefined {
   }
   mtd = r2(mtd);
   const budget = c.azureBudget ? { source: 'azure' as const, name: c.azureBudget.name, amount: c.azureBudget.amount } : f.budget ? { source: 'olympos' as const, amount: f.budget.amount } : undefined;
-  return { currency: c.currency, month: `${y}-${pad2(m + 1)}`, upTo: isoDay(y, m, upDay), days, mtd, last: r2(mtd / (1 + c.growth)), forecast: r2(mtd + rest), byDay, budget };
+  return { currency: c.currency, month: `${y}-${pad2(m + 1)}`, upTo: isoDay(y, m, upDay), days, mtd, last: r2(mtd / (1 + c.growth)), forecast: c.forecastNote ? undefined : r2(mtd + rest), byDay, budget };
 }
 
 /** A subscription's cost on the overview; undefined before its first cost run. */
@@ -1280,7 +1297,10 @@ function getCost(req: MockReq, id: string): MockRes {
   body.up_to = s.upTo;
   body.mtd = s.mtd;
   body.last_month_same_days = s.last;
-  if (view === 'actual') body.forecast = s.forecast;
+  if (view === 'actual') {
+    body.forecast = s.forecast;
+    body.forecast_note = c.forecastNote;
+  }
   if (s.budget) {
     body.budget = s.budget;
     body.daily_budget_pace = r2(s.budget.amount / s.days);
@@ -1320,7 +1340,7 @@ function putBudget(req: MockReq, id: string): MockRes {
     .toUpperCase();
   const fields: Record<string, string> = {};
   if (amount <= 0 || amount > 1e9) fields.amount = 'More than 0 and at most 1,000,000,000.';
-  if (!/^[A-Z]{3}$/.test(currency)) fields.currency = 'A three-letter currency code.';
+  if (!/^[A-Z]{3}$/.test(currency) || currency === 'XXX') fields.currency = 'A three-letter currency code.';
   else if (f.cost.currency && currency !== f.cost.currency) fields.currency = `The subscription's cost is in ${f.cost.currency}.`;
   if (Object.keys(fields).length) return invalid('Invalid budget.', fields);
   f.budget = { amount: r2(amount), currency };

@@ -98,8 +98,12 @@ CLOUDS_OBJECT_ID=$(az ad sp list --display-name olympos-clouds --query "[0].id" 
 ## Assign the roles
 
 Clouds needs **Reader** on each subscription it shows: the inventory, the Olympos rules, Azure Policy, Advisor
-and the risky changes need nothing more. **Security Reader** adds Defender for Cloud (its recommendations,
-secure score and plans), and **Cost Management Reader** adds cost. Assign them on each subscription,
+and the risky changes need nothing more. Assign **Security Reader** (for Defender for Cloud: its
+recommendations, secure score and plans) and **Cost Management Reader** (for cost, the forecast and budgets)
+too. Reader often reads those as well: in the v0.10.0-rc.1 lab test, a Reader-only identity read Defender's
+plans and Resource Graph tables, Policy, Advisor, the Activity Log and Cost Management queries. But some tenants
+and offers allow these reads only with the dedicated roles. Olympos switches a part off for a subscription only
+when Azure refuses its reads (*403*), and then names the role to assign. Assign the roles on each subscription,
 or once on a management group that holds the subscriptions. Assign nothing else: Olympos warns when the
 identity can write ([the self-check](#the-write-access-self-check)).
 
@@ -138,13 +142,22 @@ In *Settings › Clouds* (admins with scope `all`), enter:
   `/var/run/secrets/azure/tokens/azure-identity-token`, is where the AKS webhook puts it. The file must be under
   `/var/run/secrets/`.
 
-**Save** runs the connection check at once. The check gets a token, reads the tenant's domain, lists every
+**Save** runs the connection check at once. The check gets a token, reads the tenant's name, lists every
 subscription the identity can read, and reads the identity's own role assignments on each subscription.
+*Settings › Clouds* names the tenant by its default domain, else by its display name, else by its ID: Azure's
+answer to a service principal may carry neither the domain nor the name, and Olympos does not ask Microsoft
+Graph for them.
 It runs again every 24 hours and whenever you click **Check again**. The inventory starts within a minute.
+
+**Switching to another identity deletes the Clouds data.** Saving another tenant ID, identity type or client ID
+deletes everything the old identity read: the subscriptions, their resources and runs, the findings with their
+acceptances, the risky changes and the cost. The new identity starts from scratch, and its first runs are a new
+baseline. *Settings › Clouds* asks before it saves. Replacing the certificate of the same identity keeps the data.
 
 ## The overview
 
-**Clouds** appears in the navigation once Azure is connected. The overview lists the subscriptions you may
+**Clouds** appears in the navigation once Azure is connected. Admins with scope `all` see it before, too: until
+Azure is connected, the page says so and links to *Settings › Clouds*. The overview lists the subscriptions you may
 read, with their environment, the AKS clusters in and not in Olympos, the number of resources, the roles the
 identity holds, and when the inventory last ran. Badges point at what needs attention:
 
@@ -199,8 +212,8 @@ sources and keeps one **finding** per resource and rule:
 - **Olympos** rules, below, run on what Resource Graph returns. Each query asks for a short list of
   properties per resource type and nothing else.
 - **Defender** for Cloud's unhealthy recommendations, with Defender's severity, and its secure score and plans.
-  Security Reader is the role for them. When Azure refuses one of these reads, the Defender parts are switched
-  off and say which role to assign.
+  Assign Security Reader for them; Reader alone may be enough. When Azure refuses one of these reads (*403*),
+  the Defender parts are switched off and say which role to assign.
 - **Policy**: Azure Policy's non-compliant resources. A policy has no severity, so these are *medium*.
 - **Advisor**'s security recommendations, with Advisor's impact as the severity.
 
@@ -305,10 +318,22 @@ changes.
 
 Every 6 hours (`clouds.costInterval`), Olympos reads each monitored subscription's cost from Cost Management:
 the daily cost by service and resource group, actual and amortized, the month's cost by resource, the forecast
-of the rest of the month, and the subscription's Azure budgets. The first read goes back six months. Cost data
-lags Azure by 8 to 24 hours, so Olympos reads up to yesterday and the screens say up to which day; today is
-never shown as actual. The month before is read again until the 5th, for Azure's late corrections. The daily
-cost is kept 25 months.
+of the rest of the month, and the subscription's Azure budgets. Cost data lags Azure by 8 to 24 hours, so
+Olympos reads up to yesterday and the screens say up to which day; today is never shown as actual. The month
+before is read again until the 5th, for Azure's late corrections. The daily cost is kept 25 months.
+
+**The first six months.** A new subscription's history is read back six months, the current month first, then
+one month at a time, newest first. Cost Management limits how often it may be asked, and answers *429* with
+how long to wait; Olympos waits that long (up to 90 seconds a time). When a run cannot finish the six months,
+for example because Azure keeps throttling, it keeps the months it read, the Cost tab says how far back the
+history goes, and the next run, 15 minutes later, continues from there. Cost alerts start once the six months
+are in.
+
+**When a part cannot be read.** Only the current month's daily cost decides whether a cost read fails. When
+the cost by resource, the forecast or the budgets cannot be read, the rest is stored, they keep what the last
+read found, and the Cost tab says what is missing. A new subscription, or one with only a few days of cost,
+has no forecast yet: Azure needs more cost history to forecast it (it answers *424*), and the Cost tab says
+*No forecast yet*. This is not an error, and the forecast appears once Azure has enough data.
 
 The **Cost** tab shows:
 
@@ -324,14 +349,16 @@ The **Cost** tab shows:
 
 **Budget:** the subscription's Azure budget (a monthly cost budget on the subscription; with several, the
 smallest), else an **Olympos budget**: an `operator` on the subscription sets a monthly amount in the
-subscription's cost currency on the Cost tab. An Azure budget, when there is one, wins.
+subscription's cost currency on the Cost tab (before the first cost read, any three-letter ISO 4217 code but
+`XXX`). An Azure budget, when there is one, wins.
 
-Without Cost Management Reader the Cost tab says so, and the other tabs work.
+When Azure refuses the cost reads (*403*), the Cost tab says to assign Cost Management Reader, and the other
+tabs work. Without that role, but with Reader, Azure may still allow them, and then the tab fills as usual.
 
 ## Cost alerts
 
 An `operator` on the subscription sets its cost alert rules on the Cost tab. Each is checked after every cost
-read, not on a subscription's first one, and sends at most one event a day:
+read once the first six months are in (not before), and sends at most one event a day:
 
 | Rule | Sends | Default |
 |---|---|---|

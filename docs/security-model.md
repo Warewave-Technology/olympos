@@ -1434,7 +1434,7 @@ anything else.
 Every call to Azure goes through one client, `internal/clouds/azure/arm`: an azcore pipeline whose
 transport checks each request against the list below **before** it is sent, and refuses anything else with
 an error that names the call. The transport is an `http.Transport` used as a round tripper, so a redirect
-is never followed (azcore's own retries go through the same check). No other file in `internal/clouds`
+is never followed (the client's retries go through the same check). No other file in `internal/clouds`
 builds an `http.Client`, an `http.Transport` or a dialer, and none uses `http.DefaultClient` or
 `http.Get`; a source check fails the build otherwise (`TestNoOtherHTTPClient`).
 
@@ -1455,7 +1455,7 @@ The check, in order:
 
 | Method | Path | `api-version` | Other query | Since | What it reads |
 |---|---|---|---|---|---|
-| `GET` | `/tenants` | `2022-12-01` | `$skiptoken` | C1 | The tenant's default domain, shown in *Settings › Clouds* |
+| `GET` | `/tenants` | `2022-12-01` | `$skiptoken` | C1 | The tenant's default domain and display name, when Azure returns them (its answer to a service principal may have neither), to name the tenant in *Settings › Clouds* |
 | `GET` | `/subscriptions` | `2022-12-01` | `$skiptoken` | C1 | The subscriptions the identity can read, their state and tags |
 | `GET` | `/subscriptions/{guid}/providers/Microsoft.Authorization/roleAssignments` | `2022-04-01` | `$filter` = `assignedTo('{guid}')` with the identity's own object ID; `$skiptoken` | C1 | The identity's own role assignments at, above and below the subscription |
 | `GET` | `[/subscriptions/{guid} \| /providers/Microsoft.Management/managementGroups/{name}]/providers/Microsoft.Authorization/roleDefinitions/{guid}` | `2022-04-01` | — | C1 | The definition of a role assigned to the identity |
@@ -1501,9 +1501,15 @@ API versions return credentials on `GET` (AKS `accessProfiles`), and `Microsoft.
 `Microsoft.Automation`'s variables hold values. The identity's roles should prevent these reads, but the
 contract must not depend on the roles: Olympos asks only what it shows.
 
-**Limits:** each call has 60 s; a body over 16 MiB fails and is never used in part; `429` and `503` are
-retried after `Retry-After`, at most 3 times and at most 60 s each, and Resource Graph's
-`x-ms-user-quota-remaining: 0` waits for `x-ms-user-quota-resets-after`. A subscription's inventory run
+**Limits:** each try of a call has 60 s; a body over 16 MiB fails and is never used in part. A `408`, `429`,
+`500`, `502`, `503` or `504` answer, or a transport error, is tried again at most 3 times, in one place (the
+client's loop; azcore's retry policy is off), after the longest wait the answer asks for: `Retry-After`,
+`retry-after-ms`, `x-ms-retry-after-ms` or any `x-ms-ratelimit-…-retry-after`. Cost Management throttles with
+`x-ms-ratelimit-microsoft.costmanagement-clienttype-retry-after` and `…-entity-retry-after` only, in seconds
+(10 to 53 in the v0.10.0-rc.1 lab test). A wait over 90 s, or past the run's deadline, is not started: the
+call fails at once, and the run keeps what it stored and continues next time (the cost backfill resumes from
+the oldest month it stored). Resource Graph's `x-ms-user-quota-remaining: 0` waits for
+`x-ms-user-quota-resets-after`. A subscription's inventory run
 reads at most `clouds.maxResources` resources (50,000 by default, up to 200,000) and has 10 minutes; at most
 4 subscriptions are read at once. Each Resource Graph page (1,000 rows) is decoded into a positive list of
 fields and written before the next is read, so memory is bounded by a page, not by the subscription. A
@@ -1542,7 +1548,7 @@ needs to be, not that Olympos used it.
 
 | Stored | Where | Shown to |
 |---|---|---|
-| Tenant ID and default domain, identity kind, client ID, object ID, token file path, certificate thumbprint and expiry | `cloud_connections` | Admins (*Settings › Clouds*) |
+| Tenant ID, default domain and display name, identity kind, client ID, object ID, token file path, certificate thumbprint and expiry | `cloud_connections` | Admins (*Settings › Clouds*) |
 | The certificate PEM | `cloud_connections`, sealed with the envelope | Never shown; opened in memory to build the credential |
 | Subscription ID, name, state, tags, monitored flag, roles held, write-capable roles found, last runs | `cloud_subscriptions` | Readers of the subscription; the roles and write-capable roles to admins |
 | Resources: ID, type, name, resource group, location, kind, SKU name, tags; for AKS the positive list of SPEC §22.5 | `cloud_resources`, 90 days after deletion | Readers of the subscription |

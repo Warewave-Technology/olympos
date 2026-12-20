@@ -25,17 +25,20 @@ type Tenant struct {
 	DisplayName   string `json:"displayName"`
 }
 
-// TenantDomain returns the default domain of tenantID, or "".
-func (r *Reader) TenantDomain(ctx context.Context, tenantID string) (string, error) {
-	domain := ""
+// Tenant returns tenantID's entry of GET /tenants: its default domain and
+// display name, each "" when Azure's answer has none (an answer to a
+// service principal may carry neither), or a zero Tenant when it is not
+// listed.
+func (r *Reader) Tenant(ctx context.Context, tenantID string) (Tenant, error) {
+	var out Tenant
 	err := r.C.GetPages(ctx, "/tenants", q(arm.APIVersionResources), func(raw json.RawMessage) error {
 		var t Tenant
 		if json.Unmarshal(raw, &t) == nil && strings.EqualFold(t.TenantID, tenantID) {
-			domain = t.DefaultDomain
+			out = Tenant{TenantID: t.TenantID, DefaultDomain: bound(t.DefaultDomain, 253), DisplayName: bound(t.DisplayName, 256)}
 		}
 		return nil
 	})
-	return domain, err
+	return out, err
 }
 
 // Subscription is one entry of GET /subscriptions.
