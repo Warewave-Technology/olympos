@@ -1,0 +1,101 @@
+# Prometheus
+# Checked against Prometheus v3.17.0 of kube-prometheus-stack 96.8.2 (its own prometheus_* metrics and up);
+# recorded answers in internal/dashboards/testdata/kps-96.
+id: prometheus
+version: 1
+title: Prometheus
+group: kubernetes
+description: Scrape failures, targets down, TSDB size, rule evaluation
+sources: Prometheus's own metrics
+requires:
+  - any: [prometheus_tsdb_head_series]
+panels:
+  - id: targets-up
+    type: stat
+    title: Targets up
+    span: 3
+    unit: count
+    queries:
+      - expr: count(up == 1)
+      - expr: count(up)
+        legend: targets
+    expects: [up]
+  - id: targets-down
+    type: stat
+    title: Targets down
+    span: 3
+    unit: count
+    thresholds: [{value: 1, state: warn}]
+    queries:
+      - expr: count(up == 0) or vector(0)
+    expects: [up]
+  - id: head-series
+    type: stat
+    title: Head series
+    span: 3
+    unit: count
+    sparkline: true
+    queries:
+      - expr: sum(prometheus_tsdb_head_series)
+    expects: [prometheus_tsdb_head_series]
+  - id: storage
+    type: stat
+    title: Storage
+    subtitle: blocks on disk
+    span: 3
+    unit: bytes
+    queries:
+      - expr: sum(prometheus_tsdb_storage_blocks_bytes)
+    expects: [prometheus_tsdb_storage_blocks_bytes]
+  - id: down-by-job
+    type: table
+    title: Targets down by job
+    span: 6
+    rowLabels: [job]
+    columns:
+      - {label: Down, query: 0, unit: count}
+      - {label: Of, query: 1, unit: count}
+    sort: desc
+    limit: 30
+    queries:
+      - expr: count by (job) (up == 0)
+      - expr: count by (job) (up)
+    expects: [up]
+  - id: scrape-failures
+    type: timeseries
+    title: Scrape failures
+    subtitle: per second, by kind
+    span: 6
+    unit: ops
+    queries:
+      - expr: sum(rate(prometheus_target_scrapes_exceeded_sample_limit_total[5m]))
+        legend: sample limit
+      - expr: sum(rate(prometheus_target_scrapes_sample_out_of_order_total[5m]))
+        legend: out of order
+      - expr: sum(rate(prometheus_target_scrapes_sample_duplicate_timestamp_total[5m]))
+        legend: duplicate timestamp
+      - expr: sum(rate(prometheus_target_scrape_pool_exceeded_target_limit_total[5m]))
+        legend: target limit
+    expects: [prometheus_target_scrapes_exceeded_sample_limit_total]
+  - id: rule-failures
+    type: timeseries
+    title: Rule evaluation failures
+    span: 6
+    unit: ops
+    queries:
+      - expr: sum by (rule_group) (rate(prometheus_rule_evaluation_failures_total[5m])) > 0
+        legend: "{{rule_group}}"
+      - expr: sum(rate(prometheus_rule_evaluation_failures_total[5m]))
+        legend: all groups
+    expects: [prometheus_rule_evaluation_failures_total]
+  - id: series
+    type: timeseries
+    title: Head series and chunks
+    span: 6
+    unit: count
+    queries:
+      - expr: sum(prometheus_tsdb_head_series)
+        legend: series
+      - expr: sum(prometheus_tsdb_head_chunks)
+        legend: chunks
+    expects: [prometheus_tsdb_head_series]

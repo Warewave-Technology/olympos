@@ -165,6 +165,9 @@ const (
 	LockCloudsChanges int64 = 0x4f4c59f4
 	// LockCloudsCost: the cost collector of Clouds (SPEC §22.6).
 	LockCloudsCost int64 = 0x4f4c59f5
+	// LockMetricsDataIn: the daily check of which metrics each cluster's
+	// Prometheus has, per dashboard (SPEC §23.5).
+	LockMetricsDataIn int64 = 0x4f4c5a00
 )
 
 // AllLocks lists every key (for the uniqueness test, which also checks that
@@ -173,7 +176,7 @@ var AllLocks = []int64{LockBackupScheduler, LockAuditScheduler, LockMaintenance,
 	LockSyntheticScheduler, LockSyntheticAlerts, LockSyntheticMaintenance, LockRuntimeMaintenance, LockLocalUsers, LockReportsRollup,
 	LockReportsScheduler, LockRunnerAlerts, LockRunnerRecords, LockRestoreTests, LockQueuesCollector, LockQueuesMaintenance,
 	LockQueuesPartitions, LockCloudsInventory, LockCloudsCheck, LockCloudsMaintenance,
-	LockCloudsPosture, LockCloudsChanges, LockCloudsCost}
+	LockCloudsPosture, LockCloudsChanges, LockCloudsCost, LockMetricsDataIn}
 
 // RunLeader runs tick every interval while holding the advisory lock. Only
 // one replica holds it at a time; others retry each interval.

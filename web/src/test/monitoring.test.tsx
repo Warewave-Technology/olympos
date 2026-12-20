@@ -24,7 +24,7 @@ const detailOf = (scenario: string) => `/monitoring?scenario=${syn.scenarios.fin
 
 describe('Monitoring › Synthetic overview', () => {
   it('sits after Security in the sidebar and has a tab bar from MONITORING_TABS', async () => {
-    await renderApp('/monitoring');
+    await renderApp('/monitoring?tab=synthetic');
     const nav = await screen.findByRole('navigation', { name: 'Main' }, T);
     const labels = within(nav)
       .getAllByRole('link')
@@ -37,7 +37,7 @@ describe('Monitoring › Synthetic overview', () => {
 
   it('shows every cell state as text and a symbol, the KPIs, and filters with the pills', async () => {
     const user = userEvent.setup();
-    await renderApp('/monitoring');
+    await renderApp('/monitoring?tab=synthetic');
     const matrix = await screen.findByRole('table', { name: 'Scenarios by cluster' }, T);
     const cell = (label: string) => within(matrix).getAllByLabelText(label)[0];
     // text (the label and the tooltip) and a symbol, never colour only
@@ -81,7 +81,7 @@ describe('Monitoring › Synthetic overview', () => {
   });
 
   it('marks a scenario whose credential is unavailable from the first failure: a warning badge, cells that open nothing (#69)', async () => {
-    await renderApp('/monitoring');
+    await renderApp('/monitoring?tab=synthetic');
     const matrix = await screen.findByRole('table', { name: 'Scenarios by cluster' }, T);
     const row = (await within(matrix).findByRole('link', { name: 'Orders API' }, T)).closest('tr')!;
     expect(within(row).getByText('Credential unavailable', { selector: '.badge' })).toHaveClass('warn');
@@ -97,7 +97,7 @@ describe('Monitoring › Synthetic overview', () => {
   });
 
   it('marks a scenario with a credential that cannot be resolved: a name badge, credential error cells, no status of its own', async () => {
-    await renderApp('/monitoring');
+    await renderApp('/monitoring?tab=synthetic');
     const matrix = await screen.findByRole('table', { name: 'Scenarios by cluster' }, T);
     const row = (await within(matrix).findByRole('link', { name: 'Search API latency' }, T)).closest('tr')!;
     // the scenario status is whatever the API says; the cells and a small badge on the name carry the cause
@@ -117,7 +117,7 @@ describe('Monitoring › Synthetic overview', () => {
 
   it('opens the last run of a cell', async () => {
     const user = userEvent.setup();
-    await renderApp('/monitoring');
+    await renderApp('/monitoring?tab=synthetic');
     const matrix = await screen.findByRole('table', { name: 'Scenarios by cluster' }, T);
     await user.click(within(matrix).getAllByRole('button', { name: 'oke-fra-erp failing' })[0]);
     const dlg = await screen.findByRole('dialog', { name: 'Failed at step 3 · latency' }, T);

@@ -2653,6 +2653,77 @@ paths:
         "403": {description: Not an admin with scope all}
         "404": {description: Unknown cluster}
         "422": {description: Unknown instance, or one with TLS, content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
+
+  /metrics/overview:
+    get:
+      tags: [metrics]
+      summary: >-
+        Metrics home (M2, SPEC §23.5): the built-in dashboards with the clusters where their metrics were found
+        (the daily check), and the Prometheus per cluster (instance, version, retention, targets up, health, alerts).
+        Read, scoped; clusters outside the scope are left out.
+      parameters:
+        - {name: cluster, in: query, schema: {type: string, format: uuid}, description: One cluster instead of all in scope}
+      responses:
+        "200": {description: Overview, content: {application/json: {schema: {$ref: "#/components/schemas/MetricsOverview"}}}}
+  /metrics/alerts:
+    get:
+      tags: [metrics]
+      summary: >-
+        Alerts firing in each cluster's Prometheus (`/api/v1/alerts`), read-only (M2). Read, scoped. A cluster whose
+        Prometheus did not answer is listed in `unavailable` with its reason; the others are returned.
+      parameters:
+        - {name: cluster, in: query, schema: {type: string, format: uuid}}
+      responses:
+        "200": {description: Firing alerts, content: {application/json: {schema: {$ref: "#/components/schemas/MetricsAlertList"}}}}
+  /metrics/dashboards:
+    get:
+      tags: [metrics]
+      summary: The built-in dashboards (M2), without their panels. Read (viewer and up on some scope).
+      responses:
+        "200": {description: Dashboards, content: {application/json: {schema: {$ref: "#/components/schemas/MetricsDashboardSummaryList"}}}}
+  /metrics/dashboards/{dashboardId}:
+    parameters: [{$ref: "#/components/parameters/dashboardId"}]
+    get:
+      tags: [metrics]
+      summary: A built-in dashboard's definition (the YAML's schema, as JSON), with its queries. Read.
+      responses:
+        "200": {description: Definition, content: {application/json: {schema: {$ref: "#/components/schemas/MetricsDashboard"}}}}
+        "404": {description: Unknown dashboard}
+  /metrics/dashboards/{dashboardId}/variables/{name}:
+    parameters: [{$ref: "#/components/parameters/dashboardId"}, {name: name, in: path, required: true, schema: {type: string, pattern: "^[a-z][a-z0-9_]{0,31}$"}}]
+    get:
+      tags: [metrics]
+      summary: >-
+        A variable's values on a cluster, from its `label_values` query (cached 15 s). The values of the variables it
+        depends on come as `var-<name>`. Read on the cluster.
+      parameters:
+        - {name: cluster, in: query, required: true, schema: {type: string, format: uuid}}
+        - {name: var-*, in: query, schema: {type: string, maxLength: 1024}, description: "Other variables' values, one parameter each (var-namespace=payments)"}
+      responses:
+        "200": {description: Values, content: {application/json: {schema: {type: object, properties: {values: {type: array, items: {type: string}}}}}}}
+        "404": {description: Unknown dashboard or variable, or a cluster outside the caller's scope}
+        "422": {description: Refused by the guard, content: {application/json: {schema: {$ref: "#/components/schemas/MetricsRefusal"}}}}
+        "503": {description: "The cluster has no usable Prometheus, or it is busy or not answering; try again after Retry-After", headers: {Retry-After: {schema: {type: integer}}}}
+  /metrics/dashboards/{dashboardId}/panels/{panelId}:
+    parameters: [{$ref: "#/components/parameters/dashboardId"}, {$ref: "#/components/parameters/panelId"}]
+    get:
+      tags: [metrics]
+      summary: >-
+        One panel's data (M2). The server builds the PromQL from the definition and the variables, escaped and only
+        inside quoted matchers; the caller never sends PromQL. Dashboards: range at most 7 days, the step raised so that
+        a series has at most 1,100 points, at most 500 series and 16 MiB. A `layout: tv` dashboard (the war room) takes
+        no `cluster` and fans out to every cluster in scope; a late cluster is reported per cluster. Read on the cluster.
+      parameters:
+        - {name: cluster, in: query, schema: {type: string, format: uuid}, description: "Required unless the dashboard's layout is tv"}
+        - {name: from, in: query, schema: {type: string}, description: "RFC 3339, or relative (now-6h); default now-6h"}
+        - {name: to, in: query, schema: {type: string}, description: "RFC 3339, or now (default)"}
+        - {name: var-*, in: query, schema: {type: string, maxLength: 1024}, description: Variables' values, one parameter each}
+      responses:
+        "200": {description: Panel data, content: {application/json: {schema: {$ref: "#/components/schemas/PanelData"}}}}
+        "404": {description: Unknown dashboard or panel, or a cluster outside the caller's scope}
+        "422": {description: Refused by the guard (its limit, maximum and value), content: {application/json: {schema: {$ref: "#/components/schemas/MetricsRefusal"}}}}
+        "503": {description: "No usable Prometheus, busy (no slot within 2 s) or not answering (30 s after three timeouts in a minute); try again after Retry-After", headers: {Retry-After: {schema: {type: integer}}}}
+        "504": {description: Prometheus did not answer within the query's timeout}
   /clouds/status:
     get:
       tags: [clouds]
@@ -2930,28 +3001,7 @@ paths:
 # Planned operations (SPEC §23, Metrics, v0.11): each moves into `paths` when its route lands
 # (TestOpenAPIListsEveryRoute fails on an operation in `paths` with no route).
 x-planned-paths:
-  # M2 dashboards and Metrics home; M4 Explore; M5 the war room's Firing now; M6 displays.
-  /metrics/overview:
-    get:
-      tags: [metrics]
-      summary: >-
-        Metrics home (M2, SPEC §23.5): the built-in dashboards with the clusters where their metrics were found
-        (the daily check), and the Prometheus per cluster (instance, version, retention, targets up, health, alerts).
-        Read, scoped; clusters outside the scope are left out.
-      parameters:
-        - {name: cluster, in: query, schema: {type: string, format: uuid}, description: One cluster instead of all in scope}
-      responses:
-        "200": {description: Overview, content: {application/json: {schema: {$ref: "#/components/schemas/MetricsOverview"}}}}
-  /metrics/alerts:
-    get:
-      tags: [metrics]
-      summary: >-
-        Alerts firing in each cluster's Prometheus (`/api/v1/alerts`), read-only (M2). Read, scoped. A cluster whose
-        Prometheus did not answer is listed in `unavailable` with its reason; the others are returned.
-      parameters:
-        - {name: cluster, in: query, schema: {type: string, format: uuid}}
-      responses:
-        "200": {description: Firing alerts, content: {application/json: {schema: {$ref: "#/components/schemas/MetricsAlertList"}}}}
+  # M4 Explore; M5 the war room's Firing now; M6 displays.
   /metrics/firing:
     get:
       tags: [metrics]
@@ -2960,55 +3010,6 @@ x-planned-paths:
         (Queues, Backups, Synthetic, Runtime; Clouds when it ships), each source filtered by the caller's scope.
       responses:
         "200": {description: Firing now, content: {application/json: {schema: {$ref: "#/components/schemas/FiringList"}}}}
-  /metrics/dashboards:
-    get:
-      tags: [metrics]
-      summary: The built-in dashboards (M2), without their panels. Read (viewer and up on some scope).
-      responses:
-        "200": {description: Dashboards, content: {application/json: {schema: {$ref: "#/components/schemas/MetricsDashboardSummaryList"}}}}
-  /metrics/dashboards/{dashboardId}:
-    parameters: [{$ref: "#/components/parameters/dashboardId"}]
-    get:
-      tags: [metrics]
-      summary: A built-in dashboard's definition (the YAML's schema, as JSON), with its queries. Read.
-      responses:
-        "200": {description: Definition, content: {application/json: {schema: {$ref: "#/components/schemas/MetricsDashboard"}}}}
-        "404": {description: Unknown dashboard}
-  /metrics/dashboards/{dashboardId}/variables/{name}:
-    parameters: [{$ref: "#/components/parameters/dashboardId"}, {name: name, in: path, required: true, schema: {type: string, pattern: "^[a-z][a-z0-9_]{0,31}$"}}]
-    get:
-      tags: [metrics]
-      summary: >-
-        A variable's values on a cluster, from its `label_values` query (cached 15 s). The values of the variables it
-        depends on come as `var-<name>`. Read on the cluster.
-      parameters:
-        - {name: cluster, in: query, required: true, schema: {type: string, format: uuid}}
-        - {name: var-*, in: query, schema: {type: string, maxLength: 1024}, description: "Other variables' values, one parameter each (var-namespace=payments)"}
-      responses:
-        "200": {description: Values, content: {application/json: {schema: {type: object, properties: {values: {type: array, items: {type: string}}}}}}}
-        "404": {description: Unknown dashboard or variable, or a cluster outside the caller's scope}
-        "422": {description: Refused by the guard, content: {application/json: {schema: {$ref: "#/components/schemas/MetricsRefusal"}}}}
-        "503": {description: "The cluster has no usable Prometheus, or it is busy or not answering; try again after Retry-After", headers: {Retry-After: {schema: {type: integer}}}}
-  /metrics/dashboards/{dashboardId}/panels/{panelId}:
-    parameters: [{$ref: "#/components/parameters/dashboardId"}, {$ref: "#/components/parameters/panelId"}]
-    get:
-      tags: [metrics]
-      summary: >-
-        One panel's data (M2). The server builds the PromQL from the definition and the variables, escaped and only
-        inside quoted matchers; the caller never sends PromQL. Dashboards: range at most 7 days, the step raised so that
-        a series has at most 1,100 points, at most 500 series and 16 MiB. A `layout: tv` dashboard (the war room) takes
-        no `cluster` and fans out to every cluster in scope; a late cluster is reported per cluster. Read on the cluster.
-      parameters:
-        - {name: cluster, in: query, schema: {type: string, format: uuid}, description: "Required unless the dashboard's layout is tv"}
-        - {name: from, in: query, schema: {type: string}, description: "RFC 3339, or relative (now-6h); default now-6h"}
-        - {name: to, in: query, schema: {type: string}, description: "RFC 3339, or now (default)"}
-        - {name: var-*, in: query, schema: {type: string, maxLength: 1024}, description: Variables' values, one parameter each}
-      responses:
-        "200": {description: Panel data, content: {application/json: {schema: {$ref: "#/components/schemas/PanelData"}}}}
-        "404": {description: Unknown dashboard or panel, or a cluster outside the caller's scope}
-        "422": {description: Refused by the guard (its limit, maximum and value), content: {application/json: {schema: {$ref: "#/components/schemas/MetricsRefusal"}}}}
-        "503": {description: "No usable Prometheus, busy (no slot within 2 s) or not answering (30 s after three timeouts in a minute); try again after Retry-After", headers: {Retry-After: {schema: {type: integer}}}}
-        "504": {description: Prometheus did not answer within the query's timeout}
   /metrics/explore/query:
     post:
       tags: [metrics]
@@ -6174,6 +6175,7 @@ components:
             variables:
               type: array
               items: {type: object, properties: {name: {type: string}, label: {type: string}, query: {type: string, description: "label_values(<selector>, <label>)"}, all: {type: boolean}, multi: {type: boolean}}}
+            sources: {type: string}
             panels:
               type: array
               items:
@@ -6184,20 +6186,32 @@ components:
                   title: {type: string}
                   subtitle: {type: string}
                   span: {type: integer, minimum: 1, maximum: 12}
+                  rows: {type: integer}
                   unit: {type: string}
-                  thresholds: {type: array, items: {type: object, properties: {value: {type: number}, state: {type: string, enum: [warn, crit]}}}}
-                  queries: {type: array, items: {type: object, properties: {expr: {type: string}, legend: {type: string}, instant: {type: boolean}}}}
-                  expects: {type: array, items: {type: string}}
+                  max: {type: number}
+                  thresholds: {type: [array, "null"], items: {type: object, properties: {value: {type: number}, state: {type: string, enum: [warn, crit]}}}}
+                  queries: {type: [array, "null"], items: {type: object, properties: {expr: {type: string}, legend: {type: string}}}}
+                  sparkline: {type: boolean}
+                  stack: {type: boolean}
+                  area: {type: boolean}
+                  row_labels: {type: [array, "null"], items: {type: string}}
+                  columns: {type: [array, "null"], items: {type: object, properties: {label: {type: string}, query: {type: integer}, unit: {type: string}}}}
+                  sort: {type: string}
+                  limit: {type: integer}
+                  expects: {type: [array, "null"], items: {type: string}}
                   hint: {type: string}
-                  links: {type: array, items: {type: object, properties: {title: {type: string}, to: {type: string}}}}
+                  text: {type: string}
+                  links: {type: [array, "null"], items: {type: object, properties: {title: {type: string}, to: {type: string}}}}
+                  row_link: {type: object, properties: {title: {type: string}, to: {type: string}}}
     PanelData:
       type: object
+      description: One panel's answer. A refusal is 422 (MetricsRefusal), a cluster that cannot be read 503.
       properties:
-        status: {type: string, enum: [ok, no_data, refused, unavailable]}
-        step_seconds: {type: integer}
+        status: {type: string, enum: [ok, no_data], description: "no_data: no series; expects and hint say what was expected (shown in the normal panel style)"}
+        step_seconds: {type: integer, description: "Range panels: the step the guard settled on"}
         from: {type: string, format: date-time}
         to: {type: string, format: date-time}
-        cached: {type: boolean}
+        cached: {type: boolean, description: Every query of the panel came from the cache or an identical query in flight}
         series:
           type: array
           items:
@@ -6206,14 +6220,14 @@ components:
               query: {type: integer, description: Index of the panel's query}
               labels: {type: object, additionalProperties: {type: string}}
               legend: {type: string}
-              values: {type: array, items: {type: array, prefixItems: [{type: number, description: Unix seconds}, {type: [number, "null"]}]}}
-        expects: {type: array, items: {type: string}, description: "no_data: the metrics the panel expected"}
-        hint: {type: string}
-        refused: {$ref: "#/components/schemas/MetricsRefusal"}
-        clusters:
+              values: {type: array, items: {type: array, prefixItems: [{type: number, description: Unix seconds}, {type: [number, "null"], description: "null for NaN and ±Inf"}]}}
+        rows:
           type: array
-          description: "layout tv only: each cluster's own status; a late cluster does not hold the others"
-          items: {type: object, properties: {cluster_id: {type: string, format: uuid}, cluster_name: {type: string}, status: {type: string, enum: [ok, no_data, refused, late, unavailable, no_prometheus]}}}
+          description: "Tables: one row per set of row labels, sorted by the first column, cut to the panel's limit"
+          items: {type: object, properties: {labels: {type: object, additionalProperties: {type: string}}, values: {type: array, items: {type: [number, "null"]}}, link: {type: string}}}
+        expects: {type: array, items: {type: string}}
+        hint: {type: string}
+        queries: {type: array, items: {type: string}, description: "The queries as run, variables placed (Copy query)"}
     ExploreQuery:
       type: object
       required: [cluster, query]

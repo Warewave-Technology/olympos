@@ -1,0 +1,407 @@
+{
+ "status": "success",
+ "data": {
+  "alerts": [
+   {
+    "labels": {
+     "alertname": "KubeControllerManagerInstanceUnreachable",
+     "container": "kube-controller-manager",
+     "endpoint": "http-metrics",
+     "instance": "192.168.117.6:10257",
+     "job": "kube-controller-manager",
+     "namespace": "kube-system",
+     "pod": "kube-controller-manager-metrics-goldens-control-plane",
+     "service": "kube-prometheus-stack-kube-controller-manager",
+     "severity": "warning"
+    },
+    "annotations": {
+     "description": "A KubeControllerManager instance has been unreachable for more than 15 minutes.",
+     "runbook_url": "https://runbooks.prometheus-operator.dev/runbooks/kubernetes/kubecontrollermanagerinstanceunreachable",
+     "summary": "KubeControllerManager instance is unreachable."
+    },
+    "state": "firing",
+    "activeAt": "2026-12-19T13:09:41.538841948Z",
+    "value": "0e+00"
+   },
+   {
+    "labels": {
+     "alertname": "etcdMembersDown",
+     "container": "etcd",
+     "job": "kube-etcd",
+     "namespace": "kube-system",
+     "service": "kube-prometheus-stack-kube-etcd",
+     "severity": "warning"
+    },
+    "annotations": {
+     "description": "etcd cluster \"kube-etcd\": members are down (1).",
+     "runbook_url": "https://runbooks.prometheus-operator.dev/runbooks/etcd/etcdmembersdown",
+     "summary": "etcd cluster members are down."
+    },
+    "state": "firing",
+    "activeAt": "2026-12-19T13:09:11.836427675Z",
+    "value": "1e+00"
+   },
+   {
+    "labels": {
+     "alertname": "etcdInsufficientMembers",
+     "container": "etcd",
+     "endpoint": "http-metrics",
+     "job": "kube-etcd",
+     "namespace": "kube-system",
+     "service": "kube-prometheus-stack-kube-etcd",
+     "severity": "critical"
+    },
+    "annotations": {
+     "description": "etcd cluster \"kube-etcd\": insufficient members (0).",
+     "runbook_url": "https://runbooks.prometheus-operator.dev/runbooks/etcd/etcdinsufficientmembers",
+     "summary": "etcd cluster has insufficient number of members."
+    },
+    "state": "firing",
+    "activeAt": "2026-12-19T13:09:11.836427675Z",
+    "value": "0e+00"
+   },
+   {
+    "labels": {
+     "alertname": "KubeProxyInstanceUnreachable",
+     "endpoint": "http-metrics",
+     "instance": "192.168.117.6:10249",
+     "job": "kube-proxy",
+     "namespace": "kube-system",
+     "pod": "kube-proxy-pjl9c",
+     "service": "kube-prometheus-stack-kube-proxy",
+     "severity": "warning"
+    },
+    "annotations": {
+     "description": "A KubeProxy instance has been unreachable for more than 15 minutes.",
+     "runbook_url": "https://runbooks.prometheus-operator.dev/runbooks/kubernetes/kubeproxyinstanceunreachable",
+     "summary": "KubeProxy instance is unreachable."
+    },
+    "state": "firing",
+    "activeAt": "2026-12-19T13:09:28.119363236Z",
+    "value": "0e+00"
+   },
+   {
+    "labels": {
+     "alertname": "NodeMemoryMajorPagesFaults",
+     "container": "node-exporter",
+     "endpoint": "http-metrics",
+     "instance": "192.168.117.6:9100",
+     "job": "node-exporter",
+     "namespace": "monitoring",
+     "pod": "kube-prometheus-stack-prometheus-node-exporter-l2m66",
+     "service": "kube-prometheus-stack-prometheus-node-exporter",
+     "severity": "warning"
+    },
+    "annotations": {
+     "description": "Memory major pages are occurring at very high rate at 192.168.117.6:9100, 500 major page faults per second for the last 15 minutes, is currently at 8376.24.\nPlease check that there is enough memory available at this instance.\n",
+     "runbook_url": "https://runbooks.prometheus-operator.dev/runbooks/node/nodememorymajorpagesfaults",
+     "summary": "Memory major page faults are occurring at very high rate."
+    },
+    "state": "firing",
+    "activeAt": "2026-12-19T13:10:02.426800623Z",
+    "value": "8.376240263997066e+03"
+   },
+   {
+    "labels": {
+     "alertname": "TargetDown",
+     "job": "kube-controller-manager",
+     "namespace": "kube-system",
+     "service": "kube-prometheus-stack-kube-controller-manager",
+     "severity": "warning"
+    },
+    "annotations": {
+     "description": "100% of the kube-controller-manager/kube-prometheus-stack-kube-controller-manager targets in kube-system namespace are down.",
+     "runbook_url": "https://runbooks.prometheus-operator.dev/runbooks/general/targetdown",
+     "summary": "One or more targets are unreachable."
+    },
+    "state": "firing",
+    "activeAt": "2026-12-19T13:09:33.214272826Z",
+    "value": "1e+02"
+   },
+   {
+    "labels": {
+     "alertname": "TargetDown",
+     "job": "kube-scheduler",
+     "namespace": "kube-system",
+     "service": "kube-prometheus-stack-kube-scheduler",
+     "severity": "warning"
+    },
+    "annotations": {
+     "description": "100% of the kube-scheduler/kube-prometheus-stack-kube-scheduler targets in kube-system namespace are down.",
+     "runbook_url": "https://runbooks.prometheus-operator.dev/runbooks/general/targetdown",
+     "summary": "One or more targets are unreachable."
+    },
+    "state": "firing",
+    "activeAt": "2026-12-19T13:09:03.214272826Z",
+    "value": "1e+02"
+   },
+   {
+    "labels": {
+     "alertname": "TargetDown",
+     "job": "kube-etcd",
+     "namespace": "kube-system",
+     "service": "kube-prometheus-stack-kube-etcd",
+     "severity": "warning"
+    },
+    "annotations": {
+     "description": "100% of the kube-etcd/kube-prometheus-stack-kube-etcd targets in kube-system namespace are down.",
+     "runbook_url": "https://runbooks.prometheus-operator.dev/runbooks/general/targetdown",
+     "summary": "One or more targets are unreachable."
+    },
+    "state": "firing",
+    "activeAt": "2026-12-19T13:09:33.214272826Z",
+    "value": "1e+02"
+   },
+   {
+    "labels": {
+     "alertname": "TargetDown",
+     "job": "kube-proxy",
+     "namespace": "kube-system",
+     "service": "kube-prometheus-stack-kube-proxy",
+     "severity": "warning"
+    },
+    "annotations": {
+     "description": "100% of the kube-proxy/kube-prometheus-stack-kube-proxy targets in kube-system namespace are down.",
+     "runbook_url": "https://runbooks.prometheus-operator.dev/runbooks/general/targetdown",
+     "summary": "One or more targets are unreachable."
+    },
+    "state": "firing",
+    "activeAt": "2026-12-19T13:09:33.214272826Z",
+    "value": "1e+02"
+   },
+   {
+    "labels": {
+     "alertname": "Watchdog",
+     "severity": "none"
+    },
+    "annotations": {
+     "description": "This is an alert meant to ensure that the entire alerting pipeline is functional.\nThis alert is always firing, therefore it should always be firing in Alertmanager\nand always fire against a receiver. There are integrations with various notification\nmechanisms that send a notification when this alert is not firing. For example the\n\"DeadMansSnitch\" integration in PagerDuty.\n",
+     "runbook_url": "https://runbooks.prometheus-operator.dev/runbooks/general/watchdog",
+     "summary": "An alert that should always be firing to certify that Alertmanager is working properly."
+    },
+    "state": "firing",
+    "activeAt": "2026-12-19T13:09:03.214272826Z",
+    "value": "1e+00"
+   },
+   {
+    "labels": {
+     "alertname": "InfoInhibitor",
+     "namespace": "search",
+     "severity": "none"
+    },
+    "annotations": {
+     "description": "This is an alert that is used to inhibit info alerts.\nBy themselves, the info-level alerts are sometimes very noisy, but they are relevant when combined with\nother alerts.\nThis alert fires whenever there's a severity=\"info\" alert, and stops firing when another alert with a\nseverity of 'warning' or 'critical' starts firing on the same namespace.\nThis alert should be routed to a null receiver and configured to inhibit alerts with severity=\"info\".\n",
+     "runbook_url": "https://runbooks.prometheus-operator.dev/runbooks/general/infoinhibitor",
+     "summary": "Info-level alert inhibition."
+    },
+    "state": "firing",
+    "activeAt": "2026-12-19T13:10:33.214272826Z",
+    "value": "1e+00"
+   },
+   {
+    "labels": {
+     "alertname": "CPUThrottlingHigh",
+     "container": "indexer",
+     "instance": "192.168.117.6:10250",
+     "namespace": "search",
+     "pod": "indexer-7c8bf57f99-9dwdb",
+     "service": "kube-prometheus-stack-kubelet",
+     "severity": "info"
+    },
+    "annotations": {
+     "description": "100% throttling of CPU in namespace search for container indexer in pod indexer-7c8bf57f99-9dwdb on cluster .",
+     "runbook_url": "https://runbooks.prometheus-operator.dev/runbooks/kubernetes/cputhrottlinghigh",
+     "summary": "Processes experience elevated CPU throttling."
+    },
+    "state": "firing",
+    "activeAt": "2026-12-19T13:10:30.688845995Z",
+    "value": "1e+00"
+   },
+   {
+    "labels": {
+     "alertname": "CPUThrottlingHigh",
+     "container": "indexer",
+     "instance": "192.168.117.6:10250",
+     "namespace": "search",
+     "pod": "indexer-7c8bf57f99-7c955",
+     "service": "kube-prometheus-stack-kubelet",
+     "severity": "info"
+    },
+    "annotations": {
+     "description": "98.5% throttling of CPU in namespace search for container indexer in pod indexer-7c8bf57f99-7c955 on cluster .",
+     "runbook_url": "https://runbooks.prometheus-operator.dev/runbooks/kubernetes/cputhrottlinghigh",
+     "summary": "Processes experience elevated CPU throttling."
+    },
+    "state": "firing",
+    "activeAt": "2026-12-19T13:10:30.688845995Z",
+    "value": "9.850121993726035e-01"
+   },
+   {
+    "labels": {
+     "alertname": "KubeSchedulerInstanceUnreachable",
+     "container": "kube-scheduler",
+     "endpoint": "http-metrics",
+     "instance": "192.168.117.6:10259",
+     "job": "kube-scheduler",
+     "namespace": "kube-system",
+     "pod": "kube-scheduler-metrics-goldens-control-plane",
+     "service": "kube-prometheus-stack-kube-scheduler",
+     "severity": "warning"
+    },
+    "annotations": {
+     "description": "A KubeScheduler instance has been unreachable for more than 15 minutes.",
+     "runbook_url": "https://runbooks.prometheus-operator.dev/runbooks/kubernetes/kubeschedulerinstanceunreachable",
+     "summary": "KubeScheduler instance is unreachable."
+    },
+    "state": "firing",
+    "activeAt": "2026-12-19T13:09:04.37448832Z",
+    "value": "0e+00"
+   },
+   {
+    "labels": {
+     "alertname": "PrometheusNotConnectedToAlertmanagers",
+     "container": "prometheus",
+     "endpoint": "http-web",
+     "instance": "10.244.0.8:9090",
+     "job": "kube-prometheus-stack-prometheus",
+     "namespace": "monitoring",
+     "pod": "prometheus-kube-prometheus-stack-prometheus-0",
+     "service": "kube-prometheus-stack-prometheus",
+     "severity": "warning"
+    },
+    "annotations": {
+     "description": "Prometheus monitoring/prometheus-kube-prometheus-stack-prometheus-0 is not connected to any Alertmanagers.",
+     "runbook_url": "https://runbooks.prometheus-operator.dev/runbooks/prometheus/prometheusnotconnectedtoalertmanagers",
+     "summary": "Prometheus is not connected to any Alertmanagers."
+    },
+    "state": "firing",
+    "activeAt": "2026-12-19T13:09:40.637986507Z",
+    "value": "0e+00"
+   },
+   {
+    "labels": {
+     "alertname": "KubePodCrashLooping",
+     "container": "worker",
+     "endpoint": "http",
+     "instance": "10.244.0.7:8080",
+     "job": "kube-state-metrics",
+     "namespace": "payments",
+     "pod": "refund-worker-768ff44d55-r5hhv",
+     "reason": "CrashLoopBackOff",
+     "service": "kube-prometheus-stack-kube-state-metrics",
+     "severity": "warning",
+     "uid": "4af11d2b-f78c-455a-99a1-368bee3e496e"
+    },
+    "annotations": {
+     "description": "Pod payments/refund-worker-768ff44d55-r5hhv (worker) is in waiting state (reason: \"CrashLoopBackOff\") on cluster .",
+     "runbook_url": "https://runbooks.prometheus-operator.dev/runbooks/kubernetes/kubepodcrashlooping",
+     "summary": "Pod is crash looping."
+    },
+    "state": "firing",
+    "activeAt": "2026-12-19T13:16:13.71054728Z",
+    "value": "1e+00"
+   },
+   {
+    "labels": {
+     "alertname": "KubePodCrashLooping",
+     "container": "filler",
+     "endpoint": "http",
+     "instance": "10.244.0.7:8080",
+     "job": "kube-state-metrics",
+     "namespace": "search",
+     "pod": "cache-filler-c779db8d6-4tm9k",
+     "reason": "CrashLoopBackOff",
+     "service": "kube-prometheus-stack-kube-state-metrics",
+     "severity": "warning",
+     "uid": "b27539c7-57e2-44c9-ab88-d86276968de0"
+    },
+    "annotations": {
+     "description": "Pod search/cache-filler-c779db8d6-4tm9k (filler) is in waiting state (reason: \"CrashLoopBackOff\") on cluster .",
+     "runbook_url": "https://runbooks.prometheus-operator.dev/runbooks/kubernetes/kubepodcrashlooping",
+     "summary": "Pod is crash looping."
+    },
+    "state": "pending",
+    "activeAt": "2026-12-19T13:17:43.71054728Z",
+    "value": "1e+00"
+   },
+   {
+    "labels": {
+     "alertname": "KubePodNotReady",
+     "job": "kube-state-metrics",
+     "namespace": "search",
+     "pod": "cache-filler-c779db8d6-4tm9k",
+     "severity": "warning"
+    },
+    "annotations": {
+     "description": "Pod search/cache-filler-c779db8d6-4tm9k has been in a non-ready state for longer than 15 minutes on cluster .",
+     "runbook_url": "https://runbooks.prometheus-operator.dev/runbooks/kubernetes/kubepodnotready",
+     "summary": "Pod has been in a non-ready state for more than 15 minutes."
+    },
+    "state": "pending",
+    "activeAt": "2026-12-19T13:30:43.71054728Z",
+    "value": "1e+00"
+   },
+   {
+    "labels": {
+     "alertname": "KubePodNotReady",
+     "job": "kube-state-metrics",
+     "namespace": "payments",
+     "pod": "refund-worker-768ff44d55-r5hhv",
+     "severity": "warning"
+    },
+    "annotations": {
+     "description": "Pod payments/refund-worker-768ff44d55-r5hhv has been in a non-ready state for longer than 15 minutes on cluster .",
+     "runbook_url": "https://runbooks.prometheus-operator.dev/runbooks/kubernetes/kubepodnotready",
+     "summary": "Pod has been in a non-ready state for more than 15 minutes."
+    },
+    "state": "pending",
+    "activeAt": "2026-12-19T13:29:43.71054728Z",
+    "value": "1e+00"
+   },
+   {
+    "labels": {
+     "alertname": "KubeDeploymentReplicasMismatch",
+     "container": "kube-state-metrics",
+     "deployment": "refund-worker",
+     "endpoint": "http",
+     "instance": "10.244.0.7:8080",
+     "job": "kube-state-metrics",
+     "namespace": "payments",
+     "pod": "kube-prometheus-stack-kube-state-metrics-745895c47b-wg6b5",
+     "service": "kube-prometheus-stack-kube-state-metrics",
+     "severity": "warning"
+    },
+    "annotations": {
+     "description": "Deployment payments/refund-worker has not matched the expected number of replicas for longer than 15 minutes on cluster .",
+     "runbook_url": "https://runbooks.prometheus-operator.dev/runbooks/kubernetes/kubedeploymentreplicasmismatch",
+     "summary": "Deployment has not matched the expected number of replicas."
+    },
+    "state": "pending",
+    "activeAt": "2026-12-19T13:29:43.71054728Z",
+    "value": "1e+00"
+   },
+   {
+    "labels": {
+     "alertname": "KubeDeploymentReplicasMismatch",
+     "container": "kube-state-metrics",
+     "deployment": "cache-filler",
+     "endpoint": "http",
+     "instance": "10.244.0.7:8080",
+     "job": "kube-state-metrics",
+     "namespace": "search",
+     "pod": "kube-prometheus-stack-kube-state-metrics-745895c47b-wg6b5",
+     "service": "kube-prometheus-stack-kube-state-metrics",
+     "severity": "warning"
+    },
+    "annotations": {
+     "description": "Deployment search/cache-filler has not matched the expected number of replicas for longer than 15 minutes on cluster .",
+     "runbook_url": "https://runbooks.prometheus-operator.dev/runbooks/kubernetes/kubedeploymentreplicasmismatch",
+     "summary": "Deployment has not matched the expected number of replicas."
+    },
+    "state": "pending",
+    "activeAt": "2026-12-19T13:30:43.71054728Z",
+    "value": "1e+00"
+   }
+  ]
+ }
+}

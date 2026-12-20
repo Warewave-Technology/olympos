@@ -1,0 +1,103 @@
+# Kubernetes · Namespaces & workloads
+# Checked against kube-prometheus-stack 96.8.2 (Prometheus v3.17.0, kube-state-metrics, node-exporter and
+# kubelet/cAdvisor of Kubernetes v1.37.0); recorded answers in internal/dashboards/testdata/kps-96.
+id: k8s-workloads
+version: 1
+title: Namespaces & workloads
+group: kubernetes
+description: Usage vs requests and limits, throttling, restarts, network per workload
+sources: kubelet/cAdvisor and kube-state-metrics from kube-prometheus-stack
+requires:
+  - any: [container_cpu_usage_seconds_total]
+  - any: [kube_pod_owner]
+variables:
+  - name: namespace
+    label: Namespace
+    query: label_values(kube_namespace_status_phase, namespace)
+    all: true
+    multi: true
+panels:
+  - id: cpu
+    type: timeseries
+    title: CPU by namespace
+    span: 6
+    unit: cores
+    stack: true
+    area: true
+    queries:
+      - expr: sum by (namespace) (rate(container_cpu_usage_seconds_total{namespace=~"$namespace", container!=""}[5m]))
+        legend: "{{namespace}}"
+    expects: [container_cpu_usage_seconds_total]
+  - id: memory
+    type: timeseries
+    title: Memory by namespace
+    span: 6
+    unit: bytes
+    stack: true
+    area: true
+    queries:
+      - expr: sum by (namespace) (container_memory_working_set_bytes{namespace=~"$namespace", container!=""})
+        legend: "{{namespace}}"
+    expects: [container_memory_working_set_bytes]
+  - id: requests
+    type: table
+    title: Usage vs requests and limits
+    subtitle: per namespace, now
+    span: 12
+    rowLabels: [namespace]
+    columns:
+      - {label: CPU used, query: 0, unit: cores}
+      - {label: CPU requests, query: 1, unit: cores}
+      - {label: CPU limits, query: 2, unit: cores}
+      - {label: Memory used, query: 3, unit: bytes}
+      - {label: Memory requests, query: 4, unit: bytes}
+      - {label: Memory limits, query: 5, unit: bytes}
+    sort: desc
+    limit: 50
+    queries:
+      - expr: sum by (namespace) (rate(container_cpu_usage_seconds_total{namespace=~"$namespace", container!=""}[5m]))
+      - expr: sum by (namespace) (kube_pod_container_resource_requests{namespace=~"$namespace", resource="cpu"})
+      - expr: sum by (namespace) (kube_pod_container_resource_limits{namespace=~"$namespace", resource="cpu"})
+      - expr: sum by (namespace) (container_memory_working_set_bytes{namespace=~"$namespace", container!=""})
+      - expr: sum by (namespace) (kube_pod_container_resource_requests{namespace=~"$namespace", resource="memory"})
+      - expr: sum by (namespace) (kube_pod_container_resource_limits{namespace=~"$namespace", resource="memory"})
+    expects: [container_cpu_usage_seconds_total, kube_pod_container_resource_requests]
+    rowLink: {title: Namespace, to: "/monitoring/metrics/k8s-workloads?cluster=$cluster&var-namespace={{namespace}}"}
+  - id: workload-cpu
+    type: table
+    title: Workloads by CPU
+    subtitle: pods grouped by their owner (a ReplicaSet stands for its Deployment)
+    span: 6
+    rowLabels: [namespace, owner_name]
+    columns:
+      - {label: CPU, query: 0, unit: cores}
+      - {label: Throttled, query: 1, unit: percentunit}
+    sort: desc
+    limit: 20
+    queries:
+      - expr: sum by (namespace, owner_name) (rate(container_cpu_usage_seconds_total{namespace=~"$namespace", container!=""}[5m]) * on (namespace, pod) group_left (owner_name) max by (namespace, pod, owner_name) (kube_pod_owner))
+      - expr: sum by (namespace, owner_name) (rate(container_cpu_cfs_throttled_periods_total{namespace=~"$namespace", container!=""}[5m]) * on (namespace, pod) group_left (owner_name) max by (namespace, pod, owner_name) (kube_pod_owner)) / sum by (namespace, owner_name) (rate(container_cpu_cfs_periods_total{namespace=~"$namespace", container!=""}[5m]) * on (namespace, pod) group_left (owner_name) max by (namespace, pod, owner_name) (kube_pod_owner))
+    expects: [container_cpu_usage_seconds_total, kube_pod_owner]
+  - id: restarts
+    type: table
+    title: Restarts · 1 h
+    span: 6
+    rowLabels: [namespace, pod]
+    columns:
+      - {label: Restarts, query: 0, unit: count}
+    sort: desc
+    limit: 20
+    queries:
+      - expr: round(sum by (namespace, pod) (increase(kube_pod_container_status_restarts_total{namespace=~"$namespace"}[1h]))) > 0
+    expects: [kube_pod_container_status_restarts_total]
+    rowLink: {title: Pod, to: "/monitoring/metrics/k8s-pod?cluster=$cluster&var-namespace={{namespace}}&var-pod={{pod}}"}
+  - id: network
+    type: timeseries
+    title: Network by namespace
+    subtitle: received
+    span: 12
+    unit: Bps
+    queries:
+      - expr: sum by (namespace) (rate(container_network_receive_bytes_total{namespace=~"$namespace"}[5m]))
+        legend: "{{namespace}}"
+    expects: [container_network_receive_bytes_total]

@@ -1,0 +1,59 @@
+# Kubernetes · Volumes
+# Checked against kube-prometheus-stack 96.8.2 (Prometheus v3.17.0, kube-state-metrics, node-exporter and
+# kubelet/cAdvisor of Kubernetes v1.37.0); recorded answers in internal/dashboards/testdata/kps-96.
+# kubelet volume stats exist only for volumes whose driver reports them (CSI); the kind cluster the answers were
+# recorded on has none (local-path is hostPath), so the filled answers were shaped by hand from kubelet's metric
+# names and labels: testdata/kps-96/README.md says which.
+id: k8s-volumes
+version: 1
+title: Volumes
+group: kubernetes
+description: PVC usage, inodes and days until full
+sources: kubelet volume stats from kube-prometheus-stack
+requires:
+  - any: [kubelet_volume_stats_capacity_bytes]
+variables:
+  - name: namespace
+    label: Namespace
+    query: label_values(kube_persistentvolumeclaim_info, namespace)
+    all: true
+    multi: true
+panels:
+  - id: claims
+    type: table
+    title: Persistent volume claims
+    span: 12
+    rowLabels: [namespace, persistentvolumeclaim]
+    columns:
+      - {label: Used, query: 0, unit: percentunit}
+      - {label: Capacity, query: 1, unit: bytes}
+      - {label: Inodes used, query: 2, unit: percentunit}
+      - {label: Days left, query: 3, unit: days}
+    sort: desc
+    limit: 100
+    queries:
+      - expr: max by (namespace, persistentvolumeclaim) (kubelet_volume_stats_used_bytes{namespace=~"$namespace"} / kubelet_volume_stats_capacity_bytes{namespace=~"$namespace"})
+      - expr: max by (namespace, persistentvolumeclaim) (kubelet_volume_stats_capacity_bytes{namespace=~"$namespace"})
+      - expr: max by (namespace, persistentvolumeclaim) (kubelet_volume_stats_inodes_used{namespace=~"$namespace"} / kubelet_volume_stats_inodes{namespace=~"$namespace"})
+      - expr: max by (namespace, persistentvolumeclaim) (kubelet_volume_stats_available_bytes{namespace=~"$namespace"} / clamp_min(-deriv(kubelet_volume_stats_available_bytes{namespace=~"$namespace"}[6h]), 1e-9) / 86400 and deriv(kubelet_volume_stats_available_bytes{namespace=~"$namespace"}[6h]) < 0)
+    expects: [kubelet_volume_stats_used_bytes, kubelet_volume_stats_capacity_bytes]
+    hint: kubelet reports volume stats only for volumes whose driver does (CSI); hostPath and local-path volumes have none
+  - id: used
+    type: timeseries
+    title: Used
+    span: 6
+    unit: percentunit
+    thresholds: [{value: 0.8, state: warn}, {value: 0.95, state: crit}]
+    queries:
+      - expr: max by (namespace, persistentvolumeclaim) (kubelet_volume_stats_used_bytes{namespace=~"$namespace"} / kubelet_volume_stats_capacity_bytes{namespace=~"$namespace"})
+        legend: "{{namespace}}/{{persistentvolumeclaim}}"
+    expects: [kubelet_volume_stats_used_bytes]
+  - id: inodes
+    type: timeseries
+    title: Inodes used
+    span: 6
+    unit: percentunit
+    queries:
+      - expr: max by (namespace, persistentvolumeclaim) (kubelet_volume_stats_inodes_used{namespace=~"$namespace"} / kubelet_volume_stats_inodes{namespace=~"$namespace"})
+        legend: "{{namespace}}/{{persistentvolumeclaim}}"
+    expects: [kubelet_volume_stats_inodes_used]

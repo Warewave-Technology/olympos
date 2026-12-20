@@ -1,0 +1,53 @@
+# Kubernetes · CoreDNS
+# Checked against kube-prometheus-stack 96.8.2 (Prometheus v3.17.0) scraping CoreDNS of Kubernetes v1.37.0
+# (coredns_* metrics of the prometheus plugin); recorded answers in internal/dashboards/testdata/kps-96.
+id: k8s-coredns
+version: 1
+title: CoreDNS
+group: kubernetes
+description: Queries, response codes, latency, cache hits
+sources: CoreDNS's prometheus plugin, scraped by kube-prometheus-stack
+requires:
+  - any: [coredns_dns_requests_total]
+panels:
+  - id: requests
+    type: timeseries
+    title: Queries
+    subtitle: per second, by record type
+    span: 6
+    unit: ops
+    stack: true
+    queries:
+      - expr: sum by (type) (rate(coredns_dns_requests_total[5m]))
+        legend: "{{type}}"
+    expects: [coredns_dns_requests_total]
+  - id: rcodes
+    type: timeseries
+    title: Response codes
+    span: 6
+    unit: ops
+    queries:
+      - expr: sum by (rcode) (rate(coredns_dns_responses_total[5m]))
+        legend: "{{rcode}}"
+    expects: [coredns_dns_responses_total]
+  - id: latency
+    type: timeseries
+    title: Latency
+    span: 6
+    unit: seconds
+    queries:
+      - expr: histogram_quantile(0.99, sum by (le) (rate(coredns_dns_request_duration_seconds_bucket[5m])))
+        legend: p99
+      - expr: histogram_quantile(0.5, sum by (le) (rate(coredns_dns_request_duration_seconds_bucket[5m])))
+        legend: p50
+    expects: [coredns_dns_request_duration_seconds_bucket]
+  - id: cache
+    type: timeseries
+    title: Cache hit ratio
+    span: 6
+    unit: percentunit
+    queries:
+      # CoreDNS 1.11+ counts coredns_cache_requests_total; older ones coredns_cache_hits_total
+      - expr: (1 - sum(rate(coredns_cache_misses_total[5m])) / sum(rate(coredns_cache_requests_total[5m]))) or (sum(rate(coredns_cache_hits_total[5m])) / (sum(rate(coredns_cache_hits_total[5m])) + sum(rate(coredns_cache_misses_total[5m]))))
+        legend: hits
+    expects: [coredns_cache_requests_total, coredns_cache_misses_total]

@@ -1,0 +1,90 @@
+{
+ "cpu": {
+  "status": "no_data",
+  "step_seconds": 20,
+  "from": "2026-12-19T07:31:00Z",
+  "to": "2026-12-19T13:31:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "container_cpu_usage_seconds_total"
+  ],
+  "queries": [
+   "sum by (container) (rate(container_cpu_usage_seconds_total{namespace=\"payments\", pod=\"refund-worker-768ff44d55-r5hhv\", container!=\"\"}[5m]))",
+   "sum by (container) (kube_pod_container_resource_limits{namespace=\"payments\", pod=\"refund-worker-768ff44d55-r5hhv\", resource=\"cpu\"})"
+  ]
+ },
+ "last-terminated": {
+  "status": "no_data",
+  "from": "2026-12-19T07:31:00Z",
+  "to": "2026-12-19T13:31:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "kube_pod_container_status_last_terminated_reason"
+  ],
+  "queries": [
+   "max by (container, reason) (kube_pod_container_status_restarts_total{namespace=\"payments\", pod=\"refund-worker-768ff44d55-r5hhv\"} * on (namespace, pod, container) group_left (reason) (kube_pod_container_status_last_terminated_reason{namespace=\"payments\", pod=\"refund-worker-768ff44d55-r5hhv\"} == 1))",
+   "max by (container, reason) (kube_pod_container_status_last_terminated_exitcode{namespace=\"payments\", pod=\"refund-worker-768ff44d55-r5hhv\"} * on (namespace, pod, container) group_left (reason) (kube_pod_container_status_last_terminated_reason{namespace=\"payments\", pod=\"refund-worker-768ff44d55-r5hhv\"} == 1))"
+  ]
+ },
+ "memory": {
+  "status": "no_data",
+  "step_seconds": 20,
+  "from": "2026-12-19T07:31:00Z",
+  "to": "2026-12-19T13:31:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "container_memory_working_set_bytes"
+  ],
+  "queries": [
+   "sum by (container) (container_memory_working_set_bytes{namespace=\"payments\", pod=\"refund-worker-768ff44d55-r5hhv\", container!=\"\"})",
+   "sum by (container) (kube_pod_container_resource_limits{namespace=\"payments\", pod=\"refund-worker-768ff44d55-r5hhv\", resource=\"memory\"})"
+  ]
+ },
+ "network": {
+  "status": "no_data",
+  "step_seconds": 20,
+  "from": "2026-12-19T07:31:00Z",
+  "to": "2026-12-19T13:31:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "container_network_receive_bytes_total"
+  ],
+  "queries": [
+   "sum(rate(container_network_receive_bytes_total{namespace=\"payments\", pod=\"refund-worker-768ff44d55-r5hhv\"}[5m]))",
+   "sum(rate(container_network_transmit_bytes_total{namespace=\"payments\", pod=\"refund-worker-768ff44d55-r5hhv\"}[5m]))"
+  ]
+ },
+ "restarts": {
+  "status": "no_data",
+  "step_seconds": 20,
+  "from": "2026-12-19T07:31:00Z",
+  "to": "2026-12-19T13:31:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "kube_pod_container_status_restarts_total"
+  ],
+  "queries": [
+   "sum by (container) (kube_pod_container_status_restarts_total{namespace=\"payments\", pod=\"refund-worker-768ff44d55-r5hhv\"})"
+  ]
+ },
+ "throttling": {
+  "status": "no_data",
+  "step_seconds": 20,
+  "from": "2026-12-19T07:31:00Z",
+  "to": "2026-12-19T13:31:00Z",
+  "cached": false,
+  "series": [],
+  "expects": [
+   "container_cpu_cfs_throttled_periods_total"
+  ],
+  "hint": "only containers with a CPU limit are throttled",
+  "queries": [
+   "sum by (container) (rate(container_cpu_cfs_throttled_periods_total{namespace=\"payments\", pod=\"refund-worker-768ff44d55-r5hhv\", container!=\"\"}[5m])) / sum by (container) (rate(container_cpu_cfs_periods_total{namespace=\"payments\", pod=\"refund-worker-768ff44d55-r5hhv\", container!=\"\"}[5m]))"
+  ]
+ }
+}

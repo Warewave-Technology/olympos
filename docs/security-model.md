@@ -1752,8 +1752,9 @@ server decodes. `internal/promread` bounds both.
   the role and, for Explore, the rate (30 a minute per person). A dashboard's viewer never sends PromQL:
   the server builds the query from the built-in definition and places the variables' values, escaped
   (`\`, `"` and newlines), only inside quoted label matchers (`internal/dashboards/interpolate.go`; a test
-  of the loader fails on any other placement). Values are also checked against the variable's own
-  `label_values` answer where one exists.
+  of the loader fails on any other placement); `=~` and `!~` match the values literally (regexp quoted), and a
+  property test checks that no value ends its string. Links of table rows take label values URL-escaped, so a value
+  never changes a link's path or adds a parameter.
 - **While reading:** a streaming decoder counts series and bytes and stops at the first past the cap
   (500 or 2,000 series, 16 MiB); the answer is refused with its reason (422 `{error, refused}`), never cut
   into something that looks whole. Decoded answers hold at most 128 MiB server-wide, one cluster at most

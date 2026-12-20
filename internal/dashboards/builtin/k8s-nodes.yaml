@@ -1,0 +1,102 @@
+# Kubernetes · Nodes
+# Checked against kube-prometheus-stack 96.8.2 (Prometheus v3.17.0, kube-state-metrics, node-exporter and
+# kubelet/cAdvisor of Kubernetes v1.37.0); recorded answers in internal/dashboards/testdata/kps-96.
+id: k8s-nodes
+version: 1
+title: Nodes
+group: kubernetes
+description: CPU, load, memory, disk IO, disk full forecast, network, pressure conditions
+sources: node-exporter and kube-state-metrics from kube-prometheus-stack
+requires:
+  - any: [node_cpu_seconds_total]
+  - any: [node_uname_info]
+variables:
+  - name: node
+    label: Node
+    query: label_values(node_uname_info, nodename)
+    all: true
+    multi: true
+panels:
+  - id: cpu
+    type: timeseries
+    title: CPU
+    span: 6
+    unit: percentunit
+    thresholds: [{value: 0.85, state: warn}]
+    queries:
+      # node-exporter's instance is its scrape address: node_uname_info names the node
+      - expr: (1 - avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m]))) * on (instance) group_left (nodename) node_uname_info{nodename=~"$node"}
+        legend: "{{nodename}}"
+    expects: [node_cpu_seconds_total, node_uname_info]
+  - id: load
+    type: timeseries
+    title: Load per CPU
+    subtitle: 5 min load average over CPUs
+    span: 6
+    unit: none
+    thresholds: [{value: 1, state: warn}]
+    queries:
+      - expr: (node_load5 / on (instance) count by (instance) (node_cpu_seconds_total{mode="idle"})) * on (instance) group_left (nodename) node_uname_info{nodename=~"$node"}
+        legend: "{{nodename}}"
+    expects: [node_load5]
+  - id: memory
+    type: timeseries
+    title: Memory used
+    span: 6
+    unit: percentunit
+    thresholds: [{value: 0.9, state: warn}]
+    queries:
+      - expr: (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) * on (instance) group_left (nodename) node_uname_info{nodename=~"$node"}
+        legend: "{{nodename}}"
+    expects: [node_memory_MemAvailable_bytes, node_memory_MemTotal_bytes]
+  - id: disk-io
+    type: timeseries
+    title: Disk IO time
+    subtitle: share of time a disk was busy
+    span: 6
+    unit: percentunit
+    queries:
+      - expr: max by (instance) (rate(node_disk_io_time_seconds_total[5m])) * on (instance) group_left (nodename) node_uname_info{nodename=~"$node"}
+        legend: "{{nodename}}"
+    expects: [node_disk_io_time_seconds_total]
+  - id: filesystem
+    type: table
+    title: Filesystems
+    subtitle: used, and days until full at the trend of the last 6 h
+    span: 6
+    rowLabels: [nodename, mountpoint]
+    columns:
+      - {label: Used, query: 0, unit: percentunit}
+      - {label: Days left, query: 1, unit: days}
+    sort: desc
+    limit: 20
+    queries:
+      - expr: (1 - node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|nsfs"} / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs|nsfs"}) * on (instance) group_left (nodename) node_uname_info{nodename=~"$node"}
+      - expr: (node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|nsfs"} / clamp_min(-deriv(node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|nsfs"}[6h]), 1e-9) / 86400 and deriv(node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|nsfs"}[6h]) < 0) * on (instance) group_left (nodename) node_uname_info{nodename=~"$node"}
+    expects: [node_filesystem_avail_bytes, node_filesystem_size_bytes]
+  - id: network
+    type: timeseries
+    title: Network
+    subtitle: received and sent, all interfaces but loopback
+    span: 6
+    unit: Bps
+    queries:
+      - expr: sum by (instance) (rate(node_network_receive_bytes_total{device!="lo"}[5m])) * on (instance) group_left (nodename) node_uname_info{nodename=~"$node"}
+        legend: "{{nodename}} in"
+      - expr: sum by (instance) (rate(node_network_transmit_bytes_total{device!="lo"}[5m])) * on (instance) group_left (nodename) node_uname_info{nodename=~"$node"}
+        legend: "{{nodename}} out"
+    expects: [node_network_receive_bytes_total]
+  - id: conditions
+    type: table
+    title: Pressure conditions
+    subtitle: conditions other than Ready; 1 means the node reports it
+    span: 12
+    rowLabels: [node, condition]
+    columns:
+      - {label: "True", query: 0, unit: none}
+    sort: desc
+    limit: 50
+    queries:
+      # kube-state-metrics: MemoryPressure, DiskPressure, PIDPressure, NetworkUnavailable
+      - expr: max by (node, condition) (kube_node_status_condition{condition!="Ready", status="true", node=~"$node"})
+    expects: [kube_node_status_condition]

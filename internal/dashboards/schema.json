@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Warewave-Technology/olympos/internal/dashboards/schema.json",
+  "title": "Olympos built-in dashboard (SPEC §23.5)",
+  "description": "One file per dashboard in internal/dashboards/builtin/, YAML of this schema, decoded strictly. Copy as panel JSON exports a panel of it. Variables stand only inside double-quoted label matchers ({namespace=~\"$namespace\"}); the server places their values, escaped.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "version", "title", "group", "panels"],
+  "properties": {
+    "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"},
+    "version": {"type": "integer", "minimum": 1},
+    "title": {"type": "string"},
+    "group": {"enum": ["kubernetes", "components", "war-room"]},
+    "description": {"type": "string"},
+    "sources": {"type": "string"},
+    "layout": {"enum": ["grid", "tv"], "default": "grid"},
+    "requires": {"type": "array", "items": {"$ref": "#/$defs/requirement"}},
+    "variables": {"type": "array", "items": {"$ref": "#/$defs/variable"}},
+    "panels": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/panel"}}
+  },
+  "$defs": {
+    "requirement": {
+      "type": "object", "additionalProperties": false, "required": ["any"],
+      "properties": {"any": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/metric"}}}
+    },
+    "metric": {"type": "string", "pattern": "^[a-zA-Z_:][a-zA-Z0-9_:]*$"},
+    "variable": {
+      "type": "object", "additionalProperties": false, "required": ["name", "query"],
+      "properties": {
+        "name": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$"},
+        "label": {"type": "string"},
+        "query": {"type": "string", "description": "label_values(<selector>, <label>)"},
+        "all": {"type": "boolean"},
+        "multi": {"type": "boolean"}
+      }
+    },
+    "threshold": {
+      "type": "object", "additionalProperties": false, "required": ["value", "state"],
+      "properties": {"value": {"type": "number"}, "state": {"enum": ["warn", "crit"]}}
+    },
+    "query": {
+      "type": "object", "additionalProperties": false, "required": ["expr"],
+      "properties": {"expr": {"type": "string", "maxLength": 16384}, "legend": {"type": "string"}}
+    },
+    "column": {
+      "type": "object", "additionalProperties": false, "required": ["label", "query"],
+      "properties": {"label": {"type": "string"}, "query": {"type": "integer", "minimum": 0}, "unit": {"$ref": "#/$defs/unit"}}
+    },
+    "link": {
+      "type": "object", "additionalProperties": false, "required": ["title", "to"],
+      "properties": {"title": {"type": "string"}, "to": {"type": "string", "pattern": "^/[^/]"}}
+    },
+    "unit": {"enum": ["", "none", "percent", "percentunit", "bytes", "Bps", "bitsps", "seconds", "ms", "cores", "ops", "reqps", "count", "days"]},
+    "panel": {
+      "type": "object", "additionalProperties": false, "required": ["id", "type", "title"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"},
+        "type": {"enum": ["stat", "timeseries", "bar", "gauge", "table", "text"]},
+        "title": {"type": "string"},
+        "subtitle": {"type": "string"},
+        "span": {"type": "integer", "minimum": 1, "maximum": 12},
+        "rows": {"type": "integer", "minimum": 1, "maximum": 4},
+        "unit": {"$ref": "#/$defs/unit"},
+        "max": {"type": "number"},
+        "thresholds": {"type": "array", "items": {"$ref": "#/$defs/threshold"}},
+        "queries": {"type": "array", "maxItems": 8, "items": {"$ref": "#/$defs/query"}},
+        "sparkline": {"type": "boolean"},
+        "stack": {"type": "boolean"},
+        "area": {"type": "boolean"},
+        "rowLabels": {"type": "array", "items": {"type": "string"}},
+        "columns": {"type": "array", "items": {"$ref": "#/$defs/column"}},
+        "sort": {"enum": ["asc", "desc"]},
+        "limit": {"type": "integer", "minimum": 0},
+        "expects": {"type": "array", "items": {"$ref": "#/$defs/metric"}},
+        "hint": {"type": "string"},
+        "text": {"type": "string"},
+        "links": {"type": "array", "items": {"$ref": "#/$defs/link"}},
+        "rowLink": {"$ref": "#/$defs/link"}
+      }
+    }
+  }
+}
