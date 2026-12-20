@@ -250,9 +250,12 @@ func (c *Cost) Collect(ctx context.Context, conn Connection, id uuid.UUID, subID
 	if smallest != nil {
 		budget, _ = json.Marshal(smallest)
 	}
-	if err := store.Tx(ctx, c.DB, func(tx pgx.Tx) error {
+	// What was read is stored even when the run's time ran out reading it.
+	wctx, wcancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer wcancel()
+	if err := store.Tx(wctx, c.DB, func(tx pgx.Tx) error {
 		if rerr == nil {
-			if _, err := tx.Exec(ctx, `DELETE FROM cloud_resource_costs WHERE subscription_id = $1 AND (month = $2 OR month < $3)`,
+			if _, err := tx.Exec(wctx, `DELETE FROM cloud_resource_costs WHERE subscription_id = $1 AND (month = $2 OR month < $3)`,
 				id, cur, cur.AddDate(0, -(costMonthsKept-1), 0)); err != nil {
 				return err
 			}
@@ -262,12 +265,12 @@ func (c *Cost) Collect(ctx context.Context, conn Connection, id uuid.UUID, subID
 					ON CONFLICT (subscription_id, month, resource_id) DO UPDATE SET cost = cloud_resource_costs.cost + EXCLUDED.cost`, id, cur, x.ResourceID, x.Cost)
 			}
 			if batch.Len() > 0 {
-				if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+				if err := tx.SendBatch(wctx, batch).Close(); err != nil {
 					return err
 				}
 			}
 		}
-		_, err := tx.Exec(ctx, `UPDATE cloud_subscriptions SET cost_currency = CASE WHEN $2 <> '' THEN $2 ELSE cost_currency END,
+		_, err := tx.Exec(wctx, `UPDATE cloud_subscriptions SET cost_currency = CASE WHEN $2 <> '' THEN $2 ELSE cost_currency END,
 			cost_up_to = COALESCE($3, cost_up_to), forecast = COALESCE($4, forecast),
 			azure_budget = CASE WHEN $6 THEN azure_budget ELSE $5 END WHERE id = $1`,
 			id, currency, upTo, forecast, budget, keepBudget)
