@@ -12,10 +12,10 @@ targetScope = 'subscription'
 @description('Object (principal) ID of the Clouds identity: a user-assigned managed identity or a service principal. Not the Olympos server\'s identity.')
 param principalId string
 
-@description('Security Reader: Defender recommendations, secure score, plans and alerts. Without it Olympos rules still run.')
+@description('Security Reader: Defender recommendations, secure score and plans. Recommended: Reader often reads them too, but some tenants and offers allow them only with Security Reader. Olympos switches Defender off only when Azure refuses its reads.')
 param securityReader bool = true
 
-@description('Cost Management Reader: cost, forecast and budgets. Without it the Cost tab and cost alerts are off.')
+@description('Cost Management Reader: cost, forecast and budgets. Recommended: Reader often reads them too, but some tenants and offers allow them only with Cost Management Reader. Olympos switches cost off only when Azure refuses its reads.')
 param costManagementReader bool = true
 
 var reader = 'acdd72a7-3385-48ef-bd42-f606fba81ae7'

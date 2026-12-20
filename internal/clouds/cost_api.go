@@ -43,17 +43,20 @@ type CostGroup struct {
 
 // CostView is GET …/{subscriptionId}/cost.
 type CostView struct {
-	Status        string         `json:"status"` // "", ok, partial, failed, forbidden
-	Error         string         `json:"error,omitempty"`
-	CostAt        *time.Time     `json:"cost_at,omitempty"`
-	View          string         `json:"view"`
-	Group         string         `json:"group"`
-	Currency      string         `json:"currency,omitempty"`
-	Month         string         `json:"month,omitempty"`
-	UpTo          string         `json:"up_to,omitempty"`
-	MTD           float64        `json:"mtd"`
-	LastMonthSame float64        `json:"last_month_same_days"`
-	Forecast      *float64       `json:"forecast,omitempty"`
+	Status        string     `json:"status"` // "", ok, partial, failed, forbidden
+	Error         string     `json:"error,omitempty"`
+	CostAt        *time.Time `json:"cost_at,omitempty"`
+	View          string     `json:"view"`
+	Group         string     `json:"group"`
+	Currency      string     `json:"currency,omitempty"`
+	Month         string     `json:"month,omitempty"`
+	UpTo          string     `json:"up_to,omitempty"`
+	MTD           float64    `json:"mtd"`
+	LastMonthSame float64    `json:"last_month_same_days"`
+	Forecast      *float64   `json:"forecast,omitempty"`
+	// ForecastNote is why there is no forecast: not_enough_data when Azure
+	// has too little cost history of the subscription yet.
+	ForecastNote  string         `json:"forecast_note,omitempty"`
 	Budget        *CostBudget    `json:"budget,omitempty"`
 	DailyPace     *float64       `json:"daily_budget_pace,omitempty"`
 	Days          []CostDay      `json:"days"`
@@ -130,6 +133,9 @@ func (a *API) getCost(w http.ResponseWriter, r *http.Request) {
 	v.MTD, v.LastMonthSame = round2(s.MTD), round2(s.LastMonthSame)
 	if s.ForecastByDay != nil && metric == MetricCostActual {
 		v.Forecast = ptr(s.Forecast())
+	}
+	if metric == MetricCostActual {
+		v.ForecastNote = s.ForecastNote
 	}
 	if s.BudgetAmount > 0 {
 		v.Budget = &CostBudget{Source: s.BudgetSource, Name: s.BudgetName, Amount: round2(s.BudgetAmount)}
@@ -289,7 +295,7 @@ func (a *API) putBudget(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
-	case !currencyCode.MatchString(in.Currency):
+	case !currencyCode.MatchString(in.Currency) || in.Currency == "XXX": // XXX: ISO 4217's "no currency"
 		f["currency"] = "A three-letter currency code."
 	case cur != "" && in.Currency != cur:
 		f["currency"] = "The subscription's cost is in " + cur + "."

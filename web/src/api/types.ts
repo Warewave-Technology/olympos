@@ -3158,7 +3158,10 @@ export interface CloudConnectionSubscription {
 export interface CloudConnection {
   connected: boolean;
   tenant_id?: string;
+  /** The tenant's default domain, when Azure returns it (it may not, to a service principal). */
   tenant_domain?: string;
+  /** The tenant's display name, when Azure returns it. The page names the tenant by its domain, else this, else its ID. */
+  tenant_name?: string;
   identity?: {
     kind: CloudIdentityKind;
     client_id: string;
@@ -3265,6 +3268,8 @@ export interface CloudCost {
   last_month_same_days: number;
   /** The month's total (actual view only). */
   forecast?: number;
+  /** Why there is no forecast: Azure has too little cost history of the subscription yet (actual view only). */
+  forecast_note?: 'not_enough_data';
   budget?: CloudCostBudget;
   /** The budget divided by the days of the month. */
   daily_budget_pace?: number;
