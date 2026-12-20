@@ -122,7 +122,12 @@ export function CostTab({ s }: { s: CloudSubscription }) {
               <DailyChart d={d} />
             </div>
             <div className="card-foot">
-              Azure cost data lags 8–24 hours; today is not shown. {view === 'actual' ? 'Dashed bars are the forecast.' : 'Amortized spreads reservations and savings plans over their term; Azure forecasts actual cost only.'}
+              Azure cost data lags 8–24 hours; today is not shown.{' '}
+              {view === 'amortized'
+                ? 'Amortized spreads reservations and savings plans over their term; Azure forecasts actual cost only.'
+                : d.forecast_note === 'not_enough_data'
+                  ? 'Azure forecasts a subscription once it has enough days of cost; until then there is no forecast.'
+                  : 'Dashed bars are the forecast.'}
               {d.daily_budget_pace !== undefined && ' The dashed line is the daily budget pace: the budget divided by the days of the month.'}
             </div>
           </section>
@@ -157,7 +162,13 @@ function CostKpis({ d }: { d: CloudCost }) {
         <div className="k">Forecast · {monthName(d.month ?? d.up_to)}</div>
         <div className={`v${d.forecast !== undefined && d.budget && d.forecast > d.budget.amount ? ' crit' : ''}`}>{costMoney(d.forecast, cur)}</div>
         <div className="d">
-          {d.forecast === undefined && d.view === 'amortized' ? 'Azure forecasts the actual view only · ' : d.forecast === undefined ? 'no forecast from Azure · ' : ''}
+          {d.forecast === undefined && d.view === 'amortized'
+            ? 'Azure forecasts the actual view only · '
+            : d.forecast === undefined && d.forecast_note === 'not_enough_data'
+              ? 'no forecast yet: Azure needs more days of cost · '
+              : d.forecast === undefined
+                ? 'no forecast from Azure · '
+                : ''}
           {d.budget ? (
             <>
               budget {costMoney(d.budget.amount, cur)} ({budgetSource(d.budget)})

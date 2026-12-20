@@ -95,6 +95,7 @@ paths=(
   internal/store/migrations/00055_clouds_posture.sql
   internal/store/migrations/00056_clouds_cost.sql
   internal/store/migrations/00057_reports_cloud.sql
+  internal/store/migrations/00058_clouds_cost_resume.sql
   internal/promread
   internal/displays
   internal/dashboards/interpolate.go

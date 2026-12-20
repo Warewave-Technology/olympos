@@ -419,7 +419,7 @@ func (a *API) patchSubscription(w http.ResponseWriter, r *http.Request) {
 				  secure_score = NULL, secure_score_max = NULL, defender_plans = NULL, posture_at = NULL, posture_status = '', posture_error = '',
 				  posture_sources = '{}', posture_failures = 0, changes_until = NULL, changes_at = NULL, changes_status = '', changes_error = '',
 				  cost_at = NULL, cost_status = '', cost_error = '', cost_failures = 0, cost_currency = '', cost_up_to = NULL,
-				  cost_backfilled = false, forecast = NULL, azure_budget = NULL
+				  cost_backfilled = false, cost_backfill_from = NULL, forecast = NULL, azure_budget = NULL
 				  WHERE id = $1`} {
 				if _, err := tx.Exec(ctx, q, id); err != nil {
 					return err

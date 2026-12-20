@@ -305,10 +305,22 @@ changes.
 
 Every 6 hours (`clouds.costInterval`), Olympos reads each monitored subscription's cost from Cost Management:
 the daily cost by service and resource group, actual and amortized, the month's cost by resource, the forecast
-of the rest of the month, and the subscription's Azure budgets. The first read goes back six months. Cost data
-lags Azure by 8 to 24 hours, so Olympos reads up to yesterday and the screens say up to which day; today is
-never shown as actual. The month before is read again until the 5th, for Azure's late corrections. The daily
-cost is kept 25 months.
+of the rest of the month, and the subscription's Azure budgets. Cost data lags Azure by 8 to 24 hours, so
+Olympos reads up to yesterday and the screens say up to which day; today is never shown as actual. The month
+before is read again until the 5th, for Azure's late corrections. The daily cost is kept 25 months.
+
+**The first six months.** A new subscription's history is read back six months, the current month first, then
+one month at a time, newest first. Cost Management limits how often it may be asked, and answers *429* with
+how long to wait; Olympos waits that long (up to 90 seconds a time). When a run cannot finish the six months,
+for example because Azure keeps throttling, it keeps the months it read, the Cost tab says how far back the
+history goes, and the next run, 15 minutes later, continues from there. Cost alerts start once the six months
+are in.
+
+**When a part cannot be read.** Only the current month's daily cost decides whether a cost read fails. When
+the cost by resource, the forecast or the budgets cannot be read, the rest is stored, they keep what the last
+read found, and the Cost tab says what is missing. A new subscription, or one with only a few days of cost,
+has no forecast yet: Azure needs more cost history to forecast it (it answers *424*), and the Cost tab says
+*No forecast yet*. This is not an error, and the forecast appears once Azure has enough data.
 
 The **Cost** tab shows:
 
@@ -331,7 +343,7 @@ Without Cost Management Reader the Cost tab says so, and the other tabs work.
 ## Cost alerts
 
 An `operator` on the subscription sets its cost alert rules on the Cost tab. Each is checked after every cost
-read, not on a subscription's first one, and sends at most one event a day:
+read once the first six months are in (not before), and sends at most one event a day:
 
 | Rule | Sends | Default |
 |---|---|---|

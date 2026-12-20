@@ -156,3 +156,21 @@ Recorded in milestone C4 (2026-12-20), Claude Code's choices while building repo
 32. **The cloud report has two pages** (cost, posture); one did not fit at full size. Its definitions page lists only
     the terms and thresholds it uses.
 33. **Cloud top actions** (`CL1`–`CL5`) go to the report's process owner: a subscription has no team label.
+
+Recorded after the v0.10.0-rc.1 lab test against a real Azure subscription (2026-12-20), Claude Code's choices
+while fixing what it found, which the owner may overrule (`docs/spec-changes.md` row 70):
+
+34. **One retry loop, in the ARM client.** Cost Management throttles with its own headers
+    (`x-ms-ratelimit-microsoft.costmanagement-clienttype-retry-after` and `…-entity-retry-after`, 10–53 s in the lab)
+    and no `Retry-After`, which azcore's retry policy does not read. The client's own loop waits for the largest
+    retry-after header of any kind, at most 3 retries; a wait over 90 s or past the run's deadline is not started,
+    and the call fails so the run can stop cleanly. The 60 s timeout bounds each try, not the waits.
+35. **The six-month backfill resumes, newest month first.** Each run reads the current month, the cost by resource,
+    the forecast and the budgets first, so the Cost tab fills on the first run, then goes back one month at a time
+    from the oldest month stored (`cost_backfill_from`, migration 00058). A run that stops part-way is `partial` and
+    due again after 15 minutes, not after the cost interval. The cost alert rules wait until the six months are in
+    (they were skipped on the first run only), so a spike is never measured against a history that is not there.
+36. **Only the current month's daily cost can fail a cost run.** A forecast Azure cannot make yet (`424`, *not enough
+    cost training data*, as for the lab's new subscription) is no forecast and no failure; the Cost tab says *no
+    forecast yet*. Any other failure of the cost by resource, the forecast or the budgets keeps their last values
+    and makes the run `partial`, naming what is missing.

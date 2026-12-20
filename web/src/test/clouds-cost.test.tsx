@@ -7,7 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { costReadFails, noCostYet, resetClouds, SUB_LEGACY, SUB_PROD, SUB_STAGING } from '../mocks/clouds';
+import { costReadFails, noCostYet, noForecastYet, resetClouds, SUB_LEGACY, SUB_PROD, SUB_STAGING } from '../mocks/clouds';
 import { renderApp } from './renderApp';
 import '../mocks/handlers';
 
@@ -137,6 +137,18 @@ describe('A subscription: Cost tab', () => {
     const note = await screen.findByRole('note', { name: 'Cost read' }, T);
     expect(note.textContent).toContain('The last cost read failed. Cost Management answered 429 Too Many Requests.');
     expect(screen.getByRole('region', { name: 'Cost' }).textContent).toContain('€4,964');
+  });
+
+  it('says why there is no forecast yet when Azure has too little cost history, and draws no forecast bars', async () => {
+    noForecastYet(SUB_PROD);
+    await renderApp(`/clouds/azure/${SUB_PROD}?tab=cost`);
+    const kpis = await screen.findByRole('region', { name: 'Cost' }, T);
+    expect(kpis.textContent).toContain('Forecast · December—');
+    expect(kpis.textContent).toContain('no forecast yet: Azure needs more days of cost ·');
+    expect(screen.queryByRole('note', { name: 'Cost read' })).toBeNull();
+    const chart = screen.getByRole('img', { name: 'Daily cost in December, actual' });
+    expect(chart.querySelectorAll('rect.chart-bar.forecast')).toHaveLength(0);
+    expect(screen.getByText(/Azure forecasts a subscription once it has enough days of cost/)).toBeTruthy();
   });
 
   it('sets an Olympos budget (a field error first), and says the Azure budget wins', async () => {

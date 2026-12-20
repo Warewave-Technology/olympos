@@ -3104,6 +3104,8 @@ export interface CloudCost {
   last_month_same_days: number;
   /** The month's total (actual view only). */
   forecast?: number;
+  /** Why there is no forecast: Azure has too little cost history of the subscription yet (actual view only). */
+  forecast_note?: 'not_enough_data';
   budget?: CloudCostBudget;
   /** The budget divided by the days of the month. */
   daily_budget_pace?: number;

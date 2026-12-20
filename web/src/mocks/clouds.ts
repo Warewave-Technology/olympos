@@ -159,6 +159,8 @@ interface CostFixture {
   /** The last day with data is this many times a usual day. */
   spike?: number;
   azureBudget?: { name: string; amount: number };
+  /** Azure cannot forecast yet: too little cost history (its 424). */
+  forecastNote?: 'not_enough_data';
   /** Name, share of the month, growth. */
   services: [string, number, number][];
   resourceGroups: [string, number, number][];
@@ -674,6 +676,11 @@ export function changesReadPartly(id: string, error: string) {
 export function noCostYet(id: string) {
   const f = state.fixtures.find((x) => x.sub.subscription_id === id);
   if (f) Object.assign(f, noCost(''));
+}
+/** A subscription Azure cannot forecast yet: too little cost history (tests). */
+export function noForecastYet(id: string) {
+  const f = state.fixtures.find((x) => x.sub.subscription_id === id);
+  if (f) f.cost.forecastNote = 'not_enough_data';
 }
 /** A subscription whose last cost read failed; its earlier data stays (tests). */
 export function costReadFails(id: string, error: string) {
@@ -1191,7 +1198,7 @@ interface Summary {
   days: number;
   mtd: number;
   last: number;
-  forecast: number;
+  forecast?: number;
   byDay: { day: string; actual?: number; forecast?: number; spike?: boolean }[];
   budget?: { source: 'azure' | 'olympos'; name?: string; amount: number };
 }
@@ -1209,7 +1216,7 @@ function summary(f: Fixture, amortized: boolean): Summary | undefined {
       const v = r2(actualOn(c, d, upDay) * k);
       mtd += v;
       byDay.push({ day: isoDay(y, m, d), actual: v, spike: !amortized && !!c.spike && d === upDay ? true : undefined });
-    } else if (!amortized) {
+    } else if (!amortized && !c.forecastNote) {
       const v = r2(c.daily * 1.02);
       rest += v;
       byDay.push({ day: isoDay(y, m, d), forecast: v });
@@ -1219,7 +1226,7 @@ function summary(f: Fixture, amortized: boolean): Summary | undefined {
   }
   mtd = r2(mtd);
   const budget = c.azureBudget ? { source: 'azure' as const, name: c.azureBudget.name, amount: c.azureBudget.amount } : f.budget ? { source: 'olympos' as const, amount: f.budget.amount } : undefined;
-  return { currency: c.currency, month: `${y}-${pad2(m + 1)}`, upTo: isoDay(y, m, upDay), days, mtd, last: r2(mtd / (1 + c.growth)), forecast: r2(mtd + rest), byDay, budget };
+  return { currency: c.currency, month: `${y}-${pad2(m + 1)}`, upTo: isoDay(y, m, upDay), days, mtd, last: r2(mtd / (1 + c.growth)), forecast: c.forecastNote ? undefined : r2(mtd + rest), byDay, budget };
 }
 
 /** A subscription's cost on the overview; undefined before its first cost run. */
@@ -1280,7 +1287,10 @@ function getCost(req: MockReq, id: string): MockRes {
   body.up_to = s.upTo;
   body.mtd = s.mtd;
   body.last_month_same_days = s.last;
-  if (view === 'actual') body.forecast = s.forecast;
+  if (view === 'actual') {
+    body.forecast = s.forecast;
+    body.forecast_note = c.forecastNote;
+  }
   if (s.budget) {
     body.budget = s.budget;
     body.daily_budget_pace = r2(s.budget.amount / s.days);
