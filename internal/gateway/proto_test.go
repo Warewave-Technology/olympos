@@ -318,3 +318,36 @@ func TestQueueProtoFields(t *testing.T) {
 		}
 	}
 }
+
+// Metrics (SPEC §23.2, §23.3, docs/security-model.md › Metrics): the
+// discovery report carries no labels, spec or address, and OpenPrometheus
+// names an instance the agent found, never an address, a port or a path.
+// The messages have exactly these fields (a new field must be reviewed here).
+func TestPrometheusProtoFields(t *testing.T) {
+	want := map[string][]string{
+		"OpenPrometheus":      {"tunnel_id", "instance_id", "max_response_bytes"},
+		"PrometheusInstances": {"instances"},
+		"PrometheusInstance": {"instance_id", "kind", "namespace", "name", "service", "port", "route_prefix", "version",
+			"retention", "tls", "kube_prometheus_stack", "ready_endpoints"},
+	}
+	fd := pb.File_olympos_v1_gateway_proto
+	for name, fields := range want {
+		m := fd.Messages().ByName(protoreflect.Name(name))
+		if m == nil {
+			t.Fatalf("%s missing", name)
+		}
+		fs := m.Fields()
+		if fs.Len() != len(fields) {
+			t.Fatalf("%s has %d fields, want %v", name, fs.Len(), fields)
+		}
+		for i, f := range fields {
+			fd := fs.Get(i)
+			if string(fd.Name()) != f {
+				t.Fatalf("%s field %d is %s, want %s", name, i, fd.Name(), f)
+			}
+			if fd.Kind() == protoreflect.BytesKind || fd.IsMap() {
+				t.Fatalf("%s.%s is bytes or a map", name, f)
+			}
+		}
+	}
+}

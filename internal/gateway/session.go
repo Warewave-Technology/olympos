@@ -30,17 +30,39 @@ type session struct {
 	mu      sync.Mutex
 	pending map[string]*pendingTunnel
 	open    int
-	// monitors counts open queue monitor tunnels (also in open).
-	monitors int
+	// kinds counts the open tunnels of each kind that has its own limit
+	// (also in open): queue monitors (SPEC §21.3) and Prometheus tunnels
+	// (SPEC §23.3). One kind never takes another's slots.
+	kinds map[tunnelKind]int
 
 	// Inventory generation of this session (dispatch goroutine only).
 	gen        uint64
 	resyncSent bool
 }
 
+// tunnelKind is what a tunnel is for. A kind in kindLimits has a count of
+// its own per cluster, apart from the others.
+type tunnelKind int
+
+const (
+	kindPlain tunnelKind = iota // targets, the API proxy
+	kindQueueMonitor
+	kindPrometheus
+)
+
+// kindLimits are the per-cluster limits of the kinds that have one, and the
+// error of each.
+var kindLimits = map[tunnelKind]struct {
+	max int
+	err error
+}{
+	kindQueueMonitor: {MaxQueueMonitors, ErrTooManyQueueMonitors},
+	kindPrometheus:   {MaxPrometheusTunnels, ErrTooManyPrometheusTunnels},
+}
+
 type pendingTunnel struct {
 	compressed bool
-	monitor    bool
+	kind       tunnelKind
 	ready      chan Conn
 	rejected   chan string
 	attached   bool
@@ -52,7 +74,7 @@ func (s *session) send(m *pb.ServerMessage) error {
 	return s.stream.Send(m)
 }
 
-func (s *session) reserve(id string, max int, compressed, monitor bool) (*pendingTunnel, error) {
+func (s *session) reserve(id string, max int, compressed bool, kind tunnelKind) (*pendingTunnel, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.caps != nil && s.caps.MaxTunnels > 0 && int(s.caps.MaxTunnels) < max {
@@ -61,14 +83,18 @@ func (s *session) reserve(id string, max int, compressed, monitor bool) (*pendin
 	if s.open >= max {
 		return nil, ErrTooManyTunnels
 	}
-	if monitor && s.monitors >= MaxQueueMonitors {
-		return nil, ErrTooManyQueueMonitors
+	l, limited := kindLimits[kind]
+	if limited && s.kinds[kind] >= l.max {
+		return nil, l.err
 	}
-	p := &pendingTunnel{compressed: compressed, monitor: monitor, ready: make(chan Conn, 1), rejected: make(chan string, 1)}
+	p := &pendingTunnel{compressed: compressed, kind: kind, ready: make(chan Conn, 1), rejected: make(chan string, 1)}
 	s.pending[id] = p
 	s.open++
-	if monitor {
-		s.monitors++
+	if limited {
+		if s.kinds == nil {
+			s.kinds = map[tunnelKind]int{}
+		}
+		s.kinds[kind]++
 	}
 	return p, nil
 }
@@ -79,8 +105,8 @@ func (s *session) release(id string) {
 	if p, ok := s.pending[id]; ok {
 		delete(s.pending, id)
 		s.open--
-		if p.monitor {
-			s.monitors--
+		if _, limited := kindLimits[p.kind]; limited {
+			s.kinds[p.kind]--
 		}
 	}
 }
@@ -304,6 +330,10 @@ func (g *Gateway) dispatch(ctx context.Context, s *session, m *pb.AgentMessage) 
 	case *pb.AgentMessage_PodAddresses:
 		if g.Hooks.PodAddresses != nil {
 			err = g.Hooks.PodAddresses(ctx, id, v.PodAddresses)
+		}
+	case *pb.AgentMessage_PrometheusInstances:
+		if g.Hooks.PrometheusInstances != nil {
+			err = g.Hooks.PrometheusInstances(ctx, id, v.PrometheusInstances)
 		}
 	case *pb.AgentMessage_Pong, *pb.AgentMessage_Hello:
 	}

@@ -193,6 +193,9 @@ type Server struct {
 	// Queues: collection of the NATS monitoring ports (SPEC §21.4).
 	Queues Queues `yaml:"queues"`
 
+	// Metrics: the reads of each cluster's Prometheus (SPEC §23.4, §23.6).
+	Metrics Metrics `yaml:"metrics"`
+
 	// Clouds: the Azure collector (SPEC §22). Nothing runs until an admin
 	// connects Azure in Settings › Clouds.
 	Clouds Clouds `yaml:"clouds"`
@@ -528,6 +531,111 @@ func (q *Queues) validate() []string {
 	return errs
 }
 
+// Metrics bounds the reads of each cluster's Prometheus (SPEC §23.4,
+// docs/design/metrics-prometheus.md). Zero values take the defaults; each
+// limit has a hard ceiling, and a value over it is refused at start.
+type Metrics struct {
+	// ExploreRole: the role Explore needs on a cluster: viewer, operator
+	// (default) or admin. Metrics are treated as not sensitive by owner
+	// decision; an install whose labels may be sensitive sets admin.
+	ExploreRole string `yaml:"exploreRole"`
+	// MaxRange: the longest range a query may cover (default 168h, 7 days;
+	// at most 744h, 31 days).
+	MaxRange time.Duration `yaml:"maxRange"`
+	// DashboardMaxPoints and ExploreMaxPoints: points per series (defaults
+	// 1,100 and 11,000; at most 11,000). A dashboard's step is raised to
+	// stay under it; Explore refuses a smaller step.
+	DashboardMaxPoints int `yaml:"dashboardMaxPoints"`
+	ExploreMaxPoints   int `yaml:"exploreMaxPoints"`
+	// DashboardMaxSeries and ExploreMaxSeries: series per answer (defaults
+	// 500 and 2,000; at most 10,000). More is refused, never cut.
+	DashboardMaxSeries int `yaml:"dashboardMaxSeries"`
+	ExploreMaxSeries   int `yaml:"exploreMaxSeries"`
+	// MaxResponseBytes: the largest answer (default 16 MiB, at most 64
+	// MiB). The agent enforces it too.
+	MaxResponseBytes int64 `yaml:"maxResponseBytes"`
+	// ExploreQueriesPerMinute: Explore queries per person a minute
+	// (default 30, at most 120).
+	ExploreQueriesPerMinute int `yaml:"exploreQueriesPerMinute"`
+}
+
+// Defaults and ceilings of the metrics limits.
+const (
+	MetricsDefaultMaxRange           = 7 * 24 * time.Hour
+	MetricsCeilingMaxRange           = 31 * 24 * time.Hour
+	MetricsDefaultDashboardMaxPoints = 1100
+	MetricsDefaultExploreMaxPoints   = 11000
+	MetricsCeilingMaxPoints          = 11000
+	MetricsDefaultDashboardMaxSeries = 500
+	MetricsDefaultExploreMaxSeries   = 2000
+	MetricsCeilingMaxSeries          = 10000
+	MetricsDefaultMaxResponseBytes   = 16 << 20
+	MetricsCeilingMaxResponseBytes   = 64 << 20
+	MetricsDefaultExplorePerMinute   = 30
+	MetricsCeilingExplorePerMinute   = 120
+)
+
+func (m *Metrics) defaults() {
+	if m.ExploreRole == "" {
+		m.ExploreRole = "operator"
+	}
+	if m.MaxRange == 0 {
+		m.MaxRange = MetricsDefaultMaxRange
+	}
+	if m.DashboardMaxPoints == 0 {
+		m.DashboardMaxPoints = MetricsDefaultDashboardMaxPoints
+	}
+	if m.ExploreMaxPoints == 0 {
+		m.ExploreMaxPoints = MetricsDefaultExploreMaxPoints
+	}
+	if m.DashboardMaxSeries == 0 {
+		m.DashboardMaxSeries = MetricsDefaultDashboardMaxSeries
+	}
+	if m.ExploreMaxSeries == 0 {
+		m.ExploreMaxSeries = MetricsDefaultExploreMaxSeries
+	}
+	if m.MaxResponseBytes == 0 {
+		m.MaxResponseBytes = MetricsDefaultMaxResponseBytes
+	}
+	if m.ExploreQueriesPerMinute == 0 {
+		m.ExploreQueriesPerMinute = MetricsDefaultExplorePerMinute
+	}
+}
+
+func (m *Metrics) validate() []string {
+	var errs []string
+	switch m.ExploreRole {
+	case "viewer", "operator", "admin":
+	default:
+		errs = append(errs, "metrics.exploreRole must be viewer, operator or admin")
+	}
+	if m.MaxRange < time.Hour || m.MaxRange > MetricsCeilingMaxRange {
+		errs = append(errs, "metrics.maxRange must be between 1h and 744h (31 days)")
+	}
+	for _, l := range []struct {
+		key     string
+		v, ceil int64
+	}{
+		{"metrics.dashboardMaxPoints", int64(m.DashboardMaxPoints), MetricsCeilingMaxPoints},
+		{"metrics.exploreMaxPoints", int64(m.ExploreMaxPoints), MetricsCeilingMaxPoints},
+		{"metrics.dashboardMaxSeries", int64(m.DashboardMaxSeries), MetricsCeilingMaxSeries},
+		{"metrics.exploreMaxSeries", int64(m.ExploreMaxSeries), MetricsCeilingMaxSeries},
+		{"metrics.maxResponseBytes", m.MaxResponseBytes, MetricsCeilingMaxResponseBytes},
+		{"metrics.exploreQueriesPerMinute", int64(m.ExploreQueriesPerMinute), MetricsCeilingExplorePerMinute},
+	} {
+		if l.v < 1 || l.v > l.ceil {
+			errs = append(errs, fmt.Sprintf("%s must be between 1 and %d", l.key, l.ceil))
+		}
+	}
+	if m.DashboardMaxPoints < 100 && m.DashboardMaxPoints > 0 {
+		errs = append(errs, "metrics.dashboardMaxPoints must be at least 100")
+	}
+	if m.MaxResponseBytes > 0 && m.MaxResponseBytes < 1<<20 {
+		errs = append(errs, "metrics.maxResponseBytes must be at least 1 MiB (1048576)")
+	}
+	return errs
+}
+
 // Clouds configures the collection of Clouds (SPEC §22.5). An admin's
 // choice in Settings › Clouds (the settings row clouds_collection) is read
 // over these defaults.
@@ -728,6 +836,7 @@ func (c *Server) defaults() {
 	}
 	c.Synthetic.defaults()
 	c.Queues.defaults()
+	c.Metrics.defaults()
 	c.Clouds.defaults()
 	if c.RestoreTests.StartWindow == 0 {
 		c.RestoreTests.StartWindow = 2 * time.Hour
@@ -848,6 +957,7 @@ func (c *Server) Validate() error {
 	}
 	errs = append(errs, c.Synthetic.validate()...)
 	errs = append(errs, c.Queues.validate()...)
+	errs = append(errs, c.Metrics.validate()...)
 	errs = append(errs, c.Clouds.validate()...)
 	if c.Auth.Mode == AuthLocal {
 		errs = append(errs, c.Auth.Local.validate()...)

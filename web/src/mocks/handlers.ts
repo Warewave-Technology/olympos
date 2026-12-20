@@ -11,6 +11,7 @@ import { reportRoutes } from './reports';
 import { restoreRunnerRoutes } from './restoreRunners';
 import { applyRestoreTest, restoreTestRoutes } from './restoreTests';
 import { queueAlertRoutes, queueRoutes } from './queues';
+import { metricsRoutes } from './metrics';
 import { cloudRoutes } from './clouds';
 
 export interface MockReq {
@@ -443,6 +444,7 @@ const routes: [string, string, Handler][] = [
   ...reportRoutes,
   ...queueRoutes,
   ...queueAlertRoutes,
+  ...metricsRoutes,
   ...cloudRoutes,
   ['GET', '/me', () => ok(db.me())],
   ['GET', '/dashboard', () => ok(dashboard())],

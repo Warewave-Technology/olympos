@@ -2727,6 +2727,47 @@ export interface QueueSubjectLookup {
   servers_answered: number;
 }
 
+/** Metrics (v0.11, SPEC §23.2): a Prometheus instance an agent found. */
+export interface MetricsInstance {
+  instance_id: string;
+  kind: 'operator' | 'annotation';
+  namespace: string;
+  name: string;
+  service: string;
+  port: number;
+  route_prefix: string;
+  version: string;
+  retention: string;
+  kube_prometheus_stack: boolean;
+  /** true: serves only HTTPS, not supported in v1, never used */
+  tls: boolean;
+  ready_endpoints: number;
+  seen_at: string;
+}
+
+export type MetricsProblem =
+  | 'no_instance'
+  | 'several_instances'
+  | 'annotation_only'
+  | 'chosen_gone'
+  | 'tls'
+  | 'no_ready_endpoint'
+  | 'agent_too_old'
+  | 'agent_offline';
+
+/** Settings › Clusters & agents: a cluster's Prometheus instances and the one in use. */
+export interface MetricsClusterInstances {
+  cluster_id: string;
+  cluster_name: string;
+  agent_supports: boolean;
+  instances: MetricsInstance[];
+  in_use: string | null;
+  choice: 'admin' | 'automatic' | 'none';
+  chosen_by: string | null;
+  usable: boolean;
+  problem: MetricsProblem | null;
+}
+
 // ------------------------------------------------------------ Clouds: Azure (v0.10, SPEC §22, docs/openapi.yaml › clouds)
 
 /** GET /clouds/status: the navigation shows Clouds only when a cloud is connected. */

@@ -6,6 +6,22 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Metrics, milestone M1 ([#287](https://github.com/Warewave-Technology/olympos/issues/287)): the agent finds each
+  cluster's Prometheus (the `monitoring.coreos.com` `Prometheus` objects, or a Service annotated
+  `olympos.io/prometheus: "true"`) and serves a new filtered tunnel to it: cleartext HTTP/2 with at most 8
+  streams, `GET` or form `POST` on nine read paths only, the request rebuilt from checked values, the answer capped
+  at `metrics.maxResponseBytes`. The server reads through it with a guard (range, points, series, size, query length),
+  isolation per cluster (8 queries in flight, 4 per person, fail-fast after three timeouts) and a 15 s cache shared by
+  every viewer. *Settings › Clusters & agents* shows which Prometheus each cluster uses; an admin chooses another,
+  or none. New `metrics.*` keys ([configuration](docs/configuration.md#metrics)). No dashboard yet.
+
+### Changed
+- The agent's ClusterRole gains one rule, `list` and `watch` on `prometheuses.monitoring.coreos.com` (SPEC §4.2);
+  upgrading the agent's chart applies it. An agent older than v0.11 keeps working; its cluster shows *update the
+  agent* for Metrics. The gateway now counts queue monitor and Prometheus tunnels per kind, so neither takes the
+  other's slots.
+
 ## [0.10.0] - 2026-12-20
 
 Clouds ([#204](https://github.com/Warewave-Technology/olympos/issues/204), [guide](docs/clouds.md),

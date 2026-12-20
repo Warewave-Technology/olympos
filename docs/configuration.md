@@ -510,6 +510,31 @@ limits bound the worst case: at the defaults and 30 s, one NATS cluster writes a
 consumer samples per collection, about 9 GiB a day, so lower `queues.maxConsumers` if that is more than your
 database should take from one workload.
 
+### `metrics`
+
+[Metrics](design/metrics-prometheus.md) (v0.11, SPEC §23): the limits of every read of a cluster's own
+Prometheus. Olympos stores no metric; each query goes through the cluster's agent when a page asks for it, and
+is refused with its reason, never cut, when it goes over a limit. Unset or zero uses the default; each key has a
+hard ceiling, and a value over it stops the server at start. Which Prometheus a cluster uses is chosen in
+*Settings › Clusters & agents* (admins with scope all), not here.
+
+| Key | Type | Default | Required | Description |
+|---|---|---|---|---|
+| `metrics.exploreRole` | string | `operator` | no | The role Explore needs on a cluster: `viewer`, `operator` or `admin`. Metrics are treated as not sensitive by owner decision; set `admin` when your labels may carry personal or sensitive data ([security model](security-model.md#metrics-the-prometheus-tunnel-and-display-tokens-v011)). |
+| `metrics.maxRange` | duration | `168h` (7 days) | no | The longest range one query may cover, `1h` to `744h` (31 days). |
+| `metrics.dashboardMaxPoints` | int | `1100` | no | Points per series on a dashboard, 100 to 11,000. A panel's step is raised to stay under it. |
+| `metrics.exploreMaxPoints` | int | `11000` | no | Points per series in Explore, 1 to 11,000. A smaller step is refused with its reason. |
+| `metrics.dashboardMaxSeries` | int | `500` | no | Series per answer on a dashboard, 1 to 10,000. More is refused: the panel says so and asks to narrow the variables. |
+| `metrics.exploreMaxSeries` | int | `2000` | no | Series per answer in Explore, 1 to 10,000. |
+| `metrics.maxResponseBytes` | int | `16777216` (16 MiB) | no | The largest answer, 1 MiB to 64 MiB. The agent enforces it too and never allows more than 64 MiB. |
+| `metrics.exploreQueriesPerMinute` | int | `30` | no | Explore queries per person a minute, 1 to 120. Refusals over it are only counted, never logged. |
+
+Fixed, not configurable: Prometheus's `timeout` of 30 s per query; a query of at most 16 KiB; per cluster at most
+8 queries in flight (the tunnel's HTTP/2 streams), at most 4 of them one person's or one display's, each waiting
+at most 2 s for a slot before 503 with `Retry-After`; three timeouts in a minute stop a cluster's queries for 30 s;
+answers being decoded hold at most 128 MiB server-wide, a cluster at most a quarter; identical queries share one
+answer for 15 s in a cache of at most 64 MiB.
+
 ### `clouds`
 
 [Clouds](clouds.md) (v0.10): how often Olympos reads the inventory of each monitored Azure subscription, how much one
