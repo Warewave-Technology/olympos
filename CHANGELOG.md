@@ -14,7 +14,8 @@ monitored subscription with an identity of its own (never its own identity, neve
 allowlist of `GET` reads, and keeps the inventory, the posture from 31 Olympos rules, Defender for Cloud, Azure
 Policy and Advisor, the risky changes from the Activity Log, and the cost with its forecast and budgets, with
 alerts and a Cloud part in the scheduled reports. The Azure allowlist is new in `docs/security-model.md`, so the
-release goes through an independent security review and v0.10.0-rc.1 is tested in the lab before the final tag.
+release goes through an independent security review and a lab test against a real Azure subscription before the
+final tag.
 The agent does not change: v0.9 agents work with this server.
 
 ### Added
@@ -78,7 +79,7 @@ The agent does not change: v0.9 agents work with this server.
   [security model](docs/security-model.md#metrics-the-prometheus-tunnel-and-display-tokens-v011)). No code yet.
 
 ### Upgrade notes
-- Migrations 00054 to 00057 add the Clouds tables and the Cloud cost & posture report type. Nothing is read from
+- Migrations 00054 to 00059 add the Clouds tables and the Cloud cost & posture report type. Nothing is read from
   Azure until an admin connects an identity in *Settings › Clouds*; until then the Clouds pages say so.
 - Clouds needs outbound HTTPS from the server to `management.azure.com` and `login.microsoftonline.com`
   ([Install](docs/install.md#azure-subscriptions-for-clouds-optional)).
