@@ -665,6 +665,11 @@ export function noPostureYet(id: string) {
   const f = state.fixtures.find((x) => x.sub.subscription_id === id);
   if (f) Object.assign(f, NO_POSTURE());
 }
+/** A subscription whose last risky changes read stopped at the limit (tests). */
+export function changesReadPartly(id: string, error: string) {
+  const f = state.fixtures.find((x) => x.sub.subscription_id === id);
+  if (f) Object.assign(f.posture, { changes_status: 'partial', changes_error: error });
+}
 /** A subscription before its first cost run (tests). */
 export function noCostYet(id: string) {
   const f = state.fixtures.find((x) => x.sub.subscription_id === id);

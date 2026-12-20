@@ -51,8 +51,10 @@ scopes a grant to one cluster.
 
 Azure subscriptions in [Clouds](clouds.md#who-can-see-what) (v0.10) carry the labels
 `olympos.io/subscription=<subscription ID>` and `env=<their env tag>`, and grants are matched against them the
-same way. A grant scoped `env=prod` covers prod subscriptions as well as prod clusters, and one scoped
-`olympos.io/subscription=<id>` covers one subscription and no cluster. A scope of other cluster labels, such
+same way. A grant scoped `env=prod` covers prod subscriptions as well as prod clusters (the tag is read without
+case or spaces, and `production` counts as `prod`), and one scoped `olympos.io/subscription=<id>` covers one
+subscription and no cluster. The `env` tag is set in Azure: whoever may tag the subscription there decides which
+`env` grants cover it, so use `olympos.io/subscription=<id>` where that matters. A scope of other cluster labels, such
 as `team=payments`, covers no subscription. Accepting a cloud finding needs `security-admin` (or `admin`) on
 the subscription; its Olympos budget and cost alert rules need `operator`.
 
