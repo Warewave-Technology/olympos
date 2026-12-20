@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/Warewave-Technology/olympos/internal/activity"
 	"github.com/Warewave-Technology/olympos/internal/authz"
 	"github.com/Warewave-Technology/olympos/internal/clouds/azure"
 	"github.com/Warewave-Technology/olympos/internal/clouds/azure/arm"
@@ -267,6 +268,9 @@ func (p *Posture) Collect(ctx context.Context, conn Connection, id uuid.UUID, su
 	return nil
 }
 
+// endAcceptance clears a finding's acceptance.
+const endAcceptance = `accepted_reason = '', accepted_until = NULL, accepted_by = NULL, accepted_at = NULL`
+
 // postureSub is what a run needs to know of the subscription.
 type postureSub struct {
 	name       string
@@ -356,9 +360,12 @@ func resourceNames(ctx context.Context, q store.Querier, id uuid.UUID, ass []azu
 }
 
 type storedFinding struct {
-	id      uuid.UUID
-	state   string
-	sources []string
+	id       uuid.UUID
+	state    string
+	sources  []string
+	accepted bool // an acceptance that has not ended
+	resource string
+	rule     string
 }
 
 func keep(sources []string, run *postureRun) []string {
@@ -413,18 +420,18 @@ func (p *Posture) store(ctx context.Context, id uuid.UUID, subID string, sub pos
 	}
 	return store.Tx(ctx, p.DB, func(tx pgx.Tx) error {
 		existing := map[[2]string]storedFinding{}
-		rows, err := tx.Query(ctx, `SELECT id, resource_id, rule_id, state, sources FROM cloud_findings WHERE subscription_id = $1`, id)
+		rows, err := tx.Query(ctx, `SELECT id, resource_id, rule_id, state, sources, COALESCE(accepted_until > now(), false)
+			FROM cloud_findings WHERE subscription_id = $1`, id)
 		if err != nil {
 			return err
 		}
 		for rows.Next() {
 			var f storedFinding
-			var rid, rule string
-			if err := rows.Scan(&f.id, &rid, &rule, &f.state, &f.sources); err != nil {
+			if err := rows.Scan(&f.id, &f.resource, &f.rule, &f.state, &f.sources, &f.accepted); err != nil {
 				rows.Close()
 				return err
 			}
-			existing[[2]string{rid, rule}] = f
+			existing[[2]string{f.resource, f.rule}] = f
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
@@ -436,6 +443,7 @@ func (p *Posture) store(ctx context.Context, id uuid.UUID, subID string, sub pos
 			f  azure.Finding
 		}
 		var news []opened
+		var ended []storedFinding // acceptances that end with this run
 		batch := &pgx.Batch{}
 		seen := map[[2]string]bool{}
 		for _, f := range run.findings {
@@ -450,10 +458,17 @@ func (p *Posture) store(ctx context.Context, id uuid.UUID, subID string, sub pos
 					nid, id, f.ResourceID, f.ResourceType, f.ResourceName, f.RuleID, f.Severity, f.Title, f.Remediation, f.Sources, f.Exposed)
 				news = append(news, opened{nid, f})
 			case ex.state == "resolved":
+				// A finding that comes back is new: an acceptance left from
+				// before it resolved (one resolved before acceptances ended
+				// with the finding) does not cover it.
 				batch.Queue(`UPDATE cloud_findings SET state = 'open', resolved_at = NULL, first_seen_at = now(), last_seen_at = now(),
-					resource_type = $2, resource_name = $3, severity = $4, title = $5, remediation = $6, sources = $7, exposed = $8 WHERE id = $1`,
+					resource_type = $2, resource_name = $3, severity = $4, title = $5, remediation = $6, sources = $7, exposed = $8,
+					`+endAcceptance+` WHERE id = $1`,
 					ex.id, f.ResourceType, f.ResourceName, f.Severity, f.Title, f.Remediation, f.Sources, f.Exposed)
 				news = append(news, opened{ex.id, f})
+				if ex.accepted {
+					ended = append(ended, ex)
+				}
 			default:
 				batch.Queue(`UPDATE cloud_findings SET last_seen_at = now(), resource_type = $2, resource_name = $3, severity = $4, title = $5,
 					remediation = $6, sources = $7, exposed = $8 WHERE id = $1`,
@@ -467,13 +482,25 @@ func (p *Posture) store(ctx context.Context, id uuid.UUID, subID string, sub pos
 			left := keep(ex.sources, run)
 			switch {
 			case len(left) == 0:
-				batch.Queue(`UPDATE cloud_findings SET state = 'resolved', resolved_at = now() WHERE id = $1`, ex.id)
+				// An acceptance is for the finding it was given for: it ends
+				// when the finding resolves.
+				batch.Queue(`UPDATE cloud_findings SET state = 'resolved', resolved_at = now(), `+endAcceptance+` WHERE id = $1`, ex.id)
+				if ex.accepted {
+					ended = append(ended, ex)
+				}
 			case !sameSet(left, ex.sources):
 				batch.Queue(`UPDATE cloud_findings SET sources = $2 WHERE id = $1`, ex.id, left)
 			}
 		}
 		if batch.Len() > 0 {
 			if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+				return err
+			}
+		}
+		for _, ex := range ended {
+			if err := activity.Record(ctx, tx, activity.Entry{ActorKind: "system", Action: "cloud.finding.acceptance_removed",
+				ObjectType: "cloud_finding", ObjectID: ex.id.String(), Details: map[string]any{
+					"subscription_id": subID, "rule_id": ex.rule, "resource_id": ex.resource, "why": "The finding resolved."}}); err != nil {
 				return err
 			}
 		}

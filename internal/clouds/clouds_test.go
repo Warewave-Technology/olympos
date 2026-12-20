@@ -138,7 +138,7 @@ func connect(t *testing.T, x *env) ConnectionView {
 func TestConnectAndCheck(t *testing.T) {
 	x := newEnv(t)
 	v := connect(t, x)
-	if !v.Connected || v.TenantDomain != "contoso.onmicrosoft.com" || v.Identity.ObjectID != oid || v.Graph != "not_used" || v.LastCheckError != "" {
+	if !v.Connected || v.TenantDomain != "contoso.onmicrosoft.com" || v.TenantName != "Contoso" || v.Identity.ObjectID != oid || v.Graph != "not_used" || v.LastCheckError != "" {
 		t.Fatalf("%+v", v)
 	}
 	by := map[string]ConnectionSubscription{}
@@ -178,6 +178,21 @@ func TestConnectAndCheck(t *testing.T) {
 	}
 	if n := count(t, x.e.DB, `SELECT count(*) FROM activity_log WHERE action IN ('cloud.connection.updated', 'cloud.subscription.updated')`); n != 2 {
 		t.Fatalf("activity: %d", n)
+	}
+}
+
+// Without a domain in Azure's answer the tenant's display name is kept, and
+// without either the page shows the tenant ID (both empty).
+func TestTenantNameWithoutDomain(t *testing.T) {
+	x := newEnv(t)
+	x.rec.JSON("GET", "/tenants", 200, `{"value":[{"tenantId":"`+tenant+`","displayName":"Contoso Ltd","tenantCategory":"Home"}]}`)
+	if v := connect(t, x); v.TenantDomain != "" || v.TenantName != "Contoso Ltd" {
+		t.Fatalf("%+v", v)
+	}
+	x.rec.JSON("GET", "/tenants", 200, `{"value":[{"tenantId":"`+tenant+`","tenantCategory":"Home"}]}`)
+	var v ConnectionView
+	if code := x.admin().Do("POST", "/api/v1/clouds/azure/connection/check", nil, &v); code != 200 || v.TenantDomain != "" || v.TenantName != "" || v.TenantID != tenant {
+		t.Fatalf("%d %+v", code, v)
 	}
 }
 

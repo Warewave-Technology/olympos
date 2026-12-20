@@ -3,8 +3,10 @@ package clouds
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"runtime/debug"
 	"sort"
 	"strings"
@@ -56,7 +58,7 @@ func (c *Cost) Tick(ctx context.Context) error {
 		return nil
 	}
 	set := c.Settings.Get(ctx)
-	list, err := dueSubscriptions(ctx, c.DB, conn.ID, "cost_at", set.CostInterval)
+	list, err := dueCost(ctx, c.DB, conn.ID, set.CostInterval)
 	if err != nil {
 		return err
 	}
@@ -65,6 +67,33 @@ func (c *Cost) Tick(ctx context.Context) error {
 			c.Log.Warn("clouds cost", "subscription", d.sub, "err", err)
 		}
 	})
+}
+
+// BackfillRetry is how soon a subscription whose backfill stopped part-way
+// (status partial) is read again, instead of the cost interval.
+const BackfillRetry = 15 * time.Minute
+
+// dueCost lists the subscriptions whose cost is due: every interval, and
+// BackfillRetry after a run that left the backfill part-way.
+func dueCost(ctx context.Context, q store.Querier, connID uuid.UUID, every time.Duration) ([]due, error) {
+	rows, err := q.Query(ctx, `SELECT id, subscription_id FROM cloud_subscriptions
+		WHERE connection_id = $1 AND monitored AND gone_at IS NULL
+		  AND (cost_at IS NULL OR cost_at < now() - make_interval(secs => $2)
+		    OR (NOT cost_backfilled AND cost_status = 'partial' AND cost_at < now() - make_interval(secs => $3)))
+		ORDER BY cost_at NULLS FIRST`, connID, every.Seconds(), BackfillRetry.Seconds())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var list []due
+	for rows.Next() {
+		var d due
+		if err := rows.Scan(&d.id, &d.sub); err != nil {
+			return nil, err
+		}
+		list = append(list, d)
+	}
+	return list, rows.Err()
 }
 
 func day(t time.Time) time.Time { return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC) }
@@ -79,29 +108,49 @@ type costKey struct {
 	service, group string
 }
 
-// Collect reads one subscription's cost up to yesterday (UTC) and stores it.
+// ForecastNotEnoughData is the forecast's note when Azure answered 424: it
+// has too little cost history of the subscription to forecast yet.
+const ForecastNotEnoughData = "not_enough_data"
+
+// Collect reads one subscription's cost up to yesterday (UTC) and stores it:
+// first the current month (and the one before until the 5th), the month by
+// resource, the forecast and the budgets; then, until it is complete, the
+// six-month backfill, newest month first, from where the last run stopped.
+// Only a failure of the current month's daily cost fails the run. Any other
+// read that fails leaves the rest stored and makes the run partial; a
+// forecast Azure cannot make yet (424) is not a failure.
 func (c *Cost) Collect(ctx context.Context, conn Connection, id uuid.UUID, subID string, now time.Time, maxResources int) (err error) {
 	ctx, cancel := context.WithTimeout(ctx, CostTimeout)
 	defer cancel()
 	var backfilled bool
-	var costAt *time.Time
+	var backfillFrom *time.Time
 	var name string
-	if err := c.DB.QueryRow(ctx, `SELECT cost_backfilled, cost_at, name FROM cloud_subscriptions WHERE id = $1`, id).Scan(&backfilled, &costAt, &name); err != nil {
+	if err := c.DB.QueryRow(ctx, `SELECT cost_backfilled, cost_backfill_from, name FROM cloud_subscriptions WHERE id = $1`, id).
+		Scan(&backfilled, &backfillFrom, &name); err != nil {
 		return err
 	}
-	status, msg := "ok", ""
+	// The rules are not checked until the six months are in: the first
+	// figures are a baseline.
+	baseline := !backfilled
+	status := "ok"
+	var notes []string
+	partial := func(note string) { notes = append(notes, note) }
 	defer func() {
 		if rec := recover(); rec != nil {
 			c.Log.Error("clouds cost panic", "subscription", subID, "panic", rec, "stack", string(debug.Stack()))
 			err = fmt.Errorf("panic: %v", rec)
 		}
-		if err != nil {
+		msg := ""
+		switch {
+		case err != nil:
 			status, msg = "failed", trimErr(err)
 			if arm.Forbidden(err) {
 				status = "forbidden"
 			}
+		case len(notes) > 0:
+			status, msg = "partial", strings.Join(notes, " ")
 		}
-		if serr := c.finish(context.WithoutCancel(ctx), id, subID, name, status, msg, costAt == nil, now); serr != nil && err == nil {
+		if serr := c.finish(context.WithoutCancel(ctx), id, subID, name, status, msg, baseline, now); serr != nil && err == nil {
 			err = serr
 		}
 	}()
@@ -113,17 +162,12 @@ func (c *Cost) Collect(ctx context.Context, conn Connection, id uuid.UUID, subID
 	yesterday := day(now).AddDate(0, 0, -1)
 	cur := monthOf(yesterday)
 	months := []time.Time{cur}
-	if !backfilled {
-		months = nil
-		for i := BackfillMonths - 1; i >= 0; i-- {
-			months = append(months, cur.AddDate(0, -i, 0))
-		}
-	} else if now.Day() <= 5 {
+	if now.Day() <= 5 {
 		months = []time.Time{cur.AddDate(0, -1, 0), cur} // late corrections of the month before
 	}
 	var currency string
 	var upTo *time.Time
-	for _, m := range months {
+	readMonth := func(m time.Time) error {
 		to := monthEnd(m)
 		if to.After(yesterday) {
 			to = yesterday
@@ -135,7 +179,7 @@ func (c *Cost) Collect(ctx context.Context, conn Connection, id uuid.UUID, subID
 				return err
 			}
 			if trunc {
-				status, msg = "partial", "more cost rows than the limit in one month"
+				partial("More cost rows than the limit in " + m.Format("Jan 2006") + ".")
 			}
 			sums := map[costKey]float64{}
 			for _, x := range rows {
@@ -150,71 +194,132 @@ func (c *Cost) Collect(ctx context.Context, conn Connection, id uuid.UUID, subID
 			}
 			perMetric[metric] = sums
 		}
-		if err := c.writeDaily(ctx, subID, m, to, perMetric); err != nil {
+		return c.writeDaily(ctx, id, subID, m, to, perMetric, !backfilled)
+	}
+	for _, m := range months {
+		if err := readMonth(m); err != nil {
 			return err
 		}
 	}
 	// The current month by resource.
-	res, trunc, err := r.ByResource(ctx, subID, cur, yesterday, maxResources)
-	if err != nil {
-		return err
-	}
-	if trunc {
-		status, msg = "partial", "more resources with cost than the limit"
+	res, trunc, rerr := r.ByResource(ctx, subID, cur, yesterday, maxResources)
+	switch {
+	case rerr != nil:
+		partial("The cost by resource could not be read: " + trimErr(rerr) + ".")
+	case trunc:
+		partial("More resources with cost than the limit.")
 	}
 	// The forecast of the rest of the month (none on its last day).
-	fc := map[string]float64{}
+	var forecast []byte
 	if end := monthEnd(monthOf(now)); !day(now).After(end) {
-		days, err := r.Forecast(ctx, subID, day(now), end)
-		if err != nil {
-			return err
+		days, ferr := r.Forecast(ctx, subID, day(now), end)
+		f := map[string]any{"month": monthOf(now).Format("2006-01")}
+		switch {
+		case notEnoughData(ferr):
+			f["none"] = ForecastNotEnoughData
+		case ferr != nil:
+			partial("The forecast could not be read: " + trimErr(ferr) + ".")
+			f = nil
+		default:
+			fc := map[string]float64{}
+			for _, d := range days {
+				fc[d.Day.Format("2006-01-02")] += d.Cost
+			}
+			f["days"] = fc
 		}
-		for _, d := range days {
-			fc[d.Day.Format("2006-01-02")] += d.Cost
+		if f != nil {
+			forecast, _ = json.Marshal(f)
 		}
+	} else {
+		forecast, _ = json.Marshal(map[string]any{"month": monthOf(now).Format("2006-01"), "days": map[string]float64{}})
 	}
 	// The Azure budget: the monthly cost budget with the smallest amount.
-	budgets, err := r.Budgets(ctx, subID, now)
-	if err != nil && !arm.Forbidden(err) {
-		return err
+	// Azure refusing the read (403) means no Azure budget.
+	budgets, berr := r.Budgets(ctx, subID, now)
+	keepBudget := berr != nil && !arm.Forbidden(berr)
+	if keepBudget {
+		partial("The Azure budgets could not be read: " + trimErr(berr) + ".")
 	}
-	var budget *azure.Budget
+	var budget []byte
+	var smallest *azure.Budget
 	for i := range budgets {
-		if budget == nil || budgets[i].Amount < budget.Amount {
-			budget = &budgets[i]
+		if smallest == nil || budgets[i].Amount < smallest.Amount {
+			smallest = &budgets[i]
 		}
 	}
-	return store.Tx(ctx, c.DB, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `DELETE FROM cloud_resource_costs WHERE subscription_id = $1 AND (month = $2 OR month < $3)`,
-			id, cur, cur.AddDate(0, -(costMonthsKept-1), 0)); err != nil {
-			return err
-		}
-		batch := &pgx.Batch{}
-		for _, x := range res {
-			batch.Queue(`INSERT INTO cloud_resource_costs (subscription_id, month, resource_id, cost) VALUES ($1, $2, $3, $4)
-				ON CONFLICT (subscription_id, month, resource_id) DO UPDATE SET cost = cloud_resource_costs.cost + EXCLUDED.cost`, id, cur, x.ResourceID, x.Cost)
-		}
-		if batch.Len() > 0 {
-			if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+	if smallest != nil {
+		budget, _ = json.Marshal(smallest)
+	}
+	// What was read is stored even when the run's time ran out reading it.
+	wctx, wcancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer wcancel()
+	if err := store.Tx(wctx, c.DB, func(tx pgx.Tx) error {
+		if rerr == nil {
+			if _, err := tx.Exec(wctx, `DELETE FROM cloud_resource_costs WHERE subscription_id = $1 AND (month = $2 OR month < $3)`,
+				id, cur, cur.AddDate(0, -(costMonthsKept-1), 0)); err != nil {
 				return err
 			}
+			batch := &pgx.Batch{}
+			for _, x := range res {
+				batch.Queue(`INSERT INTO cloud_resource_costs (subscription_id, month, resource_id, cost) VALUES ($1, $2, $3, $4)
+					ON CONFLICT (subscription_id, month, resource_id) DO UPDATE SET cost = cloud_resource_costs.cost + EXCLUDED.cost`, id, cur, x.ResourceID, x.Cost)
+			}
+			if batch.Len() > 0 {
+				if err := tx.SendBatch(wctx, batch).Close(); err != nil {
+					return err
+				}
+			}
 		}
-		forecast, _ := json.Marshal(map[string]any{"month": monthOf(now).Format("2006-01"), "days": fc})
-		var b []byte
-		if budget != nil {
-			b, _ = json.Marshal(budget)
-		}
-		_, err := tx.Exec(ctx, `UPDATE cloud_subscriptions SET cost_currency = CASE WHEN $2 <> '' THEN $2 ELSE cost_currency END,
-			cost_up_to = COALESCE($3, cost_up_to), cost_backfilled = true, forecast = $4, azure_budget = $5 WHERE id = $1`,
-			id, currency, upTo, forecast, b)
+		_, err := tx.Exec(wctx, `UPDATE cloud_subscriptions SET cost_currency = CASE WHEN $2 <> '' THEN $2 ELSE cost_currency END,
+			cost_up_to = COALESCE($3, cost_up_to), forecast = COALESCE($4, forecast),
+			azure_budget = CASE WHEN $6 THEN azure_budget ELSE $5 END WHERE id = $1`,
+			id, currency, upTo, forecast, budget, keepBudget)
 		return err
-	})
+	}); err != nil {
+		return err
+	}
+	if backfilled {
+		return nil
+	}
+	// The backfill, newest month first, from the oldest month stored.
+	oldest := cur.AddDate(0, -(BackfillMonths - 1), 0)
+	next := months[0]
+	if backfillFrom != nil && backfillFrom.Before(next) {
+		next = *backfillFrom
+	}
+	for m := next.AddDate(0, -1, 0); !m.Before(oldest); m = m.AddDate(0, -1, 0) {
+		if err := readMonth(m); err != nil {
+			if ctx.Err() != nil {
+				err = errors.New("the run ran out of time")
+			}
+			partial(fmt.Sprintf("Six months of cost history are read back to %s; the next runs read the rest (%s).", next.Format("Jan 2006"), trimErr(err)))
+			return nil
+		}
+		next = m
+	}
+	_, err = c.DB.Exec(ctx, `UPDATE cloud_subscriptions SET cost_backfilled = true WHERE id = $1`, id)
+	return err
+}
+
+// notEnoughData reports whether err is the forecast's 424: Azure has too
+// little cost history of the subscription to forecast ("Can't do forecast
+// - 5 points is not enough cost training data").
+func notEnoughData(err error) bool {
+	var re *arm.ResponseError
+	return errors.As(err, &re) && re.Status == http.StatusFailedDependency
 }
 
 // writeDaily replaces a month's cost rows of the subscription in
-// metrics_daily.
-func (c *Cost) writeDaily(ctx context.Context, subID string, from, to time.Time, perMetric map[string]map[costKey]float64) error {
+// metrics_daily; during the backfill it moves cost_backfill_from to the
+// month in the same transaction.
+func (c *Cost) writeDaily(ctx context.Context, id uuid.UUID, subID string, from, to time.Time, perMetric map[string]map[costKey]float64, backfill bool) error {
 	return store.Tx(ctx, c.DB, func(tx pgx.Tx) error {
+		if backfill {
+			if _, err := tx.Exec(ctx, `UPDATE cloud_subscriptions SET cost_backfill_from = LEAST(COALESCE(cost_backfill_from, $2), $2) WHERE id = $1`,
+				id, from); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.Exec(ctx, `DELETE FROM metrics_daily WHERE cluster_id IS NULL AND metric IN ($1, $2) AND dims->>'subscription' = $3
 			AND day >= $4 AND day <= $5`, MetricCostActual, MetricCostAmortized, subID, from, to); err != nil {
 			return err
@@ -338,6 +443,9 @@ type CostSummary struct {
 	BudgetSource  string // azure, olympos or ""
 	BudgetName    string
 	ForecastByDay map[string]float64
+	// ForecastNote says why there is no forecast of the month:
+	// ForecastNotEnoughData, or "".
+	ForecastNote string
 }
 
 // Forecast is the month's expected total.
@@ -373,8 +481,11 @@ func LoadCostSummary(ctx context.Context, q store.Querier, id uuid.UUID, subID, 
 	var f struct {
 		Month string             `json:"month"`
 		Days  map[string]float64 `json:"days"`
+		None  string             `json:"none"`
 	}
-	if len(fc) > 0 && json.Unmarshal(fc, &f) == nil && f.Month == s.Month.Format("2006-01") {
+	if len(fc) > 0 && json.Unmarshal(fc, &f) == nil && f.Month == s.Month.Format("2006-01") && f.None != "" {
+		s.ForecastNote = f.None
+	} else if len(fc) > 0 && json.Unmarshal(fc, &f) == nil && f.Month == s.Month.Format("2006-01") {
 		s.ForecastByDay = map[string]float64{}
 		for d, v := range f.Days {
 			if t, err := time.Parse("2006-01-02", d); err == nil && t.After(upTo) && !t.After(monthEnd(s.Month)) {

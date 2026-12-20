@@ -74,6 +74,11 @@ export function ChangesTab({ s }: { s: CloudSubscription }) {
           <b>The last read of the risky changes failed.</b> {s.changes_error}
         </div>
       )}
+      {s.changes_status === 'partial' && (
+        <div className="note warn" role="note" aria-label="Risky changes read">
+          <b>Some risky changes are not read yet.</b> {s.changes_error || 'The last read stopped at the limit of events in one run; the next run reads on.'}
+        </div>
+      )}
       <section className="card">
         <div className="dt-bar">
           <UrlFilterInput value={search.q ?? ''} onChange={(v) => set({ q: v || undefined, page: undefined })} placeholder="Filter by resource or caller" label="Filter changes" width={260} />
