@@ -11,14 +11,21 @@ import type { RefreshKeys } from '../../../ui/RefreshControl';
 import { Badge, Chip, EmptyState, useNow } from '../../../ui/kit';
 import { GROUP_LABEL } from './DashboardPage';
 
-/** The Metrics tab's header actions: Explore for its role (metrics.exploreRole). */
+/** The Metrics tab's header actions: Explore for its role (metrics.exploreRole), and the war room. */
 export function MetricsActions() {
   const canExplore = useCan('metrics_explore');
-  return canExplore ? (
-    <Link to="/monitoring/metrics/explore" className="btn">
-      Explore
-    </Link>
-  ) : null;
+  return (
+    <>
+      {canExplore && (
+        <Link to="/monitoring/metrics/explore" className="btn">
+          Explore
+        </Link>
+      )}
+      <Link to="/war-room" className="btn">
+        War room
+      </Link>
+    </>
+  );
 }
 
 /** What Refresh re-reads on Monitoring › Metrics. */
