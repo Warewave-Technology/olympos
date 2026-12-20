@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { resetClouds, SUB_STAGING, TENANT_ID } from '../mocks/clouds';
+import { resetClouds, SUB_STAGING, TENANT_ID, tenantWithoutDomain } from '../mocks/clouds';
 import { lastQueryClient, renderApp } from './renderApp';
 import '../mocks/handlers';
 
@@ -124,6 +124,19 @@ describe('Settings › Clouds', () => {
     await user.click(screen.getByRole('checkbox', { name: 'Monitor contoso-sandbox-ali' }));
     await waitFor(() => expect(patched()).toHaveLength(2), T);
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('names the tenant by its display name when Azure returns no domain, else by its ID', async () => {
+    tenantWithoutDomain('Contoso Ltd');
+    await renderApp('/settings/clouds');
+    let card = await screen.findByRole('region', { name: 'Azure · tenant Contoso Ltd' }, T);
+    expect(within(card).queryByText('contoso.onmicrosoft.com')).toBeNull();
+    cleanup();
+    resetClouds();
+    tenantWithoutDomain('');
+    await renderApp('/settings/clouds');
+    card = await screen.findByRole('region', { name: `Azure · tenant ${TENANT_ID}` }, T);
+    expect(card).toBeTruthy();
   });
 
   it('disconnects only once the tenant ID is typed', async () => {

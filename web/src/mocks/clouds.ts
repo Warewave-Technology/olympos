@@ -599,6 +599,7 @@ interface State {
   connected: boolean;
   tenant_id: string;
   tenant_domain: string;
+  tenant_name: string;
   kind: CloudIdentityKind;
   client_id: string;
   object_id: string;
@@ -616,6 +617,7 @@ function fresh(): State {
     connected: true,
     tenant_id: TENANT_ID,
     tenant_domain: 'contoso.onmicrosoft.com',
+    tenant_name: 'Contoso',
     kind: 'managed_identity',
     client_id: '6c1e2d3f-4a5b-4c6d-8e7f-0a1b2c3d9a02',
     object_id: 'b7e3c1d2-9f8a-4e6b-a5c4-d3e2f1a0b9c8',
@@ -639,6 +641,7 @@ function disconnect(s: State) {
   s.connected = false;
   s.tenant_id = '';
   s.tenant_domain = '';
+  s.tenant_name = '';
   s.client_id = '';
   s.object_id = '';
   s.thumbprint = undefined;
@@ -676,6 +679,11 @@ export function changesReadPartly(id: string, error: string) {
 export function noCostYet(id: string) {
   const f = state.fixtures.find((x) => x.sub.subscription_id === id);
   if (f) Object.assign(f, noCost(''));
+}
+/** Azure's /tenants answer without a default domain, with this display name or none (tests). */
+export function tenantWithoutDomain(name: string) {
+  state.tenant_domain = '';
+  state.tenant_name = name;
 }
 /** A subscription Azure cannot forecast yet: too little cost history (tests). */
 export function noForecastYet(id: string) {
@@ -740,7 +748,8 @@ function connectionView(): CloudConnection {
   return {
     connected: true,
     tenant_id: state.tenant_id,
-    tenant_domain: state.tenant_domain,
+    tenant_domain: state.tenant_domain || undefined,
+    tenant_name: state.tenant_name || undefined,
     identity: {
       kind: state.kind,
       client_id: state.client_id,
@@ -901,6 +910,7 @@ export const cloudRoutes: [string, string, Handler][] = [
       state.connected = true;
       state.tenant_id = b.tenant_id.toLowerCase();
       state.tenant_domain = state.tenant_id === TENANT_ID ? 'contoso.onmicrosoft.com' : '';
+      state.tenant_name = state.tenant_id === TENANT_ID ? 'Contoso' : '';
       state.kind = b.kind;
       state.client_id = b.client_id.toLowerCase();
       state.object_id = 'b7e3c1d2-9f8a-4e6b-a5c4-d3e2f1a0b9c8';

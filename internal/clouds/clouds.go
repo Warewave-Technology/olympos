@@ -56,6 +56,7 @@ type Connection struct {
 	ID                   uuid.UUID
 	TenantID             string
 	TenantDomain         string
+	TenantName           string
 	Kind                 string
 	ClientID             string
 	ObjectID             string
@@ -80,10 +81,10 @@ func LoadConnection(ctx context.Context, q store.Querier) (Connection, error) {
 	var c Connection
 	var ct, dek []byte
 	var kek *string
-	err := q.QueryRow(ctx, `SELECT id, tenant_id, tenant_domain, identity_kind, client_id, object_id, certificate_ciphertext,
+	err := q.QueryRow(ctx, `SELECT id, tenant_id, tenant_domain, tenant_name, identity_kind, client_id, object_id, certificate_ciphertext,
 		certificate_wrapped_dek, certificate_kek_version, certificate_thumbprint, certificate_expires_at, token_file, write_roles,
 		last_check_at, last_check_error, updated_at FROM cloud_connections WHERE provider = $1`, ProviderAzure).Scan(
-		&c.ID, &c.TenantID, &c.TenantDomain, &c.Kind, &c.ClientID, &c.ObjectID, &ct, &dek, &kek, &c.CertificateThumb,
+		&c.ID, &c.TenantID, &c.TenantDomain, &c.TenantName, &c.Kind, &c.ClientID, &c.ObjectID, &ct, &dek, &kek, &c.CertificateThumb,
 		&c.CertificateExpiresAt, &c.TokenFile, &c.WriteRoles, &c.LastCheckAt, &c.LastCheckError, &c.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Connection{}, ErrNotConnected

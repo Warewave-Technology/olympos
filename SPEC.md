@@ -650,7 +650,7 @@ queue_alert_rules(id, queue_cluster_id /*null: the default*/, alert, enabled, pa
 -- acceptance) and cloud_changes; C3: cloud_budgets, cloud_cost_alert_rules and cloud_resource_costs (the daily
 -- cost in metrics_daily: cluster_id NULL, metric cloud.cost.actual|cloud.cost.amortized, dims subscription,
 -- service, resource_group; 25 months).
-cloud_connections(id, provider[azure] unique, tenant_id, tenant_domain, identity_kind[managed_identity|certificate|
+cloud_connections(id, provider[azure] unique, tenant_id, tenant_domain, tenant_name, identity_kind[managed_identity|certificate|
                   workload_identity], client_id, object_id /*the token's oid*/, certificate_sealed /*envelope*/,
                   certificate_thumbprint, certificate_expires_at, token_file, write_roles jsonb, last_check_at,
                   last_check_error, updated_by, updated_at)

@@ -174,3 +174,7 @@ while fixing what it found, which the owner may overrule (`docs/spec-changes.md`
     cost training data*, as for the lab's new subscription) is no forecast and no failure; the Cost tab says *no
     forecast yet*. Any other failure of the cost by resource, the forecast or the budgets keeps their last values
     and makes the run `partial`, naming what is missing.
+37. **The tenant is named by its domain, else its display name, else its ID.** Azure's `/tenants` answer to the lab's
+    service principal had neither `defaultDomain` nor `displayName`. Graph would have the domain, but Clouds does not
+    use Graph (*Identity and access* above), so the page falls back instead; the display name is kept in
+    `cloud_connections.tenant_name` (migration 00059).

@@ -138,8 +138,11 @@ In *Settings › Clouds* (admins with scope `all`), enter:
   `/var/run/secrets/azure/tokens/azure-identity-token`, is where the AKS webhook puts it. The file must be under
   `/var/run/secrets/`.
 
-**Save** runs the connection check at once. The check gets a token, reads the tenant's domain, lists every
+**Save** runs the connection check at once. The check gets a token, reads the tenant's name, lists every
 subscription the identity can read, and reads the identity's own role assignments on each subscription.
+*Settings › Clouds* names the tenant by its default domain, else by its display name, else by its ID: Azure's
+answer to a service principal may carry neither the domain nor the name, and Olympos does not ask Microsoft
+Graph for them.
 It runs again every 24 hours and whenever you click **Check again**. The inventory starts within a minute.
 
 ## The overview

@@ -99,9 +99,12 @@ type ConnectionSubscription struct {
 
 // ConnectionView is GET /clouds/azure/connection.
 type ConnectionView struct {
-	Connected      bool                     `json:"connected"`
-	TenantID       string                   `json:"tenant_id,omitempty"`
-	TenantDomain   string                   `json:"tenant_domain,omitempty"`
+	Connected    bool   `json:"connected"`
+	TenantID     string `json:"tenant_id,omitempty"`
+	TenantDomain string `json:"tenant_domain,omitempty"`
+	// TenantName is the tenant's display name, when Azure returns it; the
+	// page shows the domain, else the name, else the tenant ID.
+	TenantName     string                   `json:"tenant_name,omitempty"`
 	Identity       *IdentityView            `json:"identity,omitempty"`
 	Graph          string                   `json:"graph"`
 	LastCheckAt    *time.Time               `json:"last_check_at,omitempty"`
@@ -136,7 +139,7 @@ func (a *API) connectionView(ctx context.Context, q store.Querier) (ConnectionVi
 	if err != nil {
 		return v, err
 	}
-	v.Connected, v.TenantID, v.TenantDomain = true, c.TenantID, c.TenantDomain
+	v.Connected, v.TenantID, v.TenantDomain, v.TenantName = true, c.TenantID, c.TenantDomain, c.TenantName
 	v.Identity = &IdentityView{Kind: c.Kind, ClientID: c.ClientID, ObjectID: c.ObjectID, CertificateThumbprint: c.CertificateThumb,
 		CertificateExpiresAt: c.CertificateExpiresAt, TokenFile: c.TokenFile}
 	v.LastCheckAt, v.LastCheckError = c.LastCheckAt, c.LastCheckError
@@ -263,6 +266,7 @@ func (a *API) putConnection(w http.ResponseWriter, r *http.Request) {
 			  object_id = CASE WHEN cloud_connections.client_id = EXCLUDED.client_id AND cloud_connections.tenant_id = EXCLUDED.tenant_id
 			                   THEN cloud_connections.object_id ELSE '' END,
 			  tenant_domain = CASE WHEN cloud_connections.tenant_id = EXCLUDED.tenant_id THEN cloud_connections.tenant_domain ELSE '' END,
+			  tenant_name = CASE WHEN cloud_connections.tenant_id = EXCLUDED.tenant_id THEN cloud_connections.tenant_name ELSE '' END,
 			  write_roles = '[]'`,
 			connID, in.TenantID, in.Kind, in.ClientID, ct, dek, kek, thumb, notAfter, in.TokenFile, httpx.ActorID(r)); err != nil {
 			return err

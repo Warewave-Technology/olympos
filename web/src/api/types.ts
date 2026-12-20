@@ -2997,7 +2997,10 @@ export interface CloudConnectionSubscription {
 export interface CloudConnection {
   connected: boolean;
   tenant_id?: string;
+  /** The tenant's default domain, when Azure returns it (it may not, to a service principal). */
   tenant_domain?: string;
+  /** The tenant's display name, when Azure returns it. The page names the tenant by its domain, else this, else its ID. */
+  tenant_name?: string;
   identity?: {
     kind: CloudIdentityKind;
     client_id: string;

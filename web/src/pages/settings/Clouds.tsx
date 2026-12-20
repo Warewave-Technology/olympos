@@ -93,7 +93,7 @@ function HeaderActions({ c, saving }: { c: CloudConnection; saving: boolean }) {
           </button>
         </>
       )}
-      {disconnecting && c.tenant_id && <DisconnectDialog tenantId={c.tenant_id} domain={c.tenant_domain} onClose={() => setDisconnecting(false)} />}
+      {disconnecting && c.tenant_id && <DisconnectDialog tenantId={c.tenant_id} domain={c.tenant_domain || c.tenant_name} onClose={() => setDisconnecting(false)} />}
     </>
   );
 }
@@ -204,7 +204,13 @@ function ConnectionCard({ c, setSaving }: { c: CloudConnection; setSaving: (v: b
       <div className="card-head">
         <div>
           <h2 id="cc-t">
-            Azure{c.connected && (c.tenant_domain || c.tenant_id) ? <> · tenant <span className="mono">{c.tenant_domain || c.tenant_id}</span></> : null}
+            Azure
+            {c.connected && (c.tenant_domain || c.tenant_name || c.tenant_id) ? (
+              <>
+                {' '}
+                · tenant <span className={c.tenant_domain || !c.tenant_name ? 'mono' : undefined}>{c.tenant_domain || c.tenant_name || c.tenant_id}</span>
+              </>
+            ) : null}
           </h2>
           <div className="desc">Olympos&rsquo;s own identity, never the server&rsquo;s. Saving runs the connection check at once.</div>
         </div>

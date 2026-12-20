@@ -1455,7 +1455,7 @@ The check, in order:
 
 | Method | Path | `api-version` | Other query | Since | What it reads |
 |---|---|---|---|---|---|
-| `GET` | `/tenants` | `2022-12-01` | `$skiptoken` | C1 | The tenant's default domain, shown in *Settings › Clouds* |
+| `GET` | `/tenants` | `2022-12-01` | `$skiptoken` | C1 | The tenant's default domain and display name, when Azure returns them (its answer to a service principal may have neither), to name the tenant in *Settings › Clouds* |
 | `GET` | `/subscriptions` | `2022-12-01` | `$skiptoken` | C1 | The subscriptions the identity can read, their state and tags |
 | `GET` | `/subscriptions/{guid}/providers/Microsoft.Authorization/roleAssignments` | `2022-04-01` | `$filter` = `assignedTo('{guid}')` with the identity's own object ID; `$skiptoken` | C1 | The identity's own role assignments at, above and below the subscription |
 | `GET` | `[/subscriptions/{guid} \| /providers/Microsoft.Management/managementGroups/{name}]/providers/Microsoft.Authorization/roleDefinitions/{guid}` | `2022-04-01` | — | C1 | The definition of a role assigned to the identity |
@@ -1548,7 +1548,7 @@ needs to be, not that Olympos used it.
 
 | Stored | Where | Shown to |
 |---|---|---|
-| Tenant ID and default domain, identity kind, client ID, object ID, token file path, certificate thumbprint and expiry | `cloud_connections` | Admins (*Settings › Clouds*) |
+| Tenant ID, default domain and display name, identity kind, client ID, object ID, token file path, certificate thumbprint and expiry | `cloud_connections` | Admins (*Settings › Clouds*) |
 | The certificate PEM | `cloud_connections`, sealed with the envelope | Never shown; opened in memory to build the credential |
 | Subscription ID, name, state, tags, monitored flag, roles held, write-capable roles found, last runs | `cloud_subscriptions` | Readers of the subscription; the roles and write-capable roles to admins |
 | Resources: ID, type, name, resource group, location, kind, SKU name, tags; for AKS the positive list of SPEC §22.5 | `cloud_resources`, 90 days after deletion | Readers of the subscription |
