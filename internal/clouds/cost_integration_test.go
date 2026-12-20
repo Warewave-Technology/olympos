@@ -425,3 +425,22 @@ func TestCostBackfillResumes(t *testing.T) {
 		t.Fatalf("after the backfill: %d budget events", n)
 	}
 }
+
+// Before the subscription's currency is known, the Olympos budget takes a
+// three-letter code but not XXX, ISO 4217's "no currency" (the lab test
+// stored 50 XXX).
+func TestBudgetCurrencyBeforeCostIsKnown(t *testing.T) {
+	x := newEnv(t)
+	connect(t, x)
+	a := x.admin()
+	base := "/api/v1/clouds/azure/subscriptions/" + prodSub + "/budget"
+	for _, cur := range []string{"XXX", "xxx", "EU", "E1R", ""} {
+		var e struct{ Fields map[string]string }
+		if code := a.Do("PUT", base, map[string]any{"amount": 50, "currency": cur}, &e); code != 422 || e.Fields["currency"] == "" {
+			t.Errorf("%q: %d %v", cur, code, e.Fields)
+		}
+	}
+	if code := a.Do("PUT", base, map[string]any{"amount": 50, "currency": "gbp"}, nil); code != 200 {
+		t.Fatalf("GBP: %d", code)
+	}
+}

@@ -348,7 +348,8 @@ The **Cost** tab shows:
 
 **Budget:** the subscription's Azure budget (a monthly cost budget on the subscription; with several, the
 smallest), else an **Olympos budget**: an `operator` on the subscription sets a monthly amount in the
-subscription's cost currency on the Cost tab. An Azure budget, when there is one, wins.
+subscription's cost currency on the Cost tab (before the first cost read, any three-letter ISO 4217 code but
+`XXX`). An Azure budget, when there is one, wins.
 
 When Azure refuses the cost reads (*403*), the Cost tab says to assign Cost Management Reader, and the other
 tabs work. Without that role, but with Reader, Azure may still allow them, and then the tab fills as usual.

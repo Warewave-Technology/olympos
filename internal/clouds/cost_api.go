@@ -295,7 +295,7 @@ func (a *API) putBudget(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
-	case !currencyCode.MatchString(in.Currency):
+	case !currencyCode.MatchString(in.Currency) || in.Currency == "XXX": // XXX: ISO 4217's "no currency"
 		f["currency"] = "A three-letter currency code."
 	case cur != "" && in.Currency != cur:
 		f["currency"] = "The subscription's cost is in " + cur + "."

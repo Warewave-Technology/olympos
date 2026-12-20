@@ -1340,7 +1340,7 @@ function putBudget(req: MockReq, id: string): MockRes {
     .toUpperCase();
   const fields: Record<string, string> = {};
   if (amount <= 0 || amount > 1e9) fields.amount = 'More than 0 and at most 1,000,000,000.';
-  if (!/^[A-Z]{3}$/.test(currency)) fields.currency = 'A three-letter currency code.';
+  if (!/^[A-Z]{3}$/.test(currency) || currency === 'XXX') fields.currency = 'A three-letter currency code.';
   else if (f.cost.currency && currency !== f.cost.currency) fields.currency = `The subscription's cost is in ${f.cost.currency}.`;
   if (Object.keys(fields).length) return invalid('Invalid budget.', fields);
   f.budget = { amount: r2(amount), currency };
