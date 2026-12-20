@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -207,5 +208,136 @@ func TestTokenTransport(t *testing.T) {
 		if _, err := tt.Do(r); err == nil {
 			t.Errorf("%s: allowed", u)
 		}
+	}
+}
+
+// costPath is a Cost Management query of the test subscription.
+func costPath() string {
+	return "/subscriptions/" + sub() + "/providers/Microsoft.CostManagement/query"
+}
+
+func costQuery() url.Values { return url.Values{"api-version": {arm.APIVersionCostManagement}} }
+
+// throttled is Cost Management's 429 as Azure sent it in the v0.10.0-rc.1
+// lab test: its own retry-after headers, in seconds, and no Retry-After.
+func throttled(clientType, entity string) (int, http.Header, []byte) {
+	h := http.Header{}
+	h.Set("x-ms-ratelimit-microsoft.costmanagement-clienttype-retry-after", clientType)
+	h.Set("x-ms-ratelimit-microsoft.costmanagement-entity-retry-after", entity)
+	return 429, h, []byte(`{"error":{"code":"429","message":"Too many requests. Please retry."}}`)
+}
+
+// Cost Management's 429 is waited out for the larger of its retry-after
+// headers, not retried at once.
+func TestCostManagementThrottleHeadersAreHonoured(t *testing.T) {
+	c, rec, _ := client(t)
+	var n atomic.Int32
+	var at []time.Time
+	rec.Handle("POST", costPath(), func(*http.Request) (int, http.Header, []byte) {
+		at = append(at, time.Now())
+		if n.Add(1) == 1 {
+			return throttled("1", "2")
+		}
+		return 200, nil, []byte(`{"properties":{"rows":[]}}`)
+	})
+	if err := c.Post(context.Background(), costPath(), costQuery(), map[string]any{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if n.Load() != 2 || at[1].Sub(at[0]) < 2*time.Second {
+		t.Fatalf("%d tries, waited %v", n.Load(), at[len(at)-1].Sub(at[0]))
+	}
+}
+
+// The largest of every retry-after header wins, Retry-After included.
+func TestRetryAfterIsTheLargestHeader(t *testing.T) {
+	for name, h := range map[string]http.Header{
+		"cost management": {"X-Ms-Ratelimit-Microsoft.costmanagement-Clienttype-Retry-After": {"10"}, "X-Ms-Ratelimit-Microsoft.costmanagement-Entity-Retry-After": {"53"}},
+		"retry-after":     {"Retry-After": {"53"}, "X-Ms-Ratelimit-Microsoft.costmanagement-Entity-Retry-After": {"7"}},
+		"milliseconds":    {"Retry-After-Ms": {"53000"}, "Retry-After": {"2"}},
+		"x-ms ms":         {"X-Ms-Retry-After-Ms": {"53000"}},
+	} {
+		if d := arm.RetryAfter(h); d != 53*time.Second {
+			t.Errorf("%s: %v", name, d)
+		}
+	}
+	if d := arm.RetryAfter(http.Header{"Retry-After": {"soon"}}); d != 0 {
+		t.Errorf("unreadable: %v", d)
+	}
+}
+
+// A wait above the cap is not waited: the 429 comes back at once, and says
+// how long Azure asked for.
+func TestThrottleAboveTheCapIsNotWaited(t *testing.T) {
+	c, rec, _ := client(t)
+	var n atomic.Int32
+	rec.Handle("POST", costPath(), func(*http.Request) (int, http.Header, []byte) {
+		n.Add(1)
+		return throttled("600", "600")
+	})
+	start := time.Now()
+	err := c.Post(context.Background(), costPath(), costQuery(), map[string]any{}, nil)
+	var re *arm.ResponseError
+	if !errors.As(err, &re) || re.Status != 429 || !arm.Throttled(err) || re.RetryAfter != 600*time.Second || n.Load() != 1 || time.Since(start) > time.Second {
+		t.Fatalf("err %v, %d tries in %v", err, n.Load(), time.Since(start))
+	}
+}
+
+// A wait past the context's deadline is not started: the run stops at once
+// with the 429, and can continue next time.
+func TestThrottlePastTheDeadlineStopsAtOnce(t *testing.T) {
+	c, rec, _ := client(t)
+	var n atomic.Int32
+	rec.Handle("POST", costPath(), func(*http.Request) (int, http.Header, []byte) {
+		n.Add(1)
+		return throttled("10", "30")
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	start := time.Now()
+	err := c.Post(ctx, costPath(), costQuery(), map[string]any{}, nil)
+	if !arm.Throttled(err) || n.Load() != 1 || time.Since(start) > time.Second {
+		t.Fatalf("err %v, %d tries in %v", err, n.Load(), time.Since(start))
+	}
+}
+
+// Retries are bounded: a 429 that keeps coming is tried four times in all.
+func TestRetriesAreBounded(t *testing.T) {
+	c, rec, _ := client(t)
+	var n atomic.Int32
+	rec.Handle("POST", costPath(), func(*http.Request) (int, http.Header, []byte) {
+		n.Add(1)
+		h := http.Header{}
+		h.Set("x-ms-retry-after-ms", "10")
+		return 429, h, nil
+	})
+	if err := c.Post(context.Background(), costPath(), costQuery(), map[string]any{}, nil); !arm.Throttled(err) || n.Load() != arm.MaxRetries+1 {
+		t.Fatalf("err %v after %d tries", err, n.Load())
+	}
+}
+
+// A transport error is retried; a 4xx other than 408 and 429 is not.
+func TestTransportErrorsRetriedClientErrorsNot(t *testing.T) {
+	var n atomic.Int32
+	cred := &armtest.Credential{OID: oid, TID: tid}
+	c := arm.New(arm.Options{Credential: cred, RetryDelay: time.Millisecond, Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if n.Add(1) == 1 {
+			return nil, errors.New("connection reset")
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"value":[]}`)), Request: r}, nil
+	})})
+	if err := c.Get(context.Background(), "/subscriptions", subsQuery(), nil); err != nil || n.Load() != 2 {
+		t.Fatalf("err %v after %d tries", err, n.Load())
+	}
+
+	c2, rec2, _ := client(t)
+	var m atomic.Int32
+	rec2.Handle("POST", "/subscriptions/"+sub()+"/providers/Microsoft.CostManagement/forecast", func(*http.Request) (int, http.Header, []byte) {
+		m.Add(1)
+		return 424, nil, []byte(`{"error":{"code":"424","message":"Can't do forecast - 5 points is not enough cost training data"}}`)
+	})
+	err := c2.Post(context.Background(), "/subscriptions/"+sub()+"/providers/Microsoft.CostManagement/forecast", costQuery(), map[string]any{}, nil)
+	var re *arm.ResponseError
+	if !errors.As(err, &re) || re.Status != 424 || m.Load() != 1 {
+		t.Fatalf("err %v after %d tries", err, m.Load())
 	}
 }
