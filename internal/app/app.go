@@ -31,6 +31,7 @@ import (
 	"github.com/Warewave-Technology/olympos/internal/authz"
 	"github.com/Warewave-Technology/olympos/internal/config"
 	"github.com/Warewave-Technology/olympos/internal/email"
+	"github.com/Warewave-Technology/olympos/internal/explore"
 	"github.com/Warewave-Technology/olympos/internal/gateway"
 	"github.com/Warewave-Technology/olympos/internal/ingest"
 	"github.com/Warewave-Technology/olympos/internal/inventory"
@@ -402,6 +403,7 @@ func Run(cfgPath string) error {
 	srv := &server.Server{
 		DB: d.DB, Log: log.With("component", "http"), Mode: cfg.Auth.Mode, TenantID: entraTenant(cfg),
 		BootstrapAdmins: cfg.BootstrapAdmins, DevMode: cfg.DevMode, InsecureCookies: cfg.DevMode && strings.HasPrefix(cfg.PublicURL, "http://"),
+		ExplorePerm: explore.PermOf(cfg.Metrics.ExploreRole),
 	}
 	srv.ProxyHops = cfg.ProxyHops()
 	if cfg.Auth.Mode == config.AuthLocal {

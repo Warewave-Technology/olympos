@@ -128,16 +128,20 @@ export interface RefreshControlProps {
   pageId: string;
   /** Auto refresh until the user picks: off, except on live pages. */
   autoDefault?: AutoMs;
+  /** The auto refresh choices offered (Explore: off, 1 min and 5 min only, SPEC §23.6); all by default. */
+  autoChoices?: readonly AutoMs[];
   /** Clock for the age text (tests). */
   now?: number;
 }
 
-export function RefreshControl({ queryKeys, pageId, autoDefault = 0, now: fixedNow }: RefreshControlProps) {
+export function RefreshControl({ queryKeys, pageId, autoDefault = 0, autoChoices = AUTO_CHOICES, now: fixedNow }: RefreshControlProps) {
   const qc = useQueryClient();
   const keys = useRef(queryKeys);
   keys.current = queryKeys;
-  const [auto, setAuto] = useState<AutoMs>(() => readAuto(pageId, autoDefault));
-  useEffect(() => setAuto(readAuto(pageId, autoDefault)), [pageId, autoDefault]);
+  const allowed = (ms: AutoMs) => (autoChoices.includes(ms) ? ms : autoDefault);
+  const [auto, setAuto] = useState<AutoMs>(() => allowed(readAuto(pageId, autoDefault)));
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- autoChoices is a constant of the page
+  useEffect(() => setAuto(allowed(readAuto(pageId, autoDefault))), [pageId, autoDefault]);
   const pause = usePauseReason();
   const draft = pause === 'draft';
   const [busy, setBusy] = useState(false);
@@ -198,7 +202,7 @@ export function RefreshControl({ queryKeys, pageId, autoDefault = 0, now: fixedN
           setAuto(ms);
           writeAuto(pageId, ms);
         }}
-        options={AUTO_CHOICES.map((ms) => ({ value: String(ms), label: AUTO_LABEL[ms] }))}
+        options={autoChoices.map((ms) => ({ value: String(ms), label: AUTO_LABEL[ms] }))}
       />
       {auto > 0 && pause && (
         <span className="refresh-paused" title={PAUSE_TEXT[pause]}>

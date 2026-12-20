@@ -24,6 +24,7 @@ import { RuntimeIncidentPage } from './pages/RuntimeIncident';
 import { RuntimeSensorsPage } from './pages/RuntimeSensors';
 import { MonitoringPage } from './pages/monitoring/MonitoringPage';
 import { DashboardPage as MetricsDashboardPage } from './pages/monitoring/metrics/DashboardPage';
+import { ExplorePage } from './pages/monitoring/metrics/ExplorePage';
 import { ScenarioEditorPage } from './pages/monitoring/ScenarioEditor';
 import { ReportsPage } from './pages/reports/ReportsPage';
 import { ReportEditorPage } from './pages/reports/ReportEditor';
@@ -273,6 +274,14 @@ export const metricsDashboardRoute = createRoute({
   component: MetricsDashboardPage,
 });
 
+/** Explore (v0.11, SPEC §23.6): cluster, the query (q), range, step, view; run re-runs the same query. */
+export const metricsExploreRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/monitoring/metrics/explore',
+  validateSearch: opt((s) => ({ cluster: str(s.cluster), q: str(s.q), from: str(s.from), step: str(s.step), view: pick(s.view, ['table'] as const), run: str(s.run) })),
+  component: ExplorePage,
+});
+
 export const monitoringEditorRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/monitoring/editor',
@@ -508,6 +517,7 @@ export const routeTree = rootRoute.addChildren([
     runtimeIncidentRoute,
     runtimeSensorsRoute,
     monitoringRoute,
+    metricsExploreRoute,
     metricsDashboardRoute,
     monitoringEditorRoute,
     queuesRoute,
