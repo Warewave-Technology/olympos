@@ -98,8 +98,12 @@ CLOUDS_OBJECT_ID=$(az ad sp list --display-name olympos-clouds --query "[0].id" 
 ## Assign the roles
 
 Clouds needs **Reader** on each subscription it shows: the inventory, the Olympos rules, Azure Policy, Advisor
-and the risky changes need nothing more. **Security Reader** adds Defender for Cloud (its recommendations,
-secure score and plans), and **Cost Management Reader** adds cost. Assign them on each subscription,
+and the risky changes need nothing more. Assign **Security Reader** (for Defender for Cloud: its
+recommendations, secure score and plans) and **Cost Management Reader** (for cost, the forecast and budgets)
+too. Reader often reads those as well: in the v0.10.0-rc.1 lab test, a Reader-only identity read Defender's
+plans and Resource Graph tables, Policy, Advisor, the Activity Log and Cost Management queries. But some tenants
+and offers allow these reads only with the dedicated roles. Olympos switches a part off for a subscription only
+when Azure refuses its reads (*403*), and then names the role to assign. Assign the roles on each subscription,
 or once on a management group that holds the subscriptions. Assign nothing else: Olympos warns when the
 identity can write ([the self-check](#the-write-access-self-check)).
 
@@ -202,8 +206,8 @@ sources and keeps one **finding** per resource and rule:
 - **Olympos** rules, below, run on what Resource Graph returns. Each query asks for a short list of
   properties per resource type and nothing else.
 - **Defender** for Cloud's unhealthy recommendations, with Defender's severity, and its secure score and plans.
-  Security Reader is the role for them. When Azure refuses one of these reads, the Defender parts are switched
-  off and say which role to assign.
+  Assign Security Reader for them; Reader alone may be enough. When Azure refuses one of these reads (*403*),
+  the Defender parts are switched off and say which role to assign.
 - **Policy**: Azure Policy's non-compliant resources. A policy has no severity, so these are *medium*.
 - **Advisor**'s security recommendations, with Advisor's impact as the severity.
 
@@ -341,7 +345,8 @@ The **Cost** tab shows:
 smallest), else an **Olympos budget**: an `operator` on the subscription sets a monthly amount in the
 subscription's cost currency on the Cost tab. An Azure budget, when there is one, wins.
 
-Without Cost Management Reader the Cost tab says so, and the other tabs work.
+When Azure refuses the cost reads (*403*), the Cost tab says to assign Cost Management Reader, and the other
+tabs work. Without that role, but with Reader, Azure may still allow them, and then the tab fills as usual.
 
 ## Cost alerts
 

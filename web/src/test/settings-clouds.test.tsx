@@ -47,7 +47,11 @@ describe('Settings › Clouds', () => {
     expect(within(subs).getByText('Reader only')).toBeTruthy();
     expect(within(subs).getByText('Not monitored')).toBeTruthy();
     expect(within(subs).getAllByRole('img', { name: 'Security Reader: not assigned' }).length).toBe(2);
-    expect(screen.getByText(/Without Security Reader, Defender data is skipped and Olympos rules still run/)).toBeTruthy();
+    // what the roles do, as Azure decides it: a part goes off only when Azure refuses its reads
+    const foot = screen.getByText(/Olympos switches a part off for a subscription only when Azure refuses its reads \(403\)/);
+    expect(foot.textContent).toContain('Security Reader for Defender, Cost Management Reader for cost');
+    expect(foot.textContent).toContain('some tenants and offers allow those reads only with them');
+    expect(screen.queryByText(/Defender data is skipped/)).toBeNull();
     expect(screen.getByText(/never calls/).textContent).toMatch(/listKeys.*listSecrets/);
     expect(await screen.findByText(/Inventory every 15 minutes, at most 50,000 resources per subscription/, {}, T)).toBeTruthy();
   });

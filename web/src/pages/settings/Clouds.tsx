@@ -439,7 +439,9 @@ function SubscriptionsCard({ c }: { c: CloudConnection }) {
           </EmptyState>
         }
       />
-      <div className="card-foot">Without Security Reader, Defender data is skipped and Olympos rules still run. Without Cost Management Reader, the Cost tab and cost alerts are off for that subscription.</div>
+      <div className="card-foot">
+        Reader often reads everything Clouds shows. Olympos switches a part off for a subscription only when Azure refuses its reads (403), and names the role to assign there: Security Reader for Defender, Cost Management Reader for cost. Assign both anyway: some tenants and offers allow those reads only with them.
+      </div>
       {stopping && (
         <Modal
           open
