@@ -1,0 +1,168 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Monitoring · Metrics</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=Space+Grotesk:wght@600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap">
+<style>
+body{margin:0;background:#1d2021}
+a{color:#83a598}a:hover{color:#8ec07c}
+.nav a{display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border-radius:7px;color:#bdae93;text-decoration:none;font-size:14px;min-height:20px}
+.nav a:hover{background:#32302f;color:#ebdbb2}
+.nav a.on{background:#3c3836;color:#fbf1c7}
+.card{background:#282828;border:1px solid #3c3836;border-radius:10px}
+.t{width:100%;border-collapse:collapse;font-size:13px}
+.t th{text-align:left;font-weight:500;color:#a89984;padding:10px 14px;border-bottom:1px solid #3c3836;font-size:11.5px;text-transform:uppercase;letter-spacing:.05em;white-space:nowrap}
+.t td{padding:12px 14px;border-bottom:1px solid #3c3836;color:#ebdbb2;white-space:nowrap}
+.t tr.sel td{background:#32302f}
+.mono{font-family:'JetBrains Mono',monospace;font-size:12.5px}
+.badge{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:999px;font-size:12px;font-weight:500;white-space:nowrap}
+.ok{background:#2f3317;color:#b8bb26}.warn{background:#3d3014;color:#fabd2f}.crit{background:#3c1f1e;color:#fc7f6f}.info{background:#273436;color:#83a598}.mute{background:#3c3836;color:#d5c4a1}
+.btn{font:inherit;font-size:13px;font-weight:500;padding:9px 16px;border-radius:7px;border:1px solid #504945;background:#3c3836;color:#ebdbb2;cursor:pointer;min-height:40px;display:inline-flex;align-items:center;justify-content:center;gap:8px;text-decoration:none;box-sizing:border-box}
+.btn:hover{color:#fbf1c7}
+.btn.pri{background:#d79921;border-color:#d79921;color:#1d2021}
+.btn.danger{background:#351a19;border-color:#cc241d;color:#fc7f6f}
+.btn.sm{min-height:32px;padding:5px 11px;font-size:12.5px}
+.in{font:inherit;font-size:13px;background:#1d2021;border:1px solid #504945;border-radius:7px;color:#ebdbb2;padding:10px 12px;box-sizing:border-box;min-height:40px;width:100%}
+.lbl{display:block;font-size:12px;color:#a89984;margin-bottom:6px}
+.muted{color:#a89984}
+.opt{display:flex;gap:12px;align-items:flex-start;padding:14px;border:1px solid #504945;border-radius:8px;font-size:13px;cursor:pointer}
+.opt.on{border-color:#d79921;background:#32302f}
+.step{display:flex;gap:12px;align-items:flex-start;padding:12px;border-radius:8px;font-size:13px}
+.step.on{background:#3c3836}
+.num{flex:0 0 26px;height:26px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:600;border:1px solid #504945;color:#bdae93}
+.done .num{background:#2f3317;border-color:#98971a;color:#b8bb26}
+.on .num{background:#d79921;border-color:#d79921;color:#1d2021}
+.side a{display:block;padding:9px 12px;border-radius:7px;color:#bdae93;text-decoration:none;font-size:14px}
+.side a.on{background:#3c3836;color:#fbf1c7}
+.chip{display:inline-block;padding:2px 8px;border-radius:5px;background:#3c3836;font-family:'JetBrains Mono',monospace;font-size:12px;color:#d5c4a1;margin:2px 4px 2px 0}
+.code{font-family:'JetBrains Mono',monospace;font-size:12.5px;line-height:1.6;background:#1d2021;border:1px solid #3c3836;border-radius:8px;padding:14px 16px;color:#ebdbb2;white-space:pre-wrap;word-break:break-all;margin:0}
+.chk{display:flex;gap:10px;align-items:center;font-size:13px;padding:6px 0}
+.pill{display:inline-flex;align-items:center;padding:6px 12px;border-radius:999px;border:1px solid #504945;font-size:12.5px;color:#d5c4a1;background:#282828;font-family:inherit;cursor:pointer;min-height:32px}
+.pill.on{border-color:#d79921;color:#fabd2f;background:#32302f}
+.dl{display:grid;grid-template-columns:180px minmax(0,1fr);gap:10px 16px;font-size:13px;margin:0}
+.dl dt{color:#a89984}.dl dd{margin:0}
+.note{padding:14px 16px;border-radius:8px;background:#1d2021;border:1px solid #3c3836;font-size:12.5px;line-height:1.55;color:#a89984}
+.note.warn{border-color:#d79921;background:#2b2516;color:#d5c4a1}
+.note.crit{border-color:#cc241d;background:#2a1a19;color:#d5c4a1}
+.chipx{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;background:#3c3836;color:#ebdbb2;font-size:12.5px;margin:2px 4px 2px 0}
+.otp{display:flex;gap:8px}.otp span{width:46px;height:54px;border:1px solid #504945;border-radius:8px;background:#1d2021;display:flex;align-items:center;justify-content:center;font-family:'JetBrains Mono',monospace;font-size:22px;color:#fbf1c7}
+.otp span.cur{border-color:#d79921;box-shadow:0 0 0 2px #3d3014}
+.codes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 18px;font-family:'JetBrains Mono',monospace;font-size:14px;color:#fbf1c7;background:#1d2021;border:1px solid #3c3836;border-radius:8px;padding:16px 20px;margin:0}
+.meter{display:flex;gap:4px}.meter i{flex:1;height:5px;border-radius:3px;background:#3c3836}.meter i.on{background:#b8bb26}
+.rule{display:flex;gap:8px;align-items:center;font-size:12.5px;color:#a89984;padding:2px 0}
+.overlay{position:absolute;inset:0;background:rgba(29,32,33,.72);display:flex;align-items:center;justify-content:center;padding:32px;box-sizing:border-box}
+.env{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:5px;font-size:11.5px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;white-space:nowrap}
+.env.prod{background:#3c1f1e;color:#fc7f6f;border:1px solid #cc241d}.env.stg{background:#3d3014;color:#fabd2f;border:1px solid #b57614}.env.dev{background:#273436;color:#83a598;border:1px solid #458588}
+.target{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;padding:14px 18px;border-radius:10px;background:#1d2021;border:1px solid #3c3836;border-left:4px solid #cc241d}
+.target .path{font-family:'JetBrains Mono',monospace;font-size:14px;color:#fbf1c7}
+.crumb{font-size:13px;color:#a89984}.crumb a{color:#a89984;text-decoration:none}.crumb a:hover{color:#ebdbb2}.crumb b{color:#ebdbb2;font-weight:500}
+.tree{display:flex;flex-direction:column;gap:1px;font-family:'JetBrains Mono',monospace;font-size:12.5px}
+.tree a{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 10px;border-radius:6px;color:#d5c4a1;text-decoration:none}
+.tree a:hover{background:#32302f}.tree a.on{background:#3c3836;color:#fbf1c7}.tree .dir{padding:9px 10px 3px;color:#7c6f64}
+.tabs2{display:flex;gap:4px;border-bottom:1px solid #3c3836}.tabs2 a{padding:10px 14px;color:#a89984;text-decoration:none;font-size:13.5px;border-bottom:2px solid transparent;margin-bottom:-1px}.tabs2 a.on{color:#fbf1c7;border-color:#d79921}
+.krow{display:grid;grid-template-columns:28px minmax(0,.8fr) minmax(0,2.6fr) auto;gap:14px;align-items:start;padding:14px 20px;border-bottom:1px solid #3c3836}
+.krow .op{width:24px;height:24px;border-radius:6px;display:flex;align-items:center;justify-content:center;font-family:'JetBrains Mono',monospace;font-weight:600;font-size:13px;margin-top:6px}
+.krow.add{background:#232515;box-shadow:inset 3px 0 #98971a}.krow.add .op{background:#2f3317;color:#b8bb26}
+.krow.rep{background:#2a2415;box-shadow:inset 3px 0 #d79921}.krow.rep .op{background:#3d3014;color:#fabd2f}
+.krow.del{background:#2a1c1b;box-shadow:inset 3px 0 #cc241d}.krow.del .op{background:#3c1f1e;color:#fc7f6f}.krow.del .kn{text-decoration:line-through;color:#a89984}
+.krow.same .op{background:#32302f;color:#7c6f64}
+.kn{font-family:'JetBrains Mono',monospace;font-size:13px;color:#ebdbb2;padding-top:9px}
+.dots{font-family:'JetBrains Mono',monospace;color:#7c6f64;letter-spacing:.15em;padding-top:9px;font-size:13px}
+.vin{display:flex;align-items:center;gap:8px;background:#1d2021;border:1px solid #504945;border-radius:7px;padding:0 6px 0 12px;min-height:40px}
+.vin.focus{border-color:#d79921;box-shadow:0 0 0 2px #3d3014}
+.vin span{flex:1;font-family:'JetBrains Mono',monospace;color:#ebdbb2;letter-spacing:.12em;font-size:13px}
+.checks{display:flex;flex-wrap:wrap;gap:4px 14px;margin-top:8px;font-size:12px;color:#a89984}
+.checks span{display:inline-flex;gap:5px;align-items:center}
+.ck{display:flex;gap:10px;align-items:flex-start;padding:9px 0;font-size:13px;border-bottom:1px solid #32302f}.ck:last-child{border-bottom:0}
+.ck .d{color:#a89984;font-size:12px;margin-top:2px}
+.bar{position:sticky;bottom:0;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding:14px 20px;background:#32302f;border-top:1px solid #504945;border-radius:0 0 10px 10px}
+.fp{font-family:'JetBrains Mono',monospace;font-size:12.5px;color:#d3869b}
+.pend{border:1px solid #b57614;background:#2b2516;border-radius:10px;padding:16px 18px;display:flex;gap:14px;align-items:flex-start;flex-wrap:wrap;justify-content:space-between}
+.step3{display:flex;gap:0;align-items:center;font-size:12.5px;color:#a89984}.step3 b{color:#fbf1c7;font-weight:500}.step3 i{font-style:normal;margin:0 10px;color:#504945}
+
+.dt-bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:14px 16px;border-bottom:1px solid #3c3836}
+.dt-bar .in{min-height:36px;padding:7px 11px}
+.dd{display:inline-flex;align-items:center;gap:8px;min-height:36px;padding:0 12px;border:1px solid #504945;border-radius:7px;background:#1d2021;font-size:12.5px;color:#d5c4a1;white-space:nowrap}
+.dd b{color:#fbf1c7;font-weight:500}
+.dd.act{border-color:#d79921;color:#fabd2f}
+.t th.s{color:#ebdbb2}.t th .ar{color:#d79921;margin-left:4px}
+.t tbody tr:hover td{background:#2e2c2b;cursor:pointer}
+.t td.dir{color:#7c6f64}
+.dt-foot{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 16px;font-size:12.5px;color:#a89984}
+.pg{display:flex;gap:4px;align-items:center}.pg button{font:inherit;font-size:12.5px;min-width:32px;min-height:32px;border-radius:6px;border:1px solid #504945;background:#282828;color:#d5c4a1;cursor:pointer}
+.pg button.on{border-color:#d79921;color:#fabd2f;background:#32302f}
+.chipf{display:inline-flex;align-items:center;gap:6px;padding:3px 6px 3px 10px;border-radius:999px;background:#3c3836;font-size:12px;color:#ebdbb2}
+.chipf button{background:none;border:0;color:#a89984;cursor:pointer;font-size:13px;padding:0 4px}
+.kpis{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:14px}
+.kpi{background:#282828;border:1px solid #3c3836;border-radius:10px;padding:14px 16px;display:flex;flex-direction:column;gap:4px}
+.kpi .l{font-size:11.5px;color:#a89984;text-transform:uppercase;letter-spacing:.05em}.kpi .v{font-size:24px;font-weight:650;color:#fbf1c7;font-family:'Space Grotesk',sans-serif}
+.kpi .d{font-size:12px;color:#a89984}.up{color:#fc7f6f}.dn{color:#b8bb26}
+.sev{display:inline-flex;gap:4px}.sev span{min-width:26px;text-align:center;padding:2px 6px;border-radius:5px;font-size:11.5px;font-family:'JetBrains Mono',monospace}
+.sev .h{background:#3c1f1e;color:#fc7f6f}.sev .m{background:#3d3014;color:#fabd2f}.sev .lo{background:#273436;color:#83a598}
+.src{font-size:11px;padding:2px 7px;border-radius:4px;border:1px solid #504945;color:#d5c4a1;white-space:nowrap}
+.src.def{border-color:#458588;color:#83a598}.src.oly{border-color:#b57614;color:#fabd2f}.src.pol{border-color:#689d6a;color:#8ec07c}
+.t tbody[style] td{white-space:normal}
+.meterb{height:6px;border-radius:3px;background:#3c3836;overflow:hidden;width:64px;display:inline-block;vertical-align:middle}.meterb i{display:block;height:100%}
+.lim{display:flex;align-items:center;gap:8px;font-size:12px}.lim .meterb{width:70px}
+.spark{display:block}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:6px 16px;font-size:13px}.kv dt{color:#a89984}.kv dd{margin:0;color:#ebdbb2}
+.tag{font-family:'JetBrains Mono',monospace;font-size:11.5px;padding:2px 7px;border-radius:4px;background:#32302f;color:#d5c4a1;border:1px solid #504945}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;vertical-align:middle}
+.tabs{display:flex;gap:4px;border-bottom:1px solid #3c3836;flex-wrap:wrap}
+.tabs a{padding:10px 14px;color:#bdae93;text-decoration:none;font-size:14px;border-bottom:2px solid transparent;margin-bottom:-1px}
+.tabs a.on{color:#fbf1c7;border-bottom-color:#fabd2f}
+.grid{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:14px}
+.panel{background:#282828;border:1px solid #3c3836;border-radius:10px;padding:12px 14px 10px;display:flex;flex-direction:column;gap:6px;min-width:0}
+.panel h3{margin:0;font-size:13px;font-weight:600;color:#ebdbb2;display:flex;justify-content:space-between;align-items:center;gap:8px}
+.panel h3 .pm{color:#7c6f64;font-weight:400;font-size:15px;letter-spacing:.1em}
+.stat{font-family:'Space Grotesk',sans-serif;font-size:30px;font-weight:650;color:#fbf1c7;line-height:1.1}
+.stat small{font-size:14px;color:#a89984;font-weight:500;margin-left:3px}
+.leg{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:11.5px;color:#bdae93}.leg span{display:inline-flex;align-items:center;gap:6px}.leg i{width:10px;height:3px;border-radius:2px;display:inline-block}
+.vars{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.nodata{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;color:#7c6f64;font-size:12.5px;min-height:120px;border:1px dashed #3c3836;border-radius:8px}
+.dcard{display:flex;flex-direction:column;gap:8px;padding:16px;border-radius:10px;background:#282828;border:1px solid #3c3836;text-decoration:none;color:#ebdbb2;min-width:0}
+.dcard:hover{border-color:#665c54}.dcard b{color:#fbf1c7;font-weight:600;font-size:14px}
+.dgrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
+.avail{display:flex;gap:4px;flex-wrap:wrap}.avail span{font-size:11px;padding:1px 6px;border-radius:4px;font-family:'JetBrains Mono',monospace}
+.av-y{background:#2f3317;color:#b8bb26}.av-n{background:#32302f;color:#7c6f64}
+.q{font-family:'JetBrains Mono',monospace;font-size:13.5px;line-height:1.6;background:#1d2021;border:1px solid #504945;border-radius:8px;padding:12px 14px;color:#ebdbb2;white-space:pre-wrap}
+.q .fn{color:#8ec07c}.q .m{color:#fabd2f}.q .l{color:#83a598}.q .s{color:#b8bb26}.q .n{color:#d3869b}
+</style>
+</head><body>
+<div style="min-height: 1500px; display: flex; flex-wrap: wrap; font-family: Inter, system-ui, sans-serif; color: #ebdbb2; background: #1d2021">
+<nav class="nav" aria-label="Main" style="flex: 0 0 232px; box-sizing: border-box; padding: 20px 14px; border-right: 1px solid #3c3836; background: #282828; display: flex; flex-direction: column; gap: 4px">
+<div style="display: flex; align-items: center; gap: 10px; padding: 4px 8px 20px">
+<svg width="30" height="30" viewBox="18 26 84 78" aria-hidden="true"><path d="M35.75 60.00 47.88 67.00 35.75 74.00 23.63 67.00Z" fill="#ebdbb2"/><path d="M23.63 67.00 35.75 74.00 35.75 88.00 23.63 81.00Z" fill="#bdae93"/><path d="M35.75 74.00 47.88 67.00 47.88 81.00 35.75 88.00Z" fill="#7c6f64"/><path d="M60.00 60.00 72.12 67.00 60.00 74.00 47.88 67.00Z" fill="#ebdbb2"/><path d="M47.88 67.00 60.00 74.00 60.00 88.00 47.88 81.00Z" fill="#bdae93"/><path d="M60.00 74.00 72.12 67.00 72.12 81.00 60.00 88.00Z" fill="#7c6f64"/><path d="M84.25 60.00 96.37 67.00 84.25 74.00 72.12 67.00Z" fill="#ebdbb2"/><path d="M72.12 67.00 84.25 74.00 84.25 88.00 72.12 81.00Z" fill="#bdae93"/><path d="M84.25 74.00 96.37 67.00 96.37 81.00 84.25 88.00Z" fill="#7c6f64"/><path d="M47.88 46.00 60.00 53.00 47.88 60.00 35.75 53.00Z" fill="#ebdbb2"/><path d="M35.75 53.00 47.88 60.00 47.88 74.00 35.75 67.00Z" fill="#bdae93"/><path d="M47.88 60.00 60.00 53.00 60.00 67.00 47.88 74.00Z" fill="#7c6f64"/><path d="M72.12 46.00 84.25 53.00 72.12 60.00 60.00 53.00Z" fill="#ebdbb2"/><path d="M60.00 53.00 72.12 60.00 72.12 74.00 60.00 67.00Z" fill="#bdae93"/><path d="M72.12 60.00 84.25 53.00 84.25 67.00 72.12 74.00Z" fill="#7c6f64"/><path d="M60.00 32.00 72.12 39.00 60.00 46.00 47.88 39.00Z" fill="#fabd2f"/><path d="M47.88 39.00 60.00 46.00 60.00 60.00 47.88 53.00Z" fill="#d79921"/><path d="M60.00 46.00 72.12 39.00 72.12 53.00 60.00 60.00Z" fill="#b57614"/><path d="M24 99H96" stroke="#fe8019" stroke-width="4" stroke-linecap="round"/></svg>
+<span style="font-family: 'Space Grotesk', Inter, sans-serif; font-weight: 700; font-size: 20px; letter-spacing: -0.02em; color: #ebdbb2">olympos</span>
+</div>
+<a href="Main.dc.html">Dashboard</a>
+<a href="Backups.dc.html">Backups</a>
+<a href="VaultsIndex.dc.html">Vaults</a>
+<a href="ChangeRequest.dc.html">Approvals <span class="badge warn">2</span></a>
+<a href="Audit.dc.html">Audit</a>
+<a href="Security.dc.html">Security</a>
+<a href="MetricsHome.dc.html" class="on">Monitoring</a>
+<a href="QueuesOverview.dc.html">Queues</a>
+<a href="CloudsOverview.dc.html">Clouds</a>
+<a href="ReportsList.dc.html">Reports</a>
+<a href="Settings.dc.html">Settings</a>
+<div style="margin-top: auto; padding: 14px 10px 0; border-top: 1px solid #3c3836; font-size: 13px">
+<span style="color: #ebdbb2">Can Demir</span>
+<div class="muted" style="font-size: 12px; margin-top: 2px">operator · local account</div>
+</div>
+</nav>
+<main style="flex: 999 1 560px; min-width: 0; padding: 28px 32px; box-sizing: border-box; display: flex; flex-direction: column; gap: 20px">
+<header style="display:flex;justify-content:space-between;align-items:flex-end;gap:16px;flex-wrap:wrap">
+<div><h1 style="margin: 0; font-size: 28px; font-weight: 650; color: #fbf1c7">Monitoring</h1>
+<p class="muted" style="margin: 6px 0 0; font-size: 13px">Ready dashboards on each cluster's own Prometheus, through the agent. A dashboard fills where the metrics exist and stays empty where they don't.</p></div>
+<span style="display:flex;gap:8px"><a href="MetricsExplore.dc.html" class="btn" style="display: inline-flex; align-items: center; justify-content: center; text-decoration: none; box-sizing: border-box">Explore</a><a href="WarRoom.dc.html" class="btn pri" style="display: inline-flex; align-items: center; justify-content: center; text-decoration: none; box-sizing: border-box">War room</a></span></header>
+<nav class="tabs" aria-label="Monitoring sections"><a href="MetricsHome.dc.html" class="on">Metrics</a><a href="SynOverview.dc.html">Synthetic</a><a href="MetricsDisplays.dc.html">Displays</a></nav>
+<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap"><div class="vars"><span class="dd">Cluster <b>all 4</b> ▾</span><input class="in" style="width:260px;min-height:36px" placeholder="Find a dashboard" aria-label="Find a dashboard"></div><span class="muted" style="font-size:12px">p1, p2, stg, dev: clusters where the dashboard's metrics were found today</span></div>
+<h2 style="margin: 0; font-size: 15px; font-weight: 600">Kubernetes</h2><div class="dgrid"><a href="DashCluster.dc.html" class="dcard"><b>Cluster</b><span class="muted" style="font-size:12.5px;line-height:1.45">Capacity vs requests and usage, pods, restarts, OOM kills, node pressure</span><span style="display:flex;justify-content:space-between;align-items:center;margin-top:auto"><span class="muted" style="font-size:11.5px">data in</span><div class="avail"><span class="av-y" title="prod-aks-weu-01">p1</span><span class="av-y" title="prod-aks-weu-02">p2</span><span class="av-y" title="stg-aks-weu-01">stg</span><span class="av-y" title="dev-onprem-ist">dev</span></div></span></a><a href="#" class="dcard"><b>Nodes</b><span class="muted" style="font-size:12.5px;line-height:1.45">CPU, load, memory, disk IO, disk full forecast, network</span><span style="display:flex;justify-content:space-between;align-items:center;margin-top:auto"><span class="muted" style="font-size:11.5px">data in</span><div class="avail"><span class="av-y" title="prod-aks-weu-01">p1</span><span class="av-y" title="prod-aks-weu-02">p2</span><span class="av-y" title="stg-aks-weu-01">stg</span><span class="av-y" title="dev-onprem-ist">dev</span></div></span></a><a href="#" class="dcard"><b>Namespaces & workloads</b><span class="muted" style="font-size:12.5px;line-height:1.45">Usage vs requests and limits, throttling, restarts</span><span style="display:flex;justify-content:space-between;align-items:center;margin-top:auto"><span class="muted" style="font-size:11.5px">data in</span><div class="avail"><span class="av-y" title="prod-aks-weu-01">p1</span><span class="av-y" title="prod-aks-weu-02">p2</span><span class="av-y" title="stg-aks-weu-01">stg</span><span class="av-y" title="dev-onprem-ist">dev</span></div></span></a><a href="#" class="dcard"><b>Pod</b><span class="muted" style="font-size:12.5px;line-height:1.45">Per-container CPU, memory, throttling, restarts, network</span><span style="display:flex;justify-content:space-between;align-items:center;margin-top:auto"><span class="muted" style="font-size:11.5px">data in</span><div class="avail"><span class="av-y" title="prod-aks-weu-01">p1</span><span class="av-y" title="prod-aks-weu-02">p2</span><span class="av-y" title="stg-aks-weu-01">stg</span><span class="av-y" title="dev-onprem-ist">dev</span></div></span></a><a href="#" class="dcard"><b>Volumes</b><span class="muted" style="font-size:12.5px;line-height:1.45">PVC usage and days until full</span><span style="display:flex;justify-content:space-between;align-items:center;margin-top:auto"><span class="muted" style="font-size:11.5px">data in</span><div class="avail"><span class="av-y" title="prod-aks-weu-01">p1</span><span class="av-y" title="prod-aks-weu-02">p2</span><span class="av-y" title="stg-aks-weu-01">stg</span><span class="av-y" title="dev-onprem-ist">dev</span></div></span></a><a href="#" class="dcard"><b>CoreDNS</b><span class="muted" style="font-size:12.5px;line-height:1.45">Queries, errors, latency, cache hits</span><span style="display:flex;justify-content:space-between;align-items:center;margin-top:auto"><span class="muted" style="font-size:11.5px">data in</span><div class="avail"><span class="av-y" title="prod-aks-weu-01">p1</span><span class="av-y" title="prod-aks-weu-02">p2</span><span class="av-y" title="stg-aks-weu-01">stg</span><span class="av-y" title="dev-onprem-ist">dev</span></div></span></a><a href="#" class="dcard"><b>Ingress NGINX</b><span class="muted" style="font-size:12.5px;line-height:1.45">Requests, 5xx, p95 latency by ingress</span><span style="display:flex;justify-content:space-between;align-items:center;margin-top:auto"><span class="muted" style="font-size:11.5px">data in</span><div class="avail"><span class="av-y" title="prod-aks-weu-01">p1</span><span class="av-y" title="prod-aks-weu-02">p2</span><span class="av-n" title="stg-aks-weu-01">stg</span><span class="av-n" title="dev-onprem-ist">dev</span></div></span></a><a href="#" class="dcard"><b>Prometheus</b><span class="muted" style="font-size:12.5px;line-height:1.45">Scrape failures, targets down, TSDB size, rule evaluation</span><span style="display:flex;justify-content:space-between;align-items:center;margin-top:auto"><span class="muted" style="font-size:11.5px">data in</span><div class="avail"><span class="av-y" title="prod-aks-weu-01">p1</span><span class="av-y" title="prod-aks-weu-02">p2</span><span class="av-y" title="stg-aks-weu-01">stg</span><span class="av-y" title="dev-onprem-ist">dev</span></div></span></a></div>
+<h2 style="margin: 0; font-size: 15px; font-weight: 600">Components</h2><div class="dgrid"><a href="DashPostgres.dc.html" class="dcard"><b>PostgreSQL</b><span class="muted" style="font-size:12.5px;line-height:1.45">Connections, TPS, replication lag, cache hit, locks, long transactions</span><span style="display:flex;justify-content:space-between;align-items:center;margin-top:auto"><span class="muted" style="font-size:11.5px">data in</span><div class="avail"><span class="av-y" title="prod-aks-weu-01">p1</span><span class="av-y" title="prod-aks-weu-02">p2</span><span class="av-n" title="stg-aks-weu-01">stg</span><span class="av-y" title="dev-onprem-ist">dev</span></div></span></a><a href="#" class="dcard"><b>Vault · OpenBao</b><span class="muted" style="font-size:12.5px;line-height:1.45">Sealed state, request latency, tokens, leases, raft health</span><span style="display:flex;justify-content:space-between;align-items:center;margin-top:auto"><span class="muted" style="font-size:11.5px">data in</span><div class="avail"><span class="av-y" title="prod-aks-weu-01">p1</span><span class="av-n" title="prod-aks-weu-02">p2</span><span class="av-y" title="stg-aks-weu-01">stg</span><span class="av-n" title="dev-onprem-ist">dev</span></div></span></a><a href="#" class="dcard"><b>ClickHouse</b><span class="muted" style="font-size:12.5px;line-height:1.45">Queries, inserts, merges, parts, replication queue, memory</span><span style="display:flex;justify-content:space-between;align-items:center;margin-top:auto"><span class="muted" style="font-size:11.5px">data in</span><div class="avail"><span class="av-y" title="prod-aks-weu-01">p1</span><span class="av-n" title="prod-aks-weu-02">p2</span><span class="av-n" title="stg-aks-weu-01">stg</span><span class="av-n" title="dev-onprem-ist">dev</span></div></span></a><a href="#" class="dcard"><b>NATS</b><span class="muted" style="font-size:12.5px;line-height:1.45">Messages, connections, slow consumers, JetStream, consumer pending (history)</span><span style="display:flex;justify-content:space-between;align-items:center;margin-top:auto"><span class="muted" style="font-size:11.5px">data in</span><div class="avail"><span class="av-n" title="prod-aks-weu-01">p1</span><span class="av-n" title="prod-aks-weu-02">p2</span><span class="av-n" title="stg-aks-weu-01">stg</span><span class="av-n" title="dev-onprem-ist">dev</span></div></span></a><a href="#" class="dcard"><b>Kyverno</b><span class="muted" style="font-size:12.5px;line-height:1.45">Policy results, admission latency, background scans</span><span style="display:flex;justify-content:space-between;align-items:center;margin-top:auto"><span class="muted" style="font-size:11.5px">data in</span><div class="avail"><span class="av-y" title="prod-aks-weu-01">p1</span><span class="av-y" title="prod-aks-weu-02">p2</span><span class="av-y" title="stg-aks-weu-01">stg</span><span class="av-n" title="dev-onprem-ist">dev</span></div></span></a><a href="#" class="dcard"><b>Falco</b><span class="muted" style="font-size:12.5px;line-height:1.45">Events by rule and priority, drops</span><span style="display:flex;justify-content:space-between;align-items:center;margin-top:auto"><span class="muted" style="font-size:11.5px">data in</span><div class="avail"><span class="av-y" title="prod-aks-weu-01">p1</span><span class="av-n" title="prod-aks-weu-02">p2</span><span class="av-y" title="stg-aks-weu-01">stg</span><span class="av-n" title="dev-onprem-ist">dev</span></div></span></a><a href="#" class="dcard"><b>Olympos agent & probe</b><span class="muted" style="font-size:12.5px;line-height:1.45">Tunnel sessions, reconnects, probe runs</span><span style="display:flex;justify-content:space-between;align-items:center;margin-top:auto"><span class="muted" style="font-size:11.5px">data in</span><div class="avail"><span class="av-y" title="prod-aks-weu-01">p1</span><span class="av-y" title="prod-aks-weu-02">p2</span><span class="av-y" title="stg-aks-weu-01">stg</span><span class="av-y" title="dev-onprem-ist">dev</span></div></span></a></div>
+<div style="display:flex;gap:20px;flex-wrap:wrap;align-items:flex-start">
+<section class="card" style="flex:1 1 100%;min-width:0"><div style="padding:16px 20px 6px;display:flex;justify-content:space-between;align-items:center"><h2 style="margin: 0; font-size: 15px; font-weight: 600">Firing in Prometheus</h2><span class="muted" style="font-size:12px">from each cluster's <span class="mono">/api/v1/alerts</span> · Alertmanager still sends them</span></div>
+<div style="overflow-x:auto"><table class="t"><thead><tr><th>Severity</th><th>Alert</th><th>Cluster</th><th>Labels</th><th>For</th></tr></thead><tbody><tr><td><span class="badge crit">critical</span></td><td class="mono" style="color:#fbf1c7">KubePodCrashLooping</td><td class="mono">prod-aks-weu-01</td><td class="mono" style="font-size:12px">payments/refund-worker-7c9d…</td><td class="mono">18 min</td></tr><tr><td><span class="badge warn">warning</span></td><td class="mono" style="color:#fbf1c7">KubePersistentVolumeFillingUp</td><td class="mono">prod-aks-weu-01</td><td class="mono" style="font-size:12px">data/pg-main-1 · 4 d left</td><td class="mono">2 h</td></tr><tr><td><span class="badge warn">warning</span></td><td class="mono" style="color:#fbf1c7">TargetDown</td><td class="mono">stg-aks-weu-01</td><td class="mono" style="font-size:12px">kube-system/kubelet · 18 of 54</td><td class="mono">41 min</td></tr><tr><td><span class="badge warn">warning</span></td><td class="mono" style="color:#fbf1c7">CPUThrottlingHigh</td><td class="mono">prod-aks-weu-01</td><td class="mono" style="font-size:12px">search/indexer · 62 %</td><td class="mono">3 h</td></tr></tbody></table></div><div style="height:6px"></div></section>
+<section class="card" style="flex:1 1 100%;min-width:0"><div style="padding:16px 20px 6px"><h2 style="margin: 0; font-size: 15px; font-weight: 600">Prometheus per cluster</h2></div>
+<div style="overflow-x:auto"><table class="t"><thead><tr><th>Cluster</th><th>Instance</th><th>Version</th><th>Retention</th><th>Targets up</th><th>Health</th><th style="text-align:right">Alerts</th></tr></thead><tbody><tr><td class="mono" style="color:#fbf1c7">prod-aks-weu-01</td><td class="mono" style="font-size:12px">monitoring/kube-prometheus-stack-prometheus</td><td class="mono">v3.5.0</td><td class="mono">15 d</td><td class="mono">1,208 / 1,211</td><td><span class="badge ok">OK</span></td><td class="mono" style="text-align:right">4</td></tr><tr><td class="mono" style="color:#fbf1c7">prod-aks-weu-02</td><td class="mono" style="font-size:12px">monitoring/kube-prometheus-stack-prometheus</td><td class="mono">v3.5.0</td><td class="mono">15 d</td><td class="mono">642 / 642</td><td><span class="badge ok">OK</span></td><td class="mono" style="text-align:right">0</td></tr><tr><td class="mono" style="color:#fbf1c7">stg-aks-weu-01</td><td class="mono" style="font-size:12px">monitoring/kube-prometheus-stack-prometheus</td><td class="mono">v3.4.2</td><td class="mono">7 d</td><td class="mono">580 / 598</td><td><span class="badge warn">18 targets down</span></td><td class="mono" style="text-align:right">2</td></tr><tr><td class="mono" style="color:#fbf1c7">dev-onprem-ist</td><td class="mono" style="font-size:12px">monitoring/kube-prometheus-stack-prometheus</td><td class="mono">v3.4.2</td><td class="mono">3 d</td><td class="mono">311 / 311</td><td><span class="badge ok">OK</span></td><td class="mono" style="text-align:right">1</td></tr><tr><td class="mono" style="color:#fbf1c7">edge-k3s-ank</td><td class="mono" style="font-size:12px">—</td><td class="mono">—</td><td class="mono">—</td><td class="mono">—</td><td><span class="badge mute">No Prometheus found</span></td><td class="mono" style="text-align:right">—</td></tr></tbody></table></div><div style="height:6px"></div></section>
+</div>
+</main>
+</div>
+</body></html>

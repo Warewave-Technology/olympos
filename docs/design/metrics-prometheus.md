@@ -1,0 +1,118 @@
+# Monitoring › Metrics: ready dashboards on each cluster's Prometheus, war room and displays
+
+Status: **approved by the owner on 2026-12-18.**
+Mockups: `metrics-home.html`, `metrics-dashboard-cluster.html`, `metrics-dashboard-postgresql.html`, `metrics-explore.html`, `war-room.html` (1920×1080), `metrics-displays.html`. Same rules as SPEC §15. Refresh control as in `ui-refresh.md`.
+
+## Goal
+A real monitoring area inside Olympos, simpler than Grafana: **ready dashboards** for Kubernetes and for the components Olympos already knows, read from **each cluster's own Prometheus** through the agent, plus a **war room** view that operators can put on a TV.
+
+## Owner decisions [decided]
+1. Clusters run **kube-prometheus-stack** (Prometheus Operator, kube-state-metrics, node-exporter, kubelet/cAdvisor). **No central Prometheus** (no Thanos/Mimir/VictoriaMetrics) today.
+2. **Ready, built-in dashboards** for Kubernetes and for these components: PostgreSQL, Vault/OpenBao, ClickHouse, NATS, Kyverno, Falco, Olympos agent and probe. **If Prometheus has the metrics, a dashboard fills; if not, its panels show "No data". That is fine and expected**; no setup wizard is needed to use the rest.
+3. **Explore (free PromQL) is in v1.** The owner states that metrics carry no sensitive data. Defaults: `operator` and up, every query in the activity log.
+4. **War room:** operators can show dashboards on a screen in a room. Screens are **paired displays** with their own narrow read-only token, never a user's session.
+5. Read-only. Olympos never writes to Prometheus, never installs or configures Prometheus or exporters, never stores raw metrics.
+
+## How data is read
+- **Discovery (agent):** every `monitoring.coreos.com/v1` `Prometheus` object the agent can list → its governing Service (`prometheus-operated` or the stack's `*-prometheus` Service) on the web port. Fallback for non-operator installs: a Service annotated `olympos.io/prometheus: "true"` (+ optional `olympos.io/prometheus-port`). The agent needs `list/watch` on `prometheuses.monitoring.coreos.com` (add to its ClusterRole; read-only). Several Prometheus objects in one cluster → the user picks one per cluster in *Settings › Clusters & agents* (default: the one from kube-prometheus-stack).
+- **Tunnel (agent):** a new filtered tunnel type, like the Queues monitor tunnel. Allowed: `GET` and `POST` (form-encoded, Prometheus accepts both for queries) on **only**:
+  `/api/v1/query`, `/api/v1/query_range`, `/api/v1/series`, `/api/v1/labels`, `/api/v1/label/<name>/values`, `/api/v1/alerts`, `/api/v1/rules`, `/api/v1/status/buildinfo`, `/api/v1/status/runtimeinfo`.
+  **Refused:** `/api/v1/admin/*` (delete series, snapshot, clean tombstones), `/federate`, `/api/v1/read`, `/api/v1/write`, `/api/v1/otlp/*`, `/-/reload`, `/-/quit`, `/api/v1/targets` (large; use `up` instead), `/api/v1/status/config` and `/api/v1/status/flags` (config can hold secrets), anything else. Path normalisation, decoding and method-override protection exactly like the API proxy and queue filters; fuzz tests.
+- **Server-side query guard** (before the query leaves the server), all configurable with these defaults:
+  - range ≤ 7 d (dashboards) / 7 d (Explore); step chosen so points per series ≤ 1,100 for dashboards and ≤ 11,000 for Explore;
+  - Prometheus `timeout` 30 s; response size cap 16 MiB; series cap 500 (dashboards) / 2,000 (Explore); over a cap → **refused with the reason**, never silently cut;
+  - per-cluster concurrency limit (default 8 queries in flight) and per-user rate limit for Explore (30/min);
+  - a cluster whose Prometheus is slow or down never blocks other clusters (same lesson as the Queues reviews: bound everything, isolate clusters).
+- **Cache:** identical (query, range rounded to step, cluster) results cached 15 s; dashboards with auto refresh share it, so a war room plus ten viewers do not multiply load.
+- **No metric storage in Olympos.** History is whatever the cluster's Prometheus retains. (Daily rollups that reports already keep stay as they are.)
+
+## Dashboards
+- Built-in dashboards are **versioned definitions in the Olympos repository** (YAML or JSON, one file each, schema below), loaded at start, shown as "built-in · vN". Not editable in v1.
+- **Panel types:** `stat` (value + unit + optional sparkline + thresholds), `timeseries` (lines, optional area, threshold line, legend with last value), `bar`, `gauge`, `table` (instant query → rows), `text`. Each panel: title, subtitle, PromQL query(ies) with legend template, unit, thresholds, span (12-column grid), links (e.g. to a Backups or Vaults object).
+- **Variables:** `cluster` (always), and per dashboard `label_values(...)` variables such as namespace, workload, pod, node, instance, database. URL holds variables, range and refresh.
+- **Requirements:** each dashboard lists the metric names it needs. *Metrics home* shows, per cluster, whether they were found today (one cheap `series` check per dashboard per cluster per day, cached).
+- **Empty panels:** "No data" plus the metric the panel expected and an optional one-line hint (e.g. "enable pg_stat_statements in the exporter"). No error styling.
+- **Panel menu:** Explore this query (operator+), copy query, copy as panel JSON, full screen.
+- **Synced crosshair** within a dashboard; click a legend entry to isolate a series.
+
+### v1 dashboard set
+| Dashboard | Main panels | Typical sources |
+|---|---|---|
+| Kubernetes · Cluster | nodes, pods by phase, CPU/memory used vs requests vs allocatable, CPU by namespace, node CPU, restarts, OOM kills, network, volumes filling up (`predict_linear` 6 h), top throttled pods | kube-state-metrics, node-exporter, cAdvisor |
+| Kubernetes · Nodes | CPU, load, memory, disk IO, filesystem usage and days until full, network, pressure conditions | node-exporter, kube-state-metrics |
+| Kubernetes · Namespaces & workloads | usage vs requests/limits, throttling, restarts, network per workload | cAdvisor, kube-state-metrics |
+| Kubernetes · Pod | per container CPU, memory, throttling, restarts, network | cAdvisor, kube-state-metrics |
+| Kubernetes · Volumes | PVC used, inodes, days until full | kubelet volume stats |
+| Kubernetes · CoreDNS | queries, response codes, latency, cache hit | CoreDNS |
+| Kubernetes · Ingress NGINX | requests, 4xx/5xx rate, p95/p99 latency per ingress | ingress-nginx |
+| Prometheus | targets up, scrape failures, rule evaluation failures, TSDB head series, storage | Prometheus self |
+| PostgreSQL | up, connections by state vs max, TPS, rollbacks, replication lag, cache hit, locks, longest transaction, slow and most called queries | postgres_exporter, CloudNativePG |
+| Vault · OpenBao | sealed, active node, request latency, tokens, leases, raft commit time and peers | `/v1/sys/metrics` |
+| ClickHouse | queries/s, failed queries, inserts, merges, parts per table, replication queue, memory | ClickHouse `/metrics` |
+| NATS | msgs/bytes, connections, slow consumers, JetStream storage, consumer pending history | prometheus-nats-exporter, surveyor |
+| Kyverno | policy results, admission request latency, background scans | Kyverno |
+| Falco | events by rule and priority, drops | Falco metrics |
+| Olympos agent & probe | tunnel sessions, reconnects, probe runs | Olympos own metrics (if scraped) |
+
+Exact queries: written by Claude Code from the upstream exporters' metric names, with comments naming the exporter and version they were checked against. Golden tests per dashboard against recorded Prometheus responses.
+
+### Context links
+Show the matching panels as a **Metrics** tab on existing pages: a Backups target (PostgreSQL / ClickHouse / Vault instance → that dashboard with the instance variable set), a Vault, a Queues NATS cluster (NATS dashboard, 7-day history). The tab only appears when the cluster has a Prometheus.
+
+## Firing alerts
+- *Metrics home* lists alerts firing in each cluster's Prometheus (`/api/v1/alerts`): severity, name, cluster, key labels, for how long. Read-only, informational; Alertmanager keeps sending them as today. Olympos does not route Prometheus alerts to Slack in v1.
+- The war room merges these with **Olympos's own alerts** (Queues, Backups, Synthetic, Runtime, Clouds) into one "Firing now" list, Olympos ones labelled as such.
+
+## Explore
+Cluster picker, PromQL editor with syntax highlighting, metric browser (`labels`, `label values`), history (own last 50 queries), graph and table views, stats per series (last/min/max/mean), copy as panel JSON. `operator` and up by default (configurable to `viewer`). Every query → activity log (user, cluster, query text, range, result size, duration). Guard limits as above; refusals explain which limit.
+
+## War room and displays
+- **War room** is a built-in full-screen layout (no navigation), made for 1920×1080 and readable from distance: header with title, playlist position, next screen and countdown, last update, clock; one tile per cluster (status from Olympos health + Prometheus alerts, CPU, memory, not ready pods, restarts 1 h, alert summary, env badge); large charts (ingress 5xx rate per cluster, NATS consumer pending, PostgreSQL replication lag); "Firing now" list. Charts and tiles are dashboard panels in a TV-sized layout, so the war room is itself a built-in dashboard with `layout: tv`.
+- Any user can open *War room* full screen in their own browser (normal session, normal scope).
+- **Displays** (Monitoring › Displays) are for unattended screens:
+  - A display has a name, a **playlist** (ordered dashboards with fixed variables), rotation interval, **allowed cluster scope** (labels, e.g. `env=prod`) and an optional IP allowlist.
+  - **Pairing:** the TV opens `/display`, which shows a short code (e.g. `K7Q-4MX`, 10 min, single use). An `operator` enters it on the display's page. The server issues a **display token**: random, stored hashed, bound to that display, valid **90 days** (renewable), revocable.
+  - A display token can read **only** the dashboards in its playlist, within its cluster scope, through a dedicated read-only API. No Explore, no other pages, no Vaults, no settings, no activity log, no user data. It is not a user session and never becomes one.
+  - Pairing, revoke, token renewal and "offline > 24 h" go to the activity log and Slack (`display.paired`, `display.revoked`, `display.offline`).
+  - Display list: name, playlist, paired when and by whom, last seen (IP, time), status (online/offline). Admins see and revoke all; operators manage the ones they created.
+  - The display page keeps working through short outages (last data stays, "updated … ago" turns amber after 2 refreshes, red after 5 min).
+
+## Roles
+- Built-in dashboards and war room: `viewer` and up within their cluster scope.
+- Explore: `operator` and up (setting: `metrics.exploreRole`).
+- Displays: create/pair/revoke own: `operator`; all: `admin`.
+- Choosing the Prometheus per cluster: `admin`.
+
+## Security model notes (`docs/security-model.md`)
+New tunnel type with an allowlist; status/config/flags endpoints excluded because they can contain credentials; admin and write endpoints excluded; display tokens as a new kind of principal with read-only, scope-limited, playlist-limited rights; Explore queries logged. Metrics are treated as non-sensitive by owner decision, which the document must state so a customer with sensitive labels can restrict Explore to admins.
+
+## Tests
+- Tunnel filter: allowed paths and methods pass; every refused path above refused, including encoded and method-override variants; fuzz.
+- Guard: range, points, series, size, timeout, concurrency and rate limits each refuse with a reason; a slow Prometheus in one cluster does not delay others.
+- Cache shared between viewers (one upstream query for N identical panel requests within 15 s).
+- Each built-in dashboard: golden responses from kube-prometheus-stack (current major) and each exporter; panels with missing metrics render "No data" with the metric name.
+- Displays: pairing code single use and expiry; token limited to playlist and scope (attempts to read another dashboard, another cluster, Explore or any other API → 403); revoke takes effect on the next request; offline event.
+- Lab e2e: kube-prometheus-stack in the lab cluster; Cluster dashboard fills; PostgreSQL dashboard fills from postgres_exporter with the slow-query panels empty; a crash-looping pod shows in restarts and in Firing now; a paired headless browser display rotates its playlist and loses access after revoke.
+
+## Out of scope (v1)
+User-made dashboards and Grafana JSON import (the panel JSON from Explore prepares for it); central Thanos/Mimir/VictoriaMetrics endpoints reached from the server (needs credentials, own design); routing Prometheus alerts through Olympos notifications; logs and traces.
+
+## Changes after approval
+Recorded in milestone M0 (2026-12-19). Decisions 1–5 are the owner's of 2026-12-19, approved with the plan; the rest are Claude Code's choices while writing the contracts, which the owner may overrule. Each is in `SPEC.md` §23 and `docs/spec-changes.md` (row 67).
+
+1. **When it merges (owner decision 1).** M0 merges after Clouds' C0; M1–M6 only after v0.10.0 is tagged, so that v0.10's security-model RC carries no half-built tunnel. Target release: v0.11.0.
+2. **Explore and the activity log (owner decision 2).** One `metrics.explore.query` row per run, auto refreshes included, kept as the log is (append-only, never purged). So that refreshes do not fill the log, Explore's auto refresh offers only *off*, 1 min and 5 min; `metrics-explore.html` now shows *Auto: off*.
+3. **A display whose creator loses `operator` (owner decision 3)** is suspended (`display.revoked`, reason `owner_access`) until an admin pairs it again.
+4. **Annotation-only instances are never picked automatically (owner decision 4).** Without an admin's choice a cluster uses its only Prometheus Operator instance, else its only kube-prometheus-stack instance; one found only through `olympos.io/prometheus` needs an admin, because anyone who can annotate a Service could otherwise decide what the dashboards show.
+5. **Renewal is by hand (owner decision 5).** An operator renews a display for another 90 days; the list and the screen show *expires in N days* from day 14. Renewal sends `display.renewed`, an event the design did not name.
+6. **Explore's series cap is 2,000**, as *Server-side query guard* says; the mockup said 500 (the dashboards' cap) and is corrected.
+7. **Package names:** `internal/promread` (the guard, the isolation and the cache), `internal/dashboards` and `internal/displays`, because `internal/metrics` already holds Olympos's own `/metrics`.
+8. **One HTTP/2 connection per cluster in the tunnel, at most 8 streams.** A stalled query holds a stream, not the tunnel, and nothing unrelated waits behind it (the lesson of #285). Eight HTTP/1.1 tunnels would take half of the agent's 16, which backups need. The gateway reserves Prometheus tunnels apart from Queues' monitor tunnels.
+9. **The guard has no PromQL parser.** It checks the range, the step, the query's length, the role and the rate before sending, and the series and bytes while reading; Prometheus's own `timeout` and `--query.max-samples` bound the work. A refusal is 422 `{error, refused: {limit, max, got}}`, shown in grey.
+10. **No TLS or authenticated Prometheus in v1**, shown as *TLS: not supported*, as NATS's HTTPS monitoring port is in Queues. The agent never holds a Prometheus credential.
+11. **Dashboard definitions are YAML**, one file per dashboard in `internal/dashboards/builtin/`, decoded strictly against a JSON Schema, because rule 5 asks for comments naming the exporter and version; *Copy as panel JSON* exports the same schema. The server interpolates variables, escaped and only inside quoted matchers; viewers never send PromQL.
+12. **Backups has no target page**, so a Backups target row gets a *Metrics* link instead of a tab; a vault and a Queues NATS cluster get the tab.
+13. **Olympos agent & probe** reads the server's own metrics: the agent and the probe have no metrics port and stay so. The server adds `olympos_agent_reconnects_total` and `olympos_probe_runs_total`.
+14. **The Monitoring tabs** are Metrics, Synthetic and Displays, in that order, each with its own header; Metrics is the default.
+15. **The issue's milestone 5 is split** into the war room (M5) and displays (M6), so that the new principal has its own PR.
+16. **A display is not an `authz.Subject`.** It has its own table, middleware and routes under `/display/api/v1`; `/api/v1` answers 403 to any request that carries a display credential, proven by a router walk.

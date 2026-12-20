@@ -95,6 +95,10 @@ paths=(
   internal/store/migrations/00055_clouds_posture.sql
   internal/store/migrations/00056_clouds_cost.sql
   internal/store/migrations/00057_reports_cloud.sql
+  internal/promread
+  internal/displays
+  internal/dashboards/interpolate.go
+  internal/server/display_auth.go
 )
 
 case "${1:-}" in

@@ -60,6 +60,11 @@ All notable changes to this project are documented here. The format follows
   resources). Reports hold names and numbers only, never a finding's text, a caller or a tag
   ([Scheduled reports › Cloud cost and posture](docs/reports.md#cloud-cost-and-posture)). Reports made with
   template 4 keep their pages. Migration 00057 adds the type.
+- Metrics, planned for v0.11 ([#287](https://github.com/Warewave-Technology/olympos/issues/287)): the approved design
+  and its six mockups, and the contracts the code will follow: SPEC §23, the agent's one new RBAC rule (`list` and
+  `watch` on `prometheuses`), the Prometheus tunnel and its allowlist, the query guard, displays as a principal of
+  their own, and the planned API ([design](docs/design/metrics-prometheus.md),
+  [security model](docs/security-model.md#metrics-the-prometheus-tunnel-and-display-tokens-v011)). No code yet.
 
 ## [0.9.2] - 2026-12-19
 
