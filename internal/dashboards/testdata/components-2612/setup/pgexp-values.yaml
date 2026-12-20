@@ -1,0 +1,9 @@
+config:
+  datasource:
+    host: pg-main.data.svc
+    user: postgres
+    passwordSecret: {name: pg-main, key: password}
+    database: orders
+    sslmode: disable
+serviceMonitor:
+  enabled: true

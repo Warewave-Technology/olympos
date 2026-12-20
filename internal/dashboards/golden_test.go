@@ -46,16 +46,26 @@ import (
 
 var update = flag.Bool("update", false, "rewrite the golden files (and, with METRICS_RECORD, the recorded answers)")
 
-// goldenDir holds one recording.
-const goldenDir = "testdata/kps-96"
+// recordings are the directories of testdata, each one recording with its
+// meta.json.
+var recordings = []string{"testdata/kps-96", "testdata/components-2612"}
+
+// golden is one dashboard read with one set of variables.
+type golden struct {
+	// Name of the golden files (golden/<name>.json).
+	Name      string            `json:"name"`
+	Dashboard string            `json:"dashboard"`
+	Variables dashboards.Values `json:"variables"`
+	// Shaped names the handler that answers instead of recorded answers
+	// (README): volumes, olympos.
+	Shaped string `json:"shaped,omitempty"`
+}
 
 // meta is what a recording was made with.
 type meta struct {
-	Now       time.Time                    `json:"now"`
-	Cluster   uuid.UUID                    `json:"cluster"`
-	Variables map[string]dashboards.Values `json:"variables"`
-	// Shaped names dashboards whose answers were shaped by hand (README).
-	Shaped []string `json:"shaped"`
+	Now     time.Time `json:"now"`
+	Cluster uuid.UUID `json:"cluster"`
+	Goldens []golden  `json:"goldens"`
 }
 
 // answerKey names a recorded answer: the request's path and its sorted form.
@@ -156,9 +166,9 @@ func newReader(t *testing.T, prom http.Handler, now time.Time) *promread.Reader 
 	return r
 }
 
-func readMeta(t *testing.T) meta {
+func readMeta(t *testing.T, dir string) meta {
 	var m meta
-	b, err := os.ReadFile(filepath.Join(goldenDir, "meta.json"))
+	b, err := os.ReadFile(filepath.Join(dir, "meta.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,8 +179,8 @@ func readMeta(t *testing.T) meta {
 }
 
 // panelsOf reads every panel of a dashboard over the 6 hours before now.
-func panelsOf(t *testing.T, r *promread.Reader, m meta, d *dashboards.Dashboard) map[string]any {
-	vals, err := dashboards.CheckValues(d, m.Variables[d.ID])
+func panelsOf(t *testing.T, r *promread.Reader, m meta, g golden, d *dashboards.Dashboard) map[string]any {
+	vals, err := dashboards.CheckValues(d, g.Variables)
 	if err != nil {
 		t.Fatalf("%s: %v", d.ID, err)
 	}
@@ -216,75 +226,93 @@ func TestGolden(t *testing.T) {
 		t.Fatal(err)
 	}
 	record := os.Getenv("METRICS_RECORD")
+	only := os.Getenv("METRICS_RECORD_DIR") // record one recording only
 	if record != "" && !*update {
 		t.Fatal("METRICS_RECORD needs -update")
 	}
-	m := readMeta(t)
-	if record != "" {
-		m.Now = time.Now().UTC().Truncate(time.Minute)
-		b, _ := json.MarshalIndent(m, "", " ")
-		_ = os.WriteFile(filepath.Join(goldenDir, "meta.json"), append(b, '\n'), 0o644)
-		// The firing alerts, for Metrics home's mock and the alerts golden.
-		if resp, err := http.Get(record + "/api/v1/alerts"); err == nil {
-			b, _ := io.ReadAll(resp.Body)
-			resp.Body.Close()
-			var pretty bytes.Buffer
-			if json.Indent(&pretty, b, "", " ") == nil {
-				_ = os.WriteFile(filepath.Join(goldenDir, "alerts.json"), append(pretty.Bytes(), '\n'), 0o644)
-			}
+	covered := map[string]bool{}
+	for _, dir := range recordings {
+		m := readMeta(t, dir)
+		rec := record
+		if only != "" && filepath.Base(dir) != only {
+			rec = ""
 		}
-	}
-	shaped := map[string]bool{}
-	for _, id := range m.Shaped {
-		shaped[id] = true
-	}
-	_ = os.MkdirAll(filepath.Join(goldenDir, "answers"), 0o755)
-	_ = os.MkdirAll(filepath.Join(goldenDir, "golden"), 0o755)
-	for _, d := range set.All() {
-		if d.Layout != "grid" {
-			continue
-		}
-		t.Run(d.ID, func(t *testing.T) {
-			var prom http.Handler = &fakeProm{t: t, dir: filepath.Join(goldenDir, "answers"), record: record}
-			if shaped[d.ID] {
-				prom = shapedVolumes{}
-			}
-			r := newReader(t, prom, m.Now)
-			got := panelsOf(t, r, m, d)
-			compareGolden(t, filepath.Join(goldenDir, "golden", d.ID+".json"), got)
-			// A recording with data: at least one panel of a dashboard
-			// recorded from the cluster has series, and no panel failed.
-			filled := false
-			for id, v := range got {
-				if e, ok := v.(map[string]string); ok {
-					t.Errorf("panel %s: %s", id, e["error"])
-					continue
+		if rec != "" {
+			m.Now = time.Now().UTC().Truncate(time.Minute)
+			b, _ := json.MarshalIndent(m, "", " ")
+			_ = os.WriteFile(filepath.Join(dir, "meta.json"), append(b, '\n'), 0o644)
+			// The firing alerts, for Metrics home's mock and the alerts golden.
+			if resp, err := http.Get(rec + "/api/v1/alerts"); err == nil {
+				b, _ := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				var pretty bytes.Buffer
+				if json.Indent(&pretty, b, "", " ") == nil {
+					_ = os.WriteFile(filepath.Join(dir, "alerts.json"), append(pretty.Bytes(), '\n'), 0o644)
 				}
-				filled = filled || v.(*dashboards.PanelData).Status == "ok"
 			}
-			if !filled {
-				t.Errorf("no panel of %s has data in the recording", d.ID)
+		}
+		_ = os.MkdirAll(filepath.Join(dir, "answers"), 0o755)
+		_ = os.MkdirAll(filepath.Join(dir, "golden"), 0o755)
+		for _, g := range m.Goldens {
+			d, ok := set.Get(g.Dashboard)
+			if !ok {
+				t.Fatalf("%s: unknown dashboard %s", dir, g.Dashboard)
 			}
+			covered[d.ID] = true
+			t.Run(filepath.Base(dir)+"/"+g.Name, func(t *testing.T) {
+				var prom http.Handler = &fakeProm{t: t, dir: filepath.Join(dir, "answers"), record: rec}
+				switch g.Shaped {
+				case "volumes":
+					prom = shapedVolumes{}
+				case "olympos":
+					prom = shapedOlympos{}
+				case "":
+				default:
+					t.Fatalf("unknown shaped handler %s", g.Shaped)
+				}
+				r := newReader(t, prom, m.Now)
+				got := panelsOf(t, r, m, g, d)
+				compareGolden(t, filepath.Join(dir, "golden", g.Name+".json"), got)
+				// A recording with data: at least one panel has series,
+				// and no panel failed.
+				filled := false
+				for id, v := range got {
+					if e, ok := v.(map[string]string); ok {
+						t.Errorf("panel %s: %s", id, e["error"])
+						continue
+					}
+					filled = filled || v.(*dashboards.PanelData).Status == "ok"
+				}
+				if !filled {
+					t.Errorf("no panel of %s has data in the recording", g.Name)
+				}
 
-			// Missing metrics: every panel says No data with its metric
-			// names, in the normal style (status no_data, never an error).
-			empty := panelsOf(t, newReader(t, &fakeProm{t: t, empty: true}, m.Now), m, d)
-			for i := range d.Panels {
-				p := &d.Panels[i]
-				pd, ok := empty[p.ID].(*dashboards.PanelData)
-				if !ok {
-					t.Errorf("panel %s without metrics: %v", p.ID, empty[p.ID])
-					continue
+				// Missing metrics: every panel says No data with its metric
+				// names, in the normal style (status no_data, never an error).
+				empty := panelsOf(t, newReader(t, &fakeProm{t: t, empty: true}, m.Now), m, g, d)
+				for i := range d.Panels {
+					p := &d.Panels[i]
+					pd, ok := empty[p.ID].(*dashboards.PanelData)
+					if !ok {
+						t.Errorf("panel %s without metrics: %v", p.ID, empty[p.ID])
+						continue
+					}
+					if p.Type == "text" {
+						continue
+					}
+					if pd.Status != "no_data" || len(pd.Expects) == 0 || fmt.Sprint(pd.Expects) != fmt.Sprint(p.Expects) {
+						t.Errorf("panel %s without metrics: status %s, expects %v", p.ID, pd.Status, pd.Expects)
+					}
 				}
-				if p.Type == "text" {
-					continue
-				}
-				if pd.Status != "no_data" || len(pd.Expects) == 0 || fmt.Sprint(pd.Expects) != fmt.Sprint(p.Expects) {
-					t.Errorf("panel %s without metrics: status %s, expects %v", p.ID, pd.Status, pd.Expects)
-				}
-			}
-			compareGolden(t, filepath.Join(goldenDir, "golden", d.ID+".nodata.json"), empty)
-		})
+				compareGolden(t, filepath.Join(dir, "golden", g.Name+".nodata.json"), empty)
+			})
+		}
+	}
+	// Every grid dashboard has goldens.
+	for _, d := range set.All() {
+		if d.Layout == "grid" && !covered[d.ID] {
+			t.Errorf("dashboard %s has no golden", d.ID)
+		}
 	}
 }
 
@@ -366,9 +394,29 @@ func TestWebFixtures(t *testing.T) {
 		Alerts     json.RawMessage                             `json:"alerts"`
 	}
 	out := fixtures{Panels: map[string]map[string]*dashboards.PanelData{}}
+	files := map[string]string{} // dashboard → its golden named like it
+	var alerts []json.RawMessage
+	for _, dir := range recordings {
+		m := readMeta(t, dir)
+		for _, g := range m.Goldens {
+			if g.Name == g.Dashboard {
+				files[g.Dashboard] = filepath.Join(dir, "golden", g.Name+".json")
+			}
+		}
+		if b, err := os.ReadFile(filepath.Join(dir, "alerts.json")); err == nil {
+			var a struct {
+				Data struct {
+					Alerts []json.RawMessage `json:"alerts"`
+				} `json:"data"`
+			}
+			if json.Unmarshal(b, &a) == nil {
+				alerts = append(alerts, a.Data.Alerts...)
+			}
+		}
+	}
 	for _, d := range set.All() {
 		out.Dashboards = append(out.Dashboards, d)
-		b, err := os.ReadFile(filepath.Join(goldenDir, "golden", d.ID+".json"))
+		b, err := os.ReadFile(files[d.ID])
 		if err != nil {
 			continue // a dashboard without goldens yet (later milestones)
 		}
@@ -393,14 +441,75 @@ func TestWebFixtures(t *testing.T) {
 		}
 		out.Panels[d.ID] = panels
 	}
-	if b, err := os.ReadFile(filepath.Join(goldenDir, "alerts.json")); err == nil {
-		out.Alerts = b
-	} else {
-		out.Alerts = json.RawMessage(`{"status":"success","data":{"alerts":[]}}`)
+	if alerts == nil {
+		alerts = []json.RawMessage{}
 	}
+	out.Alerts, _ = json.Marshal(map[string]any{"status": "success", "data": map[string]any{"alerts": alerts}})
 	b, err := json.Marshal(out)
 	if err != nil {
 		t.Fatal(err)
 	}
 	compareGolden(t, filepath.Join("..", "..", "web", "src", "mocks", "metricsFixtures.json"), json.RawMessage(b))
+}
+
+// shapedOlympos answers the Olympos agent & probe dashboard's queries with
+// the server's own metric names (internal/metrics), shaped by hand: no
+// Olympos server was scraped in kind (testdata/components-2612/README.md).
+type shapedOlympos struct{}
+
+func (shapedOlympos) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	_ = r.ParseForm()
+	q := r.Form.Get("query")
+	type series struct {
+		labels string
+		v      float64
+	}
+	var out []series
+	switch {
+	case strings.Contains(q, "by (cluster)"):
+		out = []series{{`{"cluster":"5b0a7c1e-2f4d-4e8a-9c3b-7d1e6f2a8b40"}`, 2}, {`{"cluster":"c7e4f9a2-3b1d-4c6e-8a5f-0e9d2b7c4a13"}`, 1}}
+	case strings.Contains(q, "by (result)"):
+		out = []series{{`{"result":"passed"}`, 118}, {`{"result":"failed"}`, 2}, {`{"result":"error"}`, 0}}
+	case strings.Contains(q, "olympos_probe_runs_total"):
+		out = []series{{`{}`, 2}}
+	case strings.Contains(q, "olympos_agent_reconnects_total"):
+		out = []series{{`{}`, 3}}
+	case strings.Contains(q, "olympos_tunnels_open"):
+		out = []series{{`{}`, 14}}
+	case strings.Contains(q, "olympos_agents_online"):
+		out = []series{{`{}`, 9}}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	var b strings.Builder
+	rangeQ := strings.HasSuffix(r.URL.Path, "/query_range")
+	kind := "vector"
+	if rangeQ {
+		kind = "matrix"
+	}
+	fmt.Fprintf(&b, `{"status":"success","data":{"resultType":%q,"result":[`, kind)
+	for i, x := range out {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		fmt.Fprintf(&b, `{"metric":%s,`, x.labels)
+		if rangeQ {
+			start, _ := dashboards.ParseTime(r.Form.Get("start"), time.Time{})
+			end, _ := dashboards.ParseTime(r.Form.Get("end"), time.Time{})
+			var step int64 = 60
+			fmt.Sscan(r.Form.Get("step"), &step)
+			b.WriteString(`"values":[`)
+			for t := start.Unix(); t <= end.Unix(); t += step {
+				if t != start.Unix() {
+					b.WriteByte(',')
+				}
+				fmt.Fprintf(&b, `[%d,"%g"]`, t, x.v)
+			}
+			b.WriteString(`]}`)
+		} else {
+			tm, _ := dashboards.ParseTime(r.Form.Get("time"), time.Time{})
+			fmt.Fprintf(&b, `"value":[%d,"%g"]}`, tm.Unix(), x.v)
+		}
+	}
+	b.WriteString(`]}}`)
+	_, _ = w.Write([]byte(b.String()))
 }

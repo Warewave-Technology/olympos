@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	pb "github.com/Warewave-Technology/olympos/internal/gen/olympos/v1"
+	"github.com/Warewave-Technology/olympos/internal/metrics"
 	"github.com/Warewave-Technology/olympos/internal/pki"
 	"github.com/Warewave-Technology/olympos/internal/tunnel"
 )
@@ -184,6 +185,7 @@ func (g *Gateway) Control(stream pb.AgentGateway_ControlServer) error {
 		return status.Error(codes.Aborted, "session closed")
 	}
 	attached = true
+	metrics.AgentConnects.WithLabelValues(clusterID.String()).Inc()
 
 	if g.Hooks.Connected != nil {
 		if err := g.Hooks.Connected(ctx, clusterID, hello); err != nil {

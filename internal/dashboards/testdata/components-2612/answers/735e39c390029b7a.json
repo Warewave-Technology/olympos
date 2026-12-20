@@ -1,0 +1,17 @@
+{
+ "status": "success",
+ "data": {
+  "resultType": "vector",
+  "result": [
+   {
+    "metric": {
+     "policy_name": "require-team-label"
+    },
+    "value": [
+     1797688620,
+     "332"
+    ]
+   }
+  ]
+ }
+}

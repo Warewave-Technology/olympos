@@ -31,6 +31,7 @@ export const promInstances: Record<string, MetricsInstance[]> = {
     instance('prod-aks-weu-02', { namespace: 'monitoring', name: 'kube-prometheus-stack-prometheus' }),
     instance('prod-aks-weu-02', { namespace: 'payments', name: 'payments', kube_prometheus_stack: false, retention: '2d' }),
   ],
+  'oke-fra-erp': [instance('oke-fra-erp', { namespace: 'monitoring', name: 'kube-prometheus-stack-prometheus', version: 'v3.5.0', retention: '10d' })],
   'aks-weu-staging': [instance('aks-weu-staging', { namespace: 'monitoring', name: 'kube-prometheus-stack-prometheus', version: 'v3.4.2', retention: '7d' })],
   'onprem-ist-lab': [
     instance('onprem-ist-lab', { kind: 'annotation', namespace: 'obs', name: 'victoria-metrics', service: 'victoria-metrics', port: 8428, version: '', retention: '', kube_prometheus_stack: false }),

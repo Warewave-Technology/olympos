@@ -1,0 +1,175 @@
+# PostgreSQL
+# Checked against postgres_exporter v0.21.1 (prometheus-community chart 8.4.0) on PostgreSQL 17.7, and
+# CloudNativePG 1.31.0 (its cnpg_* metrics, enablePodMonitor), scraped by kube-prometheus-stack 96.8.2;
+# recorded answers in internal/dashboards/testdata/components-2612. Each query takes postgres_exporter's metric,
+# else CloudNativePG's. The slow-query panels need pg_stat_statements and the exporter's stat_statements collector.
+id: postgresql
+version: 1
+title: PostgreSQL
+group: components
+description: Connections, TPS, replication lag, cache hit, locks, long transactions
+sources: postgres_exporter or CloudNativePG metrics
+requires:
+  - any: [pg_up, cnpg_collector_up]
+variables:
+  - name: namespace
+    label: Namespace
+    query: label_values({__name__=~"pg_up|cnpg_collector_up"}, namespace)
+  - name: instance
+    label: Instance
+    # job: the exporter's Service (ServiceMonitor) or CloudNativePG's PodMonitor
+    query: label_values({__name__=~"pg_up|cnpg_collector_up", namespace="$namespace"}, job)
+    all: true
+  - name: database
+    label: Database
+    query: label_values({__name__=~"pg_stat_database_xact_commit|cnpg_pg_stat_database_xact_commit", namespace="$namespace", job=~"$instance"}, datname)
+    all: true
+panels:
+  - id: up
+    type: stat
+    title: Up
+    span: 2
+    unit: count
+    queries:
+      - expr: sum(pg_up{namespace="$namespace", job=~"$instance"}) or sum(cnpg_collector_up{namespace="$namespace", job=~"$instance"})
+      - expr: count(pg_up{namespace="$namespace", job=~"$instance"}) or count(cnpg_collector_up{namespace="$namespace", job=~"$instance"})
+        legend: instances
+    expects: [pg_up, cnpg_collector_up]
+  - id: connections
+    type: stat
+    title: Connections
+    span: 2
+    unit: count
+    sparkline: true
+    queries:
+      - expr: sum(pg_stat_activity_count{namespace="$namespace", job=~"$instance", datname=~"$database"}) or sum(cnpg_backends_total{namespace="$namespace", job=~"$instance", datname=~"$database"})
+      - expr: max(pg_settings_max_connections{namespace="$namespace", job=~"$instance"}) or max(cnpg_pg_settings_setting{namespace="$namespace", job=~"$instance", name="max_connections"})
+        legend: max_connections
+    expects: [pg_stat_activity_count, cnpg_backends_total]
+  - id: tps
+    type: stat
+    title: TPS
+    subtitle: commits
+    span: 2
+    unit: ops
+    sparkline: true
+    queries:
+      - expr: sum(rate(pg_stat_database_xact_commit{namespace="$namespace", job=~"$instance", datname=~"$database"}[5m])) or sum(rate(cnpg_pg_stat_database_xact_commit{namespace="$namespace", job=~"$instance", datname=~"$database"}[5m]))
+    expects: [pg_stat_database_xact_commit, cnpg_pg_stat_database_xact_commit]
+  - id: lag
+    type: stat
+    title: Replication lag
+    span: 2
+    unit: seconds
+    thresholds: [{value: 10, state: warn}, {value: 60, state: crit}]
+    queries:
+      - expr: max(pg_replication_lag_seconds{namespace="$namespace", job=~"$instance"}) or max(cnpg_pg_replication_lag{namespace="$namespace", job=~"$instance"})
+    expects: [pg_replication_lag_seconds, cnpg_pg_replication_lag]
+  - id: cache-hit
+    type: stat
+    title: Cache hit
+    subtitle: shared buffers
+    span: 2
+    unit: percentunit
+    thresholds: []
+    queries:
+      - expr: (sum(rate(pg_stat_database_blks_hit{namespace="$namespace", job=~"$instance", datname=~"$database"}[5m])) / (sum(rate(pg_stat_database_blks_hit{namespace="$namespace", job=~"$instance", datname=~"$database"}[5m])) + sum(rate(pg_stat_database_blks_read{namespace="$namespace", job=~"$instance", datname=~"$database"}[5m])))) or (sum(rate(cnpg_pg_stat_database_blks_hit{namespace="$namespace", job=~"$instance", datname=~"$database"}[5m])) / (sum(rate(cnpg_pg_stat_database_blks_hit{namespace="$namespace", job=~"$instance", datname=~"$database"}[5m])) + sum(rate(cnpg_pg_stat_database_blks_read{namespace="$namespace", job=~"$instance", datname=~"$database"}[5m]))))
+    expects: [pg_stat_database_blks_hit, cnpg_pg_stat_database_blks_hit]
+  - id: longest-tx
+    type: stat
+    title: Longest transaction
+    span: 2
+    unit: seconds
+    thresholds: [{value: 300, state: warn}, {value: 3600, state: crit}]
+    queries:
+      - expr: max(pg_stat_activity_max_tx_duration{namespace="$namespace", job=~"$instance", datname=~"$database"}) or max(cnpg_backends_max_tx_duration_seconds{namespace="$namespace", job=~"$instance", datname=~"$database"})
+    expects: [pg_stat_activity_max_tx_duration, cnpg_backends_max_tx_duration_seconds]
+  - id: by-state
+    type: timeseries
+    title: Connections by state
+    span: 6
+    unit: count
+    stack: true
+    queries:
+      - expr: (sum by (state) (pg_stat_activity_count{namespace="$namespace", job=~"$instance", datname=~"$database"}) > 0) or sum by (state) (cnpg_backends_total{namespace="$namespace", job=~"$instance", datname=~"$database"})
+        legend: "{{state}}"
+    expects: [pg_stat_activity_count, cnpg_backends_total]
+  - id: transactions
+    type: timeseries
+    title: Transactions per second
+    span: 6
+    unit: ops
+    queries:
+      - expr: sum(rate(pg_stat_database_xact_commit{namespace="$namespace", job=~"$instance", datname=~"$database"}[5m])) or sum(rate(cnpg_pg_stat_database_xact_commit{namespace="$namespace", job=~"$instance", datname=~"$database"}[5m]))
+        legend: commits
+      - expr: sum(rate(pg_stat_database_xact_rollback{namespace="$namespace", job=~"$instance", datname=~"$database"}[5m])) or sum(rate(cnpg_pg_stat_database_xact_rollback{namespace="$namespace", job=~"$instance", datname=~"$database"}[5m]))
+        legend: rollbacks
+    expects: [pg_stat_database_xact_commit, cnpg_pg_stat_database_xact_commit]
+  - id: replication
+    type: timeseries
+    title: Replication lag
+    span: 6
+    unit: seconds
+    thresholds: [{value: 10, state: warn}]
+    queries:
+      - expr: max by (pod) (pg_replication_lag_seconds{namespace="$namespace", job=~"$instance"}) or max by (pod) (cnpg_pg_replication_lag{namespace="$namespace", job=~"$instance"})
+        legend: "{{pod}}"
+    expects: [pg_replication_lag_seconds, cnpg_pg_replication_lag]
+  - id: cache
+    type: timeseries
+    title: Cache hit ratio
+    span: 6
+    unit: percentunit
+    queries:
+      - expr: (sum(rate(pg_stat_database_blks_hit{namespace="$namespace", job=~"$instance", datname=~"$database"}[5m])) / (sum(rate(pg_stat_database_blks_hit{namespace="$namespace", job=~"$instance", datname=~"$database"}[5m])) + sum(rate(pg_stat_database_blks_read{namespace="$namespace", job=~"$instance", datname=~"$database"}[5m])))) or (sum(rate(cnpg_pg_stat_database_blks_hit{namespace="$namespace", job=~"$instance", datname=~"$database"}[5m])) / (sum(rate(cnpg_pg_stat_database_blks_hit{namespace="$namespace", job=~"$instance", datname=~"$database"}[5m])) + sum(rate(cnpg_pg_stat_database_blks_read{namespace="$namespace", job=~"$instance", datname=~"$database"}[5m]))))
+        legend: cache hit ratio
+    expects: [pg_stat_database_blks_hit, cnpg_pg_stat_database_blks_hit]
+  - id: locks
+    type: timeseries
+    title: Locks by mode
+    span: 6
+    unit: count
+    queries:
+      - expr: sum by (mode) (pg_locks_count{namespace="$namespace", job=~"$instance", datname=~"$database"}) > 0
+        legend: "{{mode}}"
+    expects: [pg_locks_count]
+    hint: postgres_exporter's locks collector; CloudNativePG does not export locks by default
+  - id: size
+    type: timeseries
+    title: Database size
+    span: 6
+    unit: bytes
+    queries:
+      - expr: sum by (datname) (pg_database_size_bytes{namespace="$namespace", job=~"$instance", datname=~"$database"}) or sum by (datname) (cnpg_pg_database_size_bytes{namespace="$namespace", job=~"$instance", datname=~"$database"})
+        legend: "{{datname}}"
+    expects: [pg_database_size_bytes, cnpg_pg_database_size_bytes]
+  - id: slow-queries
+    type: table
+    title: Slowest queries
+    subtitle: mean time
+    span: 6
+    rowLabels: [datname, queryid]
+    columns:
+      - {label: Mean, query: 0, unit: seconds}
+      - {label: Calls/s, query: 1, unit: ops}
+    sort: desc
+    limit: 10
+    queries:
+      # postgres_exporter's stat_statements collector (off by default): pg_stat_statements_* by queryid
+      - expr: sum by (datname, queryid) (rate(pg_stat_statements_seconds_total{namespace="$namespace", job=~"$instance", datname=~"$database"}[5m])) / sum by (datname, queryid) (rate(pg_stat_statements_calls_total{namespace="$namespace", job=~"$instance", datname=~"$database"}[5m])) > 0
+      - expr: sum by (datname, queryid) (rate(pg_stat_statements_calls_total{namespace="$namespace", job=~"$instance", datname=~"$database"}[5m]))
+    expects: [pg_stat_statements_seconds_total]
+    hint: enable pg_stat_statements in PostgreSQL and the exporter's stat_statements collector to fill this
+  - id: top-queries
+    type: table
+    title: Most called queries
+    span: 6
+    rowLabels: [datname, queryid]
+    columns:
+      - {label: Calls/s, query: 0, unit: ops}
+    sort: desc
+    limit: 10
+    queries:
+      - expr: sum by (datname, queryid) (rate(pg_stat_statements_calls_total{namespace="$namespace", job=~"$instance", datname=~"$database"}[5m])) > 0
+    expects: [pg_stat_statements_calls_total]
+    hint: enable pg_stat_statements in PostgreSQL and the exporter's stat_statements collector to fill this

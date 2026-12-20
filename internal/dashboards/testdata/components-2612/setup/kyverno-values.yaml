@@ -1,0 +1,9 @@
+admissionController:
+  replicas: 1
+  serviceMonitor: {enabled: true}
+backgroundController:
+  serviceMonitor: {enabled: true}
+cleanupController:
+  enabled: false
+reportsController:
+  serviceMonitor: {enabled: true}

@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	pb "github.com/Warewave-Technology/olympos/internal/gen/olympos/v1"
+	"github.com/Warewave-Technology/olympos/internal/metrics"
 	"github.com/Warewave-Technology/olympos/internal/secrets"
 	"github.com/Warewave-Technology/olympos/internal/store"
 	"github.com/Warewave-Technology/olympos/internal/synthetic/spec"
@@ -88,6 +89,7 @@ func (s *Service) ingest(ctx context.Context, tx pgx.Tx, runID, clusterID uuid.U
 	default:
 		status, reason = StatusError, ReasonInvalidResult
 	}
+	metrics.ProbeRuns.WithLabelValues(status).Inc()
 	failed := failedStep(r, status)
 	var totalMS *int
 	if a, b := r.GetStartedUnixMs(), r.GetFinishedUnixMs(); a > 0 && b >= a && b-a <= int64(spec.MaxRunTimeout.Milliseconds())*2 {

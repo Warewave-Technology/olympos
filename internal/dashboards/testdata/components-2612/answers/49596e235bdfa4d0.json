@@ -1,0 +1,18 @@
+{
+ "status": "success",
+ "data": {
+  "resultType": "vector",
+  "result": [
+   {
+    "metric": {},
+    "value": [
+     1797688620,
+     "0.10370293553381087"
+    ]
+   }
+  ]
+ },
+ "infos": [
+  "PromQL info: metric might not be a counter, name does not end in _total/_sum/_count/_bucket: \"ClickHouseProfileEvents_FailedQuery\" (1:10)"
+ ]
+}
