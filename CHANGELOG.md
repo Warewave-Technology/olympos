@@ -6,6 +6,60 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Metrics, milestone M1 ([#287](https://github.com/Warewave-Technology/olympos/issues/287)): the agent finds each
+  cluster's Prometheus (the `monitoring.coreos.com` `Prometheus` objects, or a Service annotated
+  `olympos.io/prometheus: "true"`) and serves a new filtered tunnel to it: cleartext HTTP/2 with at most 8
+  streams, `GET` or form `POST` on nine read paths only, the request rebuilt from checked values, the answer capped
+  at `metrics.maxResponseBytes`. The server reads through it with a guard (range, points, series, size, query length),
+  isolation per cluster (8 queries in flight, 4 per person, fail-fast after three timeouts) and a 15 s cache shared by
+  every viewer. *Settings › Clusters & agents* shows which Prometheus each cluster uses; an admin chooses another,
+  or none. New `metrics.*` keys ([configuration](docs/configuration.md#metrics)).
+- Metrics, milestone M2 ([#287](https://github.com/Warewave-Technology/olympos/issues/287)): *Monitoring › Metrics*,
+  now the first Monitoring tab, lists the built-in dashboards with the clusters where their metrics were found today,
+  the alerts firing in each cluster's Prometheus (read-only) and the Prometheus per cluster. Eight Kubernetes
+  dashboards: Cluster, Nodes, Namespaces & workloads, Pod, Volumes, CoreDNS, Ingress NGINX and Prometheus, each a
+  versioned YAML definition whose queries were checked against kube-prometheus-stack 96 and recorded for golden
+  tests. Panels show *No data* with the metric they expected, refusals in grey with their reason; charts are
+  hand-written SVG with a crosshair synced across the dashboard and a legend that isolates a series; the panel menu
+  copies the query or the panel as JSON and opens it full screen. Variables are placed by the server, escaped and
+  only inside quoted label matchers.
+- Metrics, milestone M3 ([#287](https://github.com/Warewave-Technology/olympos/issues/287)): component dashboards
+  for PostgreSQL (postgres_exporter or CloudNativePG), Vault · OpenBao, ClickHouse, NATS (prometheus-nats-exporter),
+  Kyverno, Falco and the Olympos agent & probe, each with goldens recorded against the exporter's version it names.
+  A vault and a Queues NATS cluster get a **Metrics** tab, and Backups target rows a *Metrics* link, where the
+  cluster has a Prometheus Olympos reads. The server counts agent reconnects (`olympos_agent_reconnects_total`) and
+  probe runs by result (`olympos_probe_runs_total`).
+- Metrics, milestone M4 ([#287](https://github.com/Warewave-Technology/olympos/issues/287)): **Explore**, free PromQL
+  on one cluster for `metrics.exploreRole` (`operator` by default): a highlighted editor (Ctrl+Enter runs), the metric
+  browser, the caller's last 50 queries, graph and table views with last, min, max and mean per series, and *Copy as
+  panel JSON*; a dashboard panel's menu opens its query in Explore. Every run, refused ones included, writes
+  `metrics.explore.query` to the activity log; more than `metrics.exploreQueriesPerMinute` a minute is 429 and only
+  counted (`olympos_explore_rate_limited_total`). Explore's auto refresh offers only 1 and 5 minutes.
+- Metrics, milestone M5 ([#287](https://github.com/Warewave-Technology/olympos/issues/287)): the **war room**, full
+  screen at `/war-room` and linked from the Metrics tab: a tile per cluster (status, CPU, memory, pods not ready,
+  restarts in 1 h, alerts, environment), ingress 5xx, NATS consumer pending and PostgreSQL replication lag across
+  clusters, and **Firing now**, which merges the alerts firing in each cluster's Prometheus with Olympos's own
+  (Queues, Backups, Synthetic, Runtime). Its panels read every cluster at once; a late cluster says so in its tile.
+- Metrics, milestone M6 ([#287](https://github.com/Warewave-Technology/olympos/issues/287)): **displays**, screens
+  on a wall that show a playlist of dashboards without anyone signed in. *Monitoring › Displays* lists them; an
+  operator creates one within their grant (playlist, rotation, the clusters it may show, an optional IP allowlist),
+  opens `/display` on the screen and types the code it shows. The screen gets its own read-only display token,
+  valid 90 days and renewed by hand, that reads only its playlist's panels in its scope, through
+  `/display/api/v1`; every `/api/v1` route answers 403 to it, which a router-walk test proves for each route. A
+  display whose owner loses `operator` on its clusters stops until an admin pairs it again. Pairing, renewal,
+  revoke and *offline for 24 h* go to the activity log and to the channels that get `grant.changed`
+  (`display.paired`, `display.renewed`, `display.revoked`, `display.offline`). The screen keeps its last data
+  through short outages; *updated … ago* turns amber after 2 missed refreshes and red after 5 minutes.
+
+### Changed
+- The agent's ClusterRole gains one rule, `list` and `watch` on `prometheuses.monitoring.coreos.com` (SPEC §4.2);
+  upgrading the agent's chart applies it. An agent older than v0.11 keeps working; its cluster shows *update the
+  agent* for Metrics. The gateway now counts queue monitor and Prometheus tunnels per kind, so neither takes the
+  other's slots.
+- *Monitoring* opens on *Metrics*; Synthetic moved to `/monitoring?tab=synthetic` (links to a scenario still open
+  it).
+
 ## [0.10.0] - 2026-12-20
 
 Clouds ([#204](https://github.com/Warewave-Technology/olympos/issues/204), [guide](docs/clouds.md),
@@ -95,59 +149,7 @@ Open for a later release:
   and its six mockups, and the contracts the code will follow: SPEC §23, the agent's one new RBAC rule (`list` and
   `watch` on `prometheuses`), the Prometheus tunnel and its allowlist, the query guard, displays as a principal of
   their own, and the planned API ([design](docs/design/metrics-prometheus.md),
-  [security model](docs/security-model.md#metrics-the-prometheus-tunnel-and-display-tokens-v011)).
-- Metrics, milestone M1 ([#287](https://github.com/Warewave-Technology/olympos/issues/287)): the agent finds each
-  cluster's Prometheus (the `monitoring.coreos.com` `Prometheus` objects, or a Service annotated
-  `olympos.io/prometheus: "true"`) and serves a new filtered tunnel to it: cleartext HTTP/2 with at most 8
-  streams, `GET` or form `POST` on nine read paths only, the request rebuilt from checked values, the answer capped
-  at `metrics.maxResponseBytes`. The server reads through it with a guard (range, points, series, size, query length),
-  isolation per cluster (8 queries in flight, 4 per person, fail-fast after three timeouts) and a 15 s cache shared by
-  every viewer. *Settings › Clusters & agents* shows which Prometheus each cluster uses; an admin chooses another,
-  or none. New `metrics.*` keys ([configuration](docs/configuration.md#metrics)).
-- Metrics, milestone M2 ([#287](https://github.com/Warewave-Technology/olympos/issues/287)): *Monitoring › Metrics*,
-  now the first Monitoring tab, lists the built-in dashboards with the clusters where their metrics were found today,
-  the alerts firing in each cluster's Prometheus (read-only) and the Prometheus per cluster. Eight Kubernetes
-  dashboards: Cluster, Nodes, Namespaces & workloads, Pod, Volumes, CoreDNS, Ingress NGINX and Prometheus, each a
-  versioned YAML definition whose queries were checked against kube-prometheus-stack 96 and recorded for golden
-  tests. Panels show *No data* with the metric they expected, refusals in grey with their reason; charts are
-  hand-written SVG with a crosshair synced across the dashboard and a legend that isolates a series; the panel menu
-  copies the query or the panel as JSON and opens it full screen. Variables are placed by the server, escaped and
-  only inside quoted label matchers.
-- Metrics, milestone M3 ([#287](https://github.com/Warewave-Technology/olympos/issues/287)): component dashboards
-  for PostgreSQL (postgres_exporter or CloudNativePG), Vault · OpenBao, ClickHouse, NATS (prometheus-nats-exporter),
-  Kyverno, Falco and the Olympos agent & probe, each with goldens recorded against the exporter's version it names.
-  A vault and a Queues NATS cluster get a **Metrics** tab, and Backups target rows a *Metrics* link, where the
-  cluster has a Prometheus Olympos reads. The server counts agent reconnects (`olympos_agent_reconnects_total`) and
-  probe runs by result (`olympos_probe_runs_total`).
-- Metrics, milestone M4 ([#287](https://github.com/Warewave-Technology/olympos/issues/287)): **Explore**, free PromQL
-  on one cluster for `metrics.exploreRole` (`operator` by default): a highlighted editor (Ctrl+Enter runs), the metric
-  browser, the caller's last 50 queries, graph and table views with last, min, max and mean per series, and *Copy as
-  panel JSON*; a dashboard panel's menu opens its query in Explore. Every run, refused ones included, writes
-  `metrics.explore.query` to the activity log; more than `metrics.exploreQueriesPerMinute` a minute is 429 and only
-  counted (`olympos_explore_rate_limited_total`). Explore's auto refresh offers only 1 and 5 minutes.
-- Metrics, milestone M5 ([#287](https://github.com/Warewave-Technology/olympos/issues/287)): the **war room**, full
-  screen at `/war-room` and linked from the Metrics tab: a tile per cluster (status, CPU, memory, pods not ready,
-  restarts in 1 h, alerts, environment), ingress 5xx, NATS consumer pending and PostgreSQL replication lag across
-  clusters, and **Firing now**, which merges the alerts firing in each cluster's Prometheus with Olympos's own
-  (Queues, Backups, Synthetic, Runtime). Its panels read every cluster at once; a late cluster says so in its tile.
-- Metrics, milestone M6 ([#287](https://github.com/Warewave-Technology/olympos/issues/287)): **displays**, screens
-  on a wall that show a playlist of dashboards without anyone signed in. *Monitoring › Displays* lists them; an
-  operator creates one within their grant (playlist, rotation, the clusters it may show, an optional IP allowlist),
-  opens `/display` on the screen and types the code it shows. The screen gets its own read-only display token,
-  valid 90 days and renewed by hand, that reads only its playlist's panels in its scope, through
-  `/display/api/v1`; every `/api/v1` route answers 403 to it, which a router-walk test proves for each route. A
-  display whose owner loses `operator` on its clusters stops until an admin pairs it again. Pairing, renewal,
-  revoke and *offline for 24 h* go to the activity log and to the channels that get `grant.changed`
-  (`display.paired`, `display.renewed`, `display.revoked`, `display.offline`). The screen keeps its last data
-  through short outages; *updated … ago* turns amber after 2 missed refreshes and red after 5 minutes.
-
-### Changed
-- The agent's ClusterRole gains one rule, `list` and `watch` on `prometheuses.monitoring.coreos.com` (SPEC §4.2);
-  upgrading the agent's chart applies it. An agent older than v0.11 keeps working; its cluster shows *update the
-  agent* for Metrics. The gateway now counts queue monitor and Prometheus tunnels per kind, so neither takes the
-  other's slots.
-- *Monitoring* opens on *Metrics*; Synthetic moved to `/monitoring?tab=synthetic` (links to a scenario still open
-  it).
+  [security model](docs/security-model.md#metrics-the-prometheus-tunnel-and-display-tokens-v011)). No code yet.
 
 ### Upgrade notes
 - Migrations 00054 to 00059 add the Clouds tables and the Cloud cost & posture report type. Nothing is read from
