@@ -156,6 +156,8 @@ baseline. *Settings › Clouds* asks before it saves. Replacing the certificate 
 
 ## The overview
 
+![Clouds: the subscriptions with their findings, exposure and cost](images/clouds-01-overview.png)
+
 **Clouds** appears in the navigation once Azure is connected. Admins with scope `all` see it before, too: until
 Azure is connected, the page says so and links to *Settings › Clouds*. The overview lists the subscriptions you may
 read, with their environment, the AKS clusters in and not in Olympos, the number of resources, the roles the
@@ -175,6 +177,8 @@ production.
 
 ## A subscription
 
+![A subscription: secure score, findings, exposed resources, cost, risky changes, Defender plans and inventory runs](images/clouds-02-subscription.png)
+
 **Overview** lists the subscription's AKS clusters with their version, node pools, API server and access
 settings. A version past the end of support in its region is marked. An AKS cluster is **in Olympos**
 when an enrolled cluster has a node in the AKS cluster's node resource group (the `MC_…` group), as the
@@ -188,6 +192,8 @@ that are on or off. A source that could not be read says why, with the role to a
 
 **Inventory** lists every resource, filtered, sorted and paged on the server. *Deleted* shows the resources
 removed in the last 90 days.
+
+![Inventory of a subscription, filtered to one resource group](images/clouds-03-inventory.png)
 
 **Security** and **Changes** are described below.
 
@@ -236,6 +242,8 @@ The first run of a subscription is a baseline and sends no events. After that, a
 `cloud.aks_unmanaged` for an AKS cluster not in Olympos, else `cloud.exposure_new` when it is exposed, else
 `cloud.finding_new` when it is high; at most 20 events per subscription and run. Accepted findings send
 nothing. Messages name the resource and the finding, never a tag or a value read from Azure.
+
+![The Security tab: findings with their severity, resource, sources and state, filters and quick filters](images/clouds-04-security.png)
 
 ### The Olympos rules
 
@@ -314,6 +322,8 @@ and the next run starts where every event was read. Resource changes are read th
 run. A window reaches back at most 7 days, so only a subscription that stays over the limit that long loses
 changes.
 
+![The Changes tab: risky changes from the Activity Log with when, what, the resource and who made it](images/clouds-05-changes.png)
+
 ## Cost
 
 Every 6 hours (`clouds.costInterval`), Olympos reads each monitored subscription's cost from Cost Management:
@@ -334,6 +344,8 @@ the cost by resource, the forecast or the budgets cannot be read, the rest is st
 read found, and the Cost tab says what is missing. A new subscription, or one with only a few days of cost,
 has no forecast yet: Azure needs more cost history to forecast it (it answers *424*), and the Cost tab says
 *No forecast yet*. This is not an error, and the forecast appears once Azure has enough data.
+
+![The Cost tab: month to date, forecast, budget used, the daily chart, cost by service, idle resources and the Azure budget](images/clouds-06-cost.png)
 
 The **Cost** tab shows:
 
@@ -371,6 +383,8 @@ read once the first six months are in (not before), and sends at most one event 
 Amounts are in the subscription's currency. Route the events to channels in *Settings › Notifications*.
 
 ## Settings › Clouds
+
+![Settings › Clouds: the identity, the roles to assign, the subscriptions and the collection](images/clouds-07-settings.png)
 
 - **Subscriptions:** every subscription the identity can read, with a tick for each of Reader, Security
   Reader and Cost Management Reader, and a status. A new subscription is monitored by default. Untick one to
