@@ -270,6 +270,86 @@ func TestPosture(t *testing.T) {
 	}
 }
 
+// TestAcceptanceEndsWhenResolved: an acceptance is for the finding it was
+// given for. When the finding resolves, the acceptance ends, in the
+// activity log; when it comes back it is open, counted and sent again
+// (security review of v0.10, finding 4). A finding resolved with an
+// acceptance before this rule loses it when it comes back.
+func TestAcceptanceEndsWhenResolved(t *testing.T) {
+	x := newEnv(t)
+	connect(t, x)
+	collect(t, x)
+	ans := postureFixtures(t, x)
+	runPosture(t, x)
+	ctx := context.Background()
+	base := "/api/v1/clouds/azure/subscriptions/" + prodSub + "/findings"
+	sec := x.e.Login(x.e.Principal("sec", "Member", "security-admin@env=prod"))
+	var l FindingList
+	if code := sec.Do("GET", base+"?q=nsg-shop&quick=exposed", nil, &l); code != 200 || len(l.Items) != 1 {
+		t.Fatalf("nsg: %d %+v", code, l.Items)
+	}
+	nsg := l.Items[0].ID
+	until := time.Now().Add(300 * 24 * time.Hour).UTC().Truncate(time.Second)
+	if code := sec.Do("PUT", base+"/"+nsg.String()+"/acceptance", map[string]any{"reason": "Opened for the migration", "until": until}, nil); code != 200 {
+		t.Fatalf("accept: %d", code)
+	}
+	acceptance := func(name string) (until *time.Time, reason string) {
+		t.Helper()
+		if err := x.e.DB.QueryRow(ctx, `SELECT accepted_until, accepted_reason FROM cloud_findings WHERE resource_name = $1 AND rule_id IN ($2, $3)`,
+			name, azure.RuleNSGOpenAdminPort, azure.RuleUnattachedDisk).Scan(&until, &reason); err != nil {
+			t.Fatal(err)
+		}
+		return until, reason
+	}
+	systemRows := `SELECT count(*) FROM activity_log WHERE action = 'cloud.finding.acceptance_removed' AND actor_kind = 'system'`
+
+	// Run 2: the NSG rule and the disk are gone; the NSG's acceptance ends.
+	ans.set(func(a *postureAnswers) {
+		a.posture2 = ""
+		a.posture1 = `{"data":[{"id":"/subscriptions/` + prodSub + `/resourceGroups/rg-shop/providers/Microsoft.Storage/storageAccounts/stshopdata","name":"stshopdata","type":"microsoft.storage/storageaccounts",
+		  "props":{"allowBlobPublicAccess":true,"publicNetworkAccess":"Enabled","defaultAction":"Allow","allowSharedKeyAccess":true,"minimumTlsVersion":"TLS1_2"}}]}`
+	})
+	runPosture(t, x)
+	if fs := findings(t, x); fs["nsg-shop "+azure.RuleNSGOpenAdminPort].state != "resolved" || fs["olddisk "+azure.RuleUnattachedDisk].state != "resolved" {
+		t.Fatalf("not resolved: %+v", fs)
+	}
+	if u, r := acceptance("nsg-shop"); u != nil || r != "" {
+		t.Fatalf("the resolved finding is still accepted: %v %q", u, r)
+	}
+	if n := count(t, x.e.DB, systemRows); n != 1 {
+		t.Fatalf("activity rows: %d", n)
+	}
+	// The disk was resolved with an acceptance before this rule.
+	x.e.DB.Exec(ctx, `UPDATE cloud_findings SET accepted_reason = 'Kept for the audit', accepted_until = now() + interval '30 days', accepted_at = now()
+		WHERE resource_name = 'olddisk'`)
+
+	// Run 3: both come back: open, not accepted, and the exposure is sent.
+	ans.set(func(a *postureAnswers) {
+		a.posture1, a.posture2 = "arg-posture-1.json", "arg-posture-2.json"
+	})
+	runPosture(t, x)
+	fs := findings(t, x)
+	for _, k := range []string{"nsg-shop " + azure.RuleNSGOpenAdminPort, "olddisk " + azure.RuleUnattachedDisk} {
+		if fs[k].state != "open" {
+			t.Errorf("%s: %+v", k, fs[k])
+		}
+	}
+	for _, name := range []string{"nsg-shop", "olddisk"} {
+		if u, r := acceptance(name); u != nil || r != "" {
+			t.Errorf("%s came back accepted: %v %q", name, u, r)
+		}
+	}
+	if n := count(t, x.e.DB, systemRows); n != 2 {
+		t.Fatalf("activity rows: %d", n)
+	}
+	if n := count(t, x.e.DB, `SELECT count(*) FROM outbox WHERE event_type = 'cloud.exposure_new' AND payload::text LIKE '%nsg-shop%'`); n != 1 {
+		t.Fatalf("exposure events: %d", n)
+	}
+	if code := sec.Do("GET", base+"?q=nsg-shop&quick=exposed", nil, &l); code != 200 || len(l.Items) != 1 || l.Items[0].State == StateAccepted || l.Items[0].Accepted != nil {
+		t.Fatalf("after: %d %+v", code, l.Items)
+	}
+}
+
 // TestFindingsAPI: the Security tab's list with its filters, and accepting
 // a finding, which needs security-admin on the subscription.
 func TestFindingsAPI(t *testing.T) {

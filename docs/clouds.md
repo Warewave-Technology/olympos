@@ -272,6 +272,10 @@ counts in no total and sends no event. When the date passes it is open again. **
 earlier. Both are in the activity log (`cloud.finding.accepted`, `cloud.finding.acceptance_removed`). Guests
 can never accept a finding.
 
+An acceptance is for the finding it was given for. When the finding resolves, its acceptance ends, and the
+activity log records `cloud.finding.acceptance_removed` by the system. If the problem comes back later, the
+finding is open, counted and sent again as a new finding, until someone accepts it again.
+
 ## Risky changes
 
 Every 15 minutes (`clouds.changesInterval`), Olympos reads the subscription's Activity Log and Resource

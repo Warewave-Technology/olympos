@@ -1590,7 +1590,9 @@ link to the screen, never a tag, a caller's address or a value read from a resou
 - **Accepting a cloud finding** (C2) needs `PermCloudFindingAccept` on the subscription, which
   `security-admin` and `admin` hold (owner decision 2), never a guest. An acceptance has a reason and an end
   date at most 365 days ahead; while it lasts the finding counts in no total and sends no event; it ends by
-  itself. Accepting and removing an acceptance are in the activity log.
+  itself, and when the finding resolves (a finding that comes back is new, and no earlier acceptance covers
+  it: `TestAcceptanceEndsWhenResolved`). Accepting and removing an acceptance are in the activity log, and so
+  is the end of one when its finding resolves (`cloud.finding.acceptance_removed`, by the system).
 - **The Olympos budget and the cost alert rules** (C3) need `operator` on the subscription, as the design's
   *Roles* says; both are in the activity log. They change what Olympos alerts on, never Azure.
 - **Reports** (C4): a scheduled report's scope covers a subscription when its selector matches the
@@ -1628,6 +1630,7 @@ link to the screen, never a tag, a caller's address or a value read from a resou
   never sent in an event (Slack or e-mail messages name the resource and the change only).
 - **An accepted finding is silenced.** A `security-admin` can hide a real exposure for up to a year; the
   activity log records who did it and why, and the Security tab lists accepted findings with their reason.
+  The acceptance covers that finding only while it is open: once it resolves, a return is not silenced.
 
 ## Metrics: the Prometheus tunnel and display tokens (v0.11)
 
