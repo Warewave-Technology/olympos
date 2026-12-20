@@ -6,17 +6,35 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-## [0.10.0] - unreleased
+## [0.10.0] - 2026-12-20
 
-Clouds ([#204](https://github.com/Warewave-Technology/olympos/issues/204), [design](docs/design/clouds-azure.md),
-[guide](docs/clouds.md)): a read-only view of your Azure subscriptions next to the clusters. The server reads each
-monitored subscription with an identity of its own (never its own identity, never a client secret) through an
-allowlist of `GET` reads, and keeps the inventory, the posture from 31 Olympos rules, Defender for Cloud, Azure
-Policy and Advisor, the risky changes from the Activity Log, and the cost with its forecast and budgets, with
-alerts and a Cloud part in the scheduled reports. The Azure allowlist is new in `docs/security-model.md`, so the
-release goes through an independent security review and a lab test against a real Azure subscription before the
-final tag.
-The agent does not change: v0.9 agents work with this server.
+Clouds ([#204](https://github.com/Warewave-Technology/olympos/issues/204), [guide](docs/clouds.md),
+[design](docs/design/clouds-azure.md)): a read-only view of your Azure subscriptions next to the clusters. The
+server reads each monitored subscription with an Azure identity of its own (never its own identity, never a client
+secret), through an allowlist of reads, and shows the inventory, the posture, the risky changes and the cost, with
+alerts and a Cloud part in the scheduled reports. The allowlist is new in the security model, so the release went
+through an independent security review ([docs/security-review-v0.10.md](docs/security-review-v0.10.md)), whose
+Medium finding and two Low ones were fixed in v0.10.0-rc.1, and two release candidates tested against a real Azure
+test subscription. rc.2 waits out Cost Management's throttling and treats a forecast Azure cannot make yet as no
+forecast, so the Cost tab fills. v0.10.0 has rc.2's code. The agent does not change: v0.9 agents work with this
+server.
+
+Open for a later release:
+- Review findings 2 and 5 (Low): a body over 16 MiB is refused only after it was read into memory, and a server
+  that authenticates with its system-assigned managed identity could be named as the Clouds identity (not
+  confirmed). Findings 6 to 13 (Info) are mostly sentences of the security model to correct. Each is in
+  [docs/security-review-v0.10.md](docs/security-review-v0.10.md).
+- From the rc.2 lab test (Low):
+  - the overview's *Forecast* card shows *$0* while Azure has no forecast yet (the Cost tab says *no forecast
+    yet*);
+  - amounts under a dollar are rounded to whole dollars, so a small subscription reads as *$0* and the chart's axis
+    can repeat a label;
+  - the Olympos budget refuses `XXX` with *A three-letter currency code.*, which does not say why;
+  - the *Cloud cost & posture* report labels its comparison *vs Dec* for a December period whose period before is
+    mostly in November, and its six-month chart can show the same month twice;
+  - at 1,440 px the overview's subscriptions table is cut after *Budget*.
+- The migrations set no `lock_timeout`, so an upgrade waits behind a long-running transaction, such as a `pg_dump`
+  (see Upgrade notes).
 
 ### Added
 - Clouds, first part ([#204](https://github.com/Warewave-Technology/olympos/issues/204),
@@ -29,14 +47,15 @@ The agent does not change: v0.9 agents work with this server.
   (`clouds.inventoryInterval`), up to 50,000 resources a run (`clouds.maxResources`), and kept with first seen, last
   seen and deleted times for 90 days; an AKS cluster is matched to the Olympos cluster that runs in it.
   `cloud.collection_failed` fires after 3 failed runs in a row. Migration 00054 adds the tables. The API is in
-  `docs/openapi.yaml`; the pages follow.
+  `docs/openapi.yaml`.
 - Clouds, second part ([#204](https://github.com/Warewave-Technology/olympos/issues/204)): the **Clouds** pages. The
   overview lists the monitored subscriptions, their resources and the AKS clusters that are not in Olympos yet; a
   subscription's page has its resources, its AKS clusters with their Kubernetes version support, and the runs.
   **Settings › Clouds** connects Azure, runs the check, chooses the subscriptions and sets the collection. `viewer`
   and up see the subscriptions their grants cover: a subscription carries the labels
-  `olympos.io/subscription=<id>` and `env=<its env tag>`, so a grant scoped `env=prod` covers prod subscriptions.
-  [Clouds](docs/clouds.md) is the guide, with the read roles by `az` CLI and by
+  `olympos.io/subscription=<id>` and `env=<its env tag>`, the tag's value trimmed and in lower case with
+  `production` written `prod`, so a grant scoped `env=prod` covers prod subscriptions however the tag is spelt.
+  Whoever may tag a subscription in Azure decides which `env` grants cover it. [Clouds](docs/clouds.md) is the guide, with the read roles by `az` CLI and by
   `deploy/bicep/clouds-reader.bicep`.
 - Clouds, posture ([#204](https://github.com/Warewave-Technology/olympos/issues/204), milestone C2): every hour
   Olympos reads each monitored subscription's posture from 31 Olympos rules (exposure, AKS, storage, Key Vault,
@@ -86,6 +105,9 @@ The agent does not change: v0.9 agents work with this server.
 - No `cloud.*` or `cost.*` event is routed after the upgrade. Pick the channels in *Settings › Notifications*.
 - Reports made with template 4 keep their pages; reports made after the upgrade use template 5, with the *Cloud*
   area in the Executive summary when the report's scope covers a subscription.
+- Finish or stop long transactions, such as a `pg_dump`, before upgrading. Migration 00058 alters
+  `cloud_subscriptions`, and the migrations set no `lock_timeout`: behind a long transaction the migration waits, and
+  the liveness probe can restart the new server pod until it ends.
 
 ## [0.9.2] - 2026-12-19
 
@@ -1895,7 +1917,8 @@ For anyone testing the release candidates. Nothing here needs action when upgrad
   referenceable.
 - Findings of the independent review fixed or accepted: [docs/security-review-v0.1.md](docs/security-review-v0.1.md).
 
-[Unreleased]: https://github.com/Warewave-Technology/olympos/compare/v0.9.2...HEAD
+[Unreleased]: https://github.com/Warewave-Technology/olympos/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.10.0
 [0.9.2]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.9.2
 [0.9.1]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.9.1
 [0.9.0]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.9.0
