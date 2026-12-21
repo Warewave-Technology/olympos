@@ -42,6 +42,18 @@ export const promInstances: Record<string, MetricsInstance[]> = {
 /** An admin's choice per cluster ID: an instance ID, or null for none. */
 const choices = new Map<string, string | null>();
 const chosenBy = new Map<string, string>();
+/**
+ * The pinned automatic choice per cluster name: the first operator instance Olympos found, kept until an admin chooses.
+ * prod-aks-weu-02's payments instance appeared after kube-prometheus-stack's was pinned.
+ */
+const pinned = new Map<string, string>(
+  Object.entries(promInstances).flatMap(([name, insts]) => {
+    const first = insts.filter((i) => i.kind === 'operator' && i.namespace === 'monitoring');
+    const ops = insts.filter((i) => i.kind === 'operator');
+    const pick = ops.length === 1 ? ops[0] : first[0];
+    return pick ? [[name, pick.instance_id] as [string, string]] : [];
+  }),
+);
 
 function view(clusterId: string): MetricsClusterInstances | null {
   const c = db.clusters.find((x) => x.id === clusterId);
@@ -56,13 +68,15 @@ function view(clusterId: string): MetricsClusterInstances | null {
     choice = id == null ? 'none' : 'admin';
     use = id == null ? undefined : insts.find((i) => i.instance_id === id);
     if (id != null && !use) problem = 'chosen_gone';
+  } else if (pinned.has(c.name)) {
+    use = insts.find((i) => i.instance_id === pinned.get(c.name));
+    if (!use) problem = 'chosen_gone';
   } else {
     const ops = insts.filter((i) => i.kind === 'operator');
-    const kps = ops.filter((i) => i.kube_prometheus_stack);
     if (ops.length === 1) use = ops[0];
-    else if (kps.length === 1) use = kps[0];
     else problem = ops.length > 1 ? 'several_instances' : insts.length ? 'annotation_only' : 'no_instance';
   }
+  const others = choice === 'automatic' && use ? insts.filter((i) => i.kind === 'operator' && i.instance_id !== use.instance_id).length : 0;
   if (use) {
     if (use.tls) problem = 'tls';
     else if (use.ready_endpoints === 0) problem = 'no_ready_endpoint';
@@ -78,6 +92,7 @@ function view(clusterId: string): MetricsClusterInstances | null {
     chosen_by: choice === 'automatic' ? null : (chosenBy.get(c.id) ?? null),
     usable: !!use && problem === null,
     problem: choice === 'none' ? null : problem,
+    others,
   };
 }
 
@@ -318,6 +333,10 @@ export const metricsRoutes: [string, string, Handler][] = [
       if (body.automatic) {
         choices.delete(c.id);
         chosenBy.delete(c.id);
+        // Pinned again only when there is exactly one operator instance.
+        const ops = (promInstances[c.name] ?? []).filter((i) => i.kind === 'operator');
+        if (ops.length === 1) pinned.set(c.name, ops[0].instance_id);
+        else pinned.delete(c.name);
       } else {
         const id = body.instance_id ?? null;
         const inst = id == null ? null : (promInstances[c.name] ?? []).find((i) => i.instance_id === id);

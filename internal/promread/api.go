@@ -131,9 +131,19 @@ func (a *API) putInstance(w http.ResponseWriter, r *http.Request) {
 	}
 	before := describeChoice(all[0])
 	err = store.Tx(r.Context(), a.DB, func(tx pgx.Tx) error {
+		var first *Instance
 		if in.Automatic {
+			// Back to the automatic choice: pinned at once if there is
+			// exactly one operator instance, else the cluster waits for an
+			// admin (several, or annotation only).
 			if _, err := tx.Exec(r.Context(), `DELETE FROM metrics_cluster_settings WHERE cluster_id = $1`, id); err != nil {
 				return err
+			}
+			if first, _, _ = Choose(all[0].Instances, Setting{}); first != nil {
+				if _, err := tx.Exec(r.Context(), `INSERT INTO metrics_cluster_settings (cluster_id, instance_id, chosen_by, automatic)
+					VALUES ($1, $2, NULL, true)`, id, first.InstanceID); err != nil {
+					return err
+				}
 			}
 		} else {
 			var inst *string
@@ -143,12 +153,14 @@ func (a *API) putInstance(w http.ResponseWriter, r *http.Request) {
 			if _, err := tx.Exec(r.Context(), `
 				INSERT INTO metrics_cluster_settings (cluster_id, instance_id, chosen_by, chosen_at) VALUES ($1, $2, $3, now())
 				ON CONFLICT (cluster_id) DO UPDATE SET instance_id = EXCLUDED.instance_id, chosen_by = EXCLUDED.chosen_by,
-				  chosen_at = now()`, id, inst, httpx.ActorID(r)); err != nil {
+				  automatic = false, chosen_at = now()`, id, inst, httpx.ActorID(r)); err != nil {
 				return err
 			}
 		}
 		after := "automatic"
 		switch {
+		case first != nil:
+			after = "automatic: " + first.Namespace + "/" + first.Name
 		case chosen != nil:
 			after = chosen.Namespace + "/" + chosen.Name
 		case !in.Automatic:
@@ -176,12 +188,16 @@ func describeChoice(ci ClusterInstances) string {
 	switch {
 	case ci.Choice == ChoiceNone:
 		return "none"
-	case ci.Choice == ChoiceAutomatic:
+	case ci.Choice == ChoiceAutomatic && ci.InUse == nil:
 		return "automatic"
+	}
+	prefix := ""
+	if ci.Choice == ChoiceAutomatic {
+		prefix = "automatic: "
 	}
 	for _, i := range ci.Instances {
 		if ci.InUse != nil && i.InstanceID == *ci.InUse {
-			return i.Namespace + "/" + i.Name
+			return prefix + i.Namespace + "/" + i.Name
 		}
 	}
 	return "gone"
@@ -228,11 +244,11 @@ func UnavailableText(reason string) string {
 	case ProblemNoInstance:
 		return "No Prometheus was found in this cluster."
 	case ProblemSeveral:
-		return "This cluster has several Prometheus instances: an admin chooses one in Settings › Clusters & agents."
+		return "This cluster has several Prometheus Operator instances: an admin chooses one in Settings › Clusters & agents."
 	case ProblemAnnotationOnly:
 		return "This cluster's Prometheus was found only through the olympos.io/prometheus annotation: an admin chooses it in Settings › Clusters & agents."
 	case ProblemChosenGone:
-		return "The Prometheus an admin chose for this cluster is gone."
+		return "The Prometheus this cluster used is gone; Olympos does not switch to another by itself: an admin chooses one in Settings › Clusters & agents."
 	case ProblemTLS:
 		return "This cluster's Prometheus serves only HTTPS, which is not supported in this version."
 	case ProblemNoReadyEndpoint:

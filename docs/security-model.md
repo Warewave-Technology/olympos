@@ -1671,7 +1671,18 @@ fixed queries select, which is aggregates by namespace, workload, pod, node and 
   address, a port or a path prefix. It opens the tunnel only to the instance an admin chose for the
   cluster, or the automatic one; an instance found only through the annotation is **never chosen
   automatically**, because anyone allowed to annotate a Service in the cluster could otherwise point the
-  dashboards at a server of their own that answers what they want.
+  dashboards at a server of their own that answers what they want. **A `Prometheus` object is the same kind
+  of input:** anyone allowed to create one in some namespace (a team that runs its own, or namespace admins
+  where the operator's roles are aggregated into `admin` and `edit`) chooses its name, namespace and labels.
+  So the automatic choice is made **once and pinned**: when a cluster first has exactly one `Prometheus`
+  object, Olympos stores that instance as the cluster's choice (`metrics_cluster_settings.automatic`, no
+  `chosen_by`) and keeps it. An instance that appears later is never used without an admin (*Settings ›
+  Clusters & agents* counts it), and a pinned instance that disappears leaves the cluster without Metrics
+  (*chosen_gone*) instead of moving to another. With several at first sight nothing is chosen until an admin
+  chooses. Labels on the object, kube-prometheus-stack's included, never decide, not even the first time,
+  because whoever creates the object sets them. Every change of the instance in use, an admin's or Olympos's
+  (the pin, the pinned or chosen instance gone or back), writes the activity row `metrics.instance.chosen`;
+  no event goes out for it.
 - **What the agent checks before it dials:** the instance is in its own discovered set (the server also
   recomputes the ID and drops a mismatch); the endpoint is a ready address of that instance's pods (the
   operator's `operator.prometheus.io/name` or `prometheus` label, or the annotated Service's endpoints),
@@ -1828,6 +1839,9 @@ and it can do only what those routes do.
   the list's *last seen* address, and revoke.
 - **An admin who chooses an annotation-only instance trusts whoever controls that Service** to answer
   honestly; the dashboards show what it answers. Olympos never sends it anything but the allowlisted reads.
+- **The first automatic choice trusts the cluster's first `Prometheus` object.** On a cluster where someone
+  creates the only `Prometheus` object before the real one is installed, Olympos pins theirs. *Settings ›
+  Clusters & agents* shows the instance in use and the activity log the pin; an admin chooses another.
 - **A heavy query costs the cluster's Prometheus** up to its `timeout` and `--query.max-samples`; 8 can run
   per cluster at once. Explore's role and rate and the activity log are the controls.
 - **Metrics are not sensitive by owner decision.** An install whose labels hold personal data restricts

@@ -2768,6 +2768,8 @@ export interface MetricsClusterInstances {
   chosen_by: string | null;
   usable: boolean;
   problem: MetricsProblem | null;
+  /** Operator instances found besides the pinned automatic one in use: Olympos never switches to them, an admin may. */
+  others: number;
 }
 
 /** Metrics (v0.11, SPEC §23.5): a built-in dashboard without its panels. */

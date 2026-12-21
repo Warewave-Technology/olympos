@@ -13,11 +13,11 @@ export function problemText(p: MetricsProblem): string {
     case 'no_instance':
       return 'No Prometheus was found in this cluster. Metrics fill once kube-prometheus-stack, or a Service annotated olympos.io/prometheus, is there.';
     case 'several_instances':
-      return 'This cluster has several Prometheus instances, and none or more than one of them is kube-prometheus-stack’s: an admin chooses one.';
+      return 'This cluster has several Prometheus Operator instances, so Olympos uses none until an admin chooses one. Labels such as kube-prometheus-stack’s never decide: whoever creates the object sets them.';
     case 'annotation_only':
       return 'This cluster’s Prometheus was found only through the olympos.io/prometheus annotation, which is never used without an admin’s choice.';
     case 'chosen_gone':
-      return 'The Prometheus an admin chose is gone: choose another, or go back to the automatic choice.';
+      return 'The Prometheus this cluster used is gone, and Olympos does not switch to another by itself: an admin chooses one, or goes back to the automatic choice.';
     case 'tls':
       return 'This Prometheus serves only HTTPS, which is not supported in this version.';
     case 'no_ready_endpoint':
@@ -85,7 +85,14 @@ export function ClusterPrometheus({ clusterId, canAdmin }: { clusterId: string; 
         <dt>Chosen</dt>
         <dd>{ci.choice === 'automatic' ? 'Automatically' : `By ${ci.chosen_by ?? 'an admin'}`}</dd>
         <dt>Status</dt>
-        <dd>{ci.usable ? <Badge tone="ok">Readable</Badge> : ci.problem ? <span>{problemText(ci.problem)}</span> : <span className="muted">Not read</span>}</dd>
+        <dd>
+          {ci.usable ? <Badge tone="ok">Readable</Badge> : ci.problem ? <span>{problemText(ci.problem)}</span> : <span className="muted">Not read</span>}
+          {ci.choice === 'automatic' && ci.others > 0 && (
+            <div className="muted small">
+              {ci.others === 1 ? '1 other Prometheus Operator instance was found since' : `${ci.others} other Prometheus Operator instances were found since`}; Olympos keeps this one, the first it found. An admin can choose another.
+            </div>
+          )}
+        </dd>
         {ci.instances.length > 1 && (
           <>
             <dt>Found</dt>
@@ -134,7 +141,7 @@ function ChooseDialog({ ci, onClose }: { ci: MetricsClusterInstances; onClose: (
             <input type="radio" name="prom" checked={value === 'auto'} onChange={() => setValue('auto')} />
             <span>
               <span className="t1">Automatic</span>
-              <span className="t2">The only Prometheus Operator instance, else kube-prometheus-stack’s. Never one found only through the annotation.</span>
+              <span className="t2">The only Prometheus Operator instance, kept once chosen: Olympos never switches to another by itself. With several, none until an admin chooses. Never one found only through the annotation.</span>
             </span>
           </label>
           {ci.instances.map((i) => (

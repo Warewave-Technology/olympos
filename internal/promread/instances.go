@@ -21,6 +21,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/Warewave-Technology/olympos/internal/activity"
 	"github.com/Warewave-Technology/olympos/internal/gateway"
 	pb "github.com/Warewave-Technology/olympos/internal/gen/olympos/v1"
 	"github.com/Warewave-Technology/olympos/internal/store"
@@ -124,6 +125,21 @@ func (s *Service) Ingest(ctx context.Context, cluster uuid.UUID, r *pb.Prometheu
 		keep = append(keep, i)
 	}
 	return pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
+		// What the cluster used before this report, and whether its choice
+		// is made (an admin's, or the pinned automatic one).
+		var name string
+		if err := tx.QueryRow(ctx, `SELECT name FROM clusters WHERE id = $1 FOR UPDATE`, cluster).Scan(&name); err != nil {
+			return err
+		}
+		set, err := loadSetting(ctx, tx, cluster)
+		if err != nil {
+			return err
+		}
+		old, err := loadInstances(ctx, tx, cluster)
+		if err != nil {
+			return err
+		}
+		before := inUse(old, set)
 		if _, err := tx.Exec(ctx, `DELETE FROM prometheus_instances WHERE cluster_id = $1`, cluster); err != nil {
 			return err
 		}
@@ -137,8 +153,75 @@ func (s *Service) Ingest(ctx context.Context, cluster uuid.UUID, r *pb.Prometheu
 				return err
 			}
 		}
+		if !set.Set {
+			// The first automatic choice is pinned: the instance the
+			// cluster already used (an install from before the pin), else
+			// the only operator instance of this report.
+			first, _, _ := Choose(old, Setting{})
+			if first == nil {
+				first, _, _ = Choose(keep, Setting{})
+			}
+			if first != nil {
+				if _, err := tx.Exec(ctx, `INSERT INTO metrics_cluster_settings (cluster_id, instance_id, chosen_by, automatic)
+					VALUES ($1, $2, NULL, true)`, cluster, first.InstanceID); err != nil {
+					return err
+				}
+				set = Setting{Set: true, Automatic: true, InstanceID: first.InstanceID}
+			}
+		}
+		if after := inUse(keep, set); after != before {
+			return activity.Record(ctx, tx, activity.Entry{Action: "metrics.instance.chosen", ObjectType: "cluster",
+				ObjectID: cluster.String(), ClusterID: &cluster,
+				Details: map[string]any{"cluster": name, "before": before, "after": after, "by": "Olympos"}})
+		}
 		return nil
 	})
+}
+
+// loadSetting reads a cluster's choice.
+func loadSetting(ctx context.Context, q store.Querier, cluster uuid.UUID) (Setting, error) {
+	var set Setting
+	var inst *string
+	err := q.QueryRow(ctx, `SELECT instance_id, chosen_by, automatic FROM metrics_cluster_settings WHERE cluster_id = $1`,
+		cluster).Scan(&inst, &set.ChosenBy, &set.Automatic)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Setting{}, nil
+	}
+	if err != nil {
+		return Setting{}, err
+	}
+	set.Set = true
+	if inst != nil {
+		set.InstanceID = *inst
+	}
+	return set, nil
+}
+
+// loadInstances reads the instances stored for a cluster.
+func loadInstances(ctx context.Context, q store.Querier, cluster uuid.UUID) ([]Instance, error) {
+	rows, err := q.Query(ctx, `SELECT instance_id, kind, namespace, name FROM prometheus_instances WHERE cluster_id = $1`, cluster)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Instance
+	for rows.Next() {
+		var i Instance
+		if err := rows.Scan(&i.InstanceID, &i.Kind, &i.Namespace, &i.Name); err != nil {
+			return nil, err
+		}
+		out = append(out, i)
+	}
+	return out, rows.Err()
+}
+
+// inUse names the instance a cluster uses with these instances and this
+// choice, for the activity log: namespace/name, or none.
+func inUse(insts []Instance, set Setting) string {
+	if i, _, _ := Choose(insts, set); i != nil {
+		return i.Namespace + "/" + i.Name
+	}
+	return "none"
 }
 
 // Choice is how a cluster's instance was chosen.
@@ -163,46 +246,51 @@ const (
 	ProblemAgentOffline    = "agent_offline"
 )
 
-// Setting is an admin's choice: Set false means none was made (the
-// automatic one applies); InstanceID "" with Set means "no Prometheus".
+// Setting is a cluster's choice: Set false means none is made yet (the
+// first automatic choice applies); InstanceID "" with Set means "no
+// Prometheus"; Automatic means the instance Olympos pinned itself, the
+// first automatic choice (chosen_by NULL).
 type Setting struct {
 	Set        bool
 	InstanceID string
+	Automatic  bool
 	ChosenBy   *uuid.UUID
 }
 
-// Choose picks a cluster's instance (SPEC §23.2): an admin's choice, else
-// the only operator instance, else the only kube-prometheus-stack one. An
-// instance found only through the annotation is never picked
-// automatically. It returns the instance (nil for none), how it was chosen
-// and, for none, why.
+// Choose picks a cluster's instance (SPEC §23.2, docs/security-model.md ›
+// Metrics): an admin's choice, else the pinned automatic one, else, before
+// anything is pinned, the only operator instance. A choice is never moved
+// to another instance automatically: a pinned or chosen instance that is
+// gone is chosen_gone until an admin chooses. Labels on a Prometheus
+// object (kube-prometheus-stack's) never decide, since whoever creates the
+// object sets them, and an instance found only through the annotation is
+// never picked automatically. It returns the instance (nil for none), how
+// it was chosen and, for none, why.
 func Choose(insts []Instance, set Setting) (*Instance, Choice, string) {
 	if set.Set {
+		choice := ChoiceAdmin
+		if set.Automatic {
+			choice = ChoiceAutomatic
+		}
 		if set.InstanceID == "" {
 			return nil, ChoiceNone, ""
 		}
 		for i := range insts {
 			if insts[i].InstanceID == set.InstanceID {
-				return &insts[i], ChoiceAdmin, ""
+				return &insts[i], choice, ""
 			}
 		}
-		return nil, ChoiceAdmin, ProblemChosenGone
+		return nil, choice, ProblemChosenGone
 	}
-	var ops, kps []*Instance
+	var ops []*Instance
 	for i := range insts {
-		if insts[i].Kind != KindOperator {
-			continue
-		}
-		ops = append(ops, &insts[i])
-		if insts[i].KubePrometheusStack {
-			kps = append(kps, &insts[i])
+		if insts[i].Kind == KindOperator {
+			ops = append(ops, &insts[i])
 		}
 	}
 	switch {
 	case len(ops) == 1:
 		return ops[0], ChoiceAutomatic, ""
-	case len(kps) == 1:
-		return kps[0], ChoiceAutomatic, ""
 	case len(ops) > 1:
 		return nil, ChoiceAutomatic, ProblemSeveral
 	case len(insts) > 0:
@@ -222,6 +310,9 @@ type ClusterInstances struct {
 	ChosenBy      *string    `json:"chosen_by"`
 	Usable        bool       `json:"usable"`
 	Problem       *string    `json:"problem"`
+	// Others counts the operator instances found besides the pinned
+	// automatic one in use: Olympos never switches to them, an admin may.
+	Others int `json:"others"`
 	// instance is the one in use, for the reader.
 	instance *Instance
 }
@@ -235,7 +326,8 @@ type Agents interface {
 // clusters is nil) and decides which instance each uses.
 func (s *Service) Load(ctx context.Context, agents Agents, clusters []uuid.UUID) ([]ClusterInstances, error) {
 	rows, err := s.DB.Query(ctx, `
-		SELECT c.id, c.name, ms.cluster_id IS NOT NULL, COALESCE(ms.instance_id, ''), NULLIF(p.display_name_snapshot, '')
+		SELECT c.id, c.name, ms.cluster_id IS NOT NULL, COALESCE(ms.instance_id, ''), COALESCE(ms.automatic, false),
+		       NULLIF(p.display_name_snapshot, '')
 		FROM clusters c
 		LEFT JOIN metrics_cluster_settings ms ON ms.cluster_id = c.id
 		LEFT JOIN principals p ON p.id = ms.chosen_by
@@ -251,7 +343,7 @@ func (s *Service) Load(ctx context.Context, agents Agents, clusters []uuid.UUID)
 		var ci ClusterInstances
 		var set Setting
 		var by *string
-		if err := rows.Scan(&ci.ClusterID, &ci.ClusterName, &set.Set, &set.InstanceID, &by); err != nil {
+		if err := rows.Scan(&ci.ClusterID, &ci.ClusterName, &set.Set, &set.InstanceID, &set.Automatic, &by); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -292,7 +384,7 @@ func (s *Service) Load(ctx context.Context, agents Agents, clusters []uuid.UUID)
 		sort.SliceStable(ci.Instances, func(a, b int) bool { return ci.Instances[a].Kind < ci.Instances[b].Kind })
 		inst, choice, problem := Choose(ci.Instances, sets[ci.ClusterID])
 		ci.Choice = choice
-		if set := sets[ci.ClusterID]; !set.Set {
+		if set := sets[ci.ClusterID]; !set.Set || set.Automatic {
 			ci.ChosenBy = nil
 		}
 		caps, online := (*pb.Capabilities)(nil), false
@@ -303,6 +395,13 @@ func (s *Service) Load(ctx context.Context, agents Agents, clusters []uuid.UUID)
 		if inst != nil {
 			id := inst.InstanceID
 			ci.InUse, ci.instance = &id, inst
+			if choice == ChoiceAutomatic {
+				for _, o := range ci.Instances {
+					if o.Kind == KindOperator && o.InstanceID != id {
+						ci.Others++
+					}
+				}
+			}
 			switch {
 			case inst.TLS:
 				problem = ProblemTLS
