@@ -328,9 +328,33 @@ func Check(ctx context.Context, q store.Querier, set *dashboards.Set, in *Input,
 		}
 		if scopeOK && !scope.Matches(c.Labels) {
 			errs[key] = "The cluster is outside the clusters this display may show."
+			continue
+		}
+		if m := missingVariables(d, vals); m != "" {
+			errs[key] = m
 		}
 	}
 	return scope, errs, nil
+}
+
+// missingVariables is the editor's sentence for the variables of a
+// dashboard that have no value and no All (Choose namespace and pod.), or
+// "": every panel of the item can be read.
+func missingVariables(d *dashboards.Dashboard, vals dashboards.Values) string {
+	var names []string
+	for _, v := range d.Variables {
+		if len(vals[v.Name]) == 0 {
+			n := v.Label
+			if n == "" {
+				n = v.Name
+			}
+			names = append(names, strings.ToLower(n))
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	return "Choose " + strings.Join(names, " and ") + "."
 }
 
 // parsePrefix reads an address (a single-address prefix) or a CIDR range.

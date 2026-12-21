@@ -711,3 +711,42 @@ func TestEveryCodeCountsForAnHour(t *testing.T) {
 		t.Fatalf("code %d from one address: %d", asked+1, code)
 	}
 }
+
+// The API refuses a dashboard item without the variables its dashboard
+// needs, with the editor's sentence (v0.11.0-rc.1 lab test: 201, and its
+// panels answered "variable namespace has no value").
+func TestPlaylistItemNeedsItsVariables(t *testing.T) {
+	e := newEnv(t)
+	op := e.e.Login(e.e.Principal("olga", "Member", "operator@env=prod"))
+	body := e.body(e.prod, "env=prod")
+	body["playlist"] = []map[string]any{{"dashboard": "k8s-pod", "cluster": e.prod.String(), "range": "6h"}}
+	var got struct {
+		Error  string
+		Fields map[string]string
+	}
+	if code := op.Do("POST", "/api/v1/metrics/displays", body, &got); code != 422 || got.Fields["playlist.0"] != "Choose namespace and pod." {
+		t.Fatalf("no variables: %d %+v", code, got)
+	}
+	body["playlist"] = []map[string]any{{"dashboard": "k8s-pod", "cluster": e.prod.String(), "range": "6h",
+		"variables": map[string][]string{"namespace": {"orders"}}}}
+	if code := op.Do("POST", "/api/v1/metrics/displays", body, &got); code != 422 || got.Fields["playlist.0"] != "Choose pod." {
+		t.Fatalf("no pod: %d %+v", code, got)
+	}
+	body["playlist"] = []map[string]any{{"dashboard": "k8s-pod", "cluster": e.prod.String(), "range": "6h",
+		"variables": map[string][]string{"namespace": {"orders"}, "pod": {"orders-pg-0"}}}}
+	var d struct {
+		ID string `json:"id"`
+	}
+	if code := op.Do("POST", "/api/v1/metrics/displays", body, &d); code != 201 {
+		t.Fatalf("with its variables: %d", code)
+	}
+	// PUT too; a variable with All may stay unset.
+	body["playlist"] = []map[string]any{{"dashboard": "k8s-pod", "cluster": e.prod.String(), "range": "6h"}}
+	if code := op.Do("PUT", "/api/v1/metrics/displays/"+d.ID, body, &got); code != 422 || got.Fields["playlist.0"] != "Choose namespace and pod." {
+		t.Fatalf("PUT without variables: %d %+v", code, got)
+	}
+	body["playlist"] = []map[string]any{{"dashboard": "k8s-cluster", "cluster": e.prod.String(), "range": "6h"}}
+	if code := op.Do("PUT", "/api/v1/metrics/displays/"+d.ID, body, nil); code != 200 {
+		t.Fatalf("a dashboard whose variables offer All: %d", code)
+	}
+}
