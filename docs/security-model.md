@@ -1775,8 +1775,12 @@ server decodes. `internal/promread` bounds both.
   never changes a link's path or adds a parameter.
 - **While reading:** a streaming decoder counts series and bytes and stops at the first past the cap
   (500 or 2,000 series, 16 MiB); the answer is refused with its reason (422 `{error, refused}`), never cut
-  into something that looks whole. Decoded answers hold at most 128 MiB server-wide, one cluster at most
-  a quarter. There is no PromQL parser: Prometheus's own `timeout` (30 s) and `--query.max-samples` bound
+  into something that looks whole. The bytes of answers being decoded at once are at most 128 MiB
+  server-wide, one cluster's at most a quarter, and `metrics.maxResponseBytes` may be at most that quarter
+  (32 MiB), so one answer under the cap always fits a cluster that decodes nothing else. The budget bounds
+  bytes, not memory: decoding allocates about ten times an answer while it reads (garbage at once), and a
+  decoded answer is about the size of its bytes and lives on in the cache (at most 64 MiB) and the response.
+  There is no PromQL parser: Prometheus's own `timeout` (30 s) and `--query.max-samples` bound
   what a query costs the cluster's Prometheus, and the per-cluster limits bound how many run.
 - **Isolation:** each cluster has its own tunnel, 8 queries in flight, at most 4 of them one principal's;
   a query waits at most 2 s for a slot, then gets 503. Three timeouts in a minute of the fixed queries

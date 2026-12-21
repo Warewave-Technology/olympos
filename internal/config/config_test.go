@@ -108,7 +108,7 @@ func TestMetricsConfig(t *testing.T) {
 		{Metrics{ExploreMaxPoints: 20000}, "metrics.exploreMaxPoints"},
 		{Metrics{DashboardMaxSeries: 10001}, "metrics.dashboardMaxSeries"},
 		{Metrics{ExploreMaxSeries: -1}, "metrics.exploreMaxSeries"},
-		{Metrics{MaxResponseBytes: 65 << 20}, "metrics.maxResponseBytes"},
+		{Metrics{MaxResponseBytes: 32<<20 + 1}, "metrics.maxResponseBytes"}, // over one cluster's decoding share (review v0.11, finding 5)
 		{Metrics{MaxResponseBytes: 1000}, "metrics.maxResponseBytes"},
 		{Metrics{ExploreQueriesPerMinute: 121}, "metrics.exploreQueriesPerMinute"},
 	} {
@@ -119,7 +119,7 @@ func TestMetricsConfig(t *testing.T) {
 			t.Errorf("%+v: %v", tc.m, errs)
 		}
 	}
-	m := Metrics{ExploreRole: "viewer", MaxRange: 744 * time.Hour, MaxResponseBytes: 64 << 20, ExploreMaxSeries: 10000}
+	m := Metrics{ExploreRole: "viewer", MaxRange: 744 * time.Hour, MaxResponseBytes: 32 << 20, ExploreMaxSeries: 10000}
 	m.defaults()
 	if errs := m.validate(); len(errs) != 0 {
 		t.Fatalf("at the ceilings: %v", errs)

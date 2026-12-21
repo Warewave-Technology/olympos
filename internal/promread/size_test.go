@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/Warewave-Technology/olympos/internal/config"
 )
 
 // bigMatrix writes a query_range answer of about n bytes in 64 KiB pieces,
@@ -131,5 +133,24 @@ func TestOneStreamsFailureKeepsTheConnection(t *testing.T) {
 	}
 	if _, err := rd.Do(context.Background(), instant(c, "up", "user:bob")); err != nil || dialer.dials.Load() != 1 {
 		t.Fatalf("the next query: %v, %d tunnels", err, dialer.dials.Load())
+	}
+}
+
+// An answer as large as metrics.maxResponseBytes may be is read on an idle
+// cluster, never "busy": the ceiling is one cluster's share of the decoding
+// budget (security review v0.11, finding 5).
+func TestTheLargestAllowedAnswerFitsTheBudget(t *testing.T) {
+	if config.MetricsCeilingMaxResponseBytes > DecodeBudget/4 {
+		t.Fatalf("metrics.maxResponseBytes may be %d, one cluster decodes at most %d", config.MetricsCeilingMaxResponseBytes, DecodeBudget/4)
+	}
+	c := uuid.New()
+	prom := newFakeProm(t, func(w http.ResponseWriter, r *http.Request) {
+		bigMatrix(w, config.MetricsCeilingMaxResponseBytes-(1<<20), false)
+	})
+	rd, _ := newTestReader(t, map[uuid.UUID]*fakeProm{c: prom})
+	rd.Limits.MaxResponseBytes = config.MetricsCeilingMaxResponseBytes
+	rd.Limits.ExploreMaxSeries = 10000
+	if _, err := rd.Do(context.Background(), Query{Cluster: c, Principal: "user:a", Explore: true, Endpoint: EPQuery, Expr: "large"}); err != nil {
+		t.Fatalf("an answer under the ceiling: %v", err)
 	}
 }

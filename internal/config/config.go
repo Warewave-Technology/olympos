@@ -551,8 +551,10 @@ type Metrics struct {
 	// 500 and 2,000; at most 10,000). More is refused, never cut.
 	DashboardMaxSeries int `yaml:"dashboardMaxSeries"`
 	ExploreMaxSeries   int `yaml:"exploreMaxSeries"`
-	// MaxResponseBytes: the largest answer (default 16 MiB, at most 64
-	// MiB). The agent enforces it too.
+	// MaxResponseBytes: the largest answer (default 16 MiB, at most 32
+	// MiB, one cluster's share of the server's 128 MiB decoding budget, so
+	// that an answer under it is never "busy" on an idle cluster). The
+	// agent enforces it too, with 64 KiB to spare.
 	MaxResponseBytes int64 `yaml:"maxResponseBytes"`
 	// ExploreQueriesPerMinute: Explore queries per person a minute
 	// (default 30, at most 120).
@@ -570,7 +572,7 @@ const (
 	MetricsDefaultExploreMaxSeries   = 2000
 	MetricsCeilingMaxSeries          = 10000
 	MetricsDefaultMaxResponseBytes   = 16 << 20
-	MetricsCeilingMaxResponseBytes   = 64 << 20
+	MetricsCeilingMaxResponseBytes   = 32 << 20
 	MetricsDefaultExplorePerMinute   = 30
 	MetricsCeilingExplorePerMinute   = 120
 )
