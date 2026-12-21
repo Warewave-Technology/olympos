@@ -118,6 +118,10 @@ var descriptions = map[string]string{
 	CloudExposureNew:              "An Azure resource became reachable from the internet (a new exposure finding).",
 	CloudAKSUnmanaged:             "An AKS cluster that is not in Olympos appeared in an Azure subscription.",
 	CloudRiskyChange:              "A risky change in an Azure subscription: an NSG rule, a role assignment, public access, Key Vault access, a deleted resource lock or a deleted diagnostic setting.",
+	DisplayPaired:                 "A display (a screen showing a Metrics playlist without anyone signed in) was paired.",
+	DisplayRevoked:                "A display's token was revoked: by its operator, an admin, or because its owner lost operator on its clusters.",
+	DisplayRenewed:                "A display was renewed for another 90 days.",
+	DisplayOffline:                "A paired display has not been seen for 24 hours (once until it is seen again).",
 }
 
 // IsOptIn reports whether an event type is opt-in.

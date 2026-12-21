@@ -116,3 +116,11 @@ Recorded in milestone M0 (2026-12-19). Decisions 1–5 are the owner's of 2026-1
 14. **The Monitoring tabs** are Metrics, Synthetic and Displays, in that order, each with its own header; Metrics is the default.
 15. **The issue's milestone 5 is split** into the war room (M5) and displays (M6), so that the new principal has its own PR.
 16. **A display is not an `authz.Subject`.** It has its own table, middleware and routes under `/display/api/v1`; `/api/v1` answers 403 to any request that carries a display credential, proven by a router walk.
+
+Recorded in milestone M6 (2026-12-19), Claude Code's choices while building displays:
+
+17. **A display's scope is a cluster label selector**, as a grant's (`all`, `env=prod`), so that `authz.Within` checks it against the owner's grant; the M0 contract had a map of labels.
+18. **Whoever pairs a display becomes its owner.** An admin who pairs a suspended display again (owner decision 3) owns it from then on, so the per-request check of the owner's `operator` holds for the admin and not for the person who lost it.
+19. **Pairing rows stay an hour**, their code and claim hashes cleared once used, so that the limit of 5 codes per address an hour counts claimed codes too. A wrong code writes `display.pair_failed`; the answer is the same whatever made it wrong.
+20. **The screen's routes take nothing from the request but the item and panel numbers;** a query string is refused (403), and so is a panel of an item whose cluster left the display's scope since it was saved.
+21. **Deleting a paired display** ends its token and sends `display.revoked` with reason `deleted`; the row is gone, so `displays.revoked_reason` has no `deleted`.

@@ -2795,6 +2795,93 @@ paths:
         (Queues, Backups, Synthetic, Runtime; Clouds when it ships), each source filtered by the caller's scope.
       responses:
         "200": {description: Firing now, content: {application/json: {schema: {$ref: "#/components/schemas/FiringList"}}}}
+
+  # Metrics displays (SPEC §23.8, M6): an operator's own displays, an admin's all.
+  /metrics/displays:
+    get:
+      tags: [metrics]
+      summary: >-
+        Monitoring › Displays (M6, SPEC §23.8): an operator sees the displays they own (created, or paired again),
+        an admin all. Never a token.
+      responses:
+        "200": {description: Displays, content: {application/json: {schema: {$ref: "#/components/schemas/DisplayList"}}}}
+        "403": {description: Below operator on every scope}
+    post:
+      tags: [metrics]
+      summary: >-
+        New display (operator). Its scope must lie within one of the caller's operator grants (`authz.Within`) and
+        each playlist item's cluster within its scope (422); the war room takes no cluster. Not paired until a code
+        is entered. Activity log `display.created`.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/DisplayInput"}}}
+      responses:
+        "201": {description: Created, content: {application/json: {schema: {$ref: "#/components/schemas/Display"}}}}
+        "403": {description: Below operator}
+        "422": {description: Invalid input, or a scope wider than the caller's grant, content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
+  /metrics/displays/{id}:
+    parameters: [{$ref: "#/components/parameters/id"}]
+    get:
+      tags: [metrics]
+      summary: A display (its owner, or an admin).
+      responses:
+        "200": {description: Display, content: {application/json: {schema: {$ref: "#/components/schemas/Display"}}}}
+        "404": {description: Unknown, or not the caller's and the caller is not an admin}
+    put:
+      tags: [metrics]
+      summary: >-
+        Edit name, playlist, rotation, scope and IP allowlist (its owner, or an admin). The scope must lie within the
+        editor's and the owner's operator grants. Activity log `display.updated`.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/DisplayInput"}}}
+      responses:
+        "200": {description: Saved, content: {application/json: {schema: {$ref: "#/components/schemas/Display"}}}}
+        "404": {description: Unknown, or not the caller's}
+        "422": {description: Invalid input, content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
+    delete:
+      tags: [metrics]
+      summary: Delete a display; its token stops working at once. Activity log `display.deleted` and the event `display.revoked` (reason `deleted`) when it was paired.
+      responses:
+        "204": {description: Deleted}
+        "404": {description: Unknown, or not the caller's}
+  /metrics/displays/{id}/pair:
+    parameters: [{$ref: "#/components/parameters/id"}]
+    post:
+      tags: [metrics]
+      summary: >-
+        Pair the screen that shows `code` (its owner or an admin, with operator on the display's scope; only an admin
+        for a display suspended with reason `owner_access`). Whoever pairs becomes its owner. Single use, 10
+        minutes; ends an earlier token. At most 5 entries a minute per person (429). Event `display.paired`;
+        activity log `display.paired`, and `display.pair_failed` for a code no screen waits with.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {type: object, required: [code], additionalProperties: false, properties: {code: {type: string, pattern: "^[A-Za-z0-9]{3}-?[A-Za-z0-9]{3}$"}}}}}
+      responses:
+        "200": {description: Paired; the screen receives its token on its next poll, content: {application/json: {schema: {$ref: "#/components/schemas/Display"}}}}
+        "403": {description: Suspended (an admin pairs it again), or the caller lacks operator on its scope}
+        "404": {description: Unknown display, or not the caller's}
+        "422": {description: No screen waits with this code (unknown, expired, used or malformed alike), content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
+        "429": {description: More than 5 codes in a minute, headers: {Retry-After: {schema: {type: integer}}}}
+  /metrics/displays/{id}/renew:
+    parameters: [{$ref: "#/components/parameters/id"}]
+    post:
+      tags: [metrics]
+      summary: Renew a paired display's token for 90 days from now (its owner, or an admin). Event `display.renewed`.
+      responses:
+        "200": {description: Renewed, content: {application/json: {schema: {$ref: "#/components/schemas/Display"}}}}
+        "404": {description: Unknown, or not the caller's}
+        "409": {description: Not paired, or revoked}
+  /metrics/displays/{id}/revoke:
+    parameters: [{$ref: "#/components/parameters/id"}]
+    post:
+      tags: [metrics]
+      summary: >-
+        Revoke a display's token; the screen's next request fails (its owner, or an admin: reason `operator` or
+        `admin`). Event `display.revoked`.
+      responses:
+        "200": {description: Revoked, content: {application/json: {schema: {$ref: "#/components/schemas/Display"}}}}
+        "404": {description: Unknown, or not the caller's}
   /clouds/status:
     get:
       tags: [clouds]
@@ -3069,88 +3156,6 @@ paths:
         "403": {description: Not an admin with scope all}
         "422": {description: Out of bounds, content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
 
-# Planned operations (SPEC §23, Metrics, v0.11): each moves into `paths` when its route lands
-# (TestOpenAPIListsEveryRoute fails on an operation in `paths` with no route).
-x-planned-paths:
-  # M6 displays.
-  /metrics/displays:
-    get:
-      tags: [metrics]
-      summary: >-
-        Monitoring › Displays (M6, SPEC §23.8): an operator sees the displays they created, an admin all. Never a token.
-      responses:
-        "200": {description: Displays, content: {application/json: {schema: {$ref: "#/components/schemas/DisplayList"}}}}
-        "403": {description: Below operator on every scope}
-    post:
-      tags: [metrics]
-      summary: >-
-        New display (operator). Its scope must lie within the caller's grant and each playlist item's cluster within
-        its scope (422). Not paired until a code is entered. Activity log `display.created`.
-      requestBody:
-        required: true
-        content: {application/json: {schema: {$ref: "#/components/schemas/DisplayInput"}}}
-      responses:
-        "201": {description: Created, content: {application/json: {schema: {$ref: "#/components/schemas/Display"}}}}
-        "403": {description: Below operator}
-        "422": {description: Invalid input, or a scope wider than the caller's grant, content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
-  /metrics/displays/{id}:
-    parameters: [{$ref: "#/components/parameters/id"}]
-    get:
-      tags: [metrics]
-      summary: A display (its creator, or an admin).
-      responses:
-        "200": {description: Display, content: {application/json: {schema: {$ref: "#/components/schemas/Display"}}}}
-        "404": {description: Unknown, or not the caller's and the caller is not an admin}
-    put:
-      tags: [metrics]
-      summary: Edit name, playlist, rotation, scope and IP allowlist (its creator, or an admin). Activity log `display.updated`.
-      requestBody:
-        required: true
-        content: {application/json: {schema: {$ref: "#/components/schemas/DisplayInput"}}}
-      responses:
-        "200": {description: Saved, content: {application/json: {schema: {$ref: "#/components/schemas/Display"}}}}
-        "404": {description: Unknown, or not the caller's}
-        "422": {description: Invalid input, content: {application/json: {schema: {$ref: "#/components/schemas/FieldErrors"}}}}
-    delete:
-      tags: [metrics]
-      summary: Delete a display; its token stops working at once. Activity log `display.deleted` and the event `display.revoked` (reason `deleted`) when it was paired.
-      responses:
-        "204": {description: Deleted}
-        "404": {description: Unknown, or not the caller's}
-  /metrics/displays/{id}/pair:
-    parameters: [{$ref: "#/components/parameters/id"}]
-    post:
-      tags: [metrics]
-      summary: >-
-        Pair the screen that shows `code` (operator, its creator; an admin for a suspended display, who then owns it).
-        Single use, 10 minutes; replaces an earlier token. At most 5 codes a minute per person (429). Event
-        `display.paired`.
-      requestBody:
-        required: true
-        content: {application/json: {schema: {type: object, required: [code], additionalProperties: false, properties: {code: {type: string, pattern: "^[A-Za-z0-9]{3}-?[A-Za-z0-9]{3}$"}}}}}
-      responses:
-        "200": {description: Paired; the screen receives its token on its next poll, content: {application/json: {schema: {$ref: "#/components/schemas/Display"}}}}
-        "404": {description: Unknown display, or not the caller's}
-        "422": {description: No screen waits with this code}
-        "429": {description: More than 5 codes in a minute, headers: {Retry-After: {schema: {type: integer}}}}
-  /metrics/displays/{id}/renew:
-    parameters: [{$ref: "#/components/parameters/id"}]
-    post:
-      tags: [metrics]
-      summary: Renew a paired display's token for 90 days from now (its creator, or an admin). Event `display.renewed`.
-      responses:
-        "200": {description: Renewed, content: {application/json: {schema: {$ref: "#/components/schemas/Display"}}}}
-        "404": {description: Unknown, or not the caller's}
-        "409": {description: Not paired, or revoked}
-  /metrics/displays/{id}/revoke:
-    parameters: [{$ref: "#/components/parameters/id"}]
-    post:
-      tags: [metrics]
-      summary: Revoke a display's token; the screen's next request fails (its creator, or an admin). Event `display.revoked`.
-      responses:
-        "200": {description: Revoked, content: {application/json: {schema: {$ref: "#/components/schemas/Display"}}}}
-        "404": {description: Unknown, or not the caller's}
-
 # The display API (SPEC §23.8, M6): served under /display/api/v1, outside /api/v1, for the display token only.
 # /api/v1 answers 403 to a request with a display credential; these answer 401 to anything but a display token.
 x-display-paths:
@@ -3166,29 +3171,31 @@ x-display-paths:
     get:
       tags: [displays]
       summary: >-
-        The screen polls with its claim cookie. Once an operator entered the code, answers 200 once, sets
-        `olympos_display` (the token; HttpOnly, Secure, Strict, Path=/display) and deletes the claim.
+        The screen polls with its claim cookie. Once an operator entered the code, the next poll answers `paired`,
+        sets `olympos_display` (the token; HttpOnly, Secure, Strict, Path=/display, 90 days) and uses up the claim.
       responses:
-        "200": {description: Paired}
-        "202": {description: Still waiting}
-        "410": {description: Expired or already used}
+        "200": {description: "`waiting` or `paired`", content: {application/json: {schema: {type: object, properties: {state: {type: string, enum: [waiting, paired]}}}}}}
+        "404": {description: "`unknown`: no claim cookie, or its claim was used"}
+        "410": {description: "`expired`: the code was not entered within 10 minutes"}
   /me:
     get:
       tags: [displays]
       summary: The display's name, rotation, playlist with its dashboards' definitions, and expiry.
       responses:
         "200": {description: The display, content: {application/json: {schema: {$ref: "#/components/schemas/DisplayMe"}}}}
-        "401": {description: No valid display token (revoked, expired, suspended, or an address outside its allowlist)}
+        "401": {description: No valid display token (unknown, revoked, expired or suspended)}
+        "403": {description: An address outside the display's IP allowlist}
   /screens/{index}/panels/{panelId}:
     get:
       tags: [displays]
       summary: >-
-        One panel of the playlist item `index`, with the item's cluster, variables and range; nothing comes from the
-        request. Cached and guarded as for dashboards.
+        One panel of the playlist item `index` (from 0), with the item's cluster, variables and range; nothing
+        comes from the request, and a query string is refused. Cached and guarded as for dashboards; a war room
+        item fans out over the display's scope.
       responses:
-        "200": {description: Panel data, content: {application/json: {schema: {$ref: "#/components/schemas/PanelData"}}}}
+        "200": {description: Panel data (FanPanelData for a war room item), content: {application/json: {schema: {$ref: "#/components/schemas/PanelData"}}}}
         "401": {description: No valid display token}
-        "403": {description: Not a panel of that item}
+        "403": {description: Not a panel of that item, a query string, or the item's cluster left the display's scope}
   /firing:
     get:
       tags: [displays]
@@ -6276,8 +6283,8 @@ components:
       additionalProperties: false
       properties:
         dashboard: {type: string}
-        cluster: {type: [string, "null"], format: uuid, description: "null for a tv layout: every cluster in the display's scope"}
-        variables: {type: object, additionalProperties: {type: string}}
+        cluster: {type: [string, "null"], format: uuid, description: "none for the war room (layout tv): every cluster in the display's scope"}
+        variables: {type: object, additionalProperties: {type: array, items: {type: string}}}
         range: {type: string, enum: [1h, 3h, 6h, 12h, 24h, 7d], default: 6h}
     DisplayInput:
       type: object
@@ -6287,7 +6294,7 @@ components:
         name: {type: string, minLength: 1, maxLength: 80}
         playlist: {type: array, minItems: 1, maxItems: 20, items: {$ref: "#/components/schemas/PlaylistItem"}}
         rotation_seconds: {type: integer, enum: [15, 30, 60, 120, 300]}
-        scope: {type: object, additionalProperties: {type: string}, description: "Cluster labels ({} = all); within the caller's grant"}
+        scope: {type: string, description: "A cluster label selector, as a grant's (`all`, `env=prod`); within the caller's operator grant"}
         ip_allowlist: {type: array, maxItems: 20, items: {type: string, description: An address or a CIDR}}
     Display:
       allOf:
@@ -6295,22 +6302,32 @@ components:
         - type: object
           properties:
             id: {type: string, format: uuid}
-            created_by: {type: string}
-            owner: {type: string}
-            status: {type: string, enum: [not_paired, online, offline, revoked, suspended, expired]}
+            created_by: {type: string, format: uuid}
+            owner_id: {type: string, format: uuid, description: "Whose operator grant it reads under: its creator, or who paired it last"}
+            owner_name: {type: string}
+            can_manage: {type: boolean}
+            status: {type: string, enum: [not_paired, pairing, online, offline, expired, revoked]}
             paired_at: {type: [string, "null"], format: date-time}
-            paired_by: {type: [string, "null"]}
-            expires_at: {type: [string, "null"], format: date-time}
+            paired_by: {type: [string, "null"], format: uuid}
+            paired_by_name: {type: [string, "null"]}
+            token_expires_at: {type: [string, "null"], format: date-time}
             last_seen_at: {type: [string, "null"], format: date-time}
             last_seen_ip: {type: [string, "null"]}
-            revoked_reason: {type: [string, "null"], enum: [operator, admin, owner_access, deleted, null]}
+            offline_since: {type: [string, "null"], format: date-time}
+            revoked_at: {type: [string, "null"], format: date-time}
+            revoked_reason: {type: [string, "null"], enum: [operator, admin, owner_access, null]}
+            cluster_names: {type: object, additionalProperties: {type: string}, description: The playlist's clusters by ID}
+            created_at: {type: string, format: date-time}
+            updated_at: {type: string, format: date-time}
     DisplayList:
       type: object
       properties: {items: {type: array, items: {$ref: "#/components/schemas/Display"}}}
     DisplayMe:
       type: object
       properties:
+        id: {type: string, format: uuid}
         name: {type: string}
         rotation_seconds: {type: integer}
         expires_at: {type: string, format: date-time}
-        playlist: {type: array, items: {allOf: [{$ref: "#/components/schemas/PlaylistItem"}, {type: object, properties: {definition: {$ref: "#/components/schemas/MetricsDashboard"}, cluster_name: {type: [string, "null"]}}}]}}
+        playlist: {type: array, items: {allOf: [{$ref: "#/components/schemas/PlaylistItem"}, {type: object, properties: {cluster_name: {type: string}}}]}}
+        dashboards: {type: object, additionalProperties: {$ref: "#/components/schemas/MetricsDashboard"}, description: The playlist's dashboards by ID}

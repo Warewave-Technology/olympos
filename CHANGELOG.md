@@ -41,6 +41,16 @@ All notable changes to this project are documented here. The format follows
   restarts in 1 h, alerts, environment), ingress 5xx, NATS consumer pending and PostgreSQL replication lag across
   clusters, and **Firing now**, which merges the alerts firing in each cluster's Prometheus with Olympos's own
   (Queues, Backups, Synthetic, Runtime). Its panels read every cluster at once; a late cluster says so in its tile.
+- Metrics, milestone M6 ([#287](https://github.com/Warewave-Technology/olympos/issues/287)): **displays**, screens
+  on a wall that show a playlist of dashboards without anyone signed in. *Monitoring › Displays* lists them; an
+  operator creates one within their grant (playlist, rotation, the clusters it may show, an optional IP allowlist),
+  opens `/display` on the screen and types the code it shows. The screen gets its own read-only display token,
+  valid 90 days and renewed by hand, that reads only its playlist's panels in its scope, through
+  `/display/api/v1`; every `/api/v1` route answers 403 to it, which a router-walk test proves for each route. A
+  display whose owner loses `operator` on its clusters stops until an admin pairs it again. Pairing, renewal,
+  revoke and *offline for 24 h* go to the activity log and to the channels that get `grant.changed`
+  (`display.paired`, `display.renewed`, `display.revoked`, `display.offline`). The screen keeps its last data
+  through short outages; *updated … ago* turns amber after 2 missed refreshes and red after 5 minutes.
 
 ### Changed
 - The agent's ClusterRole gains one rule, `list` and `watch` on `prometheuses.monitoring.coreos.com` (SPEC §4.2);

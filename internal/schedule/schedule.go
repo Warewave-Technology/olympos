@@ -168,6 +168,9 @@ const (
 	// LockMetricsDataIn: the daily check of which metrics each cluster's
 	// Prometheus has, per dashboard (SPEC §23.5).
 	LockMetricsDataIn int64 = 0x4f4c5a00
+	// LockDisplays: display.offline after 24 h unseen, and the cleanup of
+	// old pairing codes (SPEC §23.8).
+	LockDisplays int64 = 0x4f4c5a01
 )
 
 // AllLocks lists every key (for the uniqueness test, which also checks that
@@ -176,7 +179,7 @@ var AllLocks = []int64{LockBackupScheduler, LockAuditScheduler, LockMaintenance,
 	LockSyntheticScheduler, LockSyntheticAlerts, LockSyntheticMaintenance, LockRuntimeMaintenance, LockLocalUsers, LockReportsRollup,
 	LockReportsScheduler, LockRunnerAlerts, LockRunnerRecords, LockRestoreTests, LockQueuesCollector, LockQueuesMaintenance,
 	LockQueuesPartitions, LockCloudsInventory, LockCloudsCheck, LockCloudsMaintenance,
-	LockCloudsPosture, LockCloudsChanges, LockCloudsCost, LockMetricsDataIn}
+	LockCloudsPosture, LockCloudsChanges, LockCloudsCost, LockMetricsDataIn, LockDisplays}
 
 // RunLeader runs tick every interval while holding the advisory lock. Only
 // one replica holds it at a time; others retry each interval.
