@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"testing/quick"
+
+	"github.com/Warewave-Technology/olympos/internal/promread"
 )
 
 func testDash() *Dashboard {
@@ -143,4 +145,51 @@ func promStrings(q string) int {
 		i = j
 	}
 	return n
+}
+
+// Every built-in query passes Explore's check, with its variables placed
+// as Explore this query places them, so that a panel's query never opens
+// in Explore only to be refused (v0.11.0-rc.1 lab test).
+func TestBuiltinQueriesPassExploresCheck(t *testing.T) {
+	set, err := Builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, d := range set.All() {
+		for _, choose := range []func(v Variable) []string{
+			func(v Variable) []string { return []string{"orders"} },
+			func(v Variable) []string {
+				if v.All {
+					return []string{AllValue}
+				}
+				return []string{"orders-pg-0"}
+			},
+		} {
+			vals := Values{}
+			for _, v := range d.Variables {
+				vals[v.Name] = choose(v)
+			}
+			for _, p := range d.Panels {
+				for _, q := range p.Queries {
+					expr, err := Interpolate(q.Expr, d, vals)
+					if err != nil {
+						t.Fatalf("%s/%s: %v", d.ID, p.ID, err)
+					}
+					if err := promread.CheckExplore(expr, 11000); err != nil {
+						t.Errorf("%s/%s: %s: %v", d.ID, p.ID, expr, err)
+					}
+					n++
+				}
+			}
+			for _, v := range d.Variables {
+				if err := promread.CheckExplore(strings.TrimSuffix(strings.TrimPrefix(v.Query, "label_values("), ")"), 11000); err != nil {
+					t.Errorf("%s variable %s: %v", d.ID, v.Name, err)
+				}
+			}
+		}
+	}
+	if n < 100 {
+		t.Fatalf("only %d queries checked", n)
+	}
 }
