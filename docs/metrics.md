@@ -114,15 +114,17 @@ change.
 
 *Settings › Clusters & agents* shows, for the selected cluster, the **Prometheus** card: the instance *In use*, how it
 was *Chosen* (*Automatically* or *By* an admin), its *Status* (*Readable*, or why not), and every instance *Found*
-when there are several. Each instance shows its kind, *kube-prometheus-stack* when it is one, its version, its
-retention and how many pods are ready.
+when there are several. Each instance shows its kind, *kube-prometheus-stack* when it is one, its version and
+retention, and how many pods are ready. The instance in use shows Prometheus's own version and retention, read from
+its API. The other instances show what their `Prometheus` object names (`spec.version`, often an image tag such as
+`v3.17.0-distroless`, and `spec.retention`), and an instance found through the annotation shows neither.
 
 An admin with scope `all` chooses with **Choose Prometheus**:
 
 - *Automatic*: the rule above. With exactly one `Prometheus` object, Olympos chooses it at once and keeps it.
 - One of the instances found. An instance found through the annotation says that whoever can annotate the Service
   decides what the dashboards show. An instance that serves only HTTPS cannot be chosen.
-- *None*: Metrics reads nothing from this cluster.
+- *None*: Metrics reads nothing from this cluster. Its panels say *An admin turned Metrics off for this cluster*.
 
 The choice applies at once to dashboards, Explore, the war room and displays, and it is in the activity log
 (`metrics.instance.chosen`, with the choice before and after). So is a change Olympos makes by itself, by *Olympos*.
@@ -142,15 +144,15 @@ The page has:
   severity, name, cluster, the labels that say what they are about, and for how long. kube-prometheus-stack's
   `Watchdog` and `InfoInhibitor`, which always fire, are left out. A cluster that did not answer is named under the
   table.
-- **Prometheus per cluster**: the instance in use, its version and retention, *Targets up* (from `up`), the health and
-  the number of alerts firing.
+- **Prometheus per cluster**: the instance in use, its version and retention (Prometheus's own), *Targets up* (from
+  `up`), the health and the number of alerts firing.
 
 | Health | Means |
 |---|---|
 | OK | Prometheus answered and every target is up |
 | *N* targets down | Prometheus answered; some targets are down |
 | Not answering | Prometheus did not answer, or the agent could not reach it. Hover for the reason |
-| No Prometheus found | The cluster has no Prometheus Olympos reads: none found, several, annotation only, *None* chosen, TLS, no ready pod. Hover for the reason |
+| No Prometheus found | The cluster has no Prometheus Olympos reads: none found, several, annotation only, *None* chosen (*An admin turned Metrics off for this cluster*), TLS, no ready pod. Hover for the reason |
 | Update the agent | The agent does not serve the Prometheus tunnel |
 | Agent offline | The cluster's agent is not connected |
 
@@ -195,7 +197,8 @@ A dashboard shows one cluster at a time: choose it in **Cluster**. Clusters with
 listed with *no Prometheus Olympos can read*. Some dashboards have more variables (*Namespace*, *Pod*, *Node*,
 *Ingress*, *Instance*, *Database*, *Server*), whose values come from the cluster's Prometheus. A variable that offers
 *All* starts with it. A dashboard that shows one namespace or one pod at a time asks for it first (*Choose namespace
-and pod*).
+and pod*). When no namespace has the dashboard's metrics, because the component is not scraped in that cluster, there
+is nothing to choose: the page says *No data* and names the metrics the dashboard expects.
 
 The range is in the header: *Last 1 h* to *Last 7 days* (6 hours by default). The cluster, the variables and the range
 are in the URL, so a link opens the same view. The header has the refresh control (*Refresh* and *Auto*).
@@ -223,9 +226,11 @@ The crosshair is shared by every chart of the dashboard. Click a legend entry to
 |---|---|
 | A value or a chart | Prometheus answered. Amber or red values are over the panel's thresholds |
 | **No data**, with metric names and sometimes a hint | The query selected no series. The names are the metrics the panel expects; the hint says what fills it (*enable pg_stat_statements in PostgreSQL and the exporter's stat_statements collector to fill this*). This is normal for a component a cluster does not run, and it is not an error |
+| *No restarts in this range*, *No restarts in the last hour*, *No reconnects in this range* | A panel of events (*Container restarts*, *Restarts · 1 h*, *Agent reconnects*) shows only what happened. Nothing happened, and its metric is there. Without the metric it says *No data* |
+| 0 on a count such as *OOM kills · 24 h* | Nothing was counted, and the metric is there. Without it (no kube-state-metrics) the count says *No data*, not 0 |
 | Grey text that starts with *Refused:* | The guard refused the query and says which limit: *Refused: more than 500 series; narrow the variables or the query*. Choose a narrower variable or a shorter range |
 | Why the cluster cannot be read | No usable Prometheus, an agent offline or too old, or Prometheus busy or not answering. When it is a moment, it ends with *Try again in N s.* |
-| *Prometheus did not answer within the query's timeout* | The query took more than 30 s in Prometheus |
+| *Prometheus did not answer within the query's timeout* | The query took more than 30 s in Prometheus. Prometheus may still be working on it for a while |
 
 A dashboard keeps the last data it showed while a panel reads again.
 
@@ -261,9 +266,21 @@ panel's *Explore this query*.
 - **Auto refresh** is *off* by default, and offers only 1 and 5 minutes, because every run is logged.
 
 **The guard** checks each query with Explore's limits, which are higher than the dashboards': a range of at most 7
-days, at most 11,000 points per series and 2,000 series, an answer of at most 16 MiB, 30 s in Prometheus. A query
-over a limit is refused with the reason, in grey (*Refused: more than 2000 series; narrow the variables or the
-query*). An error of Prometheus itself shows as *Prometheus:* and its message.
+days, at most 11,000 points per series and 2,000 series, an answer of at most 16 MiB, 30 s in Prometheus. Without a
+step of your own, the step gives about 1,100 points per series, as on the dashboards; a smaller step is yours to
+choose, up to 11,000 points. A query over a limit is refused with the reason, in grey (*Refused: more than 2000
+series; narrow the variables or the query*). Two rules are checked before the query is sent, because a query can
+exhaust Prometheus before its answer is ever checked:
+
+- **Every selector names a metric**: a metric name (`up{job="api"}`), `__name__="…"`, or a `__name__=~"…"` that does
+  not match every name (`{__name__=~"node_.*_bytes"}`). A selector that may match any metric, such as
+  `{__name__=~".+"}` or `{job="api"}`, is refused: *Refused: a selector that does not name a metric reads every
+  metric; name one, as in up{job="api"}*.
+- **A subquery has at most 11,000 steps** (`metrics.exploreMaxPoints`): `[1h:1s]` has 3,600, `[1h:1ms]` 3,600,000
+  and is refused: *Refused: a subquery of 3600000 steps, more than 11000; use a larger resolution, as in [1h:1m]*.
+
+An error of Prometheus itself shows as *Prometheus:* and its message. The note at the foot of the page gives the
+limits your configuration sets: the range, points, series, answer size, timeout and queries a minute.
 
 **The activity log** has a `metrics.explore.query` row for every run, refused ones and auto refreshes included: who,
 the cluster, the query text, the range and step, the series, points and bytes of the answer, the duration, whether
@@ -294,7 +311,9 @@ with their own session and scope. **Exit** goes back to Monitoring. It reads aga
   (*Backup failed*, *Backup missed*), Synthetic alerts and open Runtime incidents. Clouds alerts are not in it in
   v0.11. The list shows the first 12.
 
-Each cluster is read on its own, at most 10 s: a slow cluster says so in its tile and the others still show.
+Each cluster is read on its own, at most 10 s: a slow cluster says so in its tile and the others still show. Firing
+now waits for each cluster as long: one whose Prometheus did not answer in time is named under it (*Late: …*), and the
+alerts of the others still show.
 
 ## Displays
 
@@ -337,9 +356,10 @@ Pairing needs `operator` on every cluster the display may show. Whoever pairs be
 again ends the token of the screen paired before. A code is single use, and the token reaches only the browser that
 showed the code.
 
-Guessing is bounded: a screen's address may ask for 5 codes an hour (*Too many codes were asked for from this
-address*), and a person may type 5 codes a minute (*At most 5 codes a minute*). A wrong code says only *No screen is
-waiting with this code*, whatever made it wrong, and each attempt is in the activity log (`display.pair_failed`).
+Guessing is bounded: a screen's address may ask for 5 codes an hour (*Too many pairing codes were asked for. Try again
+later.*). Every code it asked for counts, the codes of displays revoked, paired again or deleted since included. A
+person may type 5 codes a minute (*At most 5 codes a minute*). A wrong code says only *No screen is waiting with this
+code*, whatever made it wrong, and each attempt is in the activity log (`display.pair_failed`).
 
 ### The token: 90 days, renew, revoke, delete
 
@@ -376,15 +396,18 @@ pair it again, and the admin becomes its owner.
 Pairing, renewal, revoke (by its owner, an admin, a delete or a suspension) and *offline for more than 24 h* are in
 the activity log and send `display.paired`, `display.renewed`, `display.revoked` and `display.offline`. The upgrade to
 v0.11 routes them to every channel that already gets `grant.changed`
-([events](findings-and-events.md#events-and-notifications)). `display.offline` is sent once per spell, not again
-until the screen has been seen.
+([events](findings-and-events.md#events-and-notifications)). An install with no such channel sends no display event
+until an admin routes them in *Settings › Notifications*. `display.offline` is sent once per spell, not again until
+the screen has been seen. One suspension sends one `display.revoked`, however many of the screen's requests found it.
 
 ### The screen
 
-A paired screen reads its panels every 30 s and rotates through the playlist. It shows the display's name, the
-dashboard, the cluster, its place in the playlist and *updated … ago*. Through a short outage it keeps the last data:
-*updated … ago* turns **amber** after two missed refreshes and **red** after 5 minutes without an update. When its
-address is not in the allowlist it says *This screen may not show this display*.
+A paired screen reads its panels every 30 s and rotates through the playlist. A dashboard item shows the display's
+name, the dashboard and its cluster (*NOC wall · Pod · lab*); the war room shows the display's name only, as it shows
+every cluster the display may show. The screen also shows its place in the playlist and *updated … ago*. Through a short
+outage it keeps the last data: *updated … ago* turns **amber** after two missed refreshes and **red** after 5 minutes
+without an update. When its address is not in the allowlist it says *This display may not be shown from this
+address.*
 
 ## Limits that protect Prometheus and the server
 
@@ -393,7 +416,7 @@ Each limit refuses a query with its reason; none cuts an answer. The defaults:
 | | Dashboards | Explore | Key |
 |---|---|---|---|
 | Range of one query | 7 days | 7 days | `metrics.maxRange` |
-| Points per series | 1,100 (the step is raised to fit) | 11,000 (a smaller step is refused) | `metrics.dashboardMaxPoints`, `metrics.exploreMaxPoints` |
+| Points per series | 1,100 (the step is raised to fit) | about 1,100 without a step of yours; a step of yours up to 11,000 (a smaller one is refused) | `metrics.dashboardMaxPoints`, `metrics.exploreMaxPoints` |
 | Series per answer | 500 | 2,000 | `metrics.dashboardMaxSeries`, `metrics.exploreMaxSeries` |
 | Size of an answer | 16 MiB | 16 MiB | `metrics.maxResponseBytes`, at most 32 MiB |
 | Queries per person a minute | — | 30 | `metrics.exploreQueriesPerMinute` |
@@ -401,10 +424,21 @@ Each limit refuses a query with its reason; none cuts an answer. The defaults:
 Fixed: Prometheus's `timeout` of 30 s, a query of at most 16 KiB, at most 8 queries in flight per cluster and 4 of
 them one person's or one display's, each waiting at most 2 s for a slot. When the dashboards' queries time out three
 times in a minute on a cluster, it is not asked for 30 s. Explore's timeouts count per person: three in a minute stop
-only that person's Explore on that cluster for 30 s. Each key's range and ceiling are in [configuration](configuration.md#metrics).
+only that person's Explore on that cluster for 30 s. Explore also refuses, before sending it, a selector that names no
+metric and a subquery of more than 11,000 steps ([Explore](#explore)). Each key's range and ceiling are in
+[configuration](configuration.md#metrics).
 
 The range menus offer up to 7 days. With a lower `metrics.maxRange`, the longer ranges are refused. The note at the
-foot of Explore gives the limits your configuration sets.
+foot of Explore gives the limits your configuration sets: the range, points, series, answer size, timeout and queries a
+minute.
+
+**What the limits do not do.** The series and size limits are checked on the answer, after Prometheus has done the
+work. They protect the server and the agent, not Prometheus: a query within every limit can still make Prometheus
+evaluate many series at many steps, and an Explore user can still write a heavy one. Every query carries
+Prometheus's own `timeout` of 30 s, and the agent gives up at 35 s, but a query Olympos gave up on may run on in
+Prometheus for a while before it stops. Keep Prometheus's own bounds: `--query.max-samples` (50,000,000 by default;
+kube-prometheus-stack's `prometheusSpec.query.maxSamples`), `--query.timeout` and a memory limit on its pod, and set
+`metrics.exploreRole: admin` where Explore should be in fewer hands.
 
 ## Who can see what
 
@@ -422,20 +456,22 @@ A display reads with its own token, within its clusters and its owner's grant ([
 | You see | Check |
 |---|---|
 | *No Prometheus found* | The cluster runs a Prometheus Operator `Prometheus`, or a Service annotated `olympos.io/prometheus: "true"`. The agent may list Prometheus objects: `kubectl auth can-i list prometheuses.monitoring.coreos.com --as=system:serviceaccount:olympos-system:olympos-agent`. Hover the badge for the reason |
+| *An admin turned Metrics off for this cluster* | An admin chose *None* in *Settings › Clusters & agents*. An admin chooses an instance, or *Automatic*, there |
 | *several Prometheus Operator instances*, *found only through the olympos.io/prometheus annotation*, or *The Prometheus this cluster used is gone* | An admin chooses one in *Settings › Clusters & agents* ([above](#choose-another-prometheus-or-none)) |
 | *has no ready pod* | A Prometheus pod is ready; it is not on the host network; it does not listen on localhost only (`spec.listenLocal`); the annotated Service has the port `olympos.io/prometheus-port` names |
 | *TLS: not supported* | The Prometheus serves only HTTPS. Serve its web port over HTTP inside the cluster, or choose another instance |
 | *Update the agent* | Upgrade the agent's chart to v0.11 on that cluster |
 | *Not answering*, or *The agent could not reach this cluster's Prometheus* | A NetworkPolicy lets the agent's namespace reach the Prometheus pods on the web port ([installing](install.md#prometheus-for-metrics)); Prometheus is up |
-| *Prometheus did not answer within the query's timeout* | The query takes more than 30 s in Prometheus. Use a shorter range or a narrower variable. After three dashboard timeouts in a minute, the cluster is not asked for 30 s and its panels say *Prometheus on this cluster is not answering* with when to try again. In Explore, three of your timeouts stop only your Explore on that cluster for 30 s |
+| *Prometheus did not answer within the query's timeout* | The query takes more than 30 s in Prometheus, which may still be working on it for a while. Use a shorter range or a narrower variable. After three dashboard timeouts in a minute, the cluster is not asked for 30 s and its panels say *Prometheus on this cluster is not answering* with when to try again. In Explore, three of your timeouts stop only your Explore on that cluster for 30 s: *Your last Explore queries on this cluster timed out; Explore waits before it asks this Prometheus again.* |
+| *Refused: a selector that does not name a metric …* or *Refused: a subquery of N steps …* in Explore | Name the metric in each selector, or use a larger subquery resolution ([Explore](#explore)) |
 | *Prometheus on this cluster is busy with other queries* | 8 queries already run on that cluster, or 4 of yours. It clears within seconds |
 | *No data* on a panel | The panel's metric is not in that cluster's Prometheus: the exporter is not installed or not scraped (a ServiceMonitor or PodMonitor), or it names the metric differently. Metrics home shows, per dashboard, which clusters have its metrics. Explore can search the metric names |
 | *No data* on every Volumes panel | The cluster's volumes use a driver that does not report volume stats (hostPath, local-path) |
-| A dashboard is not in *data in* the day you installed an exporter | The check runs once a day per cluster; open the dashboard, it reads now |
+| A dashboard is not in *data in* the day you installed an exporter | The check runs once a day per cluster; open the dashboard, it reads now. A cluster that could not be read when its check was due (its agent was still connecting after a restart or an upgrade) is tried again every minute, and the server logs why it was skipped (`metrics data-in check skipped`) |
 | *Refused: …* on a panel | Narrow the variables or shorten the range; or raise the limit ([configuration](configuration.md#metrics)) |
 | 429 in Explore (*More than the queries a minute Explore allows*) | Wait a moment; at most `metrics.exploreQueriesPerMinute` queries a minute per person |
 | *Explore needs a higher role* | Your role on that cluster is below `metrics.exploreRole` |
 | A display shows a pairing code again | It was revoked, deleted, suspended (its owner lost `operator`) or its token expired. *Monitoring › Displays* says which; pair it again |
-| A display says *This screen may not show this display* | The screen's address is not in the IP allowlist. Behind a proxy, check `listen.trustedProxyHops` |
+| A display says *This display may not be shown from this address.* | The screen's address is not in the IP allowlist. Behind a proxy, check `listen.trustedProxyHops` |
 | A display's *updated … ago* is red | The screen has not reached Olympos for 5 minutes. Check its network; after 24 hours `display.offline` is sent |
 | A display stopped and the list says *Suspended* | Its owner no longer holds `operator` on its clusters. An admin pairs it again |

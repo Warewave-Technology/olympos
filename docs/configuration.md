@@ -522,8 +522,8 @@ hard ceiling, and a value over it stops the server at start. Which Prometheus a 
 |---|---|---|---|---|
 | `metrics.exploreRole` | string | `operator` | no | The role Explore needs on a cluster: `viewer`, `operator` or `admin`. Metrics are treated as not sensitive by owner decision; set `admin` when your labels may carry personal or sensitive data ([security model](security-model.md#metrics-the-prometheus-tunnel-and-display-tokens-v011)). |
 | `metrics.maxRange` | duration | `168h` (7 days) | no | The longest range one query may cover, `1h` to `744h` (31 days). |
-| `metrics.dashboardMaxPoints` | int | `1100` | no | Points per series on a dashboard, 100 to 11,000. A panel's step is raised to stay under it. |
-| `metrics.exploreMaxPoints` | int | `11000` | no | Points per series in Explore, 1 to 11,000. A smaller step is refused with its reason. |
+| `metrics.dashboardMaxPoints` | int | `1100` | no | Points per series on a dashboard, 100 to 11,000. A panel's step is raised to stay under it, and so is Explore's when the person gives none. |
+| `metrics.exploreMaxPoints` | int | `11000` | no | Points per series in Explore, 1 to 11,000, with a step the person gives. A smaller step is refused with its reason, and so is a subquery of more steps. |
 | `metrics.dashboardMaxSeries` | int | `500` | no | Series per answer on a dashboard, 1 to 10,000. More is refused: the panel says so and asks to narrow the variables. |
 | `metrics.exploreMaxSeries` | int | `2000` | no | Series per answer in Explore, 1 to 10,000. |
 | `metrics.maxResponseBytes` | int | `16777216` (16 MiB) | no | The largest answer, 1 MiB to 32 MiB: one cluster's share of the server's 128 MiB decoding budget, so that one answer under it fits whenever the cluster decodes nothing else. Over it, the answer is refused with its reason (422). The agent enforces it too, with 64 KiB to spare so that the server refuses first. |
