@@ -15,8 +15,8 @@ API; the server reads through it with a guard, a cache and limits per cluster an
 dashboards and component dashboards for PostgreSQL, Vault · OpenBao, ClickHouse, NATS, Kyverno, Falco and the
 Olympos agent; **Explore** for free PromQL; the **war room** and **Firing now** across clusters; and **displays**,
 wall screens with a read-only token of their own. The Prometheus tunnel and the display token are new in
-`docs/security-model.md`, so the release goes through an independent security review and v0.11.0-rc.1 is tested in
-the lab before the final tag.
+`docs/security-model.md`, so the release goes through an independent security review and its release candidates
+are tested in the lab against a real Prometheus before the final tag.
 
 ### Added
 - Metrics, milestone M1 ([#287](https://github.com/Warewave-Technology/olympos/issues/287)): the agent finds each
@@ -84,6 +84,12 @@ the lab before the final tag.
   *Settings › Clusters & agents*.
 - Explore is open to `operator` and up by default. Set `metrics.exploreRole: admin` if your metric labels can carry
   personal or sensitive data ([configuration](docs/configuration.md#metrics)).
+- Olympos's limits protect the server and the agent, not Prometheus. Keep Prometheus's own bounds,
+  `--query.max-samples` and a memory limit: a query within every Olympos limit can still be heavy, and a query
+  Olympos gave up on may run on in Prometheus until its own timeout
+  ([limits](docs/metrics.md#limits-that-protect-prometheus-and-the-server)).
+- Explore refuses, before sending it, a selector that names no metric (`{__name__=~".+"}`, `{job="api"}`) and a
+  subquery with more steps than `metrics.exploreMaxPoints`; name the metric in each selector.
 - `display.*` events go to the channels that already get `grant.changed`.
 - *Monitoring* now opens on *Metrics*. Synthetic moved to `/monitoring?tab=synthetic`; links to a scenario still
   open it.
