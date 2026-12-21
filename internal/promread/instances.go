@@ -313,6 +313,10 @@ func (s *Service) Load(ctx context.Context, agents Agents, clusters []uuid.UUID)
 			case !caps.GetPrometheus():
 				problem = ProblemAgentTooOld
 			}
+		} else if problem != "" && online && !caps.GetPrometheus() {
+			// An agent without the Prometheus capability never reports
+			// instances, so none stored says nothing about the cluster.
+			problem = ProblemAgentTooOld
 		}
 		ci.Usable = inst != nil && problem == ""
 		if problem != "" {

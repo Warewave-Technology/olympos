@@ -127,7 +127,25 @@ func TestIngest(t *testing.T) {
 	if all[0].Usable || *all[0].Problem != promread.ProblemAgentTooOld || all[0].AgentSupports {
 		t.Fatalf("an old agent: %+v", all[0])
 	}
+	// An old agent never reports instances: with none stored, the problem is
+	// still the agent, not "no Prometheus found".
+	if err := svc.Ingest(ctx, cluster, &pb.PrometheusInstances{}); err != nil {
+		t.Fatal(err)
+	}
+	all, _ = svc.Load(ctx, fakeAgents{prometheus: false}, nil)
+	if all[0].Usable || all[0].Problem == nil || *all[0].Problem != promread.ProblemAgentTooOld {
+		t.Fatalf("an old agent without instances: %+v", all[0])
+	}
+	all, _ = svc.Load(ctx, offlineAgents{}, nil)
+	if all[0].Problem == nil || *all[0].Problem != promread.ProblemNoInstance {
+		t.Fatalf("an offline agent without instances: %+v", all[0])
+	}
 }
+
+// offlineAgents says no agent is connected.
+type offlineAgents struct{}
+
+func (offlineAgents) Capabilities(uuid.UUID) (*pb.Capabilities, bool) { return nil, false }
 
 // Settings › Clusters & agents: everyone in scope sees which Prometheus a
 // cluster uses; only an admin with scope all chooses, and each choice is in
