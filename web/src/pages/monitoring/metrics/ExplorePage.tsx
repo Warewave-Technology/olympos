@@ -39,10 +39,11 @@ function useHistory(opts: { staleTime?: number; enabled?: boolean } = {}) {
   return useQuery({ queryKey: HISTORY_KEY, queryFn: () => request<ExploreHistory>('/metrics/explore/history'), ...opts });
 }
 
-/** "range up to 7 days, at most 11,000 points per series and 2,000 series, 30 s timeout": metrics.*'s, from the server. */
+/** "range up to 7 days, at most 11,000 points per series and 2,000 series, answers up to 16 MiB, 30 s timeout; 30 queries a minute": metrics.*'s, from the server. */
 export function limitsText(l: ExploreLimits): string {
   const range = l.max_range_seconds % 86400 === 0 ? plural(l.max_range_seconds / 86400, 'day') : `${Math.round(l.max_range_seconds / 3600).toLocaleString('en-US')} h`;
-  return `range up to ${range}, at most ${l.max_points.toLocaleString('en-US')} points per series and ${l.max_series.toLocaleString('en-US')} series, ${l.timeout_seconds} s timeout`;
+  const mib = Math.round(l.max_response_bytes / (1 << 20)).toLocaleString('en-US');
+  return `range up to ${range}, at most ${l.max_points.toLocaleString('en-US')} points per series and ${l.max_series.toLocaleString('en-US')} series, answers up to ${mib} MiB, ${l.timeout_seconds} s timeout; ${l.queries_per_minute.toLocaleString('en-US')} queries a minute`;
 }
 
 function Highlight({ text }: { text: string }) {
@@ -334,7 +335,7 @@ export function ExplorePage() {
         </section>
       )}
       <p className="muted small" style={{ marginTop: 14 }}>
-        {limits ? `Limits per query: ${limitsText(limits)}; larger` : 'Larger'} results are refused with the reason, not cut silently. Read-only: Olympos’s tunnel to Prometheus allows the query, labels, series, alerts and rules APIs only.
+        {limits ? `Limits: ${limitsText(limits)}. ` : ''}Larger results are refused with the reason, not cut silently, and so is a selector that names no metric. Read-only: Olympos’s tunnel to Prometheus allows nine read paths of its API only.
       </p>
     </>
   );

@@ -413,12 +413,15 @@ func (a *API) history(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, map[string]any{"items": items, "limits": a.limits()})
 }
 
-// Limits are Explore's limits per query, as the page's footnote says them.
+// Limits are Explore's limits, as the page's footnote says them: per
+// query, and the queries a person runs a minute.
 type Limits struct {
-	MaxRangeSeconds int64 `json:"max_range_seconds"`
-	MaxPoints       int   `json:"max_points"`
-	MaxSeries       int   `json:"max_series"`
-	TimeoutSeconds  int64 `json:"timeout_seconds"`
+	MaxRangeSeconds  int64 `json:"max_range_seconds"`
+	MaxPoints        int   `json:"max_points"`
+	MaxSeries        int   `json:"max_series"`
+	TimeoutSeconds   int64 `json:"timeout_seconds"`
+	MaxResponseBytes int64 `json:"max_response_bytes"`
+	QueriesPerMinute int   `json:"queries_per_minute"`
 }
 
 func (a *API) limits() Limits {
@@ -426,8 +429,12 @@ func (a *API) limits() Limits {
 	if l == (promread.Limits{}) {
 		l = promread.DefaultLimits()
 	}
+	per := a.PerMinute
+	if per <= 0 {
+		per = 30
+	}
 	return Limits{MaxRangeSeconds: int64(l.MaxRange / time.Second), MaxPoints: l.ExploreMaxPoints, MaxSeries: l.ExploreMaxSeries,
-		TimeoutSeconds: int64(promread.QueryTimeout / time.Second)}
+		TimeoutSeconds: int64(promread.QueryTimeout / time.Second), MaxResponseBytes: l.MaxResponseBytes, QueriesPerMinute: per}
 }
 
 // History reads a person's last HistorySize distinct queries on the given

@@ -2847,6 +2847,8 @@ export interface ExploreLimits {
   max_points: number;
   max_series: number;
   timeout_seconds: number;
+  max_response_bytes: number;
+  queries_per_minute: number;
 }
 export interface ExploreHistory {
   items: { query: string; cluster_id: string; cluster_name: string; at: string }[];
