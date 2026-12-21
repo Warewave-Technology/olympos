@@ -14,7 +14,15 @@ export function MonitoringTabs({ active }: { active: string }) {
   return (
     <nav className="tabs" aria-label="Monitoring sections">
       {MONITORING_TABS.map((t) => (
-        <Link key={t.id} to="/monitoring" search={{ tab: t.id === MONITORING_TABS[0].id ? undefined : t.id }} className={t.id === active ? 'on' : undefined} aria-current={t.id === active ? 'page' : undefined}>
+        <Link
+          key={t.id}
+          to="/monitoring"
+          search={{ tab: t.id === MONITORING_TABS[0].id ? undefined : t.id }}
+          // The first tab's link has no tab: without explicitUndefined, the router took it for active on every tab.
+          activeOptions={{ explicitUndefined: true }}
+          className={t.id === active ? 'on' : undefined}
+          aria-current={t.id === active ? 'page' : undefined}
+        >
           {t.label}
         </Link>
       ))}

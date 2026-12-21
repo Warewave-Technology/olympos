@@ -43,6 +43,23 @@ describe('Monitoring › Metrics', () => {
     expect(screen.getByRole('link', { name: 'New scenario' })).toBeTruthy();
   });
 
+  it('marks only the current tab active', async () => {
+    for (const [tab, name] of [
+      ['', 'Metrics'],
+      ['?tab=synthetic', 'Synthetic'],
+      ['?tab=displays', 'Displays'],
+    ]) {
+      await renderApp(`/monitoring${tab}`);
+      const tabs = await screen.findByRole('navigation', { name: 'Monitoring sections' }, T);
+      const current = within(tabs)
+        .getAllByRole('link')
+        .filter((l) => l.getAttribute('aria-current') === 'page' || l.classList.contains('on') || l.classList.contains('active'))
+        .map((l) => l.textContent);
+      expect(current).toEqual([name]);
+      cleanup();
+    }
+  });
+
   it('shows a dashboard with its version, panels from the recorded cluster and No data with the expected metric', async () => {
     await renderApp(`/monitoring/metrics/k8s-cluster?cluster=${id('prod-aks-weu-01')}`);
     expect(await screen.findByText('built-in · v1', {}, T)).toBeTruthy();
