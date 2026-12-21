@@ -13,10 +13,12 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/Warewave-Technology/olympos/internal/agent"
 	"github.com/Warewave-Technology/olympos/internal/apitest"
@@ -27,6 +29,7 @@ import (
 	pb "github.com/Warewave-Technology/olympos/internal/gen/olympos/v1"
 	"github.com/Warewave-Technology/olympos/internal/promread"
 	"github.com/Warewave-Technology/olympos/internal/server"
+	"github.com/Warewave-Technology/olympos/internal/store"
 )
 
 func quiet() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
@@ -613,5 +616,98 @@ func TestTheCreatorWhoIsNoLongerTheOwner(t *testing.T) {
 	}
 	if code := ada.Do("GET", "/api/v1/metrics/displays/"+id, nil, nil); code != 200 {
 		t.Fatalf("owner: %d", code)
+	}
+}
+
+// One suspension is one display.revoked: a screen reads its panels in
+// parallel, and each request found the owner without operator (v0.11.0-rc.1
+// lab test: 4 events and 4 Slack posts).
+func TestSuspensionIsSentOnce(t *testing.T) {
+	e := newEnv(t)
+	olga := e.e.Principal("olga", "Member", "operator@env=prod")
+	op := e.e.Login(olga)
+	id, s := e.paired(t, op, "env=prod")
+	if _, err := e.e.DB.Exec(context.Background(), `DELETE FROM grants WHERE principal_id = $1`, olga.ID); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if code, _ := s.do("GET", "/display/api/v1/me"); code != 401 {
+				t.Errorf("owner without operator: %d", code)
+			}
+		}()
+	}
+	wg.Wait()
+	if n := e.events(t, "display.revoked"); n != 1 {
+		t.Fatalf("%d display.revoked events", n)
+	}
+	if n := e.count(t, `SELECT count(*) FROM activity_log WHERE action = 'display.revoked' AND object_id = $1`, id); n != 1 {
+		t.Fatalf("%d display.revoked rows", n)
+	}
+	// Two requests that both read the display before either suspended it.
+	id2, _ := e.paired(t, e.e.Login(e.e.Principal("otto", "Member", "operator@env=prod")), "env=prod")
+	ctx := context.Background()
+	d, err := displays.Get(ctx, e.e.DB, uuid.MustParse(id2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := store.Tx(ctx, e.e.DB, func(tx pgx.Tx) error {
+			return displays.Revoke(ctx, tx, d, nil, "Olympos", "owner_access")
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := e.events(t, "display.revoked"); n != 2 {
+		t.Fatalf("%d display.revoked events after two suspensions of one more display", n)
+	}
+}
+
+// Every code a screen's address asked for counts for an hour, those of
+// displays later revoked, paired again or deleted too (v0.11.0-rc.1 lab
+// test: 8 codes from one address in 7 minutes).
+func TestEveryCodeCountsForAnHour(t *testing.T) {
+	e := newEnv(t)
+	op := e.e.Login(e.e.Principal("olga", "Member", "operator@env=prod"))
+	asked := 0
+	pairFrom := func(id string, s *screen) {
+		t.Helper()
+		code, got := s.do("POST", "/display/api/v1/pair")
+		if code != 201 {
+			t.Fatalf("code %d: %d", asked+1, code)
+		}
+		asked++
+		if code := op.Do("POST", "/api/v1/metrics/displays/"+id+"/pair", map[string]any{"code": got["code"]}, nil); code != 200 {
+			t.Fatalf("enter code: %d", code)
+		}
+		if code, got := s.do("GET", "/display/api/v1/pair"); code != 200 || got["state"] != "paired" {
+			t.Fatalf("poll: %d %v", code, got)
+		}
+	}
+	var d struct {
+		ID string `json:"id"`
+	}
+	op.Do("POST", "/api/v1/metrics/displays", e.body(e.prod, "env=prod"), &d)
+	const addr = "10.7.7.7"
+	pairFrom(d.ID, e.screen(t, addr))
+	pairFrom(d.ID, e.screen(t, addr)) // paired again
+	if code := op.Do("POST", "/api/v1/metrics/displays/"+d.ID+"/revoke", nil, nil); code != 200 {
+		t.Fatalf("revoke: %d", code)
+	}
+	pairFrom(d.ID, e.screen(t, addr))
+	if code := op.Do("DELETE", "/api/v1/metrics/displays/"+d.ID, nil, nil); code != 204 {
+		t.Fatalf("delete: %d", code)
+	}
+	for asked < displays.CodesPerAddressHour {
+		if code, _ := e.screen(t, addr).do("POST", "/display/api/v1/pair"); code != 201 {
+			t.Fatalf("code %d: %d", asked+1, code)
+		}
+		asked++
+	}
+	if code, _ := e.screen(t, addr).do("POST", "/display/api/v1/pair"); code != 429 {
+		t.Fatalf("code %d from one address: %d", asked+1, code)
 	}
 }

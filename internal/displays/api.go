@@ -318,6 +318,10 @@ func (a *API) remove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err := store.Tx(r.Context(), a.DB, func(tx pgx.Tx) error {
+		// Its pairing rows outlive it, for the codes-per-address limit.
+		if err := DetachPairings(r.Context(), tx, d.ID, uuid.Nil); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(r.Context(), `DELETE FROM displays WHERE id = $1`, d.ID); err != nil {
 			return err
 		}
@@ -426,7 +430,7 @@ func (a *API) pair(w http.ResponseWriter, r *http.Request) {
 		}
 		// The token of a screen paired before ends now; another pairing
 		// of the display that waits is dropped.
-		if _, err := tx.Exec(r.Context(), `DELETE FROM display_pairings WHERE display_id = $1 AND id <> $2`, d.ID, pid); err != nil {
+		if err := DetachPairings(r.Context(), tx, d.ID, pid); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(r.Context(), `UPDATE displays SET token_hash = NULL, token_expires_at = NULL, paired_at = now(), paired_by = $2,
