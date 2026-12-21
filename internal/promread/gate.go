@@ -23,6 +23,9 @@ const (
 	// SlotWait is how long a query waits for a slot before 503.
 	SlotWait = 2 * time.Second
 	// Timeouts within TimeoutWindow stop a cluster's queries for FailFast.
+	// Explore's timeouts are counted per person and stop only that
+	// person's Explore queries on the cluster: a free query that times out
+	// says that it is heavy, not that Prometheus is down.
 	Timeouts      = 3
 	TimeoutWindow = time.Minute
 	FailFast      = 30 * time.Second
@@ -92,6 +95,8 @@ type gate struct {
 	principal map[string]chan struct{}
 	timeouts  []time.Time
 	openUntil time.Time
+	// explore is each Explore user's own count, apart from the cluster's.
+	explore map[string]*failCount
 
 	budget budget
 
@@ -101,7 +106,7 @@ type gate struct {
 
 func newGate() *gate {
 	return &gate{slots: make(chan struct{}, PerCluster), principal: map[string]chan struct{}{},
-		budget: budget{max: DecodeBudget / 4}}
+		explore: map[string]*failCount{}, budget: budget{max: DecodeBudget / 4}}
 }
 
 func (g *gate) principalSlots(p string) chan struct{} {
@@ -141,33 +146,63 @@ func (g *gate) acquire(ctx context.Context, principal string, wait time.Duration
 	return func() { <-g.slots; <-ps }, nil
 }
 
-// failing reports whether the cluster's queries fail fast now, and for how
-// much longer.
-func (g *gate) failing(now time.Time) (time.Duration, bool) {
+// failCount is a count of timeouts and the fail-fast it opens.
+type failCount struct {
+	timeouts  []time.Time
+	openUntil time.Time
+}
+
+// add records a timeout; the third within TimeoutWindow opens FailFast.
+func (f *failCount) add(now time.Time) {
+	keep := f.timeouts[:0]
+	for _, t := range f.timeouts {
+		if now.Sub(t) < TimeoutWindow {
+			keep = append(keep, t)
+		}
+	}
+	f.timeouts = append(keep, now)
+	if len(f.timeouts) >= Timeouts {
+		f.openUntil = now.Add(FailFast)
+		f.timeouts = nil
+	}
+}
+
+// failing reports whether q fails fast now, and for how much longer: the
+// cluster's queries after its timeouts, or, for Explore, the person's own.
+func (g *gate) failing(now time.Time, q Query) (time.Duration, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if now.Before(g.openUntil) {
 		return g.openUntil.Sub(now), true
 	}
+	if f := g.explore[q.Principal]; q.Explore && f != nil && now.Before(f.openUntil) {
+		return f.openUntil.Sub(now), true
+	}
 	return 0, false
 }
 
-// timedOut records a timeout; the third within TimeoutWindow stops the
-// cluster's queries for FailFast.
-func (g *gate) timedOut(now time.Time) {
+// timedOut records q's timeout: Explore's in the person's own count, every
+// other query's in the cluster's.
+func (g *gate) timedOut(now time.Time, q Query) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	keep := g.timeouts[:0]
-	for _, t := range g.timeouts {
-		if now.Sub(t) < TimeoutWindow {
-			keep = append(keep, t)
+	if q.Explore {
+		for p, f := range g.explore { // forget people whose count and fail-fast are over
+			if !now.Before(f.openUntil) && (len(f.timeouts) == 0 || now.Sub(f.timeouts[len(f.timeouts)-1]) >= TimeoutWindow) {
+				delete(g.explore, p)
+			}
 		}
+		f := g.explore[q.Principal]
+		if f == nil {
+			f = &failCount{}
+			g.explore[q.Principal] = f
+		}
+		f.add(now)
+		return
 	}
-	g.timeouts = append(keep, now)
-	if len(g.timeouts) >= Timeouts {
-		g.openUntil = now.Add(FailFast)
-		g.timeouts = nil
-	}
+	c := failCount{timeouts: g.timeouts, openUntil: g.openUntil}
+	c.add(now)
+	g.timeouts, g.openUntil = c.timeouts, c.openUntil
 }
 
 // tunnelConn is a cluster's HTTP/2 connection over its Prometheus tunnel.

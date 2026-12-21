@@ -1779,8 +1779,11 @@ server decodes. `internal/promread` bounds both.
   a quarter. There is no PromQL parser: Prometheus's own `timeout` (30 s) and `--query.max-samples` bound
   what a query costs the cluster's Prometheus, and the per-cluster limits bound how many run.
 - **Isolation:** each cluster has its own tunnel, 8 queries in flight, at most 4 of them one principal's;
-  a query waits at most 2 s for a slot, then gets 503. Three timeouts in a minute stop that cluster's
-  queries for 30 s. Nothing of one cluster waits behind another's: the lesson of the Queues reviews (#285).
+  a query waits at most 2 s for a slot, then gets 503. Three timeouts in a minute of the fixed queries
+  (dashboards, the war room, displays) stop that cluster's queries for 30 s. Explore's timeouts are counted
+  per person and stop only that person's Explore queries on the cluster for 30 s: a free query that times
+  out says it is heavy, not that Prometheus is down, so one person cannot close a cluster for others.
+  Nothing of one cluster waits behind another's: the lesson of the Queues reviews (#285).
 - **The cache** keys on the cluster, the instance, the endpoint, the query, the rounded range and the step,
   and is consulted **after** the scope and role checks, so an answer cached for one person reaches another
   only when that person could have asked for it. It holds at most 64 MiB for 15 s.
@@ -1850,7 +1853,9 @@ and it can do only what those routes do.
   creates the only `Prometheus` object before the real one is installed, Olympos pins theirs. *Settings ›
   Clusters & agents* shows the instance in use and the activity log the pin; an admin chooses another.
 - **A heavy query costs the cluster's Prometheus** up to its `timeout` and `--query.max-samples`; 8 can run
-  per cluster at once. Explore's role and rate and the activity log are the controls.
+  per cluster at once, 4 of them one person's. Explore's role and rate and the activity log are the controls.
+  An Explore user's timeouts stop only their own Explore queries; but heavy queries that slow Prometheus
+  down can make the fixed queries time out too, and those do stop the cluster for 30 s.
 - **Metrics are not sensitive by owner decision.** An install whose labels hold personal data restricts
   Explore to admins; dashboards still show their aggregates to viewers in scope.
 

@@ -207,7 +207,7 @@ func (r *Reader) do(ctx context.Context, q Query) (*Answer, error) {
 // fetch reads one planned query through the cluster's gate and tunnel.
 func (r *Reader) fetch(ctx context.Context, q Query, inst Instance, maxSeries int) (*Result, error) {
 	g := r.gate(q.Cluster)
-	if left, ok := g.failing(r.Now()); ok {
+	if left, ok := g.failing(r.Now(), q); ok {
 		return nil, &Unavailable{Reason: ReasonNotAnswering, RetryAfter: left}
 	}
 	release, err := g.acquire(ctx, q.Principal, r.SlotWait)
@@ -246,7 +246,7 @@ func (r *Reader) fetch(ctx context.Context, q Query, inst Instance, maxSeries in
 	if err != nil {
 		g.dropIfBroken(cc)
 		if ctx.Err() != nil {
-			g.timedOut(r.Now())
+			g.timedOut(r.Now(), q)
 			return nil, ErrTimeout
 		}
 		return nil, &Unavailable{Reason: ReasonTunnel, RetryAfter: 5 * time.Second}
@@ -261,7 +261,7 @@ func (r *Reader) fetch(ctx context.Context, q Query, inst Instance, maxSeries in
 		return nil, &Unavailable{Reason: ReasonRefused}
 	case "failed":
 		if resp.StatusCode == http.StatusGatewayTimeout {
-			g.timedOut(r.Now())
+			g.timedOut(r.Now(), q)
 			return nil, ErrTimeout
 		}
 		return nil, &Unavailable{Reason: ReasonUnreachable, RetryAfter: 5 * time.Second}
@@ -285,11 +285,11 @@ func (r *Reader) fetch(ctx context.Context, q Query, inst Instance, maxSeries in
 	case errors.Is(err, errBudget):
 		return nil, &Unavailable{Reason: ReasonBusy, RetryAfter: 2 * time.Second}
 	case errors.Is(err, ErrTimeout):
-		g.timedOut(r.Now())
+		g.timedOut(r.Now(), q)
 		return nil, err
 	case err != nil && ctx.Err() != nil:
 		g.dropIfBroken(cc)
-		g.timedOut(r.Now())
+		g.timedOut(r.Now(), q)
 		return nil, ErrTimeout
 	case err != nil && !isRefusal(err):
 		var pe *PromError
