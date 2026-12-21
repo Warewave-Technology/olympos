@@ -295,9 +295,7 @@ func TestCapsRefuseNeverCut(t *testing.T) {
 	r.Limits.ExploreMaxSeries = 100000
 	_, err = r.Do(context.Background(), q)
 	if ref, ok := AsRefusal(err); !ok || ref.Limit != LimitBytes {
-		if u, ok := AsUnavailable(err); !ok || u.Reason != ReasonTunnel {
-			t.Fatalf("an answer over 1 MiB: %v", err)
-		}
+		t.Fatalf("an answer over 1 MiB: %v", err)
 	}
 }
 

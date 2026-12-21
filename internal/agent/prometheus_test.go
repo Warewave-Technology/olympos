@@ -409,7 +409,7 @@ func TestPrometheusTunnelAnswerOverTheCap(t *testing.T) {
 	for _, c := range []struct {
 		p    *recordingProm
 		want string
-	}{{chunked, "reset"}, {sized, "502"}, {exact, "ok"}} {
+	}{{chunked, "reset"}, {sized, "413"}, {exact, "ok"}} {
 		cl := promTunnel(t, PrometheusHandler(func() (PromTarget, error) { return PromTarget{Addr: c.p.addr()}, nil }, testClient(), max))
 		resp, err := cl.Get("http://tunnel/api/v1/query?query=up")
 		if err != nil {
@@ -422,8 +422,9 @@ func TestPrometheusTunnelAnswerOverTheCap(t *testing.T) {
 			if rerr == nil {
 				t.Fatalf("an answer over the cap was read whole (%d bytes)", len(b))
 			}
-		case "502":
-			if resp.StatusCode != http.StatusBadGateway || resp.Header.Get(PrometheusHeader) != "failed" {
+		case "413":
+			// A refusal of the agent's own, which the server maps to its bytes refusal (422).
+			if resp.StatusCode != http.StatusRequestEntityTooLarge || resp.Header.Get(PrometheusHeader) != "refused" {
 				t.Fatalf("sized answer over the cap: %d", resp.StatusCode)
 			}
 		case "ok":

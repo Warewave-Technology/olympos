@@ -1699,10 +1699,14 @@ fixed queries select, which is aggregates by namespace, workload, pod, node and 
   the checked values**, never copied. The agent keeps at most 2 Prometheus tunnels open; the gateway
   reserves them apart from the queue monitor's 2 (each kind has its own count, never the other's slots),
   both within the agent's limit of 16 concurrent tunnels.
-- **Size and time:** `timeout` is at most **30 s**, each request has **35 s** (3 s to connect). An answer past
-  `max_response_bytes` (16 MiB by default, never more than **64 MiB** whatever the server asks) is never passed on as
-  a whole: when Prometheus gives its length, the agent answers 502 itself; otherwise it **resets the stream** at the
-  first byte past the cap, and the server treats it as a failure and shows nothing of it.
+- **Size and time:** `timeout` is at most **30 s**, each request has **35 s** (3 s to connect). The server asks
+  for `max_response_bytes` = its own cap (`metrics.maxResponseBytes`) plus **64 KiB**, so that its decoder meets
+  the cap first and refuses the answer with its reason (422 `bytes`). The agent never passes on more than it was
+  asked for, and never more than **64 MiB** whatever the server asks: when Prometheus gives a length over it, the
+  agent answers 413 marked `refused`, which the server reports as the same bytes refusal; otherwise it **resets
+  the stream** at the first byte past it, and the server shows nothing of it. A refused, reset or undecodable
+  answer ends that query's stream only: the server drops the cluster's HTTP/2 connection only when the
+  connection itself has failed, so the other queries in flight on the cluster go on.
   The answer's status and body go back as data with `Content-Type: application/json` and no other header of
   Prometheus's. An answer the agent makes itself, a refusal (403) or a failure (502, 504), carries
   `X-Olympos-Prometheus: refused` or `failed`, so it is never mistaken for Prometheus's.

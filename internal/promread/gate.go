@@ -29,6 +29,10 @@ const (
 	// DecodeBudget is what answers being decoded may hold server-wide; one
 	// cluster at most a quarter of it.
 	DecodeBudget = 128 << 20
+	// AgentSlack is how much more than metrics.maxResponseBytes the agent
+	// lets through, so that the server's decoder refuses an answer over the
+	// cap with its reason before the agent resets the stream.
+	AgentSlack = 64 << 10
 )
 
 // Unavailable: a cluster cannot be read now (503; with Retry-After when it
@@ -212,6 +216,15 @@ func (g *gate) client(ctx context.Context, instance string, dial DialFunc) (*htt
 	}
 	g.conn = &tunnelConn{cc: cc, raw: raw, instance: instance}
 	return cc, nil
+}
+
+// dropIfBroken drops cc after a failure only when the connection itself
+// failed: a single stream's failure (reset by the agent, an answer that
+// does not decode, a refusal) leaves the other queries on it running.
+func (g *gate) dropIfBroken(cc *http2.ClientConn) {
+	if !cc.CanTakeNewRequest() {
+		g.drop(cc)
+	}
 }
 
 // drop closes the connection cc after a failure, so that the next query
