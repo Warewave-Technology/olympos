@@ -246,6 +246,8 @@ func UnavailableText(reason string) string {
 	switch reason {
 	case ProblemNoInstance:
 		return "No Prometheus was found in this cluster."
+	case ProblemNoneChosen:
+		return "An admin turned Metrics off for this cluster: Prometheus None in Settings › Clusters & agents."
 	case ProblemSeveral:
 		return "This cluster has several Prometheus Operator instances: an admin chooses one in Settings › Clusters & agents."
 	case ProblemAnnotationOnly:

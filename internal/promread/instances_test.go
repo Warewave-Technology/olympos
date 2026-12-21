@@ -208,6 +208,17 @@ func TestChooseInstanceAPI(t *testing.T) {
 	if code := admin.Do("PUT", path, map[string]any{"instance_id": nil}, &got); code != 200 || got.InUse != nil || got.Choice != promread.ChoiceNone {
 		t.Fatalf("none: %d %+v", code, got)
 	}
+	// The panels, Metrics home and the war room say why: an admin turned
+	// Metrics off, not that no Prometheus was found (v0.11.0-rc.1 lab test).
+	if got.Problem == nil || *got.Problem != promread.ProblemNoneChosen {
+		t.Fatalf("none: problem %v", got.Problem)
+	}
+	if _, problem, err := svc.Using(ctx, fakeAgents{prometheus: true}, cluster); err == nil || problem != promread.ProblemNoneChosen {
+		t.Fatalf("using with none chosen: %s %v", problem, err)
+	}
+	if txt := promread.UnavailableText(promread.ProblemNoneChosen); txt != "An admin turned Metrics off for this cluster: Prometheus None in Settings › Clusters & agents." {
+		t.Fatalf("text: %q", txt)
+	}
 	// Back to automatic with two operator instances: nothing is pinned, an
 	// admin chooses (labels such as kube-prometheus-stack's never decide).
 	if code := admin.Do("PUT", path, map[string]any{"automatic": true}, &got); code != 200 || got.InUse != nil ||

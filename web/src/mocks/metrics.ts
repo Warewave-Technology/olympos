@@ -40,7 +40,9 @@ export const promInstances: Record<string, MetricsInstance[]> = {
 };
 
 /** An admin's choice per cluster ID: an instance ID, or null for none. */
-const choices = new Map<string, string | null>();
+/** Admins' choices per cluster ID: an instance, or null for None (tests may set them). */
+export const metricsChoices = new Map<string, string | null>();
+const choices = metricsChoices;
 const chosenBy = new Map<string, string>();
 /**
  * The pinned automatic choice per cluster name: the first operator instance Olympos found, kept until an admin chooses.
@@ -91,7 +93,7 @@ function view(clusterId: string): MetricsClusterInstances | null {
     choice,
     chosen_by: choice === 'automatic' ? null : (chosenBy.get(c.id) ?? null),
     usable: !!use && problem === null,
-    problem: choice === 'none' ? null : problem,
+    problem: choice === 'none' ? 'none_chosen' : problem,
     others,
     dropped: c.name === 'onprem-ist-lab' ? 4 : 0,
   };
@@ -178,6 +180,13 @@ export function fanPanel(dash: string, panel: string, from: string | null): Metr
 const exploreHistory: { query: string; cluster_id: string; cluster_name: string; at: string }[] = [];
 const dedupe = <T extends { query: string; cluster_id: string }>(xs: T[]) => xs.filter((x, i) => xs.findIndex((y) => y.query === x.query && y.cluster_id === x.cluster_id) === i);
 
+/** The server's sentence for a cluster that cannot be read (promread.UnavailableText), for the problems the mock makes. */
+function unavailableText(p: MetricsClusterInstances['problem']): string {
+  if (p === 'none_chosen') return 'An admin turned Metrics off for this cluster: Prometheus None in Settings › Clusters & agents.';
+  if (p === 'agent_offline') return 'This cluster’s agent is offline.';
+  return 'No Prometheus was found in this cluster.';
+}
+
 /** Panels of events ("<dashboard>/<panel>") whose query selects nothing while their metric exists (tests). */
 export const quietPanels: string[] = [];
 
@@ -216,7 +225,7 @@ export function panelAnswer(id: string, panel: string, cluster: string, from: st
   const c = view(cluster);
   const data = FIX.panels[id]?.[panel];
   if (!c) return { status: 404, body: { error: 'not found' } };
-  if (!c.usable) return { status: 503, body: { error: 'No Prometheus was found in this cluster.', unavailable: { reason: c.problem ?? 'no_instance' } } };
+  if (!c.usable) return { status: 503, body: { error: unavailableText(c.problem), unavailable: { reason: c.problem ?? 'no_instance' } } };
   if (!data) return { status: 404, body: { error: 'not found' } };
   const def = FIX.dashboards.find((d) => d.id === id)?.panels.find((x) => x.id === panel);
   if (quietPanels.includes(`${id}/${panel}`) && def?.none) return { status: 200, body: { ...data, status: 'none', none: def.none, series: [], rows: [], expects: undefined, hint: undefined } };
@@ -284,6 +293,7 @@ export const metricsRoutes: [string, string, Handler][] = [
             targets: v.usable ? 16 + (first ? 0 : 38) : null,
             alerts_firing: v.usable ? (first ? alerts.length : 0) : null,
             health: !v.usable ? (v.problem === 'agent_offline' ? 'agent_offline' : 'no_prometheus') : first ? 'targets_down' : 'ok',
+            reason: v.usable ? undefined : unavailableText(v.problem),
           };
         }),
       };
@@ -299,7 +309,7 @@ export const metricsRoutes: [string, string, Handler][] = [
       const body = (req.body ?? {}) as { cluster?: string; query?: string; from?: string; step_seconds?: number; instant?: boolean };
       const c = view(body.cluster ?? '');
       if (!c) return { status: 404, body: { error: 'not found' } };
-      if (!c.usable) return { status: 503, body: { error: 'No Prometheus was found in this cluster.', unavailable: { reason: 'no_instance' } } };
+      if (!c.usable) return { status: 503, body: { error: unavailableText(c.problem), unavailable: { reason: c.problem ?? 'no_instance' } } };
       const q = (body.query ?? '').trim();
       if (!q) return { status: 400, body: { error: 'no query' } };
       if ((body.from ?? '').endsWith('-8d')) return { status: 422, body: { error: 'Refused: a range of 8 days, more than 7 days', refused: { limit: 'range', max: 604800, got: 691200 } } };

@@ -7,7 +7,7 @@ import { panelJSON } from '../ui/metrics/Panel';
 import { formatValue } from '../ui/metrics/units';
 import { renderApp } from './renderApp';
 import '../mocks/handlers';
-import { emptyVariables, quietPanels } from '../mocks/metrics';
+import { emptyVariables, metricsChoices, quietPanels } from '../mocks/metrics';
 
 const T = { timeout: 4000 };
 const id = (name: string) => db.clusters.find((c) => c.name === name)!.id;
@@ -121,6 +121,18 @@ describe('Monitoring › Metrics', () => {
     await renderApp(`/monitoring/metrics/k8s-cluster?cluster=${id('eks-use1-ml')}`);
     const nodes = await screen.findByRole('region', { name: 'Nodes' }, T);
     expect(await within(nodes).findByText(/No Prometheus was found/, {}, T)).toBeTruthy();
+  });
+
+  it('says an admin turned Metrics off for a cluster whose Prometheus is None', async () => {
+    metricsChoices.set(id('prod-aks-weu-01'), null);
+    try {
+      await renderApp(`/monitoring/metrics/k8s-cluster?cluster=${id('prod-aks-weu-01')}`);
+      const nodes = await screen.findByRole('region', { name: 'Nodes' }, T);
+      expect(await within(nodes).findByText(/An admin turned Metrics off for this cluster/, {}, T)).toBeTruthy();
+      expect(within(nodes).queryByText(/No Prometheus was found/)).toBeNull();
+    } finally {
+      metricsChoices.delete(id('prod-aks-weu-01'));
+    }
   });
 
   it('formats values by unit and exports a panel in the schema', () => {

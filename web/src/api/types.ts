@@ -2755,7 +2755,9 @@ export type MetricsProblem =
   | 'tls'
   | 'no_ready_endpoint'
   | 'agent_too_old'
-  | 'agent_offline';
+  | 'agent_offline'
+  /** an admin chose None: Metrics off for the cluster */
+  | 'none_chosen';
 
 /** Settings › Clusters & agents: a cluster's Prometheus instances and the one in use. */
 export interface MetricsClusterInstances {

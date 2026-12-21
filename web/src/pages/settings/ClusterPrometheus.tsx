@@ -26,6 +26,8 @@ export function problemText(p: MetricsProblem): string {
       return 'This cluster’s agent is too old for Metrics: upgrade the agent.';
     case 'agent_offline':
       return 'This cluster’s agent is offline.';
+    case 'none_chosen':
+      return 'Metrics read nothing from this cluster: an admin chose None.';
   }
 }
 
