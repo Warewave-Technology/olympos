@@ -296,6 +296,24 @@ if printf 'internal/queuesx/a.go\ninternal/store/migrations/00051_x.sql\ninterna
   echo "FAIL: --files matched a file next to the Queues files" >&2
   fail=1
 fi
+# Metrics (v0.11): Explore, the dashboards' scope checks, Firing now, the
+# /api/v1 refusal of displays, the wiring of the limits and the migrations
+# (security review v0.11, finding 11).
+metrics='internal/explore/api.go
+internal/dashboards/api.go
+internal/dashboards/panels.go
+internal/firing/firing.go
+internal/server/server.go
+internal/app/modules_metrics.go
+internal/store/migrations/00060_metrics_instances.sql
+internal/store/migrations/00061_metrics_dashboard_data.sql
+internal/store/migrations/00062_explore_history.sql
+internal/store/migrations/00064_metrics_pinned_choice.sql
+internal/store/migrations/00065_prometheus_dropped.sql'
+if ! out=$(printf '%s\ninternal/dashboards/render.go\n' "$metrics" | "$script" --files) || [ "$out" != "$metrics" ]; then
+  echo "FAIL: --files with the Metrics files: exit $?, output \"$out\"" >&2
+  fail=1
+fi
 if printf 'web/src/x.ts\ndocs/install.md\n' | "$script" --files >/dev/null; then
   echo "FAIL: --files without a security-model file matched" >&2
   fail=1
