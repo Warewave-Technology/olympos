@@ -88,9 +88,11 @@ func (a *API) operator(w http.ResponseWriter, r *http.Request) (*authz.Subject, 
 	return sub, true
 }
 
-// mayManage: the owner (who also created or last paired it), or an admin.
+// mayManage: the owner (its creator, or whoever paired it last), or an
+// admin. A creator who is no longer the owner does not (docs/security-model.md
+// › Displays: "revoked at once by its operator or any admin").
 func mayManage(sub *authz.Subject, d *Display) bool {
-	return sub.CanGlobal(authz.PermAdmin) || sub.Principal.ID == d.OwnerID || sub.Principal.ID == d.CreatedBy
+	return sub.CanGlobal(authz.PermAdmin) || sub.Principal.ID == d.OwnerID
 }
 
 func names(ctx context.Context, q store.Querier, ids []uuid.UUID) (map[uuid.UUID]string, error) {
@@ -154,7 +156,7 @@ func (a *API) list(w http.ResponseWriter, r *http.Request) {
 	q := `SELECT ` + columns + ` FROM displays`
 	args := []any{}
 	if !sub.CanGlobal(authz.PermAdmin) {
-		q += ` WHERE owner_id = $1 OR created_by = $1`
+		q += ` WHERE owner_id = $1`
 		args = append(args, sub.Principal.ID)
 	}
 	rows, err := a.DB.Query(r.Context(), q+` ORDER BY name, id`, args...)
