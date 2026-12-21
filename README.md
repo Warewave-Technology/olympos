@@ -29,6 +29,8 @@ stolen agent token could read values ([trade-offs](docs/security-review-v0.1.md#
 > instance with Azure Key Vault.
 > v0.10.0 went through an independent security review and two release candidates tested against a real Azure
 > subscription ([security review v0.10](docs/security-review-v0.10.md)).
+> v0.11.0-rc.1, Metrics (ready dashboards on each cluster's own Prometheus, read-only, with Explore, a war room
+> and wall displays), is in testing.
 > Changes are in [CHANGELOG.md](CHANGELOG.md), what comes next under [Roadmap](#roadmap).
 
 ## Is it for you?

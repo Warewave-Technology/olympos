@@ -544,6 +544,39 @@ named `nats` and declares a port named `monitor` or numbered 8222, but carries n
 
   The agent itself needs no change: its RBAC already reads pods, Deployments and StatefulSets.
 
+### Prometheus for Metrics
+
+[Metrics](metrics.md) (v0.11, SPEC §23) reads each cluster's own Prometheus through the agent, read-only. The agent
+finds the Prometheus Operator's `Prometheus` objects (kube-prometheus-stack makes one), or a Service annotated
+`olympos.io/prometheus: "true"` for a Prometheus installed without the operator. The v0.11 agent chart adds one rule
+to the agent's ClusterRole for it: `list` and `watch` on `prometheuses.monitoring.coreos.com`. An agent older than
+v0.11 does not look for Prometheus.
+
+- **No authentication.** The agent reads Prometheus over plain HTTP from inside the cluster, with no token and no
+  client certificate, and only on nine read paths of its API. A Prometheus that serves only HTTPS or needs
+  authentication is not supported in v0.11.
+- **NetworkPolicy.** If a NetworkPolicy already restricts ingress to the Prometheus pods, add one that lets the
+  agent reach their web port (9090 in kube-prometheus-stack). Do not add it where no policy selects those pods yet:
+  on its own it would let only the agent in, and cut off Grafana and everything else that reads Prometheus.
+
+  ```yaml
+  apiVersion: networking.k8s.io/v1
+  kind: NetworkPolicy
+  metadata: {name: prometheus-from-olympos, namespace: monitoring}
+  spec:
+    podSelector: {matchLabels: {app.kubernetes.io/name: prometheus}}
+    policyTypes: [Ingress]
+    ingress:
+      - from:
+          - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: olympos-system}}
+            podSelector: {matchLabels: {app.kubernetes.io/name: olympos-agent}}
+        ports:
+          - {protocol: TCP, port: 9090}
+  ```
+
+When a cluster has several Prometheus instances, or one found only through the annotation, an admin chooses which
+one Metrics reads in *Settings › Clusters & agents* ([Metrics](metrics.md#choose-another-prometheus-or-none)).
+
 ### Install with Argo CD or Flux
 
 Argo CD, and any pipeline that renders the charts with `helm template` (a Flux `Kustomization` of rendered

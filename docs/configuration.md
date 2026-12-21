@@ -512,7 +512,7 @@ database should take from one workload.
 
 ### `metrics`
 
-[Metrics](design/metrics-prometheus.md) (v0.11, SPEC §23): the limits of every read of a cluster's own
+[Metrics](metrics.md) (v0.11, SPEC §23, [design](design/metrics-prometheus.md)): the limits of every read of a cluster's own
 Prometheus. Olympos stores no metric; each query goes through the cluster's agent when a page asks for it, and
 is refused with its reason, never cut, when it goes over a limit. Unset or zero uses the default; each key has a
 hard ceiling, and a value over it stops the server at start. Which Prometheus a cluster uses is chosen in

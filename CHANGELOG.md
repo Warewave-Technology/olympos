@@ -6,6 +6,18 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.11.0] - unreleased
+
+Metrics ([#287](https://github.com/Warewave-Technology/olympos/issues/287), [design](docs/design/metrics-prometheus.md),
+[guide](docs/metrics.md)): ready dashboards on each cluster's own Prometheus, read-only, next to everything else
+Olympos shows about the cluster. The agent finds the cluster's Prometheus and serves a filtered tunnel to its read
+API; the server reads through it with a guard, a cache and limits per cluster and per person. Eight Kubernetes
+dashboards and component dashboards for PostgreSQL, Vault · OpenBao, ClickHouse, NATS, Kyverno, Falco and the
+Olympos agent; **Explore** for free PromQL; the **war room** and **Firing now** across clusters; and **displays**,
+wall screens with a read-only token of their own. The Prometheus tunnel and the display token are new in
+`docs/security-model.md`, so the release goes through an independent security review and v0.11.0-rc.1 is tested in
+the lab before the final tag.
+
 ### Added
 - Metrics, milestone M1 ([#287](https://github.com/Warewave-Technology/olympos/issues/287)): the agent finds each
   cluster's Prometheus (the `monitoring.coreos.com` `Prometheus` objects, or a Service annotated
@@ -59,6 +71,22 @@ All notable changes to this project are documented here. The format follows
   other's slots.
 - *Monitoring* opens on *Metrics*; Synthetic moved to `/monitoring?tab=synthetic` (links to a scenario still open
   it).
+
+### Upgrade notes
+- Migrations 00060 to 00065 add the Metrics tables (the Prometheus found per cluster, the per-cluster choice, the
+  dashboards' data, displays and their pairings) and an index on the activity log for Explore's history. On a large
+  activity log the index makes the upgrade take longer.
+- Upgrade the agent's chart to v0.11 on each cluster where you want Metrics: the agent's ClusterRole gains `list` and
+  `watch` on `prometheuses.monitoring.coreos.com`. A v0.10 agent keeps working with this server; its cluster shows
+  *update the agent* on the Metrics pages.
+- Metrics needs no new outbound connection: the server reads each Prometheus through the agent's existing
+  connection. A cluster without a Prometheus the agent can find shows none; an admin can choose one, or none, in
+  *Settings › Clusters & agents*.
+- Explore is open to `operator` and up by default. Set `metrics.exploreRole: admin` if your metric labels can carry
+  personal or sensitive data ([configuration](docs/configuration.md#metrics)).
+- `display.*` events go to the channels that already get `grant.changed`.
+- *Monitoring* now opens on *Metrics*. Synthetic moved to `/monitoring?tab=synthetic`; links to a scenario still
+  open it.
 
 ## [0.10.0] - 2026-12-20
 
