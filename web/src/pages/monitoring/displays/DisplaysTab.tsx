@@ -7,20 +7,19 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, request } from '../../../api/client';
 import type { ItemList, MetricsDashboardSummary, MetricsDisplay, MetricsDisplayInput, MetricsPlaylistItem } from '../../../api/types';
 import { useCan } from '../../../auth/me';
-import { age, daysUntil, plural, shortDate } from '../../../lib/format';
+import { age, shortDate } from '../../../lib/format';
 import { monitoringRoute } from '../../../router';
 import type { RefreshKeys } from '../../../ui/RefreshControl';
 import { Badge, EmptyState, ErrorState, Field, FormError, Modal, aria, fieldError, useNow, useToast } from '../../../ui/kit';
 import { Select } from '../../../ui/Select';
 import { useMetricsClusters } from '../metrics/DashboardPage';
+import { expiresIn } from '../../display/expiry';
 
 /** What Refresh re-reads on Monitoring › Displays. */
 export const DISPLAYS_REFRESH_KEYS = [['metrics', 'displays']] as const satisfies RefreshKeys;
 
 const ROTATIONS = [15, 30, 60, 120, 300];
 const RANGES: NonNullable<MetricsPlaylistItem['range']>[] = ['1h', '3h', '6h', '12h', '24h', '7d'];
-/** From this many days before expiry, the list says when a display expires. */
-const EXPIRY_NOTICE_DAYS = 14;
 
 /** The Displays tab's header action: New display, for operators. */
 export function DisplaysActions() {
@@ -48,9 +47,8 @@ function playlistText(d: MetricsDisplay, titles: Map<string, string>): string {
 }
 
 function StatusBadge({ d, now }: { d: MetricsDisplay; now: number }) {
-  const days = daysUntil(d.token_expires_at, now);
-  const expiring = days !== null && days <= EXPIRY_NOTICE_DAYS && (d.status === 'online' || d.status === 'offline');
-  const expiry = expiring ? <span className="muted small"> · expires in {plural(Math.max(days, 0), 'day')}</span> : null;
+  const expires = d.status === 'online' || d.status === 'offline' ? expiresIn(d.token_expires_at, now) : null;
+  const expiry = expires ? <span className="muted small"> · {expires}</span> : null;
   switch (d.status) {
     case 'online':
       return (

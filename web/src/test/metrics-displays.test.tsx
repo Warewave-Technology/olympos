@@ -107,6 +107,20 @@ describe('/display', () => {
     expect(screen.getByLabelText('Screen 1 of 2')).toBeTruthy();
   }, 12000);
 
+  it('says when its pairing expires, from 14 days before, as the list does', async () => {
+    // A screen paired with Payments team TV, whose token expires in 10 days.
+    localStorage.setItem('olympos.mock.displayToken', 'd-payments-tv');
+    await renderApp('/display');
+    expect(await screen.findByText(/Payments team TV/, {}, T)).toBeTruthy();
+    expect(await screen.findByText(/expires in 10 days/, {}, T)).toBeTruthy();
+    cleanup();
+    // NOC wall has 89 days left: nothing to say yet.
+    localStorage.setItem('olympos.mock.displayToken', 'd-noc-wall');
+    await renderApp('/display');
+    expect(await screen.findByText(/NOC wall/, {}, T)).toBeTruthy();
+    expect(screen.queryByText(/expires in/)).toBeNull();
+  });
+
   it('colours "updated … ago": amber after 2 missed refreshes, red after 5 minutes', () => {
     const now = 1_000_000_000;
     expect(staleTone(now - 20_000, now, 30_000)).toBe('');
