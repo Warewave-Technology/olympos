@@ -4755,7 +4755,7 @@
    }
   ],
   "queries": [
-   "round(sum(increase(kube_pod_container_status_restarts_total[24h]) * on (namespace, pod, container) group_left kube_pod_container_status_last_terminated_reason{reason=\"OOMKilled\"}) or vector(0))"
+   "round(sum(increase(kube_pod_container_status_restarts_total[24h]) * on (namespace, pod, container) group_left kube_pod_container_status_last_terminated_reason{reason=\"OOMKilled\"}) or on () (0 * count(kube_pod_container_status_restarts_total)))"
   ]
  },
  "pods": {

@@ -27,7 +27,7 @@ panels:
     unit: count
     thresholds: [{value: 1, state: warn}]
     queries:
-      - expr: count(up == 0) or vector(0)
+      - expr: count(up == 0) or on () (0 * count(up))
     expects: [up]
   - id: head-series
     type: stat

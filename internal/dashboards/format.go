@@ -112,6 +112,11 @@ type Panel struct {
 	// Expects: the metrics shown with "No data"; Hint one line more.
 	Expects []string `yaml:"expects" json:"expects"`
 	Hint    string   `yaml:"hint" json:"hint"`
+	// None is what a panel of events (restarts, reconnects), whose query
+	// keeps only non-zero values, says when it selects no series while
+	// one of its expected metrics exists: nothing happened, which is not
+	// No data (No restarts in this range).
+	None string `yaml:"none" json:"none,omitempty"`
 	// Text of a text panel (plain text, never markup).
 	Text  string `yaml:"text" json:"text"`
 	Links []Link `yaml:"links" json:"links"`
@@ -256,6 +261,9 @@ func (d *Dashboard) Validate() error {
 			if !metricRe.MatchString(n) {
 				add("%s: expected metric %q", where, n)
 			}
+		}
+		if p.None != "" && (p.Type == "stat" || p.Type == "gauge" || len(p.None) > 80) {
+			add("%s: none is for a chart or a table, at most 80 characters", where)
 		}
 		for qi, q := range p.Queries {
 			if q.Expr == "" || len(q.Expr) > MaxExpr {

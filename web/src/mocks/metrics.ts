@@ -178,6 +178,9 @@ export function fanPanel(dash: string, panel: string, from: string | null): Metr
 const exploreHistory: { query: string; cluster_id: string; cluster_name: string; at: string }[] = [];
 const dedupe = <T extends { query: string; cluster_id: string }>(xs: T[]) => xs.filter((x, i) => xs.findIndex((y) => y.query === x.query && y.cluster_id === x.cluster_id) === i);
 
+/** Panels of events ("<dashboard>/<panel>") whose query selects nothing while their metric exists (tests). */
+export const quietPanels: string[] = [];
+
 /** Dashboards whose variables have no values: their component is not scraped (tests). */
 export const emptyVariables: string[] = [];
 
@@ -215,6 +218,8 @@ export function panelAnswer(id: string, panel: string, cluster: string, from: st
   if (!c) return { status: 404, body: { error: 'not found' } };
   if (!c.usable) return { status: 503, body: { error: 'No Prometheus was found in this cluster.', unavailable: { reason: c.problem ?? 'no_instance' } } };
   if (!data) return { status: 404, body: { error: 'not found' } };
+  const def = FIX.dashboards.find((d) => d.id === id)?.panels.find((x) => x.id === panel);
+  if (quietPanels.includes(`${id}/${panel}`) && def?.none) return { status: 200, body: { ...data, status: 'none', none: def.none, series: [], rows: [], expects: undefined, hint: undefined } };
   if ((from ?? '').endsWith('-7d') && panel === 'cpu-by-namespace') {
     return { status: 422, body: { error: 'Refused: more than 500 series; narrow the variables or the query', refused: { limit: 'series', max: 500, got: 501 } } };
   }

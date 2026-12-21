@@ -7,7 +7,7 @@ import { panelJSON } from '../ui/metrics/Panel';
 import { formatValue } from '../ui/metrics/units';
 import { renderApp } from './renderApp';
 import '../mocks/handlers';
-import { emptyVariables } from '../mocks/metrics';
+import { emptyVariables, quietPanels } from '../mocks/metrics';
 
 const T = { timeout: 4000 };
 const id = (name: string) => db.clusters.find((c) => c.name === name)!.id;
@@ -15,6 +15,7 @@ const id = (name: string) => db.clusters.find((c) => c.name === name)!.id;
 afterEach(() => {
   cleanup();
   emptyVariables.length = 0;
+  quietPanels.length = 0;
 });
 
 describe('Monitoring › Metrics', () => {
@@ -69,6 +70,14 @@ describe('Monitoring › Metrics', () => {
     emptyVariables.length = 0;
     await renderApp(`/monitoring/metrics/vault?cluster=${id('prod-aks-weu-01')}`);
     expect(await screen.findByText('Choose namespace', {}, T)).toBeTruthy();
+  });
+
+  it('says what did not happen on a panel of events whose metric exists, not No data', async () => {
+    quietPanels.push('k8s-cluster/restarts');
+    await renderApp(`/monitoring/metrics/k8s-cluster?cluster=${id('prod-aks-weu-01')}`);
+    const restarts = await screen.findByRole('region', { name: /Container restarts/ }, T);
+    expect(await within(restarts).findByText('No restarts in this range', {}, T)).toBeTruthy();
+    expect(within(restarts).queryByText('No data')).toBeNull();
   });
 
   it('isolates a series from the legend and copies a panel as JSON', async () => {

@@ -49,8 +49,10 @@ type TableRow struct {
 
 // PanelData is a panel's answer (SPEC §23.5).
 type PanelData struct {
-	// Status: ok, or no_data (no series: Expects and Hint say what was
-	// expected, shown in the normal panel style).
+	// Status: ok, no_data (no series: Expects and Hint say what was
+	// expected, shown in the normal panel style), or none (no series of a
+	// panel of events whose metric exists: None says what did not
+	// happen).
 	Status      string        `json:"status"`
 	StepSeconds int64         `json:"step_seconds,omitempty"`
 	From        time.Time     `json:"from"`
@@ -60,6 +62,7 @@ type PanelData struct {
 	Rows        []TableRow    `json:"rows,omitempty"`
 	Expects     []string      `json:"expects,omitempty"`
 	Hint        string        `json:"hint,omitempty"`
+	None        string        `json:"none,omitempty"`
 	// Queries are the queries as run, variables placed (Copy query,
 	// Explore this query).
 	Queries []string `json:"queries"`
@@ -113,8 +116,33 @@ func RunPanel(ctx context.Context, q Querier, r PanelRequest) (*PanelData, error
 	}
 	if len(out.Series) == 0 {
 		out.Status, out.Expects, out.Hint = "no_data", p.Expects, p.Hint
+		if p.None != "" {
+			exists, err := metricsExist(ctx, q, r, p.Expects)
+			if err != nil {
+				return nil, err
+			}
+			if exists {
+				out.Status, out.Expects, out.Hint, out.None = "none", nil, "", p.None
+			}
+		}
 	}
 	return out, nil
+}
+
+// metricsExist says whether one of the names is in the cluster's
+// Prometheus over the panel's range: one label-values read, as the data in
+// check makes, cached like every read.
+func metricsExist(ctx context.Context, q Querier, r PanelRequest, names []string) (bool, error) {
+	quoted := make([]string, len(names))
+	for i, n := range names {
+		quoted[i] = regexp.QuoteMeta(n)
+	}
+	ans, err := q.Do(ctx, promread.Query{Cluster: r.Cluster, Principal: r.Principal, Endpoint: promread.EPLabelValues, Label: "__name__",
+		Match: []string{`{__name__=~"` + strings.Join(quoted, "|") + `"}`}, Start: r.From, End: r.To})
+	if err != nil {
+		return false, err
+	}
+	return len(ans.Values) > 0, nil
 }
 
 // tableRows joins the queries' series into rows by the row labels, one

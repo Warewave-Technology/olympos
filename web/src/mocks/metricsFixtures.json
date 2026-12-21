@@ -243,7 +243,7 @@
      ],
      "queries": [
       {
-       "expr": "round(sum(increase(kube_pod_container_status_restarts_total[24h]) * on (namespace, pod, container) group_left kube_pod_container_status_last_terminated_reason{reason=\"OOMKilled\"}) or vector(0))",
+       "expr": "round(sum(increase(kube_pod_container_status_restarts_total[24h]) * on (namespace, pod, container) group_left kube_pod_container_status_last_terminated_reason{reason=\"OOMKilled\"}) or on () (0 * count(kube_pod_container_status_restarts_total)))",
        "legend": ""
       }
      ],
@@ -429,6 +429,7 @@
       "kube_pod_container_status_restarts_total"
      ],
      "hint": "",
+     "none": "No restarts in this range",
      "text": "",
      "links": null
     },
@@ -1141,6 +1142,7 @@
       "kube_pod_container_status_restarts_total"
      ],
      "hint": "",
+     "none": "No restarts in the last hour",
      "text": "",
      "links": null,
      "row_link": {
@@ -1959,7 +1961,7 @@
      ],
      "queries": [
       {
-       "expr": "count(up == 0) or vector(0)",
+       "expr": "count(up == 0) or on () (0 * count(up))",
        "legend": ""
       }
      ],
@@ -4196,7 +4198,7 @@
      ],
      "queries": [
       {
-       "expr": "round(sum(increase(olympos_probe_runs_total{result=\"failed\"}[1h]))) or vector(0)",
+       "expr": "round(sum(increase(olympos_probe_runs_total{result=\"failed\"}[1h]))) or on () (0 * count(olympos_probe_runs_total))",
        "legend": ""
       }
      ],
@@ -4273,6 +4275,7 @@
       "olympos_agent_reconnects_total"
      ],
      "hint": "",
+     "none": "No reconnects in this range",
      "text": "",
      "links": null
     },
@@ -4412,7 +4415,7 @@
      ],
      "queries": [
       {
-       "expr": "sum(kube_pod_status_ready{condition=\"false\"} * on (namespace, pod) group_left max by (namespace, pod) (kube_pod_status_phase{phase=~\"Running|Pending\"})) or vector(0)",
+       "expr": "sum(kube_pod_status_ready{condition=\"false\"} * on (namespace, pod) group_left max by (namespace, pod) (kube_pod_status_phase{phase=~\"Running|Pending\"})) or on () (0 * count(kube_pod_status_ready))",
        "legend": ""
       }
      ],
@@ -4450,7 +4453,7 @@
      ],
      "queries": [
       {
-       "expr": "round(sum(increase(kube_pod_container_status_restarts_total[1h]))) or vector(0)",
+       "expr": "round(sum(increase(kube_pod_container_status_restarts_total[1h]))) or on () (0 * count(kube_pod_container_status_restarts_total))",
        "legend": ""
       }
      ],
@@ -11807,7 +11810,7 @@
      }
     ],
     "queries": [
-     "round(sum(increase(kube_pod_container_status_restarts_total[24h]) * on (namespace, pod, container) group_left kube_pod_container_status_last_terminated_reason{reason=\"OOMKilled\"}) or vector(0))"
+     "round(sum(increase(kube_pod_container_status_restarts_total[24h]) * on (namespace, pod, container) group_left kube_pod_container_status_last_terminated_reason{reason=\"OOMKilled\"}) or on () (0 * count(kube_pod_container_status_restarts_total)))"
     ]
    },
    "pods": {
@@ -31721,7 +31724,7 @@
      }
     ],
     "queries": [
-     "round(sum(increase(olympos_probe_runs_total{result=\"failed\"}[1h]))) or vector(0)"
+     "round(sum(increase(olympos_probe_runs_total{result=\"failed\"}[1h]))) or on () (0 * count(olympos_probe_runs_total))"
     ]
    },
    "probe-runs": {
@@ -40721,7 +40724,7 @@
      }
     ],
     "queries": [
-     "count(up == 0) or vector(0)"
+     "count(up == 0) or on () (0 * count(up))"
     ]
    },
    "targets-up": {
@@ -42725,7 +42728,7 @@
      }
     ],
     "queries": [
-     "sum(kube_pod_status_ready{condition=\"false\"} * on (namespace, pod) group_left max by (namespace, pod) (kube_pod_status_phase{phase=~\"Running|Pending\"})) or vector(0)"
+     "sum(kube_pod_status_ready{condition=\"false\"} * on (namespace, pod) group_left max by (namespace, pod) (kube_pod_status_phase{phase=~\"Running|Pending\"})) or on () (0 * count(kube_pod_status_ready))"
     ]
    },
    "pg-lag": {
@@ -43385,7 +43388,7 @@
      }
     ],
     "queries": [
-     "round(sum(increase(kube_pod_container_status_restarts_total[1h]))) or vector(0)"
+     "round(sum(increase(kube_pod_container_status_restarts_total[1h]))) or on () (0 * count(kube_pod_container_status_restarts_total))"
     ]
    }
   }

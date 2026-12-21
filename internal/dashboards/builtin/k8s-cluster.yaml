@@ -79,7 +79,8 @@ panels:
     unit: count
     thresholds: [{value: 1, state: warn}]
     queries:
-      - expr: round(sum(increase(kube_pod_container_status_restarts_total[24h]) * on (namespace, pod, container) group_left kube_pod_container_status_last_terminated_reason{reason="OOMKilled"}) or vector(0))
+      # 0 only where kube-state-metrics is scraped: without it, No data (v0.11.0-rc.1 lab test).
+      - expr: round(sum(increase(kube_pod_container_status_restarts_total[24h]) * on (namespace, pod, container) group_left kube_pod_container_status_last_terminated_reason{reason="OOMKilled"}) or on () (0 * count(kube_pod_container_status_restarts_total)))
     expects: [kube_pod_container_status_last_terminated_reason]
   - id: cpu-allocatable
     type: timeseries
@@ -138,6 +139,7 @@ panels:
       - expr: sum by (namespace, pod) (increase(kube_pod_container_status_restarts_total[5m])) > 0
         legend: "{{namespace}}/{{pod}}"
     expects: [kube_pod_container_status_restarts_total]
+    none: No restarts in this range
   - id: pods-by-phase
     type: bar
     title: Pods by phase

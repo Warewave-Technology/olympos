@@ -45,7 +45,8 @@ panels:
     unit: count
     thresholds: [{value: 1, state: warn}]
     queries:
-      - expr: round(sum(increase(olympos_probe_runs_total{result="failed"}[1h]))) or vector(0)
+      # 0 only where the server's metrics are scraped: without them, No data.
+      - expr: round(sum(increase(olympos_probe_runs_total{result="failed"}[1h]))) or on () (0 * count(olympos_probe_runs_total))
     expects: [olympos_probe_runs_total]
   - id: tunnel-sessions
     type: timeseries
@@ -68,6 +69,7 @@ panels:
       - expr: sum by (cluster) (increase(olympos_agent_reconnects_total[1h])) > 0
         legend: "{{cluster}}"
     expects: [olympos_agent_reconnects_total]
+    none: No reconnects in this range
   - id: probe-runs
     type: timeseries
     title: Probe runs

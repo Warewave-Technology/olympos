@@ -41,3 +41,11 @@ METRICS_RECORD=http://127.0.0.1:19090 go test ./internal/dashboards -run 'TestGo
 ```
 
 `-update` without `METRICS_RECORD` rewrites the goldens from the recorded answers.
+
+## Changed after recording
+
+Before v0.11.0-rc.2, two stats stopped falling back to `vector(0)`, which showed 0 on a cluster without their
+metric: *OOM kills · 24 h* (Cluster) and *Targets down* (Prometheus) now end in `or on () (0 * count(<metric>))`.
+Their answer files were renamed to the new queries' keys, not recorded again: both recorded answers had a value
+of their own (8 and 4), so the fallback, the only part that changed, was not used and the new query answers the
+same. `METRICS_RECORD_MISSING=1` with `METRICS_RECORD` records them for real on the next recording.

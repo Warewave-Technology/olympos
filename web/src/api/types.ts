@@ -2798,6 +2798,8 @@ export interface MetricsPanel {
   thresholds: { value: number; state: 'warn' | 'crit' }[] | null;
   queries: { expr: string; legend: string }[] | null;
   sparkline: boolean;
+  /** What a panel of events says when nothing happened while its metric exists (No restarts in this range). */
+  none?: string;
   stack: boolean;
   area: boolean;
   row_labels: string[] | null;
@@ -2822,7 +2824,8 @@ export interface MetricsDashboard extends MetricsDashboardSummary {
 export type MetricsSample = [number, number | null];
 
 export interface MetricsPanelData {
-  status: 'ok' | 'no_data';
+  /** none: a panel of events selected nothing while its metric exists; `none` says what did not happen. */
+  status: 'ok' | 'no_data' | 'none';
   step_seconds?: number;
   from: string;
   to: string;
@@ -2831,6 +2834,7 @@ export interface MetricsPanelData {
   rows?: { labels: Record<string, string>; values: (number | null)[]; link?: string }[];
   expects?: string[];
   hint?: string;
+  none?: string;
   queries: string[];
 }
 

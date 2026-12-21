@@ -168,6 +168,13 @@ export function PanelBody({ p, q, height }: { p: MetricsPanel; q: ReturnType<typ
   }
   if (!q.data) return <div className="pstate loading" aria-busy="true" />;
   const data = q.data;
+  if (data.status === 'none') {
+    return (
+      <div className="pstate none">
+        <span>{data.none}</span>
+      </div>
+    );
+  }
   if (data.status === 'no_data') {
     return (
       <div className="pstate nodata">

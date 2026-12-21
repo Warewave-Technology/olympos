@@ -23,3 +23,11 @@ Record again as `../kps-96/README.md` says, with the components installed, and:
 METRICS_RECORD=http://127.0.0.1:19090 METRICS_RECORD_DIR=components-2612 \
   go test ./internal/dashboards -run 'TestGolden|TestWebFixtures' -update
 ```
+
+## Changed after recording
+
+Before v0.11.0-rc.2, the war room's *Not ready* and *Restarts 1 h* stopped falling back to `vector(0)`, which
+showed 0 on a cluster without kube-state-metrics; they now end in `or on () (0 * count(<metric>))`. Their answer
+files were renamed to the new queries' keys, not recorded again: both recorded answers had a value of their own (2
+and 24), so the fallback, the only part that changed, was not used and the new query answers the same. *Failed
+probe runs · 1 h* changed the same way; the Olympos dashboard is shaped by hand.

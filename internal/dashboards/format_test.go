@@ -111,3 +111,22 @@ func TestLegendAndLinks(t *testing.T) {
 		t.Fatal(link)
 	}
 }
+
+// A stat that falls back to 0 does so only where its metric exists: or on
+// () (0 * count(<metric>)), never or vector(0), which showed OOM kills 0 on
+// a cluster without kube-state-metrics (v0.11.0-rc.1 lab test).
+func TestNoQueryFallsBackToZeroWithoutItsMetric(t *testing.T) {
+	set, err := Builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range set.All() {
+		for _, p := range d.Panels {
+			for _, q := range p.Queries {
+				if strings.Contains(strings.ReplaceAll(q.Expr, " ", ""), "vector(0)") {
+					t.Errorf("%s/%s: %s", d.ID, p.ID, q.Expr)
+				}
+			}
+		}
+	}
+}

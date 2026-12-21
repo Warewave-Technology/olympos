@@ -4361,7 +4361,7 @@
    }
   ],
   "queries": [
-   "round(sum(increase(olympos_probe_runs_total{result=\"failed\"}[1h]))) or vector(0)"
+   "round(sum(increase(olympos_probe_runs_total{result=\"failed\"}[1h]))) or on () (0 * count(olympos_probe_runs_total))"
   ]
  },
  "probe-runs": {
