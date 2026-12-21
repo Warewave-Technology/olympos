@@ -4593,11 +4593,16 @@ func (x *OpenPrometheus) GetMaxResponseBytes() int64 {
 	return 0
 }
 
-// PrometheusInstances is the agent's full set of discovered instances, sent
-// whole on every change (SPEC §23.2). Nothing else of the objects.
+// PrometheusInstances is the agent's set of discovered instances, sent
+// whole on every change (SPEC §23.2), bounded as below. Nothing else of the
+// objects.
 type PrometheusInstances struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Instances     []*PrometheusInstance  `protobuf:"bytes,1,rep,name=instances,proto3" json:"instances,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Every Prometheus Operator instance first (at most 1,000), then
+	// annotation-only ones: at most 3 per namespace and 50 in all.
+	Instances []*PrometheusInstance `protobuf:"bytes,1,rep,name=instances,proto3" json:"instances,omitempty"`
+	// How many instances the agent found but left out of this report.
+	Dropped       int32 `protobuf:"varint,2,opt,name=dropped,proto3" json:"dropped,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -4637,6 +4642,13 @@ func (x *PrometheusInstances) GetInstances() []*PrometheusInstance {
 		return x.Instances
 	}
 	return nil
+}
+
+func (x *PrometheusInstances) GetDropped() int32 {
+	if x != nil {
+		return x.Dropped
+	}
+	return 0
 }
 
 type PrometheusInstance struct {
@@ -5159,9 +5171,10 @@ const file_olympos_v1_gateway_proto_rawDesc = "" +
 	"\ttunnel_id\x18\x01 \x01(\tR\btunnelId\x12\x1f\n" +
 	"\vinstance_id\x18\x02 \x01(\tR\n" +
 	"instanceId\x12,\n" +
-	"\x12max_response_bytes\x18\x03 \x01(\x03R\x10maxResponseBytes\"S\n" +
+	"\x12max_response_bytes\x18\x03 \x01(\x03R\x10maxResponseBytes\"m\n" +
 	"\x13PrometheusInstances\x12<\n" +
-	"\tinstances\x18\x01 \x03(\v2\x1e.olympos.v1.PrometheusInstanceR\tinstances\"\xf3\x02\n" +
+	"\tinstances\x18\x01 \x03(\v2\x1e.olympos.v1.PrometheusInstanceR\tinstances\x12\x18\n" +
+	"\adropped\x18\x02 \x01(\x05R\adropped\"\xf3\x02\n" +
 	"\x12PrometheusInstance\x12\x1f\n" +
 	"\vinstance_id\x18\x01 \x01(\tR\n" +
 	"instanceId\x12\x12\n" +

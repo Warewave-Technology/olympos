@@ -2768,6 +2768,10 @@ export interface MetricsClusterInstances {
   chosen_by: string | null;
   usable: boolean;
   problem: MetricsProblem | null;
+  /** Operator instances found besides the pinned automatic one in use: Olympos never switches to them, an admin may. */
+  others: number;
+  /** Instances the agent's last report left out (at most 3 annotated Services per namespace, 50 in all); never the one in use. */
+  dropped: number;
 }
 
 /** Metrics (v0.11, SPEC §23.5): a built-in dashboard without its panels. */
@@ -2831,6 +2835,18 @@ export interface MetricsPanelData {
 }
 
 /** A refusal of the guard (422) or an unavailable cluster (503). */
+/** Explore's limits per query as metrics.* configures them (GET /metrics/explore/history). */
+export interface ExploreLimits {
+  max_range_seconds: number;
+  max_points: number;
+  max_series: number;
+  timeout_seconds: number;
+}
+export interface ExploreHistory {
+  items: { query: string; cluster_id: string; cluster_name: string; at: string }[];
+  limits: ExploreLimits;
+}
+
 export interface MetricsRefusal {
   error: string;
   refused?: { limit: 'range' | 'points' | 'series' | 'bytes' | 'query'; max: number; got: number };
@@ -2872,7 +2888,7 @@ export interface MetricsFanPanelData extends MetricsPanelData {
 
 /** Firing now (SPEC §23.7): Prometheus alerts and Olympos's own. */
 export interface FiringItem {
-  source: 'prometheus' | 'queues' | 'backups' | 'synthetic' | 'runtime' | 'clouds';
+  source: 'prometheus' | 'queues' | 'backups' | 'synthetic' | 'runtime';
   olympos: boolean;
   name: string;
   severity: 'critical' | 'warning' | 'info';

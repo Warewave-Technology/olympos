@@ -573,10 +573,15 @@ message OpenPrometheus {
   int64 max_response_bytes = 3;    // metrics.maxResponseBytes; the agent never allows more than 64 MiB
 }
 
-// PrometheusInstances is the agent's full set of discovered instances, sent
-// whole on every change (SPEC §23.2). Nothing else of the objects.
+// PrometheusInstances is the agent's set of discovered instances, sent
+// whole on every change (SPEC §23.2), bounded as below. Nothing else of the
+// objects.
 message PrometheusInstances {
+  // Every Prometheus Operator instance first (at most 1,000), then
+  // annotation-only ones: at most 3 per namespace and 50 in all.
   repeated PrometheusInstance instances = 1;
+  // How many instances the agent found but left out of this report.
+  int32 dropped = 2;
 }
 
 message PrometheusInstance {

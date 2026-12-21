@@ -52,8 +52,14 @@ const (
 	// promOperatedService is the governing Service the operator makes in
 	// each namespace with a Prometheus.
 	promOperatedService = "prometheus-operated"
-	maxPromInstances    = 50
-	promRecheck         = 5 * time.Minute
+	// A report keeps every operator instance (at most maxPromOperator,
+	// which a cluster never has), then annotation-only ones: at most
+	// maxPromAnnotationsPerNS per namespace and maxPromAnnotations in all,
+	// so that annotated Services never push the cluster's Prometheus out.
+	maxPromOperator         = 1000
+	maxPromAnnotations      = 50
+	maxPromAnnotationsPerNS = 3
+	promRecheck             = 5 * time.Minute
 )
 
 var gvrPrometheus = schema.GroupVersionResource{Group: "monitoring.coreos.com", Version: "v1", Resource: "prometheuses"}
@@ -220,8 +226,8 @@ func cleanPrefix(s string) (string, bool) {
 	return s, true
 }
 
-// entries lists every instance from the agent's caches, sorted by ID.
-func (p *promDiscovery) entries() []promEntry {
+// all lists every instance from the agent's caches, sorted by ID.
+func (p *promDiscovery) all() []promEntry {
 	cid := p.clusterID()
 	var out []promEntry
 	p.mu.Lock()
@@ -246,10 +252,42 @@ func (p *promDiscovery) entries() []promEntry {
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].inst.InstanceId < out[j].inst.InstanceId })
-	if len(out) > maxPromInstances {
-		out = out[:maxPromInstances]
-	}
 	return out
+}
+
+// entries is what the agent reports, and how many it leaves out: every
+// operator instance first (by ID), then annotation-only ones by namespace
+// and ID, at most maxPromAnnotationsPerNS per namespace and
+// maxPromAnnotations in all. A name whose ID sorts first cannot push the
+// cluster's Prometheus out (security review v0.11, finding 3).
+func (p *promDiscovery) entries() ([]promEntry, int) {
+	var ops, anns []promEntry
+	for _, e := range p.all() {
+		if e.inst.Kind == PromKindOperator {
+			ops = append(ops, e)
+		} else {
+			anns = append(anns, e)
+		}
+	}
+	dropped := 0
+	if len(ops) > maxPromOperator {
+		dropped += len(ops) - maxPromOperator
+		ops = ops[:maxPromOperator]
+	}
+	sort.SliceStable(anns, func(i, j int) bool { return anns[i].inst.Namespace < anns[j].inst.Namespace })
+	perNS := map[string]int{}
+	out := ops
+	kept := 0
+	for _, e := range anns {
+		if kept >= maxPromAnnotations || perNS[e.inst.Namespace] >= maxPromAnnotationsPerNS {
+			dropped++
+			continue
+		}
+		perNS[e.inst.Namespace]++
+		kept++
+		out = append(out, e)
+	}
+	return out, dropped
 }
 
 func operatorEntry(cid string, u *unstructured.Unstructured) promEntry {
@@ -392,8 +430,9 @@ func (p *promDiscovery) endpoints(e promEntry) []string {
 
 // build is the report: every instance with its count of ready endpoints.
 func (p *promDiscovery) build() *pb.PrometheusInstances {
-	out := &pb.PrometheusInstances{}
-	for _, e := range p.entries() {
+	entries, dropped := p.entries()
+	out := &pb.PrometheusInstances{Dropped: int32(dropped)}
+	for _, e := range entries {
 		inst := proto.Clone(e.inst).(*pb.PrometheusInstance)
 		inst.ReadyEndpoints = int32(len(p.endpoints(e)))
 		out.Instances = append(out.Instances, inst)
@@ -407,9 +446,11 @@ var (
 	errPromNoEndpoint = errors.New("the Prometheus instance has no ready endpoint")
 )
 
-// resolve names the endpoint of an instance this agent discovered.
+// resolve names the endpoint of an instance this agent discovered, also
+// one left out of the report: the server keeps the instance in use when the
+// report drops it.
 func (p *promDiscovery) resolve(id string) (PromTarget, error) {
-	for _, e := range p.entries() {
+	for _, e := range p.all() {
 		if e.inst.InstanceId != id {
 			continue
 		}

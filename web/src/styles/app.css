@@ -5183,8 +5183,12 @@ fieldset.opts.report-types {
   font-size: 12px;
   color: var(--fg-nav);
 }
-.dp-err {
+.dp-err,
+.dp-vars {
   grid-column: 2 / -1;
+}
+.dp-vars {
+  margin-bottom: 0;
 }
 .dp-pair,
 .dp-life {

@@ -3,24 +3,23 @@
 // header's action; Edit (?display=<id>) holds pairing, renewal and delete; Revoke is in the row.
 import { useState } from 'react';
 import { useNavigate } from '@tanstack/react-router';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, request } from '../../../api/client';
-import type { ItemList, MetricsDashboardSummary, MetricsDisplay, MetricsDisplayInput, MetricsPlaylistItem } from '../../../api/types';
+import type { ItemList, MetricsDashboard, MetricsDashboardSummary, MetricsDisplay, MetricsDisplayInput, MetricsPlaylistItem } from '../../../api/types';
 import { useCan } from '../../../auth/me';
-import { age, daysUntil, plural, shortDate } from '../../../lib/format';
+import { age, shortDate } from '../../../lib/format';
 import { monitoringRoute } from '../../../router';
 import type { RefreshKeys } from '../../../ui/RefreshControl';
 import { Badge, EmptyState, ErrorState, Field, FormError, Modal, aria, fieldError, useNow, useToast } from '../../../ui/kit';
 import { Select } from '../../../ui/Select';
-import { useMetricsClusters } from '../metrics/DashboardPage';
+import { ALL, useMetricsClusters, VariablePicker } from '../metrics/DashboardPage';
+import { expiresIn } from '../../display/expiry';
 
 /** What Refresh re-reads on Monitoring › Displays. */
 export const DISPLAYS_REFRESH_KEYS = [['metrics', 'displays']] as const satisfies RefreshKeys;
 
 const ROTATIONS = [15, 30, 60, 120, 300];
 const RANGES: NonNullable<MetricsPlaylistItem['range']>[] = ['1h', '3h', '6h', '12h', '24h', '7d'];
-/** From this many days before expiry, the list says when a display expires. */
-const EXPIRY_NOTICE_DAYS = 14;
 
 /** The Displays tab's header action: New display, for operators. */
 export function DisplaysActions() {
@@ -48,9 +47,8 @@ function playlistText(d: MetricsDisplay, titles: Map<string, string>): string {
 }
 
 function StatusBadge({ d, now }: { d: MetricsDisplay; now: number }) {
-  const days = daysUntil(d.token_expires_at, now);
-  const expiring = days !== null && days <= EXPIRY_NOTICE_DAYS && (d.status === 'online' || d.status === 'offline');
-  const expiry = expiring ? <span className="muted small"> · expires in {plural(Math.max(days, 0), 'day')}</span> : null;
+  const expires = d.status === 'online' || d.status === 'offline' ? expiresIn(d.token_expires_at, now) : null;
+  const expiry = expires ? <span className="muted small"> · {expires}</span> : null;
   switch (d.status) {
     case 'online':
       return (
@@ -179,7 +177,7 @@ export function DisplaysTab() {
           </div>
           <div>
             <dt>Visible</dt>
-            <dd>Pairing, renewal, revoke and offline for more than 24 h go to the activity log and Slack.</dd>
+            <dd>Pairing, renewal, revoke and offline for more than 24 h go to the activity log and the channels that get access changes.</dd>
           </div>
           <div>
             <dt>Limited</dt>
@@ -271,12 +269,28 @@ function EditorForm({ initial, isNew, id, onSaved }: { initial: MetricsDisplayIn
   const defs = dashboards.data?.items ?? [];
   const layoutOf = (dash: string) => defs.find((x) => x.id === dash)?.layout;
   const setItem = (i: number, patch: Partial<MetricsPlaylistItem>) => setV({ ...v, playlist: v.playlist.map((it, j) => (j === i ? { ...it, ...patch } : it)) });
+  // The playlist's dashboards with their variables, as the dashboard page reads them.
+  const full = useQueries({
+    queries: [...new Set(v.playlist.map((it) => it.dashboard))].map((dash) => ({
+      queryKey: ['metrics', 'dashboard', dash],
+      queryFn: () => api.get<MetricsDashboard>(`/metrics/dashboards/${dash}`),
+    })),
+  });
+  const defOf = (dash: string) => full.find((q) => q.data?.id === dash)?.data;
+  // A variable without All has no value until one is chosen: every panel of the screen would say so.
+  const missingOf = (it: MetricsPlaylistItem) => {
+    const d = defOf(it.dashboard);
+    return d && d.layout !== 'tv' ? (d.variables ?? []).filter((x) => !x.all && !it.variables?.[x.name]?.length) : [];
+  };
+  const [tried, setTried] = useState(false);
   return (
     <form
       className="stack-sm"
       style={{ gap: 16 }}
       onSubmit={(e) => {
         e.preventDefault();
+        setTried(true);
+        if (v.playlist.some((it) => missingOf(it).length > 0)) return;
         save.mutate();
       }}
     >
@@ -292,9 +306,23 @@ function EditorForm({ initial, isNew, id, onSaved }: { initial: MetricsDisplayIn
         <legend className="lbl">Playlist</legend>
         {v.playlist.map((it, i) => {
           const tv = layoutOf(it.dashboard) === 'tv';
-          const e = err(`playlist.${i}`);
+          const def = defOf(it.dashboard);
+          const missing = tried ? missingOf(it) : [];
+          const e = err(`playlist.${i}`) ?? (missing.length ? `Choose ${missing.map((x) => (x.label || x.name).toLowerCase()).join(' and ')}.` : undefined);
+          // The item's values, with All where a variable offers it and none was chosen.
+          const vars: Record<string, string[]> = {};
+          for (const x of def?.variables ?? []) {
+            if (it.variables?.[x.name]?.length) vars[x.name] = it.variables[x.name];
+            else if (x.all) vars[x.name] = [ALL];
+          }
+          const setVar = (name: string, value: string) => {
+            const next = { ...it.variables };
+            if (value === ALL) delete next[name];
+            else next[name] = [value];
+            setItem(i, { variables: Object.keys(next).length ? next : undefined });
+          };
           return (
-            <div key={i} className="dp-item">
+            <div key={i} className="dp-item" role="group" aria-label={`Playlist item ${i + 1}`}>
               <span className="dp-num">{i + 1}</span>
               <Select
                 aria-label={`Dashboard ${i + 1}`}
@@ -310,7 +338,7 @@ function EditorForm({ initial, isNew, id, onSaved }: { initial: MetricsDisplayIn
                   aria-label={`Cluster ${i + 1}`}
                   mono
                   value={it.cluster ?? ''}
-                  onChange={(x) => setItem(i, { cluster: x })}
+                  onChange={(x) => setItem(i, { cluster: x, variables: undefined })}
                   placeholder="Cluster"
                   options={(clusters.data?.items ?? []).map((c) => ({ value: c.cluster_id, label: c.cluster_name, hint: c.usable ? undefined : 'no Prometheus Olympos can read' }))}
                   searchable
@@ -320,6 +348,23 @@ function EditorForm({ initial, isNew, id, onSaved }: { initial: MetricsDisplayIn
               <button type="button" className="btn sm" aria-label={`Remove dashboard ${i + 1}`} disabled={v.playlist.length === 1} onClick={() => setV({ ...v, playlist: v.playlist.filter((_, j) => j !== i) })}>
                 Remove
               </button>
+              {!tv && def && it.cluster && (def.variables ?? []).length > 0 && (
+                <div className="mvars dp-vars">
+                  {(def.variables ?? []).map((x) => (
+                    <VariablePicker
+                      key={x.name}
+                      idPrefix={`dp-${i}-var`}
+                      d={def}
+                      name={x.name}
+                      label={x.label}
+                      all={x.all}
+                      scope={{ cluster: it.cluster!, from: `now-${it.range ?? '6h'}`, to: 'now', vars }}
+                      value={vars[x.name]?.[0] ?? ''}
+                      onChange={(value) => setVar(x.name, value)}
+                    />
+                  ))}
+                </div>
+              )}
               {e && (
                 <div className="field-error dp-err" role="alert">
                   {e}

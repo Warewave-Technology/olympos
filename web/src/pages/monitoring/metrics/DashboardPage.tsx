@@ -23,7 +23,8 @@ export const METRICS_RANGES = [
   { value: 'now-7d', label: 'Last 7 days' },
 ] as const;
 
-const ALL = '$__all';
+/** A variable's All, as the API takes it. */
+export const ALL = '$__all';
 
 export const GROUP_LABEL: Record<string, string> = { kubernetes: 'Kubernetes', components: 'Components', 'war-room': 'War room' };
 
@@ -32,7 +33,8 @@ export function useMetricsClusters() {
   return useQuery({ queryKey: ['metrics', 'instances'], queryFn: () => api.get<ItemList<MetricsClusterInstances>>('/metrics/instances') });
 }
 
-function VariablePicker({ d, name, label, all, scope, value, onChange }: { d: MetricsDashboard; name: string; label: string; all: boolean; scope: PanelScope; value: string; onChange: (v: string) => void }) {
+/** A variable's value picker, its values read on scope.cluster; idPrefix keeps ids apart when a page has several. */
+export function VariablePicker({ d, name, label, all, scope, value, onChange, idPrefix = 'var' }: { d: MetricsDashboard; name: string; label: string; all: boolean; scope: PanelScope; value: string; onChange: (v: string) => void; idPrefix?: string }) {
   const q = new URLSearchParams({ cluster: scope.cluster });
   for (const [k, vs] of Object.entries(scope.vars)) if (k !== name) for (const v of vs) q.append(`var-${k}`, v);
   const values = useQuery({
@@ -45,10 +47,10 @@ function VariablePicker({ d, name, label, all, scope, value, onChange }: { d: Me
   if (value && !opts.some((o) => o.value === value)) opts.push({ value, label: value });
   return (
     <div>
-      <label className="lbl" htmlFor={`var-${name}`}>
+      <label className="lbl" htmlFor={`${idPrefix}-${name}`}>
         {label || name}
       </label>
-      <Select id={`var-${name}`} inline mono value={value} onChange={onChange} options={opts} placeholder={values.isPending ? 'Loading…' : 'Choose'} searchable={opts.length > 12} />
+      <Select id={`${idPrefix}-${name}`} inline mono value={value} onChange={onChange} options={opts} placeholder={values.isPending ? 'Loading…' : 'Choose'} searchable={opts.length > 12} />
     </div>
   );
 }

@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event';
 import * as db from '../mocks/db';
 import { renderApp } from './renderApp';
 import '../mocks/handlers';
+import { problemText } from '../pages/settings/ClusterPrometheus';
 
 const T = { timeout: 4000 };
 const id = (name: string) => db.clusters.find((c) => c.name === name)!.id;
@@ -22,6 +23,8 @@ describe('Settings › Clusters & agents › Prometheus', () => {
     expect((await within(card).findAllByText('monitoring/kube-prometheus-stack-prometheus', {}, T)).length).toBeGreaterThan(0);
     expect(within(card).getByText('Automatically')).toBeTruthy();
     expect(within(card).getByText('Readable')).toBeTruthy();
+    // payments/payments appeared after kube-prometheus-stack's was pinned: never used without an admin.
+    expect(within(card).getByText(/1 other Prometheus Operator instance was found since; Olympos keeps this one/)).toBeTruthy();
 
     await user.click(within(card).getByRole('button', { name: 'Choose Prometheus' }));
     const dialog = await screen.findByRole('dialog', { name: 'Prometheus of prod-aks-weu-02' });
@@ -43,6 +46,8 @@ describe('Settings › Clusters & agents › Prometheus', () => {
     await user.click(within(back).getByRole('radio', { name: /^Automatic/ }));
     await user.click(within(back).getByRole('button', { name: 'Save' }));
     expect(await within(card).findByText('Automatically', {}, T)).toBeTruthy();
+    // Two operator instances: the automatic choice picks none; labels never decide.
+    expect(within(card).getByText(/several Prometheus Operator instances, so Olympos uses none/)).toBeTruthy();
   });
 
   it('says why a cluster is not read, and never offers a TLS instance', async () => {
@@ -54,6 +59,8 @@ describe('Settings › Clusters & agents › Prometheus', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Prometheus of onprem-ist-lab' });
     expect((within(dialog).getByRole('radio', { name: /secure\/tls-only/ }) as HTMLInputElement).disabled).toBe(true);
     expect(within(dialog).getByText(/Whoever can annotate this Service decides what the dashboards show/)).toBeTruthy();
+    // The agent left some annotated Services out of its report.
+    expect(within(card).getByText(/4 more instances were found and left out/)).toBeTruthy();
   });
 
   it('is read-only below admin with scope all', async () => {
@@ -64,5 +71,10 @@ describe('Settings › Clusters & agents › Prometheus', () => {
     expect(within(card).queryByRole('button', { name: 'Choose Prometheus' })).toBeNull();
     // One refresh control on the page.
     expect(screen.getAllByRole('button', { name: /^Refresh/ })).toHaveLength(1);
+  });
+
+  it('says several instances need an admin, whatever their labels', () => {
+    expect(problemText('several_instances')).toMatch(/several Prometheus Operator instances, so Olympos uses none until an admin chooses one/);
+    expect(problemText('several_instances')).toMatch(/Labels such as kube-prometheus-stack’s never decide/);
   });
 });

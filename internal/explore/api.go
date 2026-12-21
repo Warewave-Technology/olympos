@@ -46,7 +46,10 @@ type API struct {
 	Perm authz.Permission
 	// PerMinute is metrics.exploreQueriesPerMinute.
 	PerMinute int
-	Now       func() time.Time
+	// Limits are metrics.*'s, as the reader applies them, for the page's
+	// footnote; zero means promread.DefaultLimits.
+	Limits promread.Limits
+	Now    func() time.Time
 
 	mu       sync.Mutex
 	limiters map[uuid.UUID]*limiter
@@ -407,7 +410,24 @@ func (a *API) history(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, a.Log, err)
 		return
 	}
-	httpx.JSON(w, http.StatusOK, map[string]any{"items": items})
+	httpx.JSON(w, http.StatusOK, map[string]any{"items": items, "limits": a.limits()})
+}
+
+// Limits are Explore's limits per query, as the page's footnote says them.
+type Limits struct {
+	MaxRangeSeconds int64 `json:"max_range_seconds"`
+	MaxPoints       int   `json:"max_points"`
+	MaxSeries       int   `json:"max_series"`
+	TimeoutSeconds  int64 `json:"timeout_seconds"`
+}
+
+func (a *API) limits() Limits {
+	l := a.Limits
+	if l == (promread.Limits{}) {
+		l = promread.DefaultLimits()
+	}
+	return Limits{MaxRangeSeconds: int64(l.MaxRange / time.Second), MaxPoints: l.ExploreMaxPoints, MaxSeries: l.ExploreMaxSeries,
+		TimeoutSeconds: int64(promread.QueryTimeout / time.Second)}
 }
 
 // History reads a person's last HistorySize distinct queries on the given

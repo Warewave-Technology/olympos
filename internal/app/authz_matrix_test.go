@@ -84,6 +84,20 @@ func TestAuthzMatrix(t *testing.T) {
 	nobody := principal("nobody")
 	outside := principal("outside", "viewer@env=other", "report-admin@env=other")
 	inside := principal("inside", "viewer@env=prod")
+	// An operator in scope, to show that the per-cluster Metrics routes are
+	// reached (review v0.11, finding 10): Explore, and a display they own.
+	insideOp := principal("inside-op", "operator@env=prod")
+	var opID string
+	if err := db.QueryRow(ctx, `SELECT id::text FROM principals WHERE upn_snapshot = 'inside-op@contoso.com'`).Scan(&opID); err != nil {
+		t.Fatal(err)
+	}
+	var display string
+	if err := db.QueryRow(ctx, `INSERT INTO displays (name, playlist, rotation_seconds, scope, created_by, owner_id)
+		VALUES ('prod-secret-display', '[{"dashboard":"k8s-pod","cluster":"`+ids["cluster"]+`","range":"6h"}]', 30, 'env=prod', $1, $1)
+		RETURNING id::text`, opID).Scan(&display); err != nil {
+		t.Fatal(err)
+	}
+	ids["display"] = display
 
 	type route struct{ method, pattern string }
 	var routes []route
@@ -108,7 +122,11 @@ func TestAuthzMatrix(t *testing.T) {
 		}
 	}
 	call := func(c *http.Client, method, path string) (int, string) {
-		req, _ := http.NewRequest(method, ts.URL+path, strings.NewReader("{}"))
+		body := "{}"
+		if strings.HasPrefix(path, "/api/v1/metrics/explore/query") {
+			body = `{"cluster":"` + ids["cluster"] + `","query":"up","from":"now-1h"}`
+		}
+		req, _ := http.NewRequest(method, ts.URL+path, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-CSRF-Token", csrf(c))
 		resp, err := c.Do(req)
@@ -121,11 +139,14 @@ func TestAuthzMatrix(t *testing.T) {
 	}
 	leaks := []string{ids["cluster"], ids["target"], ids["job"], ids["vault"], ids["cr"], ids["restore"], ids["run"], "prod-secret-cluster",
 		ids["scenario"], ids["synthetic_run"], "prod-secret-scenario", "secret-host.prod.test", ids["runtime_incident"], "prod-secret-rule", ids["runtime_exception"], "prod-secret-exception",
-		ids["report_definition"], ids["report_run"], "prod-secret-report", ids["restore_test_run"], "prod-secret-runner"}
+		ids["report_definition"], ids["report_run"], "prod-secret-report", ids["restore_test_run"], "prod-secret-runner",
+		ids["display"], "prod-secret-display"}
 	// Readable by every signed-in reader by design: global configuration
 	// that cluster-scoped operators pick from (destinations, notification
-	// channels; no secret material in the views; docs/security-review-v0.1.md).
-	openToAll := regexp.MustCompile(`^/api/v1/(me|principals/search|notifications/catalog|destinations/\{id\}|destination-groups/\{id\}|notifications/channels/\{id\})$`)
+	// channels; no secret material in the views; docs/security-review-v0.1.md),
+	// and the built-in dashboards' definitions, the same for every install.
+	openToAll := regexp.MustCompile(`^/api/v1/(me|principals/search|notifications/catalog|destinations/\{id\}|destination-groups/\{id\}|notifications/channels/\{id\}|metrics/dashboards/\{id\})$`)
+	reached := 0
 	for _, r := range routes {
 		path := fill(r.pattern, ids)
 		write := r.method != http.MethodGet
@@ -152,8 +173,26 @@ func TestAuthzMatrix(t *testing.T) {
 				t.Errorf("viewer (missing role) write: %s %s → %d", r.method, r.pattern, code)
 			}
 		}
+		// The per-cluster Metrics routes are reached: in scope, past the
+		// scope and role checks (no Prometheus: 503), never 404 or 403.
+		var reach *http.Client
+		switch {
+		case r.method == http.MethodGet && reachViewer.MatchString(r.pattern):
+			reach = inside
+		case reachOperator.MatchString(r.method + " " + r.pattern):
+			reach = insideOp
+		}
+		if reach != nil {
+			if code, body := call(reach, r.method, path); code == http.StatusNotFound || code == http.StatusForbidden {
+				t.Errorf("in scope, not reached: %s %s → %d %s", r.method, r.pattern, code, body)
+			}
+			reached++
+		}
 	}
-	t.Logf("%d routes × 3 principals", len(routes))
+	if reached < 5 {
+		t.Errorf("only %d per-cluster Metrics routes reached", reached)
+	}
+	t.Logf("%d routes × 3 principals; %d per-cluster Metrics routes reached in scope", len(routes), reached)
 }
 
 // wiredHandler is the user-facing router with the production module
@@ -197,8 +236,22 @@ func wiredHandlerYAML(t *testing.T, db *store.DB, extra string) http.Handler {
 	return srv.Handler()
 }
 
-// fill substitutes route parameters with the seeded prod objects.
+// The per-cluster Metrics routes that the in-scope viewer (GET) or the
+// in-scope operator must reach.
+var (
+	reachViewer   = regexp.MustCompile(`^/api/v1/metrics/dashboards/\{id\}/(panels|variables)/`)
+	reachOperator = regexp.MustCompile(`^(POST /api/v1/metrics/explore/query|GET /api/v1/metrics/explore/(labels|label-values|series)|GET /api/v1/metrics/displays/\{id\})$`)
+)
+
+// fill substitutes route parameters with the seeded prod objects; the
+// Metrics routes get a real dashboard, panel and variable, and the prod
+// cluster in ?cluster=.
 func fill(pattern string, ids map[string]string) string {
+	if strings.HasPrefix(pattern, "/api/v1/metrics/") {
+		out := strings.NewReplacer("/dashboards/{id}", "/dashboards/k8s-pod", "{panel}", "cpu", "{name}", "namespace",
+			"/displays/{id}", "/displays/"+ids["display"], "/clusters/{id}", "/clusters/"+ids["cluster"]).Replace(pattern)
+		return out + "?cluster=" + ids["cluster"] + "&name=__name__&match=up"
+	}
 	prefixes := []struct{ prefix, key string }{
 		{"/api/v1/clusters/", "cluster"}, {"/api/v1/targets/", "target"}, {"/api/v1/backup/jobs/", "job"},
 		{"/api/v1/backup/runs/", "run"}, {"/api/v1/vaults/", "vault"}, {"/api/v1/change-requests/", "cr"},

@@ -179,7 +179,12 @@ seals the password and carries the tunnel, `deploy/runner/`, its package and sys
 tunnel, the positive list of fields kept and what of them is stored, the limits of a collection, the subject
 lookup, the read API's scope and the alert messages; its migrations `00048_queue_discovery.sql`,
 `00049_queue_samples.sql` and `00050_queue_alerts.sql`; and `internal/gateway/session.go` and `gateway.go`, which
-count the monitor tunnels per agent and sign agents in).
+count the monitor tunnels per agent and sign agents in), and Metrics (`internal/promread/`, the Prometheus choice,
+the guard and the reader; `internal/displays/` and `internal/server/display_auth.go`, the display principal;
+`internal/server/server.go`, which puts the refusal of display credentials in front of `/api/v1`;
+`internal/explore/`; `internal/firing/`; `internal/dashboards/interpolate.go`, `api.go` and `panels.go`, the
+placement of values and every scope check of dashboards and the war room; `internal/app/modules_metrics.go`, the
+wiring of the limits; and migrations `00060` to `00065`).
 CI labels such pull requests `security-model`. Such a release:
 
 1. ships at least one release candidate, and its latest RC contains every one of those commits. `release.yml`

@@ -207,7 +207,7 @@ func (r *Reader) do(ctx context.Context, q Query) (*Answer, error) {
 // fetch reads one planned query through the cluster's gate and tunnel.
 func (r *Reader) fetch(ctx context.Context, q Query, inst Instance, maxSeries int) (*Result, error) {
 	g := r.gate(q.Cluster)
-	if left, ok := g.failing(r.Now()); ok {
+	if left, ok := g.failing(r.Now(), q); ok {
 		return nil, &Unavailable{Reason: ReasonNotAnswering, RetryAfter: left}
 	}
 	release, err := g.acquire(ctx, q.Principal, r.SlotWait)
@@ -216,7 +216,10 @@ func (r *Reader) fetch(ctx context.Context, q Query, inst Instance, maxSeries in
 	}
 	defer release()
 	dial := func(ctx context.Context, instance string) (net.Conn, error) {
-		return r.Dialer.DialPrometheus(ctx, q.Cluster, instance, r.Limits.MaxResponseBytes)
+		// The agent's cap is a little above the decoder's, so that the
+		// decoder refuses an answer over the cap (422) before the agent
+		// resets the stream.
+		return r.Dialer.DialPrometheus(ctx, q.Cluster, instance, r.Limits.MaxResponseBytes+AgentSlack)
 	}
 	cc, err := g.client(ctx, inst.InstanceID, dial)
 	if err != nil {
@@ -241,9 +244,9 @@ func (r *Reader) fetch(ctx context.Context, q Query, inst Instance, maxSeries in
 	}
 	resp, err := cc.RoundTrip(req)
 	if err != nil {
-		g.drop(cc)
+		g.dropIfBroken(cc)
 		if ctx.Err() != nil {
-			g.timedOut(r.Now())
+			g.timedOut(r.Now(), q)
 			return nil, ErrTimeout
 		}
 		return nil, &Unavailable{Reason: ReasonTunnel, RetryAfter: 5 * time.Second}
@@ -251,10 +254,14 @@ func (r *Reader) fetch(ctx context.Context, q Query, inst Instance, maxSeries in
 	defer resp.Body.Close()
 	switch resp.Header.Get("X-Olympos-Prometheus") {
 	case "refused":
+		if resp.StatusCode == http.StatusRequestEntityTooLarge {
+			// Prometheus gave a length over the agent's cap.
+			return nil, &Refusal{Limit: LimitBytes, Max: r.Limits.MaxResponseBytes, Got: r.Limits.MaxResponseBytes + 1}
+		}
 		return nil, &Unavailable{Reason: ReasonRefused}
 	case "failed":
 		if resp.StatusCode == http.StatusGatewayTimeout {
-			g.timedOut(r.Now())
+			g.timedOut(r.Now(), q)
 			return nil, ErrTimeout
 		}
 		return nil, &Unavailable{Reason: ReasonUnreachable, RetryAfter: 5 * time.Second}
@@ -278,18 +285,19 @@ func (r *Reader) fetch(ctx context.Context, q Query, inst Instance, maxSeries in
 	case errors.Is(err, errBudget):
 		return nil, &Unavailable{Reason: ReasonBusy, RetryAfter: 2 * time.Second}
 	case errors.Is(err, ErrTimeout):
-		g.timedOut(r.Now())
+		g.timedOut(r.Now(), q)
 		return nil, err
 	case err != nil && ctx.Err() != nil:
-		g.drop(cc)
-		g.timedOut(r.Now())
+		g.dropIfBroken(cc)
+		g.timedOut(r.Now(), q)
 		return nil, ErrTimeout
 	case err != nil && !isRefusal(err):
 		var pe *PromError
 		if !errors.As(err, &pe) {
-			// A reset stream (an answer over the agent's cap) or a broken
-			// tunnel: nothing of it is used.
-			g.drop(cc)
+			// A reset stream or a broken tunnel: nothing of it is used.
+			// Closing the body resets this stream only; the connection
+			// is dropped only when it is broken itself.
+			g.dropIfBroken(cc)
 			return nil, &Unavailable{Reason: ReasonTunnel, RetryAfter: 5 * time.Second}
 		}
 	}

@@ -526,14 +526,18 @@ hard ceiling, and a value over it stops the server at start. Which Prometheus a 
 | `metrics.exploreMaxPoints` | int | `11000` | no | Points per series in Explore, 1 to 11,000. A smaller step is refused with its reason. |
 | `metrics.dashboardMaxSeries` | int | `500` | no | Series per answer on a dashboard, 1 to 10,000. More is refused: the panel says so and asks to narrow the variables. |
 | `metrics.exploreMaxSeries` | int | `2000` | no | Series per answer in Explore, 1 to 10,000. |
-| `metrics.maxResponseBytes` | int | `16777216` (16 MiB) | no | The largest answer, 1 MiB to 64 MiB. The agent enforces it too and never allows more than 64 MiB. |
+| `metrics.maxResponseBytes` | int | `16777216` (16 MiB) | no | The largest answer, 1 MiB to 32 MiB: one cluster's share of the server's 128 MiB decoding budget, so that one answer under it fits whenever the cluster decodes nothing else. Over it, the answer is refused with its reason (422). The agent enforces it too, with 64 KiB to spare so that the server refuses first. |
 | `metrics.exploreQueriesPerMinute` | int | `30` | no | Explore queries per person a minute, 1 to 120. Refusals over it are only counted, never logged. |
 
 Fixed, not configurable: Prometheus's `timeout` of 30 s per query; a query of at most 16 KiB; per cluster at most
 8 queries in flight (the tunnel's HTTP/2 streams), at most 4 of them one person's or one display's, each waiting
-at most 2 s for a slot before 503 with `Retry-After`; three timeouts in a minute stop a cluster's queries for 30 s;
-answers being decoded hold at most 128 MiB server-wide, a cluster at most a quarter; identical queries share one
-answer for 15 s in a cache of at most 64 MiB.
+at most 2 s for a slot before 503 with `Retry-After`; three timeouts in a minute of dashboard, war room or display
+queries stop a cluster's queries for 30 s, and three of one person's Explore queries stop only that person's
+Explore on the cluster; the bytes of answers being decoded at once are at most 128 MiB server-wide, a cluster's
+at most a quarter (this bounds the answers' bytes, not the memory decoding takes: decoding allocates about ten
+times an answer's size while it reads, most of it garbage at once, and a decoded answer of 16 MiB holds about
+13 MiB for as long as the cache or the page keeps it); identical queries share one answer for 15 s in a cache of at
+most 64 MiB.
 
 ### `clouds`
 

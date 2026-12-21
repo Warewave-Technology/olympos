@@ -392,7 +392,8 @@ func PrometheusHandler(resolve func() (PromTarget, error), client *http.Client, 
 		}
 		defer resp.Body.Close()
 		if resp.ContentLength > maxBody {
-			promError(w, http.StatusBadGateway, "failed", fmt.Sprintf("the answer is over %d bytes", maxBody))
+			// The server maps this refusal to its bytes refusal (422).
+			promError(w, http.StatusRequestEntityTooLarge, "refused", fmt.Sprintf("the answer is over %d bytes", maxBody))
 			return
 		}
 		// The first bytes decide the status: a failure before any byte is

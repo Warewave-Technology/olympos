@@ -102,6 +102,17 @@ paths=(
   internal/dashboards/interpolate.go
   internal/server/display_auth.go
   internal/store/migrations/00063_displays.sql
+  internal/explore
+  internal/dashboards/api.go
+  internal/dashboards/panels.go
+  internal/firing
+  internal/server/server.go
+  internal/app/modules_metrics.go
+  internal/store/migrations/00060_metrics_instances.sql
+  internal/store/migrations/00061_metrics_dashboard_data.sql
+  internal/store/migrations/00062_explore_history.sql
+  internal/store/migrations/00064_metrics_pinned_choice.sql
+  internal/store/migrations/00065_prometheus_dropped.sql
 )
 
 case "${1:-}" in

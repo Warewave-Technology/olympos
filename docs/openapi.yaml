@@ -2783,7 +2783,9 @@ paths:
   /metrics/explore/history:
     get:
       tags: [metrics]
-      summary: The caller's last 50 distinct queries, from the activity log (M4). Explore role on some scope.
+      summary: >-
+        The caller's last 50 distinct queries, from the activity log (M4), and Explore's limits per query as metrics.*
+        configures them (for the page's footnote). Explore role on some scope.
       responses:
         "200": {description: History, content: {application/json: {schema: {$ref: "#/components/schemas/ExploreHistory"}}}}
 
@@ -2792,7 +2794,7 @@ paths:
       tags: [metrics]
       summary: >-
         Firing now (M5, SPEC §23.7): Prometheus alerts of every cluster in scope merged with Olympos's own firing alerts
-        (Queues, Backups, Synthetic, Runtime; Clouds when it ships), each source filtered by the caller's scope.
+        (Queues, Backups, Synthetic, Runtime), each source filtered by the caller's scope.
       responses:
         "200": {description: Firing now, content: {application/json: {schema: {$ref: "#/components/schemas/FiringList"}}}}
 
@@ -6091,10 +6093,18 @@ components:
         agent_supports: {type: boolean, description: "false: the agent is too old for the Prometheus tunnel (update the agent)"}
         instances: {type: array, items: {$ref: "#/components/schemas/MetricsInstance"}}
         in_use: {type: [string, "null"], description: The instance ID used for this cluster}
-        choice: {type: string, enum: [admin, automatic, none]}
-        chosen_by: {type: [string, "null"]}
+        choice:
+          type: string
+          enum: [admin, automatic, none]
+          description: >-
+            automatic: the first automatic choice, the only Prometheus Operator instance when the cluster first had one,
+            pinned and kept; Olympos never switches to another instance by itself (chosen_gone when it is gone). Labels
+            on the object never decide.
+        chosen_by: {type: [string, "null"], description: The admin who chose; null for the automatic choice}
         usable: {type: boolean}
         problem: {type: [string, "null"], enum: [no_instance, several_instances, annotation_only, chosen_gone, tls, no_ready_endpoint, agent_too_old, agent_offline, null]}
+        others: {type: integer, description: "Operator instances found besides the pinned automatic one in use (an admin may choose one)"}
+        dropped: {type: integer, description: "Instances the agent's last report, or the server, left out: every operator instance is kept, annotation-only ones at most 3 per namespace and 50 in all; never the instance in use"}
     MetricsClusterInstanceList:
       type: object
       properties: {items: {type: array, items: {$ref: "#/components/schemas/MetricsClusterInstances"}}}
@@ -6103,7 +6113,7 @@ components:
       additionalProperties: false
       properties:
         instance_id: {type: [string, "null"], description: "null: no Prometheus for this cluster"}
-        automatic: {type: boolean, description: "true: forget the admin's choice"}
+        automatic: {type: boolean, description: "true: forget the admin's choice; the only Prometheus Operator instance is pinned at once, else none until an admin chooses"}
     MetricsOverview:
       type: object
       properties:
@@ -6154,7 +6164,7 @@ components:
           items:
             type: object
             properties:
-              source: {type: string, enum: [prometheus, queues, backups, synthetic, runtime, clouds]}
+              source: {type: string, enum: [prometheus, queues, backups, synthetic, runtime]}
               olympos: {type: boolean, description: "true: an Olympos alert, labelled as such"}
               name: {type: string}
               severity: {type: string, enum: [critical, warning, info]}
@@ -6277,6 +6287,14 @@ components:
       type: object
       properties:
         items: {type: array, maxItems: 50, items: {type: object, properties: {query: {type: string}, cluster_id: {type: string, format: uuid}, cluster_name: {type: string}, at: {type: string, format: date-time}}}}
+        limits:
+          type: object
+          description: Explore's limits per query (metrics.maxRange, metrics.exploreMaxPoints, metrics.exploreMaxSeries; Prometheus's timeout is fixed)
+          properties:
+            max_range_seconds: {type: integer}
+            max_points: {type: integer, description: Points per series}
+            max_series: {type: integer}
+            timeout_seconds: {type: integer}
     PlaylistItem:
       type: object
       required: [dashboard]

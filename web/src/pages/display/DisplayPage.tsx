@@ -9,6 +9,7 @@ import type { MetricsDashboard, MetricsDisplayMe, MetricsPanelData } from '../..
 import { CrosshairProvider } from '../../ui/metrics/TimeSeries';
 import { PanelBody } from '../../ui/metrics/Panel';
 import { UpdatedAgo, WarRoom, WAR_ROOM_REFRESH_MS, type WarRoomSource } from '../warroom/WarRoom';
+import { expiresIn } from './expiry';
 
 const BASE = '/display/api/v1';
 /** How often a display reads again. */
@@ -144,20 +145,31 @@ function Player({ me }: { me: MetricsDisplayMe }) {
   const i = index % Math.max(n, 1);
   const item = me.playlist[i];
   const def = item ? me.dashboards[item.dashboard] : undefined;
-  const dots =
-    n > 1 ? (
-      <span className="display-dots" aria-label={`Screen ${i + 1} of ${n}`}>
-        {me.playlist.map((_, j) => (
-          <i key={j} className={j === i ? 'on' : undefined} />
-        ))}
-      </span>
-    ) : null;
+  // From 14 days before the token expires, as the displays list says it (a renewal moves it within a minute).
+  const expires = expiresIn(me.expires_at, useNowEvery(60_000));
+  const dots = (
+    <>
+      {n > 1 && (
+        <span className="display-dots" aria-label={`Screen ${i + 1} of ${n}`}>
+          {me.playlist.map((_, j) => (
+            <i key={j} className={j === i ? 'on' : undefined} />
+          ))}
+        </span>
+      )}
+      {expires && (
+        <span className="muted small" title="An operator renews this display in Monitoring › Displays.">
+          {expires}
+        </span>
+      )}
+    </>
+  );
   if (!item || !def) {
     return (
       <div className="display-screen">
         <div className="display-card">
           <h1>{me.name}</h1>
           <p className="muted">This display’s playlist is empty. Edit it in Monitoring › Displays.</p>
+          {expires && <p className="muted small">This display {expires}.</p>}
         </div>
       </div>
     );

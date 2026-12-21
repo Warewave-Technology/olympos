@@ -531,3 +531,87 @@ func TestOfflineOncePerSpell(t *testing.T) {
 		t.Fatalf("a second spell: %d events", n)
 	}
 }
+
+// meCookie is the display cookie a /me answer sets, or nil.
+func (s *screen) meCookie() *http.Cookie {
+	s.t.Helper()
+	req, _ := http.NewRequest("GET", s.base+"/display/api/v1/me", nil)
+	req.Header.Set("X-Forwarded-For", s.addr)
+	resp, err := s.hc.Do(req)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		s.t.Fatalf("me: %d", resp.StatusCode)
+	}
+	for _, c := range resp.Cookies() {
+		if c.Name == server.DisplayCookie {
+			return c
+		}
+	}
+	return nil
+}
+
+// The cookie follows the token's expiry on the server: a renewed display
+// keeps its screen past the 90 days its cookie was first set for.
+func TestRenewalReachesTheScreensCookie(t *testing.T) {
+	e := newEnv(t)
+	op := e.e.Login(e.e.Principal("olga", "Member", "operator@env=prod"))
+	id, s := e.paired(t, op, "env=prod")
+	tok := s.token()
+	day := 24 * 60 * 60
+	// 85 days after pairing: 5 days left.
+	if _, err := e.e.DB.Exec(context.Background(), `UPDATE displays SET token_expires_at = now() + interval '5 days' WHERE id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	c := s.meCookie()
+	if c == nil || c.Value != tok || c.MaxAge > 5*day || c.MaxAge < 5*day-120 {
+		t.Fatalf("cookie with 5 days left: %+v", c)
+	}
+	if code := op.Do("POST", "/api/v1/metrics/displays/"+id+"/renew", nil, nil); code != 200 {
+		t.Fatalf("renew: %d", code)
+	}
+	c = s.meCookie()
+	if c == nil || c.Value != tok || c.MaxAge > 90*day || c.MaxAge < 90*day-120 {
+		t.Fatalf("cookie after renewal: %+v", c)
+	}
+	if !c.HttpOnly || c.SameSite != http.SameSiteStrictMode || c.Path != server.DisplayPath {
+		t.Fatalf("cookie attributes: %+v", c)
+	}
+	if s.token() != tok {
+		t.Fatal("the token changed")
+	}
+}
+
+// A display is managed by its owner or an admin. Its creator, once an
+// admin paired it again and owns it, neither sees nor manages it.
+func TestTheCreatorWhoIsNoLongerTheOwner(t *testing.T) {
+	e := newEnv(t)
+	op := e.e.Login(e.e.Principal("olga", "Member", "operator@env=prod"))
+	ada := e.e.Login(e.e.Principal("ada", "Member", "admin"))
+	id, _ := e.paired(t, op, "env=prod")
+	s := e.screen(t, "10.1.2.6")
+	_, got := s.do("POST", "/display/api/v1/pair")
+	if code := ada.Do("POST", "/api/v1/metrics/displays/"+id+"/pair", map[string]any{"code": got["code"]}, nil); code != 200 {
+		t.Fatalf("admin pairs: %d", code)
+	}
+	var list struct {
+		Items []map[string]any `json:"items"`
+	}
+	if op.Do("GET", "/api/v1/metrics/displays", nil, &list); len(list.Items) != 0 {
+		t.Fatalf("the creator still lists it: %v", list.Items)
+	}
+	for _, c := range []struct{ method, path string }{{"GET", ""}, {"PUT", ""}, {"POST", "/renew"}, {"POST", "/revoke"}, {"DELETE", ""}} {
+		var body any
+		if c.method == "PUT" {
+			body = e.body(e.prod, "env=prod")
+		}
+		if code := op.Do(c.method, "/api/v1/metrics/displays/"+id+c.path, body, nil); code != 404 {
+			t.Errorf("creator %s %s: %d", c.method, c.path, code)
+		}
+	}
+	if code := ada.Do("GET", "/api/v1/metrics/displays/"+id, nil, nil); code != 200 {
+		t.Fatalf("owner: %d", code)
+	}
+}
