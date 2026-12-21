@@ -513,3 +513,32 @@ func TestPrometheusDialControl(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A Prometheus that does not answer within the request's time is a timeout
+// (504), never "did not answer" (502), which the server shows as
+// unreachable and does not count toward a person's stop (v0.11.0-rc.1 lab
+// test: one of five Explore timeouts came back as unreachable, when the
+// transport's own header timeout fired with the request's).
+func TestPrometheusTunnelSlowAnswerIsATimeout(t *testing.T) {
+	old := PrometheusRequestTimeout
+	PrometheusRequestTimeout = 150 * time.Millisecond
+	t.Cleanup(func() { PrometheusRequestTimeout = old })
+	release := make(chan struct{})
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(func() { close(release); slow.Close() })
+	addr := strings.TrimPrefix(slow.URL, "http://")
+	client := &http.Client{Transport: newPromTransport((&net.Dialer{Timeout: promConnectTimeout}).DialContext)}
+	h := PrometheusHandler(func() (PromTarget, error) { return PromTarget{Addr: addr}, nil }, client, DefaultPrometheusBody)
+	for i := 0; i < 20; i++ {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/query?query=up", nil))
+		if rec.Code != http.StatusGatewayTimeout || rec.Header().Get(PrometheusHeader) != "failed" {
+			t.Fatalf("try %d: %d %s", i, rec.Code, rec.Body.String())
+		}
+	}
+}
