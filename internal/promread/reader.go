@@ -207,8 +207,8 @@ func (r *Reader) do(ctx context.Context, q Query) (*Answer, error) {
 // fetch reads one planned query through the cluster's gate and tunnel.
 func (r *Reader) fetch(ctx context.Context, q Query, inst Instance, maxSeries int) (*Result, error) {
 	g := r.gate(q.Cluster)
-	if left, ok := g.failing(r.Now(), q); ok {
-		return nil, &Unavailable{Reason: ReasonNotAnswering, RetryAfter: left}
+	if left, reason, ok := g.failing(r.Now(), q); ok {
+		return nil, &Unavailable{Reason: reason, RetryAfter: left}
 	}
 	release, err := g.acquire(ctx, q.Principal, r.SlotWait)
 	if err != nil {

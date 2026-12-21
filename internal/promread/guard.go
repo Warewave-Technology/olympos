@@ -115,6 +115,10 @@ func (r *Refusal) Error() string {
 		return fmt.Sprintf("Refused: the answer is larger than %d MiB; narrow the query", r.Max>>20)
 	case LimitQuery:
 		return fmt.Sprintf("Refused: the query is longer than %d KiB", r.Max>>10)
+	case LimitSelector:
+		return `Refused: a selector that does not name a metric reads every metric; name one, as in up{job="api"}`
+	case LimitSubquery:
+		return fmt.Sprintf("Refused: a subquery of %d steps, more than %d; use a larger resolution, as in [1h:1m]", r.Got, r.Max)
 	}
 	return "Refused"
 }
@@ -147,9 +151,11 @@ func (l Limits) MaxSeries(explore bool) int {
 
 // Plan checks a query before it leaves the server and settles its range
 // and step: a dashboard's step is raised so that a series has at most
-// DashboardMaxPoints points, Explore's is refused when it would have more
-// than ExploreMaxPoints; the range is aligned to the step, so that viewers
-// who ask within the same step share one cached answer. now is the clock.
+// DashboardMaxPoints points, and so is Explore's when it asks for none;
+// Explore's own step is refused when it would give more than
+// ExploreMaxPoints. Explore's PromQL goes through CheckExplore. The range
+// is aligned to the step, so that viewers who ask within the same step
+// share one cached answer. now is the clock.
 func (l Limits) Plan(q Query, now time.Time) (Query, error) {
 	if !utf8.ValidString(q.Expr) || strings.IndexByte(q.Expr, 0) >= 0 {
 		return q, &ErrInvalid{"the query is not valid text"}
@@ -163,6 +169,11 @@ func (l Limits) Plan(q Query, now time.Time) (Query, error) {
 	for _, m := range q.Match {
 		if m == "" || len(m) > MaxMatchBytes || !utf8.ValidString(m) || strings.IndexByte(m, 0) >= 0 {
 			return q, &ErrInvalid{"a selector is empty, too long or not valid text"}
+		}
+	}
+	if q.Explore && (q.Endpoint == EPQuery || q.Endpoint == EPQueryRange) {
+		if err := CheckExplore(q.Expr, l.ExploreMaxPoints); err != nil {
+			return q, err
 		}
 	}
 	switch q.Endpoint {
@@ -183,21 +194,22 @@ func (l Limits) Plan(q Query, now time.Time) (Query, error) {
 			return q, err
 		}
 		rng := q.End.Sub(q.Start)
-		max := l.DashboardMaxPoints
-		if q.Explore {
-			max = l.ExploreMaxPoints
+		stepFor := func(points int) time.Duration {
+			s := time.Duration(math.Ceil(float64(rng)/float64(points)/float64(time.Second))) * time.Second
+			return max(s, time.Second)
 		}
-		minStep := time.Duration(math.Ceil(float64(rng)/float64(max)/float64(time.Second))) * time.Second
-		if minStep < time.Second {
-			minStep = time.Second
-		}
+		// Explore's own step may give up to ExploreMaxPoints; without one
+		// it aims at the dashboards' points, as Prometheus evaluates every
+		// series at every step (v0.11.0-rc.1 lab test).
+		autoStep := stepFor(l.DashboardMaxPoints)
 		switch {
 		case q.Explore && q.Step > 0 && q.Step < time.Second:
 			return q, &ErrInvalid{"the step must be at least 1 s"}
-		case q.Explore && q.Step > 0 && q.Step < minStep:
-			return q, &Refusal{Limit: LimitPoints, Max: int64(max), Got: int64(rng/q.Step) + 1}
-		case q.Step < minStep:
-			q.Step = minStep
+		case q.Explore && q.Step > 0 && q.Step < stepFor(l.ExploreMaxPoints):
+			return q, &Refusal{Limit: LimitPoints, Max: int64(l.ExploreMaxPoints), Got: int64(rng/q.Step) + 1}
+		case q.Explore && q.Step > 0:
+		case q.Step < autoStep:
+			q.Step = autoStep
 		}
 		q.Step = q.Step.Truncate(time.Second)
 		q.Start = align(q.Start, q.Step)

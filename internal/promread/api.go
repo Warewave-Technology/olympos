@@ -261,6 +261,8 @@ func UnavailableText(reason string) string {
 		return "Prometheus on this cluster is busy with other queries; try again in a moment."
 	case ReasonNotAnswering:
 		return "Prometheus on this cluster is not answering."
+	case ReasonExploreStopped:
+		return "Your last Explore queries on this cluster timed out; Explore waits before it asks this Prometheus again."
 	case ReasonRefused:
 		return "The agent refused to read this cluster's Prometheus."
 	case ReasonUnreachable:

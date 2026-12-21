@@ -341,3 +341,49 @@ func TestAgentAnswersAndUnavailable(t *testing.T) {
 		t.Fatalf("after Forget: %v, %d dials", err, d.dials.Load())
 	}
 }
+
+// Prometheus stops when Olympos stops (v0.11.0-rc.1 lab test): every query
+// reaches Prometheus, through the agent's tunnel, with Prometheus's own
+// timeout, and that timeout ends before the agent and the server give up,
+// so that Prometheus aborts the evaluation instead of running on after the
+// caller had its 504.
+func TestEveryQueryCarriesPrometheusTimeout(t *testing.T) {
+	if !(QueryTimeout < agent.PrometheusRequestTimeout && agent.PrometheusRequestTimeout < RequestTimeout) {
+		t.Fatalf("timeouts: Prometheus %v, agent %v, server %v", QueryTimeout, agent.PrometheusRequestTimeout, RequestTimeout)
+	}
+	if QueryTimeout > agent.MaxPrometheusTimeout {
+		t.Fatalf("the agent refuses a timeout of %v", QueryTimeout)
+	}
+	c := uuid.New()
+	var mu sync.Mutex
+	seen := map[string]string{}
+	prom := newFakeProm(t, func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		mu.Lock()
+		seen[r.URL.Path] = r.Form.Get("timeout")
+		mu.Unlock()
+		if r.URL.Path == "/api/v1/query_range" {
+			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"matrix","result":[]}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[]}}`))
+	})
+	r, _ := newTestReader(t, map[uuid.UUID]*fakeProm{c: prom})
+	now := time.Now()
+	for _, q := range []Query{
+		{Cluster: c, Endpoint: EPQuery, Expr: "up", Principal: "user:a"},
+		{Cluster: c, Endpoint: EPQuery, Expr: "up", Principal: "user:a", Explore: true},
+		{Cluster: c, Endpoint: EPQueryRange, Expr: "up", Principal: "user:a", Start: now.Add(-time.Hour), End: now},
+		{Cluster: c, Endpoint: EPQueryRange, Expr: "rate(up[5m])", Principal: "user:a", Start: now.Add(-time.Hour), End: now, Explore: true},
+	} {
+		if _, err := r.Do(context.Background(), q); err != nil {
+			t.Fatalf("%s: %v", q.Endpoint, err)
+		}
+	}
+	want := fmt.Sprintf("%ds", int(QueryTimeout/time.Second))
+	for _, p := range []string{"/api/v1/query", "/api/v1/query_range"} {
+		if seen[p] != want {
+			t.Errorf("%s reached Prometheus with timeout %q, want %q", p, seen[p], want)
+		}
+	}
+}
