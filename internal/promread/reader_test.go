@@ -112,13 +112,18 @@ func TestIdenticalQueriesShareOneUpstreamQuery(t *testing.T) {
 		_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[]}}`))
 	})
 	r, _ := newTestReader(t, map[uuid.UUID]*fakeProm{c: prom})
+	// One instant for all: an instant query's time is aligned to 15 s, and
+	// a wall clock that crosses a multiple of 15 s between the queries made
+	// them different queries.
+	at := time.Now().Truncate(15 * time.Second)
+	sumUp := func(who string) Query { q := instant(c, "sum(up)", who); q.Time = at; return q }
 	var wg sync.WaitGroup
 	var cached atomic.Int32
 	for i := 0; i < 20; i++ {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			ans, err := r.Do(context.Background(), instant(c, "sum(up)", fmt.Sprintf("user:%d", i)))
+			ans, err := r.Do(context.Background(), sumUp(fmt.Sprintf("user:%d", i)))
 			if err != nil {
 				t.Error(err)
 				return
@@ -132,7 +137,7 @@ func TestIdenticalQueriesShareOneUpstreamQuery(t *testing.T) {
 	close(release)
 	wg.Wait()
 	for i := 0; i < 10; i++ {
-		ans, err := r.Do(context.Background(), instant(c, "sum(up)", "user:late"))
+		ans, err := r.Do(context.Background(), sumUp("user:late"))
 		if err != nil || !ans.Cached {
 			t.Fatalf("a later identical query: cached=%v %v", ans != nil && ans.Cached, err)
 		}
