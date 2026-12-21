@@ -16,7 +16,7 @@ import (
 
 // Item is one firing alert.
 type Item struct {
-	Source      string     `json:"source"` // prometheus, queues, backups, synthetic, runtime, clouds
+	Source      string     `json:"source"` // prometheus, queues, backups, synthetic, runtime
 	Olympos     bool       `json:"olympos"`
 	Name        string     `json:"name"`
 	Severity    string     `json:"severity"` // critical, warning, info
@@ -30,8 +30,8 @@ type Item struct {
 // Source lists one feature's firing alerts on the given clusters.
 type Source func(ctx context.Context, db store.Querier, clusters []uuid.UUID) ([]Item, error)
 
-// Sources are Olympos's own: Queues, Backups, Synthetic and Runtime. Clouds
-// adds its own when it ships (SPEC §23.7).
+// Sources are Olympos's own: Queues, Backups, Synthetic and Runtime
+// (SPEC §23.7). Clouds has no source here yet.
 var Sources = map[string]Source{
 	"queues":    queues,
 	"backups":   backups,

@@ -31,7 +31,9 @@ describe('Monitoring › Displays', () => {
     const lobby = within(table).getByText('Office lobby').closest('tr')!;
     expect(within(lobby).getByText(/Offline · 16 days/)).toBeTruthy();
     expect(screen.getAllByRole('button', { name: 'New display' })).toHaveLength(1);
-    expect(screen.getByRole('region', { name: 'How displays are kept safe' })).toBeTruthy();
+    const safe = screen.getByRole('region', { name: 'How displays are kept safe' });
+    // Display events follow grant.changed's routes, not Slack by name.
+    expect(within(safe).getByText(/the activity log and the channels that get access changes/)).toBeTruthy();
   });
 
   it('explains an empty list without repeating the header’s button', async () => {

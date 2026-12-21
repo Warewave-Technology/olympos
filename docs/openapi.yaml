@@ -2792,7 +2792,7 @@ paths:
       tags: [metrics]
       summary: >-
         Firing now (M5, SPEC §23.7): Prometheus alerts of every cluster in scope merged with Olympos's own firing alerts
-        (Queues, Backups, Synthetic, Runtime; Clouds when it ships), each source filtered by the caller's scope.
+        (Queues, Backups, Synthetic, Runtime), each source filtered by the caller's scope.
       responses:
         "200": {description: Firing now, content: {application/json: {schema: {$ref: "#/components/schemas/FiringList"}}}}
 
@@ -6154,7 +6154,7 @@ components:
           items:
             type: object
             properties:
-              source: {type: string, enum: [prometheus, queues, backups, synthetic, runtime, clouds]}
+              source: {type: string, enum: [prometheus, queues, backups, synthetic, runtime]}
               olympos: {type: boolean, description: "true: an Olympos alert, labelled as such"}
               name: {type: string}
               severity: {type: string, enum: [critical, warning, info]}

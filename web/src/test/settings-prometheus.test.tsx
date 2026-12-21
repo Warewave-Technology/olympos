@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event';
 import * as db from '../mocks/db';
 import { renderApp } from './renderApp';
 import '../mocks/handlers';
+import { problemText } from '../pages/settings/ClusterPrometheus';
 
 const T = { timeout: 4000 };
 const id = (name: string) => db.clusters.find((c) => c.name === name)!.id;
@@ -64,5 +65,9 @@ describe('Settings › Clusters & agents › Prometheus', () => {
     expect(within(card).queryByRole('button', { name: 'Choose Prometheus' })).toBeNull();
     // One refresh control on the page.
     expect(screen.getAllByRole('button', { name: /^Refresh/ })).toHaveLength(1);
+  });
+
+  it('says several instances need a choice whether none or several are kube-prometheus-stack’s', () => {
+    expect(problemText('several_instances')).toMatch(/none or more than one of them is kube-prometheus-stack’s/);
   });
 });

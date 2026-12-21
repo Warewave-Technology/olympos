@@ -2872,7 +2872,7 @@ export interface MetricsFanPanelData extends MetricsPanelData {
 
 /** Firing now (SPEC §23.7): Prometheus alerts and Olympos's own. */
 export interface FiringItem {
-  source: 'prometheus' | 'queues' | 'backups' | 'synthetic' | 'runtime' | 'clouds';
+  source: 'prometheus' | 'queues' | 'backups' | 'synthetic' | 'runtime';
   olympos: boolean;
   name: string;
   severity: 'critical' | 'warning' | 'info';

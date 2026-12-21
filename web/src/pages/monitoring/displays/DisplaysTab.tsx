@@ -179,7 +179,7 @@ export function DisplaysTab() {
           </div>
           <div>
             <dt>Visible</dt>
-            <dd>Pairing, renewal, revoke and offline for more than 24 h go to the activity log and Slack.</dd>
+            <dd>Pairing, renewal, revoke and offline for more than 24 h go to the activity log and the channels that get access changes.</dd>
           </div>
           <div>
             <dt>Limited</dt>
