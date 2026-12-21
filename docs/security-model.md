@@ -1644,15 +1644,17 @@ Metrics (SPEC §23, [design](design/metrics-prometheus.md), [#287](https://githu
 shows built-in dashboards, Explore, a war room and paired screens, read from **each cluster's own Prometheus**
 through its agent. It adds two things this model did not have: a **third filtered agent tunnel**, after the
 API proxy and the Queues monitor, and the first **principal that is not a person**: a display, a screen on a
-wall that reads a playlist without anyone signed in. This section is the contract that milestones M1 (the
-tunnel, the guard) and M6 (displays) implement and the v0.11 security review checks.
+wall that reads a playlist without anyone signed in. This section says what v0.11 does: milestones M1 (the
+tunnel, the guard) to M6 (displays) built it, and the v0.11 security review checked it against the code; its
+findings are fixed as described below.
 
 **What Olympos never does.** It never writes to Prometheus: no admin API (delete series, snapshot, clean
 tombstones), no remote write, no OTLP, no reload or quit. It never installs, configures or scrapes anything:
 no Prometheus, exporter, `ServiceMonitor` or rule. It never stores metrics: every number on a page is read
 from the cluster's Prometheus when the page asks, kept at most 15 s in a memory cache, and the only rows
-Metrics writes are what was discovered, an admin's choice, the daily list of metric names found, displays,
-and the activity log. It holds **no Prometheus credential**: the agent speaks plain HTTP inside the cluster
+Metrics writes are what was discovered (and how many instances a report left out), an admin's or the pinned
+automatic choice, the daily list of metric names found, displays, their pairing codes (hashed, with the
+screen's address, deleted an hour after they were asked for), and the activity log. It holds **no Prometheus credential**: the agent speaks plain HTTP inside the cluster
 without a token or a client certificate, so a Prometheus that needs one is not supported in v1 and is never
 read. It never routes Prometheus alerts: they are shown, and Alertmanager keeps sending them.
 
@@ -1710,8 +1712,10 @@ fixed queries select, which is aggregates by namespace, workload, pod, node and 
   the stream** at the first byte past it, and the server shows nothing of it. A refused, reset or undecodable
   answer ends that query's stream only: the server drops the cluster's HTTP/2 connection only when the
   connection itself has failed, so the other queries in flight on the cluster go on.
-  The answer's status and body go back as data with `Content-Type: application/json` and no other header of
-  Prometheus's. An answer the agent makes itself, a refusal (403) or a failure (502, 504), carries
+  The answer's status and body go back as data, with `X-Content-Type-Options: nosniff` and a `Content-Type`
+  of `application/json`, or `text/plain` when Prometheus's is not JSON, and no other header of Prometheus's.
+  Prometheus's status is passed on as it is, a 3xx included, without its `Location`; the server shows nothing
+  of an answer that is not a JSON status of Prometheus's API. An answer the agent makes itself, a refusal (403) or a failure (502, 504), carries
   `X-Olympos-Prometheus: refused` or `failed`, so it is never mistaken for Prometheus's.
 
 ### The allowlist
@@ -1757,8 +1761,10 @@ A **positive list**, checked by the agent on every request after decoding, like 
   never an address on the host network or a loopback one.
 
 **What the agent keeps in memory for this.** The `Prometheus` informer's transform keeps the name,
-namespace, `routePrefix`, version, retention, whether TLS is set and five labels (SPEC §23.2): no spec of
-remote write, scrape secrets, alerting or storage. The RBAC rule is `list` and `watch` on `prometheuses`
+namespace, UID, resource version and five labels (`app`, `release`, `app.kubernetes.io/name`,
+`app.kubernetes.io/instance` and `app.kubernetes.io/part-of`), and of the spec `routePrefix`, the path of `externalUrl`, version, retention,
+`portName`, `listenLocal` and whether `web.tlsConfig` is set (SPEC §23.2): no spec of remote write, scrape
+secrets, alerting or storage. The RBAC rule is `list` and `watch` on `prometheuses`
 only, never `get`, and nothing else of the operator's API group (golden files of `deploy/helm`).
 
 ### The guard: a query cannot take the server or another cluster down
@@ -1767,7 +1773,9 @@ A query is user input that a cluster's Prometheus executes, and its answer is un
 server decodes. `internal/promread` bounds both.
 
 - **Before sending:** the range (7 days), the points per series (the step), the query's length (16 KiB),
-  the role and, for Explore, the rate (30 a minute per person). A dashboard's viewer never sends PromQL:
+  the role and, for Explore, the rate (30 a minute per person). The range bounds the request's `start`,
+  `end` and `step`, not the data a query reaches: range selectors (`up[365d]`), `offset` and subqueries read
+  whatever Prometheus holds, bounded only by its `timeout` (30 s) and `--query.max-samples`. A dashboard's viewer never sends PromQL:
   the server builds the query from the built-in definition and places the variables' values, escaped
   (`\`, `"` and newlines), only inside quoted label matchers (`internal/dashboards/interpolate.go`; a test
   of the loader fails on any other placement); `=~` and `!~` match the values literally (regexp quoted), and a
@@ -1796,12 +1804,16 @@ server decodes. `internal/promread` bounds both.
 
 ### Explore: free PromQL, logged
 
-- `metrics.exploreRole` (`operator` by default; `viewer` or `admin`) on the cluster. Every query, a refused
-  one included, writes an activity row `metrics.explore.query`: the person, the cluster, the query text, the
-  range and step, the series and bytes of the answer, the duration, the refusal and whether it came from
-  the cache. The log is append-only and never purged (owner decision: one row per run, auto refreshes
+- `metrics.exploreRole` (`operator` by default; `viewer` or `admin`) on the cluster. Every query that reaches
+  the reader, a refused or failed one included, writes an activity row `metrics.explore.query`: the person, the
+  cluster, the query text, the range and the duration, and then either the step, series, points and bytes of
+  the answer and whether it came from the cache, or what went wrong (the refusal with its limit). A request
+  refused before that writes no row: a malformed body (400), below the Explore role (403), a cluster outside
+  the scope (404), a malformed range (422), or the rate (429, counted only). The log is append-only and never purged (owner decision: one row per run, auto refreshes
   included; Explore auto-refreshes at most once a minute). The metric browser's reads of label names, label
-  values and series (Explore role, cached, guarded) are not logged: they run no PromQL. Refusals of the rate limit (429) are only
+  values and series (Explore role, cached, guarded) are not logged, since they run no PromQL, and have no
+  per-minute rate: at most 4 at once per person, series of the last hour only, and at most 10,000 values or
+  2,000 series an answer. A `series` read of `{__name__=~".+"}` still makes Prometheus walk its index. Refusals of the rate limit (429) are only
   counted, in `/metrics`, so that a script cannot fill the log faster than 30 rows a minute per person.
 - Explore reads only what the allowlist allows: a query can name any metric the cluster's Prometheus holds,
   but cannot read its configuration, its targets' credentials or another cluster.
@@ -1815,14 +1827,19 @@ and it can do only what those routes do.
 
 - **The token:** `olyd1_` and 32 bytes from `crypto/rand`, stored as its SHA-256 only, in the cookie
   `olympos_display` (`HttpOnly`, `Secure`, `SameSite=Strict`, `Path=/display`), so a browser never sends it
-  to `/api/v1`. Valid **90 days** from pairing or renewal; renewed only by an operator's hand
-  (`display.renewed`); revoked at once by its operator or any admin (`display.revoked`).
+  to `/api/v1`. Valid **90 days** from pairing or renewal; renewed only by hand (`display.renewed`); the
+  screen's cookie follows the token's expiry, set again by every `/display/api/v1/me`. A display is read,
+  edited, renewed, revoked and deleted only by its **owner** (its creator, or whoever paired it last) or an
+  admin: its creator, once someone else owns it, cannot. Revoked at once (`display.revoked`). A revoke by an
+  admin (reason `admin`) can be undone by the owner pairing it again; only a suspension (`owner_access`) needs
+  an admin. Renewal does not check the owner's `operator` again: the next request of the screen does.
 - **Pairing:** the screen asks `POST /display/api/v1/pair` for a code: 6 characters from an alphabet of
   31 without look-alikes (about 8.9 × 10⁸ codes), stored hashed, single use, **10 minutes**, bound to a
   claim secret in an `HttpOnly` cookie of that screen only. An operator types the code on the display's
   page; only the screen that holds the claim cookie receives the token, on its next poll. Guessing is
   bounded: at most 100 waiting codes in all, 5 new codes per address an hour, and 5 entries a minute per
-  operator (429), each in the activity log. A wrong code says only that no screen waits with it.
+  operator (429), each in the activity log. A wrong code says only that no screen waits with it. Asking for a
+  code needs no credential, so anyone with 20 addresses can hold the 100 waiting codes (see residual risks).
 - **What it can read:** `GET /display/api/v1/me` (its name, playlist and the definitions of its dashboards),
   `GET /display/api/v1/screens/{i}/panels/{p}` (one panel of one playlist item) and
   `GET /display/api/v1/firing`. The dashboard, its variables, the cluster and the range come from the
@@ -1843,7 +1860,10 @@ and it can do only what those routes do.
   router with a display credential (`chi.Walk`, as `internal/app/authz_matrix_test.go` does for roles) and
   expects 403 from each; a route added later is covered without a change to the test.
 - **Visible:** pairing, renewal, revoke and *offline for more than 24 h* (once per spell) are in the
-  activity log and go to Slack (`display.paired`, `display.renewed`, `display.revoked`, `display.offline`).
+  activity log and are sent as events (`display.paired`, `display.renewed`, `display.revoked`,
+  `display.offline`). The upgrade to v0.11 routes them to every channel that then received `grant.changed`;
+  after that their routes are the install's own (*Settings › Notifications*), and an event with no route
+  reaches no channel ([findings and events](findings-and-events.md)).
   `last_seen` (address and time) is written at most once a minute.
 
 ### Residual risks
@@ -1862,6 +1882,25 @@ and it can do only what those routes do.
   down can make the fixed queries time out too, and those do stop the cluster for 30 s.
 - **Metrics are not sensitive by owner decision.** An install whose labels hold personal data restricts
   Explore to admins; dashboards still show their aggregates to viewers in scope.
+- **Scope follows the Prometheus that answers, not where the series come from.** A cluster whose Prometheus
+  federates, remote-reads or scrapes other clusters shows their series to everyone who may read that cluster.
+  Owner decision 1 says there is no central Prometheus; an install that adds one decides who may read it.
+- **Whoever runs the chosen Prometheus decides what Olympos shows.** A compromised Prometheus pod can answer
+  anything within the caps, and the queries it is sent reveal what people look at.
+- **Pairing codes can be held without a credential.** Anyone with 20 addresses (one IPv6 /64 has plenty, and a
+  client that reaches the server without its proxy chooses its `X-Forwarded-For`) can hold the 100 waiting
+  codes and block every pairing for 10 minutes at a time. Nothing is exposed; codes expire and pairing works
+  again. The same trust in `X-Forwarded-For` (`listen.trustedProxyHops`) is what a display's IP allowlist
+  relies on.
+- **A cookie named `olympos_display` locks a browser out of `/api/v1`**, whatever its value: a real display
+  cookie never reaches `/api/v1` (`Path=/display`), but one set for `Path=/` on a parent domain, by a sibling
+  subdomain or a script there, makes every API call of that browser 403 until it is cleared. Refusing only
+  values with the `olyd1_` prefix would not help: such a cookie can carry the prefix.
+- **Some per-request costs grow with history or cluster size.** Explore's history groups every
+  `metrics.explore.query` row the person ever wrote (the log is never purged); Firing now's backup source reads
+  every finished run of every enabled job on each refresh of a war room or display; the agent lists the
+  cluster's EndpointSlices and Services on every proxied request. Bounded by the rates and slots above, not
+  by a cache.
 
 ## Residual risks / accepted trade-offs
 
