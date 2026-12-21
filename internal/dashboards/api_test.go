@@ -57,6 +57,10 @@ func newAPIEnv(t *testing.T) *apiEnv {
 				{"labels":{"alertname":"KubePodCrashLooping","severity":"warning","namespace":"payments","pod":"refund-worker-1","container":"worker","uid":"x"},"annotations":{"summary":"Pod is crash looping."},"state":"firing","activeAt":"2026-12-19T13:00:00Z"},
 				{"labels":{"alertname":"Watchdog","severity":"none"},"state":"firing"},
 				{"labels":{"alertname":"TargetDown","severity":"warning","job":"kube-proxy"},"state":"pending"}]}}`))
+		case strings.HasSuffix(r.URL.Path, "/status/buildinfo"):
+			_, _ = w.Write([]byte(`{"status":"success","data":{"version":"3.17.0","revision":"x","branch":"HEAD"}}`))
+		case strings.HasSuffix(r.URL.Path, "/status/runtimeinfo"):
+			_, _ = w.Write([]byte(`{"status":"success","data":{"storageRetention":"15d","goroutineCount":40}}`))
 		case strings.HasSuffix(r.URL.Path, "/values"):
 			_, _ = w.Write([]byte(`{"status":"success","data":["payments","search"]}`))
 		case strings.HasSuffix(r.URL.Path, "/query_range"):
@@ -80,7 +84,8 @@ func newAPIEnv(t *testing.T) *apiEnv {
 				return promread.Instance{InstanceID: strings.Repeat("a", 32)}, "", nil
 			}}
 		dash := &dashboards.API{DB: e.DB, Log: quiet(), Set: set, Reader: reader, Instances: svc, Agents: onlineAgents{}}
-		return []server.Module{&promread.API{DB: e.DB, Log: quiet(), Instances: svc, Agents: onlineAgents{}, More: []func(chi.Router){dash.Mount}}}
+		return []server.Module{&promread.API{DB: e.DB, Log: quiet(), Instances: svc, Agents: onlineAgents{}, Reader: reader,
+			More: []func(chi.Router){dash.Mount}}}
 	}})
 	ctx := context.Background()
 	for name, labels := range map[string]string{"prod-1": `{"env":"prod"}`, "dev-1": `{"env":"dev"}`} {
@@ -205,6 +210,19 @@ func TestOverviewAndAlerts(t *testing.T) {
 	if code := viewer.Do("GET", "/api/v1/metrics/overview", nil, &ov); code != 200 || len(ov.Dashboards) < 8 || len(ov.Clusters) != 1 ||
 		ov.Clusters[0].ClusterName != "prod-1" || ov.Clusters[0].Health != "ok" || *ov.Clusters[0].AlertsFiring != 1 {
 		t.Fatalf("overview: %d %+v", code, ov)
+	}
+	// The version and retention come from Prometheus itself, for an
+	// instance found by annotation too, never from an image tag
+	// (v0.11.0-rc.1 lab test).
+	if in := ov.Clusters[0].Instance; in == nil || in.Version != "v3.17.0" || in.Retention != "15d" {
+		t.Fatalf("instance: %+v", in)
+	}
+	var one struct {
+		Items []promread.ClusterInstances `json:"items"`
+	}
+	if code := viewer.Do("GET", "/api/v1/metrics/instances?cluster="+env.prod.String(), nil, &one); code != 200 || len(one.Items) != 1 ||
+		one.Items[0].Instances[0].Version != "v3.17.0" || one.Items[0].Instances[0].Retention != "15d" {
+		t.Fatalf("Settings' instance: %d %+v", code, one)
 	}
 	var al struct {
 		Items       []dashboards.Alert

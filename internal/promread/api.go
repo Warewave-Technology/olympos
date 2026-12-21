@@ -76,8 +76,44 @@ func (a *API) listInstances(w http.ResponseWriter, r *http.Request) {
 			items = []ClusterInstances{}
 		}
 	}
+	if r.URL.Query().Get("cluster") != "" && a.Reader != nil {
+		// One cluster (Settings › Clusters & agents): the instance in use
+		// shows Prometheus's own version and retention.
+		for k := range items {
+			a.describe(r, &items[k])
+		}
+	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"items": items})
 }
+
+// describe sets the version and retention of a cluster's instance in use
+// from Prometheus itself, within DescribeTimeout.
+func (a *API) describe(r *http.Request, ci *ClusterInstances) {
+	if !ci.Usable || ci.InUse == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), DescribeTimeout)
+	defer cancel()
+	who := "user:?"
+	if s := httpx.Subject(r); s != nil {
+		who = "user:" + s.Principal.ID.String()
+	}
+	v, ret := Describe(ctx, a.Reader, ci.ClusterID, who)
+	for i := range ci.Instances {
+		if ci.Instances[i].InstanceID != *ci.InUse {
+			continue
+		}
+		if v != "" {
+			ci.Instances[i].Version = v
+		}
+		if ret != "" {
+			ci.Instances[i].Retention = ret
+		}
+	}
+}
+
+// DescribeTimeout bounds Settings' read of a Prometheus's version.
+const DescribeTimeout = 3 * time.Second
 
 // putInstance: Settings › Clusters & agents, an admin with scope all
 // chooses a cluster's Prometheus, none, or the automatic one.

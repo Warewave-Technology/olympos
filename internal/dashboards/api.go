@@ -450,6 +450,15 @@ func (a *API) homeClusters(r *http.Request, insts []promread.ClusterInstances) [
 			if h.TargetsUp, err = scalar("count(up == 1) or vector(0)"); err == nil {
 				h.Targets, err = scalar("count(up) or vector(0)")
 			}
+			if err == nil && h.Instance != nil {
+				v, ret := promread.Describe(ctx, a.Reader, h.ClusterID, principal(r))
+				if v != "" {
+					h.Instance.Version = v
+				}
+				if ret != "" {
+					h.Instance.Retention = ret
+				}
+			}
 			if err == nil {
 				var alerts []Alert
 				if alerts, err = a.clusterAlerts(ctx, h.ClusterID, h.ClusterName, principal(r)); err == nil {
