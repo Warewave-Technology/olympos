@@ -7,11 +7,15 @@ import { panelJSON } from '../ui/metrics/Panel';
 import { formatValue } from '../ui/metrics/units';
 import { renderApp } from './renderApp';
 import '../mocks/handlers';
+import { emptyVariables } from '../mocks/metrics';
 
 const T = { timeout: 4000 };
 const id = (name: string) => db.clusters.find((c) => c.name === name)!.id;
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  emptyVariables.length = 0;
+});
 
 describe('Monitoring › Metrics', () => {
   it('is the first tab, with its own header, the dashboards, the alerts firing in Prometheus and Prometheus per cluster', async () => {
@@ -52,6 +56,19 @@ describe('Monitoring › Metrics', () => {
     const links = await within(throttled).findAllByRole('link', { name: /^indexer-/ }, T);
     expect(links[0].getAttribute('href')).toContain(`cluster=${id('prod-aks-weu-01')}`);
     expect(links[0].getAttribute('href')).toContain('var-namespace=search');
+  });
+
+  it('says No data with the expected metrics when no namespace has a component’s metrics', async () => {
+    emptyVariables.push('vault');
+    await renderApp(`/monitoring/metrics/vault?cluster=${id('prod-aks-weu-01')}`);
+    const nodata = await screen.findByRole('status', { name: 'No data' }, T);
+    expect(within(nodata).getByText('vault_core_unsealed')).toBeTruthy();
+    expect(within(nodata).getByText(/no namespace to choose/)).toBeTruthy();
+    expect(screen.queryByText('Choose namespace')).toBeNull();
+    cleanup();
+    emptyVariables.length = 0;
+    await renderApp(`/monitoring/metrics/vault?cluster=${id('prod-aks-weu-01')}`);
+    expect(await screen.findByText('Choose namespace', {}, T)).toBeTruthy();
   });
 
   it('isolates a series from the legend and copies a panel as JSON', async () => {

@@ -178,6 +178,9 @@ export function fanPanel(dash: string, panel: string, from: string | null): Metr
 const exploreHistory: { query: string; cluster_id: string; cluster_name: string; at: string }[] = [];
 const dedupe = <T extends { query: string; cluster_id: string }>(xs: T[]) => xs.filter((x, i) => xs.findIndex((y) => y.query === x.query && y.cluster_id === x.cluster_id) === i);
 
+/** Dashboards whose variables have no values: their component is not scraped (tests). */
+export const emptyVariables: string[] = [];
+
 /** Clusters whose Prometheus alerts were late for Firing now (tests). */
 export const firingLate: string[] = [];
 
@@ -243,7 +246,7 @@ export const metricsRoutes: [string, string, Handler][] = [
     },
   ],
   ['GET', '/metrics/dashboards/:id/panels/:panel', (req, p) => panelAnswer(p.id, p.panel, req.query.get('cluster') ?? '', req.query.get('from'))],
-  ['GET', '/metrics/dashboards/:id/variables/:name', (_req, p) => ({ status: 200, body: { values: VARIABLE_VALUES[p.name] ?? [] } })],
+  ['GET', '/metrics/dashboards/:id/variables/:name', (_req, p) => ({ status: 200, body: { values: emptyVariables.includes(p.id) ? [] : (VARIABLE_VALUES[p.name] ?? []) } })],
   [
     'GET',
     '/metrics/overview',

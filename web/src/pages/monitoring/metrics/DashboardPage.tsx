@@ -33,16 +33,21 @@ export function useMetricsClusters() {
   return useQuery({ queryKey: ['metrics', 'instances'], queryFn: () => api.get<ItemList<MetricsClusterInstances>>('/metrics/instances') });
 }
 
-/** A variable's value picker, its values read on scope.cluster; idPrefix keeps ids apart when a page has several. */
-export function VariablePicker({ d, name, label, all, scope, value, onChange, idPrefix = 'var' }: { d: MetricsDashboard; name: string; label: string; all: boolean; scope: PanelScope; value: string; onChange: (v: string) => void; idPrefix?: string }) {
+/** A variable's values on scope.cluster, given the other variables (the pickers and the page share the query). */
+export function useVariableValues(d: MetricsDashboard | undefined, name: string | undefined, scope: PanelScope) {
   const q = new URLSearchParams({ cluster: scope.cluster });
   for (const [k, vs] of Object.entries(scope.vars)) if (k !== name) for (const v of vs) q.append(`var-${k}`, v);
-  const values = useQuery({
-    queryKey: ['metrics', 'variable', d.id, name, q.toString()],
-    queryFn: ({ signal }) => request<{ values: string[] }>(`/metrics/dashboards/${d.id}/variables/${name}?${q}`, { signal, noBusyRetry: true }),
-    enabled: !!scope.cluster,
+  return useQuery({
+    queryKey: ['metrics', 'variable', d?.id, name, q.toString()],
+    queryFn: ({ signal }) => request<{ values: string[] }>(`/metrics/dashboards/${d?.id}/variables/${name}?${q}`, { signal, noBusyRetry: true }),
+    enabled: !!scope.cluster && !!d && !!name,
     retry: false,
   });
+}
+
+/** A variable's value picker, its values read on scope.cluster; idPrefix keeps ids apart when a page has several. */
+export function VariablePicker({ d, name, label, all, scope, value, onChange, idPrefix = 'var' }: { d: MetricsDashboard; name: string; label: string; all: boolean; scope: PanelScope; value: string; onChange: (v: string) => void; idPrefix?: string }) {
+  const values = useVariableValues(d, name, scope);
   const opts = [...(all ? [{ value: ALL, label: 'All' }] : []), ...(values.data?.values ?? []).map((v) => ({ value: v, label: v }))];
   if (value && !opts.some((o) => o.value === value)) opts.push({ value, label: value });
   return (
@@ -79,6 +84,11 @@ export function DashboardPage() {
   }, [d, search]);
   const scope: PanelScope = { cluster, from, to, vars };
   const missing = (d?.variables ?? []).filter((v) => !vars[v.name]?.length);
+  // The first variable without a value has no values at all: the component is not scraped in this cluster, so the
+  // page says No data with the metrics it expects instead of asking for a choice there is none of.
+  const firstValues = useVariableValues(d, missing[0]?.name, scope);
+  const noneToChoose = missing.length > 0 && firstValues.data?.values.length === 0;
+  const expected = [...new Set((d?.requires ?? []).flatMap((r) => r.any))];
   const setSearch = (patch: Record<string, string | undefined>) => void navigate({ search: (s: Record<string, unknown>) => ({ ...s, ...patch }) as never, replace: true });
 
   const crumbs = (
@@ -133,7 +143,21 @@ export function DashboardPage() {
             ))}
             {d.sources && <span className="muted small">Data: {d.sources}</span>}
           </div>
-          {missing.length > 0 ? (
+          {noneToChoose ? (
+            <div className="state" role="status" aria-label="No data">
+              <div className="state-title">No data</div>
+              <div className="state-body">
+                This cluster’s Prometheus has none of this dashboard’s metrics, so there is no {(missing[0].label || missing[0].name).toLowerCase()} to choose. It expects:{' '}
+                {expected.map((m, i) => (
+                  <span key={m}>
+                    {i > 0 && ', '}
+                    <span className="mono">{m}</span>
+                  </span>
+                ))}
+                .
+              </div>
+            </div>
+          ) : missing.length > 0 ? (
             <EmptyState title={`Choose ${missing.map((v) => (v.label || v.name).toLowerCase()).join(' and ')}`}>This dashboard shows one {missing[0].label?.toLowerCase() || missing[0].name} at a time.</EmptyState>
           ) : (
             <CrosshairProvider>
