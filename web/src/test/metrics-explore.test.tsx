@@ -13,6 +13,7 @@ const id = (name: string) => db.clusters.find((c) => c.name === name)!.id;
 afterEach(() => {
   cleanup();
   localStorage.removeItem('olympos.mock.role');
+  localStorage.removeItem('olympos.mock.exploreLimits');
 });
 
 describe('Explore', () => {
@@ -39,6 +40,15 @@ describe('Explore', () => {
     await user.click(screen.getByRole('combobox', { name: 'Auto refresh' }));
     const opts = screen.getAllByRole('option').map((o) => o.textContent);
     expect(opts).toEqual(['off', '1 min', '5 min']);
+  });
+
+  it('says the limits metrics.* configures, not the defaults', async () => {
+    await renderApp(`/monitoring/metrics/explore?cluster=${id('prod-aks-weu-01')}`);
+    expect(await screen.findByText(/range up to 7 days, at most 11,000 points per series and 2,000 series, 30 s timeout/, {}, T)).toBeTruthy();
+    cleanup();
+    localStorage.setItem('olympos.mock.exploreLimits', JSON.stringify({ max_range_seconds: 2 * 86400, max_points: 5000, max_series: 300, timeout_seconds: 30 }));
+    await renderApp(`/monitoring/metrics/explore?cluster=${id('prod-aks-weu-01')}`);
+    expect(await screen.findByText(/range up to 2 days, at most 5,000 points per series and 300 series, 30 s timeout/, {}, T)).toBeTruthy();
   });
 
   it('is closed below metrics.exploreRole', async () => {

@@ -35,7 +35,8 @@ func init() {
 		}
 		dash := &dashboards.API{DB: d.DB, Log: log, Set: set, Reader: reader, Instances: svc, Agents: d.Gateway, Limits: limits}
 		job := &dashboards.DataInJob{DB: d.DB, Log: log, Set: set, Reader: reader, Instances: svc, Agents: d.Gateway}
-		exp := &explore.API{DB: d.DB, Log: log, Reader: reader, Perm: explore.PermOf(m.ExploreRole), PerMinute: m.ExploreQueriesPerMinute}
+		exp := &explore.API{DB: d.DB, Log: log, Reader: reader, Perm: explore.PermOf(m.ExploreRole), PerMinute: m.ExploreQueriesPerMinute,
+			Limits: limits}
 		disp := &displays.API{DB: d.DB, Log: log, Set: set, Dash: dash, Issuer: issuerOf(d.Cfg), ProxyHops: d.Cfg.ProxyHops(),
 			InsecureCookies: d.Cfg.DevMode && strings.HasPrefix(d.Cfg.PublicURL, "http://")}
 		offline := &displays.OfflineJob{DB: d.DB, Log: log}

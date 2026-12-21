@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -50,7 +51,7 @@ type env struct {
 	dev  uuid.UUID
 }
 
-func newEnv(t *testing.T, perm authz.Permission, perMinute int) *env {
+func newEnv(t *testing.T, perm authz.Permission, perMinute int, limits ...promread.Limits) *env {
 	t.Helper()
 	prom := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
@@ -75,11 +76,15 @@ func newEnv(t *testing.T, perm authz.Permission, perMinute int) *env {
 	t.Cleanup(prom.Close)
 	out := &env{}
 	out.e = apitest.New(t, apitest.Options{Modules: func(e *apitest.Env) []server.Module {
-		reader := &promread.Reader{Dialer: tunnelDialer{addr: strings.TrimPrefix(prom.URL, "http://")}, Limits: promread.DefaultLimits(),
+		lim := promread.DefaultLimits()
+		if len(limits) > 0 {
+			lim = limits[0]
+		}
+		reader := &promread.Reader{Dialer: tunnelDialer{addr: strings.TrimPrefix(prom.URL, "http://")}, Limits: lim,
 			Using: func(context.Context, uuid.UUID) (promread.Instance, string, error) {
 				return promread.Instance{InstanceID: strings.Repeat("a", 32)}, "", nil
 			}}
-		exp := &explore.API{DB: e.DB, Log: quiet(), Reader: reader, Perm: perm, PerMinute: perMinute}
+		exp := &explore.API{DB: e.DB, Log: quiet(), Reader: reader, Perm: perm, PerMinute: perMinute, Limits: lim}
 		svc := &promread.Service{DB: e.DB, Log: quiet()}
 		return []server.Module{&promread.API{DB: e.DB, Log: quiet(), Instances: svc, Agents: noAgents{}, More: []func(chi.Router){exp.Mount}}}
 	}})
@@ -214,5 +219,26 @@ func TestExploreRoleSetting(t *testing.T) {
 	viewer := e2.e.Login(e2.e.Principal("vera", "Member", "viewer"))
 	if code := viewer.Do("POST", "/api/v1/metrics/explore/query", map[string]any{"cluster": e2.prod.String(), "query": "up"}, nil); code != 200 {
 		t.Fatalf("viewer under exploreRole viewer: %d", code)
+	}
+}
+
+// Explore's footnote shows the limits metrics.* configures, read with the
+// history.
+func TestExploreLimitsAreTheConfigured(t *testing.T) {
+	lim := promread.DefaultLimits()
+	lim.MaxRange, lim.ExploreMaxPoints, lim.ExploreMaxSeries = 48*time.Hour, 5000, 300
+	for _, c := range []struct {
+		lim  []promread.Limits
+		want explore.Limits
+	}{
+		{nil, explore.Limits{MaxRangeSeconds: 7 * 24 * 3600, MaxPoints: 11000, MaxSeries: 2000, TimeoutSeconds: 30}},
+		{[]promread.Limits{lim}, explore.Limits{MaxRangeSeconds: 48 * 3600, MaxPoints: 5000, MaxSeries: 300, TimeoutSeconds: 30}},
+	} {
+		e := newEnv(t, authz.PermOperate, 30, c.lim...)
+		op := e.e.Login(e.e.Principal("olga", "Member", "operator@env=prod"))
+		var h struct{ Limits explore.Limits }
+		if code := op.Do("GET", "/api/v1/metrics/explore/history", nil, &h); code != 200 || h.Limits != c.want {
+			t.Fatalf("limits: %d %+v, want %+v", code, h.Limits, c.want)
+		}
 	}
 }

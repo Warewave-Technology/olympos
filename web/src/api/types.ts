@@ -2831,6 +2831,18 @@ export interface MetricsPanelData {
 }
 
 /** A refusal of the guard (422) or an unavailable cluster (503). */
+/** Explore's limits per query as metrics.* configures them (GET /metrics/explore/history). */
+export interface ExploreLimits {
+  max_range_seconds: number;
+  max_points: number;
+  max_series: number;
+  timeout_seconds: number;
+}
+export interface ExploreHistory {
+  items: { query: string; cluster_id: string; cluster_name: string; at: string }[];
+  limits: ExploreLimits;
+}
+
 export interface MetricsRefusal {
   error: string;
   refused?: { limit: 'range' | 'points' | 'series' | 'bytes' | 'query'; max: number; got: number };

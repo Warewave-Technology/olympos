@@ -2783,7 +2783,9 @@ paths:
   /metrics/explore/history:
     get:
       tags: [metrics]
-      summary: The caller's last 50 distinct queries, from the activity log (M4). Explore role on some scope.
+      summary: >-
+        The caller's last 50 distinct queries, from the activity log (M4), and Explore's limits per query as metrics.*
+        configures them (for the page's footnote). Explore role on some scope.
       responses:
         "200": {description: History, content: {application/json: {schema: {$ref: "#/components/schemas/ExploreHistory"}}}}
 
@@ -6277,6 +6279,14 @@ components:
       type: object
       properties:
         items: {type: array, maxItems: 50, items: {type: object, properties: {query: {type: string}, cluster_id: {type: string, format: uuid}, cluster_name: {type: string}, at: {type: string, format: date-time}}}}
+        limits:
+          type: object
+          description: Explore's limits per query (metrics.maxRange, metrics.exploreMaxPoints, metrics.exploreMaxSeries; Prometheus's timeout is fixed)
+          properties:
+            max_range_seconds: {type: integer}
+            max_points: {type: integer, description: Points per series}
+            max_series: {type: integer}
+            timeout_seconds: {type: integer}
     PlaylistItem:
       type: object
       required: [dashboard]

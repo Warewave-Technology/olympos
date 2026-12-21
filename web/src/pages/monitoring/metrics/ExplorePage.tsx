@@ -5,10 +5,11 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { ApiError, request } from '../../../api/client';
-import type { MetricsRefusal } from '../../../api/types';
+import type { ExploreHistory, ExploreLimits, MetricsRefusal } from '../../../api/types';
 import { useCan } from '../../../auth/me';
 import { metricsExploreRoute } from '../../../router';
 import { EmptyState, useToast } from '../../../ui/kit';
+import { plural } from '../../../lib/format';
 import { formatValue } from '../../../ui/metrics/units';
 import { tokenize } from '../../../ui/metrics/promql';
 import { CrosshairProvider, TimeSeriesChart } from '../../../ui/metrics/TimeSeries';
@@ -32,6 +33,17 @@ interface ExploreResult {
 }
 
 export const EXPLORE_KEY = ['metrics', 'explore'] as const;
+const HISTORY_KEY = [...EXPLORE_KEY, 'history'] as const;
+
+function useHistory(opts: { staleTime?: number; enabled?: boolean } = {}) {
+  return useQuery({ queryKey: HISTORY_KEY, queryFn: () => request<ExploreHistory>('/metrics/explore/history'), ...opts });
+}
+
+/** "range up to 7 days, at most 11,000 points per series and 2,000 series, 30 s timeout": metrics.*'s, from the server. */
+export function limitsText(l: ExploreLimits): string {
+  const range = l.max_range_seconds % 86400 === 0 ? plural(l.max_range_seconds / 86400, 'day') : `${Math.round(l.max_range_seconds / 3600).toLocaleString('en-US')} h`;
+  return `range up to ${range}, at most ${l.max_points.toLocaleString('en-US')} points per series and ${l.max_series.toLocaleString('en-US')} series, ${l.timeout_seconds} s timeout`;
+}
 
 function Highlight({ text }: { text: string }) {
   return (
@@ -128,7 +140,7 @@ function History({ onPick }: { onPick: (q: string, cluster: string) => void }) {
 
 /** Read when the list opens, so that it shows the query just run. */
 function HistoryList({ onPick, close }: { onPick: (q: string, cluster: string) => void; close: () => void }) {
-  const h = useQuery({ queryKey: [...EXPLORE_KEY, 'history'], queryFn: () => request<{ items: { query: string; cluster_id: string; cluster_name: string; at: string }[] }>('/metrics/explore/history'), staleTime: 0 });
+  const h = useHistory({ staleTime: 0 });
   return (
         <ul className="xlist" aria-label="Your last queries" style={{ width: 460 }}>
           {(h.data?.items ?? []).length === 0 && <li className="muted small">Your queries appear here, the last 50.</li>}
@@ -177,6 +189,8 @@ export function ExplorePage() {
   const err = q.error instanceof ApiError ? q.error : null;
   const errBody = (err?.body ?? {}) as MetricsRefusal;
   const lines = useMemo(() => (res?.series ?? []).map((s, i) => ({ id: String(i), label: s.legend || '{}', values: s.values })), [res]);
+  // The footnote's limits come with the history: metrics.* may differ from the defaults.
+  const limits = useHistory({ enabled: canExplore }).data?.limits;
 
   const head = (
     <PageHead
@@ -320,7 +334,7 @@ export function ExplorePage() {
         </section>
       )}
       <p className="muted small" style={{ marginTop: 14 }}>
-        Limits per query: range up to 7 days, at most 11,000 points per series and 2,000 series, 30 s timeout; larger results are refused with the reason, not cut silently. Read-only: Olympos’s tunnel to Prometheus allows the query, labels, series, alerts and rules APIs only.
+        {limits ? `Limits per query: ${limitsText(limits)}; larger` : 'Larger'} results are refused with the reason, not cut silently. Read-only: Olympos’s tunnel to Prometheus allows the query, labels, series, alerts and rules APIs only.
       </p>
     </>
   );

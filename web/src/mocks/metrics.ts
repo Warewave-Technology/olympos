@@ -1,5 +1,5 @@
 // DEV-ONLY fixtures and handlers for Metrics (docs/design/metrics-*.html, SPEC §23).
-import type { FiringItem, FiringList, MetricsAlert, MetricsClusterInstances, MetricsDashboard, MetricsFanPanelData, MetricsInstance, MetricsOverview, MetricsPanelData } from '../api/types';
+import type { ExploreLimits, FiringItem, FiringList, MetricsAlert, MetricsClusterInstances, MetricsDashboard, MetricsFanPanelData, MetricsInstance, MetricsOverview, MetricsPanelData } from '../api/types';
 import * as db from './db';
 import fixtures from './metricsFixtures.json';
 import type { MockReq, MockRes } from './handlers';
@@ -206,6 +206,12 @@ export function mockDashboard(id: string): MetricsDashboard | undefined {
   return FIX.dashboards.find((d) => d.id === id);
 }
 
+/** Explore's limits as metrics.* configures them: the defaults, or olympos.mock.exploreLimits (tests). */
+function exploreLimits(): ExploreLimits {
+  const set = localStorage.getItem('olympos.mock.exploreLimits');
+  return set ? (JSON.parse(set) as ExploreLimits) : { max_range_seconds: 7 * 86400, max_points: 11_000, max_series: 2_000, timeout_seconds: 30 };
+}
+
 export const metricsRoutes: [string, string, Handler][] = [
   ['GET', '/metrics/dashboards', () => ({ status: 200, body: { items: FIX.dashboards.map(({ id, version, title, group, description, layout }) => ({ id, version, title, group, description, layout })) } })],
   [
@@ -280,7 +286,7 @@ export const metricsRoutes: [string, string, Handler][] = [
       return { status: 200, body: { status: 'ok', result_type: 'matrix', step_seconds: 20, from: src.from, to: src.to, cached: false, series, stats, points: series.reduce((n, x) => n + x.values.length, 0), bytes: 18_432, duration_ms: 184 } };
     },
   ],
-  ['GET', '/metrics/explore/history', () => ({ status: 200, body: { items: dedupe(exploreHistory).slice(0, 50) } })],
+  ['GET', '/metrics/explore/history', () => ({ status: 200, body: { items: dedupe(exploreHistory).slice(0, 50), limits: exploreLimits() } })],
   [
     'GET',
     '/metrics/explore/label-values',
