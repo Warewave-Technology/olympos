@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -15,10 +16,12 @@ import (
 )
 
 // DataInterval is how often a cluster's dashboards are checked, and
-// dataTick how often the leader looks for checks that are due.
+// DataRetry how often the leader looks for checks that are due: a cluster
+// skipped because it could not be read (its agent had not connected yet
+// after a restart) is tried again within it (v0.11.0-rc.1 lab test).
 const (
 	DataInterval = 24 * time.Hour
-	dataTick     = time.Hour
+	DataRetry    = time.Minute
 )
 
 // DataInJob checks, once a day per cluster and dashboard, which of the
@@ -33,11 +36,35 @@ type DataInJob struct {
 	Instances *promread.Service
 	Agents    promread.Agents
 	Now       func() time.Time
+
+	mu sync.Mutex
+	// skipped is why each cluster was last skipped, so that a skip is
+	// logged once per reason, not every minute.
+	skipped map[uuid.UUID]string
 }
 
-// Run runs Check every hour on the leader.
+// Run runs Check every DataRetry on the leader.
 func (j *DataInJob) Run(ctx context.Context) {
-	schedule.RunLeader(ctx, j.DB, schedule.LockMetricsDataIn, dataTick, j.Log.With("loop", "metrics-data-in"), j.Check)
+	schedule.RunLeader(ctx, j.DB, schedule.LockMetricsDataIn, DataRetry, j.Log.With("loop", "metrics-data-in"), j.Check)
+}
+
+// skip logs that a cluster's check was skipped, when its reason changed;
+// reason "" means it was checked.
+func (j *DataInJob) skip(cluster uuid.UUID, name, reason string) {
+	j.mu.Lock()
+	if j.skipped == nil {
+		j.skipped = map[uuid.UUID]string{}
+	}
+	before := j.skipped[cluster]
+	if reason == "" {
+		delete(j.skipped, cluster)
+	} else {
+		j.skipped[cluster] = reason
+	}
+	j.mu.Unlock()
+	if reason != "" && reason != before {
+		j.Log.Info("metrics data-in check skipped; tried again within a minute", "cluster_id", cluster, "cluster", name, "reason", reason)
+	}
 }
 
 func (j *DataInJob) now() time.Time {
@@ -48,7 +75,7 @@ func (j *DataInJob) now() time.Time {
 }
 
 // Check runs the checks that are due. A cluster that cannot be read now is
-// tried again at the next tick.
+// tried again at the next tick, a minute later.
 func (j *DataInJob) Check(ctx context.Context) error {
 	insts, err := j.Instances.Load(ctx, j.Agents, nil)
 	if err != nil {
@@ -75,9 +102,7 @@ func (j *DataInJob) Check(ctx context.Context) error {
 	rows.Close()
 	now := j.now()
 	for _, ci := range insts {
-		if !ci.Usable {
-			continue
-		}
+		var pending []*Dashboard
 		for _, d := range j.Set.All() {
 			if d.Layout != "grid" {
 				continue
@@ -85,15 +110,34 @@ func (j *DataInJob) Check(ctx context.Context) error {
 			if at, ok := due[ci.ClusterID][d.ID]; ok && now.Sub(at) < DataInterval {
 				continue
 			}
+			pending = append(pending, d)
+		}
+		if len(pending) == 0 {
+			continue
+		}
+		if !ci.Usable {
+			reason := promread.ProblemNoInstance
+			if ci.Problem != nil {
+				reason = *ci.Problem
+			}
+			j.skip(ci.ClusterID, ci.ClusterName, reason)
+			continue
+		}
+		reason := ""
+		for _, d := range pending {
 			found, err := j.check(ctx, ci.ClusterID, d)
 			if err != nil {
-				j.Log.Info("metrics data-in check skipped", "cluster_id", ci.ClusterID, "dashboard", d.ID, "err", err)
+				reason = err.Error()
+				if u, ok := promread.AsUnavailable(err); ok {
+					reason = u.Reason
+				}
 				break // the next tick tries this cluster again
 			}
 			if err := j.store(ctx, ci.ClusterID, d, found); err != nil {
 				return err
 			}
 		}
+		j.skip(ci.ClusterID, ci.ClusterName, reason)
 	}
 	return nil
 }
