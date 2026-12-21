@@ -270,8 +270,23 @@ func (a *API) me(w http.ResponseWriter, r *http.Request) {
 		}
 		items = append(items, mi)
 	}
+	a.keepCookie(w, r, s)
 	httpx.JSON(w, http.StatusOK, map[string]any{"id": s.ID, "name": s.Name, "rotation_seconds": s.RotationSeconds,
 		"expires_at": s.TokenExpiresAt, "playlist": items, "dashboards": defs})
+}
+
+// keepCookie sets the display cookie again, same token, to last until the
+// token's expiry on the server. The cookie was set for 90 days at pairing;
+// without this a renewed display would still lose its cookie then. The
+// screen reads /me every minute, so a renewal reaches it within one.
+func (a *API) keepCookie(w http.ResponseWriter, r *http.Request, s *screen) {
+	c, err := r.Cookie(server.DisplayCookie)
+	if err != nil || c.Value != server.DisplayToken(r) || s.TokenExpiresAt == nil {
+		return // a bearer token, not a cookie
+	}
+	if left := s.TokenExpiresAt.Sub(a.now()); left > 0 {
+		a.cookie(w, server.DisplayCookie, c.Value, left)
+	}
 }
 
 // panel reads one panel of one playlist item. The dashboard, its
