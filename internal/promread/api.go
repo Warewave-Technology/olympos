@@ -1,6 +1,7 @@
 package promread
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -231,7 +232,9 @@ func WriteError(w http.ResponseWriter, r *http.Request, log *slog.Logger, err er
 		httpx.Error(w, http.StatusBadRequest, inv.Msg)
 	case errors.As(err, &pe):
 		httpx.JSON(w, http.StatusBadRequest, map[string]any{"error": "Prometheus: " + pe.Message, "prometheus": pe})
-	case errors.Is(err, ErrTimeout):
+	case errors.Is(err, ErrTimeout), errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+		// The caller's own deadline, or a caller gone: not a failure of
+		// the server's.
 		httpx.Error(w, http.StatusGatewayTimeout, ErrTimeout.Error())
 	default:
 		httpx.Internal(w, r, log, err)

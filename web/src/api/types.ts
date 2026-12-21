@@ -2900,7 +2900,8 @@ export interface FiringItem {
 }
 export interface FiringList {
   items: FiringItem[];
-  unavailable: { cluster_id: string; cluster_name: string; reason: string }[];
+  /** Clusters whose Prometheus did not answer; late: not within 10 s, as a late war room panel. */
+  unavailable: { cluster_id: string; cluster_name: string; reason: string; late?: boolean }[];
   sources_failed?: string[];
 }
 

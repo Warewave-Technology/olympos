@@ -140,6 +140,8 @@ export function WarRoom({ src, def, title, extra, onUpdated }: { src: WarRoomSou
     return s ? lastValue(s.values) : null;
   };
   const items = firing.data?.items ?? [];
+  const late = (firing.data?.unavailable ?? []).filter((u) => u.late);
+  const notAnswering = (firing.data?.unavailable ?? []).filter((u) => !u.late);
   const pad2 = (n: number) => String(n).padStart(2, '0');
   return (
     <div className="warroom">
@@ -207,6 +209,8 @@ export function WarRoom({ src, def, title, extra, onUpdated }: { src: WarRoomSou
             ))}
           </ul>
         )}
+        {late.length > 0 && <p className="muted small">Late: {late.map((u) => u.cluster_name).join(', ')}</p>}
+        {notAnswering.length > 0 && <p className="muted small">Not answering: {notAnswering.map((u) => u.cluster_name).join(', ')}</p>}
         <p className="muted small">From Prometheus alerts and Olympos alerts (Queues, Backups, Synthetic, Runtime). Read-only.</p>
       </section>
     </div>

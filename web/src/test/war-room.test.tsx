@@ -3,10 +3,14 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, screen, within } from '@testing-library/react';
 import { renderApp } from './renderApp';
 import '../mocks/handlers';
+import { firingLate } from '../mocks/metrics';
 
 const T = { timeout: 4000 };
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  firingLate.length = 0;
+});
 
 describe('War room', () => {
   it('shows a tile per cluster, the charts and Firing now, with no navigation', async () => {
@@ -23,6 +27,13 @@ describe('War room', () => {
     expect(screen.queryByRole('navigation')).toBeNull();
     expect(screen.getByRole('link', { name: 'Exit' }).getAttribute('href')).toBe('/monitoring');
     expect(screen.getAllByRole('button', { name: /^Refresh/ })).toHaveLength(1);
+  });
+
+  it('names a cluster whose alerts were late under Firing now', async () => {
+    firingLate.push('prod-aks-weu-01');
+    await renderApp('/war-room');
+    const firing = await screen.findByRole('region', { name: 'Firing now' }, T);
+    expect(await within(firing).findByText('Late: prod-aks-weu-01', {}, T)).toBeTruthy();
   });
 
   it('is linked from the Metrics tab’s header', async () => {

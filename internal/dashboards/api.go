@@ -563,10 +563,17 @@ type Unavailable struct {
 	ClusterID   uuid.UUID `json:"cluster_id"`
 	ClusterName string    `json:"cluster_name"`
 	Reason      string    `json:"reason"`
+	// Late: it did not answer within FanTimeout, as a war room panel's
+	// late cluster.
+	Late bool `json:"late,omitempty"`
 }
 
-// FiringIn reads the firing alerts of the given clusters at once; a
-// cluster that does not answer is listed in unavailable.
+// LateText is the reason of a cluster that did not answer in time.
+const LateText = "Prometheus did not answer within 10 s."
+
+// FiringIn reads the firing alerts of the given clusters at once, each
+// within FanTimeout as the war room's panels; a cluster that does not
+// answer is listed in unavailable, late when it ran out of time.
 func (a *API) FiringIn(ctx context.Context, insts []promread.ClusterInstances, who string) ([]Alert, []Unavailable) {
 	var mu sync.Mutex
 	alerts := []Alert{}
@@ -579,17 +586,20 @@ func (a *API) FiringIn(ctx context.Context, insts []promread.ClusterInstances, w
 		wg.Add(1)
 		go func(ci promread.ClusterInstances) {
 			defer wg.Done()
-			cctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+			cctx, cancel := context.WithTimeout(ctx, FanTimeout)
 			defer cancel()
 			got, err := a.clusterAlerts(cctx, ci.ClusterID, ci.ClusterName, who)
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
-				reason := "Prometheus did not answer."
-				if u, ok := promread.AsUnavailable(err); ok {
-					reason = promread.UnavailableText(u.Reason)
+				u := Unavailable{ClusterID: ci.ClusterID, ClusterName: ci.ClusterName, Reason: "Prometheus did not answer."}
+				switch un, ok := promread.AsUnavailable(err); {
+				case errors.Is(err, context.DeadlineExceeded) || errors.Is(err, promread.ErrTimeout):
+					u.Reason, u.Late = LateText, true
+				case ok:
+					u.Reason = promread.UnavailableText(un.Reason)
 				}
-				unavailable = append(unavailable, Unavailable{ClusterID: ci.ClusterID, ClusterName: ci.ClusterName, Reason: reason})
+				unavailable = append(unavailable, u)
 				return
 			}
 			alerts = append(alerts, got...)

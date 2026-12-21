@@ -178,6 +178,9 @@ export function fanPanel(dash: string, panel: string, from: string | null): Metr
 const exploreHistory: { query: string; cluster_id: string; cluster_name: string; at: string }[] = [];
 const dedupe = <T extends { query: string; cluster_id: string }>(xs: T[]) => xs.filter((x, i) => xs.findIndex((y) => y.query === x.query && y.cluster_id === x.cluster_id) === i);
 
+/** Clusters whose Prometheus alerts were late for Firing now (tests). */
+export const firingLate: string[] = [];
+
 /** Firing now: the recorded Prometheus alerts and a few of Olympos's own. */
 export function firingNow(): FiringList {
   const prod = db.byName('prod-aks-weu-01');
@@ -197,7 +200,8 @@ export function firingNow(): FiringList {
     { source: 'backups', olympos: true, name: 'Backup failed', severity: 'warning', cluster_id: prod.id, cluster_name: prod.name, object: 'data/pg-main', since: at(3 * 3_600_000), link: '/backups?tab=runs' },
   ];
   items.sort((x, y) => (x.severity === 'critical' ? 0 : x.severity === 'warning' ? 1 : 2) - (y.severity === 'critical' ? 0 : y.severity === 'warning' ? 1 : 2));
-  return { items, unavailable: [], sources_failed: [] };
+  const unavailable = firingLate.map((name) => ({ cluster_id: db.byName(name).id, cluster_name: name, reason: 'Prometheus did not answer within 10 s.', late: true }));
+  return { items: items.filter((x) => !firingLate.includes(x.cluster_name ?? '') || x.olympos), unavailable, sources_failed: [] };
 }
 
 /** A panel's answer as the server gives it: a tv panel fans out; a grid panel reads one cluster. */

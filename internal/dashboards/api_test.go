@@ -257,3 +257,36 @@ func TestWarRoomAPI(t *testing.T) {
 		t.Fatalf("firing: %d %+v", code, f)
 	}
 }
+
+// Firing now gives each cluster the panels' 10 s, and names a cluster that
+// did not answer in time late (v0.11.0-rc.1 lab test: 35 s, "could not
+// reach").
+func TestFiringNowIsLateNotUnreachable(t *testing.T) {
+	old := dashboards.FanTimeout
+	dashboards.FanTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { dashboards.FanTimeout = old })
+	env := newAPIEnv(t)
+	hang := make(chan struct{})
+	t.Cleanup(func() { close(hang) })
+	env.answer = func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-hang:
+		case <-r.Context().Done():
+		}
+	}
+	viewer := env.e.Login(env.e.Principal("vera", "Member", "viewer@env=prod"))
+	var f struct {
+		Items       []map[string]any
+		Unavailable []dashboards.Unavailable
+	}
+	start := time.Now()
+	if code := viewer.Do("GET", "/api/v1/metrics/firing", nil, &f); code != 200 {
+		t.Fatalf("firing: %d", code)
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Fatalf("Firing now took %v", d)
+	}
+	if len(f.Unavailable) != 1 || !f.Unavailable[0].Late || f.Unavailable[0].Reason != "Prometheus did not answer within 10 s." {
+		t.Fatalf("unavailable: %+v", f.Unavailable)
+	}
+}

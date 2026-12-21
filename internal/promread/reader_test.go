@@ -387,3 +387,31 @@ func TestEveryQueryCarriesPrometheusTimeout(t *testing.T) {
 		}
 	}
 }
+
+// A caller's deadline holds even while the query it shares goes on: the
+// war room's Firing now gives each cluster 10 s, and waited 35 s for a
+// Prometheus that hung (v0.11.0-rc.1 lab test). The query itself still
+// ends within RequestTimeout for whoever else waits on it.
+func TestCallersDeadlineHolds(t *testing.T) {
+	c := uuid.New()
+	release := make(chan struct{})
+	prom := newFakeProm(t, func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+		_, _ = w.Write([]byte(`{"status":"success","data":{"alerts":[]}}`))
+	})
+	t.Cleanup(func() { close(release) })
+	r, _ := newTestReader(t, map[uuid.UUID]*fakeProm{c: prom})
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := r.Do(ctx, Query{Cluster: c, Endpoint: EPAlerts, Principal: "user:a"})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err %v", err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("the caller waited %v past its deadline", d)
+	}
+}
