@@ -93,6 +93,7 @@ function view(clusterId: string): MetricsClusterInstances | null {
     usable: !!use && problem === null,
     problem: choice === 'none' ? null : problem,
     others,
+    dropped: c.name === 'onprem-ist-lab' ? 4 : 0,
   };
 }
 

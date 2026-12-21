@@ -326,7 +326,7 @@ func TestQueueProtoFields(t *testing.T) {
 func TestPrometheusProtoFields(t *testing.T) {
 	want := map[string][]string{
 		"OpenPrometheus":      {"tunnel_id", "instance_id", "max_response_bytes"},
-		"PrometheusInstances": {"instances"},
+		"PrometheusInstances": {"instances", "dropped"}, // dropped: a count (review v0.11, finding 3)
 		"PrometheusInstance": {"instance_id", "kind", "namespace", "name", "service", "port", "route_prefix", "version",
 			"retention", "tls", "kube_prometheus_stack", "ready_endpoints"},
 	}

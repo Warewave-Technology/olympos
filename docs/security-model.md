@@ -1678,7 +1678,10 @@ fixed queries select, which is aggregates by namespace, workload, pod, node and 
   object, Olympos stores that instance as the cluster's choice (`metrics_cluster_settings.automatic`, no
   `chosen_by`) and keeps it. An instance that appears later is never used without an admin (*Settings ›
   Clusters & agents* counts it), and a pinned instance that disappears leaves the cluster without Metrics
-  (*chosen_gone*) instead of moving to another. With several at first sight nothing is chosen until an admin
+  (*chosen_gone*) instead of moving to another. Nor can annotated Services push the cluster's Prometheus out
+  of the agent's report: it lists every `Prometheus` object first, then at most 3 annotated Services per
+  namespace and 50 in all, and says how many it left out (shown in Settings); the server never drops the
+  instance in use from a report that left some out. With several at first sight nothing is chosen until an admin
   chooses. Labels on the object, kube-prometheus-stack's included, never decide, not even the first time,
   because whoever creates the object sets them. Every change of the instance in use, an admin's or Olympos's
   (the pin, the pinned or chosen instance gone or back), writes the activity row `metrics.instance.chosen`;

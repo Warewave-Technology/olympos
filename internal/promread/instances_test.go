@@ -4,6 +4,7 @@ package promread_test
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"strings"
@@ -319,5 +320,52 @@ func TestAnUnpinnedClusterPinsWhatItUsed(t *testing.T) {
 	all, _ := svc.Load(ctx, fakeAgents{prometheus: true}, nil)
 	if all[0].InUse != nil || all[0].Problem == nil || *all[0].Problem != promread.ProblemChosenGone {
 		t.Fatalf("switched to the other: %+v", all[0])
+	}
+}
+
+// A report that drops instances never drops the one in use: the server
+// keeps it, counts what the agent left out, and keeps operator instances
+// before annotation-only ones (security review v0.11, finding 3).
+func TestTheInstanceInUseIsNeverCut(t *testing.T) {
+	e, svc, cluster := newEnv(t, true)
+	ctx := context.Background()
+	_ = e
+	main := inst(cluster, "operator", "monitoring", "main", false)
+	if err := svc.Ingest(ctx, cluster, &pb.PrometheusInstances{Instances: []*pb.PrometheusInstance{main}}); err != nil {
+		t.Fatal(err)
+	}
+	// A hostile or old agent's report: 60 annotation instances first, the
+	// cluster's Prometheus left out, 12 dropped by the agent.
+	var many []*pb.PrometheusInstance
+	for i := 0; i < 60; i++ {
+		many = append(many, inst(cluster, "annotation", fmt.Sprintf("ns-%02d", i/2), fmt.Sprintf("s%d", i), false))
+	}
+	if err := svc.Ingest(ctx, cluster, &pb.PrometheusInstances{Instances: many, Dropped: 12}); err != nil {
+		t.Fatal(err)
+	}
+	all, err := svc.Load(ctx, fakeAgents{prometheus: true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := all[0]
+	if !c.Usable || c.InUse == nil || *c.InUse != main.InstanceId {
+		t.Fatalf("the instance in use was cut: %+v", c)
+	}
+	ann := 0
+	for _, i := range c.Instances {
+		if i.Kind == promread.KindAnnotation {
+			ann++
+		}
+	}
+	if ann != promread.MaxAnnotationInstances || c.Dropped != 12+60-promread.MaxAnnotationInstances {
+		t.Fatalf("%d annotation instances kept, %d dropped", ann, c.Dropped)
+	}
+	// Without drops, an instance that is gone is gone.
+	if err := svc.Ingest(ctx, cluster, &pb.PrometheusInstances{}); err != nil {
+		t.Fatal(err)
+	}
+	all, _ = svc.Load(ctx, fakeAgents{prometheus: true}, nil)
+	if all[0].InUse != nil || all[0].Dropped != 0 {
+		t.Fatalf("after a full report without it: %+v", all[0])
 	}
 }

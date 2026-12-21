@@ -2770,6 +2770,8 @@ export interface MetricsClusterInstances {
   problem: MetricsProblem | null;
   /** Operator instances found besides the pinned automatic one in use: Olympos never switches to them, an admin may. */
   others: number;
+  /** Instances the agent's last report left out (at most 3 annotated Services per namespace, 50 in all); never the one in use. */
+  dropped: number;
 }
 
 /** Metrics (v0.11, SPEC §23.5): a built-in dashboard without its panels. */

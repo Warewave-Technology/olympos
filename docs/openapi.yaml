@@ -6104,6 +6104,7 @@ components:
         usable: {type: boolean}
         problem: {type: [string, "null"], enum: [no_instance, several_instances, annotation_only, chosen_gone, tls, no_ready_endpoint, agent_too_old, agent_offline, null]}
         others: {type: integer, description: "Operator instances found besides the pinned automatic one in use (an admin may choose one)"}
+        dropped: {type: integer, description: "Instances the agent's last report, or the server, left out: every operator instance is kept, annotation-only ones at most 3 per namespace and 50 in all; never the instance in use"}
     MetricsClusterInstanceList:
       type: object
       properties: {items: {type: array, items: {$ref: "#/components/schemas/MetricsClusterInstances"}}}

@@ -93,7 +93,7 @@ export function ClusterPrometheus({ clusterId, canAdmin }: { clusterId: string; 
             </div>
           )}
         </dd>
-        {ci.instances.length > 1 && (
+        {(ci.instances.length > 1 || ci.dropped > 0) && (
           <>
             <dt>Found</dt>
             <dd>
@@ -102,6 +102,11 @@ export function ClusterPrometheus({ clusterId, canAdmin }: { clusterId: string; 
                   <span className="mono">{instanceName(i)}</span> <span className="muted">· {instanceDetail(i)}</span>
                 </div>
               ))}
+              {ci.dropped > 0 && (
+                <div className="muted small">
+                  {ci.dropped === 1 ? '1 more instance was' : `${ci.dropped} more instances were`} found and left out: the agent reports every Prometheus Operator instance, but at most 3 Services annotated olympos.io/prometheus per namespace and 50 in all. The instance in use is never left out.
+                </div>
+              )}
             </dd>
           </>
         )}

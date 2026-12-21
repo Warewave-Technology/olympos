@@ -59,6 +59,8 @@ describe('Settings › Clusters & agents › Prometheus', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Prometheus of onprem-ist-lab' });
     expect((within(dialog).getByRole('radio', { name: /secure\/tls-only/ }) as HTMLInputElement).disabled).toBe(true);
     expect(within(dialog).getByText(/Whoever can annotate this Service decides what the dashboards show/)).toBeTruthy();
+    // The agent left some annotated Services out of its report.
+    expect(within(card).getByText(/4 more instances were found and left out/)).toBeTruthy();
   });
 
   it('is read-only below admin with scope all', async () => {

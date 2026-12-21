@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -261,5 +262,76 @@ func TestOpenPrometheusRefuses(t *testing.T) {
 	mu.Lock()
 	if len(rejected) != 4 {
 		t.Fatalf("rejected: %v", rejected)
+	}
+}
+
+// Annotated Services cannot push the cluster's Prometheus out of the
+// report: every operator instance comes first and is kept, annotation
+// instances are at most 3 per namespace and 50 in all, and the report says
+// how many were dropped (security review v0.11, finding 3).
+func TestPrometheusReportKeepsOperatorInstances(t *testing.T) {
+	inf := newKubeInformers(fake.NewClientset())
+	_ = inf.pods.GetIndexer().Add(promPod("monitoring", "prometheus-main-0", "10.0.0.5", map[string]string{"operator.prometheus.io/name": "main"}, false))
+	eps := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{})
+	_ = eps.Add(promSlice("monitoring", "operated-a", promOperatedService, endpointSliceController, "web", 9090,
+		promEP("10.0.0.5", "prometheus-main-0", true)))
+	mainID := targetid.PrometheusID(testCluster, PromKindOperator, "monitoring", "main")
+	svcs := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc})
+	annotated := func(ns string, n int, before bool) {
+		for i, added := 0, 0; added < n; i++ {
+			name := fmt.Sprintf("s%d", i)
+			if before && targetid.PrometheusID(testCluster, PromKindAnnotation, ns, name) >= mainID {
+				continue
+			}
+			added++
+			_ = svcs.Add(&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name,
+				Annotations: map[string]string{AnnPrometheus: "true"}}, Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Name: "web", Port: 9090}}}})
+		}
+	}
+	annotated("team-a", 50, true) // IDs chosen to sort before the cluster's Prometheus
+	for i := 0; i < 15; i++ {
+		annotated(fmt.Sprintf("ns-%02d", i), 3, false)
+	}
+	for i := 0; i < 5; i++ {
+		annotated(fmt.Sprintf("zz-%d", i), 3, false) // past the 50 in all
+	}
+	proms := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{})
+	s, _ := stripPrometheus(promObject("monitoring", "main", nil, map[string]any{"version": "v3.5.0"}))
+	_ = proms.Add(s)
+	p := newPromDiscovery(nil, nil, inf, &discovery{svcs: listersv1.NewServiceLister(svcs), eps: eps}, quietLog)
+	p.clusterID = func() string { return testCluster }
+	p.lister = cache.NewGenericLister(proms, gvrPrometheus.GroupResource())
+	p.present = true
+
+	r := p.build()
+	perNS := map[string]int{}
+	ann := 0
+	for i, in := range r.Instances {
+		if in.Kind == PromKindOperator {
+			if i != 0 || in.InstanceId != mainID {
+				t.Fatalf("the operator instance is not first: %d %s", i, in.Name)
+			}
+			continue
+		}
+		ann++
+		perNS[in.Namespace]++
+	}
+	if len(r.Instances) == 0 || r.Instances[0].InstanceId != mainID {
+		t.Fatal("the cluster's Prometheus is not in the report")
+	}
+	if perNS["team-a"] != 3 || ann != 50 {
+		t.Fatalf("annotation instances: %d in all, %d of team-a", ann, perNS["team-a"])
+	}
+	if want := 50 + 15*3 + 5*3 - 50; int(r.Dropped) != want {
+		t.Fatalf("dropped %d, want %d", r.Dropped, want)
+	}
+	if tgt, err := p.resolve(mainID); err != nil || tgt.Addr != "10.0.0.5:9090" {
+		t.Fatalf("resolve: %v %v", tgt, err)
+	}
+	// An instance left out of the report still resolves: the server keeps
+	// the one in use (finding 3), and the agent still dials only what it
+	// discovered.
+	if _, err := p.resolve(targetid.PrometheusID(testCluster, PromKindAnnotation, "zz-4", "s2")); err == errPromUnknown {
+		t.Fatal("a dropped instance is unknown to resolve")
 	}
 }

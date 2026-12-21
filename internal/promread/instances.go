@@ -13,6 +13,7 @@ import (
 	"errors"
 	"log/slog"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -51,8 +52,16 @@ const (
 	KindAnnotation = "annotation"
 )
 
-// MaxInstances bounds what one report stores per cluster.
-const MaxInstances = 50
+// What one report stores per cluster: every operator instance up to
+// MaxOperatorInstances, then annotation-only ones, at most
+// MaxAnnotationsPerNamespace per namespace and MaxAnnotationInstances in
+// all. The instance in use is never dropped (security review v0.11,
+// finding 3).
+const (
+	MaxOperatorInstances       = 1000
+	MaxAnnotationInstances     = 50
+	MaxAnnotationsPerNamespace = 3
+)
 
 var (
 	idRe         = regexp.MustCompile(`^[0-9a-f]{32}$`)
@@ -110,7 +119,9 @@ func checkInstance(cluster uuid.UUID, in *pb.PrometheusInstance) (Instance, bool
 // Ingest replaces a cluster's instances with the agent's report. An
 // instance whose ID the server does not compute itself is dropped.
 func (s *Service) Ingest(ctx context.Context, cluster uuid.UUID, r *pb.PrometheusInstances) error {
-	var keep []Instance
+	var ops, anns []Instance
+	dropped := int(max(r.GetDropped(), 0))
+	perNS := map[string]int{}
 	for _, in := range r.GetInstances() {
 		i, ok := checkInstance(cluster, in)
 		if !ok {
@@ -119,11 +130,17 @@ func (s *Service) Ingest(ctx context.Context, cluster uuid.UUID, r *pb.Prometheu
 			}
 			continue
 		}
-		if len(keep) == MaxInstances {
-			break
+		switch {
+		case i.Kind == KindOperator && len(ops) < MaxOperatorInstances:
+			ops = append(ops, i)
+		case i.Kind == KindAnnotation && len(anns) < MaxAnnotationInstances && perNS[i.Namespace] < MaxAnnotationsPerNamespace:
+			perNS[i.Namespace]++
+			anns = append(anns, i)
+		default:
+			dropped++
 		}
-		keep = append(keep, i)
 	}
+	keep := append(ops, anns...)
 	return pgx.BeginFunc(ctx, s.DB, func(tx pgx.Tx) error {
 		// What the cluster used before this report, and whether its choice
 		// is made (an admin's, or the pinned automatic one).
@@ -140,7 +157,19 @@ func (s *Service) Ingest(ctx context.Context, cluster uuid.UUID, r *pb.Prometheu
 			return err
 		}
 		before := inUse(old, set)
-		if _, err := tx.Exec(ctx, `DELETE FROM prometheus_instances WHERE cluster_id = $1`, cluster); err != nil {
+		// The instance in use is never dropped: when the report left some
+		// out and it is not in the report, its row stays.
+		kept := ""
+		in, _, _ := Choose(old, set)
+		if in != nil && dropped > 0 && !slices.ContainsFunc(keep, func(i Instance) bool { return i.InstanceID == in.InstanceID }) {
+			kept = in.InstanceID
+			keep = append(keep, *in)
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM prometheus_instances WHERE cluster_id = $1 AND instance_id <> $2`, cluster, kept); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO prometheus_reports (cluster_id, dropped) VALUES ($1, $2)
+			ON CONFLICT (cluster_id) DO UPDATE SET dropped = EXCLUDED.dropped, reported_at = now()`, cluster, dropped); err != nil {
 			return err
 		}
 		for _, i := range keep {
@@ -313,6 +342,9 @@ type ClusterInstances struct {
 	// Others counts the operator instances found besides the pinned
 	// automatic one in use: Olympos never switches to them, an admin may.
 	Others int `json:"others"`
+	// Dropped counts the instances the agent's last report, or the server,
+	// left out (finding 3); the instance in use is never one of them.
+	Dropped int `json:"dropped"`
 	// instance is the one in use, for the reader.
 	instance *Instance
 }
@@ -327,9 +359,10 @@ type Agents interface {
 func (s *Service) Load(ctx context.Context, agents Agents, clusters []uuid.UUID) ([]ClusterInstances, error) {
 	rows, err := s.DB.Query(ctx, `
 		SELECT c.id, c.name, ms.cluster_id IS NOT NULL, COALESCE(ms.instance_id, ''), COALESCE(ms.automatic, false),
-		       NULLIF(p.display_name_snapshot, '')
+		       NULLIF(p.display_name_snapshot, ''), COALESCE(pr.dropped, 0)
 		FROM clusters c
 		LEFT JOIN metrics_cluster_settings ms ON ms.cluster_id = c.id
+		LEFT JOIN prometheus_reports pr ON pr.cluster_id = c.id
 		LEFT JOIN principals p ON p.id = ms.chosen_by
 		WHERE c.status <> 'revoked' AND ($1::uuid[] IS NULL OR c.id = ANY($1))
 		ORDER BY c.name`, clusters)
@@ -343,7 +376,7 @@ func (s *Service) Load(ctx context.Context, agents Agents, clusters []uuid.UUID)
 		var ci ClusterInstances
 		var set Setting
 		var by *string
-		if err := rows.Scan(&ci.ClusterID, &ci.ClusterName, &set.Set, &set.InstanceID, &set.Automatic, &by); err != nil {
+		if err := rows.Scan(&ci.ClusterID, &ci.ClusterName, &set.Set, &set.InstanceID, &set.Automatic, &by, &ci.Dropped); err != nil {
 			rows.Close()
 			return nil, err
 		}
