@@ -16,6 +16,7 @@ screenshot, no Azure account needed.
 | [Synthetic monitoring](synthetic-monitoring.md) | Scenarios that run from inside every cluster: the probe, the host allowlist, credentials, results, alerts, roles |
 | [Queues](queues.md) | NATS clusters in your clusters, read-only: health, servers, streams and their history, consumers, connections with their pods, "Who receives a subject?", subjects, accounts, roles |
 | [Clouds](clouds.md) | Azure subscriptions, read-only, with an identity of Olympos's own: choosing and creating the identity, the read roles by az CLI or Bicep, the inventory and AKS clusters not in Olympos, the write-access self-check, who sees what |
+| [Metrics](metrics.md) | Ready dashboards on each cluster's own Prometheus, read-only: what it needs, choosing the Prometheus, the Kubernetes and component dashboards, Explore, the war room and Firing now, displays on a wall, limits, who sees what |
 | [Scheduled reports](reports.md) | Weekly, monthly and quarterly summaries for leadership: who may make them (`report-admin` and its scope rule), the editor, the signed archive, viewing and retrying |
 | [Runtime detection](runtime-security.md) | Falco in every node, opt-in per cluster: sensors, rules, incidents, what leaves the cluster, exceptions, the process baseline, roles |
 | [Runbook: Vault break-glass](runbooks/vault-break-glass.md) | When Olympos' Vault access is lost or must be bypassed |
