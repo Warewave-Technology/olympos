@@ -44,11 +44,11 @@ describe('Explore', () => {
 
   it('says the limits metrics.* configures, not the defaults', async () => {
     await renderApp(`/monitoring/metrics/explore?cluster=${id('prod-aks-weu-01')}`);
-    expect(await screen.findByText(/range up to 7 days, at most 11,000 points per series and 2,000 series, 30 s timeout/, {}, T)).toBeTruthy();
+    expect(await screen.findByText(/range up to 7 days, at most 11,000 points per series and 2,000 series, answers up to 16 MiB, 30 s timeout; 30 queries a minute/, {}, T)).toBeTruthy();
     cleanup();
-    localStorage.setItem('olympos.mock.exploreLimits', JSON.stringify({ max_range_seconds: 2 * 86400, max_points: 5000, max_series: 300, timeout_seconds: 30 }));
+    localStorage.setItem('olympos.mock.exploreLimits', JSON.stringify({ max_range_seconds: 2 * 86400, max_points: 5000, max_series: 300, timeout_seconds: 30, max_response_bytes: 8 << 20, queries_per_minute: 12 }));
     await renderApp(`/monitoring/metrics/explore?cluster=${id('prod-aks-weu-01')}`);
-    expect(await screen.findByText(/range up to 2 days, at most 5,000 points per series and 300 series, 30 s timeout/, {}, T)).toBeTruthy();
+    expect(await screen.findByText(/range up to 2 days, at most 5,000 points per series and 300 series, answers up to 8 MiB, 30 s timeout; 12 queries a minute/, {}, T)).toBeTruthy();
   });
 
   it('is closed below metrics.exploreRole', async () => {

@@ -40,7 +40,9 @@ export const promInstances: Record<string, MetricsInstance[]> = {
 };
 
 /** An admin's choice per cluster ID: an instance ID, or null for none. */
-const choices = new Map<string, string | null>();
+/** Admins' choices per cluster ID: an instance, or null for None (tests may set them). */
+export const metricsChoices = new Map<string, string | null>();
+const choices = metricsChoices;
 const chosenBy = new Map<string, string>();
 /**
  * The pinned automatic choice per cluster name: the first operator instance Olympos found, kept until an admin chooses.
@@ -91,7 +93,7 @@ function view(clusterId: string): MetricsClusterInstances | null {
     choice,
     chosen_by: choice === 'automatic' ? null : (chosenBy.get(c.id) ?? null),
     usable: !!use && problem === null,
-    problem: choice === 'none' ? null : problem,
+    problem: choice === 'none' ? 'none_chosen' : problem,
     others,
     dropped: c.name === 'onprem-ist-lab' ? 4 : 0,
   };
@@ -178,6 +180,22 @@ export function fanPanel(dash: string, panel: string, from: string | null): Metr
 const exploreHistory: { query: string; cluster_id: string; cluster_name: string; at: string }[] = [];
 const dedupe = <T extends { query: string; cluster_id: string }>(xs: T[]) => xs.filter((x, i) => xs.findIndex((y) => y.query === x.query && y.cluster_id === x.cluster_id) === i);
 
+/** The server's sentence for a cluster that cannot be read (promread.UnavailableText), for the problems the mock makes. */
+function unavailableText(p: MetricsClusterInstances['problem']): string {
+  if (p === 'none_chosen') return 'An admin turned Metrics off for this cluster: Prometheus None in Settings › Clusters & agents.';
+  if (p === 'agent_offline') return 'This cluster’s agent is offline.';
+  return 'No Prometheus was found in this cluster.';
+}
+
+/** Panels of events ("<dashboard>/<panel>") whose query selects nothing while their metric exists (tests). */
+export const quietPanels: string[] = [];
+
+/** Dashboards whose variables have no values: their component is not scraped (tests). */
+export const emptyVariables: string[] = [];
+
+/** Clusters whose Prometheus alerts were late for Firing now (tests). */
+export const firingLate: string[] = [];
+
 /** Firing now: the recorded Prometheus alerts and a few of Olympos's own. */
 export function firingNow(): FiringList {
   const prod = db.byName('prod-aks-weu-01');
@@ -197,7 +215,8 @@ export function firingNow(): FiringList {
     { source: 'backups', olympos: true, name: 'Backup failed', severity: 'warning', cluster_id: prod.id, cluster_name: prod.name, object: 'data/pg-main', since: at(3 * 3_600_000), link: '/backups?tab=runs' },
   ];
   items.sort((x, y) => (x.severity === 'critical' ? 0 : x.severity === 'warning' ? 1 : 2) - (y.severity === 'critical' ? 0 : y.severity === 'warning' ? 1 : 2));
-  return { items, unavailable: [], sources_failed: [] };
+  const unavailable = firingLate.map((name) => ({ cluster_id: db.byName(name).id, cluster_name: name, reason: 'Prometheus did not answer within 10 s.', late: true }));
+  return { items: items.filter((x) => !firingLate.includes(x.cluster_name ?? '') || x.olympos), unavailable, sources_failed: [] };
 }
 
 /** A panel's answer as the server gives it: a tv panel fans out; a grid panel reads one cluster. */
@@ -206,8 +225,10 @@ export function panelAnswer(id: string, panel: string, cluster: string, from: st
   const c = view(cluster);
   const data = FIX.panels[id]?.[panel];
   if (!c) return { status: 404, body: { error: 'not found' } };
-  if (!c.usable) return { status: 503, body: { error: 'No Prometheus was found in this cluster.', unavailable: { reason: c.problem ?? 'no_instance' } } };
+  if (!c.usable) return { status: 503, body: { error: unavailableText(c.problem), unavailable: { reason: c.problem ?? 'no_instance' } } };
   if (!data) return { status: 404, body: { error: 'not found' } };
+  const def = FIX.dashboards.find((d) => d.id === id)?.panels.find((x) => x.id === panel);
+  if (quietPanels.includes(`${id}/${panel}`) && def?.none) return { status: 200, body: { ...data, status: 'none', none: def.none, series: [], rows: [], expects: undefined, hint: undefined } };
   if ((from ?? '').endsWith('-7d') && panel === 'cpu-by-namespace') {
     return { status: 422, body: { error: 'Refused: more than 500 series; narrow the variables or the query', refused: { limit: 'series', max: 500, got: 501 } } };
   }
@@ -225,7 +246,7 @@ export function mockDashboard(id: string): MetricsDashboard | undefined {
 /** Explore's limits as metrics.* configures them: the defaults, or olympos.mock.exploreLimits (tests). */
 function exploreLimits(): ExploreLimits {
   const set = localStorage.getItem('olympos.mock.exploreLimits');
-  return set ? (JSON.parse(set) as ExploreLimits) : { max_range_seconds: 7 * 86400, max_points: 11_000, max_series: 2_000, timeout_seconds: 30 };
+  return set ? (JSON.parse(set) as ExploreLimits) : { max_range_seconds: 7 * 86400, max_points: 11_000, max_series: 2_000, timeout_seconds: 30, max_response_bytes: 16 << 20, queries_per_minute: 30 };
 }
 
 export const metricsRoutes: [string, string, Handler][] = [
@@ -239,7 +260,7 @@ export const metricsRoutes: [string, string, Handler][] = [
     },
   ],
   ['GET', '/metrics/dashboards/:id/panels/:panel', (req, p) => panelAnswer(p.id, p.panel, req.query.get('cluster') ?? '', req.query.get('from'))],
-  ['GET', '/metrics/dashboards/:id/variables/:name', (_req, p) => ({ status: 200, body: { values: VARIABLE_VALUES[p.name] ?? [] } })],
+  ['GET', '/metrics/dashboards/:id/variables/:name', (_req, p) => ({ status: 200, body: { values: emptyVariables.includes(p.id) ? [] : (VARIABLE_VALUES[p.name] ?? []) } })],
   [
     'GET',
     '/metrics/overview',
@@ -272,6 +293,7 @@ export const metricsRoutes: [string, string, Handler][] = [
             targets: v.usable ? 16 + (first ? 0 : 38) : null,
             alerts_firing: v.usable ? (first ? alerts.length : 0) : null,
             health: !v.usable ? (v.problem === 'agent_offline' ? 'agent_offline' : 'no_prometheus') : first ? 'targets_down' : 'ok',
+            reason: v.usable ? undefined : unavailableText(v.problem),
           };
         }),
       };
@@ -287,7 +309,7 @@ export const metricsRoutes: [string, string, Handler][] = [
       const body = (req.body ?? {}) as { cluster?: string; query?: string; from?: string; step_seconds?: number; instant?: boolean };
       const c = view(body.cluster ?? '');
       if (!c) return { status: 404, body: { error: 'not found' } };
-      if (!c.usable) return { status: 503, body: { error: 'No Prometheus was found in this cluster.', unavailable: { reason: 'no_instance' } } };
+      if (!c.usable) return { status: 503, body: { error: unavailableText(c.problem), unavailable: { reason: c.problem ?? 'no_instance' } } };
       const q = (body.query ?? '').trim();
       if (!q) return { status: 400, body: { error: 'no query' } };
       if ((body.from ?? '').endsWith('-8d')) return { status: 422, body: { error: 'Refused: a range of 8 days, more than 7 days', refused: { limit: 'range', max: 604800, got: 691200 } } };

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -183,9 +184,9 @@ func (r *Reader) do(ctx context.Context, q Query) (*Answer, error) {
 		}
 		return &Answer{Result: res, Query: q, Cached: true}, nil
 	}
-	led := false
-	v, err, _ := r.flight.Do(key, func() (any, error) {
-		led = true
+	var led atomic.Bool
+	ch := r.flight.DoChan(key, func() (any, error) {
+		led.Store(true)
 		// Detached from the caller, who may go away while others wait on
 		// the same answer; bounded by the request timeout.
 		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), RequestTimeout)
@@ -198,17 +199,24 @@ func (r *Reader) do(ctx context.Context, q Query) (*Answer, error) {
 		}
 		return res, err
 	})
-	if err != nil {
-		return nil, err
+	// The caller waits no longer than its own deadline (the war room's
+	// 10 s per cluster); the query goes on for whoever else waits on it.
+	select {
+	case res := <-ch:
+		if res.Err != nil {
+			return nil, res.Err
+		}
+		return &Answer{Result: res.Val.(*Result), Query: q, Cached: !led.Load()}, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
-	return &Answer{Result: v.(*Result), Query: q, Cached: !led}, nil
 }
 
 // fetch reads one planned query through the cluster's gate and tunnel.
 func (r *Reader) fetch(ctx context.Context, q Query, inst Instance, maxSeries int) (*Result, error) {
 	g := r.gate(q.Cluster)
-	if left, ok := g.failing(r.Now(), q); ok {
-		return nil, &Unavailable{Reason: ReasonNotAnswering, RetryAfter: left}
+	if left, reason, ok := g.failing(r.Now(), q); ok {
+		return nil, &Unavailable{Reason: reason, RetryAfter: left}
 	}
 	release, err := g.acquire(ctx, q.Principal, r.SlotWait)
 	if err != nil {

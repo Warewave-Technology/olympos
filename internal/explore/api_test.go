@@ -226,15 +226,20 @@ func TestExploreRoleSetting(t *testing.T) {
 // history.
 func TestExploreLimitsAreTheConfigured(t *testing.T) {
 	lim := promread.DefaultLimits()
-	lim.MaxRange, lim.ExploreMaxPoints, lim.ExploreMaxSeries = 48*time.Hour, 5000, 300
+	lim.MaxRange, lim.ExploreMaxPoints, lim.ExploreMaxSeries, lim.MaxResponseBytes = 48*time.Hour, 5000, 300, 8<<20
+	// The answer size and the queries a minute too (v0.11.0-rc.1 lab test,
+	// docs correction 6).
 	for _, c := range []struct {
-		lim  []promread.Limits
-		want explore.Limits
+		lim       []promread.Limits
+		perMinute int
+		want      explore.Limits
 	}{
-		{nil, explore.Limits{MaxRangeSeconds: 7 * 24 * 3600, MaxPoints: 11000, MaxSeries: 2000, TimeoutSeconds: 30}},
-		{[]promread.Limits{lim}, explore.Limits{MaxRangeSeconds: 48 * 3600, MaxPoints: 5000, MaxSeries: 300, TimeoutSeconds: 30}},
+		{nil, 30, explore.Limits{MaxRangeSeconds: 7 * 24 * 3600, MaxPoints: 11000, MaxSeries: 2000, TimeoutSeconds: 30,
+			MaxResponseBytes: 16 << 20, QueriesPerMinute: 30}},
+		{[]promread.Limits{lim}, 12, explore.Limits{MaxRangeSeconds: 48 * 3600, MaxPoints: 5000, MaxSeries: 300, TimeoutSeconds: 30,
+			MaxResponseBytes: 8 << 20, QueriesPerMinute: 12}},
 	} {
-		e := newEnv(t, authz.PermOperate, 30, c.lim...)
+		e := newEnv(t, authz.PermOperate, c.perMinute, c.lim...)
 		op := e.e.Login(e.e.Principal("olga", "Member", "operator@env=prod"))
 		var h struct{ Limits explore.Limits }
 		if code := op.Do("GET", "/api/v1/metrics/explore/history", nil, &h); code != 200 || h.Limits != c.want {

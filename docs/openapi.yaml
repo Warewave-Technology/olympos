@@ -2732,9 +2732,10 @@ paths:
       tags: [metrics]
       summary: >-
         Explore (M4, SPEC §23.6): run a PromQL query on a cluster. `metrics.exploreRole` on the cluster (operator by
-        default). Range at most 7 days, at most 11,000 points per series (a smaller step is 422), 2,000 series, 16 MiB,
-        30 s. At most 30 a minute per person (429). Every run writes the activity row `metrics.explore.query`, refused
-        ones included.
+        default). Range at most 7 days, at most 11,000 points per series (a smaller step is 422; without a step, the
+        step gives about 1,100 points), 2,000 series, 16 MiB, 30 s. A selector that names no metric, and a subquery of
+        more than 11,000 steps, are 422 before the query is sent (v0.11.0-rc.2). At most 30 a minute per person (429).
+        Every run writes the activity row `metrics.explore.query`, refused ones included.
       requestBody:
         required: true
         content: {application/json: {schema: {$ref: "#/components/schemas/ExploreQuery"}}}
@@ -2745,7 +2746,7 @@ paths:
         "404": {description: A cluster outside the caller's scope}
         "422": {description: Refused by the guard, content: {application/json: {schema: {$ref: "#/components/schemas/MetricsRefusal"}}}}
         "429": {description: More than 30 queries in a minute, headers: {Retry-After: {schema: {type: integer}}}}
-        "503": {description: No usable Prometheus, busy or not answering, headers: {Retry-After: {schema: {type: integer}}}}
+        "503": {description: "No usable Prometheus, busy, not answering, or the caller's own Explore stopped for 30 s after three of its timeouts (explore_stopped)", headers: {Retry-After: {schema: {type: integer}}}}
         "504": {description: Prometheus did not answer within the query's timeout}
   /metrics/explore/labels:
     get:
@@ -2812,8 +2813,9 @@ paths:
       tags: [metrics]
       summary: >-
         New display (operator). Its scope must lie within one of the caller's operator grants (`authz.Within`) and
-        each playlist item's cluster within its scope (422); the war room takes no cluster. Not paired until a code
-        is entered. Activity log `display.created`.
+        each playlist item's cluster within its scope (422); the war room takes no cluster. An item needs a value
+        for each variable of its dashboard that offers no All (422 `playlist.<i>`: Choose namespace and pod.; v0.11.0-rc.2,
+        PUT too). Not paired until a code is entered. Activity log `display.created`.
       requestBody:
         required: true
         content: {application/json: {schema: {$ref: "#/components/schemas/DisplayInput"}}}
@@ -6061,9 +6063,9 @@ components:
         refused:
           type: object
           properties:
-            limit: {type: string, enum: [range, points, series, bytes, query]}
+            limit: {type: string, enum: [range, points, series, bytes, query, selector, subquery], description: "selector and subquery: Explore only (v0.11.0-rc.2), checked before the query is sent: a selector that names no metric (max and got 0), a subquery of more steps than metrics.exploreMaxPoints"}
             max: {type: integer}
-            got: {type: integer, description: "What the query asked for or returned so far (series and bytes: the first value past the cap)"}
+            got: {type: integer, description: "What the query asked for or returned so far (series and bytes: the first value past the cap; subquery: its steps)"}
     MetricsPrometheusError:
       type: object
       properties:
@@ -6102,7 +6104,7 @@ components:
             on the object never decide.
         chosen_by: {type: [string, "null"], description: The admin who chose; null for the automatic choice}
         usable: {type: boolean}
-        problem: {type: [string, "null"], enum: [no_instance, several_instances, annotation_only, chosen_gone, tls, no_ready_endpoint, agent_too_old, agent_offline, null]}
+        problem: {type: [string, "null"], enum: [no_instance, several_instances, annotation_only, chosen_gone, tls, no_ready_endpoint, agent_too_old, agent_offline, none_chosen, null], description: "none_chosen (v0.11.0-rc.2): an admin chose None"}
         others: {type: integer, description: "Operator instances found besides the pinned automatic one in use (an admin may choose one)"}
         dropped: {type: integer, description: "Instances the agent's last report, or the server, left out: every operator instance is kept, annotation-only ones at most 3 per namespace and 50 in all; never the instance in use"}
     MetricsClusterInstanceList:
@@ -6155,7 +6157,7 @@ components:
       type: object
       properties:
         items: {type: array, items: {$ref: "#/components/schemas/MetricsAlert"}}
-        unavailable: {type: array, items: {type: object, properties: {cluster_id: {type: string, format: uuid}, cluster_name: {type: string}, reason: {type: string}}}}
+        unavailable: {type: array, description: "Clusters whose Prometheus did not answer, each read within 10 s", items: {type: object, properties: {cluster_id: {type: string, format: uuid}, cluster_name: {type: string}, reason: {type: string}, late: {type: boolean, description: "true: it did not answer within 10 s (Prometheus did not answer within 10 s.); omitted otherwise"}}}}
     FiringList:
       type: object
       properties:
@@ -6173,7 +6175,7 @@ components:
               object: {type: string, description: "What it is about (namespace/pod, NATS cluster › stream › consumer, namespace/service)"}
               since: {type: string, format: date-time}
               link: {type: [string, "null"], description: A path in Olympos}
-        unavailable: {type: array, items: {type: object, properties: {cluster_id: {type: string, format: uuid}, cluster_name: {type: string}, reason: {type: string}}}}
+        unavailable: {type: array, description: "Clusters whose Prometheus did not answer, each read within 10 s", items: {type: object, properties: {cluster_id: {type: string, format: uuid}, cluster_name: {type: string}, reason: {type: string}, late: {type: boolean, description: "true: it did not answer within 10 s (Prometheus did not answer within 10 s.); omitted otherwise"}}}}
         sources_failed: {type: array, items: {type: string}, description: Olympos sources that could not be read now}
     MetricsDashboardSummary:
       type: object
@@ -6222,6 +6224,7 @@ components:
                   limit: {type: integer}
                   expects: {type: [array, "null"], items: {type: string}}
                   hint: {type: string}
+                  none: {type: string, description: "A panel of events: what it says when nothing happened while its metric exists (v0.11.0-rc.2)"}
                   text: {type: string}
                   links: {type: [array, "null"], items: {type: object, properties: {title: {type: string}, to: {type: string}}}}
                   row_link: {type: object, properties: {title: {type: string}, to: {type: string}}}
@@ -6229,7 +6232,7 @@ components:
       type: object
       description: One panel's answer. A refusal is 422 (MetricsRefusal), a cluster that cannot be read 503.
       properties:
-        status: {type: string, enum: [ok, no_data], description: "no_data: no series; expects and hint say what was expected (shown in the normal panel style)"}
+        status: {type: string, enum: [ok, no_data, none], description: "no_data: no series; expects and hint say what was expected (shown in the normal panel style). none (v0.11.0-rc.2): a panel of events selected no series while its metric exists; none says what did not happen"}
         step_seconds: {type: integer, description: "Range panels: the step the guard settled on"}
         from: {type: string, format: date-time}
         to: {type: string, format: date-time}
@@ -6249,6 +6252,7 @@ components:
           items: {type: object, properties: {labels: {type: object, additionalProperties: {type: string}}, values: {type: array, items: {type: [number, "null"]}}, link: {type: string}}}
         expects: {type: array, items: {type: string}}
         hint: {type: string}
+        none: {type: string, description: "With status none: what did not happen (No restarts in this range)"}
         queries: {type: array, items: {type: string}, description: "The queries as run, variables placed (Copy query)"}
     ExploreQuery:
       type: object
@@ -6260,7 +6264,7 @@ components:
         instant: {type: boolean, default: false}
         from: {type: string, description: RFC 3339 or relative}
         to: {type: string}
-        step_seconds: {type: integer, minimum: 1}
+        step_seconds: {type: integer, minimum: 1, description: "Omitted or 0: the step that gives about metrics.dashboardMaxPoints (1,100) points per series"}
     ExploreResult:
       type: object
       properties:
@@ -6289,12 +6293,14 @@ components:
         items: {type: array, maxItems: 50, items: {type: object, properties: {query: {type: string}, cluster_id: {type: string, format: uuid}, cluster_name: {type: string}, at: {type: string, format: date-time}}}}
         limits:
           type: object
-          description: Explore's limits per query (metrics.maxRange, metrics.exploreMaxPoints, metrics.exploreMaxSeries; Prometheus's timeout is fixed)
+          description: Explore's limits (metrics.maxRange, metrics.exploreMaxPoints, metrics.exploreMaxSeries, metrics.maxResponseBytes, metrics.exploreQueriesPerMinute; Prometheus's timeout is fixed)
           properties:
             max_range_seconds: {type: integer}
             max_points: {type: integer, description: Points per series}
             max_series: {type: integer}
             timeout_seconds: {type: integer}
+            max_response_bytes: {type: integer, description: "v0.11.0-rc.2"}
+            queries_per_minute: {type: integer, description: "A person's queries a minute (v0.11.0-rc.2)"}
     PlaylistItem:
       type: object
       required: [dashboard]

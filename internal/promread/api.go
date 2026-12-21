@@ -1,6 +1,7 @@
 package promread
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -75,8 +76,44 @@ func (a *API) listInstances(w http.ResponseWriter, r *http.Request) {
 			items = []ClusterInstances{}
 		}
 	}
+	if r.URL.Query().Get("cluster") != "" && a.Reader != nil {
+		// One cluster (Settings › Clusters & agents): the instance in use
+		// shows Prometheus's own version and retention.
+		for k := range items {
+			a.describe(r, &items[k])
+		}
+	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"items": items})
 }
+
+// describe sets the version and retention of a cluster's instance in use
+// from Prometheus itself, within DescribeTimeout.
+func (a *API) describe(r *http.Request, ci *ClusterInstances) {
+	if !ci.Usable || ci.InUse == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), DescribeTimeout)
+	defer cancel()
+	who := "user:?"
+	if s := httpx.Subject(r); s != nil {
+		who = "user:" + s.Principal.ID.String()
+	}
+	v, ret := Describe(ctx, a.Reader, ci.ClusterID, who)
+	for i := range ci.Instances {
+		if ci.Instances[i].InstanceID != *ci.InUse {
+			continue
+		}
+		if v != "" {
+			ci.Instances[i].Version = v
+		}
+		if ret != "" {
+			ci.Instances[i].Retention = ret
+		}
+	}
+}
+
+// DescribeTimeout bounds Settings' read of a Prometheus's version.
+const DescribeTimeout = 3 * time.Second
 
 // putInstance: Settings › Clusters & agents, an admin with scope all
 // chooses a cluster's Prometheus, none, or the automatic one.
@@ -231,7 +268,9 @@ func WriteError(w http.ResponseWriter, r *http.Request, log *slog.Logger, err er
 		httpx.Error(w, http.StatusBadRequest, inv.Msg)
 	case errors.As(err, &pe):
 		httpx.JSON(w, http.StatusBadRequest, map[string]any{"error": "Prometheus: " + pe.Message, "prometheus": pe})
-	case errors.Is(err, ErrTimeout):
+	case errors.Is(err, ErrTimeout), errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+		// The caller's own deadline, or a caller gone: not a failure of
+		// the server's.
 		httpx.Error(w, http.StatusGatewayTimeout, ErrTimeout.Error())
 	default:
 		httpx.Internal(w, r, log, err)
@@ -243,6 +282,8 @@ func UnavailableText(reason string) string {
 	switch reason {
 	case ProblemNoInstance:
 		return "No Prometheus was found in this cluster."
+	case ProblemNoneChosen:
+		return "An admin turned Metrics off for this cluster: Prometheus None in Settings › Clusters & agents."
 	case ProblemSeveral:
 		return "This cluster has several Prometheus Operator instances: an admin chooses one in Settings › Clusters & agents."
 	case ProblemAnnotationOnly:
@@ -261,6 +302,8 @@ func UnavailableText(reason string) string {
 		return "Prometheus on this cluster is busy with other queries; try again in a moment."
 	case ReasonNotAnswering:
 		return "Prometheus on this cluster is not answering."
+	case ReasonExploreStopped:
+		return "Your last Explore queries on this cluster timed out; Explore waits before it asks this Prometheus again."
 	case ReasonRefused:
 		return "The agent refused to read this cluster's Prometheus."
 	case ReasonUnreachable:

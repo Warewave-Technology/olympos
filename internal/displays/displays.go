@@ -328,9 +328,33 @@ func Check(ctx context.Context, q store.Querier, set *dashboards.Set, in *Input,
 		}
 		if scopeOK && !scope.Matches(c.Labels) {
 			errs[key] = "The cluster is outside the clusters this display may show."
+			continue
+		}
+		if m := missingVariables(d, vals); m != "" {
+			errs[key] = m
 		}
 	}
 	return scope, errs, nil
+}
+
+// missingVariables is the editor's sentence for the variables of a
+// dashboard that have no value and no All (Choose namespace and pod.), or
+// "": every panel of the item can be read.
+func missingVariables(d *dashboards.Dashboard, vals dashboards.Values) string {
+	var names []string
+	for _, v := range d.Variables {
+		if len(vals[v.Name]) == 0 {
+			n := v.Label
+			if n == "" {
+				n = v.Name
+			}
+			names = append(names, strings.ToLower(n))
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	return "Choose " + strings.Join(names, " and ") + "."
 }
 
 // parsePrefix reads an address (a single-address prefix) or a CIDR range.
@@ -385,13 +409,20 @@ func emit(ctx context.Context, q store.Querier, typ, key, title string, fields m
 }
 
 // Revoke ends a display's token now: the next request is refused. reason
-// is operator, admin or owner_access.
+// is operator, admin or owner_access. A display already revoked is left as
+// it is, with no second row or event: the screen's parallel requests each
+// find its owner without operator, and one suspension is one event
+// (v0.11.0-rc.1 lab test).
 func Revoke(ctx context.Context, tx pgx.Tx, d *Display, actor *uuid.UUID, by, reason string) error {
-	if _, err := tx.Exec(ctx, `UPDATE displays SET revoked_at = now(), revoked_reason = $2, token_hash = NULL, updated_at = now()
-		WHERE id = $1`, d.ID, reason); err != nil {
+	tag, err := tx.Exec(ctx, `UPDATE displays SET revoked_at = now(), revoked_reason = $2, token_hash = NULL, updated_at = now()
+		WHERE id = $1 AND revoked_at IS NULL`, d.ID, reason)
+	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `DELETE FROM display_pairings WHERE display_id = $1`, d.ID); err != nil {
+	if tag.RowsAffected() == 0 {
+		return nil
+	}
+	if err := DetachPairings(ctx, tx, d.ID, uuid.Nil); err != nil {
 		return err
 	}
 	if err := record(ctx, tx, actor, "display.revoked", d, map[string]any{"reason": reason}); err != nil {
@@ -399,6 +430,16 @@ func Revoke(ctx context.Context, tx pgx.Tx, d *Display, actor *uuid.UUID, by, re
 	}
 	return emit(ctx, tx, notify.DisplayRevoked, d.ID.String()+":"+uuid.NewString(),
 		fmt.Sprintf("Display revoked: %s (%s)", d.Name, reasonText(reason)), map[string]string{"display": d.Name, "reason": reason, "by": by})
+}
+
+// DetachPairings ends a display's pairings but keep (uuid.Nil: all): a
+// waiting screen's claim no longer gives a token. The rows stay until the
+// hourly cleanup, without their code and claim, so that every code an
+// address asked for counts toward its limit for an hour (design point 19).
+func DetachPairings(ctx context.Context, tx pgx.Tx, display, keep uuid.UUID) error {
+	_, err := tx.Exec(ctx, `UPDATE display_pairings SET display_id = NULL, token_ready = false, code_hash = NULL, claim_hash = NULL
+		WHERE display_id = $1 AND id <> $2`, display, keep)
+	return err
 }
 
 func reasonText(r string) string {

@@ -41,8 +41,17 @@ func TestPlanRangeAndStep(t *testing.T) {
 	if q, err := l.Plan(rq(24*time.Hour, 15*time.Second, true), now); err != nil || q.Step != 15*time.Second {
 		t.Fatalf("Explore 24 h at 15 s: %v %v", q.Step, err)
 	}
-	if q, err := l.Plan(rq(6*time.Hour, 0, true), now); err != nil || q.Step < 2*time.Second {
-		t.Fatalf("Explore without a step: %v %v", q.Step, err)
+	// Explore without a step aims at the dashboards' 1,100 points (the lab
+	// test: 11,000 made Prometheus evaluate ten times the points); a person
+	// may still ask for a smaller step within 11,000.
+	if q, err := l.Plan(rq(6*time.Hour, 0, true), now); err != nil || q.Step != 20*time.Second {
+		t.Fatalf("Explore 6 h without a step: %v %v", q.Step, err)
+	}
+	if q, err := l.Plan(rq(7*24*time.Hour, 0, true), now); err != nil || q.Step != 550*time.Second {
+		t.Fatalf("Explore 7 d without a step: %v %v", q.Step, err)
+	}
+	if q, err := l.Plan(rq(6*time.Hour, 2*time.Second, true), now); err != nil || q.Step != 2*time.Second {
+		t.Fatalf("Explore 6 h at 2 s: %v %v", q.Step, err)
 	}
 	// Range over 7 days, inverted, empty.
 	_, err = l.Plan(rq(8*24*time.Hour, time.Hour, false), now)

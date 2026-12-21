@@ -112,13 +112,18 @@ func TestIdenticalQueriesShareOneUpstreamQuery(t *testing.T) {
 		_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[]}}`))
 	})
 	r, _ := newTestReader(t, map[uuid.UUID]*fakeProm{c: prom})
+	// One instant for all: an instant query's time is aligned to 15 s, and
+	// a wall clock that crosses a multiple of 15 s between the queries made
+	// them different queries.
+	at := time.Now().Truncate(15 * time.Second)
+	sumUp := func(who string) Query { q := instant(c, "sum(up)", who); q.Time = at; return q }
 	var wg sync.WaitGroup
 	var cached atomic.Int32
 	for i := 0; i < 20; i++ {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			ans, err := r.Do(context.Background(), instant(c, "sum(up)", fmt.Sprintf("user:%d", i)))
+			ans, err := r.Do(context.Background(), sumUp(fmt.Sprintf("user:%d", i)))
 			if err != nil {
 				t.Error(err)
 				return
@@ -132,7 +137,7 @@ func TestIdenticalQueriesShareOneUpstreamQuery(t *testing.T) {
 	close(release)
 	wg.Wait()
 	for i := 0; i < 10; i++ {
-		ans, err := r.Do(context.Background(), instant(c, "sum(up)", "user:late"))
+		ans, err := r.Do(context.Background(), sumUp("user:late"))
 		if err != nil || !ans.Cached {
 			t.Fatalf("a later identical query: cached=%v %v", ans != nil && ans.Cached, err)
 		}
@@ -339,5 +344,79 @@ func TestAgentAnswersAndUnavailable(t *testing.T) {
 	prom.handle = nil
 	if _, err := r.Do(context.Background(), instant(c, "after-forget", "user:1")); err != nil || d.dials.Load() != 2 {
 		t.Fatalf("after Forget: %v, %d dials", err, d.dials.Load())
+	}
+}
+
+// Prometheus stops when Olympos stops (v0.11.0-rc.1 lab test): every query
+// reaches Prometheus, through the agent's tunnel, with Prometheus's own
+// timeout, and that timeout ends before the agent and the server give up,
+// so that Prometheus aborts the evaluation instead of running on after the
+// caller had its 504.
+func TestEveryQueryCarriesPrometheusTimeout(t *testing.T) {
+	if !(QueryTimeout < agent.PrometheusRequestTimeout && agent.PrometheusRequestTimeout < RequestTimeout) {
+		t.Fatalf("timeouts: Prometheus %v, agent %v, server %v", QueryTimeout, agent.PrometheusRequestTimeout, RequestTimeout)
+	}
+	if QueryTimeout > agent.MaxPrometheusTimeout {
+		t.Fatalf("the agent refuses a timeout of %v", QueryTimeout)
+	}
+	c := uuid.New()
+	var mu sync.Mutex
+	seen := map[string]string{}
+	prom := newFakeProm(t, func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		mu.Lock()
+		seen[r.URL.Path] = r.Form.Get("timeout")
+		mu.Unlock()
+		if r.URL.Path == "/api/v1/query_range" {
+			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"matrix","result":[]}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[]}}`))
+	})
+	r, _ := newTestReader(t, map[uuid.UUID]*fakeProm{c: prom})
+	now := time.Now()
+	for _, q := range []Query{
+		{Cluster: c, Endpoint: EPQuery, Expr: "up", Principal: "user:a"},
+		{Cluster: c, Endpoint: EPQuery, Expr: "up", Principal: "user:a", Explore: true},
+		{Cluster: c, Endpoint: EPQueryRange, Expr: "up", Principal: "user:a", Start: now.Add(-time.Hour), End: now},
+		{Cluster: c, Endpoint: EPQueryRange, Expr: "rate(up[5m])", Principal: "user:a", Start: now.Add(-time.Hour), End: now, Explore: true},
+	} {
+		if _, err := r.Do(context.Background(), q); err != nil {
+			t.Fatalf("%s: %v", q.Endpoint, err)
+		}
+	}
+	want := fmt.Sprintf("%ds", int(QueryTimeout/time.Second))
+	for _, p := range []string{"/api/v1/query", "/api/v1/query_range"} {
+		if seen[p] != want {
+			t.Errorf("%s reached Prometheus with timeout %q, want %q", p, seen[p], want)
+		}
+	}
+}
+
+// A caller's deadline holds even while the query it shares goes on: the
+// war room's Firing now gives each cluster 10 s, and waited 35 s for a
+// Prometheus that hung (v0.11.0-rc.1 lab test). The query itself still
+// ends within RequestTimeout for whoever else waits on it.
+func TestCallersDeadlineHolds(t *testing.T) {
+	c := uuid.New()
+	release := make(chan struct{})
+	prom := newFakeProm(t, func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+		_, _ = w.Write([]byte(`{"status":"success","data":{"alerts":[]}}`))
+	})
+	t.Cleanup(func() { close(release) })
+	r, _ := newTestReader(t, map[uuid.UUID]*fakeProm{c: prom})
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := r.Do(ctx, Query{Cluster: c, Endpoint: EPAlerts, Principal: "user:a"})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err %v", err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("the caller waited %v past its deadline", d)
 	}
 }

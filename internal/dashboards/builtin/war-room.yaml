@@ -37,7 +37,8 @@ panels:
     thresholds: [{value: 1, state: warn}]
     queries:
       # kube-state-metrics: pods of a running phase whose Ready condition is false
-      - expr: sum(kube_pod_status_ready{condition="false"} * on (namespace, pod) group_left max by (namespace, pod) (kube_pod_status_phase{phase=~"Running|Pending"})) or vector(0)
+      # 0 only where kube-state-metrics is scraped: without it, No data (v0.11.0-rc.1 lab test).
+      - expr: sum(kube_pod_status_ready{condition="false"} * on (namespace, pod) group_left max by (namespace, pod) (kube_pod_status_phase{phase=~"Running|Pending"})) or on () (0 * count(kube_pod_status_ready))
     expects: [kube_pod_status_ready]
   - id: restarts-1h
     type: stat
@@ -46,7 +47,7 @@ panels:
     unit: count
     thresholds: [{value: 1, state: warn}, {value: 10, state: crit}]
     queries:
-      - expr: round(sum(increase(kube_pod_container_status_restarts_total[1h]))) or vector(0)
+      - expr: round(sum(increase(kube_pod_container_status_restarts_total[1h]))) or on () (0 * count(kube_pod_container_status_restarts_total))
     expects: [kube_pod_container_status_restarts_total]
   - id: ingress-5xx
     type: timeseries

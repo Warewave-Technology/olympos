@@ -472,18 +472,25 @@ func promClient() *http.Client {
 	promClientOnce.Do(func() {
 		d := &net.Dialer{Timeout: promConnectTimeout, Control: promDialControl}
 		promClientV = &http.Client{
-			Transport: &http.Transport{
-				Proxy:                  nil,
-				DialContext:            d.DialContext,
-				MaxResponseHeaderBytes: 64 << 10,
-				ResponseHeaderTimeout:  PrometheusRequestTimeout,
-				MaxIdleConnsPerHost:    MaxPrometheusStreams,
-				IdleConnTimeout:        30 * time.Second,
-			},
+			Transport:     newPromTransport(d.DialContext),
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		}
 	})
 	return promClientV
+}
+
+// newPromTransport is the Prometheus client's transport. It has no header
+// timeout of its own: each request's context (PrometheusRequestTimeout)
+// bounds the headers and the body, so that a Prometheus that does not
+// answer in time is always a timeout (504), never a failure (502).
+func newPromTransport(dial func(ctx context.Context, network, addr string) (net.Conn, error)) *http.Transport {
+	return &http.Transport{
+		Proxy:                  nil,
+		DialContext:            dial,
+		MaxResponseHeaderBytes: 64 << 10,
+		MaxIdleConnsPerHost:    MaxPrometheusStreams,
+		IdleConnTimeout:        30 * time.Second,
+	}
 }
 
 // PrometheusMaxBody is the answer limit of a tunnel: what the server asks

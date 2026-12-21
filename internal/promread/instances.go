@@ -273,6 +273,8 @@ const (
 	ProblemNoReadyEndpoint = "no_ready_endpoint"
 	ProblemAgentTooOld     = "agent_too_old"
 	ProblemAgentOffline    = "agent_offline"
+	// ProblemNoneChosen: an admin chose None, Metrics off for the cluster.
+	ProblemNoneChosen = "none_chosen"
 )
 
 // Setting is a cluster's choice: Set false means none is made yet (the
@@ -416,6 +418,9 @@ func (s *Service) Load(ctx context.Context, agents Agents, clusters []uuid.UUID)
 		ci := &out[k]
 		sort.SliceStable(ci.Instances, func(a, b int) bool { return ci.Instances[a].Kind < ci.Instances[b].Kind })
 		inst, choice, problem := Choose(ci.Instances, sets[ci.ClusterID])
+		if choice == ChoiceNone {
+			problem = ProblemNoneChosen
+		}
 		ci.Choice = choice
 		if set := sets[ci.ClusterID]; !set.Set || set.Automatic {
 			ci.ChosenBy = nil
@@ -445,7 +450,7 @@ func (s *Service) Load(ctx context.Context, agents Agents, clusters []uuid.UUID)
 			case !caps.GetPrometheus():
 				problem = ProblemAgentTooOld
 			}
-		} else if problem != "" && online && !caps.GetPrometheus() {
+		} else if problem != "" && problem != ProblemNoneChosen && online && !caps.GetPrometheus() {
 			// An agent without the Prometheus capability never reports
 			// instances, so none stored says nothing about the cluster.
 			problem = ProblemAgentTooOld

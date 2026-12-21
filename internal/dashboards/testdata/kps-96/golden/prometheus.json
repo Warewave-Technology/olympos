@@ -2479,7 +2479,7 @@
    }
   ],
   "queries": [
-   "count(up == 0) or vector(0)"
+   "count(up == 0) or on () (0 * count(up))"
   ]
  },
  "targets-up": {

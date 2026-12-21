@@ -41,8 +41,13 @@ func TestOneExploreUserDoesNotStopTheCluster(t *testing.T) {
 	if err := explore("user:alice", "up"); err != nil {
 		t.Fatalf("another person's Explore: %v", err)
 	}
-	// That person's own Explore waits.
-	if u, ok := AsUnavailable(explore("user:mallory", "count(up)")); !ok || u.Reason != ReasonNotAnswering {
+	// That person's own Explore waits, and says why: Prometheus answers
+	// everyone else (v0.11.0-rc.1 lab test).
+	u, ok := AsUnavailable(explore("user:mallory", "count(up)"))
+	if !ok || u.Reason != ReasonExploreStopped || u.RetryAfter <= 0 {
 		t.Fatalf("the person whose queries timed out: %v", u)
+	}
+	if got := UnavailableText(u.Reason); got != "Your last Explore queries on this cluster timed out; Explore waits before it asks this Prometheus again." {
+		t.Fatalf("text: %q", got)
 	}
 }

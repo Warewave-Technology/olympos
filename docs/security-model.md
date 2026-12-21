@@ -1654,7 +1654,8 @@ no Prometheus, exporter, `ServiceMonitor` or rule. It never stores metrics: ever
 from the cluster's Prometheus when the page asks, kept at most 15 s in a memory cache, and the only rows
 Metrics writes are what was discovered (and how many instances a report left out), an admin's or the pinned
 automatic choice, the daily list of metric names found, displays, their pairing codes (hashed, with the
-screen's address, deleted an hour after they were asked for), and the activity log. It holds **no Prometheus credential**: the agent speaks plain HTTP inside the cluster
+screen's address, deleted an hour after they were asked for, whatever became of the display since; a code and its
+claim are cleared once used), and the activity log. It holds **no Prometheus credential**: the agent speaks plain HTTP inside the cluster
 without a token or a client certificate, so a Prometheus that needs one is not supported in v1 and is never
 read. It never routes Prometheus alerts: they are shown, and Alertmanager keeps sending them.
 
@@ -1773,9 +1774,13 @@ A query is user input that a cluster's Prometheus executes, and its answer is un
 server decodes. `internal/promread` bounds both.
 
 - **Before sending:** the range (7 days), the points per series (the step), the query's length (16 KiB),
-  the role and, for Explore, the rate (30 a minute per person). The range bounds the request's `start`,
-  `end` and `step`, not the data a query reaches: range selectors (`up[365d]`), `offset` and subqueries read
-  whatever Prometheus holds, bounded only by its `timeout` (30 s) and `--query.max-samples`. A dashboard's viewer never sends PromQL:
+  the role and, for Explore, the rate (30 a minute per person), and two rules of its PromQL (v0.11.0-rc.2):
+  every selector names a metric (a metric name, `__name__="…"`, or a `__name__=~` that does not match every
+  name), and a subquery has at most 11,000 steps (`metrics.exploreMaxPoints`). Explore's step, when the person
+  gives none, aims at the dashboards' 1,100 points. The range bounds the request's `start`, `end` and `step`,
+  not the data a query reaches: range selectors (`up[365d]`), `offset` and subqueries read whatever Prometheus
+  holds, bounded by Prometheus's own `--query.max-samples`, memory limit and `timeout` (30 s), not by
+  Olympos. A dashboard's viewer never sends PromQL:
   the server builds the query from the built-in definition and places the variables' values, escaped
   (`\`, `"` and newlines), only inside quoted label matchers (`internal/dashboards/interpolate.go`; a test
   of the loader fails on any other placement); `=~` and `!~` match the values literally (regexp quoted), and a
@@ -1788,8 +1793,12 @@ server decodes. `internal/promread` bounds both.
   (32 MiB), so one answer under the cap always fits a cluster that decodes nothing else. The budget bounds
   bytes, not memory: decoding allocates about ten times an answer while it reads (garbage at once), and a
   decoded answer is about the size of its bytes and lives on in the cache (at most 64 MiB) and the response.
-  There is no PromQL parser: Prometheus's own `timeout` (30 s) and `--query.max-samples` bound
-  what a query costs the cluster's Prometheus, and the per-cluster limits bound how many run.
+  There is no PromQL parser: Explore's two rules come from a small lexer (`internal/promread/selector.go`) that
+  knows strings, comments, identifiers, selectors and brackets, and leaves what it cannot read to Prometheus,
+  which refuses a query it cannot parse. These limits protect the server and the agent. What a query costs the
+  cluster's Prometheus is bounded by Prometheus itself: `--query.max-samples`, the memory limit of its pod and
+  the `timeout` (30 s) every query carries, which ends before the agent's 35 s and the server's 37 s; the
+  per-cluster limits bound how many run.
 - **Isolation:** each cluster has its own tunnel, 8 queries in flight, at most 4 of them one principal's;
   a query waits at most 2 s for a slot, then gets 503. Three timeouts in a minute of the fixed queries
   (dashboards, the war room, displays) stop that cluster's queries for 30 s. Explore's timeouts are counted
@@ -1876,10 +1885,17 @@ and it can do only what those routes do.
 - **The first automatic choice trusts the cluster's first `Prometheus` object.** On a cluster where someone
   creates the only `Prometheus` object before the real one is installed, Olympos pins theirs. *Settings ›
   Clusters & agents* shows the instance in use and the activity log the pin; an admin chooses another.
-- **A heavy query costs the cluster's Prometheus** up to its `timeout` and `--query.max-samples`; 8 can run
-  per cluster at once, 4 of them one person's. Explore's role and rate and the activity log are the controls.
-  An Explore user's timeouts stop only their own Explore queries; but heavy queries that slow Prometheus
-  down can make the fixed queries time out too, and those do stop the cluster for 30 s.
+- **A heavy query can exhaust the cluster's Prometheus.** In the v0.11.0-rc.1 lab test one Explore query that
+  read every metric (`{__name__=~".+"}`) OOM-killed a Prometheus with a 1 GiB limit, and a heavy subquery did
+  again about 10 s after Olympos gave up on it: Prometheus checks its `timeout` between evaluation steps, so a
+  query Olympos stopped waiting for may run on, and every reader of that cluster got 503 while Prometheus
+  restarted. Explore now refuses such selectors and subqueries of more than 11,000 steps, and steps coarser by
+  default; a query within every limit can still be heavy. Olympos's limits protect the server and the agent,
+  not Prometheus: keep `--query.max-samples` and a memory limit on Prometheus. 8 queries can run per cluster at
+  once, 4 of them one person's. Explore's role (`metrics.exploreRole: admin` puts it in fewer hands) and rate and
+  the activity log are the controls. An Explore user's timeouts stop only their own Explore queries; but heavy
+  queries that slow Prometheus down can make the fixed queries time out too, and those do stop the cluster for
+  30 s.
 - **Metrics are not sensitive by owner decision.** An install whose labels hold personal data restricts
   Explore to admins; dashboards still show their aggregates to viewers in scope.
 - **Scope follows the Prometheus that answers, not where the series come from.** A cluster whose Prometheus

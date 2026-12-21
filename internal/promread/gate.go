@@ -56,6 +56,9 @@ const (
 	ReasonTunnel       = "tunnel_failed"
 	ReasonRefused      = "refused_by_agent"
 	ReasonUnreachable  = "prometheus_unreachable"
+	// ReasonExploreStopped: the caller's own Explore timed out three times
+	// in a minute on this cluster; others still read it.
+	ReasonExploreStopped = "explore_stopped"
 )
 
 // AsUnavailable returns the Unavailable in err, if any.
@@ -169,16 +172,16 @@ func (f *failCount) add(now time.Time) {
 
 // failing reports whether q fails fast now, and for how much longer: the
 // cluster's queries after its timeouts, or, for Explore, the person's own.
-func (g *gate) failing(now time.Time, q Query) (time.Duration, bool) {
+func (g *gate) failing(now time.Time, q Query) (time.Duration, string, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if now.Before(g.openUntil) {
-		return g.openUntil.Sub(now), true
+		return g.openUntil.Sub(now), ReasonNotAnswering, true
 	}
 	if f := g.explore[q.Principal]; q.Explore && f != nil && now.Before(f.openUntil) {
-		return f.openUntil.Sub(now), true
+		return f.openUntil.Sub(now), ReasonExploreStopped, true
 	}
-	return 0, false
+	return 0, "", false
 }
 
 // timedOut records q's timeout: Explore's in the person's own count, every

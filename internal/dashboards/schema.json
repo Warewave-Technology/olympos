@@ -73,6 +73,7 @@
         "limit": {"type": "integer", "minimum": 0},
         "expects": {"type": "array", "items": {"$ref": "#/$defs/metric"}},
         "hint": {"type": "string"},
+        "none": {"type": "string", "maxLength": 80},
         "text": {"type": "string"},
         "links": {"type": "array", "items": {"$ref": "#/$defs/link"}},
         "rowLink": {"$ref": "#/$defs/link"}

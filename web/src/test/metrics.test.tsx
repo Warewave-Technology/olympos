@@ -7,11 +7,16 @@ import { panelJSON } from '../ui/metrics/Panel';
 import { formatValue } from '../ui/metrics/units';
 import { renderApp } from './renderApp';
 import '../mocks/handlers';
+import { emptyVariables, metricsChoices, quietPanels } from '../mocks/metrics';
 
 const T = { timeout: 4000 };
 const id = (name: string) => db.clusters.find((c) => c.name === name)!.id;
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  emptyVariables.length = 0;
+  quietPanels.length = 0;
+});
 
 describe('Monitoring › Metrics', () => {
   it('is the first tab, with its own header, the dashboards, the alerts firing in Prometheus and Prometheus per cluster', async () => {
@@ -38,6 +43,23 @@ describe('Monitoring › Metrics', () => {
     expect(screen.getByRole('link', { name: 'New scenario' })).toBeTruthy();
   });
 
+  it('marks only the current tab active', async () => {
+    for (const [tab, name] of [
+      ['', 'Metrics'],
+      ['?tab=synthetic', 'Synthetic'],
+      ['?tab=displays', 'Displays'],
+    ]) {
+      await renderApp(`/monitoring${tab}`);
+      const tabs = await screen.findByRole('navigation', { name: 'Monitoring sections' }, T);
+      const current = within(tabs)
+        .getAllByRole('link')
+        .filter((l) => l.getAttribute('aria-current') === 'page' || l.classList.contains('on') || l.classList.contains('active'))
+        .map((l) => l.textContent);
+      expect(current).toEqual([name]);
+      cleanup();
+    }
+  });
+
   it('shows a dashboard with its version, panels from the recorded cluster and No data with the expected metric', async () => {
     await renderApp(`/monitoring/metrics/k8s-cluster?cluster=${id('prod-aks-weu-01')}`);
     expect(await screen.findByText('built-in · v1', {}, T)).toBeTruthy();
@@ -52,6 +74,27 @@ describe('Monitoring › Metrics', () => {
     const links = await within(throttled).findAllByRole('link', { name: /^indexer-/ }, T);
     expect(links[0].getAttribute('href')).toContain(`cluster=${id('prod-aks-weu-01')}`);
     expect(links[0].getAttribute('href')).toContain('var-namespace=search');
+  });
+
+  it('says No data with the expected metrics when no namespace has a component’s metrics', async () => {
+    emptyVariables.push('vault');
+    await renderApp(`/monitoring/metrics/vault?cluster=${id('prod-aks-weu-01')}`);
+    const nodata = await screen.findByRole('status', { name: 'No data' }, T);
+    expect(within(nodata).getByText('vault_core_unsealed')).toBeTruthy();
+    expect(within(nodata).getByText(/no namespace to choose/)).toBeTruthy();
+    expect(screen.queryByText('Choose namespace')).toBeNull();
+    cleanup();
+    emptyVariables.length = 0;
+    await renderApp(`/monitoring/metrics/vault?cluster=${id('prod-aks-weu-01')}`);
+    expect(await screen.findByText('Choose namespace', {}, T)).toBeTruthy();
+  });
+
+  it('says what did not happen on a panel of events whose metric exists, not No data', async () => {
+    quietPanels.push('k8s-cluster/restarts');
+    await renderApp(`/monitoring/metrics/k8s-cluster?cluster=${id('prod-aks-weu-01')}`);
+    const restarts = await screen.findByRole('region', { name: /Container restarts/ }, T);
+    expect(await within(restarts).findByText('No restarts in this range', {}, T)).toBeTruthy();
+    expect(within(restarts).queryByText('No data')).toBeNull();
   });
 
   it('isolates a series from the legend and copies a panel as JSON', async () => {
@@ -78,6 +121,18 @@ describe('Monitoring › Metrics', () => {
     await renderApp(`/monitoring/metrics/k8s-cluster?cluster=${id('eks-use1-ml')}`);
     const nodes = await screen.findByRole('region', { name: 'Nodes' }, T);
     expect(await within(nodes).findByText(/No Prometheus was found/, {}, T)).toBeTruthy();
+  });
+
+  it('says an admin turned Metrics off for a cluster whose Prometheus is None', async () => {
+    metricsChoices.set(id('prod-aks-weu-01'), null);
+    try {
+      await renderApp(`/monitoring/metrics/k8s-cluster?cluster=${id('prod-aks-weu-01')}`);
+      const nodes = await screen.findByRole('region', { name: 'Nodes' }, T);
+      expect(await within(nodes).findByText(/An admin turned Metrics off for this cluster/, {}, T)).toBeTruthy();
+      expect(within(nodes).queryByText(/No Prometheus was found/)).toBeNull();
+    } finally {
+      metricsChoices.delete(id('prod-aks-weu-01'));
+    }
   });
 
   it('formats values by unit and exports a panel in the schema', () => {
