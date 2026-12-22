@@ -580,10 +580,11 @@ type Unavailable struct {
 // LateText is the reason of a cluster that did not answer in time.
 const LateText = "Prometheus did not answer within 10 s."
 
-// hidesAlerts says whether a cluster with this problem has a Prometheus
-// whose alerts Firing now would show, were it not for the problem.
-func hidesAlerts(problem string) bool {
-	return problem == promread.ProblemAgentOffline || problem == promread.ProblemNoReadyEndpoint || problem == promread.ProblemChosenGone
+// hidesAlerts says whether a cluster has a Prometheus whose alerts Firing
+// now would show, were it not for its problem: one is in use, whatever
+// keeps it from being read, or the one in use is gone.
+func hidesAlerts(ci promread.ClusterInstances) bool {
+	return ci.Problem != nil && (ci.InUse != nil || *ci.Problem == promread.ProblemChosenGone)
 }
 
 // FiringIn reads the firing alerts of the given clusters at once, each
@@ -597,10 +598,10 @@ func (a *API) FiringIn(ctx context.Context, insts []promread.ClusterInstances, w
 	var wg sync.WaitGroup
 	for _, ci := range insts {
 		if !ci.Usable {
-			// An offline agent, no ready pod or an instance that is gone
-			// hides alerts that may fire; the other clusters here have no
-			// Prometheus that Olympos reads.
-			if ci.Problem != nil && hidesAlerts(*ci.Problem) {
+			// An offline or old agent, no ready pod or an instance that is
+			// gone hides alerts that may fire; the other clusters here have
+			// no Prometheus that Olympos reads.
+			if hidesAlerts(ci) {
 				mu.Lock()
 				unavailable = append(unavailable, Unavailable{ClusterID: ci.ClusterID, ClusterName: ci.ClusterName,
 					Reason: promread.UnavailableText(*ci.Problem)})

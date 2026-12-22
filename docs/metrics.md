@@ -341,9 +341,10 @@ with their own session and scope. **Exit** goes back to Monitoring. It reads aga
 
 Each cluster is read on its own, at most 10 s: a slow cluster says so in its tile and the others still show. Firing
 now waits for each cluster as long: one whose Prometheus did not answer in time is named under it (*Late: …*), one
-that did not answer too (*Not answering: …*), and so is one whose agent is offline, whose Prometheus has no ready pod,
-or whose chosen instance is gone. The alerts of the others still show. A cluster without a Prometheus that Olympos
-reads (none found, *None* chosen) is not named: its tile says *No Prometheus*.
+that did not answer too (*Not answering: …*), and so is one whose Prometheus cannot be read for now: the agent is
+offline or too old, no pod is ready, or the instance in use is gone or has TLS. The alerts of the others still show. A
+cluster with no Prometheus in use (none found, several and none chosen yet, annotation only, *None* chosen) is not
+named: its tile says *No Prometheus*.
 
 ## Displays
 

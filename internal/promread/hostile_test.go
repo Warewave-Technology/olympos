@@ -35,17 +35,51 @@ func TestReadExprMemoryIsBounded(t *testing.T) {
 		"alternation":         fill(`{__name__=~"`, "a|", `b"}`),
 		"groups":              fill(`{__name__=~"`, "(a)*", `"}`),
 		"strings":             fill("label_replace(up,", `"a",`, `"b")`),
+		"strings, nested":     strings.Repeat("(", 4096) + strings.Repeat(`""`, 4095) + strings.Repeat(")", 4096),
+		"a string a level":    strings.Repeat(`(""`, 4095) + strings.Repeat(")", 4095),
 		"parentheses":         fill("", "(", ""),
 		"selectors":           fill("", "a+", "a"),
 	} {
-		var before, after runtime.MemStats
-		runtime.ReadMemStats(&before)
-		_, _ = readExpr(q, 11000)
-		runtime.ReadMemStats(&after)
-		if got := after.TotalAlloc - before.TotalAlloc; got > 24<<20 {
+		if got := allocated(q); got > 24<<20 {
 			t.Errorf("%s: %d bytes of query allocated %d MiB", name, len(q), got>>20)
 		}
 	}
+}
+
+// The same for every pair of the lexer's pieces, one after the other,
+// alternating, and closed again: strings inside nested parentheses took
+// 517 MiB, which no test of either alone showed (finding 23).
+func TestReadExprMemoryIsBoundedForEveryPair(t *testing.T) {
+	pieces := []string{"(", `(""`, `""`, `"a",`, "sum(", "label_replace(", `label_join(up,"a","",`, "sum by (a) (", "a+", "up{",
+		`{a="b"}+`, `{__name__=~"a|b"}+`, "[", "[5m]", "[1h:1m]", "offset 5m ", "@ 1 ", "{", ",", ")", "#", "# \n"}
+	var most uint64
+	for _, a := range pieces {
+		for _, b := range pieces {
+			n := MaxQueryBytes / (len(a) + len(b) + 2)
+			for _, q := range []string{
+				strings.Repeat(a, n) + strings.Repeat(b, n),
+				strings.Repeat(a, n) + strings.Repeat(b, n) + strings.Repeat(")", n),
+				strings.Repeat(a+b, n) + strings.Repeat(")", n),
+				strings.Repeat(a+b+")", n),
+			} {
+				got := allocated(q)
+				most = max(most, got)
+				if got > 24<<20 {
+					t.Errorf("%q and %q, %d times each: allocated %d MiB", a, b, n, got>>20)
+				}
+			}
+		}
+	}
+	t.Logf("at most %d KiB", most>>10)
+}
+
+// allocated is how many bytes the check of a query allocates.
+func allocated(q string) uint64 {
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, _ = readExpr(q, 11000)
+	runtime.ReadMemStats(&after)
+	return after.TotalAlloc - before.TotalAlloc
 }
 
 // Only a short, plain regex is tried: any other counts as naming some

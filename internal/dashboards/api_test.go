@@ -284,9 +284,15 @@ func TestFiringNowNamesAnOfflineAgent(t *testing.T) {
 	of := func(problem string) promread.ClusterInstances {
 		return promread.ClusterInstances{ClusterName: problem, Problem: &problem}
 	}
+	id := "operator/monitoring/prometheus"
+	used := func(problem string) promread.ClusterInstances {
+		ci := of(problem)
+		ci.InUse = &id
+		return ci
+	}
 	alerts, unread := a.FiringIn(context.Background(), []promread.ClusterInstances{
-		of(promread.ProblemAgentOffline), of(promread.ProblemNoInstance), of(promread.ProblemNoneChosen),
-		of(promread.ProblemNoReadyEndpoint), of(promread.ProblemChosenGone)}, "user:x")
+		used(promread.ProblemAgentOffline), of(promread.ProblemNoInstance), of(promread.ProblemNoneChosen),
+		used(promread.ProblemNoReadyEndpoint), of(promread.ProblemChosenGone)}, "user:x")
 	if len(alerts) != 0 || len(unread) != 3 {
 		t.Fatalf("%+v %+v", alerts, unread)
 	}
@@ -296,6 +302,13 @@ func TestFiringNowNamesAnOfflineAgent(t *testing.T) {
 		if u := unread[i]; u.ClusterName != want || u.Late || u.Reason != promread.UnavailableText(want) {
 			t.Fatalf("%s: %+v", want, u)
 		}
+	}
+	// So may one whose instance is in use, whatever keeps it from being
+	// read; without one in use, nothing says that there are alerts.
+	_, unread = a.FiringIn(context.Background(), []promread.ClusterInstances{of(promread.ProblemAgentTooOld),
+		used(promread.ProblemAgentTooOld)}, "user:x")
+	if len(unread) != 1 || unread[0].Reason != promread.UnavailableText(promread.ProblemAgentTooOld) {
+		t.Fatalf("an old agent: %+v", unread)
 	}
 }
 

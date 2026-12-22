@@ -6159,7 +6159,7 @@ components:
       type: object
       properties:
         items: {type: array, items: {$ref: "#/components/schemas/MetricsAlert"}}
-        unavailable: {type: array, description: "Clusters whose Prometheus did not answer, each read within 10 s, and clusters whose agent is offline, whose Prometheus has no ready pod, or whose chosen instance is gone. A cluster without a Prometheus that Olympos reads (none found, None chosen) is not listed", items: {type: object, properties: {cluster_id: {type: string, format: uuid}, cluster_name: {type: string}, reason: {type: string}, late: {type: boolean, description: "true: it did not answer within 10 s (Prometheus did not answer within 10 s.); omitted otherwise"}}}}
+        unavailable: {type: array, description: "Clusters whose Prometheus did not answer, each read within 10 s, and clusters whose Prometheus in use cannot be read for now (agent offline or too old, no ready pod, TLS) or is gone. A cluster with no Prometheus in use (none found, several and none chosen, annotation only, None chosen) is not listed", items: {type: object, properties: {cluster_id: {type: string, format: uuid}, cluster_name: {type: string}, reason: {type: string}, late: {type: boolean, description: "true: it did not answer within 10 s (Prometheus did not answer within 10 s.); omitted otherwise"}}}}
     FiringList:
       type: object
       properties:
@@ -6177,7 +6177,7 @@ components:
               object: {type: string, description: "What it is about (namespace/pod, NATS cluster › stream › consumer, namespace/service)"}
               since: {type: string, format: date-time}
               link: {type: [string, "null"], description: A path in Olympos}
-        unavailable: {type: array, description: "Clusters whose Prometheus did not answer, each read within 10 s, and clusters whose agent is offline, whose Prometheus has no ready pod, or whose chosen instance is gone. A cluster without a Prometheus that Olympos reads (none found, None chosen) is not listed", items: {type: object, properties: {cluster_id: {type: string, format: uuid}, cluster_name: {type: string}, reason: {type: string}, late: {type: boolean, description: "true: it did not answer within 10 s (Prometheus did not answer within 10 s.); omitted otherwise"}}}}
+        unavailable: {type: array, description: "Clusters whose Prometheus did not answer, each read within 10 s, and clusters whose Prometheus in use cannot be read for now (agent offline or too old, no ready pod, TLS) or is gone. A cluster with no Prometheus in use (none found, several and none chosen, annotation only, None chosen) is not listed", items: {type: object, properties: {cluster_id: {type: string, format: uuid}, cluster_name: {type: string}, reason: {type: string}, late: {type: boolean, description: "true: it did not answer within 10 s (Prometheus did not answer within 10 s.); omitted otherwise"}}}}
         sources_failed: {type: array, items: {type: string}, description: Olympos sources that could not be read now}
     MetricsDashboardSummary:
       type: object

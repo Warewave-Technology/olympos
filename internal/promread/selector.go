@@ -156,8 +156,15 @@ func CheckExplore(expr string, maxPoints int) error {
 	return err
 }
 
+// checks bounds how many expressions are read at once. Reading one is bound
+// by its length (TestReadExprMemoryIsBounded) and takes milliseconds; this
+// keeps one that is not from being multiplied by the queries of a moment.
+var checks = make(chan struct{}, 4)
+
 // readExpr checks an expression as CheckExplore says and returns its cost.
 func readExpr(expr string, maxPoints int) (exprCost, error) {
+	checks <- struct{}{}
+	defer func() { <-checks }()
 	l := lexer{s: expr}
 	var c exprCost
 	// last is the selector just read, which offset and @ may follow, also
@@ -236,8 +243,7 @@ func readExpr(expr string, maxPoints int) (exprCost, error) {
 			}
 		case tokString:
 			if len(parens) > 0 {
-				p := &parens[len(parens)-1]
-				p.strs = append(p.strs, t.text)
+				parens[len(parens)-1].add(t.text)
 			}
 		case tokLParen:
 			parens = append(parens, paren{call: afterName, fn: call})
@@ -255,7 +261,7 @@ func readExpr(expr string, maxPoints int) (exprCost, error) {
 				outer := &parens[len(parens)-1]
 				outer.label = max(outer.label, label)
 				if !p.call {
-					outer.strs = append(outer.strs, p.strs...) // ("a")
+					outer.addAll(p) // ("a")
 				}
 			}
 		case tokLBracket:
@@ -328,10 +334,30 @@ func (l *lexer) sign() (string, token) {
 type paren struct {
 	call bool   // a function's or an aggregation's
 	fn   string // the function's name
-	// strs are the strings written in it, not in a call within it.
-	strs []string
+	// strs is how many strings are written in it, not in a call within it,
+	// and first the first two. All of them, copied from each level to the
+	// one around it, took hundreds of MiB (security review of the v0.11
+	// fixes, finding 23).
+	strs  int
+	first [2]string
 	// label is the longest label value the calls within it may make.
 	label int64
+}
+
+// add adds a string written in the parenthesis.
+func (p *paren) add(s string) {
+	if p.strs < len(p.first) {
+		p.first[p.strs] = s
+	}
+	p.strs++
+}
+
+// addAll adds the strings of a parenthesis within p.
+func (p *paren) addAll(in paren) {
+	for _, s := range in.first[:min(in.strs, len(in.first))] {
+		p.add(s)
+	}
+	p.strs += max(0, in.strs-len(in.first))
 }
 
 // labelBytes is the longest label value the parenthesis may make, when
@@ -341,10 +367,10 @@ type paren struct {
 func (p paren) labelBytes() int64 {
 	in := max(p.label, labelBytes)
 	switch {
-	case p.fn == "label_replace" && len(p.strs) > 1:
-		return max(in, int64(len(p.strs[1]))+int64(strings.Count(p.strs[1], "$"))*in)
-	case p.fn == "label_join" && len(p.strs) > 2:
-		return max(in, int64(len(p.strs)-2)*(in+int64(len(p.strs[1]))))
+	case p.fn == "label_replace" && p.strs > 1:
+		return max(in, int64(len(p.first[1]))+int64(strings.Count(p.first[1], "$"))*in)
+	case p.fn == "label_join" && p.strs > 2:
+		return max(in, int64(p.strs-2)*(in+int64(len(p.first[1]))))
 	}
 	return p.label
 }
@@ -607,7 +633,8 @@ func (l *lexer) bracket() brackets {
 // so that no sum of them overflows.
 const maxDuration = 100 * 365 * 24 * time.Hour
 
-var durationPart = regexp.MustCompile(`^([0-9]+)(ms|s|m|h|d|w|y)`)
+var durationUnits = map[string]time.Duration{"ms": time.Millisecond, "s": time.Second, "m": time.Minute, "h": time.Hour,
+	"d": 24 * time.Hour, "w": 7 * 24 * time.Hour, "y": 365 * 24 * time.Hour}
 
 // promDuration reads a PromQL duration such as 1h30m, or decimal seconds.
 func promDuration(s string) (time.Duration, bool) {
@@ -620,20 +647,20 @@ func promDuration(s string) (time.Duration, bool) {
 		}
 		return time.Duration(min(f*float64(time.Second), float64(maxDuration))), true
 	}
-	units := map[string]time.Duration{"ms": time.Millisecond, "s": time.Second, "m": time.Minute, "h": time.Hour,
-		"d": 24 * time.Hour, "w": 7 * 24 * time.Hour, "y": 365 * 24 * time.Hour}
 	d := 0.0
 	for s != "" {
-		m := durationPart.FindStringSubmatch(s)
-		if m == nil {
-			return 0, false
-		}
-		n, err := strconv.ParseInt(m[1], 10, 64)
+		rest := strings.TrimLeft(s, "0123456789")
+		n, err := strconv.ParseInt(s[:len(s)-len(rest)], 10, 64)
 		if err != nil || n > 1e9 {
 			return 0, false
 		}
-		d += float64(n) * float64(units[m[2]])
-		s = s[len(m[0]):]
+		next := strings.TrimLeft(rest, "abcdefghijklmnopqrstuvwxyz")
+		unit, ok := durationUnits[rest[:len(rest)-len(next)]]
+		if !ok {
+			return 0, false
+		}
+		d += float64(n) * float64(unit)
+		s = next
 	}
 	return time.Duration(min(d, float64(maxDuration))), true
 }
