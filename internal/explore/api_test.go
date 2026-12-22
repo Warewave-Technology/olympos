@@ -58,7 +58,7 @@ func newEnv(t *testing.T, perm authz.Permission, perMinute int, limits ...promre
 		w.Header().Set("Content-Type", "application/json")
 		q := r.Form.Get("query")
 		switch {
-		case strings.Contains(q, "{"):
+		case strings.Count(q, "{") > strings.Count(q, "}"):
 			w.WriteHeader(400)
 			_, _ = w.Write([]byte(`{"status":"error","errorType":"bad_data","error":"1:5: parse error: unexpected end of input"}`))
 		case strings.HasSuffix(r.URL.Path, "/values"):
