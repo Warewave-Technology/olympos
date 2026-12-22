@@ -290,9 +290,10 @@ func TestFiringNowNamesAnOfflineAgent(t *testing.T) {
 		ci.InUse = &id
 		return ci
 	}
+	gone := promread.ProblemChosenGone
 	alerts, unread := a.FiringIn(context.Background(), []promread.ClusterInstances{
 		used(promread.ProblemAgentOffline), of(promread.ProblemNoInstance), of(promread.ProblemNoneChosen),
-		used(promread.ProblemNoReadyEndpoint), of(promread.ProblemChosenGone)}, "user:x")
+		used(promread.ProblemNoReadyEndpoint), {ClusterName: gone, Problem: &gone, Gone: true}}, "user:x")
 	if len(alerts) != 0 || len(unread) != 3 {
 		t.Fatalf("%+v %+v", alerts, unread)
 	}

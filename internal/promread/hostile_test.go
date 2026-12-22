@@ -32,6 +32,10 @@ func TestReadExprMemoryIsBounded(t *testing.T) {
 		"folded classes":      fill(`{__name__=~"(?i)`, `\\pL`, `"}`),
 		"short, many classes": fill("", `{__name__=~"(?i)\\pL\\pL\\pL\\pL"}+`, "up"),
 		"short, many":         fill("", `{__name__=~"(?i)`+strings.Repeat("(a|[^b])*", 26)+`"}+`, "up"),
+		// Go folds the case of each character of a class: 45 ms for one
+		// from A to U+1E942, and 60 fit in a query (finding 25).
+		"short, wide classes": fill("", `{__name__=~"(?i)[A-`+"\U0001E942"+`]`+strings.Repeat("[A-\U0001E942]", 30)+`"}+`, "up"),
+		"short, ASCII":        fill("", `{__name__=~"(?i)`+strings.Repeat("[!-~]", 45)+`"}+`, "up"),
 		"alternation":         fill(`{__name__=~"`, "a|", `b"}`),
 		"groups":              fill(`{__name__=~"`, "(a)*", `"}`),
 		"strings":             fill("label_replace(up,", `"a",`, `"b")`),
@@ -40,11 +44,19 @@ func TestReadExprMemoryIsBounded(t *testing.T) {
 		"parentheses":         fill("", "(", ""),
 		"selectors":           fill("", "a+", "a"),
 	} {
+		start := time.Now()
 		if got := allocated(q); got > 24<<20 {
 			t.Errorf("%s: %d bytes of query allocated %d MiB", name, len(q), got>>20)
 		}
+		if took := time.Since(start); took > maxCheckTime {
+			t.Errorf("%s: took %v", name, took)
+		}
 	}
 }
+
+// maxCheckTime is far above what the check of a query takes (a few
+// milliseconds), as the tests also run under the race detector.
+const maxCheckTime = time.Second
 
 // The same for every pair of the lexer's pieces, one after the other,
 // alternating, and closed again: strings inside nested parentheses took
@@ -62,7 +74,11 @@ func TestReadExprMemoryIsBoundedForEveryPair(t *testing.T) {
 				strings.Repeat(a+b, n) + strings.Repeat(")", n),
 				strings.Repeat(a+b+")", n),
 			} {
+				start := time.Now()
 				got := allocated(q)
+				if took := time.Since(start); took > maxCheckTime {
+					t.Errorf("%q and %q, %d times each: took %v", a, b, n, took)
+				}
 				most = max(most, got)
 				if got > 24<<20 {
 					t.Errorf("%q and %q, %d times each: allocated %d MiB", a, b, n, got>>20)
@@ -92,7 +108,7 @@ func TestNamesSome(t *testing.T) {
 		{"=", "up", true}, {"!=", "up", false}, {"!~", "up", false},
 		{"=~", ".+", false}, {"=~", ".*", false}, {"=~", "..+", false}, {"=~", "^.+$", false},
 		{"=~", "node_.*", true}, {"=~", "up|kube_pod_info", true},
-		{"=~", ".{1,}", true}, {"=~", `\w+`, true}, {"=~", strings.Repeat("a|", 200) + ".*", true}, {"=~", "(", true},
+		{"=~", ".{1,}", true}, {"=~", `\w+`, true}, {"=~", "[a-é].*|.*", true}, {"=~", strings.Repeat("a|", 200) + ".*", true}, {"=~", "(", true},
 	} {
 		if got := namesSome(c.op, c.v); got != c.want {
 			t.Errorf("%s %.20q: %v", c.op, c.v, got)

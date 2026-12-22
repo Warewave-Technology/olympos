@@ -156,15 +156,10 @@ func CheckExplore(expr string, maxPoints int) error {
 	return err
 }
 
-// checks bounds how many expressions are read at once. Reading one is bound
-// by its length (TestReadExprMemoryIsBounded) and takes milliseconds; this
-// keeps one that is not from being multiplied by the queries of a moment.
-var checks = make(chan struct{}, 4)
-
 // readExpr checks an expression as CheckExplore says and returns its cost.
+// It runs before any of the reader's slots, so its memory and time must be
+// bound by the expression's length (TestReadExprMemoryIsBounded).
 func readExpr(expr string, maxPoints int) (exprCost, error) {
-	checks <- struct{}{}
-	defer func() { <-checks }()
 	l := lexer{s: expr}
 	var c exprCost
 	// last is the selector just read, which offset and @ may follow, also
@@ -570,17 +565,18 @@ var errSelector = selectorError{}
 // namesSome says whether a __name__ matcher narrows the selector to some
 // metrics: = does, != and !~ never do, =~ does unless its regex matches
 // every name. A regex that does not compile is left to Prometheus. Only a
-// short one without a counted repetition or an escape is tried: compiling
-// x{1000} written 2,300 times takes hundreds of MiB of the server's memory,
-// before any of the reader's limits (security review of the v0.11 fixes,
-// finding 15), and a class such as \pL is large too. Any other is taken to
-// name some, and the count of its series decides.
+// short one of ASCII without a counted repetition or an escape is tried:
+// compiling x{1000} written 2,300 times takes hundreds of MiB of the
+// server's memory, before any of the reader's limits, a class such as \pL
+// is large too, and one of all of Unicode that ignores case takes 45 ms
+// (security review of the v0.11 fixes, findings 15 and 25). Any other is
+// taken to name some, and the count of its series decides.
 func namesSome(op, v string) bool {
 	switch op {
 	case "=":
 		return true
 	case "=~":
-		if len(v) > maxTriedRegex || strings.ContainsAny(v, `{\`) {
+		if len(v) > maxTriedRegex || strings.ContainsFunc(v, func(r rune) bool { return r == '{' || r == '\\' || r >= utf8.RuneSelf }) {
 			return true
 		}
 		re, err := regexp.Compile("^(?:" + v + ")$")

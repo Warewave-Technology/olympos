@@ -142,6 +142,9 @@ func TestIngest(t *testing.T) {
 	if all[0].Usable || all[0].Problem == nil || *all[0].Problem != promread.ProblemAgentTooOld {
 		t.Fatalf("an old agent without instances: %+v", all[0])
 	}
+	if !all[0].Gone { // Firing now names the cluster (finding 26).
+		t.Fatal("the instance in use is gone, and the old agent hides it")
+	}
 	all, _ = svc.Load(ctx, offlineAgents{}, nil)
 	if all[0].Problem == nil || *all[0].Problem != promread.ProblemChosenGone {
 		t.Fatalf("an offline agent without instances: %+v", all[0])

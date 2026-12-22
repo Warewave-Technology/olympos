@@ -1779,8 +1779,8 @@ server decodes. `internal/promread` bounds both.
   the role and, for Explore, the rate (30 a minute per person), and four rules of its PromQL:
   every selector names a metric (a metric name, `__name__="…"`, or a `__name__=~` that leaves out at least one of
   five common names: a hint for the usual mistake, not a bound. Olympos compiles only a regex of at most 256 bytes
-  without `{` or `\`, since a compiled one can take a hundred MiB of the server, and takes any other to name some);
-  the check itself allocates a few MiB at most for a query of 16 KiB, and at most four queries are checked at once.
+  of ASCII without `{` or `\`, since a compiled one can take a hundred MiB of the server or seconds of its CPU, and
+  takes any other to name some); the check itself takes a few MiB and milliseconds at most for a query of 16 KiB.
   A subquery has at most 11,000 steps
   (`metrics.exploreMaxPoints`); `label_replace` and `label_join` grow no label past 4 KiB, taking the labels they read
   to be 128 bytes; and the query makes Prometheus hold at most 2,000,000 samples (`metrics.exploreMaxSamples`). For the

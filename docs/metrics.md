@@ -286,8 +286,8 @@ mistake; they do not stop someone who writes one on purpose
   of 8 minutes or more: `increase(http_requests_total[7d])` counts 2,520 samples per series, and so fits about 790
   series.
 - **Every selector names a metric**: a metric name (`up{job="api"}`), `__name__="…"`, or a `__name__=~"…"` that
-  leaves some common names out (`{__name__=~"node_.*_bytes"}`); Olympos tries only a regex of at most 256 bytes without
-  `{` or `\`, and takes any other to name some. A selector such as `{__name__=~".+"}` or `{job="api"}`
+  leaves some common names out (`{__name__=~"node_.*_bytes"}`); Olympos tries only a regex of at most 256 bytes of
+  ASCII without `{` or `\`, and takes any other to name some. A selector such as `{__name__=~".+"}` or `{job="api"}`
   is refused: *Refused: a selector that does not name a metric reads every metric; name one, as in up{job="api"}*. The
   rule catches the usual mistake, not every regex that matches nearly every name; for those the samples above are
   counted.

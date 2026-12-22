@@ -584,7 +584,7 @@ const LateText = "Prometheus did not answer within 10 s."
 // now would show, were it not for its problem: one is in use, whatever
 // keeps it from being read, or the one in use is gone.
 func hidesAlerts(ci promread.ClusterInstances) bool {
-	return ci.Problem != nil && (ci.InUse != nil || *ci.Problem == promread.ProblemChosenGone)
+	return ci.Problem != nil && (ci.InUse != nil || ci.Gone)
 }
 
 // FiringIn reads the firing alerts of the given clusters at once, each

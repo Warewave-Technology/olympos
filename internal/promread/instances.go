@@ -368,6 +368,9 @@ type ClusterInstances struct {
 	ChosenBy      *string    `json:"chosen_by"`
 	Usable        bool       `json:"usable"`
 	Problem       *string    `json:"problem"`
+	// Gone: the instance chosen or pinned is not there any more, also when
+	// Problem names the agent, which is to be fixed first.
+	Gone bool `json:"-"`
 	// Others counts the operator instances found besides the pinned
 	// automatic one in use: Olympos never switches to them, an admin may.
 	Others int `json:"others"`
@@ -448,7 +451,7 @@ func (s *Service) Load(ctx context.Context, agents Agents, clusters []uuid.UUID)
 		if choice == ChoiceNone {
 			problem = ProblemNoneChosen
 		}
-		ci.Choice = choice
+		ci.Choice, ci.Gone = choice, problem == ProblemChosenGone
 		if set := sets[ci.ClusterID]; !set.Set || set.Automatic {
 			ci.ChosenBy = nil
 		}
