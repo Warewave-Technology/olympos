@@ -36,6 +36,24 @@ describe('War room', () => {
     expect(await within(firing).findByText('Late: prod-aks-weu-01', {}, T)).toBeTruthy();
   });
 
+  // The v0.11.0-rc.2 lab test: a late cluster's tile said "No alerts firing".
+  it('does not say that no alerts fire where they could not be read', async () => {
+    const quiet = 'prod-aks-weu-02';
+    await renderApp('/war-room');
+    let tiles = await screen.findByRole('region', { name: 'Clusters' }, T);
+    let tile = await within(tiles).findByRole('article', { name: quiet }, T);
+    expect(await within(tile).findByText('No alerts firing', {}, T)).toBeTruthy();
+    expect(within(tile).getByText('Healthy')).toBeTruthy();
+    cleanup();
+    firingLate.push(quiet);
+    await renderApp('/war-room');
+    tiles = await screen.findByRole('region', { name: 'Clusters' }, T);
+    tile = await within(tiles).findByRole('article', { name: quiet }, T);
+    expect(await within(tile).findByText('Late', {}, T)).toBeTruthy();
+    expect(within(tile).getByText('Alerts not read')).toBeTruthy();
+    expect(within(tile).queryByText('No alerts firing')).toBeNull();
+  });
+
   it('is linked from the Metrics tab’s header', async () => {
     await renderApp('/monitoring');
     expect((await screen.findByRole('link', { name: 'War room' }, T)).getAttribute('href')).toBe('/war-room');
