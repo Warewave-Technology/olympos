@@ -172,10 +172,22 @@ func (r *Reader) do(ctx context.Context, q Query) (*Answer, error) {
 	if err != nil {
 		return nil, err
 	}
+	asked := q
 	q, err = r.Limits.Plan(q, r.Now())
 	if err != nil {
 		return nil, err
 	}
+	if q.Explore && (q.Endpoint == EPQuery || q.Endpoint == EPQueryRange) {
+		if q, err = r.fit(ctx, inst, asked, q); err != nil {
+			return nil, err
+		}
+	}
+	return r.run(ctx, inst, q)
+}
+
+// run reads a planned query: from the cache, with an identical query in
+// flight, or from Prometheus.
+func (r *Reader) run(ctx context.Context, inst Instance, q Query) (*Answer, error) {
 	maxSeries := r.Limits.MaxSeries(q.Explore)
 	key := q.key(inst.InstanceID, maxSeries)
 	if res, cerr, ok := r.cache.get(key, r.Now()); ok {
@@ -218,6 +230,11 @@ func (r *Reader) fetch(ctx context.Context, q Query, inst Instance, maxSeries in
 	if left, reason, ok := g.failing(r.Now(), q); ok {
 		return nil, &Unavailable{Reason: reason, RetryAfter: left}
 	}
+	free, err := g.takeSamples(ctx, q.samples, r.Limits.ExploreMaxSamples, r.SlotWait)
+	if err != nil {
+		return nil, err
+	}
+	defer free()
 	release, err := g.acquire(ctx, q.Principal, r.SlotWait)
 	if err != nil {
 		return nil, err

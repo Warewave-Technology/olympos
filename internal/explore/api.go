@@ -419,6 +419,7 @@ type Limits struct {
 	MaxRangeSeconds  int64 `json:"max_range_seconds"`
 	MaxPoints        int   `json:"max_points"`
 	MaxSeries        int   `json:"max_series"`
+	MaxSamples       int64 `json:"max_samples"`
 	TimeoutSeconds   int64 `json:"timeout_seconds"`
 	MaxResponseBytes int64 `json:"max_response_bytes"`
 	QueriesPerMinute int   `json:"queries_per_minute"`
@@ -433,7 +434,7 @@ func (a *API) limits() Limits {
 	if per <= 0 {
 		per = 30
 	}
-	return Limits{MaxRangeSeconds: int64(l.MaxRange / time.Second), MaxPoints: l.ExploreMaxPoints, MaxSeries: l.ExploreMaxSeries,
+	return Limits{MaxRangeSeconds: int64(l.MaxRange / time.Second), MaxPoints: l.ExploreMaxPoints, MaxSeries: l.ExploreMaxSeries, MaxSamples: l.ExploreMaxSamples,
 		TimeoutSeconds: int64(promread.QueryTimeout / time.Second), MaxResponseBytes: l.MaxResponseBytes, QueriesPerMinute: per}
 }
 

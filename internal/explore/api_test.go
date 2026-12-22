@@ -226,7 +226,7 @@ func TestExploreRoleSetting(t *testing.T) {
 // history.
 func TestExploreLimitsAreTheConfigured(t *testing.T) {
 	lim := promread.DefaultLimits()
-	lim.MaxRange, lim.ExploreMaxPoints, lim.ExploreMaxSeries, lim.MaxResponseBytes = 48*time.Hour, 5000, 300, 8<<20
+	lim.MaxRange, lim.ExploreMaxPoints, lim.ExploreMaxSeries, lim.MaxResponseBytes, lim.ExploreMaxSamples = 48*time.Hour, 5000, 300, 8<<20, 10_000_000
 	// The answer size and the queries a minute too (v0.11.0-rc.1 lab test,
 	// docs correction 6).
 	for _, c := range []struct {
@@ -234,9 +234,9 @@ func TestExploreLimitsAreTheConfigured(t *testing.T) {
 		perMinute int
 		want      explore.Limits
 	}{
-		{nil, 30, explore.Limits{MaxRangeSeconds: 7 * 24 * 3600, MaxPoints: 11000, MaxSeries: 2000, TimeoutSeconds: 30,
+		{nil, 30, explore.Limits{MaxRangeSeconds: 7 * 24 * 3600, MaxPoints: 11000, MaxSeries: 2000, MaxSamples: 2_000_000, TimeoutSeconds: 30,
 			MaxResponseBytes: 16 << 20, QueriesPerMinute: 30}},
-		{[]promread.Limits{lim}, 12, explore.Limits{MaxRangeSeconds: 48 * 3600, MaxPoints: 5000, MaxSeries: 300, TimeoutSeconds: 30,
+		{[]promread.Limits{lim}, 12, explore.Limits{MaxRangeSeconds: 48 * 3600, MaxPoints: 5000, MaxSeries: 300, MaxSamples: 10_000_000, TimeoutSeconds: 30,
 			MaxResponseBytes: 8 << 20, QueriesPerMinute: 12}},
 	} {
 		e := newEnv(t, authz.PermOperate, c.perMinute, c.lim...)

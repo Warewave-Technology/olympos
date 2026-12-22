@@ -15,6 +15,9 @@ func TestCheckExploreRefusesQueriesThatReadEveryMetric(t *testing.T) {
 	refused := map[string]Limit{
 		`{__name__=~".+"}`:                                       LimitSelector,
 		`{__name__=~".*", job=~".+"}`:                            LimitSelector,
+		`{__name__=~"..+"}`:                                      LimitSelector, // rc.2's lab test
+		`{__name__=~"[a-z].+"}`:                                  LimitSelector,
+		`{__name__=~".+_.+|go_.*"}`:                              LimitSelector,
 		`{__name__!=""}`:                                         LimitSelector,
 		`{__name__!~"up"}`:                                       LimitSelector,
 		`{job="node"}`:                                           LimitSelector,
@@ -114,6 +117,9 @@ func FuzzCheckExplore(f *testing.F) {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, s string) {
-		_ = CheckExplore(s, 11000)
+		c, err := readExpr(s, 11000)
+		if err == nil && c.steps(time.Hour, time.Second) < 3601 {
+			t.Fatalf("%q: %d steps", s, c.steps(time.Hour, time.Second))
+		}
 	})
 }
