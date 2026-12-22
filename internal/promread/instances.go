@@ -55,8 +55,8 @@ const (
 // What one report stores per cluster: every operator instance up to
 // MaxOperatorInstances, then annotation-only ones, at most
 // MaxAnnotationsPerNamespace per namespace and MaxAnnotationInstances in
-// all. The instance in use is never dropped (security review v0.11,
-// finding 3).
+// all. The instance in use is never dropped for these limits (security
+// review v0.11, finding 3).
 const (
 	MaxOperatorInstances       = 1000
 	MaxAnnotationInstances     = 50
@@ -158,18 +158,21 @@ func (s *Service) Ingest(ctx context.Context, cluster uuid.UUID, r *pb.Prometheu
 		}
 		before := inUse(old, set)
 		// The instance in use is never dropped: when the report left some
-		// out and it is not in the report, its row stays.
+		// out, is full where this one would be, and does not have it, its
+		// row stays. In a report that has room for it, it is gone.
 		kept := ""
 		in, _, _ := Choose(old, set)
-		if in != nil && dropped > 0 && !slices.ContainsFunc(keep, func(i Instance) bool { return i.InstanceID == in.InstanceID }) {
+		full := func(i *Instance) bool {
+			if i.Kind == KindOperator {
+				return len(ops) >= MaxOperatorInstances
+			}
+			return len(anns) >= MaxAnnotationInstances || perNS[i.Namespace] >= MaxAnnotationsPerNamespace
+		}
+		if in != nil && dropped > 0 && full(in) && !slices.ContainsFunc(keep, func(i Instance) bool { return i.InstanceID == in.InstanceID }) {
 			kept = in.InstanceID
 			keep = append(keep, *in)
 		}
 		if _, err := tx.Exec(ctx, `DELETE FROM prometheus_instances WHERE cluster_id = $1 AND instance_id <> $2`, cluster, kept); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO prometheus_reports (cluster_id, dropped) VALUES ($1, $2)
-			ON CONFLICT (cluster_id) DO UPDATE SET dropped = EXCLUDED.dropped, reported_at = now()`, cluster, dropped); err != nil {
 			return err
 		}
 		for _, i := range keep {
@@ -185,10 +188,14 @@ func (s *Service) Ingest(ctx context.Context, cluster uuid.UUID, r *pb.Prometheu
 		if !set.Set {
 			// The first automatic choice is pinned: the instance the
 			// cluster already used (an install from before the pin), else
-			// the only operator instance of this report.
-			first, _, _ := Choose(old, Setting{})
+			// the only operator instance of this report. A cluster that had
+			// several waits for an admin, also when one is left: whoever
+			// made that one must not be the one who chooses.
+			set.Several = set.Several || operators(old) > 1
+			first, _, _ := Choose(old, set)
 			if first == nil {
-				first, _, _ = Choose(keep, Setting{})
+				set.Several = set.Several || operators(keep) > 1
+				first, _, _ = Choose(keep, set)
 			}
 			if first != nil {
 				if _, err := tx.Exec(ctx, `INSERT INTO metrics_cluster_settings (cluster_id, instance_id, chosen_by, automatic)
@@ -197,6 +204,11 @@ func (s *Service) Ingest(ctx context.Context, cluster uuid.UUID, r *pb.Prometheu
 				}
 				set = Setting{Set: true, Automatic: true, InstanceID: first.InstanceID}
 			}
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO prometheus_reports (cluster_id, dropped, several) VALUES ($1, $2, $3)
+			ON CONFLICT (cluster_id) DO UPDATE SET dropped = EXCLUDED.dropped, several = EXCLUDED.several, reported_at = now()`,
+			cluster, dropped, !set.Set && set.Several); err != nil {
+			return err
 		}
 		if after := inUse(keep, set); after != before {
 			return activity.Record(ctx, tx, activity.Entry{Action: "metrics.instance.chosen", ObjectType: "cluster",
@@ -214,7 +226,8 @@ func loadSetting(ctx context.Context, q store.Querier, cluster uuid.UUID) (Setti
 	err := q.QueryRow(ctx, `SELECT instance_id, chosen_by, automatic FROM metrics_cluster_settings WHERE cluster_id = $1`,
 		cluster).Scan(&inst, &set.ChosenBy, &set.Automatic)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Setting{}, nil
+		err = q.QueryRow(ctx, `SELECT COALESCE((SELECT several FROM prometheus_reports WHERE cluster_id = $1), false)`, cluster).Scan(&set.Several)
+		return set, err
 	}
 	if err != nil {
 		return Setting{}, err
@@ -242,6 +255,17 @@ func loadInstances(ctx context.Context, q store.Querier, cluster uuid.UUID) ([]I
 		out = append(out, i)
 	}
 	return out, rows.Err()
+}
+
+// operators counts the operator instances.
+func operators(insts []Instance) int {
+	n := 0
+	for _, i := range insts {
+		if i.Kind == KindOperator {
+			n++
+		}
+	}
+	return n
 }
 
 // inUse names the instance a cluster uses with these instances and this
@@ -280,18 +304,21 @@ const (
 // Setting is a cluster's choice: Set false means none is made yet (the
 // first automatic choice applies); InstanceID "" with Set means "no
 // Prometheus"; Automatic means the instance Olympos pinned itself, the
-// first automatic choice (chosen_by NULL).
+// first automatic choice (chosen_by NULL). Several, while nothing is
+// chosen, means the cluster had several operator instances: an admin
+// chooses, also when one is left.
 type Setting struct {
 	Set        bool
 	InstanceID string
 	Automatic  bool
+	Several    bool
 	ChosenBy   *uuid.UUID
 }
 
 // Choose picks a cluster's instance (SPEC §23.2, docs/security-model.md ›
 // Metrics): an admin's choice, else the pinned automatic one, else, before
-// anything is pinned, the only operator instance. A choice is never moved
-// to another instance automatically: a pinned or chosen instance that is
+// anything is pinned, the only operator instance of a cluster that never
+// had several. A choice is never moved to another instance automatically: a pinned or chosen instance that is
 // gone is chosen_gone until an admin chooses. Labels on a Prometheus
 // object (kube-prometheus-stack's) never decide, since whoever creates the
 // object sets them, and an instance found only through the annotation is
@@ -320,9 +347,9 @@ func Choose(insts []Instance, set Setting) (*Instance, Choice, string) {
 		}
 	}
 	switch {
-	case len(ops) == 1:
+	case len(ops) == 1 && !set.Several:
 		return ops[0], ChoiceAutomatic, ""
-	case len(ops) > 1:
+	case len(ops) > 0:
 		return nil, ChoiceAutomatic, ProblemSeveral
 	case len(insts) > 0:
 		return nil, ChoiceAutomatic, ProblemAnnotationOnly
@@ -361,7 +388,7 @@ type Agents interface {
 func (s *Service) Load(ctx context.Context, agents Agents, clusters []uuid.UUID) ([]ClusterInstances, error) {
 	rows, err := s.DB.Query(ctx, `
 		SELECT c.id, c.name, ms.cluster_id IS NOT NULL, COALESCE(ms.instance_id, ''), COALESCE(ms.automatic, false),
-		       NULLIF(p.display_name_snapshot, ''), COALESCE(pr.dropped, 0)
+		       NULLIF(p.display_name_snapshot, ''), COALESCE(pr.dropped, 0), COALESCE(pr.several, false)
 		FROM clusters c
 		LEFT JOIN metrics_cluster_settings ms ON ms.cluster_id = c.id
 		LEFT JOIN prometheus_reports pr ON pr.cluster_id = c.id
@@ -378,7 +405,7 @@ func (s *Service) Load(ctx context.Context, agents Agents, clusters []uuid.UUID)
 		var ci ClusterInstances
 		var set Setting
 		var by *string
-		if err := rows.Scan(&ci.ClusterID, &ci.ClusterName, &set.Set, &set.InstanceID, &set.Automatic, &by, &ci.Dropped); err != nil {
+		if err := rows.Scan(&ci.ClusterID, &ci.ClusterName, &set.Set, &set.InstanceID, &set.Automatic, &by, &ci.Dropped, &set.Several); err != nil {
 			rows.Close()
 			return nil, err
 		}

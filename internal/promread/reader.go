@@ -3,9 +3,11 @@ package promread
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -197,7 +199,18 @@ func (r *Reader) run(ctx context.Context, inst Instance, q Query) (*Answer, erro
 		return &Answer{Result: res, Query: q, Cached: true}, nil
 	}
 	var led atomic.Bool
-	ch := r.flight.DoChan(key, func() (any, error) {
+	ch := r.flight.DoChan(key, func() (_ any, err error) {
+		// This runs in a goroutine of its own, where a panic would end the
+		// server instead of one request (security review of the v0.11
+		// fixes, finding 21): answers are untrusted input.
+		defer func() {
+			if p := recover(); p != nil {
+				err = fmt.Errorf("panic while reading Prometheus: %v", p)
+				if r.Log != nil {
+					r.Log.Error("panic while reading Prometheus", "cluster_id", q.Cluster, "panic", p, "stack", string(debug.Stack()))
+				}
+			}
+		}()
 		led.Store(true)
 		// Detached from the caller, who may go away while others wait on
 		// the same answer; bounded by the request timeout.
@@ -253,10 +266,6 @@ func (r *Reader) fetch(ctx context.Context, q Query, inst Instance, maxSeries in
 		// resets the stream.
 		return r.Dialer.DialPrometheus(ctx, q.Cluster, instance, r.Limits.MaxResponseBytes+AgentSlack)
 	}
-	cc, err := g.client(ctx, inst.InstanceID, dial)
-	if err != nil {
-		return nil, dialError(err)
-	}
 	path, form, post := q.request(maxSeries)
 	var req *http.Request
 	if post {
@@ -273,6 +282,10 @@ func (r *Reader) fetch(ctx context.Context, q Query, inst Instance, maxSeries in
 	}
 	if err != nil {
 		return nil, err
+	}
+	cc, err := g.client(ctx, inst.InstanceID, dial, r.SlotWait)
+	if err != nil {
+		return nil, dialError(err)
 	}
 	resp, err := cc.RoundTrip(req)
 	if err != nil {
@@ -310,9 +323,10 @@ func (r *Reader) fetch(ctx context.Context, q Query, inst Instance, maxSeries in
 		took += n
 		return true
 	}
-	res, err := decode(q.Endpoint, resp.Body, maxSeries, r.Limits.MaxResponseBytes, takeFn)
-	r.all.give(took)
-	g.budget.give(took)
+	res, err := func() (*Result, error) {
+		defer func() { r.all.give(took); g.budget.give(took) }()
+		return decode(q.Endpoint, resp.Body, maxSeries, r.Limits.MaxResponseBytes, takeFn)
+	}()
 	switch {
 	case errors.Is(err, errBudget):
 		return nil, &Unavailable{Reason: ReasonBusy, RetryAfter: 2 * time.Second}
@@ -337,6 +351,9 @@ func (r *Reader) fetch(ctx context.Context, q Query, inst Instance, maxSeries in
 }
 
 func dialError(err error) error {
+	if u, ok := AsUnavailable(err); ok {
+		return u // the connection had no free stream
+	}
 	switch {
 	case errors.Is(err, gateway.ErrAgentOffline):
 		return &Unavailable{Reason: ProblemAgentOffline}

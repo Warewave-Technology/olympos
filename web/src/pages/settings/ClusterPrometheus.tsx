@@ -13,7 +13,7 @@ export function problemText(p: MetricsProblem): string {
     case 'no_instance':
       return 'No Prometheus was found in this cluster. Metrics fill once kube-prometheus-stack, or a Service annotated olympos.io/prometheus, is there.';
     case 'several_instances':
-      return 'This cluster has several Prometheus Operator instances, so Olympos uses none until an admin chooses one. Labels such as kube-prometheus-stack’s never decide: whoever creates the object sets them.';
+      return 'Olympos found several Prometheus Operator instances, so Olympos uses none until an admin chooses one. Labels such as kube-prometheus-stack’s never decide: whoever creates the object sets them.';
     case 'annotation_only':
       return 'This cluster’s Prometheus was found only through the olympos.io/prometheus annotation, which is never used without an admin’s choice.';
     case 'chosen_gone':

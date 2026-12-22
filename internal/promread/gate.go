@@ -265,14 +265,44 @@ var h2 = &http2.Transport{
 	},
 }
 
-// client returns the cluster's connection to instance, dialling a new
-// tunnel when there is none, it is to another instance, or it is broken.
-func (g *gate) client(ctx context.Context, instance string, dial DialFunc) (*http2.ClientConn, error) {
+// client returns the cluster's connection to instance with a stream
+// reserved on it, which the caller's next RoundTrip takes: every call must
+// be followed by one. It dials a new tunnel when there is none, it is to
+// another instance, or it is broken. A sound connection whose streams are
+// all taken (one that was reset holds its place until the agent
+// acknowledges it) is waited for, at most wait: replacing it would end the
+// queries on it.
+func (g *gate) client(ctx context.Context, instance string, dial DialFunc, wait time.Duration) (*http2.ClientConn, error) {
+	t := time.NewTimer(wait)
+	defer t.Stop()
+	for {
+		cc, err := g.tryClient(ctx, instance, dial)
+		if cc != nil || err != nil {
+			return cc, err
+		}
+		select {
+		case <-time.After(20 * time.Millisecond):
+		case <-t.C:
+			return nil, &Unavailable{Reason: ReasonBusy, RetryAfter: 2 * time.Second}
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
+// tryClient is client without the wait: nil without an error when the
+// connection has no free stream now.
+func (g *gate) tryClient(ctx context.Context, instance string, dial DialFunc) (*http2.ClientConn, error) {
 	g.connMu.Lock()
 	defer g.connMu.Unlock()
 	if c := g.conn; c != nil {
-		if c.instance == instance && c.cc.CanTakeNewRequest() {
-			return c.cc, nil
+		if c.instance == instance {
+			if c.cc.ReserveNewRequest() {
+				return c.cc, nil
+			}
+			if st := c.cc.State(); !st.Closed && !st.Closing && st.StreamsActive+st.StreamsReserved > 0 {
+				return nil, nil
+			}
 		}
 		_ = c.cc.Close()
 		_ = c.raw.Close()
@@ -283,6 +313,9 @@ func (g *gate) client(ctx context.Context, instance string, dial DialFunc) (*htt
 		return nil, err
 	}
 	cc, err := h2.NewClientConn(raw)
+	if err == nil && !cc.ReserveNewRequest() {
+		err = errors.New("promread: a new connection takes no request")
+	}
 	if err != nil {
 		_ = raw.Close()
 		return nil, err
@@ -293,9 +326,11 @@ func (g *gate) client(ctx context.Context, instance string, dial DialFunc) (*htt
 
 // dropIfBroken drops cc after a failure only when the connection itself
 // failed: a single stream's failure (reset by the agent, an answer that
-// does not decode, a refusal) leaves the other queries on it running.
+// does not decode, a refusal) leaves the other queries on it running. A
+// connection without a free stream is not a broken one (security review of
+// the v0.11 fixes, finding 18).
 func (g *gate) dropIfBroken(cc *http2.ClientConn) {
-	if !cc.CanTakeNewRequest() {
+	if st := cc.State(); st.Closed || st.Closing {
 		g.drop(cc)
 	}
 }

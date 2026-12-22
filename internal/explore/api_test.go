@@ -47,6 +47,7 @@ func (d tunnelDialer) DialPrometheus(context.Context, uuid.UUID, string, int64) 
 
 type env struct {
 	e    *apitest.Env
+	api  *explore.API
 	prod uuid.UUID
 	dev  uuid.UUID
 }
@@ -85,6 +86,7 @@ func newEnv(t *testing.T, perm authz.Permission, perMinute int, limits ...promre
 				return promread.Instance{InstanceID: strings.Repeat("a", 32)}, "", nil
 			}}
 		exp := &explore.API{DB: e.DB, Log: quiet(), Reader: reader, Perm: perm, PerMinute: perMinute, Limits: lim}
+		out.api = exp
 		svc := &promread.Service{DB: e.DB, Log: quiet()}
 		return []server.Module{&promread.API{DB: e.DB, Log: quiet(), Instances: svc, Agents: noAgents{}, More: []func(chi.Router){exp.Mount}}}
 	}})

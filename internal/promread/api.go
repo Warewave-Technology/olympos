@@ -171,12 +171,23 @@ func (a *API) putInstance(w http.ResponseWriter, r *http.Request) {
 		var first *Instance
 		if in.Automatic {
 			// Back to the automatic choice: pinned at once if there is
-			// exactly one operator instance, else the cluster waits for an
-			// admin (several, or annotation only).
+			// exactly one operator instance now, else the cluster waits for
+			// an admin (several, or annotation only). The cluster's row is
+			// locked as a report locks it, so that the two never mix.
+			if _, err := tx.Exec(r.Context(), `SELECT 1 FROM clusters WHERE id = $1 FOR UPDATE`, id); err != nil {
+				return err
+			}
+			now, err := loadInstances(r.Context(), tx, id)
+			if err != nil {
+				return err
+			}
 			if _, err := tx.Exec(r.Context(), `DELETE FROM metrics_cluster_settings WHERE cluster_id = $1`, id); err != nil {
 				return err
 			}
-			if first, _, _ = Choose(all[0].Instances, Setting{}); first != nil {
+			if _, err := tx.Exec(r.Context(), `UPDATE prometheus_reports SET several = $2 WHERE cluster_id = $1`, id, operators(now) > 1); err != nil {
+				return err
+			}
+			if first, _, _ = Choose(now, Setting{}); first != nil {
 				if _, err := tx.Exec(r.Context(), `INSERT INTO metrics_cluster_settings (cluster_id, instance_id, chosen_by, automatic)
 					VALUES ($1, $2, NULL, true)`, id, first.InstanceID); err != nil {
 					return err
@@ -285,7 +296,7 @@ func UnavailableText(reason string) string {
 	case ProblemNoneChosen:
 		return "An admin turned Metrics off for this cluster: Prometheus None in Settings › Clusters & agents."
 	case ProblemSeveral:
-		return "This cluster has several Prometheus Operator instances: an admin chooses one in Settings › Clusters & agents."
+		return "Olympos found several Prometheus Operator instances in this cluster: an admin chooses one in Settings › Clusters & agents."
 	case ProblemAnnotationOnly:
 		return "This cluster's Prometheus was found only through the olympos.io/prometheus annotation: an admin chooses it in Settings › Clusters & agents."
 	case ProblemChosenGone:

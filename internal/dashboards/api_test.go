@@ -280,12 +280,22 @@ func TestWarRoomAPI(t *testing.T) {
 // did not answer in time late (v0.11.0-rc.1 lab test: 35 s, "could not
 // reach").
 func TestFiringNowNamesAnOfflineAgent(t *testing.T) {
-	offline, none := promread.ProblemAgentOffline, promread.ProblemNoInstance
 	a := &dashboards.API{}
+	of := func(problem string) promread.ClusterInstances {
+		return promread.ClusterInstances{ClusterName: problem, Problem: &problem}
+	}
 	alerts, unread := a.FiringIn(context.Background(), []promread.ClusterInstances{
-		{ClusterName: "prod-1", Problem: &offline}, {ClusterName: "dev-1", Problem: &none}}, "user:x")
-	if len(alerts) != 0 || len(unread) != 1 || unread[0].ClusterName != "prod-1" || unread[0].Late || unread[0].Reason != "This cluster's agent is offline." {
+		of(promread.ProblemAgentOffline), of(promread.ProblemNoInstance), of(promread.ProblemNoneChosen),
+		of(promread.ProblemNoReadyEndpoint), of(promread.ProblemChosenGone)}, "user:x")
+	if len(alerts) != 0 || len(unread) != 3 {
 		t.Fatalf("%+v %+v", alerts, unread)
+	}
+	// A Prometheus that was read and cannot be now may hide alerts, too
+	// (v0.11.0-rc.4 lab test).
+	for i, want := range []string{promread.ProblemAgentOffline, promread.ProblemNoReadyEndpoint, promread.ProblemChosenGone} {
+		if u := unread[i]; u.ClusterName != want || u.Late || u.Reason != promread.UnavailableText(want) {
+			t.Fatalf("%s: %+v", want, u)
+		}
 	}
 }
 

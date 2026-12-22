@@ -76,6 +76,12 @@ var labelListKeywords = map[string]bool{"by": true, "without": true, "on": true,
 // the two usual values.
 const defaultInterval = 15 * time.Second
 
+// rangeSamples is how many samples that a function reads from a range count
+// as one held: they stay compressed, at 1 to 2 bytes each, where one held
+// takes 16. In the v0.11.0-rc.4 lab test four instant increase(…[7d]) at
+// once, 33,000 series each, held a Prometheus of 1 GiB at its limit.
+const rangeSamples = 16
+
 // use is one vector selector where an expression writes it.
 type use struct {
 	// sel is the selector as PromQL that Prometheus reads on its own.
@@ -134,6 +140,11 @@ func (c exprCost) steps(rng, step time.Duration) int64 {
 		n = max(n, math.Floor((rng.Seconds()+c.subRange)/c.resolution.Seconds())+1)
 	}
 	n = max(n, math.Floor(float64(c.window)/float64(defaultInterval))+1)
+	if step == 0 {
+		// An instant query of a function over a range (increase(x[7d]))
+		// reads all of the range.
+		n = max(n, math.Floor(float64(c.lookback)/float64(rangeSamples*defaultInterval)))
+	}
 	return int64(min(n, 1<<53))
 }
 
@@ -521,6 +532,9 @@ func (l *lexer) selector(named bool) (bool, error) {
 	}
 }
 
+// maxTriedRegex is the longest regex namesSome compiles, in bytes.
+const maxTriedRegex = 256
+
 type selectorError struct{}
 
 func (selectorError) Error() string { return "a selector the check cannot read" }
@@ -529,12 +543,20 @@ var errSelector = selectorError{}
 
 // namesSome says whether a __name__ matcher narrows the selector to some
 // metrics: = does, != and !~ never do, =~ does unless its regex matches
-// every name. A regex that does not compile is left to Prometheus.
+// every name. A regex that does not compile is left to Prometheus. Only a
+// short one without a counted repetition or an escape is tried: compiling
+// x{1000} written 2,300 times takes hundreds of MiB of the server's memory,
+// before any of the reader's limits (security review of the v0.11 fixes,
+// finding 15), and a class such as \pL is large too. Any other is taken to
+// name some, and the count of its series decides.
 func namesSome(op, v string) bool {
 	switch op {
 	case "=":
 		return true
 	case "=~":
+		if len(v) > maxTriedRegex || strings.ContainsAny(v, `{\`) {
+			return true
+		}
 		re, err := regexp.Compile("^(?:" + v + ")$")
 		if err != nil {
 			return true

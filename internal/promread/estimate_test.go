@@ -45,8 +45,11 @@ func TestReadExprCost(t *testing.T) {
 		// A range selector that is the answer returns every scraped sample.
 		{`up[1h]`, []string{up}, 0, 0, 241},
 		{`((up[1h]))`, []string{up}, 0, 0, 241},
-		{`rate(up[1h])`, []string{up}, 0, 0, 1},
-		{`sum by (job) (rate(up[1h]))`, []string{up}, 0, 0, 1},
+		// One that a function reads stays compressed: 16 samples as one.
+		{`rate(up[1h])`, []string{up}, 0, 0, 15},
+		{`sum by (job) (rate(up[1h]))`, []string{up}, 0, 0, 15},
+		{`increase(up[7d])`, []string{up}, 0, 0, 2520},
+		{`increase(up[7d])`, []string{up}, time.Hour, time.Minute, 61}, // known: not counted in a range query
 	}
 	for _, c := range cases {
 		cost, err := readExpr(c.q, 11000)
@@ -217,6 +220,35 @@ func TestExploreInstantQueries(t *testing.T) {
 	}
 	if err := ask(`max_over_time({__name__=~"[a-oq-z].+"}[1h:1m])`); !isRefusal(err) {
 		t.Fatalf("a subquery: %v", err)
+	}
+	// A function over a long range reads all of it (v0.11.0-rc.4 lab test);
+	// one over a few minutes costs as little as the count would.
+	n := len(p.counts)
+	if err := ask(`sum(rate({__name__=~"[a-oq-z].+"}[5m]))`); err != nil || len(p.counts) != n {
+		t.Fatalf("a rate: %v, %d counts", err, len(p.counts)-n)
+	}
+	if err := ask(`increase({__name__=~"[a-oq-z].+"}[7d])`); !isRefusal(err) {
+		t.Fatalf("seven days of samples: %v", err)
+	}
+}
+
+// What an instant query's long range reads is taken from the samples that
+// the cluster's Explore queries share.
+func TestInstantRangesShareTheSamples(t *testing.T) {
+	c := uuid.New()
+	var p countingProm
+	r, _ := newTestReader(t, map[uuid.UUID]*fakeProm{c: p.prom(t, func(float64) int { return 100 })})
+	q := instant(c, "increase(up[7d])", "user:a")
+	q.Explore = true
+	q.Time = time.Now()
+	planned, err := r.Limits.Plan(q, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.init()
+	fitted, err := r.fit(context.Background(), Instance{InstanceID: strings.Repeat("a", 32)}, q, planned)
+	if err != nil || fitted.samples != 100*2520 {
+		t.Fatalf("%d samples, %v", fitted.samples, err)
 	}
 }
 

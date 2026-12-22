@@ -1684,8 +1684,9 @@ fixed queries select, which is aggregates by namespace, workload, pod, node and 
   (*chosen_gone*) instead of moving to another. Nor can annotated Services push the cluster's Prometheus out
   of the agent's report: it lists every `Prometheus` object first, then at most 3 annotated Services per
   namespace and 50 in all, and says how many it left out (shown in Settings); the server never drops the
-  instance in use from a report that left some out. With several at first sight nothing is chosen until an admin
-  chooses. Labels on the object, kube-prometheus-stack's included, never decide, not even the first time,
+  instance in use from a report that is full where that instance would be, and one that has room for it but does
+  not name it means that it is gone. With several at first sight nothing is chosen until an admin chooses, also
+  when only one of them is left later (`prometheus_reports.several`). Labels on the object, kube-prometheus-stack's included, never decide, not even the first time,
   because whoever creates the object sets them. Every change of the instance in use, an admin's or Olympos's
   (the pin, the pinned or chosen instance gone or back), writes the activity row `metrics.instance.chosen`;
   no event goes out for it.
@@ -1712,7 +1713,8 @@ fixed queries select, which is aggregates by namespace, workload, pod, node and 
   agent answers 413 marked `refused`, which the server reports as the same bytes refusal; otherwise it **resets
   the stream** at the first byte past it, and the server shows nothing of it. A refused, reset or undecodable
   answer ends that query's stream only: the server drops the cluster's HTTP/2 connection only when the
-  connection itself has failed, so the other queries in flight on the cluster go on.
+  connection itself has failed (or the cluster's instance has changed), so the other queries in flight on the
+  cluster go on; one that finds all its streams taken waits at most 2 s for one.
   The answer's status and body go back as data, with `X-Content-Type-Options: nosniff` and a `Content-Type`
   of `application/json`, or `text/plain` when Prometheus's is not JSON, and no other header of Prometheus's.
   Prometheus's status is passed on as it is, a 3xx included, without its `Location`; the server shows nothing
@@ -1776,7 +1778,9 @@ server decodes. `internal/promread` bounds both.
 - **Before sending:** the range (7 days), the points per series (the step), the query's length (16 KiB),
   the role and, for Explore, the rate (30 a minute per person), and four rules of its PromQL:
   every selector names a metric (a metric name, `__name__="…"`, or a `__name__=~` that leaves out at least one of
-  five common names: a hint for the usual mistake, not a bound); a subquery has at most 11,000 steps
+  five common names: a hint for the usual mistake, not a bound. Olympos compiles only a regex of at most 256 bytes
+  without `{` or `\`, since a compiled one can take a hundred MiB of the server, and takes any other to name some);
+  a subquery has at most 11,000 steps
   (`metrics.exploreMaxPoints`); `label_replace` and `label_join` grow no label past 4 KiB, taking the labels they read
   to be 128 bytes; and the query makes Prometheus hold at most 2,000,000 samples (`metrics.exploreMaxSamples`). For the
   last, the reader asks Prometheus for the `count()` of the query's selectors, each as often as it is written and with
@@ -1787,7 +1791,9 @@ server decodes. `internal/promread` bounds both.
   and is raised, to at least 60 points, until the query fits. A cluster's running Explore queries share the same
   2,000,000; the counts are not in it. **These rules are a guard against accidents, not a security boundary**: they
   read the query's text, and three release candidates each showed a spelling they did not know. The estimate does not
-  count the samples a range selector reads for each step. The range bounds the request's `start`,
+  count the samples a range selector reads for each step of a range query; an instant query's it does, 16 as one, as
+  they stay compressed. One person's query may take all of a cluster's 2,000,000, and counts run one at a time, so
+  one person can keep the others' Explore on that cluster *busy* (503 after 2 s), never its dashboards. The range bounds the request's `start`,
   `end` and `step`, not the data a query reaches: range selectors (`up[365d]`), `offset` and subqueries read whatever
   Prometheus holds, bounded by Prometheus's own `--query.max-samples`, memory limit and `timeout` (30 s). A dashboard's viewer never sends PromQL:
   the server builds the query from the built-in definition and places the variables' values, escaped
@@ -1802,6 +1808,7 @@ server decodes. `internal/promread` bounds both.
   (32 MiB), so one answer under the cap always fits a cluster that decodes nothing else. The budget bounds
   bytes, not memory: decoding allocates about ten times an answer while it reads (garbage at once), and a
   decoded answer is about the size of its bytes and lives on in the cache (at most 64 MiB) and the response.
+  A panic while an answer is read fails that query and is logged; it does not end the server.
   There is no PromQL parser: Explore's rules come from a small lexer (`internal/promread/selector.go`) that
   knows strings, comments, identifiers, selectors, parentheses and brackets. It refuses a subquery it cannot read,
   and leaves a selector or a string it cannot read to Prometheus, which refuses a query it cannot parse. The limits
@@ -1826,8 +1833,11 @@ server decodes. `internal/promread` bounds both.
 - `metrics.exploreRole` (`operator` by default; `viewer` or `admin`) on the cluster. Every query that reaches
   the reader, a refused or failed one included, writes an activity row `metrics.explore.query`: the person, the
   cluster, the query text, the range and the duration, and then either the step, series, points and bytes of
-  the answer and whether it came from the cache, or what went wrong (the refusal with its limit). A request
-  refused before that writes no row: a malformed body (400), below the Explore role (403), a cluster outside
+  the answer and whether it came from the cache, or what went wrong (the refusal with its limit). The row does not
+  depend on the caller: a query whose caller closed the connection, which may run on in Prometheus, has one
+  (`caller_left`). It is written when the query ends or its caller leaves, so a server killed meanwhile loses it. It
+  keeps at most 16 KiB of the text, with the length of a longer one (which was refused). A request
+  refused before that writes no row: a malformed body or a query with a NUL byte (400, 422), below the Explore role (403), a cluster outside
   the scope (404), a malformed range (422), or the rate (429, counted only). The log is append-only and never purged (owner decision: one row per run, auto refreshes
   included; Explore auto-refreshes at most once a minute). The metric browser's reads of label names, label
   values and series (Explore role, cached, guarded) are not logged, since they run no PromQL, and have no

@@ -73,7 +73,7 @@ are tested in the lab against a real Prometheus before the final tag.
   it).
 
 ### Upgrade notes
-- Migrations 00060 to 00065 add the Metrics tables (the Prometheus found per cluster, the per-cluster choice, the
+- Migrations 00060 to 00066 add the Metrics tables (the Prometheus found per cluster, the per-cluster choice, the
   dashboards' data, displays and their pairings) and an index on the activity log for Explore's history. On a large
   activity log the index makes the upgrade take longer.
 - Upgrade the agent's chart to v0.11 on each cluster where you want Metrics: the agent's ClusterRole gains `list` and
