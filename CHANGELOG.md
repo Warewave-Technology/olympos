@@ -6,7 +6,7 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-## [0.11.0] - unreleased
+## [0.11.0] - 2026-12-23
 
 Metrics ([#287](https://github.com/Warewave-Technology/olympos/issues/287), [design](docs/design/metrics-prometheus.md),
 [guide](docs/metrics.md)): ready dashboards on each cluster's own Prometheus, read-only, next to everything else
@@ -14,9 +14,28 @@ Olympos shows about the cluster. The agent finds the cluster's Prometheus and se
 API; the server reads through it with a guard, a cache and limits per cluster and per person. Eight Kubernetes
 dashboards and component dashboards for PostgreSQL, Vault · OpenBao, ClickHouse, NATS, Kyverno, Falco and the
 Olympos agent; **Explore** for free PromQL; the **war room** and **Firing now** across clusters; and **displays**,
-wall screens with a read-only token of their own. The Prometheus tunnel and the display token are new in
-`docs/security-model.md`, so the release goes through an independent security review and its release candidates
-are tested in the lab against a real Prometheus before the final tag.
+wall screens with a read-only token of their own. The Prometheus tunnel and the display token are new in the
+security model, so the release went through an independent security review, a second one of the fixes that followed it
+([docs/security-review-v0.11.md](docs/security-review-v0.11.md)), and five release candidates tested in the lab against
+a real Prometheus. The lab tests taught Explore to refuse a query that is heavy by mistake before it is sent: one query
+could end a Prometheus of 1 GiB. The second review found that this check itself could take the Olympos server's memory,
+in rc.2 to rc.4; rc.5 fixed that. v0.11.0 has rc.5's code.
+
+Open for a later release:
+- From the rc.5 lab test (Low): the *Choose Prometheus* dialog cannot save *Automatic* while a cluster waits for an admin,
+  that is, when several `Prometheus` objects were found or the instance in use is gone. Choose the instance itself, or save
+  *None* first and then *Automatic*.
+- From the security review, described in the model and not changed: decoding an answer allocates about ten times its
+  size (finding 7), anyone with 20 addresses can block display pairing for 10 minutes (8), the metric browser has no
+  rate per minute (9), a stray `olympos_display` cookie locks a browser out of the API (13), and some costs per request
+  grow with history (14). Each is in [docs/security-review-v0.11.md](docs/security-review-v0.11.md).
+- Smaller things the lab tests saw:
+  - Clouds alerts are not in *Firing now*;
+  - the Cluster dashboard opens on the first cluster by name, also when that one has few metrics;
+  - *Top pods by CPU throttling* is an empty table when nothing is throttled, and the *Network* chart's axis labels are
+    cut at 1,440 px;
+  - Explore shows the step it used, but does not say when it raised it, and its editor draws `!=` as `≠`;
+  - a control character in an Explore query gives a misleading 503.
 
 ### Added
 - Metrics, milestone M1 ([#287](https://github.com/Warewave-Technology/olympos/issues/287)): the agent finds each
@@ -75,7 +94,8 @@ are tested in the lab against a real Prometheus before the final tag.
 ### Upgrade notes
 - Migrations 00060 to 00066 add the Metrics tables (the Prometheus found per cluster, the per-cluster choice, the
   dashboards' data, displays and their pairings) and an index on the activity log for Explore's history. On a large
-  activity log the index makes the upgrade take longer.
+  activity log the index makes the upgrade take longer. The migrations set no `lock_timeout`, so finish or stop long
+  transactions before upgrading, as for v0.10.0.
 - Upgrade the agent's chart to v0.11 on each cluster where you want Metrics: the agent's ClusterRole gains `list` and
   `watch` on `prometheuses.monitoring.coreos.com`. A v0.10 agent keeps working with this server; its cluster shows
   *update the agent* on the Metrics pages.
@@ -2009,7 +2029,8 @@ For anyone testing the release candidates. Nothing here needs action when upgrad
   referenceable.
 - Findings of the independent review fixed or accepted: [docs/security-review-v0.1.md](docs/security-review-v0.1.md).
 
-[Unreleased]: https://github.com/Warewave-Technology/olympos/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/Warewave-Technology/olympos/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.11.0
 [0.10.0]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.10.0
 [0.9.2]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.9.2
 [0.9.1]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.9.1
