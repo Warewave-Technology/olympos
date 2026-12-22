@@ -84,12 +84,13 @@ are tested in the lab against a real Prometheus before the final tag.
   *Settings › Clusters & agents*.
 - Explore is open to `operator` and up by default. Set `metrics.exploreRole: admin` if your metric labels can carry
   personal or sensitive data ([configuration](docs/configuration.md#metrics)).
-- Olympos's limits protect the server and the agent, not Prometheus. Keep Prometheus's own bounds,
-  `--query.max-samples` and a memory limit: a query within every Olympos limit can still be heavy, and a query
-  Olympos gave up on may run on in Prometheus until its own timeout
-  ([limits](docs/metrics.md#limits-that-protect-prometheus-and-the-server)).
-- Explore refuses, before sending it, a selector that names no metric (`{__name__=~".+"}`, `{job="api"}`) and a
-  subquery with more steps than `metrics.exploreMaxPoints`; name the metric in each selector.
+- Set Prometheus's own bounds: a memory limit, and `--query.max-samples` lowered to what that memory holds. Its
+  default, 50,000,000, does not protect a Prometheus of 1 GiB. Olympos estimates what an Explore query costs
+  Prometheus and refuses a heavy one, but an estimate is not a bound, and a query Olympos gave up on may run on in
+  Prometheus until its own timeout ([limits](docs/metrics.md#limits-that-protect-prometheus-and-the-server)).
+- Explore refuses, before sending it, a query of more than 2,000,000 samples (series × steps;
+  `metrics.exploreMaxSamples`, raise it for a large Prometheus), a selector that names no metric
+  (`{__name__=~".+"}`, `{job="api"}`) and a subquery with more steps than `metrics.exploreMaxPoints`.
 - `display.*` events go to the channels that already get `grant.changed`.
 - *Monitoring* now opens on *Metrics*. Synthetic moved to `/monitoring?tab=synthetic`; links to a scenario still
   open it.

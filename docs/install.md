@@ -555,10 +555,11 @@ v0.11 does not look for Prometheus.
 - **No authentication.** The agent reads Prometheus over plain HTTP from inside the cluster, with no token and no
   client certificate, and only on nine read paths of its API. A Prometheus that serves only HTTPS or needs
   authentication is not supported in v0.11.
-- **Prometheus's own bounds.** Olympos's limits protect the server and the agent, not Prometheus: an Explore query
-  within them can still be heavy, and a query Olympos gave up on may run on in Prometheus for a while. Keep
-  Prometheus's `--query.max-samples` (kube-prometheus-stack: `prometheus.prometheusSpec.query.maxSamples`) and a
-  memory limit on its pod (`prometheus.prometheusSpec.resources`)
+- **Prometheus's own bounds.** Olympos estimates what an Explore query costs Prometheus and refuses a heavy one
+  (`metrics.exploreMaxSamples`), but an estimate is not a bound, and other readers have none. Keep a memory limit on
+  Prometheus's pod (`prometheus.prometheusSpec.resources` in kube-prometheus-stack) and lower its
+  `--query.max-samples` (`prometheus.prometheusSpec.query.maxSamples`) to what that memory holds: the default of
+  50,000,000 does not protect a Prometheus of 1 GiB
   ([limits](metrics.md#limits-that-protect-prometheus-and-the-server)).
 - **NetworkPolicy.** If a NetworkPolicy already restricts ingress to the Prometheus pods, add one that lets the
   agent reach their web port (9090 in kube-prometheus-stack). Do not add it where no policy selects those pods yet:
