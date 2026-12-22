@@ -90,7 +90,7 @@ func TestMetricsConfig(t *testing.T) {
 	c := &Server{}
 	c.defaults()
 	if want := (Metrics{ExploreRole: "operator", MaxRange: 168 * time.Hour, DashboardMaxPoints: 1100, ExploreMaxPoints: 11000,
-		DashboardMaxSeries: 500, ExploreMaxSeries: 2000, MaxResponseBytes: 16 << 20, ExploreQueriesPerMinute: 30}); c.Metrics != want {
+		DashboardMaxSeries: 500, ExploreMaxSeries: 2000, ExploreMaxSamples: 2_000_000, MaxResponseBytes: 16 << 20, ExploreQueriesPerMinute: 30}); c.Metrics != want {
 		t.Fatalf("defaults %+v, want %+v", c.Metrics, want)
 	}
 	if errs := c.Metrics.validate(); len(errs) != 0 {
@@ -108,6 +108,7 @@ func TestMetricsConfig(t *testing.T) {
 		{Metrics{ExploreMaxPoints: 20000}, "metrics.exploreMaxPoints"},
 		{Metrics{DashboardMaxSeries: 10001}, "metrics.dashboardMaxSeries"},
 		{Metrics{ExploreMaxSeries: -1}, "metrics.exploreMaxSeries"},
+		{Metrics{ExploreMaxSamples: 50_000_001}, "metrics.exploreMaxSamples"},
 		{Metrics{MaxResponseBytes: 32<<20 + 1}, "metrics.maxResponseBytes"}, // over one cluster's decoding share (review v0.11, finding 5)
 		{Metrics{MaxResponseBytes: 1000}, "metrics.maxResponseBytes"},
 		{Metrics{ExploreQueriesPerMinute: 121}, "metrics.exploreQueriesPerMinute"},
@@ -119,7 +120,7 @@ func TestMetricsConfig(t *testing.T) {
 			t.Errorf("%+v: %v", tc.m, errs)
 		}
 	}
-	m := Metrics{ExploreRole: "viewer", MaxRange: 744 * time.Hour, MaxResponseBytes: 32 << 20, ExploreMaxSeries: 10000}
+	m := Metrics{ExploreRole: "viewer", MaxRange: 744 * time.Hour, MaxResponseBytes: 32 << 20, ExploreMaxSeries: 10000, ExploreMaxSamples: 50_000_000}
 	m.defaults()
 	if errs := m.validate(); len(errs) != 0 {
 		t.Fatalf("at the ceilings: %v", errs)

@@ -246,7 +246,7 @@ export function mockDashboard(id: string): MetricsDashboard | undefined {
 /** Explore's limits as metrics.* configures them: the defaults, or olympos.mock.exploreLimits (tests). */
 function exploreLimits(): ExploreLimits {
   const set = localStorage.getItem('olympos.mock.exploreLimits');
-  return set ? (JSON.parse(set) as ExploreLimits) : { max_range_seconds: 7 * 86400, max_points: 11_000, max_series: 2_000, timeout_seconds: 30, max_response_bytes: 16 << 20, queries_per_minute: 30 };
+  return set ? (JSON.parse(set) as ExploreLimits) : { max_range_seconds: 7 * 86400, max_points: 11_000, max_series: 2_000, max_samples: 2_000_000, timeout_seconds: 30, max_response_bytes: 16 << 20, queries_per_minute: 30 };
 }
 
 export const metricsRoutes: [string, string, Handler][] = [

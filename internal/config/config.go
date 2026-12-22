@@ -551,6 +551,11 @@ type Metrics struct {
 	// 500 and 2,000; at most 10,000). More is refused, never cut.
 	DashboardMaxSeries int `yaml:"dashboardMaxSeries"`
 	ExploreMaxSeries   int `yaml:"exploreMaxSeries"`
+	// ExploreMaxSamples: how many samples (series × steps) an Explore query
+	// may make the cluster's Prometheus hold, and all of a cluster's Explore
+	// queries at once (default 2,000,000, sized for a Prometheus of 1 GiB;
+	// at most 50,000,000, Prometheus's own default --query.max-samples).
+	ExploreMaxSamples int64 `yaml:"exploreMaxSamples"`
 	// MaxResponseBytes: the largest answer (default 16 MiB, at most 32
 	// MiB, one cluster's share of the server's 128 MiB decoding budget, so
 	// that an answer under it is never "busy" on an idle cluster). The
@@ -571,6 +576,8 @@ const (
 	MetricsDefaultDashboardMaxSeries = 500
 	MetricsDefaultExploreMaxSeries   = 2000
 	MetricsCeilingMaxSeries          = 10000
+	MetricsDefaultExploreMaxSamples  = 2_000_000
+	MetricsCeilingExploreMaxSamples  = 50_000_000
 	MetricsDefaultMaxResponseBytes   = 16 << 20
 	MetricsCeilingMaxResponseBytes   = 32 << 20
 	MetricsDefaultExplorePerMinute   = 30
@@ -595,6 +602,9 @@ func (m *Metrics) defaults() {
 	}
 	if m.ExploreMaxSeries == 0 {
 		m.ExploreMaxSeries = MetricsDefaultExploreMaxSeries
+	}
+	if m.ExploreMaxSamples == 0 {
+		m.ExploreMaxSamples = MetricsDefaultExploreMaxSamples
 	}
 	if m.MaxResponseBytes == 0 {
 		m.MaxResponseBytes = MetricsDefaultMaxResponseBytes
@@ -622,6 +632,7 @@ func (m *Metrics) validate() []string {
 		{"metrics.exploreMaxPoints", int64(m.ExploreMaxPoints), MetricsCeilingMaxPoints},
 		{"metrics.dashboardMaxSeries", int64(m.DashboardMaxSeries), MetricsCeilingMaxSeries},
 		{"metrics.exploreMaxSeries", int64(m.ExploreMaxSeries), MetricsCeilingMaxSeries},
+		{"metrics.exploreMaxSamples", m.ExploreMaxSamples, MetricsCeilingExploreMaxSamples},
 		{"metrics.maxResponseBytes", m.MaxResponseBytes, MetricsCeilingMaxResponseBytes},
 		{"metrics.exploreQueriesPerMinute", int64(m.ExploreQueriesPerMinute), MetricsCeilingExplorePerMinute},
 	} {

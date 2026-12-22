@@ -2846,6 +2846,7 @@ export interface ExploreLimits {
   max_range_seconds: number;
   max_points: number;
   max_series: number;
+  max_samples: number;
   timeout_seconds: number;
   max_response_bytes: number;
   queries_per_minute: number;

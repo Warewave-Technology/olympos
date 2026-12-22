@@ -1774,13 +1774,18 @@ A query is user input that a cluster's Prometheus executes, and its answer is un
 server decodes. `internal/promread` bounds both.
 
 - **Before sending:** the range (7 days), the points per series (the step), the query's length (16 KiB),
-  the role and, for Explore, the rate (30 a minute per person), and two rules of its PromQL (v0.11.0-rc.2):
-  every selector names a metric (a metric name, `__name__="…"`, or a `__name__=~` that does not match every
-  name), and a subquery has at most 11,000 steps (`metrics.exploreMaxPoints`). Explore's step, when the person
-  gives none, aims at the dashboards' 1,100 points. The range bounds the request's `start`, `end` and `step`,
-  not the data a query reaches: range selectors (`up[365d]`), `offset` and subqueries read whatever Prometheus
-  holds, bounded by Prometheus's own `--query.max-samples`, memory limit and `timeout` (30 s), not by
-  Olympos. A dashboard's viewer never sends PromQL:
+  the role and, for Explore, the rate (30 a minute per person), and three rules of its PromQL:
+  every selector names a metric (a metric name, `__name__="…"`, or a `__name__=~` that leaves out at least one of
+  five common names: a hint for the usual mistake, not a bound); a subquery has at most 11,000 steps
+  (`metrics.exploreMaxPoints`); and the query makes Prometheus hold at most 2,000,000 samples
+  (`metrics.exploreMaxSamples`, v0.11.0-rc.3). For the last, the reader asks Prometheus for the `count()` of the
+  query's selectors at five moments of its range and multiplies the largest by the steps, a subquery's at its own
+  resolution over the whole range (`internal/promread/estimate.go`). A count that fails refuses the query. Explore's
+  step, when the person gives none, aims at the dashboards' 1,100 points and is raised, to at least 60 points, until
+  the query fits. A cluster's running Explore queries share the same 2,000,000. The estimate does not follow
+  `offset` or `@`, nor count the samples a range selector reads for each step. The range bounds the request's `start`,
+  `end` and `step`, not the data a query reaches: range selectors (`up[365d]`), `offset` and subqueries read whatever
+  Prometheus holds, bounded by Prometheus's own `--query.max-samples`, memory limit and `timeout` (30 s). A dashboard's viewer never sends PromQL:
   the server builds the query from the built-in definition and places the variables' values, escaped
   (`\`, `"` and newlines), only inside quoted label matchers (`internal/dashboards/interpolate.go`; a test
   of the loader fails on any other placement); `=~` and `!~` match the values literally (regexp quoted), and a
@@ -1793,10 +1798,11 @@ server decodes. `internal/promread` bounds both.
   (32 MiB), so one answer under the cap always fits a cluster that decodes nothing else. The budget bounds
   bytes, not memory: decoding allocates about ten times an answer while it reads (garbage at once), and a
   decoded answer is about the size of its bytes and lives on in the cache (at most 64 MiB) and the response.
-  There is no PromQL parser: Explore's two rules come from a small lexer (`internal/promread/selector.go`) that
-  knows strings, comments, identifiers, selectors and brackets, and leaves what it cannot read to Prometheus,
-  which refuses a query it cannot parse. These limits protect the server and the agent. What a query costs the
-  cluster's Prometheus is bounded by Prometheus itself: `--query.max-samples`, the memory limit of its pod and
+  There is no PromQL parser: Explore's rules come from a small lexer (`internal/promread/selector.go`) that
+  knows strings, comments, identifiers, selectors, parentheses and brackets. It refuses a subquery it cannot read,
+  and leaves a selector or a string it cannot read to Prometheus, which refuses a query it cannot parse. The limits
+  on the answer protect the server and the agent; Explore's samples protect the cluster's Prometheus by an estimate.
+  What bounds a query for certain is Prometheus itself: `--query.max-samples`, the memory limit of its pod and
   the `timeout` (30 s) every query carries, which ends before the agent's 35 s and the server's 37 s; the
   per-cluster limits bound how many run.
 - **Isolation:** each cluster has its own tunnel, 8 queries in flight, at most 4 of them one principal's;
@@ -1889,9 +1895,13 @@ and it can do only what those routes do.
   read every metric (`{__name__=~".+"}`) OOM-killed a Prometheus with a 1 GiB limit, and a heavy subquery did
   again about 10 s after Olympos gave up on it: Prometheus checks its `timeout` between evaluation steps, so a
   query Olympos stopped waiting for may run on, and every reader of that cluster got 503 while Prometheus
-  restarted. Explore now refuses such selectors and subqueries of more than 11,000 steps, and steps coarser by
-  default; a query within every limit can still be heavy. Olympos's limits protect the server and the agent,
-  not Prometheus: keep `--query.max-samples` and a memory limit on Prometheus. 8 queries can run per cluster at
+  restarted. In v0.11.0-rc.2 another spelling (`{__name__=~"..+"}`) passed the rule that was to stop such
+  selectors, and did it again. Explore now counts a query's series before it sends it and refuses more than
+  2,000,000 samples (`metrics.exploreMaxSamples`), whatever the spelling. That is an estimate: `offset`, `@`, long
+  range selectors, native histograms and series that come and go between the five counts can make a query cost
+  more, and a small Prometheus that is already near its memory limit can fail under less. Set Prometheus's own
+  bounds: a memory limit, and `--query.max-samples` lowered to what it holds (the default, 50,000,000, does not
+  protect a Prometheus of 1 GiB). 8 queries can run per cluster at
   once, 4 of them one person's. Explore's role (`metrics.exploreRole: admin` puts it in fewer hands) and rate and
   the activity log are the controls. An Explore user's timeouts stop only their own Explore queries; but heavy
   queries that slow Prometheus down can make the fixed queries time out too, and those do stop the cluster for

@@ -36,7 +36,7 @@ func TestEventPanelSaysNone(t *testing.T) {
 	cases := []struct{ dash, panel, metric, none string }{
 		{"k8s-cluster", "restarts", "kube_pod_container_status_restarts_total", "No restarts in this range"},
 		{"k8s-workloads", "restarts", "kube_pod_container_status_restarts_total", "No restarts in the last hour"},
-		{"olympos", "reconnects", "olympos_agent_reconnects_total", "No reconnects in this range"},
+		{"olympos", "reconnects", "olympos_agent_reconnects_total", "No reconnects counted in this range"},
 	}
 	now := time.Now()
 	for _, c := range cases {

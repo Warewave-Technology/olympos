@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"golang.org/x/net/http2"
+	"golang.org/x/sync/semaphore"
 )
 
 // Isolation per cluster (SPEC §23.4): nothing of one cluster waits behind
@@ -103,6 +104,10 @@ type gate struct {
 
 	budget budget
 
+	// samples is what the cluster's running Explore queries make its
+	// Prometheus hold, by their estimates.
+	samples *semaphore.Weighted
+
 	connMu sync.Mutex
 	conn   *tunnelConn
 }
@@ -147,6 +152,29 @@ func (g *gate) acquire(ctx context.Context, principal string, wait time.Duration
 		return nil, ctx.Err()
 	}
 	return func() { <-g.slots; <-ps }, nil
+}
+
+// takeSamples waits at most wait until n more samples fit in the cluster's
+// max: one query may take all of it, and then others wait for its end.
+func (g *gate) takeSamples(ctx context.Context, n, limit int64, wait time.Duration) (func(), error) {
+	if n <= 0 {
+		return func() {}, nil
+	}
+	g.mu.Lock()
+	if g.samples == nil {
+		g.samples = semaphore.NewWeighted(limit)
+	}
+	s := g.samples
+	g.mu.Unlock()
+	wctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	if err := s.Acquire(wctx, n); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, &Unavailable{Reason: ReasonBusy, RetryAfter: 2 * time.Second}
+	}
+	return func() { s.Release(n) }, nil
 }
 
 // failCount is a count of timeouts and the fail-fast it opens.

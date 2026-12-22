@@ -21,12 +21,16 @@ type Limits struct {
 	DashboardMaxSeries int
 	ExploreMaxSeries   int
 	MaxResponseBytes   int64
+	// ExploreMaxSamples is how many samples an Explore query may make
+	// Prometheus hold (series × steps), and all of a cluster's Explore
+	// queries at once.
+	ExploreMaxSamples int64
 }
 
 // DefaultLimits are the defaults of config metrics.*.
 func DefaultLimits() Limits {
 	return Limits{MaxRange: 7 * 24 * time.Hour, DashboardMaxPoints: 1100, ExploreMaxPoints: 11000, DashboardMaxSeries: 500,
-		ExploreMaxSeries: 2000, MaxResponseBytes: 16 << 20}
+		ExploreMaxSeries: 2000, MaxResponseBytes: 16 << 20, ExploreMaxSamples: 2_000_000}
 }
 
 // Fixed limits.
@@ -80,6 +84,10 @@ type Query struct {
 	Match      []string      // series, labels, label values
 	Label      string        // label values
 	RuleType   string        // rules: "", alert or record
+
+	// samples is what an Explore query takes of its cluster's
+	// ExploreMaxSamples while it runs (estimate.go).
+	samples int64
 }
 
 // Limit names a refused limit.
@@ -119,6 +127,9 @@ func (r *Refusal) Error() string {
 		return `Refused: a selector that does not name a metric reads every metric; name one, as in up{job="api"}`
 	case LimitSubquery:
 		return fmt.Sprintf("Refused: a subquery of %d steps, more than %d; use a larger resolution, as in [1h:1m]", r.Got, r.Max)
+	case LimitSamples:
+		return fmt.Sprintf("Refused: about %d samples (series × steps), more than %d; narrow the selectors, or use a larger step or a shorter range",
+			r.Got, r.Max)
 	}
 	return "Refused"
 }

@@ -94,20 +94,26 @@ function EnvTag({ env }: { env: string }) {
   return <Badge tone={envTone({ label } as never)}>{label}</Badge>;
 }
 
+/** Whether a cluster's Prometheus alerts were read: not when its Prometheus was late or did not answer, or before the first read. */
+type AlertsRead = 'read' | 'late' | 'unread';
+
 type TileStatus = { text: string; tone: 'ok' | 'warn' | 'crit' | 'mute' };
 
-function tileStatus(fan: MetricsFanPanelData['clusters'][number] | undefined, alerts: FiringItem[]): TileStatus {
+function tileStatus(fan: MetricsFanPanelData['clusters'][number] | undefined, alerts: FiringItem[], readState: AlertsRead): TileStatus {
   if (!fan) return { text: 'Unknown', tone: 'mute' };
   if (fan.status === 'no_prometheus') return { text: 'No Prometheus', tone: 'mute' };
   if (fan.status === 'unavailable') return { text: fan.reason === 'agent_offline' ? 'Agent offline' : 'Not answering', tone: 'crit' };
   if (fan.status === 'late') return { text: 'Late', tone: 'warn' };
   if (alerts.some((a) => a.severity === 'critical')) return { text: 'Degraded', tone: 'crit' };
   if (alerts.some((a) => a.severity === 'warning')) return { text: 'Warning', tone: 'warn' };
+  // Healthy is said only of a cluster whose alerts were read.
+  if (readState === 'late') return { text: 'Late', tone: 'warn' };
+  if (readState === 'unread') return { text: 'Unknown', tone: 'mute' };
   return { text: 'Healthy', tone: 'ok' };
 }
 
-function alertsText(alerts: FiringItem[]): string {
-  if (!alerts.length) return 'No alerts firing';
+function alertsText(alerts: FiringItem[], readState: AlertsRead): string {
+  if (!alerts.length) return readState === 'read' ? 'No alerts firing' : 'Alerts not read';
   const crit = alerts.filter((a) => a.severity === 'critical').length;
   const warn = alerts.filter((a) => a.severity === 'warning').length;
   if (alerts.length === 1) return `${alerts[0].name}${alerts[0].object ? ` · ${alerts[0].object}` : ''}`;
@@ -142,6 +148,11 @@ export function WarRoom({ src, def, title, extra, onUpdated }: { src: WarRoomSou
   const items = firing.data?.items ?? [];
   const late = (firing.data?.unavailable ?? []).filter((u) => u.late);
   const notAnswering = (firing.data?.unavailable ?? []).filter((u) => !u.late);
+  const alertsRead = (cluster: string): AlertsRead => {
+    if (!firing.data) return 'unread';
+    const u = firing.data.unavailable.find((x) => x.cluster_id === cluster);
+    return !u ? 'read' : u.late ? 'late' : 'unread';
+  };
   const pad2 = (n: number) => String(n).padStart(2, '0');
   return (
     <div className="warroom">
@@ -165,7 +176,8 @@ export function WarRoom({ src, def, title, extra, onUpdated }: { src: WarRoomSou
       <section className="wr-tiles" aria-label="Clusters">
         {clusters.map((c) => {
           const alerts = items.filter((a) => a.cluster_id === c.cluster_id);
-          const st = tileStatus(c, alerts);
+          const readState = alertsRead(c.cluster_id);
+          const st = tileStatus(c, alerts, readState);
           return (
             <article key={c.cluster_id} className={`wr-tile ${st.tone}`} aria-label={c.cluster_name}>
               <div className="wr-tile-head">
@@ -180,7 +192,7 @@ export function WarRoom({ src, def, title, extra, onUpdated }: { src: WarRoomSou
                   </div>
                 ) : null,
               )}
-              <div className={`wr-alerts ${st.tone}`}>{alertsText(alerts)}</div>
+              <div className={`wr-alerts ${st.tone}`}>{alertsText(alerts, readState)}</div>
             </article>
           );
         })}

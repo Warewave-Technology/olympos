@@ -27,6 +27,7 @@ func init() {
 		limits := promread.Limits{
 			MaxRange: m.MaxRange, DashboardMaxPoints: m.DashboardMaxPoints, ExploreMaxPoints: m.ExploreMaxPoints,
 			DashboardMaxSeries: m.DashboardMaxSeries, ExploreMaxSeries: m.ExploreMaxSeries, MaxResponseBytes: m.MaxResponseBytes,
+			ExploreMaxSamples: m.ExploreMaxSamples,
 		}
 		reader := &promread.Reader{Instances: svc, Agents: d.Gateway, Dialer: d.Gateway, Log: log, Limits: limits}
 		set, err := dashboards.Builtin()
