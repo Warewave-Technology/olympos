@@ -17,20 +17,19 @@ stolen agent token could read values ([trade-offs](docs/security-review-v0.1.md#
 
 ![Fleet overview](docs/images/dashboard.png)
 
-> **Status:** v0.10.0 is the latest release: Clouds, a read-only view of your Azure subscriptions next to the
-> clusters, with their inventory, posture, risky changes and cost, alerts and a Cloud part in the scheduled reports,
-> read with an Azure identity of Olympos's own through an allowlist of reads. It comes on top of v0.9's Queues, a
-> read-only view of NATS streams, consumers and connections in your clusters, with alerts, read through the agent
-> from NATS's monitoring port only, and a refresh control on every data page, v0.8's Vaults v2, where one change
-> request changes one secret, all of its keys written as one new version, v0.7's restore tests, which restore a
-> job's latest backup on a schedule into a throwaway PostgreSQL or ClickHouse server on a restore runner and check
+> **Status:** v0.11.0 is the latest release: Metrics, ready dashboards on each cluster's own Prometheus, read-only
+> through the agent, with Explore for free PromQL, a war room across clusters and displays for a screen on a wall. It
+> comes on top of v0.10's Clouds, a read-only view of your Azure subscriptions next to the clusters, with their
+> inventory, posture, risky changes and cost, read with an Azure identity of Olympos's own through an allowlist of
+> reads, v0.9's Queues, a read-only view of NATS streams, consumers and connections in your clusters, with alerts, read
+> through the agent from NATS's monitoring port only, and a refresh control on every data page, v0.8's Vaults v2, where
+> one change request changes one secret, all of its keys written as one new version, v0.7's restore tests, which restore
+> a job's latest backup on a schedule into a throwaway PostgreSQL or ClickHouse server on a restore runner and check
 > what came back, v0.6's scheduled reports for leadership, v0.5's local accounts and runtime detection with Falco,
 > v0.4's native ClickHouse backups, v0.3's synthetic monitoring and v0.2's restore from the UI, on one server
 > instance with Azure Key Vault.
-> v0.10.0 went through an independent security review and two release candidates tested against a real Azure
-> subscription ([security review v0.10](docs/security-review-v0.10.md)).
-> v0.11.0-rc.5, Metrics (ready dashboards on each cluster's own Prometheus, read-only, with Explore, a war room
-> and wall displays), is in testing with the fixes of a second security review and of four lab tests.
+> v0.11.0 went through two independent security reviews and five release candidates tested against a real Prometheus
+> ([security review v0.11](docs/security-review-v0.11.md)).
 > Changes are in [CHANGELOG.md](CHANGELOG.md), what comes next under [Roadmap](#roadmap).
 
 ## Is it for you?
@@ -109,7 +108,12 @@ scans, with a screenshot for every step. `./test/e2e/env.sh down` removes the la
 
 ## Roadmap
 
-Released in v0.10 ([all roadmap issues](https://github.com/Warewave-Technology/olympos/issues?q=is%3Aissue+label%3Aroadmap)):
+Released in v0.11 ([all roadmap issues](https://github.com/Warewave-Technology/olympos/issues?q=is%3Aissue+label%3Aroadmap)):
+
+- Metrics: dashboards for Kubernetes and the components Olympos knows, on each cluster's own Prometheus, with Explore,
+  a war room and displays ([#287](https://github.com/Warewave-Technology/olympos/issues/287), [Metrics](docs/metrics.md))
+
+Released in v0.10:
 
 - Clouds: Azure subscriptions next to the clusters, read-only with an identity of Olympos's own: inventory, AKS
   clusters not in Olympos, posture, risky changes and cost, with alerts and reports

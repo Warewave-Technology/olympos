@@ -121,7 +121,9 @@ its API. The other instances show what their `Prometheus` object names (`spec.ve
 
 An admin with scope `all` chooses with **Choose Prometheus**:
 
-- *Automatic*: the rule above. With exactly one `Prometheus` object, Olympos chooses it at once and keeps it.
+- *Automatic*: the rule above. With exactly one `Prometheus` object, Olympos chooses it at once and keeps it. When the
+  cluster waits for an admin (several were found, or the instance in use is gone), the dialog of v0.11.0 opens on
+  *Automatic* and cannot save it: choose the instance itself, or save *None* first and then *Automatic*.
 - One of the instances found. An instance found through the annotation says that whoever can annotate the Service
   decides what the dashboards show. An instance that serves only HTTPS cannot be chosen.
 - *None*: Metrics reads nothing from this cluster. Its panels say *An admin turned Metrics off for this cluster*.
@@ -152,7 +154,7 @@ The page has:
 | OK | Prometheus answered and every target is up |
 | *N* targets down | Prometheus answered; some targets are down |
 | Not answering | Prometheus did not answer, or the agent could not reach it. Hover for the reason |
-| No Prometheus found | The cluster has no Prometheus Olympos reads: none found, several, annotation only, *None* chosen (*An admin turned Metrics off for this cluster*), TLS, no ready pod. Hover for the reason |
+| No Prometheus found | The cluster has no Prometheus Olympos reads: none found, several, annotation only, *None* chosen (*An admin turned Metrics off for this cluster*), TLS, no ready pod, the instance in use gone. Hover for the reason |
 | Update the agent | The agent does not serve the Prometheus tunnel |
 | Agent offline | The cluster's agent is not connected |
 
@@ -453,7 +455,8 @@ Each limit refuses a query with its reason; none cuts an answer. The defaults:
 | Size of an answer | 16 MiB | 16 MiB | `metrics.maxResponseBytes`, at most 32 MiB |
 | Queries per person a minute | — | 30 | `metrics.exploreQueriesPerMinute` |
 
-Fixed: Prometheus's `timeout` of 30 s, a query of at most 16 KiB, at most 8 queries in flight per cluster and 4 of
+Fixed: Prometheus's `timeout` of 30 s, a query of at most 16 KiB (in Explore its selectors are first sent once to be
+counted and must fit in as much, so one of long selectors is refused a little earlier), at most 8 queries in flight per cluster and 4 of
 them one person's or one display's, each waiting at most 2 s for a slot. When the dashboards' queries time out three
 times in a minute on a cluster, it is not asked for 30 s. Explore's timeouts count per person: three in a minute stop
 only that person's Explore on that cluster for 30 s. Explore also refuses, before sending it, a selector that names no
@@ -477,6 +480,7 @@ reads the text of a query without evaluating it, and its samples limit is an est
 - the data between the steps, which Prometheus reads too. With a large step over a long range, few samples can cost much
   memory: about 1,550,000 samples took 428 MiB over 24 hours, 1,900,000 took 80 MiB over 5 minutes;
 - series that come and go between the moments of the count;
+- the regexes of a query, which Prometheus compiles: one of 16 KB took 350 MiB of it in our tests;
 - the size of a sample: a native histogram's is much larger than a number, and so is one with long labels;
 - the count itself, which reads each of the query's series at up to five moments, also for a query it then refuses.
 
