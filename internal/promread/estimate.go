@@ -44,7 +44,8 @@ func (r *Reader) fit(ctx context.Context, inst Instance, asked, q Query) (Query,
 	rng := q.End.Sub(q.Start) // 0 for an instant query
 	steps := cost.steps(rng, q.Step)
 	if steps == 1 && len(cost.uses) < 2 {
-		// One sample a series: the count would cost as much as the query.
+		// One sample a series, or a range of a few minutes: the count
+		// would cost as much as the query.
 		return q, nil
 	}
 	enough := limit / steps

@@ -184,7 +184,7 @@ the guard and the reader; `internal/displays/` and `internal/server/display_auth
 `internal/server/server.go`, which puts the refusal of display credentials in front of `/api/v1`;
 `internal/explore/`; `internal/firing/`; `internal/dashboards/interpolate.go`, `api.go` and `panels.go`, the
 placement of values and every scope check of dashboards and the war room; `internal/app/modules_metrics.go`, the
-wiring of the limits; and migrations `00060` to `00065`).
+wiring of the limits; and migrations `00060` to `00066`).
 CI labels such pull requests `security-model`. Such a release:
 
 1. ships at least one release candidate, and its latest RC contains every one of those commits. `release.yml`

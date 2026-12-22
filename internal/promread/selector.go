@@ -76,6 +76,12 @@ var labelListKeywords = map[string]bool{"by": true, "without": true, "on": true,
 // the two usual values.
 const defaultInterval = 15 * time.Second
 
+// rangeSamples is how many samples that a function reads from a range count
+// as one held: they stay compressed, at 1 to 2 bytes each, where one held
+// takes 16. In the v0.11.0-rc.4 lab test four instant increase(…[7d]) at
+// once, 33,000 series each, held a Prometheus of 1 GiB at its limit.
+const rangeSamples = 16
+
 // use is one vector selector where an expression writes it.
 type use struct {
 	// sel is the selector as PromQL that Prometheus reads on its own.
@@ -134,6 +140,11 @@ func (c exprCost) steps(rng, step time.Duration) int64 {
 		n = max(n, math.Floor((rng.Seconds()+c.subRange)/c.resolution.Seconds())+1)
 	}
 	n = max(n, math.Floor(float64(c.window)/float64(defaultInterval))+1)
+	if step == 0 {
+		// An instant query of a function over a range (increase(x[7d]))
+		// reads all of the range.
+		n = max(n, math.Floor(float64(c.lookback)/float64(rangeSamples*defaultInterval)))
+	}
 	return int64(min(n, 1<<53))
 }
 
@@ -146,6 +157,8 @@ func CheckExplore(expr string, maxPoints int) error {
 }
 
 // readExpr checks an expression as CheckExplore says and returns its cost.
+// It runs before any of the reader's slots, so its memory and time must be
+// bound by the expression's length (TestReadExprMemoryIsBounded).
 func readExpr(expr string, maxPoints int) (exprCost, error) {
 	l := lexer{s: expr}
 	var c exprCost
@@ -225,8 +238,7 @@ func readExpr(expr string, maxPoints int) (exprCost, error) {
 			}
 		case tokString:
 			if len(parens) > 0 {
-				p := &parens[len(parens)-1]
-				p.strs = append(p.strs, t.text)
+				parens[len(parens)-1].add(t.text)
 			}
 		case tokLParen:
 			parens = append(parens, paren{call: afterName, fn: call})
@@ -244,7 +256,7 @@ func readExpr(expr string, maxPoints int) (exprCost, error) {
 				outer := &parens[len(parens)-1]
 				outer.label = max(outer.label, label)
 				if !p.call {
-					outer.strs = append(outer.strs, p.strs...) // ("a")
+					outer.addAll(p) // ("a")
 				}
 			}
 		case tokLBracket:
@@ -317,10 +329,30 @@ func (l *lexer) sign() (string, token) {
 type paren struct {
 	call bool   // a function's or an aggregation's
 	fn   string // the function's name
-	// strs are the strings written in it, not in a call within it.
-	strs []string
+	// strs is how many strings are written in it, not in a call within it,
+	// and first the first two. All of them, copied from each level to the
+	// one around it, took hundreds of MiB (security review of the v0.11
+	// fixes, finding 23).
+	strs  int
+	first [2]string
 	// label is the longest label value the calls within it may make.
 	label int64
+}
+
+// add adds a string written in the parenthesis.
+func (p *paren) add(s string) {
+	if p.strs < len(p.first) {
+		p.first[p.strs] = s
+	}
+	p.strs++
+}
+
+// addAll adds the strings of a parenthesis within p.
+func (p *paren) addAll(in paren) {
+	for _, s := range in.first[:min(in.strs, len(in.first))] {
+		p.add(s)
+	}
+	p.strs += max(0, in.strs-len(in.first))
 }
 
 // labelBytes is the longest label value the parenthesis may make, when
@@ -330,10 +362,10 @@ type paren struct {
 func (p paren) labelBytes() int64 {
 	in := max(p.label, labelBytes)
 	switch {
-	case p.fn == "label_replace" && len(p.strs) > 1:
-		return max(in, int64(len(p.strs[1]))+int64(strings.Count(p.strs[1], "$"))*in)
-	case p.fn == "label_join" && len(p.strs) > 2:
-		return max(in, int64(len(p.strs)-2)*(in+int64(len(p.strs[1]))))
+	case p.fn == "label_replace" && p.strs > 1:
+		return max(in, int64(len(p.first[1]))+int64(strings.Count(p.first[1], "$"))*in)
+	case p.fn == "label_join" && p.strs > 2:
+		return max(in, int64(p.strs-2)*(in+int64(len(p.first[1]))))
 	}
 	return p.label
 }
@@ -521,6 +553,9 @@ func (l *lexer) selector(named bool) (bool, error) {
 	}
 }
 
+// maxTriedRegex is the longest regex namesSome compiles, in bytes.
+const maxTriedRegex = 256
+
 type selectorError struct{}
 
 func (selectorError) Error() string { return "a selector the check cannot read" }
@@ -529,12 +564,21 @@ var errSelector = selectorError{}
 
 // namesSome says whether a __name__ matcher narrows the selector to some
 // metrics: = does, != and !~ never do, =~ does unless its regex matches
-// every name. A regex that does not compile is left to Prometheus.
+// every name. A regex that does not compile is left to Prometheus. Only a
+// short one of ASCII without a counted repetition or an escape is tried:
+// compiling x{1000} written 2,300 times takes hundreds of MiB of the
+// server's memory, before any of the reader's limits, a class such as \pL
+// is large too, and one of all of Unicode that ignores case takes 45 ms
+// (security review of the v0.11 fixes, findings 15 and 25). Any other is
+// taken to name some, and the count of its series decides.
 func namesSome(op, v string) bool {
 	switch op {
 	case "=":
 		return true
 	case "=~":
+		if len(v) > maxTriedRegex || strings.ContainsFunc(v, func(r rune) bool { return r == '{' || r == '\\' || r >= utf8.RuneSelf }) {
+			return true
+		}
 		re, err := regexp.Compile("^(?:" + v + ")$")
 		if err != nil {
 			return true
@@ -585,7 +629,8 @@ func (l *lexer) bracket() brackets {
 // so that no sum of them overflows.
 const maxDuration = 100 * 365 * 24 * time.Hour
 
-var durationPart = regexp.MustCompile(`^([0-9]+)(ms|s|m|h|d|w|y)`)
+var durationUnits = map[string]time.Duration{"ms": time.Millisecond, "s": time.Second, "m": time.Minute, "h": time.Hour,
+	"d": 24 * time.Hour, "w": 7 * 24 * time.Hour, "y": 365 * 24 * time.Hour}
 
 // promDuration reads a PromQL duration such as 1h30m, or decimal seconds.
 func promDuration(s string) (time.Duration, bool) {
@@ -598,20 +643,20 @@ func promDuration(s string) (time.Duration, bool) {
 		}
 		return time.Duration(min(f*float64(time.Second), float64(maxDuration))), true
 	}
-	units := map[string]time.Duration{"ms": time.Millisecond, "s": time.Second, "m": time.Minute, "h": time.Hour,
-		"d": 24 * time.Hour, "w": 7 * 24 * time.Hour, "y": 365 * 24 * time.Hour}
 	d := 0.0
 	for s != "" {
-		m := durationPart.FindStringSubmatch(s)
-		if m == nil {
-			return 0, false
-		}
-		n, err := strconv.ParseInt(m[1], 10, 64)
+		rest := strings.TrimLeft(s, "0123456789")
+		n, err := strconv.ParseInt(s[:len(s)-len(rest)], 10, 64)
 		if err != nil || n > 1e9 {
 			return 0, false
 		}
-		d += float64(n) * float64(units[m[2]])
-		s = s[len(m[0]):]
+		next := strings.TrimLeft(rest, "abcdefghijklmnopqrstuvwxyz")
+		unit, ok := durationUnits[rest[:len(rest)-len(next)]]
+		if !ok {
+			return 0, false
+		}
+		d += float64(n) * float64(unit)
+		s = next
 	}
 	return time.Duration(min(d, float64(maxDuration))), true
 }

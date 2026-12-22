@@ -280,12 +280,36 @@ func TestWarRoomAPI(t *testing.T) {
 // did not answer in time late (v0.11.0-rc.1 lab test: 35 s, "could not
 // reach").
 func TestFiringNowNamesAnOfflineAgent(t *testing.T) {
-	offline, none := promread.ProblemAgentOffline, promread.ProblemNoInstance
 	a := &dashboards.API{}
+	of := func(problem string) promread.ClusterInstances {
+		return promread.ClusterInstances{ClusterName: problem, Problem: &problem}
+	}
+	id := "operator/monitoring/prometheus"
+	used := func(problem string) promread.ClusterInstances {
+		ci := of(problem)
+		ci.InUse = &id
+		return ci
+	}
+	gone := promread.ProblemChosenGone
 	alerts, unread := a.FiringIn(context.Background(), []promread.ClusterInstances{
-		{ClusterName: "prod-1", Problem: &offline}, {ClusterName: "dev-1", Problem: &none}}, "user:x")
-	if len(alerts) != 0 || len(unread) != 1 || unread[0].ClusterName != "prod-1" || unread[0].Late || unread[0].Reason != "This cluster's agent is offline." {
+		used(promread.ProblemAgentOffline), of(promread.ProblemNoInstance), of(promread.ProblemNoneChosen),
+		used(promread.ProblemNoReadyEndpoint), {ClusterName: gone, Problem: &gone, Gone: true}}, "user:x")
+	if len(alerts) != 0 || len(unread) != 3 {
 		t.Fatalf("%+v %+v", alerts, unread)
+	}
+	// A Prometheus that was read and cannot be now may hide alerts, too
+	// (v0.11.0-rc.4 lab test).
+	for i, want := range []string{promread.ProblemAgentOffline, promread.ProblemNoReadyEndpoint, promread.ProblemChosenGone} {
+		if u := unread[i]; u.ClusterName != want || u.Late || u.Reason != promread.UnavailableText(want) {
+			t.Fatalf("%s: %+v", want, u)
+		}
+	}
+	// So may one whose instance is in use, whatever keeps it from being
+	// read; without one in use, nothing says that there are alerts.
+	_, unread = a.FiringIn(context.Background(), []promread.ClusterInstances{of(promread.ProblemAgentTooOld),
+		used(promread.ProblemAgentTooOld)}, "user:x")
+	if len(unread) != 1 || unread[0].Reason != promread.UnavailableText(promread.ProblemAgentTooOld) {
+		t.Fatalf("an old agent: %+v", unread)
 	}
 }
 

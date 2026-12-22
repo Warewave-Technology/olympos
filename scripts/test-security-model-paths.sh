@@ -309,7 +309,8 @@ internal/store/migrations/00060_metrics_instances.sql
 internal/store/migrations/00061_metrics_dashboard_data.sql
 internal/store/migrations/00062_explore_history.sql
 internal/store/migrations/00064_metrics_pinned_choice.sql
-internal/store/migrations/00065_prometheus_dropped.sql'
+internal/store/migrations/00065_prometheus_dropped.sql
+internal/store/migrations/00066_prometheus_several.sql'
 if ! out=$(printf '%s\ninternal/dashboards/render.go\n' "$metrics" | "$script" --files) || [ "$out" != "$metrics" ]; then
   echo "FAIL: --files with the Metrics files: exit $?, output \"$out\"" >&2
   fail=1

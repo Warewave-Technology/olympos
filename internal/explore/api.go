@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -247,6 +248,11 @@ func (a *API) query(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if strings.ContainsRune(in.Query, 0) {
+		// Prometheus would refuse it, and the log cannot keep it.
+		httpx.FieldErrors(w, "Invalid query.", map[string]string{"query": "A query has no NUL byte."})
+		return
+	}
 	q := promread.Query{Cluster: cluster, Principal: who(r), Explore: true, Expr: in.Query, Endpoint: promread.EPQueryRange,
 		Start: from, End: to, Step: time.Duration(in.StepSeconds) * time.Second}
 	if in.Instant {
@@ -255,8 +261,11 @@ func (a *API) query(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	ans, err := a.Reader.Do(r.Context(), q)
 	elapsed := time.Since(start)
-	details := map[string]any{"query": in.Query, "instant": in.Instant, "from": from.UTC().Format(time.RFC3339),
+	details := map[string]any{"query": logged(in.Query), "instant": in.Instant, "from": from.UTC().Format(time.RFC3339),
 		"to": to.UTC().Format(time.RFC3339), "duration_ms": elapsed.Milliseconds()}
+	if len(in.Query) > promread.MaxQueryBytes {
+		details["query_bytes"] = len(in.Query)
+	}
 	var res Result
 	if err == nil {
 		res = shape(ans)
@@ -269,7 +278,12 @@ func (a *API) query(w http.ResponseWriter, r *http.Request) {
 			details["refused"] = map[string]any{"limit": ref.Limit, "max": ref.Max, "got": ref.Got}
 		}
 	}
-	if rerr := httpx.Record(r, a.DB, Action, "cluster", cluster.String(), &cluster, details); rerr != nil {
+	// Also when the caller has gone: the query may still run in Prometheus,
+	// and the log says who ran it (security review of the v0.11 fixes,
+	// finding 16).
+	lctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), logTimeout)
+	defer cancel()
+	if rerr := httpx.Record(r.WithContext(lctx), a.DB, Action, "cluster", cluster.String(), &cluster, details); rerr != nil {
 		httpx.Internal(w, r, a.Log, rerr)
 		return
 	}
@@ -280,6 +294,24 @@ func (a *API) query(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, res)
 }
 
+// logTimeout bounds the write of a query's activity row, which does not
+// end with the request.
+const logTimeout = 10 * time.Second
+
+// logged is a query as the activity log keeps it: at most
+// promread.MaxQueryBytes, whole characters. A longer one was refused; the
+// log is never purged (finding 17).
+func logged(q string) string {
+	if len(q) <= promread.MaxQueryBytes {
+		return q
+	}
+	n := promread.MaxQueryBytes
+	for n > 0 && !utf8.RuneStart(q[n]) {
+		n--
+	}
+	return q[:n]
+}
+
 func errorKind(err error) string {
 	var inv *promread.ErrInvalid
 	var pe *promread.PromError
@@ -288,8 +320,10 @@ func errorKind(err error) string {
 		return "invalid"
 	case errors.As(err, &pe):
 		return "prometheus_error"
-	case errors.Is(err, promread.ErrTimeout):
+	case errors.Is(err, promread.ErrTimeout), errors.Is(err, context.DeadlineExceeded):
 		return "timeout"
+	case errors.Is(err, context.Canceled):
+		return "caller_left" // the query may have gone on without them
 	}
 	if _, ok := promread.AsRefusal(err); ok {
 		return "refused"
@@ -439,7 +473,7 @@ func (a *API) limits() Limits {
 }
 
 // History reads a person's last HistorySize distinct queries on the given
-// clusters.
+// clusters, without those the log had to cut (query_bytes).
 func History(ctx context.Context, db store.Querier, principal uuid.UUID, clusters []uuid.UUID) ([]HistoryItem, error) {
 	out := []HistoryItem{}
 	if len(clusters) == 0 {
@@ -449,7 +483,7 @@ func History(ctx context.Context, db store.Querier, principal uuid.UUID, cluster
 		SELECT h.query, h.cluster_id, c.name, h.at FROM (
 		  SELECT details->>'query' AS query, cluster_id, max(at) AS at
 		  FROM activity_log
-		  WHERE action = $1 AND actor_principal_id = $2 AND cluster_id = ANY($3) AND details ? 'query'
+		  WHERE action = $1 AND actor_principal_id = $2 AND cluster_id = ANY($3) AND details ? 'query' AND NOT details ? 'query_bytes'
 		  GROUP BY 1, 2
 		) h JOIN clusters c ON c.id = h.cluster_id
 		ORDER BY h.at DESC LIMIT $4`, Action, principal, clusters, HistorySize)

@@ -2736,7 +2736,8 @@ paths:
         step gives about 1,100 points), 2,000 series, 16 MiB, 30 s. A selector that names no metric, a subquery of
         more than 11,000 steps, and a query of more than 2,000,000 samples (series × steps, counted in Prometheus
         first; without a step, the step is raised to fit) are 422 before the query is sent. At most 30 a minute per person (429).
-        Every run writes the activity row `metrics.explore.query`, refused ones included.
+        Every run writes the activity row `metrics.explore.query`, refused ones and those whose caller left included.
+        A query with a NUL byte is 422 and writes none.
       requestBody:
         required: true
         content: {application/json: {schema: {$ref: "#/components/schemas/ExploreQuery"}}}
@@ -6158,7 +6159,7 @@ components:
       type: object
       properties:
         items: {type: array, items: {$ref: "#/components/schemas/MetricsAlert"}}
-        unavailable: {type: array, description: "Clusters whose Prometheus did not answer, each read within 10 s, and clusters whose agent is offline", items: {type: object, properties: {cluster_id: {type: string, format: uuid}, cluster_name: {type: string}, reason: {type: string}, late: {type: boolean, description: "true: it did not answer within 10 s (Prometheus did not answer within 10 s.); omitted otherwise"}}}}
+        unavailable: {type: array, description: "Clusters whose Prometheus did not answer, each read within 10 s, and clusters whose Prometheus in use cannot be read for now (agent offline or too old, no ready pod, TLS) or is gone. A cluster with no Prometheus in use (none found, several and none chosen, annotation only, None chosen) is not listed", items: {type: object, properties: {cluster_id: {type: string, format: uuid}, cluster_name: {type: string}, reason: {type: string}, late: {type: boolean, description: "true: it did not answer within 10 s (Prometheus did not answer within 10 s.); omitted otherwise"}}}}
     FiringList:
       type: object
       properties:
@@ -6176,7 +6177,7 @@ components:
               object: {type: string, description: "What it is about (namespace/pod, NATS cluster › stream › consumer, namespace/service)"}
               since: {type: string, format: date-time}
               link: {type: [string, "null"], description: A path in Olympos}
-        unavailable: {type: array, description: "Clusters whose Prometheus did not answer, each read within 10 s, and clusters whose agent is offline", items: {type: object, properties: {cluster_id: {type: string, format: uuid}, cluster_name: {type: string}, reason: {type: string}, late: {type: boolean, description: "true: it did not answer within 10 s (Prometheus did not answer within 10 s.); omitted otherwise"}}}}
+        unavailable: {type: array, description: "Clusters whose Prometheus did not answer, each read within 10 s, and clusters whose Prometheus in use cannot be read for now (agent offline or too old, no ready pod, TLS) or is gone. A cluster with no Prometheus in use (none found, several and none chosen, annotation only, None chosen) is not listed", items: {type: object, properties: {cluster_id: {type: string, format: uuid}, cluster_name: {type: string}, reason: {type: string}, late: {type: boolean, description: "true: it did not answer within 10 s (Prometheus did not answer within 10 s.); omitted otherwise"}}}}
         sources_failed: {type: array, items: {type: string}, description: Olympos sources that could not be read now}
     MetricsDashboardSummary:
       type: object

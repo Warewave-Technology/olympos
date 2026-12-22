@@ -84,7 +84,7 @@ A cluster's choice is automatic:
 | The agent found | Olympos uses |
 |---|---|
 | One `Prometheus` object | That one, and keeps it |
-| Several `Prometheus` objects | None, until an admin chooses |
+| Several `Prometheus` objects | None, until an admin chooses, also when only one of them is left later |
 | Only annotated Services | None, until an admin chooses |
 | Nothing | None: the cluster shows *No Prometheus found* |
 
@@ -110,7 +110,7 @@ change.
 
 ## Choose another Prometheus, or none
 
-<!-- screenshot: metrics-01-settings-prometheus.png — Settings › Clusters & agents, a cluster's Prometheus card and the Choose Prometheus dialog -->
+![Settings › Clusters & agents: the Choose Prometheus dialog with Automatic, the operator instance and None, over the cluster's Prometheus card](images/metrics-01-settings-prometheus.png)
 
 *Settings › Clusters & agents* shows, for the selected cluster, the **Prometheus** card: the instance *In use*, how it
 was *Chosen* (*Automatically* or *By* an admin), its *Status* (*Readable*, or why not), and every instance *Found*
@@ -131,7 +131,7 @@ The choice applies at once to dashboards, Explore, the war room and displays, an
 
 ## Metrics home
 
-<!-- screenshot: metrics-02-home.png — Monitoring › Metrics with two clusters: the dashboards with "data in", Firing in Prometheus and Prometheus per cluster -->
+![Metrics home with two clusters: the dashboards with "data in", the alerts firing in Prometheus and the Prometheus of each cluster](images/metrics-02-home.png)
 
 **Monitoring** opens on the **Metrics** tab. Its header has **Explore** (for those who may use it) and **War room**.
 The page has:
@@ -158,7 +158,7 @@ The page has:
 
 ## The dashboards
 
-<!-- screenshot: metrics-03-cluster-dashboard.png — Monitoring › Metrics › Kubernetes › Cluster on a kube-prometheus-stack cluster, range Last 6 h -->
+![The Cluster dashboard over the last 6 hours: nodes, pods, CPU and memory, restarts, network, and a Volumes panel on No data](images/metrics-03-cluster-dashboard.png)
 
 Each dashboard is a versioned definition in the Olympos repository, shown as *built-in · v1*. Each one names the
 exporter and the version its queries were checked against; Olympos's tests compare every query with answers recorded
@@ -220,7 +220,7 @@ The crosshair is shared by every chart of the dashboard. Click a legend entry to
 
 ## Reading a panel
 
-<!-- screenshot: metrics-04-postgresql-no-data.png — the PostgreSQL dashboard from postgres_exporter, the slow-query panels on "No data" with their hint -->
+![The PostgreSQL dashboard from postgres_exporter; the two slow-query panels say No data, name the metric they expect and how to fill it](images/metrics-04-postgresql-no-data.png)
 
 | You see | Means |
 |---|---|
@@ -247,7 +247,7 @@ Each tab links to the full dashboard (*Open the dashboard*).
 
 ## Explore
 
-<!-- screenshot: metrics-05-explore.png — Explore on one cluster: a rate() query in the editor, the graph and the series table with last, min, max and mean -->
+![Explore on one cluster: a rate() query in the editor, the graph and the table with last, min, max and mean per series](images/metrics-05-explore.png)
 
 **Explore** runs a PromQL query you write on one cluster's Prometheus. Open it from the Metrics header, or from a
 panel's *Explore this query*.
@@ -279,18 +279,23 @@ mistake; they do not stop someone who writes one on purpose
   `count()` at up to five moments of the range, one after another; it stops at the first that refuses the query. When
   you gave no step, Olympos raises it until the query fits, down to 60 points per series; the line above the result
   shows the step it used. Otherwise the query is refused: *Refused: about 19023600 samples (series × steps), more
-  than 2000000; narrow the selectors, or use a larger step or a shorter range*. A subquery counts at its own resolution over the whole range: `[1h:1s]` over 7 days is about 608,000 steps
-  for each series. An instant query of one selector (`count(up)`) reads one sample per series and is not counted,
-  unless it has a subquery or its answer is a range (`up[1h]`).
+  than 2000000; narrow the selectors, or use a larger step or a shorter range*. A subquery counts at its own resolution
+  over the whole range: `[1h:1s]` over 7 days is about 608,000 steps for each series. Explore's page always asks for a
+  range; only a client of the API can send an instant query. One with a single selector (`count(up)`) reads one sample
+  per series and is not counted, unless it has a subquery, its answer is a range (`up[1h]`), or a function reads a range
+  of 8 minutes or more: `increase(http_requests_total[7d])` counts 2,520 samples per series, and so fits about 790
+  series.
 - **Every selector names a metric**: a metric name (`up{job="api"}`), `__name__="…"`, or a `__name__=~"…"` that
-  leaves some common names out (`{__name__=~"node_.*_bytes"}`). A selector such as `{__name__=~".+"}` or `{job="api"}`
+  leaves some common names out (`{__name__=~"node_.*_bytes"}`); Olympos tries only a regex of at most 256 bytes of
+  ASCII without `{` or `\`, and takes any other to name some. A selector such as `{__name__=~".+"}` or `{job="api"}`
   is refused: *Refused: a selector that does not name a metric reads every metric; name one, as in up{job="api"}*. The
   rule catches the usual mistake, not every regex that matches nearly every name; for those the samples above are
   counted.
 - **A subquery has at most 11,000 steps** (`metrics.exploreMaxPoints`): `[1h:1s]` has 3,600, `[1h:1ms]` 3,600,000
   and is refused: *Refused: a subquery of 3600000 steps, more than 11000; use a larger resolution, as in [1h:1m]*.
-- **`label_replace` and `label_join` make no label longer than about 4 KiB.** Nested ones that repeat a label multiply
-  its length: *Refused: label_replace or label_join could make a label of about 12800 bytes, more than 4096; nest fewer
+- **`label_replace` and `label_join` may not grow a label past about 4 KiB**, taking each label they read to be 128
+  bytes long; longer ones (a container's `id`) give a longer result. Nested ones that repeat a label multiply its
+  length: *Refused: label_replace or label_join could make a label of about 12800 bytes, more than 4096; nest fewer
   of them, or repeat fewer labels in one*. Mapping several labels, one call each, is fine.
 
 Olympos refuses what it cannot count: a subquery whose range or resolution is not a plain duration (`[1h:1m*2]`), and
@@ -302,7 +307,10 @@ limits your configuration sets: the range, points, series, samples, answer size,
 
 **The activity log** has a `metrics.explore.query` row for every run, refused ones and auto refreshes included: who,
 the cluster, the query text, the range and step, the series, points and bytes of the answer, the duration, whether
-it came from the cache, and the refusal. The log is append-only and never purged. The metric browser's reads are not
+it came from the cache, and the refusal. A query whose caller closed the page is there too (*caller_left*): it may run
+on in Prometheus. The row is written when the query ends or its caller leaves, so a server that is killed meanwhile
+does not write it. A query over 16 KiB is refused, and its row keeps the first 16 KiB and the length; one with a NUL
+byte is refused without a row, as it is never sent. The log is append-only and never purged. The metric browser's reads are not
 logged: they run no PromQL.
 
 **The rate limit:** a person runs at most 30 queries a minute (`metrics.exploreQueriesPerMinute`). The next one is
@@ -311,7 +319,7 @@ server's `/metrics` (`olympos_explore_rate_limited_total`), not logged, so that 
 
 ## The war room and Firing now
 
-<!-- screenshot: metrics-06-war-room.png — /war-room at 1920×1080 with three clusters, one Degraded, and Firing now with a Prometheus alert and an Olympos one -->
+![The war room with two clusters, one Healthy and one Warning, the charts across clusters, and Firing now with an Olympos alert and Prometheus's own](images/metrics-06-war-room.png)
 
 The **war room** is a full-screen page made for a 1920×1080 screen and readable from across a room. Open it with
 **War room** in the Metrics header, or at `/war-room`. Anyone who can read clusters may open it in their own browser,
@@ -333,7 +341,10 @@ with their own session and scope. **Exit** goes back to Monitoring. It reads aga
 
 Each cluster is read on its own, at most 10 s: a slow cluster says so in its tile and the others still show. Firing
 now waits for each cluster as long: one whose Prometheus did not answer in time is named under it (*Late: …*), one
-that did not answer or whose agent is offline too (*Not answering: …*), and the alerts of the others still show.
+that did not answer too (*Not answering: …*), and so is one whose Prometheus cannot be read for now: the agent is
+offline or too old, no pod is ready, or the instance in use is gone or has TLS. The alerts of the others still show. A
+cluster with no Prometheus in use (none found, several and none chosen yet, annotation only, *None* chosen) is not
+named: its tile says *No Prometheus*.
 
 ## Displays
 
@@ -341,7 +352,7 @@ A **display** is a screen on a wall, a TV or a monitor in a room, that shows a p
 signed in. It is paired once by an operator and gets a read-only token of its own. It is not a user and never
 becomes a session.
 
-<!-- screenshot: metrics-07-displays.png — Monitoring › Displays: two displays, one Online and one expiring, and the editor of a display with its playlist and the pairing code field -->
+![The editor of a display: its name, rotation, playlist with a Pod item's variables, the clusters it may show, the IP allowlist and the pairing code](images/metrics-07-displays.png)
 
 ### Create a display
 
@@ -364,7 +375,7 @@ becomes a session.
 
 ### Pair a screen
 
-<!-- screenshot: metrics-08-display-pairing.png — /display on a screen, not paired: "Pair this screen" and the code K7Q-4MX -->
+![/display on a screen that is not paired: Pair this screen and the code to type in Olympos](images/metrics-08-display-pairing.png)
 
 1. On the screen, open `https://<your Olympos>/display`. It shows **Pair this screen** and a code such as `K7Q-4MX`,
    which works for 10 minutes. A new code appears when it expires.
@@ -438,7 +449,7 @@ Each limit refuses a query with its reason; none cuts an answer. The defaults:
 | Range of one query | 7 days | 7 days | `metrics.maxRange` |
 | Points per series | 1,100 (the step is raised to fit) | about 1,100 without a step of yours; a step of yours up to 11,000 (a smaller one is refused) | `metrics.dashboardMaxPoints`, `metrics.exploreMaxPoints` |
 | Series per answer | 500 | 2,000 | `metrics.dashboardMaxSeries`, `metrics.exploreMaxSeries` |
-| Samples in Prometheus (series × steps) | not counted: the queries are fixed | 2,000,000 per query, and for all of a cluster's Explore queries at once; the count before a query is not in it, and a cluster runs one count at a time | `metrics.exploreMaxSamples`, at most 50,000,000 |
+| Samples in Prometheus (series × steps) | not counted: the queries are fixed | 2,000,000 per query, and for all of a cluster's Explore queries at once; the count before a query is not in it; a cluster runs one count at a time | `metrics.exploreMaxSamples`, at most 50,000,000 |
 | Size of an answer | 16 MiB | 16 MiB | `metrics.maxResponseBytes`, at most 32 MiB |
 | Queries per person a minute | — | 30 | `metrics.exploreQueriesPerMinute` |
 
@@ -448,7 +459,8 @@ times in a minute on a cluster, it is not asked for 30 s. Explore's timeouts cou
 only that person's Explore on that cluster for 30 s. Explore also refuses, before sending it, a selector that names no
 metric, a subquery of more than 11,000 steps, a query of more than 2,000,000 samples, and labels grown past 4 KiB
 ([Explore](#explore)). An Explore query waits at most 2 s until its samples fit beside the ones that run, and as long
-for another query's count, then says that Prometheus is busy. Each key's range and ceiling are in
+for another query's count, then says that Prometheus is busy: one person's large query can keep the others' Explore
+waiting on that cluster, never the dashboards. Each key's range and ceiling are in
 [configuration](configuration.md#metrics).
 
 The range menus offer up to 7 days. With a lower `metrics.maxRange`, the longer ranges are refused. The note at the
@@ -460,7 +472,10 @@ work: they protect the server and the agent. The checks before a query protect P
 **They are not a security boundary:** someone with Explore's role who means to exhaust a small Prometheus can. Olympos
 reads the text of a query without evaluating it, and its samples limit is an estimate that does not see:
 
-- the samples a range such as `[7d]` reads for each step;
+- the samples a range such as `[7d]` reads for each step of a range query. An instant query's are counted, 16 of them
+  as one, since they stay compressed;
+- the data between the steps, which Prometheus reads too. With a large step over a long range, few samples can cost much
+  memory: about 1,550,000 samples took 428 MiB over 24 hours, 1,900,000 took 80 MiB over 5 minutes;
 - series that come and go between the moments of the count;
 - the size of a sample: a native histogram's is much larger than a number, and so is one with long labels;
 - the count itself, which reads each of the query's series at up to five moments, also for a query it then refuses.
@@ -503,7 +518,7 @@ A display reads with its own token, within its clusters and its owner's grant ([
 | *Not answering*, or *The agent could not reach this cluster's Prometheus* | A NetworkPolicy lets the agent's namespace reach the Prometheus pods on the web port ([installing](install.md#prometheus-for-metrics)); Prometheus is up |
 | *Prometheus did not answer within the query's timeout* | The query takes more than 30 s in Prometheus, which may still be working on it for a while. Use a shorter range or a narrower variable. After three dashboard timeouts in a minute, the cluster is not asked for 30 s and its panels say *Prometheus on this cluster is not answering* with when to try again. In Explore, three of your timeouts stop only your Explore on that cluster for 30 s: *Your last Explore queries on this cluster timed out; Explore waits before it asks this Prometheus again.* |
 | *Refused: a selector that does not name a metric …*, *Refused: a subquery of N steps …*, *Refused: about N samples …* or *Refused: label_replace or label_join …* in Explore | Name the metric in each selector, use a larger subquery resolution, narrow the query, its range or its step, or nest fewer `label_replace` ([Explore](#explore)). An admin of the installation can raise `metrics.exploreMaxSamples` for a large Prometheus |
-| *Prometheus on this cluster is busy with other queries* | 8 queries already run on that cluster, or 4 of yours, or the running Explore queries take the samples yours needs, or another query's series are being counted. It clears within seconds |
+| *Prometheus on this cluster is busy with other queries* | 8 queries already run on that cluster, or 4 of yours, or the running Explore queries take the samples yours needs, or another query's series are being counted. It usually clears within seconds; behind a slow Explore query it can take up to 30 s |
 | *No data* on a panel | The panel's metric is not in that cluster's Prometheus: the exporter is not installed or not scraped (a ServiceMonitor or PodMonitor), or it names the metric differently. Metrics home shows, per dashboard, which clusters have its metrics. Explore can search the metric names |
 | *No data* on every Volumes panel | The cluster's volumes use a driver that does not report volume stats (hostPath, local-path) |
 | A dashboard is not in *data in* the day you installed an exporter | The check runs once a day per cluster; open the dashboard, it reads now. A cluster that could not be read when its check was due (its agent was still connecting after a restart or an upgrade) is tried again every minute, and the server logs why it was skipped (`metrics data-in check skipped`) |

@@ -142,6 +142,9 @@ func TestIngest(t *testing.T) {
 	if all[0].Usable || all[0].Problem == nil || *all[0].Problem != promread.ProblemAgentTooOld {
 		t.Fatalf("an old agent without instances: %+v", all[0])
 	}
+	if !all[0].Gone { // Firing now names the cluster (finding 26).
+		t.Fatal("the instance in use is gone, and the old agent hides it")
+	}
 	all, _ = svc.Load(ctx, offlineAgents{}, nil)
 	if all[0].Problem == nil || *all[0].Problem != promread.ProblemChosenGone {
 		t.Fatalf("an offline agent without instances: %+v", all[0])
@@ -314,6 +317,90 @@ func TestTheAutomaticChoiceIsPinned(t *testing.T) {
 	}
 }
 
+// A cluster first seen with several Prometheus objects waits for an admin,
+// also once only one of them is left: whoever made that one did not make
+// the choice (security review of the v0.11 fixes, finding 19).
+func TestSeveralAtFirstSightWaitForAnAdmin(t *testing.T) {
+	e, svc, cluster := newEnv(t, true)
+	ctx := context.Background()
+	main := inst(cluster, "operator", "monitoring", "main", false)
+	evil := inst(cluster, "operator", "team-a", "evil", true)
+	expect := func(when string, want string, is ...*pb.PrometheusInstance) {
+		t.Helper()
+		if err := svc.Ingest(ctx, cluster, &pb.PrometheusInstances{Instances: is}); err != nil {
+			t.Fatal(err)
+		}
+		all, err := svc.Load(ctx, fakeAgents{prometheus: true}, nil)
+		if err != nil || all[0].InUse != nil || all[0].Problem == nil || *all[0].Problem != want {
+			t.Fatalf("%s: %+v %v", when, all, err)
+		}
+	}
+	expect("both", promread.ProblemSeveral, main, evil)
+	expect("one left", promread.ProblemSeveral, evil)
+	expect("one left, next report", promread.ProblemSeveral, evil)
+	expect("none", promread.ProblemNoInstance)
+	expect("one back", promread.ProblemSeveral, evil)
+	expect("both back", promread.ProblemSeveral, main, evil)
+	expect("the other one left", promread.ProblemSeveral, main)
+	// An admin asks for the automatic choice with one there: it is pinned.
+	admin := e.Login(e.Principal("ada", "Member", "admin"))
+	var got promread.ClusterInstances
+	if code := admin.Do("PUT", "/api/v1/metrics/clusters/"+cluster.String()+"/instance", map[string]any{"automatic": true}, &got); code != 200 ||
+		got.InUse == nil || *got.InUse != main.InstanceId || got.Choice != promread.ChoiceAutomatic {
+		t.Fatalf("automatic: %d %+v", code, got)
+	}
+}
+
+// Annotated Services that a report leaves out say nothing about the
+// operator instance in use: when it is gone, it is gone (finding 20).
+func TestDroppedServicesDoNotHideAGoneInstance(t *testing.T) {
+	_, svc, cluster := newEnv(t, true)
+	ctx := context.Background()
+	main := inst(cluster, "operator", "monitoring", "main", false)
+	three := []*pb.PrometheusInstance{inst(cluster, "annotation", "team-a", "s1", false), inst(cluster, "annotation", "team-a", "s2", false),
+		inst(cluster, "annotation", "team-a", "s3", false)}
+	for _, r := range []*pb.PrometheusInstances{{Instances: append([]*pb.PrometheusInstance{main}, three...), Dropped: 1}, {Instances: three, Dropped: 1}} {
+		if err := svc.Ingest(ctx, cluster, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all, err := svc.Load(ctx, fakeAgents{prometheus: true}, nil)
+	if err != nil || all[0].InUse != nil || all[0].Problem == nil || *all[0].Problem != promread.ProblemChosenGone {
+		t.Fatalf("%+v %v", all, err)
+	}
+}
+
+// An annotated Service that an admin chose stays when others of its
+// namespace fill the report's share.
+func TestAChosenServiceIsNotPushedOut(t *testing.T) {
+	e, svc, cluster := newEnv(t, true)
+	ctx := context.Background()
+	svcOf := func(ns, name string) *pb.PrometheusInstance { return inst(cluster, "annotation", ns, name, false) }
+	mine := svcOf("obs", "vm")
+	ingest := func(dropped int32, is ...*pb.PrometheusInstance) promread.ClusterInstances {
+		t.Helper()
+		if err := svc.Ingest(ctx, cluster, &pb.PrometheusInstances{Instances: is, Dropped: dropped}); err != nil {
+			t.Fatal(err)
+		}
+		all, err := svc.Load(ctx, fakeAgents{prometheus: true}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return all[0]
+	}
+	ingest(0, mine)
+	admin := e.Login(e.Principal("ada", "Member", "admin"))
+	if code := admin.Do("PUT", "/api/v1/metrics/clusters/"+cluster.String()+"/instance", map[string]any{"instance_id": mine.InstanceId}, nil); code != 200 {
+		t.Fatalf("choose: %d", code)
+	}
+	if c := ingest(1, svcOf("obs", "a"), svcOf("obs", "b"), svcOf("obs", "c")); c.InUse == nil || *c.InUse != mine.InstanceId {
+		t.Fatalf("pushed out by its namespace: %+v", c)
+	}
+	if c := ingest(1, svcOf("team-a", "a"), svcOf("team-a", "b"), svcOf("team-a", "c")); c.InUse != nil || *c.Problem != promread.ProblemChosenGone {
+		t.Fatalf("gone, another namespace over its share: %+v", c)
+	}
+}
+
 // An install upgraded from df591dc has no pin: the instance it used is
 // pinned, not whatever the next report would make the automatic choice.
 func TestAnUnpinnedClusterPinsWhatItUsed(t *testing.T) {
@@ -345,9 +432,13 @@ func TestTheInstanceInUseIsNeverCut(t *testing.T) {
 	if err := svc.Ingest(ctx, cluster, &pb.PrometheusInstances{Instances: []*pb.PrometheusInstance{main}}); err != nil {
 		t.Fatal(err)
 	}
-	// A hostile or old agent's report: 60 annotation instances first, the
-	// cluster's Prometheus left out, 12 dropped by the agent.
+	// A report full of operator instances (the agent lists those first) and
+	// of annotated ones, the cluster's Prometheus left out, 12 dropped by
+	// the agent.
 	var many []*pb.PrometheusInstance
+	for i := 0; i < promread.MaxOperatorInstances; i++ {
+		many = append(many, inst(cluster, "operator", "team-a", fmt.Sprintf("p%d", i), false))
+	}
 	for i := 0; i < 60; i++ {
 		many = append(many, inst(cluster, "annotation", fmt.Sprintf("ns-%02d", i/2), fmt.Sprintf("s%d", i), false))
 	}
