@@ -69,7 +69,9 @@ panels:
       - expr: sum by (cluster) (increase(olympos_agent_reconnects_total[1h])) > 0
         legend: "{{cluster}}"
     expects: [olympos_agent_reconnects_total]
-    none: No reconnects in this range
+    # The counter is the server's and starts again with it, so this never
+    # says that no agent reconnected (v0.11.0-rc.2 lab test).
+    none: No reconnects counted in this range
   - id: probe-runs
     type: timeseries
     title: Probe runs

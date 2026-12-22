@@ -4275,7 +4275,7 @@
       "olympos_agent_reconnects_total"
      ],
      "hint": "",
-     "none": "No reconnects in this range",
+     "none": "No reconnects counted in this range",
      "text": "",
      "links": null
     },
