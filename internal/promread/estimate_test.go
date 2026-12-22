@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -27,11 +28,14 @@ func TestReadExprCost(t *testing.T) {
 		{`up`, []string{up}, 0, 0, 1},
 		{`{__name__=~"[a-oq-z].+"}`, []string{`{__name__=~"[a-oq-z].+"}`}, 5 * time.Minute, time.Second, 301},
 		{`up {job="a"} / up{job="a"} / up`, []string{`up {job="a"}`, `up{job="a"}`, up}, 0, 0, 1},
-		{`up + up`, []string{up}, 0, 0, 1},
+		{`up + up`, []string{up, up}, 0, 0, 1}, // each is held on its own
 		{`{"http.requests"} or Up`, []string{`{"http.requests"}`, `{__name__="Up"}`}, 0, 0, 1},
-		{`sum by (job, "a.b") (rate(up[5m])) / on (job) group_left (team) count without(pod) (up offset 5m)`, []string{up}, 0, 0, 1},
+		{`sum by (job, "a.b") (rate(up[5m])) / on (job) group_left (team) count without(pod) (up offset 5m)`, []string{up, up + " offset 5m"}, 0, 0, 1},
 		{`sum(up) by (job) > bool 0 and on() vector(1)`, []string{up}, 0, 0, 1},
-		{`topk(5, count) unless count(up) @ start()`, []string{`{__name__="count"}`, up}, 0, 0, 1},
+		{`topk(5, count) unless count(up @ start())`, []string{`{__name__="count"}`, up + " @ 1734600000"}, 0, 0, 1},
+		{`rate(up[5m] offset 1w) - up @ 1734600000 OFFSET -1h30m`, []string{up + " offset 1w", up + " @ 1734600000 offset -1h30m"}, 0, 0, 1},
+		{`up @ end() + up{a="b"} offset 5m @ start()`, []string{up + " @ 1734603600", `up{a="b"} @ 1734600000 offset 5m`}, 0, 0, 1},
+		{`max_over_time(up offset 1d [1h:1m])`, []string{up + " offset 1d"}, 0, 0, 61},
 		{`time() * 1e3`, nil, 0, 0, 1},
 		// A subquery is evaluated at its resolution over the whole range.
 		{`max_over_time(rate(up[5m])[1h:1m])`, []string{up}, 0, 0, 61},
@@ -50,8 +54,12 @@ func TestReadExprCost(t *testing.T) {
 			t.Errorf("%s: %v", c.q, err)
 			continue
 		}
-		if !slices.Equal(cost.selectors, c.selectors) {
-			t.Errorf("%s: selectors %q, want %q", c.q, cost.selectors, c.selectors)
+		var got []string
+		for _, u := range cost.uses {
+			got = append(got, u.promQL(time.Unix(1734600000, 0), time.Unix(1734603600, 0)))
+		}
+		if !slices.Equal(got, c.selectors) {
+			t.Errorf("%s: selectors %q, want %q", c.q, got, c.selectors)
 		}
 		if got := cost.steps(c.rng, c.step); got != c.steps {
 			t.Errorf("%s: %d steps, want %d", c.q, got, c.steps)
@@ -67,6 +75,12 @@ func TestReadExprRefusesRangesItCannotRead(t *testing.T) {
 		`max_over_time(up[1h+1h:1s])`,
 		"max_over_time(up[1h # ]\n:1ms])",
 		`up[1h*24]`,
+		`max_over_time(up[1h:1m] offset 1w)`, // moves what is inside it
+		`max_over_time(up[1h:1m] @ 1734600000)`,
+		`up offset (1h)`,
+		`up offset step()`,
+		`up @ 1e+9`,
+		`up @ now()`,
 	} {
 		var inv *ErrInvalid
 		if err := CheckExplore(q, 11000); !errors.As(err, &inv) {
@@ -96,15 +110,8 @@ func (p *countingProm) prom(t *testing.T, series func(at float64) int) *fakeProm
 		defer p.mu.Unlock()
 		if strings.HasPrefix(q, "(count(") {
 			p.counts = append(p.counts, q)
-			var from, to, step float64
-			_, _ = fmt.Sscan(r.Form.Get("start"), &from)
-			_, _ = fmt.Sscan(r.Form.Get("end"), &to)
-			_, _ = fmt.Sscan(r.Form.Get("step"), &step)
-			var vals []string
-			for at := from; at <= to; at += step {
-				vals = append(vals, fmt.Sprintf(`[%d,"%d"]`, int64(at), series(at)))
-			}
-			_, _ = fmt.Fprintf(w, `{"status":"success","data":{"resultType":"matrix","result":[{"metric":{},"values":[%s]}]}}`, strings.Join(vals, ","))
+			at, _ := strconv.ParseFloat(r.Form.Get("time"), 64)
+			_, _ = fmt.Fprintf(w, `{"status":"success","data":{"resultType":"vector","result":[{"metric":{},"value":[%d,"%d"]}]}}`, int64(at), series(at))
 			return
 		}
 		p.queries = append(p.queries, map[string]string{"query": q, "step": r.Form.Get("step")})
@@ -252,7 +259,7 @@ func TestExploreQueriesShareTheSamples(t *testing.T) {
 	started := make(chan struct{}, 8)
 	prom := newFakeProm(t, func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.FormValue("query"), "(count(") {
-			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"matrix","result":[{"metric":{},"values":[[1734600000,"4000"]]}]}}`))
+			_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[{"metric":{},"value":[1734600000,"4000"]}]}}`))
 			return
 		}
 		if strings.Contains(r.FormValue("query"), "heavy") {
@@ -290,5 +297,103 @@ func TestStepsNeverOverflow(t *testing.T) {
 	c := exprCost{resolution: 1, subRange: math.MaxFloat64, window: math.MaxInt64}
 	if n := c.steps(math.MaxInt64, time.Second); n != 1<<53 {
 		t.Fatalf("%d", n)
+	}
+}
+
+// The v0.11.0-rc.3 lab test: a selector written 24 times was counted once,
+// and an offset from a range without data counted nothing; each OOM-killed
+// or stalled the lab's Prometheus.
+func TestExploreCountsRepeatsAndOffsets(t *testing.T) {
+	c := uuid.New()
+	var p countingProm
+	r, _ := newTestReader(t, map[uuid.UUID]*fakeProm{c: p.prom(t, func(float64) int { return 1000 })})
+	if _, err := r.Do(context.Background(), exploreRange(c, `count(up or (up or (up offset 60h)))`, 5*time.Minute, 10*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if want := `(count({__name__="up"}) or vector(0)) * 2 + (count({__name__="up"} offset 60h) or vector(0))`; len(p.counts) != 5 || p.counts[0] != want {
+		t.Fatalf("counts %q, want 5 of %s", p.counts, want)
+	}
+	// An instant query of one selector is not counted; of more, once.
+	p.counts = nil
+	q := instant(c, `up / up`, "user:a")
+	q.Explore = true
+	if _, err := r.Do(context.Background(), q); err != nil || len(p.counts) != 1 {
+		t.Fatalf("%v, counts %q", err, p.counts)
+	}
+}
+
+// The count stops at the first instant that refuses the query.
+func TestExploreCountStopsWhenItRefuses(t *testing.T) {
+	c := uuid.New()
+	var p countingProm
+	r, _ := newTestReader(t, map[uuid.UUID]*fakeProm{c: p.prom(t, func(float64) int { return 63412 })})
+	if _, err := r.Do(context.Background(), exploreRange(c, `{__name__=~"[a-oq-z].+"}`, 24*time.Hour, 0)); !isRefusal(err) {
+		t.Fatal(err)
+	}
+	if len(p.counts) != 1 {
+		t.Fatalf("%d counts", len(p.counts))
+	}
+}
+
+func TestCountTimes(t *testing.T) {
+	end := time.Unix(1734600000, 0)
+	ago := func(ds ...time.Duration) (out []time.Time) {
+		for _, d := range ds {
+			out = append(out, end.Add(-d))
+		}
+		return out
+	}
+	day := 24 * time.Hour
+	for _, c := range []struct {
+		span time.Duration
+		want []time.Time
+	}{
+		{0, ago(0)},
+		{time.Second, ago(0, 4*time.Second, 2*time.Second, time.Second, 3*time.Second)},
+		{day, ago(0, day, 12*time.Hour, 6*time.Hour, 18*time.Hour)},
+		{maxDuration, ago(0, 7*day, 84*time.Hour, 42*time.Hour, 126*time.Hour)},
+	} {
+		if got := countTimes(end, c.span, 7*day); !slices.EqualFunc(got, c.want, time.Time.Equal) {
+			t.Errorf("%v: %v, want %v", c.span, got, c.want)
+		}
+	}
+}
+
+// A cluster runs one count at a time: four at once held the lab's
+// Prometheus at its memory limit for a minute (rc.3). One that waits too
+// long is busy, and a dashboard's query does not wait.
+func TestExploreCountsRunOneAtATime(t *testing.T) {
+	c := uuid.New()
+	release := make(chan struct{})
+	started := make(chan struct{}, 8)
+	prom := newFakeProm(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.FormValue("query"), "(count(") {
+			started <- struct{}{}
+			<-release
+		}
+		_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[]}}`))
+	})
+	r, _ := newTestReader(t, map[uuid.UUID]*fakeProm{c: prom})
+	first := make(chan error, 1)
+	go func() {
+		_, err := r.Do(context.Background(), exploreRange(c, `a`, time.Hour, 0))
+		first <- err
+	}()
+	<-started
+	second := exploreRange(c, `b`, time.Hour, 0)
+	second.Principal = "user:b"
+	_, err := r.Do(context.Background(), second)
+	if u, ok := AsUnavailable(err); !ok || u.Reason != ReasonBusy {
+		t.Errorf("a second count: %v", err)
+	}
+	if len(started) != 0 {
+		t.Error("two counts ran at once")
+	}
+	if _, err := r.Do(context.Background(), instant(c, "up", "user:b")); err != nil {
+		t.Errorf("a dashboard's query: %v", err)
+	}
+	close(release)
+	if err := <-first; err != nil {
+		t.Fatal(err)
 	}
 }

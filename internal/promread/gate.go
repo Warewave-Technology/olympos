@@ -107,6 +107,8 @@ type gate struct {
 	// samples is what the cluster's running Explore queries make its
 	// Prometheus hold, by their estimates.
 	samples *semaphore.Weighted
+	// counts is held by the count that runs before an Explore query.
+	counts *semaphore.Weighted
 
 	connMu sync.Mutex
 	conn   *tunnelConn
@@ -114,7 +116,7 @@ type gate struct {
 
 func newGate() *gate {
 	return &gate{slots: make(chan struct{}, PerCluster), principal: map[string]chan struct{}{},
-		explore: map[string]*failCount{}, budget: budget{max: DecodeBudget / 4}}
+		explore: map[string]*failCount{}, budget: budget{max: DecodeBudget / 4}, counts: semaphore.NewWeighted(1)}
 }
 
 func (g *gate) principalSlots(p string) chan struct{} {
@@ -166,6 +168,11 @@ func (g *gate) takeSamples(ctx context.Context, n, limit int64, wait time.Durati
 	}
 	s := g.samples
 	g.mu.Unlock()
+	return waitFor(ctx, s, n, wait)
+}
+
+// waitFor takes n of s, waiting at most wait.
+func waitFor(ctx context.Context, s *semaphore.Weighted, n int64, wait time.Duration) (func(), error) {
 	wctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	if err := s.Acquire(wctx, n); err != nil {

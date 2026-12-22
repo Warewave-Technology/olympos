@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -17,7 +18,9 @@ import (
 // (v0.11.0-rc.1 and rc.2), and rules on the query's text let the next
 // spelling through. So Explore counts: the reader asks Prometheus how many
 // series the query's selectors select, which costs a few samples a series,
-// and multiplies by the steps.
+// and multiplies by the steps. The estimate is there for the query that is
+// heavy by mistake: rc.3's lab test still found queries, written to do so,
+// that it does not see.
 
 const (
 	// countPoints is at how many instants of the range the series are
@@ -40,11 +43,15 @@ func (r *Reader) fit(ctx context.Context, inst Instance, asked, q Query) (Query,
 	}
 	rng := q.End.Sub(q.Start) // 0 for an instant query
 	steps := cost.steps(rng, q.Step)
-	if steps == 1 {
+	if steps == 1 && len(cost.uses) < 2 {
 		// One sample a series: the count would cost as much as the query.
 		return q, nil
 	}
-	series, err := r.countSeries(ctx, inst, q, cost)
+	enough := limit / steps
+	if asked.Step == 0 && q.Endpoint == EPQueryRange {
+		enough = max(enough, limit/minAutoPoints)
+	}
+	series, err := r.countSeries(ctx, inst, q, cost, enough)
 	if err != nil {
 		return q, err
 	}
@@ -72,47 +79,88 @@ func (r *Reader) fit(ctx context.Context, inst Instance, asked, q Query) (Query,
 }
 
 // countSeries asks Prometheus how many series the expression's selectors
-// select, together, at countPoints instants of what the query reads, and
-// returns the most. offset and @ are not followed: the count is of the
-// query's own range.
-func (r *Reader) countSeries(ctx context.Context, inst Instance, q Query, cost exprCost) (int64, error) {
-	if len(cost.selectors) == 0 {
+// select together, one instant of what the query reads after another, and
+// returns the most; it stops at the first count over enough. Each is an
+// instant query, which reads a few minutes of each series: one range query
+// over the same instants reads all that lies between them, and over a day
+// that took 418 MiB (v0.11.0-rc.3 lab test).
+func (r *Reader) countSeries(ctx context.Context, inst Instance, q Query, cost exprCost, enough int64) (int64, error) {
+	if len(cost.uses) == 0 {
 		return 0, nil
 	}
-	parts := make([]string, len(cost.selectors))
-	for i, s := range cost.selectors {
-		parts[i] = "(count(" + s + ") or vector(0))"
+	start, end := q.Start, q.End
+	if q.Endpoint == EPQuery {
+		start, end = q.Time, q.Time
 	}
-	expr := strings.Join(parts, " + ")
+	expr := countExpr(cost.uses, start, end)
 	if len(expr) > MaxQueryBytes {
 		return 0, &Refusal{Limit: LimitQuery, Max: MaxQueryBytes, Got: int64(len(expr))}
 	}
-	end, span := q.End, q.End.Sub(q.Start).Seconds()
-	if q.Endpoint == EPQuery {
-		end = q.Time
-	}
-	span = min(span+max(cost.subRange, cost.window.Seconds()), r.Limits.MaxRange.Seconds())
-	step := max(time.Duration(span/(countPoints-1))*time.Second, time.Second)
-	// Explore: a count that times out is the person's timeout, not the
-	// cluster's.
-	ans, err := r.run(ctx, inst, Query{Cluster: q.Cluster, Principal: q.Principal, Explore: true, Endpoint: EPQueryRange,
-		Expr: expr, Start: end.Add(-(countPoints - 1) * step), End: end, Step: step})
-	var pe *PromError
-	if errors.As(err, &pe) {
-		// A selector Prometheus refuses, such as a regex it cannot read. The
-		// position it names is the count's, not the person's.
-		return 0, &PromError{Type: pe.Type, Message: errorPosition.ReplaceAllString(pe.Message, "")}
-	}
-	if err != nil {
-		return 0, err
-	}
-	most := 0.0
-	for _, s := range ans.Series {
-		for _, v := range s.Values {
-			most = max(most, v.V)
+	// All of the counts together take no longer than one query may.
+	ctx, cancel := context.WithTimeout(ctx, RequestTimeout)
+	defer cancel()
+	most := int64(0)
+	back := max(time.Duration(min(cost.subRange, r.Limits.MaxRange.Seconds())*float64(time.Second)), cost.lookback)
+	for _, at := range countTimes(end, end.Sub(start)+back, r.Limits.MaxRange) {
+		// Explore: a count that times out is the person's timeout, not the
+		// cluster's.
+		ans, err := r.run(ctx, inst, Query{Cluster: q.Cluster, Principal: q.Principal, Explore: true, Endpoint: EPQuery,
+			Expr: expr, Time: at, count: true})
+		var pe *PromError
+		if errors.As(err, &pe) {
+			// A selector Prometheus refuses, such as a regex it cannot read. The
+			// position it names is the count's, not the person's.
+			return 0, &PromError{Type: pe.Type, Message: errorPosition.ReplaceAllString(pe.Message, "")}
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return 0, ErrTimeout
+		}
+		if err != nil {
+			return 0, err
+		}
+		for _, s := range ans.Series {
+			for _, v := range s.Values {
+				most = max(most, int64(v.V))
+			}
+		}
+		if most > enough {
+			break
 		}
 	}
-	return int64(most), nil
+	return most, nil
+}
+
+// countExpr counts the series of uses, each as often as it is written.
+func countExpr(uses []use, start, end time.Time) string {
+	times := map[string]int{}
+	var sels []string
+	for _, u := range uses {
+		s := u.promQL(start, end)
+		if times[s]++; times[s] == 1 {
+			sels = append(sels, s)
+		}
+	}
+	for i, s := range sels {
+		sels[i] = "(count(" + s + ") or vector(0))"
+		if n := times[s]; n > 1 {
+			sels[i] += " * " + strconv.Itoa(n)
+		}
+	}
+	return strings.Join(sels, " + ")
+}
+
+// countTimes are the instants of the span before end at which the series
+// are counted: its two ends first, then between them.
+func countTimes(end time.Time, span, most time.Duration) []time.Time {
+	if span <= 0 {
+		return []time.Time{end}
+	}
+	step := max((min(span, most) / (countPoints - 1)).Truncate(time.Second), time.Second)
+	times := []time.Time{end}
+	for _, k := range []int{4, 2, 1, 3} {
+		times = append(times, end.Add(-time.Duration(k)*step))
+	}
+	return times
 }
 
 // errorPosition is a position in the query, as in "1:7: parse error: …".

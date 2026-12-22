@@ -54,6 +54,19 @@ describe('War room', () => {
     expect(within(tile).queryByText('No alerts firing')).toBeNull();
   });
 
+  // The v0.11.0-rc.3 lab test: so did the tiles of a cluster without a Prometheus and of one whose agent was offline.
+  it('does not say it of a cluster that has no Prometheus either', async () => {
+    await renderApp('/war-room');
+    const tiles = await screen.findByRole('region', { name: 'Clusters' }, T);
+    expect(await within(tiles).findAllByText('No alerts firing', {}, T)).toBeTruthy();
+    for (const tile of within(tiles).getAllByRole('article')) {
+      if (within(tile).queryByText('No Prometheus') || within(tile).queryByText('Agent offline')) {
+        expect(within(tile).getByText('Alerts not read')).toBeTruthy();
+      }
+    }
+    expect(within(tiles).getAllByText('Alerts not read').length).toBeGreaterThan(0);
+  });
+
   it('is linked from the Metrics tab’s header', async () => {
     await renderApp('/monitoring');
     expect((await screen.findByRole('link', { name: 'War room' }, T)).getAttribute('href')).toBe('/war-room');

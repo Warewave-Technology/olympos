@@ -2670,7 +2670,7 @@ paths:
       tags: [metrics]
       summary: >-
         Alerts firing in each cluster's Prometheus (`/api/v1/alerts`), read-only (M2). Read, scoped. A cluster whose
-        Prometheus did not answer is listed in `unavailable` with its reason; the others are returned.
+        Prometheus did not answer, or whose agent is offline, is listed in `unavailable` with its reason; the others are returned.
       parameters:
         - {name: cluster, in: query, schema: {type: string, format: uuid}}
       responses:
@@ -6064,9 +6064,9 @@ components:
         refused:
           type: object
           properties:
-            limit: {type: string, enum: [range, points, series, bytes, query, selector, subquery, samples], description: "selector, subquery and samples: Explore only, checked before the query is sent: a selector that names no metric (max and got 0), a subquery of more steps than metrics.exploreMaxPoints, more samples (series × steps, estimated) than metrics.exploreMaxSamples"}
+            limit: {type: string, enum: [range, points, series, bytes, query, selector, subquery, samples, label], description: "selector, subquery, samples and label: Explore only, checked before the query is sent: a selector that names no metric (max and got 0), a subquery of more steps than metrics.exploreMaxPoints, more samples (series × steps, estimated) than metrics.exploreMaxSamples, a label value that label_replace or label_join could grow past max bytes"}
             max: {type: integer}
-            got: {type: integer, description: "What the query asked for or returned so far (series and bytes: the first value past the cap; subquery: its steps; samples: the estimate)"}
+            got: {type: integer, description: "What the query asked for or returned so far (series and bytes: the first value past the cap; subquery: its steps; samples and label: the estimate)"}
     MetricsPrometheusError:
       type: object
       properties:
@@ -6158,7 +6158,7 @@ components:
       type: object
       properties:
         items: {type: array, items: {$ref: "#/components/schemas/MetricsAlert"}}
-        unavailable: {type: array, description: "Clusters whose Prometheus did not answer, each read within 10 s", items: {type: object, properties: {cluster_id: {type: string, format: uuid}, cluster_name: {type: string}, reason: {type: string}, late: {type: boolean, description: "true: it did not answer within 10 s (Prometheus did not answer within 10 s.); omitted otherwise"}}}}
+        unavailable: {type: array, description: "Clusters whose Prometheus did not answer, each read within 10 s, and clusters whose agent is offline", items: {type: object, properties: {cluster_id: {type: string, format: uuid}, cluster_name: {type: string}, reason: {type: string}, late: {type: boolean, description: "true: it did not answer within 10 s (Prometheus did not answer within 10 s.); omitted otherwise"}}}}
     FiringList:
       type: object
       properties:
@@ -6176,7 +6176,7 @@ components:
               object: {type: string, description: "What it is about (namespace/pod, NATS cluster › stream › consumer, namespace/service)"}
               since: {type: string, format: date-time}
               link: {type: [string, "null"], description: A path in Olympos}
-        unavailable: {type: array, description: "Clusters whose Prometheus did not answer, each read within 10 s", items: {type: object, properties: {cluster_id: {type: string, format: uuid}, cluster_name: {type: string}, reason: {type: string}, late: {type: boolean, description: "true: it did not answer within 10 s (Prometheus did not answer within 10 s.); omitted otherwise"}}}}
+        unavailable: {type: array, description: "Clusters whose Prometheus did not answer, each read within 10 s, and clusters whose agent is offline", items: {type: object, properties: {cluster_id: {type: string, format: uuid}, cluster_name: {type: string}, reason: {type: string}, late: {type: boolean, description: "true: it did not answer within 10 s (Prometheus did not answer within 10 s.); omitted otherwise"}}}}
         sources_failed: {type: array, items: {type: string}, description: Olympos sources that could not be read now}
     MetricsDashboardSummary:
       type: object

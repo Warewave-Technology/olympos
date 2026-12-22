@@ -148,9 +148,11 @@ export function WarRoom({ src, def, title, extra, onUpdated }: { src: WarRoomSou
   const items = firing.data?.items ?? [];
   const late = (firing.data?.unavailable ?? []).filter((u) => u.late);
   const notAnswering = (firing.data?.unavailable ?? []).filter((u) => !u.late);
-  const alertsRead = (cluster: string): AlertsRead => {
-    if (!firing.data) return 'unread';
-    const u = firing.data.unavailable.find((x) => x.cluster_id === cluster);
+  // The panels and the alerts are read apart: a cluster whose panels were just not read has no newer alerts either.
+  const alertsRead = (c: MetricsFanPanelData['clusters'][number]): AlertsRead => {
+    if (c.status === 'late') return 'late';
+    if (!firing.data || c.status === 'unavailable' || c.status === 'no_prometheus') return 'unread';
+    const u = firing.data.unavailable.find((x) => x.cluster_id === c.cluster_id);
     return !u ? 'read' : u.late ? 'late' : 'unread';
   };
   const pad2 = (n: number) => String(n).padStart(2, '0');
@@ -176,7 +178,7 @@ export function WarRoom({ src, def, title, extra, onUpdated }: { src: WarRoomSou
       <section className="wr-tiles" aria-label="Clusters">
         {clusters.map((c) => {
           const alerts = items.filter((a) => a.cluster_id === c.cluster_id);
-          const readState = alertsRead(c.cluster_id);
+          const readState = alertsRead(c);
           const st = tileStatus(c, alerts, readState);
           return (
             <article key={c.cluster_id} className={`wr-tile ${st.tone}`} aria-label={c.cluster_name}>

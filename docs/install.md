@@ -556,7 +556,8 @@ v0.11 does not look for Prometheus.
   client certificate, and only on nine read paths of its API. A Prometheus that serves only HTTPS or needs
   authentication is not supported in v0.11.
 - **Prometheus's own bounds.** Olympos estimates what an Explore query costs Prometheus and refuses a heavy one
-  (`metrics.exploreMaxSamples`), but an estimate is not a bound, and other readers have none. Keep a memory limit on
+  (`metrics.exploreMaxSamples`). That stops accidents, not someone who means to exhaust Prometheus, and other readers
+  have no such check. Keep a memory limit on
   Prometheus's pod (`prometheus.prometheusSpec.resources` in kube-prometheus-stack) and lower its
   `--query.max-samples` (`prometheus.prometheusSpec.query.maxSamples`) to what that memory holds: the default of
   50,000,000 does not protect a Prometheus of 1 GiB

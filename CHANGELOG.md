@@ -86,11 +86,14 @@ are tested in the lab against a real Prometheus before the final tag.
   personal or sensitive data ([configuration](docs/configuration.md#metrics)).
 - Set Prometheus's own bounds: a memory limit, and `--query.max-samples` lowered to what that memory holds. Its
   default, 50,000,000, does not protect a Prometheus of 1 GiB. Olympos estimates what an Explore query costs
-  Prometheus and refuses a heavy one, but an estimate is not a bound, and a query Olympos gave up on may run on in
+  Prometheus and refuses a heavy one. That stops accidents, not someone who writes a query to exhaust Prometheus: give
+  Explore's role only to people you would let query Prometheus directly. A query Olympos gave up on may run on in
   Prometheus until its own timeout ([limits](docs/metrics.md#limits-that-protect-prometheus-and-the-server)).
 - Explore refuses, before sending it, a query of more than 2,000,000 samples (series × steps;
-  `metrics.exploreMaxSamples`, raise it for a large Prometheus), a selector that names no metric
-  (`{__name__=~".+"}`, `{job="api"}`) and a subquery with more steps than `metrics.exploreMaxPoints`.
+  `metrics.exploreMaxSamples`, raise it for a large Prometheus) after raising a step you did not choose, a selector
+  that names no metric (`{__name__=~".+"}`, `{job="api"}`), a subquery with more steps than
+  `metrics.exploreMaxPoints`, `offset` or `@` on a subquery, and `label_replace` or `label_join` nested so that a label
+  grows past 4 KiB.
 - `display.*` events go to the channels that already get `grant.changed`.
 - *Monitoring* now opens on *Metrics*. Synthetic moved to `/monitoring?tab=synthetic`; links to a scenario still
   open it.

@@ -235,6 +235,13 @@ func (r *Reader) fetch(ctx context.Context, q Query, inst Instance, maxSeries in
 		return nil, err
 	}
 	defer free()
+	if q.count {
+		done, err := waitFor(ctx, g.counts, 1, r.SlotWait)
+		if err != nil {
+			return nil, err
+		}
+		defer done()
+	}
 	release, err := g.acquire(ctx, q.Principal, r.SlotWait)
 	if err != nil {
 		return nil, err

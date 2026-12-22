@@ -1,12 +1,14 @@
 package promread
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"math"
 	"strconv"
+	"strings"
 )
 
 // Sample is one point: a Unix time in seconds and a value. NaN and the
@@ -171,7 +173,9 @@ func decode(ep Endpoint, body io.Reader, maxSeries int, maxBytes int64, take fun
 		return nil, fmt.Errorf("decode Prometheus answer: %w", err)
 	}
 	if status == "error" {
-		if errType == "timeout" {
+		// A query that times out while Prometheus reads its series is an
+		// "execution" error: "expanding series: context deadline exceeded".
+		if errType == "timeout" || strings.Contains(errMsg, context.DeadlineExceeded.Error()) {
 			return nil, ErrTimeout
 		}
 		return nil, &PromError{Type: errType, Message: truncateText(errMsg, 1024)}

@@ -567,7 +567,7 @@ func SortAlerts(alerts []Alert) {
 	})
 }
 
-// Unavailable is a cluster that did not answer.
+// Unavailable is a cluster whose alerts were not read.
 type Unavailable struct {
 	ClusterID   uuid.UUID `json:"cluster_id"`
 	ClusterName string    `json:"cluster_name"`
@@ -582,7 +582,8 @@ const LateText = "Prometheus did not answer within 10 s."
 
 // FiringIn reads the firing alerts of the given clusters at once, each
 // within FanTimeout as the war room's panels; a cluster that does not
-// answer is listed in unavailable, late when it ran out of time.
+// answer, or whose agent is offline, is listed in unavailable, late when
+// it ran out of time.
 func (a *API) FiringIn(ctx context.Context, insts []promread.ClusterInstances, who string) ([]Alert, []Unavailable) {
 	var mu sync.Mutex
 	alerts := []Alert{}
@@ -590,6 +591,14 @@ func (a *API) FiringIn(ctx context.Context, insts []promread.ClusterInstances, w
 	var wg sync.WaitGroup
 	for _, ci := range insts {
 		if !ci.Usable {
+			// An offline agent hides alerts that may fire; the other
+			// clusters here have no Prometheus in use.
+			if ci.Problem != nil && *ci.Problem == promread.ProblemAgentOffline {
+				mu.Lock()
+				unavailable = append(unavailable, Unavailable{ClusterID: ci.ClusterID, ClusterName: ci.ClusterName,
+					Reason: promread.UnavailableText(*ci.Problem)})
+				mu.Unlock()
+			}
 			continue
 		}
 		wg.Add(1)

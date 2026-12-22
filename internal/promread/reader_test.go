@@ -248,6 +248,31 @@ func TestTimeoutsFailFast(t *testing.T) {
 	}
 }
 
+// A timeout while Prometheus reads the series is a timeout too, and counts
+// towards a person's three (v0.11.0-rc.3 lab test).
+func TestTimeoutWhileExpandingSeries(t *testing.T) {
+	c := uuid.New()
+	prom := newFakeProm(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = w.Write([]byte(`{"status":"error","errorType":"execution","error":"expanding series: context deadline exceeded"}`))
+	})
+	r, _ := newTestReader(t, map[uuid.UUID]*fakeProm{c: prom})
+	ask := func(expr string) error {
+		q := instant(c, expr, "user:1")
+		q.Explore = true
+		_, err := r.Do(context.Background(), q)
+		return err
+	}
+	for i := range Timeouts {
+		if err := ask(fmt.Sprintf("heavy%d", i)); !errors.Is(err, ErrTimeout) {
+			t.Fatalf("timeout %d: %v", i, err)
+		}
+	}
+	if u, ok := AsUnavailable(ask("light")); !ok || u.Reason != ReasonExploreStopped {
+		t.Fatalf("after three: %v", u)
+	}
+}
+
 // Over a cap is refused with the reason, never cut: series while decoding,
 // size at the agent (the stream is reset) and at the server.
 func TestCapsRefuseNeverCut(t *testing.T) {
