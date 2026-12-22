@@ -112,8 +112,45 @@ func TestPlanChecksExploreSelectors(t *testing.T) {
 	}
 }
 
+// The v0.11.0-rc.3 lab test: 7 nested label_replace made a label of 10 MB
+// on 105 series and OOM-killed the lab's Prometheus, which no limit on
+// samples sees.
+func TestCheckExploreBoundsLabels(t *testing.T) {
+	grow := `up`
+	for range 7 {
+		grow = `label_replace(` + grow + `, "x", "$1$1$1$1$1$1$1$1$1$1", "x", "(.*)")`
+	}
+	long := strings.Repeat("a", 5000)
+	for _, q := range []string{
+		grow,
+		`sum by (x) (` + grow + `)`,
+		`label_replace((label_replace(up, ("x"), ("$1$1$1$1$1$1$1$1"), "job", "(.*)")), "x", '$1$1$1$1$1$1', "x", "(.*)")`,
+		`label_join(label_join(up, "x", "", "a","a","a","a","a","a"), "x", "", "x","x","x","x","x","x")`,
+		`label_replace(up, "x", "` + long + `", "", "")`,
+		`label_join(up, "x", "` + long + `", "a", "b")`,
+	} {
+		ref, ok := AsRefusal(CheckExplore(q, 11000))
+		if !ok || ref.Limit != LimitLabel || ref.Max != 4096 || ref.Got <= 4096 {
+			t.Errorf("%.80s: %v", q, ref)
+		}
+	}
+	mapped := `kube_pod_info`
+	for _, l := range []string{"node", "pod", "namespace", "host_ip", "pod_ip", "uid"} {
+		mapped = `label_replace(` + mapped + `, "` + l + `2", "$1", "` + l + `", "(.*)")`
+	}
+	for _, q := range []string{
+		mapped,
+		`label_join(` + mapped + `, "id", "/", "namespace", "pod", "container", "node", "uid")`,
+		`label_replace(up, "a", "$1:9100", "instance", "([^:]+).*") * on(a) label_replace(up, "a", "$1-$2", "b", "(.*)-(.*)")`,
+	} {
+		if err := CheckExplore(q, 11000); err != nil {
+			t.Errorf("%s: %v", q, err)
+		}
+	}
+}
+
 func FuzzCheckExplore(f *testing.F) {
-	for _, s := range []string{`{__name__=~".+"}`, `up{job="a"}[5m:1s]`, "`", `'\'`, `{"a"`, `[`, `x[1h:]`, "#\n{"} {
+	for _, s := range []string{`{__name__=~".+"}`, `up{job="a"}[5m:1s]`, "`", `'\'`, `{"a"`, `[`, `x[1h:]`, "#\n{", `up @ -1 offset -5m`, `label_replace(up,("a"),"$1$1","b","")`} {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, s string) {

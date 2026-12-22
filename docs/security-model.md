@@ -1774,16 +1774,20 @@ A query is user input that a cluster's Prometheus executes, and its answer is un
 server decodes. `internal/promread` bounds both.
 
 - **Before sending:** the range (7 days), the points per series (the step), the query's length (16 KiB),
-  the role and, for Explore, the rate (30 a minute per person), and three rules of its PromQL:
+  the role and, for Explore, the rate (30 a minute per person), and four rules of its PromQL:
   every selector names a metric (a metric name, `__name__="…"`, or a `__name__=~` that leaves out at least one of
   five common names: a hint for the usual mistake, not a bound); a subquery has at most 11,000 steps
-  (`metrics.exploreMaxPoints`); and the query makes Prometheus hold at most 2,000,000 samples
-  (`metrics.exploreMaxSamples`, v0.11.0-rc.3). For the last, the reader asks Prometheus for the `count()` of the
-  query's selectors at five moments of its range and multiplies the largest by the steps, a subquery's at its own
-  resolution over the whole range (`internal/promread/estimate.go`). A count that fails refuses the query. Explore's
-  step, when the person gives none, aims at the dashboards' 1,100 points and is raised, to at least 60 points, until
-  the query fits. A cluster's running Explore queries share the same 2,000,000. The estimate does not follow
-  `offset` or `@`, nor count the samples a range selector reads for each step. The range bounds the request's `start`,
+  (`metrics.exploreMaxPoints`); `label_replace` and `label_join` grow no label past 4 KiB, taking the labels they read
+  to be 128 bytes; and the query makes Prometheus hold at most 2,000,000 samples (`metrics.exploreMaxSamples`). For the
+  last, the reader asks Prometheus for the `count()` of the query's selectors, each as often as it is written and with
+  its `offset` and `@`, at up to five moments of its range, one instant query after another, and multiplies the largest
+  by the steps, a subquery's at its own resolution over the whole range (`internal/promread/estimate.go`). A count that
+  fails refuses the query, and so does an `offset` or `@` it cannot follow (after a subquery, or not a plain value). A
+  cluster runs one count at a time. Explore's step, when the person gives none, aims at the dashboards' 1,100 points
+  and is raised, to at least 60 points, until the query fits. A cluster's running Explore queries share the same
+  2,000,000; the counts are not in it. **These rules are a guard against accidents, not a security boundary**: they
+  read the query's text, and three release candidates each showed a spelling they did not know. The estimate does not
+  count the samples a range selector reads for each step. The range bounds the request's `start`,
   `end` and `step`, not the data a query reaches: range selectors (`up[365d]`), `offset` and subqueries read whatever
   Prometheus holds, bounded by Prometheus's own `--query.max-samples`, memory limit and `timeout` (30 s). A dashboard's viewer never sends PromQL:
   the server builds the query from the built-in definition and places the variables' values, escaped
@@ -1896,14 +1900,18 @@ and it can do only what those routes do.
   again about 10 s after Olympos gave up on it: Prometheus checks its `timeout` between evaluation steps, so a
   query Olympos stopped waiting for may run on, and every reader of that cluster got 503 while Prometheus
   restarted. In v0.11.0-rc.2 another spelling (`{__name__=~"..+"}`) passed the rule that was to stop such
-  selectors, and did it again. Explore now counts a query's series before it sends it and refuses more than
-  2,000,000 samples (`metrics.exploreMaxSamples`), whatever the spelling. That is an estimate: `offset`, `@`, long
-  range selectors, native histograms and series that come and go between the five counts can make a query cost
-  more, and a small Prometheus that is already near its memory limit can fail under less. Set Prometheus's own
-  bounds: a memory limit, and `--query.max-samples` lowered to what it holds (the default, 50,000,000, does not
-  protect a Prometheus of 1 GiB). 8 queries can run per cluster at
-  once, 4 of them one person's. Explore's role (`metrics.exploreRole: admin` puts it in fewer hands) and rate and
-  the activity log are the controls. An Explore user's timeouts stop only their own Explore queries; but heavy
+  selectors, and did it again. In v0.11.0-rc.3 Explore counted a query's series before it sent it, and queries
+  written to get past the count (one selector 24 times, an `offset` out of an empty range, nested `label_replace`)
+  still ended it. Those are closed, but **we accept that someone with Explore's role who means to exhaust a small
+  Prometheus can**: Olympos has no PromQL engine, and its estimate does not see long range selectors, native
+  histograms, long labels or series that come and go between the counts. What the checks are for is the query that is
+  heavy by mistake. The controls against intent are Explore's role (`metrics.exploreRole`, `operator` by default;
+  `admin` puts it in fewer hands), its rate and the activity log, which keeps every query with who ran it. Set
+  Prometheus's own bounds too: a memory limit, and `--query.max-samples` lowered to what it holds (the default,
+  50,000,000, does not protect a Prometheus of 1 GiB); it does not count the bytes of labels, so it does not stop a
+  query that grows them. The harm is that cluster's metrics and Prometheus's alerting, until Prometheus has restarted:
+  no data leaves the scope and no other cluster is affected. 8 queries can run per cluster at once, 4 of them one
+  person's. An Explore user's timeouts stop only their own Explore queries; but heavy
   queries that slow Prometheus down can make the fixed queries time out too, and those do stop the cluster for
   30 s.
 - **Metrics are not sensitive by owner decision.** An install whose labels hold personal data restricts

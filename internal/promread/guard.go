@@ -86,8 +86,10 @@ type Query struct {
 	RuleType   string        // rules: "", alert or record
 
 	// samples is what an Explore query takes of its cluster's
-	// ExploreMaxSamples while it runs (estimate.go).
+	// ExploreMaxSamples while it runs, and count marks a count of the
+	// series before it, of which a cluster runs one at a time (estimate.go).
 	samples int64
+	count   bool
 }
 
 // Limit names a refused limit.
@@ -129,6 +131,9 @@ func (r *Refusal) Error() string {
 		return fmt.Sprintf("Refused: a subquery of %d steps, more than %d; use a larger resolution, as in [1h:1m]", r.Got, r.Max)
 	case LimitSamples:
 		return fmt.Sprintf("Refused: about %d samples (series × steps), more than %d; narrow the selectors, or use a larger step or a shorter range",
+			r.Got, r.Max)
+	case LimitLabel:
+		return fmt.Sprintf("Refused: label_replace or label_join could make a label of about %d bytes, more than %d; nest fewer of them, or repeat fewer labels in one",
 			r.Got, r.Max)
 	}
 	return "Refused"

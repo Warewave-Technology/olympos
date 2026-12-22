@@ -20,6 +20,13 @@ package promread
 //   - the series its selectors select, times the steps they are evaluated
 //     at, is at most Limits.ExploreMaxSamples: the reader asks Prometheus
 //     how many series there are (estimate.go).
+//   - offset and @ stand right after a selector, where the count follows
+//     them; after a subquery they are refused.
+//   - label_replace and label_join do not grow a label past maxLabelBytes:
+//     nested ones multiply its length, which no limit on samples sees.
+//
+// They keep a mistake from exhausting Prometheus. They are no bound on what
+// someone who means to can ask of it.
 
 import (
 	"math"
@@ -36,6 +43,14 @@ const (
 	LimitSelector Limit = "selector"
 	LimitSubquery Limit = "subquery"
 	LimitSamples  Limit = "samples"
+	LimitLabel    Limit = "label"
+)
+
+const (
+	// maxLabelBytes is the longest label value label_replace and label_join
+	// may make, taking the values they read to be labelBytes long.
+	maxLabelBytes = 4 << 10
+	labelBytes    = 128
 )
 
 // anyNameProbes are common names of unlike exporters: a __name__=~ regex
@@ -61,11 +76,39 @@ var labelListKeywords = map[string]bool{"by": true, "without": true, "on": true,
 // the two usual values.
 const defaultInterval = 15 * time.Second
 
+// use is one vector selector where an expression writes it.
+type use struct {
+	// sel is the selector as PromQL that Prometheus reads on its own.
+	sel string
+	// at is its @ modifier: "", "start", "end" or a Unix time; offset the
+	// duration of its offset, or "".
+	at, offset string
+}
+
+// promQL returns the use with start() and end() as the times of the
+// query's range: in the count they would be the count's.
+func (u use) promQL(start, end time.Time) string {
+	s := u.sel
+	switch u.at {
+	case "":
+	case "start":
+		s += " @ " + strconv.FormatInt(start.Unix(), 10)
+	case "end":
+		s += " @ " + strconv.FormatInt(end.Unix(), 10)
+	default:
+		s += " @ " + u.at
+	}
+	if u.offset != "" {
+		s += " offset " + u.offset
+	}
+	return s
+}
+
 // exprCost is what an expression asks of Prometheus for each series.
 type exprCost struct {
-	// selectors are the expression's distinct vector selectors, as PromQL
-	// that Prometheus reads on its own.
-	selectors []string
+	// uses are the expression's vector selectors, one for each time it
+	// writes one: Prometheus holds each on its own.
+	uses []use
 	// subRange is the sum of the subqueries' ranges, in seconds, and
 	// resolution their finest resolution (0: no subquery).
 	subRange   float64
@@ -73,6 +116,8 @@ type exprCost struct {
 	// window is the range of a range selector that is the answer itself
 	// (up[1h]), not a function's argument.
 	window time.Duration
+	// lookback is the longest range of its range selectors.
+	lookback time.Duration
 }
 
 // steps is how many samples of one series Prometheus holds for the
@@ -104,14 +149,15 @@ func CheckExplore(expr string, maxPoints int) error {
 func readExpr(expr string, maxPoints int) (exprCost, error) {
 	l := lexer{s: expr}
 	var c exprCost
+	// last is the selector just read, which offset and @ may follow, also
+	// after its range; nil after anything else.
+	var last *use
 	add := func(sel string) {
-		if !slices.Contains(c.selectors, sel) {
-			c.selectors = append(c.selectors, sel)
-		}
+		c.uses = append(c.uses, use{sel: sel})
+		last = &c.uses[len(c.uses)-1]
 	}
-	// calls holds, for each open parenthesis, whether it is a function's or
-	// an aggregation's.
-	var calls []bool
+	var parens []paren
+	call := ""         // the function the last token names, if a "(" follows
 	afterName := false // the last token may be followed by a call's "("
 	// selector reads one from its "{"; start is where its text starts.
 	selector := func(start int, named bool) (stop bool, err error) {
@@ -127,10 +173,16 @@ func readExpr(expr string, maxPoints int) (exprCost, error) {
 	}
 	for {
 		t := l.next()
-		name := false
+		name, fn, prev := false, "", last
+		last = nil
 		switch t.kind {
 		case tokEOF, tokError:
 			return c, nil
+		case tokAt:
+			if prev == nil || !l.at(prev) {
+				return c, errModifier
+			}
+			last = prev
 		case tokIdent:
 			start := l.i - len(t.text)
 			word := strings.ToLower(t.text)
@@ -147,6 +199,11 @@ func readExpr(expr string, maxPoints int) (exprCost, error) {
 					}
 				}
 				name = true // sum by (job) (…)
+			case word == "offset":
+				if prev == nil || !l.offset(prev) {
+					return c, errModifier
+				}
+				last = prev
 			case promKeywords[word]:
 			case next.kind == tokLBrace:
 				l = after
@@ -154,7 +211,7 @@ func readExpr(expr string, maxPoints int) (exprCost, error) {
 					return c, err
 				}
 			case next.kind == tokLParen:
-				name = true
+				name, fn = true, t.text
 			case next.kind == tokIdent && (strings.EqualFold(next.text, "by") || strings.EqualFold(next.text, "without")):
 				// An aggregation: sum by (job) (…).
 			default:
@@ -166,24 +223,45 @@ func readExpr(expr string, maxPoints int) (exprCost, error) {
 			if stop, err := selector(l.i-1, false); stop {
 				return c, err
 			}
+		case tokString:
+			if len(parens) > 0 {
+				p := &parens[len(parens)-1]
+				p.strs = append(p.strs, t.text)
+			}
 		case tokLParen:
-			calls = append(calls, afterName)
+			parens = append(parens, paren{call: afterName, fn: call})
 		case tokRParen:
-			if len(calls) > 0 {
-				calls = calls[:len(calls)-1]
+			if len(parens) == 0 {
+				break
+			}
+			p := parens[len(parens)-1]
+			parens = parens[:len(parens)-1]
+			label := p.labelBytes()
+			if label > maxLabelBytes {
+				return c, &Refusal{Limit: LimitLabel, Max: maxLabelBytes, Got: label}
+			}
+			if len(parens) > 0 {
+				outer := &parens[len(parens)-1]
+				outer.label = max(outer.label, label)
+				if !p.call {
+					outer.strs = append(outer.strs, p.strs...) // ("a")
+				}
 			}
 		case tokLBracket:
-			raw := !slices.Contains(calls, true)
+			raw := !slices.ContainsFunc(parens, func(p paren) bool { return p.call })
 			b := l.bracket()
 			switch {
 			case b.open:
 				return c, nil
 			case !b.ok && (b.sub || raw):
 				return c, &ErrInvalid{"Explore cannot read a range in [ ]; write it as durations, as in [5m] or [1h:1m]"}
-			case !b.ok:
-			case !b.sub && raw:
-				c.window = max(c.window, b.rng)
-			case b.sub:
+			case !b.sub:
+				last = prev
+				c.lookback = max(c.lookback, b.rng)
+				if raw {
+					c.window = max(c.window, b.rng)
+				}
+			default:
 				res := b.res
 				if res <= 0 {
 					res = defaultInterval
@@ -196,8 +274,68 @@ func readExpr(expr string, maxPoints int) (exprCost, error) {
 				}
 			}
 		}
-		afterName = name
+		afterName, call = name, fn
 	}
+}
+
+var errModifier = &ErrInvalid{"Explore reads offset and @ only right after a selector, as in up offset 5m or rate(up[5m] offset 1w), with a plain duration or time; for a subquery, put offset on the selectors inside it"}
+
+// offset reads the duration of u's offset.
+func (l *lexer) offset(u *use) bool {
+	sign, t := l.sign()
+	if _, ok := promDuration(t.text); t.kind != tokNumber || !ok {
+		return false
+	}
+	u.offset = sign + t.text
+	return true
+}
+
+// at reads what follows u's @: a Unix time, start() or end().
+func (l *lexer) at(u *use) bool {
+	sign, t := l.sign()
+	if t.kind == tokIdent && sign == "" {
+		u.at = strings.ToLower(t.text)
+		return (u.at == "start" || u.at == "end") && l.next().kind == tokLParen && l.next().kind == tokRParen
+	}
+	if _, err := strconv.ParseFloat(t.text, 64); t.kind != tokNumber || err != nil {
+		return false
+	}
+	u.at = sign + t.text
+	return true
+}
+
+// sign reads a token and the sign before it, if any.
+func (l *lexer) sign() (string, token) {
+	t := l.next()
+	if t.kind == tokOther && (t.text == "-" || t.text == "+") {
+		return t.text, l.next()
+	}
+	return "", t
+}
+
+// paren is an open parenthesis.
+type paren struct {
+	call bool   // a function's or an aggregation's
+	fn   string // the function's name
+	// strs are the strings written in it, not in a call within it.
+	strs []string
+	// label is the longest label value the calls within it may make.
+	label int64
+}
+
+// labelBytes is the longest label value the parenthesis may make, when
+// the values it reads are labelBytes long: label_replace writes its
+// replacement, with the value for each $, and label_join every label it
+// names, one after another.
+func (p paren) labelBytes() int64 {
+	in := max(p.label, labelBytes)
+	switch {
+	case p.fn == "label_replace" && len(p.strs) > 1:
+		return max(in, int64(len(p.strs[1]))+int64(strings.Count(p.strs[1], "$"))*in)
+	case p.fn == "label_join" && len(p.strs) > 2:
+		return max(in, int64(len(p.strs)-2)*(in+int64(len(p.strs[1]))))
+	}
+	return p.label
 }
 
 type tokKind int
@@ -216,12 +354,14 @@ const (
 	tokComma
 	tokOp // = != =~ !~
 	tokColon
+	tokAt
+	tokNumber // or a duration
 	tokOther
 )
 
 type token struct {
 	kind tokKind
-	text string // an identifier, a string's value, an operator
+	text string // an identifier, a string's value, a number, an operator
 }
 
 type lexer struct {
@@ -260,11 +400,12 @@ func (l *lexer) next() token {
 			return token{kind: tokIdent, text: l.s[j:l.i]}
 		case c >= '0' && c <= '9' || c == '.':
 			// A number or a duration: digits, letters, dots, signs of an
-			// exponent. What it is does not matter here.
+			// exponent.
+			j := l.i
 			for l.i < len(l.s) && (isIdentChar(l.s[l.i]) || l.s[l.i] == '.') {
 				l.i++
 			}
-			return token{kind: tokOther}
+			return token{kind: tokNumber, text: l.s[j:l.i]}
 		default:
 			l.i++
 			switch c {
@@ -284,6 +425,8 @@ func (l *lexer) next() token {
 				return token{kind: tokComma}
 			case ':':
 				return token{kind: tokColon}
+			case '@':
+				return token{kind: tokAt}
 			case '=', '!':
 				op := string(c)
 				if l.i < len(l.s) && (l.s[l.i] == '=' || l.s[l.i] == '~') {
@@ -292,7 +435,7 @@ func (l *lexer) next() token {
 				}
 				return token{kind: tokOp, text: op}
 			}
-			return token{kind: tokOther}
+			return token{kind: tokOther, text: string(c)}
 		}
 	}
 	return token{kind: tokEOF}

@@ -279,6 +279,16 @@ func TestWarRoomAPI(t *testing.T) {
 // Firing now gives each cluster the panels' 10 s, and names a cluster that
 // did not answer in time late (v0.11.0-rc.1 lab test: 35 s, "could not
 // reach").
+func TestFiringNowNamesAnOfflineAgent(t *testing.T) {
+	offline, none := promread.ProblemAgentOffline, promread.ProblemNoInstance
+	a := &dashboards.API{}
+	alerts, unread := a.FiringIn(context.Background(), []promread.ClusterInstances{
+		{ClusterName: "prod-1", Problem: &offline}, {ClusterName: "dev-1", Problem: &none}}, "user:x")
+	if len(alerts) != 0 || len(unread) != 1 || unread[0].ClusterName != "prod-1" || unread[0].Late || unread[0].Reason != "This cluster's agent is offline." {
+		t.Fatalf("%+v %+v", alerts, unread)
+	}
+}
+
 func TestFiringNowIsLateNotUnreachable(t *testing.T) {
 	old := dashboards.FanTimeout
 	dashboards.FanTimeout = 300 * time.Millisecond
