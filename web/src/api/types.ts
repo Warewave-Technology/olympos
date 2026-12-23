@@ -2276,6 +2276,8 @@ export interface RestoreTestFit {
   fits: boolean;
   estimate_bytes: number;
   reason: string;
+  /** It fits, but may need more than the largest runner has: the test runs anyway. Absent from an older server. */
+  hint?: string;
 }
 /** GET /backup/jobs/{id}/restore-test/images: the version line of the latest backup and the images a test may run. */
 export interface RestoreTestImages {

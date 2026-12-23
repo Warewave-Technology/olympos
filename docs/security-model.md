@@ -566,10 +566,11 @@ identity alone (a stolen `identity.pem`):
   `restore_runner.offline` is sent after `restoreRunners.offlineAlertAfter`. Revoke the runner, then add it
   again.
 - It can **lie**: about its capacity, about a server being removed, and about the data in it. **It cannot draw
-  tests by what it reports**: Olympos places a test by its own bookings, on the runner with the fewest
-  tests running, then on the one placed least recently, and the free disk a runner reports only rules it out
-  (finding 9 of the v0.7 security review). So a compromised runner can **refuse or slow tests** (fail them,
-  report no room, or hold them until they time out). It cannot draw tests by what it reports; one that ends
+  a test that another runner has room for**: among the runners with room for what the test is expected to need, Olympos
+  places it by its own bookings, on the one with the fewest tests running, then on the one placed least recently
+  (finding 9 of the v0.7 security review). A test that no other runner has that room for goes to one that reports it, or
+  waits up to half of `restoreTests.startWindow` for it. So a compromised runner can **refuse or slow tests** (fail them,
+  report no room, or hold them until they time out). One that ends
   tests sooner is free sooner, so it gets the next one sooner, as any fast runner does.
   A restore test's
   **result is only as trustworthy as the runner that reports it**. A compromised runner can report a

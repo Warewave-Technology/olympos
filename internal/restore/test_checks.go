@@ -139,10 +139,10 @@ func (w *TestWorker) checkRestored(ctx context.Context, r *testRun, restorer bac
 	// A server that ran out of disk: its sentence comes first in the
 	// error, and no superuser hint follows, since a full disk explains a
 	// later permission error, not the reverse.
-	disk := diskFullHint(restoreErr, r.diskBytes)
+	disk := diskFullHint(restoreErr, r.diskBytes, r.source)
 	for _, it := range res.Items {
 		if disk == "" && it.Status == "failed" {
-			disk = diskFullHint(it.Error, r.diskBytes)
+			disk = diskFullHint(it.Error, r.diskBytes, r.source)
 		}
 	}
 	hint := func(msg string) string {
@@ -309,19 +309,25 @@ var diskFull = regexp.MustCompile(`(?is)sqlstate[^0-9a-z]{0,3}53100\b|\b(?:error
 // diskFullHint is the sentence that replaces the first line of the error
 // of a test whose server ran out of disk ("" when msg is not about a full
 // disk): the quota the server had (diskBytes, what limits() asked the
-// runner for) and what set it (runnerRow.quota).
-func diskFullHint(msg string, diskBytes int64) string {
+// runner for), what set it (runnerRow.quota), and what the databases held
+// (source; nil: not known).
+func diskFullHint(msg string, diskBytes int64, source *int64) string {
 	if !diskFull.MatchString(msg) {
 		return ""
 	}
-	return diskFullSentence(diskBytes)
+	return diskFullSentence(diskBytes, source)
 }
 
 // diskFullSentence says that the test server ran out of disk, with the
-// quota it had and what set it.
-func diskFullSentence(diskBytes int64) string {
+// quota it had, what set it, and what the restored databases held when they
+// were backed up, when the backup recorded it.
+func diskFullSentence(diskBytes int64, source *int64) string {
+	held := ""
+	if source != nil {
+		held = " What it restores held " + backup.HumanBytes(*source) + " when it was backed up."
+	}
 	return fmt.Sprintf("The test server ran out of disk: it had %s, what the runner could give this test (its free disk, "+
-		"within cap_disk_bytes). Give the runner a larger Docker data disk.", backup.HumanBytes(diskBytes))
+		"within cap_disk_bytes).%s Give the runner a larger Docker data disk.", backup.HumanBytes(diskBytes), held)
 }
 
 // notTestableHint is what to do to test what a test server could not.

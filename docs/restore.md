@@ -579,7 +579,9 @@ Through the API, `POST /api/v1/backup/jobs/{id}/restore-test/run` answers `202` 
 A deleted job is not found (`404`).
 
 `GET /api/v1/backup/jobs/{id}/restore-test/fit` says whether the latest backup fits on a runner (`fits`,
-`estimate_bytes`, `reason`), without naming runners. It is a hint from what the runners last reported.
+`estimate_bytes`, `reason`), without naming runners. It is a hint from what the runners last reported. `hint` is set when the
+backup fits but may need more than the largest runner has; the job form shows it as *The latest backup may not fit: …
+The test runs anyway.*
 `GET /api/v1/backup/jobs/{id}/restore-test/images` lists the images a test of the job may run for the backup's
 version line (`line`), the default first; the wizard's image choice reads it.
 
@@ -587,16 +589,16 @@ version line (`line`), the default first; the wizard's image choice reads it.
 
 1. **It is queued** by the scheduler at the cron's time, or by *Run test now*. It picks the job's latest run,
    succeeded or partial, that has a succeeded copy (a repair's copy included), as the run's restore guide picks
-   it. A dry run never counts. It estimates the disk the restore needs: the copy's size × 4 for PostgreSQL, × 3
-   for a logical ClickHouse backup, × 1.5 for a native one (for an incremental, the size of its whole chain). The
-   test needs that and 10% more, at least 1 GiB.
+   it. A dry run never counts. It works out the disk the test needs
+   ([below](#how-much-disk-a-test-needs)).
 2. **It waits for room.** Restore requests come first: a test takes one of the server's two restore slots, and
    only while both are free. A native test also needs two free ingest sessions and the native check slot. It
    needs a runner connected to the same Olympos server, with no pending cleanup, fewer than
-   `restoreTests.perRunner` tests (default 1), and room for the test's disk. Of those runners, the test goes to
-   the one with the fewest tests running, then to the one that got a test least recently (each Olympos server
-   keeps its own turn); the free disk a runner reports only rules it out, so a runner cannot draw tests by what
-   it reports; one that ends tests sooner is free sooner. A test still queued after `restoreTests.startWindow` (default 2
+   `restoreTests.perRunner` tests (default 1), and room for the disk the test is expected to need. Of those runners, the test
+   goes to the one with the fewest tests running, then to the one that got a test least recently (each Olympos server
+   keeps its own turn); the free disk a runner reports only rules it out, so it cannot draw a test that another
+   runner could hold. When no runner has that room, one with less can take the test
+   ([below](#how-much-disk-a-test-needs)). A test still queued after `restoreTests.startWindow` (default 2
    hours) fails with *did not start* and the reason.
 3. **The runner starts a server** of the backup's engine and version line (for PostgreSQL, the newer of the server's
    major and its `pg_dump`'s), with no network. The server gets the
@@ -634,6 +636,33 @@ found when it stopped, and the restore's own error is then in `result.notes`:
 
 A server that stops while it starts fails the test with the same two sentences for disk and memory; any other code
 then reads *the runner could not start the test server: \<code\>*.
+
+### How much disk a test needs
+
+A backup records what each of its databases held on disk (*Database size* in the run's details). A test uses the size of
+the databases it restores: all of them, or those the job's option names. An incremental counts its own run's size.
+
+| Backup | Expected | Least |
+|---|---|---|
+| PostgreSQL | the databases' size + 2 GiB, for WAL and sort files | the smaller of *expected* and the copy's size × 4 |
+| ClickHouse, logical | the size × 2, because merges keep the old parts for a while | the size |
+| ClickHouse, native | the size | the size |
+| The size was not recorded | the copy's size × 4 (PostgreSQL), × 3 (ClickHouse, logical) or × 1.5 (ClickHouse, native; for an incremental, its whole chain) | the same |
+
+Both get 10% more, and are at least 1 GiB. They decide **where** a test runs, not how much disk its server gets, which is
+all the runner can give (step 3 above):
+
+- A runner with room for *expected* comes first.
+- When no connected runner could hold *expected*, even with no other test on it, the roomiest with room for *least* takes
+  the test. It can fail with a full disk.
+- When one could but is busy, the test waits for it for half of `restoreTests.startWindow` (1 hour by default), then takes a
+  runner with room for *least*.
+- With no room for *least* the test waits, and fails as *did not start* after `restoreTests.startWindow`.
+
+A PostgreSQL database holds more on disk than its dump restores when it is bloated: old row versions take space, and a
+dump leaves them out. That is why a runner smaller than the database still takes its test.
+
+After an upgrade from v0.11 or older, a job's tests use the size from its next backup on.
 
 ### Results
 
@@ -731,7 +760,9 @@ event.
 **A test whose server ran out of disk fails** with an error whose first line says so, for example:
 
 > The test server ran out of disk: it had 90.0 GiB, what the runner could give this test (its free disk, within
-> cap_disk_bytes). Give the runner a larger Docker data disk.
+> cap_disk_bytes). What it restores held 200.0 GiB when it was backed up. Give the runner a larger Docker data disk.
+
+The second sentence is there when the backup recorded the size of its databases.
 
 When the server stopped for lack of disk (PostgreSQL usually does: it stops when it cannot write its WAL), the
 runner finds the run's volume at its quota, and the sentence is the whole error; the restore's own error, often

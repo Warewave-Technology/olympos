@@ -92,6 +92,18 @@ describe('Backup wizard · Test restores', () => {
     }
   }, 15_000);
 
+  it('says when the latest backup may not fit, although its test runs', async () => {
+    const user = userEvent.setup();
+    const j = await editJob(user, 'orders-pg');
+    const s = section();
+    const fit = await api.get<RestoreTestFit>(`/backup/jobs/${j.id}/restore-test/fit`);
+    expect(fit.fits).toBe(true);
+    const hint = await within(s).findByText(/^The latest backup may not fit: a test may need 464 GiB of disk/, {}, T);
+    expect(hint).toHaveTextContent('its database held 420 GiB when it was backed up');
+    expect(hint).toHaveTextContent('the largest runner has 412 GiB. The test runs anyway.');
+    expect(within(s).queryByText(/fits on a restore runner/)).toBeNull();
+  });
+
   it('shows a saved ClickHouse job’s option and whether it fits, and turning it off sends null', async () => {
     const user = userEvent.setup();
     const j = await editJob(user, 'events-ch');

@@ -306,6 +306,8 @@ it in the middle of an outage.
    share of the disk, the memory and the CPUs also follows the restore slots: with two, one test runs at a time, so
    `restoreTests.perRunner` above 1 no longer makes a test's server smaller, and the errors of a server out of disk or
    memory no longer name it.
+3. **The size of the databases places a test, not the copy's** (after v0.11.1). A backup records what its databases held
+   on disk, and a test is placed by that: [restore-test-source-size.md](restore-test-source-size.md).
 
 ## Decisions taken with the owner
 
