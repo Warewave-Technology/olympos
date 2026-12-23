@@ -40,6 +40,8 @@ type fakeOpts struct {
 	Payload    int  `json:"payload"`
 	// FailAfterWrite: write the payload, then fail.
 	FailAfterWrite bool `json:"fail_after_write"`
+	// SourceSizes is what the engine says its databases hold on disk.
+	SourceSizes map[string]int64 `json:"source_sizes"`
 }
 
 var fakePayload = bytes.Repeat([]byte("olympos-backup-"), 1000)
@@ -98,7 +100,8 @@ func (fakeEngine) Run(ctx context.Context, ec backup.EngineContext, w io.Writer)
 		return nil, errors.New(msg)
 	}
 	tls := !o.NoTLS && ec.UseTLS
-	return &backup.RunResult{ServerVersion: "fake 1.0", ToolVersion: "fakedump 2", TLS: &tls, Details: map[string]any{"restore": "cat"}}, nil
+	return &backup.RunResult{ServerVersion: "fake 1.0", ToolVersion: "fakedump 2", TLS: &tls, Details: map[string]any{"restore": "cat"},
+		SourceSizes: o.SourceSizes}, nil
 }
 
 // CheckOptions mirrors the real engine's method and incremental checks, which

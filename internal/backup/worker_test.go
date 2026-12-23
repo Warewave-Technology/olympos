@@ -158,6 +158,68 @@ func TestWorkerSuccessManifestAndTier(t *testing.T) {
 	}
 }
 
+// sourceSizes is a run's source_sizes, nil when it is NULL.
+func sourceSizes(t *testing.T, db *store.DB, run uuid.UUID) map[string]int64 {
+	t.Helper()
+	var m map[string]int64
+	if err := db.QueryRow(context.Background(), `SELECT source_sizes FROM backup_runs WHERE id = $1`, run).Scan(&m); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// What the databases held on disk is kept with the run, in the statement
+// that freezes it, in every copy's manifest, and as a sum in the API. An
+// engine that does not say it leaves it unknown, not 0.
+func TestRunRecordsSourceSizes(t *testing.T) {
+	db := testutil.DB(t)
+	ctx := context.Background()
+	f := seed(t, db, "prod-aks", nil, "online")
+	blobs := newBlobs("olympos/")
+	w := newWorker(t, db, newDialer(f.ClusterID), blobs)
+	manifest := func(run uuid.UUID) map[string]any {
+		t.Helper()
+		for p, b := range blobs.blobs {
+			if strings.HasSuffix(p, run.String()+".manifest.json") {
+				var m backup.Manifest
+				if err := json.Unmarshal(b, &m); err != nil {
+					t.Fatal(err)
+				}
+				return m.Details
+			}
+		}
+		t.Fatalf("no manifest of %s", run)
+		return nil
+	}
+
+	job := addJob(t, db, f, jobOpts{enabled: true, options: `{"source_sizes":{"shop":2588400663,"crm":1000}}`})
+	run := queue(t, db, job, "manual", nil)
+	claimAndRun(t, w, run)
+	if got := sourceSizes(t, db, run); len(got) != 2 || got["shop"] != 2588400663 || got["crm"] != 1000 {
+		t.Fatalf("recorded: %v", got)
+	}
+	d := manifest(run)
+	if m, _ := d[backup.SourceSizesDetail].(map[string]any); m["shop"] != 2588400663.0 || d["restore"] != "cat" {
+		t.Fatalf("manifest details: %v", d)
+	}
+	if r, err := backup.LoadRun(ctx, db, run); err != nil || r.SourceBytes == nil || *r.SourceBytes != 2588401663 {
+		t.Fatalf("API: %+v, %v", r, err)
+	}
+
+	setOptions(t, db, job, `{}`)
+	silent := queue(t, db, job, "manual", nil)
+	claimAndRun(t, w, silent)
+	if got := sourceSizes(t, db, silent); got != nil {
+		t.Fatalf("recorded without a size: %v", got)
+	}
+	if _, ok := manifest(silent)[backup.SourceSizesDetail]; ok {
+		t.Fatal("the manifest names sizes that are not known")
+	}
+	if r, err := backup.LoadRun(ctx, db, silent); err != nil || r.SourceBytes != nil {
+		t.Fatalf("API without a size: %+v, %v", r, err)
+	}
+}
+
 func keysOf(m map[string][]byte) []string {
 	var out []string
 	for k := range m {

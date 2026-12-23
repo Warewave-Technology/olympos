@@ -101,9 +101,10 @@ type NativeRun struct {
 	// Base is an incremental's base, nil for a full backup. The run's own
 	// credential reads it.
 	Base *NativeBase
-	// SkipSize: the run's byte limit is set (ingest.maxRunBytes), so the
-	// engine does not read the databases' size; Before gets 0 Bytes.
-	SkipSize bool
+	// SizeOptional: the run's byte limit is set (ingest.maxRunBytes) and
+	// needs no size. When the engine cannot read the databases' size, the
+	// run goes on, and Before gets no Sizes; otherwise it fails.
+	SizeOptional bool
 	// Stop delivers why the run's ingest session stopped (a quota, a failed
 	// destination, a server shutting down): the engine ends the backup.
 	Stop <-chan string
@@ -127,12 +128,22 @@ type NativeBase struct {
 
 // NativeTarget is what the engine reads on the target before its BACKUP.
 type NativeTarget struct {
-	// Bytes is what the run's databases hold on disk: the bytes of their
-	// active parts (R39).
-	Bytes int64
+	// Sizes is what each of the run's databases holds on disk: the bytes of
+	// its active parts, and of its tables that have none (R39, R44). nil
+	// when it could not be read (NativeRun.SizeOptional).
+	Sizes map[string]int64
 	// Running are the runs, other than this one, whose native backups run
 	// on the target (by their query id, NativeQueryID).
 	Running []string
+}
+
+// Bytes is what the run's databases hold on disk, in all.
+func (t NativeTarget) Bytes() int64 {
+	var n int64
+	for _, b := range t.Sizes {
+		n += b
+	}
+	return n
 }
 
 // NativeQueryID is the query id of a native run's BACKUP on the target
@@ -651,15 +662,19 @@ func (w *Worker) runNative(ctx context.Context, r *runRow, job *Job, n nativeJob
 	scrub := func(s string) string { return n.scrub(strings.ReplaceAll(s, secret, "[HIDDEN]")) }
 	stopped := &stopForward{}
 	done := stopped.run(ctx, sess)
+	var sizes map[string]int64
 	before := func(ctx context.Context, t NativeTarget) ([]string, error) {
-		quota = nativeQuota(lastFull, t.Bytes, cfg.MaxRunBytes)
+		if !test { // a dry run backs up no data
+			sizes = t.Sizes
+		}
+		quota = nativeQuota(lastFull, t.Bytes(), cfg.MaxRunBytes)
 		sess.SetMaxBytes(quota)
-		w.Log.Info("native backup: byte limit", "run_id", r.id, "max_bytes", quota, "databases_bytes", t.Bytes,
+		w.Log.Info("native backup: byte limit", "run_id", r.id, "max_bytes", quota, "databases_bytes", t.Bytes(),
 			"last_full_bytes", lastFull, "configured", cfg.MaxRunBytes > 0)
 		return w.nativeOrphans(ctx, r.id, t.Running), nil
 	}
 	version, runErr := n.eng.BackupNative(ctx, n.ec, NativeRun{URL: NativeRunURL(cfg.URL, runID), AccessKey: cred.AccessKey,
-		Secret: secret, RunID: runID, Databases: n.opts.Databases, StructureOnly: test, Base: base, SkipSize: cfg.MaxRunBytes > 0,
+		Secret: secret, RunID: runID, Databases: n.opts.Databases, StructureOnly: test, Base: base, SizeOptional: cfg.MaxRunBytes > 0,
 		Stop: stopped.ch, Before: before, Sent: sess.Sent})
 	cred = ingest.Credential{}
 	reason := done()
@@ -672,7 +687,7 @@ func (w *Worker) runNative(ctx context.Context, r *runRow, job *Job, n nativeJob
 	for _, o := range objects {
 		total += o.Size
 	}
-	rr := &RunResult{ServerVersion: version}
+	rr := &RunResult{ServerVersion: version, SourceSizes: sizes}
 	if runErr != nil {
 		msg := scrub(runErr.Error())
 		switch reason {
@@ -759,7 +774,7 @@ func (w *Worker) runNative(ctx context.Context, r *runRow, job *Job, n nativeJob
 			if chain != nil {
 				dc = chain.on(d)
 			}
-			err := w.completeNative(cctx, d, r.id, objects, total, version, res, dc, n.wire(), n.envelope)
+			err := w.completeNative(cctx, d, r.id, objects, total, rr, res, dc, n.wire(), n.envelope)
 			c.FinishedAt = time.Now().UTC()
 			c.BlobPath, c.Bytes, c.SHA256 = d.dir, total, res.SHA256
 			if err != nil {
@@ -863,10 +878,11 @@ func nativeCopyError(d *nativeDest, scrub func(string) string, msg string) strin
 // complete manifest over objects the lifecycle rule is going to delete, and
 // an incremental is never complete over a base kept for less long.
 func (w *Worker) completeNative(ctx context.Context, d *nativeDest, runID uuid.UUID, objects []ingest.ObjectRecord, total int64,
-	version string, res *NativeManifestResult, chain *nativeChain, wire int64, envelope func(destRef, ManifestBlob, string) Manifest) error {
+	rr *RunResult, res *NativeManifestResult, chain *nativeChain, wire int64, envelope func(destRef, ManifestBlob, string) Manifest) error {
 	m := envelope(d.ref, ManifestBlob{Path: d.dir, Size: total, SHA256: res.SHA256}, d.tier)
-	m.ServerVersion, m.WireBytes = version, wire
-	m.Details = map[string]any{NativeManifestDetail: res.Signed}
+	m.ServerVersion, m.WireBytes = rr.ServerVersion, wire
+	m.Details = rr.manifestDetails()
+	m.Details[NativeManifestDetail] = res.Signed
 	b, err := nativeSidecar(m)
 	if err != nil {
 		return errors.New("encode manifest: " + err.Error())

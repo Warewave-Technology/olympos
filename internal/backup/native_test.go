@@ -174,7 +174,7 @@ func (fakeEngine) BackupNative(ctx context.Context, ec backup.EngineContext, run
 		return "", errors.New("clickhouse: BACKUP: S3 secret " + run.Secret + " refused")
 	}
 	if run.Before != nil {
-		kill, err := run.Before(ctx, backup.NativeTarget{Bytes: o.TargetBytes, Running: o.Running})
+		kill, err := run.Before(ctx, backup.NativeTarget{Sizes: map[string]int64{"shop": o.TargetBytes}, Running: o.Running})
 		if err != nil {
 			return "", err
 		}
@@ -883,8 +883,19 @@ func TestNativeRunQuota(t *testing.T) {
 	if q := nativeCallOf(t, big).quota; q != 300<<30 {
 		t.Fatalf("quota %d, want 1.5 x 200 GiB", q)
 	}
-	if nativeCallOf(t, big).run.SkipSize {
+	if nativeCallOf(t, big).run.SizeOptional {
 		t.Fatal("the automatic limit needs the databases' size")
+	}
+
+	// The run keeps the size, and so does its manifest, next to the signed
+	// one. A dry run backs up no data, and keeps none.
+	if got := sourceSizes(t, db, big); got["shop"] != 200<<30 || len(got) != 1 {
+		t.Fatalf("recorded sizes: %v", got)
+	}
+	dry := queue(t, db, e.Job, "test", nil)
+	claimAndRun(t, e.W, dry)
+	if r := loadRun(t, db, dry); r.Status != "succeeded" || sourceSizes(t, db, dry) != nil {
+		t.Fatalf("dry run: %+v, sizes %v", r, sourceSizes(t, db, dry))
 	}
 
 	// After that full, a small database: twice the full.
@@ -904,8 +915,8 @@ func TestNativeRunQuota(t *testing.T) {
 	over := queue(t, db, e.Job, "manual", nil)
 	claimAndRun(t, e.W, over)
 	call := nativeCallOf(t, over)
-	// A configured limit needs no size: the engine does not read it.
-	if call.quota != 1000 || call.killed != ingest.ReasonQuota || !call.run.SkipSize {
+	// A configured limit needs no size: the run goes on without one.
+	if call.quota != 1000 || call.killed != ingest.ReasonQuota || !call.run.SizeOptional {
 		t.Fatalf("quota %d, killed for %q", call.quota, call.killed)
 	}
 	r := loadRun(t, db, over)

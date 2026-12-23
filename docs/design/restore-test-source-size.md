@@ -54,8 +54,12 @@ Throwaway containers, generated data, 2026-12-23. MB are decimal; *peak* is the 
 | ClickHouse, logical | `sum(bytes_on_disk)` of the active parts of the tables in the backup, and `total_bytes` of the other tables | unknown (`system.parts` is an optional grant) |
 | ClickHouse, native | the same, for the whole databases. The run already reads this sum for its byte limit; it is now read per database, and also when `ingest.maxRunBytes` is set | with `ingest.maxRunBytes`: unknown. Without it the run fails, as today |
 
-- **Reading the size never fails a backup that works today.** It has a time limit of 30 seconds; an error is logged,
-  and the size is unknown.
+- **Reading the size never fails a backup that works today.** An error is logged, and the size is unknown. PostgreSQL
+  gets 30 seconds for it, because `pg_database_size` looks at every file of a database. ClickHouse gets no limit of its
+  own: the query reads the same in-memory tables a run already reads, and a user with `readonly = 1` may not set one.
+- **A materialized view is not counted.** ClickHouse gives it the bytes of its inner table, which is counted itself. The
+  sum a native run read until now counted those twice, which only made its byte limit higher.
+- A ClickHouse user that sees nothing of the databases gets *unknown*, not 0.
 - A dry run records no size: it copies definitions only.
 - No new grant is needed. *Test connection* says that without `system.parts` the size is not recorded.
 
@@ -114,7 +118,7 @@ disk decides **how much** it gets.
 1. **Record:** the two engines, migration 00068, the manifest, the API, the run's details.
 2. **Use:** the estimate, placement, the form's hint, the disk error; tests for old backups, a subset of the databases,
    an incremental, bloat, and a missing grant.
-3. **Docs:** SPEC §5, §7 and §10.4, `spec-changes.md`, `restore.md`, `install-runner.md`, `clickhouse-backups.md`, a new
+3. **Docs:** SPEC §8, §10.3 and §10.4, `spec-changes.md`, `restore.md`, `install-runner.md`, `clickhouse-backups.md`, a new
    screenshot of a run from the lab.
 
 The runner and the agent do not change. The native part touches `internal/backup/native.go` and

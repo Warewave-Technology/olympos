@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -125,7 +126,7 @@ func (Engine) TestConnection(ctx context.Context, ec backup.EngineContext) (*bac
 		}
 		parts := backup.Privilege{Name: "SELECT on system.parts", OK: true, Detail: "granted: partitions and row counts from part metadata"}
 		if s.noSystemParts {
-			parts.Detail = "not granted (optional): partitions are listed with SELECT _partition_id, count() on each table"
+			parts.Detail = "not granted (optional): partitions are listed with SELECT _partition_id, count() on each table, and the size of the databases is not recorded"
 		}
 		ct.Privileges = append(ct.Privileges, parts)
 		for _, db := range dbs {
@@ -225,6 +226,11 @@ func (Engine) Run(ctx context.Context, ec backup.EngineContext, w io.Writer) (*b
 	dbs, err := s.discover(ctx, opts)
 	if err != nil {
 		return nil, fmt.Errorf("clickhouse: %w", err)
+	}
+
+	var sizes map[string]int64
+	if !ec.Test && !s.noSystemParts {
+		sizes = s.sourceSizes(ctx, dbs)
 	}
 
 	manifestOpts := opts
@@ -338,7 +344,29 @@ func (Engine) Run(ctx context.Context, ec backup.EngineContext, w io.Writer) (*b
 		details["warnings"] = warnings
 	}
 	tlsUsed := s.tls
-	return &backup.RunResult{ServerVersion: m.ServerVersion, ToolVersion: m.ToolVersion, Details: details, TLS: &tlsUsed}, nil
+	return &backup.RunResult{ServerVersion: m.ServerVersion, ToolVersion: m.ToolVersion, Details: details, TLS: &tlsUsed, SourceSizes: sizes}, nil
+}
+
+// sourceSizes is what the tables whose data the backup reads hold on disk,
+// by database. It is not worth a failed backup: an error is logged, and the
+// sizes are unknown.
+func (s *session) sourceSizes(ctx context.Context, dbs []*dbInfo) map[string]int64 {
+	names := make([]string, len(dbs))
+	data := map[[2]string]bool{}
+	for i, db := range dbs {
+		names[i] = db.name
+		for _, t := range db.tables {
+			if t.HasData {
+				data[[2]string{db.name, t.Name}] = true
+			}
+		}
+	}
+	sizes, err := databaseSizes(ctx, s, names, func(db, table string) bool { return data[[2]string{db, table}] })
+	if err != nil {
+		slog.Default().Warn("clickhouse: cannot read the size of the databases; the run does not record it", "err", err)
+		return nil
+	}
+	return sizes
 }
 
 // memoryRetryDelays are the waits before a partition is read again after the

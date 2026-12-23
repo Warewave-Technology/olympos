@@ -374,6 +374,13 @@ export function BackupRunDialog({ id, onClose }: { id: string; onClose: () => vo
               )}
               <dt>Size</dt>
               <dd>{run.bytes ? bytes(run.bytes) : '—'}</dd>
+              {/* what a restore writes, which the compressed backup does not tell */}
+              {(run.engine === 'postgresql' || run.engine === 'clickhouse') && run.trigger !== 'test' && (run.status === 'succeeded' || run.status === 'partial') && (
+                <>
+                  <dt>Database size</dt>
+                  <dd>{run.source_bytes ? <>{bytes(run.source_bytes)} <span className="muted small">on disk when it was backed up</span></> : <span className="muted">not recorded</span>}</dd>
+                </>
+              )}
               <dt>Duration</dt>
               <dd>{duration(between(run.started_at, run.finished_at))}</dd>
               {run.blob_path && !isGroupRun(run) && (

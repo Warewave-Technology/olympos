@@ -6,6 +6,19 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- A PostgreSQL or ClickHouse backup records what its databases held on disk. The run's details show it as *Database size*
+  next to the size of the backup, the manifest has it by database (`details.source_sizes`), and the API as `source_bytes`.
+  A restore needs about that much room or more, which the compressed backup does not tell. No new grant is needed; a
+  ClickHouse user of the logical method that cannot read `system.parts` leaves it *not recorded*, and so do backups taken
+  before the upgrade ([design](docs/design/restore-test-source-size.md)).
+
+### Fixed
+- The byte limit of a native ClickHouse backup counted the data of materialized views twice. It was only higher than meant.
+
+### Upgrade notes
+- Migration 00068 adds a column to the backup runs. It runs when the server starts.
+
 ## [0.11.1] - 2026-12-23
 
 Fixes for backups and restore tests. A restore test gets the disk its runner can give, so a sound backup no longer fails

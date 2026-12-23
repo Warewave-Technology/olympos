@@ -488,6 +488,8 @@ export interface BackupRun {
   method?: 'native' | 'logical';
   /** How many objects a native run stored; null for logical runs and for a native run that has not finished. */
   objects?: number | null;
+  /** What the databases held on disk when the run read them; null when it is not known. */
+  source_bytes?: number | null;
   /** GET /backup/runs/{id}: "weekly" when a daily native run is kept as long as weekly, since an incremental based on it succeeded (R45). */
   kept_as?: string;
 }

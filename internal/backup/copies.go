@@ -299,9 +299,9 @@ func streamCopies(ctx context.Context, eng Engine, ec EngineContext, dests []des
 		m := manifest(dests[o.i], ManifestBlob{Path: o.path, ContentType: eng.ContentType(), Ext: eng.Ext(), Size: total, SHA256: sum}, tier)
 		m.TLS, m.ServerVersion, m.ToolVersion = rr.TLS, rr.ServerVersion, rr.ToolVersion
 		if m.Details == nil {
-			m.Details = rr.Details
+			m.Details = rr.manifestDetails()
 		} else {
-			for k, v := range rr.Details {
+			for k, v := range rr.manifestDetails() {
 				m.Details[k] = v
 			}
 		}

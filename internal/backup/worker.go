@@ -354,6 +354,17 @@ type outcome struct {
 	// objects: how many objects a native run stored (backup_runs.objects,
 	// NULL for other runs).
 	objects int
+	// sourceSizes: what each database held on disk, when the engine said it
+	// (RunResult.SourceSizes, backup_runs.source_sizes).
+	sourceSizes map[string]int64
+}
+
+// withResult adds what the engine's result says about the run.
+func (o outcome) withResult(rr *RunResult) outcome {
+	if rr != nil {
+		o.sourceSizes = rr.SourceSizes
+	}
+	return o
 }
 
 // fromFirstCopy fills the run's blob columns from its first succeeded copy
@@ -426,9 +437,13 @@ func finishRunTx(ctx context.Context, tx pgx.Tx, runID uuid.UUID, o outcome) (fi
 	if o.native {
 		objects = &o.objects
 	}
+	var sizes []byte // NULL when not known
+	if len(o.sourceSizes) > 0 {
+		sizes, _ = json.Marshal(o.sourceSizes)
+	}
 	tag, err := tx.Exec(ctx, `UPDATE backup_runs SET status = $2, finished_at = now(), bytes = $3, wire_bytes = $4, blob_path = $5,
-		sha256 = $6, error = $7, tier = CASE WHEN $8 = '' THEN tier ELSE $8 END, steps = $9, objects = $10 WHERE id = $1 AND finished_at IS NULL`,
-		runID, o.status, o.bytes, o.wire, o.blobPath, o.sha256, o.err, o.tier, steps, objects)
+		sha256 = $6, error = $7, tier = CASE WHEN $8 = '' THEN tier ELSE $8 END, steps = $9, objects = $10, source_sizes = $11 WHERE id = $1 AND finished_at IS NULL`,
+		runID, o.status, o.bytes, o.wire, o.blobPath, o.sha256, o.err, o.tier, steps, objects, sizes)
 	if err != nil {
 		return finished{}, err
 	}
@@ -950,10 +965,10 @@ func (w *Worker) perform(ctx context.Context, r *runRow) (outcome, *RunResult, *
 		}
 		o, rr := w.runNative(ctx, r, job, nativeJob{eng: eng.(NativeEngine), opts: nj, ec: ec, dests: dests, tiers: tiers,
 			envelope: envelope, wire: wc.total, scrub: tr.scrub})
-		return o, rr, job
+		return o.withResult(rr), rr, job
 	}
 	rr, copies, streamed, engErr := streamCopies(ctx, eng, ec, dests, w.Blobs.ForDestination, path, tiers, job.Retention, envelope, tr.scrub)
-	return copiesOutcome(ctx, copies, streamed, wc.total(), tiers[dests[0].ID], engErr, tr.scrub), rr, job
+	return copiesOutcome(ctx, copies, streamed, wc.total(), tiers[dests[0].ID], engErr, tr.scrub).withResult(rr), rr, job
 }
 
 // copiesOutcome is the outcome of a run from what streamCopies returned
