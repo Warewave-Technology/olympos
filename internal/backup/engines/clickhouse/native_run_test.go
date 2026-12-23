@@ -456,6 +456,8 @@ func TestNativeTargetState(t *testing.T) {
 	}
 	for name, q := range map[string]*fakeQuerier{
 		"unreadable": {answers: map[string][][]string{"system.parts": {{"db1", "t", "lots"}}}},
+		"negative":   {answers: map[string][][]string{"system.parts": {{"db1", "t", "-1"}}}},
+		"past 1 EiB": {answers: map[string][][]string{"system.parts": {{"db1", "t", "1152921504606846976"}, {"db1", "u", "1"}}}},
 		"short row":  {answers: map[string][][]string{"system.parts": {{"1"}}}},
 		"refused":    {fail: map[string]error{"system.parts": errors.New("ACCESS_DENIED")}},
 	} {

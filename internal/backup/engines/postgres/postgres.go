@@ -449,8 +449,15 @@ func sourceSizes(ctx context.Context, c *pgx.Conn, dbs []string) map[string]int6
 	sizes := map[string]int64{}
 	if err == nil {
 		var name string
-		var n int64
-		_, err = pgx.ForEachRow(rows, []any{&name, &n}, func() error { sizes[name] = n; return nil })
+		var n, total int64
+		_, err = pgx.ForEachRow(rows, []any{&name, &n}, func() error {
+			if n < 0 || n > backup.MaxSourceBytes-total {
+				return fmt.Errorf("%d bytes is not the size of a database", n)
+			}
+			total += n
+			sizes[name] = n
+			return nil
+		})
 	}
 	if err != nil {
 		slog.Default().Warn("postgresql: cannot read the size of the databases; the run does not record it", "err", err)

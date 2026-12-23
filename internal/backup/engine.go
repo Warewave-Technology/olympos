@@ -82,6 +82,11 @@ type RunResult struct {
 // SourceSizesDetail is the manifest detail that holds RunResult.SourceSizes.
 const SourceSizesDetail = "source_sizes"
 
+// MaxSourceBytes is the most a run's databases are believed to hold, in all:
+// 1 EiB. The sizes are the target's word, and a sum past int64 would break
+// what reads them. An engine reports no size past it.
+const MaxSourceBytes = 1 << 60
+
 // manifestDetails is what the manifest's details get from the engine: its
 // Details, and the source's sizes when they are known. The map is the
 // caller's: each copy of a run writes its own manifest.

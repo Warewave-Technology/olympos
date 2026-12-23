@@ -564,7 +564,7 @@ func databaseSizes(ctx context.Context, c querier, databases []string, want func
 			return nil, errors.New("clickhouse: size of the databases: unexpected result")
 		}
 		n, err := strconv.ParseInt(r[2], 10, 64)
-		if err != nil || n < 0 {
+		if err != nil || n < 0 || n > backup.MaxSourceBytes-total {
 			return nil, fmt.Errorf("clickhouse: size of the databases: %q is not a size", clip(r[2]))
 		}
 		if _, ok := sizes[r[0]]; !ok || want != nil && !want(r[0], r[1]) {
