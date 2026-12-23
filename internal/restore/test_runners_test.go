@@ -517,7 +517,7 @@ func TestPickRunnerExpectedThenLeast(t *testing.T) {
 		t.Fatalf("both hold it: %+v %v, want the first by name, not the roomiest", got, err)
 	}
 	if got, err := pick(diskWant{expected: 200 * gib, least: 160 * gib, settle: true}); !errors.Is(err, ErrNoRunner) ||
-		!strings.Contains(err.Error(), "needs 160.0 GiB, largest free 150.0 GiB") {
+		!strings.Contains(err.Error(), "needs 160.0 GiB, largest free 149.0 GiB") {
 		t.Fatalf("no room for the least: %+v %v", got, err)
 	}
 

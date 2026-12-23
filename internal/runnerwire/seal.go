@@ -11,6 +11,11 @@ import (
 	"strings"
 )
 
+// DiskReserve is the free disk a runner keeps on top of a test server's disk:
+// it refuses to start one without it, so the server places tests by the
+// free disk less this.
+const DiskReserve = 1 << 30
+
 // The HPKE suite is the one of the synthetic credentials: DHKEM(X25519,
 // HKDF-SHA256), HKDF-SHA256, AES-256-GCM, base mode. Only the info string
 // and the AAD differ, so a sealed credential can never open as a password.

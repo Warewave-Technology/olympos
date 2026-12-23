@@ -164,7 +164,7 @@ func TestRestoreTestRunsVisibility(t *testing.T) {
 	if code := e.do(reader, "GET", fitPath, nil, &fit); code != http.StatusOK || fit.Fits || fit.Reason == "" {
 		t.Fatalf("too small: %d %+v", code, fit)
 	}
-	e.exec(`UPDATE restore_runners SET free_disk_bytes = $2 WHERE id = $1`, runner, int64(1)<<30)
+	e.exec(`UPDATE restore_runners SET free_disk_bytes = $2 WHERE id = $1`, runner, int64(2)<<30)
 	if code := e.do(reader, "GET", fitPath, nil, &fit); code != http.StatusOK || !fit.Fits || fit.Reason != "" || fit.Hint != "" {
 		t.Fatalf("fits: %d %+v", code, fit)
 	}
@@ -190,8 +190,8 @@ func TestRestoreTestRunsVisibility(t *testing.T) {
 	}{
 		{300 * gib, true, "", ""},
 		{100 * gib, true, "", "the latest backup may not fit: a test may need 222.2 GiB of disk (its database held 200.0 GiB when it was backed up), " +
-			"and the largest runner has 100.0 GiB. The test runs anyway"},
-		{30 * gib, false, "the latest backup needs at least 44.0 GiB of disk on a runner; the largest has 30.0 GiB", ""},
+			"and the largest runner can give 99.0 GiB. The test runs anyway"},
+		{30 * gib, false, "the latest backup needs at least 44.0 GiB of disk on a runner; the largest can give 29.0 GiB", ""},
 	} {
 		e.exec(`UPDATE restore_runners SET quota_ok = true, free_disk_bytes = $2 WHERE id = $1`, runner, c.free)
 		if code := e.do(reader, "GET", fitPath, nil, &fit); code != http.StatusOK || fit.Fits != c.fits || fit.EstimateBytes != 202*gib ||

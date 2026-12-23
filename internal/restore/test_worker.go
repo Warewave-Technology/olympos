@@ -1316,12 +1316,14 @@ func (w *TestWorker) limits(ctx context.Context, r *testRun) (*pb.ServerLimits, 
 	}
 	disk := max(r.disk, need)
 	if free > 0 {
-		most := free - testDiskReserve(free)
+		// The need may use the reserve, but for what the runner keeps:
+		// placement let it. When not even the smallest server has room any
+		// more, the runner says so (no_space).
+		most, usable := free-testDiskReserve(free), max(usableDisk(free), minTestDisk)
 		if capDisk != nil {
-			most, free = min(most, *capDisk), min(free, *capDisk)
+			most, usable = min(most, *capDisk), min(usable, *capDisk)
 		}
-		// The need may use the reserve: placement let it.
-		disk = min(disk, max(most, min(need, free)))
+		disk = min(disk, max(most, min(need, usable)))
 	}
 	return &pb.ServerLimits{MemoryBytes: mem, NanoCpus: int64(cpus) * 500_000_000 / per, DiskBytes: disk}, nil
 }

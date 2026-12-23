@@ -14,10 +14,12 @@ by a guess from the compressed backup. Release candidates: v0.11.2-rc.1, and v0.
 fixes from its lab test and its independent security review (`internal/ingest/`, the native ClickHouse backup and
 restore code and `docs/security-model.md` are on the security-model list).
 
-Open for a later release (both Low):
+Open for a later release (all Low):
 - A native ClickHouse backup with files over 1 GB can be slow: the endpoint takes a file's parts in order, holds up to 1 GiB
   of those that come early, and tells ClickHouse to send the others again later. In the lab, 20 GB took 15 minutes. v0.11.1
   does the same.
+- A NUL or invalid UTF-8 in an error message of a database server leaves the failed backup *running*. After five minutes it
+  is marked failed as *interrupted*, and the real error is only in the server log.
 - Twenty queued restore tests that fit on no runner keep the tests queued after them waiting, for up to
   `restoreTests.startWindow`. That took really large backups before; now a database server that reports false, huge sizes
   is enough.
@@ -48,7 +50,9 @@ Open for a later release (both Low):
 - A native restore asks its destination for 512 KiB at a time, not 32 KiB: a sixteenth of the requests. A run reads
   at most 128 objects at once; ClickHouse is told to send one more again later.
 - A restore from Azure or S3 no longer fails when the storage cuts the connection in the middle of an answer: Olympos asks for
-  the rest, up to three requests for one read. Before, only a request that got no answer was tried again.
+  the rest, until three answers of one read broke off. Before, only a request that got no answer was tried again.
+- A restore test is no longer placed on a runner whose free disk is within 1 GiB of what the test needs: the runner keeps
+  that much for itself, and refused to start the test (*no_space*).
 - The server log says why a read of a backup's object by ClickHouse broke off (`broke_off`), how much was sent, and the
   longest wait for the destination.
 

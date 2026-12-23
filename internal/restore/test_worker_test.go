@@ -911,7 +911,7 @@ func TestCleanupNotConfirmed(t *testing.T) {
 func TestNotStartedExpires(t *testing.T) {
 	e := newWorkerEnv(t)
 	ctx := context.Background()
-	e.exec(`UPDATE restore_runners SET free_disk_bytes = $2 WHERE id = $1`, e.runner, gib)
+	e.exec(`UPDATE restore_runners SET free_disk_bytes = $2 WHERE id = $1`, e.runner, 2*gib)
 	e.backupWith([]byte("x"), "", gib, nil, "shop") // the estimate: 4 GiB
 	run := e.queue()
 	if id, err := e.w.ClaimTest(ctx); err != nil || id != uuid.Nil {
@@ -1242,6 +1242,37 @@ func TestRequestsWaiting(t *testing.T) {
 	e.exec(`UPDATE restore_requests SET approved_expires_at = now() - interval '1 minute'`)
 	if ok, err := e.w.approvedRequestWaiting(ctx); err != nil || ok {
 		t.Fatalf("expired: %v %v", ok, err)
+	}
+}
+
+// Whatever the free disk, a runner that takes a test starts its server: the
+// server's disk and what the runner keeps (runner.StartServer's condition)
+// fit in it. One with room for the expected need gives that much.
+func TestPlacedTestCanStart(t *testing.T) {
+	e := newWorkerEnv(t)
+	ctx := context.Background()
+	const keeps = runnerwire.DiskReserve
+	want := diskWant{expected: diskNeed(10 * gib), least: diskNeed(gib / 10)}
+	for _, free := range []int64{2*gib - 1, 2 * gib, 3 * gib, 6 * gib, 7 * gib, 11 * gib, 11*gib + gib/2, 12*gib - 1, 12 * gib, 13 * gib, 30 * gib} {
+		e.exec(`UPDATE restore_runners SET free_disk_bytes = $2 WHERE id = $1`, e.runner, free)
+		r, err := pickRunner(ctx, e.w.DB, e.w.Runners, want, 1, nil)
+		if free < want.least+keeps {
+			if !errors.Is(err, ErrNoRunner) {
+				t.Errorf("%d bytes free: %v %v", free, r, err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("%d bytes free: %v", free, err)
+		}
+		l, err := e.w.limits(ctx, &testRun{runnerID: e.runner, expected: 10 * gib, least: gib / 10, disk: r.quota(r.Need, 1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := l.GetDiskBytes()
+		if got+keeps > free || got < want.least || free >= want.expected+keeps && got < want.expected {
+			t.Errorf("%d bytes free: placed for %d, given %d", free, r.Need, got)
+		}
 	}
 }
 

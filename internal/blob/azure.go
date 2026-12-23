@@ -372,13 +372,17 @@ func (a *Azure) Open(ctx context.Context, path string) (Object, error) {
 		}
 		return o
 	}
-	return &rangeObject{ctx: ctx, size: *props.ContentLength, scrub: scrubAzure,
-		fetch: func(ctx context.Context, off, n int64) (io.ReadCloser, error) {
+	return &rangeObject{ctx: ctx, size: *props.ContentLength, scrub: scrubAzure, name: path, pinned: props.ETag != nil,
+		fetch: func(ctx context.Context, off, n int64) (io.ReadCloser, string, error) {
 			resp, err := bc.DownloadStream(ctx, opts(off, n))
 			if err != nil {
-				return nil, err
+				return nil, "", err
 			}
-			return resp.Body, nil
+			var got string
+			if resp.ContentRange != nil {
+				got = *resp.ContentRange
+			}
+			return resp.Body, got, nil
 		}}, nil
 }
 

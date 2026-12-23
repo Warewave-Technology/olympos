@@ -463,26 +463,28 @@ func (s *S3) Open(ctx context.Context, path string) (Object, error) {
 		}
 		return nil, errors.New(DescribeS3(err))
 	}
-	return &rangeObject{ctx: ctx, size: st.Size, scrub: scrubS3,
-		answered: func(err error) bool { return minio.ToErrorResponse(err).StatusCode != 0 },
-		fetch: func(ctx context.Context, off, n int64) (io.ReadCloser, error) {
+	return &rangeObject{ctx: ctx, size: st.Size, scrub: scrubS3, name: path, pinned: st.ETag != "",
+		fetch: func(ctx context.Context, off, n int64) (io.ReadCloser, string, error) {
 			opts := minio.GetObjectOptions{}
 			if err := opts.SetRange(off, off+n-1); err != nil {
-				return nil, err
+				return nil, "", err
 			}
 			if st.ETag != "" {
 				// A replaced object fails with 412 instead of mixing bytes of
 				// two versions.
 				if err := opts.SetMatchETag(st.ETag); err != nil {
-					return nil, err
+					return nil, "", err
 				}
 			}
-			return s.c.GetObject(ctx, s.bucket, path, opts)
+			// Core's GetObject sends the request now; the client's own waits
+			// for the first Read, where a request without an answer looks like
+			// a body that broke off.
+			body, _, h, err := minio.Core{Client: s.c}.GetObject(ctx, s.bucket, path, opts)
+			return body, h.Get("Content-Range"), err
 		}}, nil
 }
 
-// scrubS3 maps minio errors of a range read (the first Read of the lazy
-// object reports request errors) to readable ones.
+// scrubS3 maps minio errors of a range read to readable ones.
 func scrubS3(err error) error {
 	if minio.ToErrorResponse(err).StatusCode == http.StatusPreconditionFailed {
 		return &scrubbedError{msg: ErrObjectChanged.Error(), err: errors.Join(ErrObjectChanged, err)}

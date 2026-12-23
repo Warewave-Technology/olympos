@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -104,13 +105,16 @@ func (e *scrubbedError) Error() string { return e.msg }
 func (e *scrubbedError) Unwrap() error { return e.err }
 
 // rangeFetch returns a stream of exactly n bytes of the blob starting at off
-// (n > 0, off+n <= size).
-type rangeFetch func(ctx context.Context, off, n int64) (io.ReadCloser, error)
+// (n > 0, off+n <= size), and the answer's Content-Range. It sends the
+// request: an error is the storage's answer, or that there was none after
+// the storage client's own tries.
+type rangeFetch func(ctx context.Context, off, n int64) (body io.ReadCloser, contentRange string, err error)
 
 const (
-	// readTries is how often one ReadAt asks the storage for its bytes. The
-	// storage clients retry a request until its answer begins, and not a body
-	// that breaks off; a restore of a large backup reads many thousands.
+	// readTries is how many answers one ReadAt reads. The storage clients try
+	// a request again until its answer begins (that is theirs, and not done
+	// here), and not a body that breaks off; a restore of a large backup reads
+	// many thousands.
 	readTries = 3
 	// readRetryWait is the wait before the third try; the second is at once,
 	// as ClickHouse gives up a read after half a second without a byte.
@@ -119,8 +123,7 @@ const (
 
 // rangeObject is an Object over a ranged-GET function: one request per
 // ReadAt, never more than len(p) bytes, nothing buffered. When a body breaks
-// off, the read goes on with a request for the rest, of the same version of
-// the object (the fetch pins it).
+// off, the read of a pinned object goes on with a request for the rest.
 type rangeObject struct {
 	ctx   context.Context
 	size  int64
@@ -128,10 +131,11 @@ type rangeObject struct {
 	// scrub turns a storage or transport error (from the request or from
 	// reading the body) into one that is safe to show.
 	scrub func(error) error
-	// answered reports that an error of reading the body is the storage's
-	// answer to the request (S3's client asks at the first Read), which
-	// asking again does not change; nil: none is.
-	answered func(error) bool
+	// name is the object's path, for the log.
+	name string
+	// pinned reports that fetch asks for one version of the object (its
+	// ETag). Without it the rest could be another version's.
+	pinned bool
 }
 
 func (o *rangeObject) Size() int64  { return o.size }
@@ -161,14 +165,17 @@ func (o *rangeObject) ReadAt(p []byte, off int64) (int, error) {
 		if err == nil {
 			break
 		}
-		if !again || try == readTries {
+		again = again && o.pinned && try < readTries
+		if again {
+			o.wait(time.Duration(try-1) * readRetryWait)
+		}
+		if gone := o.ctx.Err(); gone != nil {
+			return n, gone // the reader went away: that, not the storage, ended the read
+		}
+		if !again {
 			return n, err
 		}
-		if !o.wait(time.Duration(try-1) * readRetryWait) {
-			// The reader went away: that, not the storage, ended the read.
-			return n, o.ctx.Err()
-		}
-		slog.Default().Info("storage: an answer broke off; asking for the rest", "try", try, "read_bytes", n, "of_bytes", want, "err", err)
+		slog.Default().Info("storage: an answer broke off; asking for the rest", "object", o.name, "try", try, "read_bytes", n, "of_bytes", want, "err", err)
 	}
 	if int(want) < len(p) {
 		return n, io.EOF
@@ -179,11 +186,16 @@ func (o *rangeObject) ReadAt(p []byte, off int64) (int, error) {
 // read fills p from off with one request. again reports that the body broke
 // off, so that another request may give the rest.
 func (o *rangeObject) read(p []byte, off int64) (n int, again bool, err error) {
-	rc, err := o.fetch(o.ctx, off, int64(len(p)))
+	rc, got, err := o.fetch(o.ctx, off, int64(len(p)))
 	if err != nil {
 		return 0, false, o.scrub(err)
 	}
 	defer rc.Close()
+	// A storage, or a proxy before it, that ignores Range sends the object
+	// from its start.
+	if (off > 0 || got != "") && !strings.HasPrefix(got, fmt.Sprintf("bytes %d-", off)) {
+		return 0, false, errors.New("the storage did not answer with the part of the object that was asked for")
+	}
 	n, err = io.ReadFull(rc, p)
 	switch {
 	case err == nil:
@@ -191,22 +203,17 @@ func (o *rangeObject) read(p []byte, off int64) (n int, again bool, err error) {
 	case errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF):
 		return n, true, io.ErrUnexpectedEOF // the service sent fewer bytes than the range
 	default:
-		return n, o.answered == nil || !o.answered(err), o.scrub(err)
+		return n, true, o.scrub(err)
 	}
 }
 
-// wait waits for d; false when the object's context ended.
-func (o *rangeObject) wait(d time.Duration) bool {
-	if d <= 0 {
-		return o.ctx.Err() == nil
-	}
+// wait waits for d, or until the object's context ends.
+func (o *rangeObject) wait(d time.Duration) {
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {
 	case <-o.ctx.Done():
-		return false
 	case <-t.C:
-		return o.ctx.Err() == nil
 	}
 }
 

@@ -387,7 +387,8 @@ Found in v0.11.1 with a restore of a large backup; measured on 24.8 and 25.8.
   session keeps to the first: the restore fails, and a new one starts afresh.
 - **A destination that cuts its answer.** The storage clients retry a request until its answer begins, not a body
   that breaks off. A read of the destination now goes on with a request for the rest, of the same version of the object
-  (its ETag), up to three requests in all. Every restore from Azure and S3 has it, not only a native one.
+  (its ETag), until three answers broke off. Without an ETag it does not, because the rest could be of another version.
+  Every restore from Azure and S3 has it, not only a native one.
 - **What it does not cover.** A destination that fails after these retries stops the run, as before, and a server
   restart ends the session.
 

@@ -463,6 +463,11 @@ func sourceSizes(ctx context.Context, c *pgx.Conn, dbs []string) map[string]int6
 			return nil
 		})
 	}
+	for _, db := range dbs {
+		if _, ok := sizes[db]; !ok && err == nil {
+			err = errors.New("the server gave no size for one of the databases")
+		}
+	}
 	if err != nil {
 		slog.Default().Warn("postgresql: cannot read the size of the databases; the run does not record it", "err", err)
 		return nil
