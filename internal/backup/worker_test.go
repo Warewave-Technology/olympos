@@ -220,6 +220,46 @@ func TestRunRecordsSourceSizes(t *testing.T) {
 	}
 }
 
+// A database's name that jsonb does not take (ClickHouse allows a NUL) does
+// not fail the run, whose copy is stored by then: the sizes are unknown. A
+// name that is not UTF-8 would be stored as another one.
+func TestRunWithNameThatCannotBeStored(t *testing.T) {
+	db := testutil.DB(t)
+	f := seed(t, db, "prod-aks", nil, "online")
+	blobs := newBlobs("olympos/")
+	w := newWorker(t, db, newDialer(f.ClusterID), blobs)
+	job := addJob(t, db, f, jobOpts{enabled: true, options: `{"source_sizes":{"shop":2588400663},"nul_database":true}`})
+	run := queue(t, db, job, "manual", nil)
+	claimAndRun(t, w, run)
+	if r := loadRun(t, db, run); r.Status != "succeeded" || r.BlobPath == "" {
+		t.Fatalf("run: %+v", r)
+	}
+	if got := sourceSizes(t, db, run); got != nil {
+		t.Fatalf("recorded: %v", got)
+	}
+	var copies int
+	if err := db.QueryRow(context.Background(), `SELECT count(*) FROM backup_run_copies WHERE run_id = $1 AND status = 'succeeded'`, run).Scan(&copies); err != nil || copies != 1 {
+		t.Fatalf("%d copies recorded, %v", copies, err)
+	}
+	manifests := 0
+	for p, b := range blobs.blobs {
+		if !strings.HasSuffix(p, ".manifest.json") {
+			continue
+		}
+		manifests++
+		var m backup.Manifest
+		if err := json.Unmarshal(b, &m); err != nil {
+			t.Fatal(err)
+		}
+		if v, ok := m.Details[backup.SourceSizesDetail]; ok {
+			t.Fatalf("the manifest names sizes that the run does not: %v", v)
+		}
+	}
+	if manifests != 1 {
+		t.Fatalf("%d manifests", manifests)
+	}
+}
+
 func keysOf(m map[string][]byte) []string {
 	var out []string
 	for k := range m {

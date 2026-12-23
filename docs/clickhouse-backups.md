@@ -135,6 +135,10 @@ incrementals of earlier weeks name the old one.
   files is: 250,000 files take at least about 28 minutes. A client that stays over 200 a second for 30 seconds
   in a row is stopped (`rate`); a shorter burst is told to slow down and the run goes on. A restore has the
   same limits the other way round: 150 reads and 40 write and list requests a second.
+- **Memory of a restore.** While a native backup is restored, the server keeps a digest of each 512 KiB of the files
+  over that size that ClickHouse read: 64 MiB for 1 TiB of very large files, up to about 300 MiB for 1 TiB of files just over 512 KiB.
+  It gives the memory back when the restore ends. Nothing but the size of the backup limits it: before you restore
+  several TiB, raise the server's memory limit (`resources`, 1 GiB by default).
 - **Duration.** A run's credential lasts `ingest.maxRunDuration` (6 hours by default); a run still going then
   is ended.
 - **Runs at once.** At most `ingest.maxRuns` (4) native backups and restores hold an ingest session at the same
@@ -149,7 +153,7 @@ The run's error names the cause; the most common ones:
 |---|---|
 | `native backups need ClickHouse 24.8 or later, and this target runs …` | Use the logical method, or upgrade the target. |
 | `native backups of sharded targets are not supported: …` | Use the logical method. The error names the `Distributed` tables or the cluster. |
-| `clickhouse: size of the databases: …` | Grant `SELECT` on `system.parts` ([above](#what-a-native-backup-needs)), or set `ingest.maxRunBytes`, which skips this query. |
+| `clickhouse: size of the databases: …` | Grant `SELECT` on `system.parts` ([above](#what-a-native-backup-needs)), or set `ingest.maxRunBytes`: the run then goes on without the size. |
 | `native byte limit: the run wrote more than …` | Set `ingest.maxRunBytes` above the largest backup you expect ([configuration](configuration.md#ingest)). |
 | `no request from the target reached the ingest endpoint … within 5 minutes`, or a TLS or connection error from ClickHouse in `BACKUP` | ClickHouse cannot reach the endpoint or does not trust its certificate: check the egress and `openSSL.client` ([install](install.md#5-native-clickhouse-backups-optional)). The run is ended with `KILL QUERY` when no request comes within 5 minutes of the `BACKUP` statement; a restore fails the same way. |
 | `Objects of this run are served whole only` (a restore, or an incremental; v0.11.1 and earlier) | A read of a large file broke off, often because the destination was slow for half a second, and Olympos refused to go on with it. The backup is not at fault: upgrade the server, then restore again. |

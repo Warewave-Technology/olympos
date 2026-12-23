@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -451,6 +452,9 @@ func sourceSizes(ctx context.Context, c *pgx.Conn, dbs []string) map[string]int6
 		var name string
 		var n, total int64
 		_, err = pgx.ForEachRow(rows, []any{&name, &n}, func() error {
+			if !slices.Contains(dbs, name) {
+				return errors.New("the server names a database that was not asked for")
+			}
 			if n < 0 || n > backup.MaxSourceBytes-total {
 				return fmt.Errorf("%d bytes is not the size of a database", n)
 			}

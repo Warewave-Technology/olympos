@@ -376,8 +376,9 @@ Found in v0.11.1 with a restore of a large backup; measured on 24.8 and 25.8.
   last block is sent only when all of the blocks together have the signed SHA-256. So every read of an object in a
   session gives one version of it, and only the signed one is given to its end. An object of one block is checked
   before any of it is sent.
-- **What it costs.** 64 bytes of server memory per MiB of the objects over 512 KiB, until the session ends: 64 MiB
-  for 1 TiB, with no limit but the size of the backup. A block is one request to the destination, where it was one
+- **What it costs.** Server memory until the session ends: 64 bytes per MiB of the objects over 512 KiB, and about 230
+  bytes for each of them. That is 64 MiB for 1 TiB of very large objects, 121 MiB with objects of 4 MiB and 291 MiB with
+  objects of 600 KiB (measured), with no limit but the size of the backup. A block is one request to the destination, where it was one
   per 32 KiB. Each open read holds one block, so a session reads at most 128 objects at once; one more is answered
   `503 SlowDown`, and ClickHouse sends it again (tested with a limit of 1).
 - **A slow destination.** Nothing of a block is sent before all of it is there, so a stream slower than about

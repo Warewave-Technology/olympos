@@ -46,7 +46,8 @@ and restore code and `docs/security-model.md` are on the security-model list).
 - A job's restore tests use the size of its databases from its next backup on.
 - Only the server needs the upgrade: agents, restore runners and probes of v0.11.1 work with it as before.
 - While it restores a native ClickHouse backup, the server uses more memory: up to 64 MiB for what ClickHouse reads at once,
-  and about 64 MiB per TiB of the backup.
+  and 64 to 300 MiB per TiB of the backup, the more the smaller its files. Before you restore several TiB, raise the
+  server's memory limit ([limits](docs/clickhouse-backups.md#limits)).
 
 ## [0.11.1] - 2026-12-23
 

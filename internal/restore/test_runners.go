@@ -511,7 +511,9 @@ type runnerRow struct {
 	ID   uuid.UUID
 	Name string
 	// What the runner last reported (hello and capacity): hints only. The
-	// free disk is an upper bound on its room, never a reason to prefer it.
+	// free disk is an upper bound on its room. It is a reason to prefer the
+	// runner only when none has room for what the test is expected to need
+	// (the roomiest gets it).
 	CPUs          int32
 	MemoryBytes   int64
 	FreeDiskBytes int64
