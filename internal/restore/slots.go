@@ -75,6 +75,10 @@ func (s *Slots) TryAcquireTest() (release func(), ok bool) {
 	return s.release(), true
 }
 
+// MaxTests is how many tests can hold a slot at once: all slots but the
+// one a test leaves free, and at least 1.
+func (s *Slots) MaxTests() int { return max(s.cap-1, 1) }
+
 // Free is the number of free slots.
 func (s *Slots) Free() int {
 	s.mu.Lock()

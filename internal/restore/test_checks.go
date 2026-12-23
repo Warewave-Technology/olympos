@@ -321,7 +321,7 @@ func diskFullHint(msg string, diskBytes int64) string {
 // quota it had and what set it.
 func diskFullSentence(diskBytes int64) string {
 	return fmt.Sprintf("The test server ran out of disk: it had %s, what the runner could give this test (its free disk, "+
-		"within cap_disk_bytes, shared by restoreTests.perRunner tests). Give the runner a larger Docker data disk.", backup.HumanBytes(diskBytes))
+		"within cap_disk_bytes). Give the runner a larger Docker data disk.", backup.HumanBytes(diskBytes))
 }
 
 // notTestableHint is what to do to test what a test server could not.

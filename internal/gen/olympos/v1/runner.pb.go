@@ -425,9 +425,13 @@ func (x *ServerFailed) GetCode() string {
 // ServerRemoved answers StopServer or a reconcile. An empty error_code means
 // the server is removed.
 type ServerRemoved struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	RunId         string                 `protobuf:"bytes,1,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
-	ErrorCode     string                 `protobuf:"bytes,2,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	RunId     string                 `protobuf:"bytes,1,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
+	ErrorCode string                 `protobuf:"bytes,2,opt,name=error_code,json=errorCode,proto3" json:"error_code,omitempty"`
+	// The free disk after the removal, as in RunnerCapacity: the next test may
+	// start before the next report. 0 when it is not known (or the runner is
+	// older than v0.11.1).
+	FreeDiskBytes int64 `protobuf:"varint,3,opt,name=free_disk_bytes,json=freeDiskBytes,proto3" json:"free_disk_bytes,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -474,6 +478,13 @@ func (x *ServerRemoved) GetErrorCode() string {
 		return x.ErrorCode
 	}
 	return ""
+}
+
+func (x *ServerRemoved) GetFreeDiskBytes() int64 {
+	if x != nil {
+		return x.FreeDiskBytes
+	}
+	return 0
 }
 
 type RunnerMessage struct {
@@ -1127,11 +1138,12 @@ const file_olympos_v1_runner_proto_rawDesc = "" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\"9\n" +
 	"\fServerFailed\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12\x12\n" +
-	"\x04code\x18\x02 \x01(\tR\x04code\"E\n" +
+	"\x04code\x18\x02 \x01(\tR\x04code\"m\n" +
 	"\rServerRemoved\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12\x1d\n" +
 	"\n" +
-	"error_code\x18\x02 \x01(\tR\terrorCode\"\xd3\x03\n" +
+	"error_code\x18\x02 \x01(\tR\terrorCode\x12&\n" +
+	"\x0ffree_disk_bytes\x18\x03 \x01(\x03R\rfreeDiskBytes\"\xd3\x03\n" +
 	"\rRunnerMessage\x12/\n" +
 	"\x05hello\x18\x01 \x01(\v2\x17.olympos.v1.RunnerHelloH\x00R\x05hello\x128\n" +
 	"\bcapacity\x18\x02 \x01(\v2\x1a.olympos.v1.RunnerCapacityH\x00R\bcapacity\x12/\n" +

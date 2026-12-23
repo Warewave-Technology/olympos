@@ -321,6 +321,20 @@ func (t *testHooks) removed(ctx context.Context, runnerID uuid.UUID, m *pb.Serve
 			"run_id", runnerwire.Clip(raw), "error_code", code)
 		return false
 	}
+	if free := runnerwire.ClampBytes(m.GetFreeDiskBytes()); code == "" && free > 0 {
+		// The free disk after the removal, before the cleanup is recorded:
+		// until then the run keeps the runner from the next test, whose quota
+		// must not come from a report made while the removed volume was full
+		// (v0.11.1-rc.1 lab test). Once per run, as the capacity reports are
+		// throttled. A statement of its own, which holds the runner's row
+		// alone: in the transaction below it could deadlock with the finish of
+		// the test, which locks the run's row first.
+		if _, err := t.db.Exec(ctx, `UPDATE restore_runners SET free_disk_bytes = $2 WHERE id = $1 AND status <> 'revoked'
+			AND EXISTS (SELECT 1 FROM restore_test_runs WHERE id = $3 AND runner_id = $1 AND cleanup_state IN ('none', 'pending'))`,
+			runnerID, free, id); err != nil {
+			t.log.Error("record the free disk after a removal", "err", err, "runner_id", runnerID, "run_id", id)
+		}
+	}
 	var owned bool
 	var prev string
 	err := store.Tx(ctx, t.db, func(tx pgx.Tx) error {

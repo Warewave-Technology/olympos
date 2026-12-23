@@ -602,8 +602,8 @@ version line (`line`), the default first; the wizard's image choice reads it.
    major and its `pg_dump`'s), with no network. The server gets the
    disk the runner can give, not the estimate: its free disk less a reserve (a tenth of it, at least 5 GiB), within
    `cap_disk_bytes`, and never less than the test needs; half the runner's memory, at most 8 GiB and within
-   `cap_memory_bytes`; half its CPUs. With `restoreTests.perRunner` above 1, the tests of a runner share that disk
-   and that half. It must be ready within 5 minutes.
+   `cap_memory_bytes`; half its CPUs. Nothing is divided for a second test: the server runs one
+   test at a time (step 2), whatever `restoreTests.perRunner` says. It must be ready within 5 minutes.
 4. **Olympos restores the copy into it** with the code a restore request uses. A logical copy is verified first
    (its SHA-256 and its manifest). A native ClickHouse test restores **as in the backup**, as a disaster recovery
    would ([two forms](#a-native-backup)): `Replicated` databases and tables come back `Replicated`, on the test
@@ -629,8 +629,7 @@ found when it stopped, and the restore's own error is then in `result.notes`:
 
 - its volume at its disk quota: *The test server ran out of disk: …* ([Results](#results));
 - the kernel killed it for memory: *The test server ran out of memory: it had 2.0 GiB, half the runner's memory
-  divided by restoreTests.perRunner (at most 8 GiB, within cap_memory_bytes).* Give the runner more memory, or
-  lower `restoreTests.perRunner`;
+  (at most 8 GiB, within cap_memory_bytes).* Give the runner more memory, or raise its `cap_memory_bytes`;
 - else *the test server stopped: its container exited (container_exited)*, or what else the runner said.
 
 A server that stops while it starts fails the test with the same two sentences for disk and memory; any other code
@@ -732,7 +731,7 @@ event.
 **A test whose server ran out of disk fails** with an error whose first line says so, for example:
 
 > The test server ran out of disk: it had 90.0 GiB, what the runner could give this test (its free disk, within
-> cap_disk_bytes, shared by restoreTests.perRunner tests). Give the runner a larger Docker data disk.
+> cap_disk_bytes). Give the runner a larger Docker data disk.
 
 When the server stopped for lack of disk (PostgreSQL usually does: it stops when it cannot write its WAL), the
 runner finds the run's volume at its quota, and the sentence is the whole error; the restore's own error, often
@@ -741,7 +740,8 @@ restore's own error follows on the next line (PostgreSQL's *No space left on dev
 ClickHouse's *Code: 243*, `NOT_ENOUGH_SPACE`; the volume's *Disk quota exceeded*). The size is the disk the
 server got ([What a test does](#what-a-test-does), step 3). It means that the restored data does not fit there, not
 that the backup is damaged: a dump of data that compresses very well, such as repeated text, restores to many times
-its size, and PostgreSQL's WAL needs up to about 1 GB more while it restores. Give the runner a larger disk for
+its size, and while PostgreSQL restores, its WAL and the temporary files of index builds need more: 1.3 to 1.6 GB
+more for a 2.6 GB database in our lab. Give the runner a larger disk for
 Docker's data root (`/var/lib/docker`), raise its `cap_disk_bytes` when it has one, or, to test part of the backup,
 limit `databases` to those that fit. Up to v0.11.0 the server got only the estimate + 10%, and the error said *the
 backup's size × 4 plus 10%*: such a test can pass now on the same runner. When the error names a full disk, Olympos does not add the *as_superuser* hint to it: a full disk

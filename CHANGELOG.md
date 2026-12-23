@@ -10,21 +10,28 @@ All notable changes to this project are documented here. The format follows
 
 Fixes for backups and restore tests. A restore test gets the disk its runner can give, so a sound backup no longer fails
 its test with a full disk while the runner has room; a runner reports the free disk of Docker's data root; and what a
-native ClickHouse backup sends is counted in *On the wire* and in the estimated monthly transfer. Release candidate:
-v0.11.1-rc.1 (`internal/runner/`, `internal/ingest/` and `internal/backup/native.go` are on the security-model list).
+native ClickHouse backup sends is counted in *On the wire* and in the estimated monthly transfer. Release candidates:
+v0.11.1-rc.1 and rc.2, which fixes what the lab test of rc.1 found (`internal/runner/`, `internal/ingest/` and
+`internal/backup/native.go` are on the security-model list).
 
 ### Fixed
 - Backups: *On the wire* and the estimated monthly transfer of a native ClickHouse backup count what ClickHouse sends to
-  the ingest endpoint. They had only the agent tunnel's bytes, about 100 KB for a backup of any size, so the estimated
+  the ingest endpoint. They had only the agent tunnel's bytes, often some 10 KB for a backup of any size, so the estimated
   cost was near zero. Runs already recorded are not changed: they are shown with the size of what they stored added. The
   estimate averages the last week's runs (at least 5), so that the weekly full of an incremental job is in it, and
   *Backups › Runs* says what *Size* and *On the wire* are.
 - A restore test no longer fails with a full disk while its runner has room. Its server got only the backup's size
   × 4 (× 3 and × 1.5 for ClickHouse) plus 10%, at least 1 GiB, whatever the runner had free, and a backup that
   compresses well restores to far more. The server now gets the disk the runner can give: its free disk less a
-  reserve (a tenth, at least 5 GiB), within `cap_disk_bytes`, shared by the tests `restoreTests.perRunner` allows.
+  reserve (a tenth, at least 5 GiB), within `cap_disk_bytes`.
   The estimate only decides where a test fits. The error of a server that still runs out of disk says what the
   runner could give. The upgrade adds a column (migration 00067); runners need no upgrade for this.
+- A restore test that starts right after another gets the disk that the first one's removal gave back. A runner reports
+  its free disk once a minute, and a report made while the first test's data was still there left the next test too
+  little. The runner now says its free disk with the removal. Upgrade the server and the runner's package for this.
+- `restoreTests.perRunner` above 1 no longer makes a test's server smaller. A server runs one restore test at a time, so
+  the disk, memory and CPUs were divided for a second test that could not start.
+- The memory and disk sizes that a restore runner reports are held to sane bounds.
 - A restore runner reports the free disk of Docker's data root, where the tests' data is. It reported the lesser of
   that and the free disk of its own data directory, usually the root filesystem, which holds only small files: a small
   root disk kept large tests off a runner with a large Docker disk. Upgrade the runner's package for this. A start
@@ -32,8 +39,8 @@ v0.11.1-rc.1 (`internal/runner/`, `internal/ingest/` and `internal/backup/native
 
 ### Upgrade notes
 - Migration 00067 adds a column to the restore test runs. It runs when the server starts.
-- Upgrade the server for the restore tests' disk, and the runner's package (`olympos-runner`) for the free disk it reports.
-  Either can go first.
+- Upgrade the server and the runner's package (`olympos-runner`): the server decides a restore test's disk, from the free
+  disk that the runner reports. Either can go first; the fixes are complete once both are upgraded.
 - The estimated monthly transfer and cost of native ClickHouse jobs go up. The backups do not send more: what they sent
   was not counted.
 

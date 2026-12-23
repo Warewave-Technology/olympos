@@ -29,6 +29,13 @@ const (
 	readyEvery    = 500 * time.Millisecond
 	removeTimeout = 2 * time.Minute
 	dockerTimeout = 10 * time.Second
+	// The free disk after a removal is final when settleQuiet readings in a
+	// row, settleEvery apart, grew it by no more than settleGrowth in all,
+	// or after settleTimeout.
+	settleEvery   = 250 * time.Millisecond
+	settleTimeout = 10 * time.Second
+	settleQuiet   = 4
+	settleGrowth  = 16 << 20
 	// diskReserve is the free space a run leaves on top of its disk bound.
 	diskReserve = 1 << 30
 	// dataDirReserve is the free space a start needs in the data dir, for
@@ -132,16 +139,17 @@ type Runs struct {
 	sweepMu     sync.Mutex
 
 	// Test seams.
-	pullTimeout, readyTimeout time.Duration
-	pollEvery, readyEvery     time.Duration
-	freeDisk                  func(path string) (int64, error)
-	grant                     func(ctx context.Context, path string, uids []int, perm string) error
-	probe                     func(ctx context.Context, engine, sock string) error
-	quotaTest                 func(ctx context.Context) (bool, error)                       // nil: quotaSelfTest
-	volumeFull                func(ctx context.Context, runID, volume string) (bool, error) // nil: volumeAtQuotaCheck
-	quotaRetry                time.Duration
-	relayBinary               string
-	newVolume                 func(runID string) (string, error)
+	pullTimeout, readyTimeout  time.Duration
+	pollEvery, readyEvery      time.Duration
+	settleEvery, settleTimeout time.Duration
+	freeDisk                   func(path string) (int64, error)
+	grant                      func(ctx context.Context, path string, uids []int, perm string) error
+	probe                      func(ctx context.Context, engine, sock string) error
+	quotaTest                  func(ctx context.Context) (bool, error)                       // nil: quotaSelfTest
+	volumeFull                 func(ctx context.Context, runID, volume string) (bool, error) // nil: volumeAtQuotaCheck
+	quotaRetry                 time.Duration
+	relayBinary                string
+	newVolume                  func(runID string) (string, error)
 }
 
 // NewRuns returns the runs of the runner runnerID on the Docker daemon d.
@@ -155,6 +163,7 @@ func NewRuns(cfg Config, d dockerAPI, runnerID string, log *slog.Logger) *Runs {
 		cfg: cfg, docker: d, runnerID: runnerID, log: log, ctx: ctx, cancel: cancel,
 		runs: map[string]*run{}, capacityDue: make(chan struct{}, 1),
 		pullTimeout: pullTimeout, readyTimeout: readyTimeout, pollEvery: pollEvery, readyEvery: readyEvery,
+		settleEvery: settleEvery, settleTimeout: settleTimeout,
 		freeDisk: statfsFree, grant: setfacl, probe: probeEngine, quotaRetry: quotaRetryEvery,
 		newVolume: docker.NewVolumeName,
 	}
@@ -285,10 +294,16 @@ func failed(runID, code string) *pb.RunnerMessage {
 	return &pb.RunnerMessage{Msg: &pb.RunnerMessage_Failed{Failed: &pb.ServerFailed{RunId: runID, Code: code}}}
 }
 
-func removed(runID string, err error) *pb.RunnerMessage {
+// removed is the answer to a removal that ended with err. Once the run is
+// gone it says the free disk: the server may place the next test before the
+// next capacity report, and must not use one made while the volume was
+// there.
+func (r *Runs) removed(runID string, err error) *pb.RunnerMessage {
 	m := &pb.ServerRemoved{RunId: runID}
 	if err != nil {
 		m.ErrorCode = "remove_failed"
+	} else {
+		m.FreeDiskBytes = r.freeSettled()
 	}
 	return &pb.RunnerMessage{Msg: &pb.RunnerMessage_Removed{Removed: m}}
 }
@@ -552,8 +567,11 @@ func (r *Runs) finish(rn *run, code string, send func(*pb.RunnerMessage) error) 
 	if !stopping {
 		r.emit(send, failed(rn.id, code))
 	}
-	for _, s := range sends {
-		r.emit(s, removed(rn.id, err))
+	if len(sends) > 0 {
+		m := r.removed(rn.id, err)
+		for _, s := range sends {
+			r.emit(s, m)
+		}
 	}
 }
 
@@ -612,7 +630,8 @@ func (r *Runs) stopLocked(rn *run, send func(*pb.RunnerMessage) error) {
 
 func (r *Runs) stopServer(runID string, send func(*pb.RunnerMessage) error) {
 	if !validRunID(runID) {
-		r.emit(send, removed(runID, nil))
+		// Nothing to remove, on the stream's own goroutine: no free disk.
+		r.emit(send, &pb.RunnerMessage{Msg: &pb.RunnerMessage_Removed{Removed: &pb.ServerRemoved{RunId: runID}}})
 		return
 	}
 	r.mu.Lock()
@@ -623,7 +642,7 @@ func (r *Runs) stopServer(runID string, send func(*pb.RunnerMessage) error) {
 	}
 	r.mu.Unlock()
 	// Not ours in memory: remove whatever is left of it.
-	r.wg.Go(func() { r.emit(send, removed(runID, r.removeRun(runID, nil, madeRelay, ""))) })
+	r.wg.Go(func() { r.emit(send, r.removed(runID, r.removeRun(runID, nil, madeRelay, ""))) })
 }
 
 // reconcile applies a ReconcileList: a run the server no longer has goes,
@@ -697,7 +716,17 @@ func (r *Runs) sweep(gen uint64, keep map[string]bool, send func(*pb.RunnerMessa
 	for id := range found {
 		ids = append(ids, id)
 	}
-	slices.Sort(ids)
+	// The listed runs first: their tunnels wait for it, and a removal takes
+	// a while.
+	slices.SortFunc(ids, func(a, b string) int {
+		if ka, kb := keep[a] && found[a], keep[b] && found[b]; ka != kb {
+			if ka {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a, b)
+	})
 	for _, id := range ids {
 		r.mu.Lock()
 		_, known := r.runs[id]
@@ -720,7 +749,7 @@ func (r *Runs) sweep(gen uint64, keep map[string]bool, send func(*pb.RunnerMessa
 			r.emit(send, failed(id, "container_exited"))
 		} else {
 			r.log.Info("removed a leftover run", "run_id", id)
-			r.emit(send, removed(id, err))
+			r.emit(send, r.removed(id, err))
 		}
 	}
 }

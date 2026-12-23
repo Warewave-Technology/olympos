@@ -26,8 +26,8 @@ add a runner: **a runner holds production data, and Docker access on it is root.
 - Each test server gets **half the VM's memory** (at most 8 GiB, and within the runner's `cap_memory_bytes`),
   **half its CPUs**, and the disk the runner can give: its free disk less a reserve (a tenth, at least 5 GiB),
   within `cap_disk_bytes`. A test starts only where its estimate + 10%, at least 1 GiB, fits. The estimate is the backup copy's size × 4 for PostgreSQL, × 3 for a logical ClickHouse
-  backup and × 1.5 for a native one. By default one test runs on a runner at a time (`restoreTests.perRunner` on
-  the server); with more, they share that half of the memory and the CPUs.
+  backup and × 1.5 for a native one. One test runs on a runner at a time, because the
+  Olympos server runs one restore test at a time.
 - The runner receives, per run, the database's **admin password**, sealed to a key that exists only in the
   runner's memory for that stream. For a native ClickHouse restore it also receives the CA of the ingest endpoint
   and the container gets a short-lived ingest credential. It never receives a storage credential.
@@ -38,11 +38,11 @@ Because of this, give the runner **a VM of its own that runs nothing else**, wit
 
 | | |
 |---|---|
-| **VM** | Linux, amd64 or arm64, with systemd. Ubuntu 24.04 or Debian 12 (`.deb`), Rocky or Alma 9 (`.rpm`). The runner refuses a server that asks for more than 75% of the VM's memory or CPUs (`limits.share`); Olympos asks for half of each, shared by the tests the runner may run at once (`restoreTests.perRunner`). Size the VM so that half its memory holds your largest database comfortably. |
+| **VM** | Linux, amd64 or arm64, with systemd. Ubuntu 24.04 or Debian 12 (`.deb`), Rocky or Alma 9 (`.rpm`). The runner refuses a server that asks for more than 75% of the VM's memory or CPUs (`limits.share`); Olympos asks for at most half of each. Size the VM so that half its memory holds your largest database comfortably. |
 | **Docker Engine** | Installed from your distribution or Docker's repository, with **user namespace remapping**: `"userns-remap": "default"` in `/etc/docker/daemon.json` ([how](#user-namespace-remapping)). Without it the runner refuses to start a server (`docker_not_isolated`): a container's root would be the VM's root. |
 | **XFS data root** | **Docker's data root (`/var/lib/docker`) on an XFS filesystem mounted with `pquota`.** The disk bound of a run is XFS project quotas that Docker applies: to the run's volume (the run's disk limit) and to the database container's writable layer (`limits.rootfsBytes`, 2 GiB by default). The containers' logs are bounded too (Docker's `local` driver, 3 files of 10 MB). Any other filesystem gives no bound, and the runner refuses to start a server (`docker_no_quota`). [Set it up once](#the-docker-data-root-on-xfs-with-pquota) before you start the runner. |
 | **`overlay2` storage driver** | Docker must use the `overlay2` graph driver on that XFS data root. The containerd image store (the `containerd-snapshotter` feature, on by default in some new installs) does not support `StorageOpt size`, so every database start fails there; turn it off with `"features": {"containerd-snapshotter": false}` in `/etc/docker/daemon.json` before Docker has data. Check it with `docker info --format '{{.Driver}}'`: it must print `overlay2` ([see below](#check-the-data-root)). |
-| **Data disk** | A disk of its own for the data root, **encrypted at rest** (Azure disk encryption, LUKS or what your platform offers), with room for your largest database as it is on its server, not as its backup: at least the test's estimate + 10% ([§1](#1-what-a-runner-is-and-what-it-holds)), plus the images and the reserve of a tenth, at least 5 GiB, that a test does not get. A start fails with `no_space` when the free space is less than the run's disk limit plus 1 GiB. |
+| **Data disk** | A disk of its own for the data root, **encrypted at rest** (Azure disk encryption, LUKS or what your platform offers), with room for your largest database as it is on its server, not as its backup, plus about 2 GB for what PostgreSQL writes while it restores (WAL, index builds): at least the test's estimate + 10% ([§1](#1-what-a-runner-is-and-what-it-holds)), plus the images and the reserve of a tenth, at least 5 GiB, that a test does not get. A start fails with `no_space` when the free space is less than the run's disk limit plus 1 GiB. |
 | **Core dumps** | Nothing to set: the runner starts every container with a core limit of 0, and its ClickHouse config sets ClickHouse's own `core_dump.size_limit` to 0 (ClickHouse otherwise raises its limit to 1 GiB). A core dump holds a process's memory: restored rows and the test server's admin password. The kernel's `core_pattern` applies to containers too, and on Rocky and Alma 9 it hands cores to `systemd-coredump`, which keeps them under `/var/lib/systemd/coredump` on the VM, outside any run's cleanup; it honours the limit of 0. Do not raise the limit in Docker's or the containers' settings. [Revoke and wipe](#9-revoke-and-wipe-a-runner) removes what `systemd-coredump` or `apport` (`/var/crash`) kept anyway. |
 | **`acl` package** | The runner runs `setfacl` on its run directories. The package depends on it. |
 | **`jq`** | For the setup below only: it merges the `userns-remap` setting into `/etc/docker/daemon.json` (`apt install jq`, `dnf install jq`). |
@@ -94,6 +94,10 @@ empty disk `/dev/sdc` here (use `lsblk` to find yours; the command **erases** th
 below move it aside, and you copy it back after mounting: stop Docker, `sudo mv /var/lib/docker /var/lib/docker.old`,
 do the steps, then `sudo rsync -aHAX /var/lib/docker.old/ /var/lib/docker/` before you start Docker. On a VM
 that only just got Docker, skip the copy (a runner VM should have nothing else anyway).
+
+**If the data root is not `/var/lib/docker`,** every directory above it must let other users pass (`chmod o+x`). The
+runner's user cannot see a mount below a directory it may not enter: it would then report the free disk of the
+filesystem above, and a test could get more disk than there is.
 
 ```bash
 sudo systemctl stop docker docker.socket
@@ -259,7 +263,8 @@ Things to know about the command:
   membership is root on the VM, which is why the VM is the runner's alone.
 
 In *Settings › Restore runners* the runner turns **Online** within a few seconds, with its version, Docker version,
-CPUs, memory and free disk: the free space of Docker's data root (`/var/lib/docker`), where the tests' data is. Up to
+CPUs, memory and free disk: the free space of Docker's data root (`/var/lib/docker`), where the tests' data is. The
+runner reports it every minute, and as soon as a test's server and data are removed (from v0.11.1). Up to
 v0.11.0 a runner reported the free space of its root filesystem when that was less.
 
 ## 5. `runner.yaml`
@@ -276,7 +281,7 @@ change: `sudo systemctl restart olympos-runner`.
 | `dataDir` | path | `/var/lib/olympos-runner/runs` | Sockets, secrets and templates of the runs: small files, any filesystem. **Not** the volume of the data: that is in Docker's data root. The service may write only below `/var/lib/olympos-runner`. |
 | `identityDir` | path | `/var/lib/olympos-runner/identity` | Holds `identity.pem`. |
 | `dockerSocket` | path | `/var/run/docker.sock` | The Docker Engine API socket. |
-| `limits.share` | number, above 0 and at most 1 | `0.75` | The part of the VM's memory and CPUs one server may ask for. A start asking for more is refused (`invalid_request`). Olympos asks for half of each, divided by `restoreTests.perRunner`, so its test servers together stay within half the VM. |
+| `limits.share` | number, above 0 and at most 1 | `0.75` | The part of the VM's memory and CPUs one server may ask for. A start asking for more is refused (`invalid_request`). Olympos asks for at most half of each. |
 | `limits.rootfsBytes` | integer, above 0 | `2147483648` (2 GiB) | What a database container may write outside its volume (its writable layer: temporary files, anything the image writes to `/`). An XFS project quota on Docker's data root; a write past it fails with *No space left on device*. |
 | `ingest.host` | string | — | Where a restored **native** ClickHouse reaches Olympos's ingest endpoint: a host name (not an IP address). Set it together with `ingest.port`. |
 | `ingest.port` | integer, 1 to 65535 | — | The ingest endpoint's port (`9444` by default on the server). Not one of ClickHouse's own ports. |
@@ -317,7 +322,7 @@ version and Docker version, its CPUs, memory and free disk, and the tests it is 
 | `docker_no_quota` | The data root is not XFS with `pquota` ([set it up](#the-docker-data-root-on-xfs-with-pquota)); `findmnt` shows what is mounted. The same symptom appears when the quota self-test could not pull its PostgreSQL 16 image (the log says *the disk quota self-test did not finish*): allow the registry or pull the image on the VM. The runner tries again every 15 minutes; `sudo systemctl restart olympos-runner` tries at once. |
 | `no_space` | Docker's data root has less free space than the run's disk limit plus 1 GiB, or the runner's `dataDir` less than 64 MiB. The log line says which. |
 | `disk_full` | A restore server stopped with its volume at its disk quota (less than 1 % of the quota, or 64 MiB, left): the restored data does not fit in the disk the runner could give. Give Docker's data root a larger disk ([Results](restore.md#results)). The runner checks the volume with a short-lived container of the quota self-test's image that mounts it read-only. |
-| `oom_killed` | The kernel killed a restore server for memory. A server gets half the VM's memory divided by `restoreTests.perRunner`, at most 8 GiB and within the runner's memory cap. |
+| `oom_killed` | The kernel killed a restore server for memory. A server gets half the VM's memory, at most 8 GiB and within the runner's memory cap. |
 | `container_exited` | A restore server's container stopped for another reason. |
 | `image_pull` | The VM cannot pull the image within 10 minutes: check the network rules for the registry. |
 | `image_unsupported` | The image declares a volume (`VOLUME`) other than exactly the path where the runner mounts the test's disk (one under it counts too), so its data would go to a volume with no size limit. The log line names the volume. Approve an image that keeps its data at that path ([Images](#7-images)). |

@@ -376,6 +376,40 @@ func (r *Runs) free(info docker.Info) int64 {
 	return r.freeAt(info.RootDir)
 }
 
+// freeSettled is free once it stood still for settleQuiet readings in a
+// row: a filesystem gives the space of what was removed back a moment later
+// (XFS does so in the background: at once for a few large files, over a
+// second for a volume of very many extents). After settleTimeout it is the
+// last reading. 0 when it is not known.
+func (r *Runs) freeSettled() int64 {
+	ctx, cancel := r.dockerCtx(r.ctx)
+	info, err := r.docker.Info(ctx)
+	cancel()
+	if err != nil {
+		r.log.Warn("cannot read the free disk after a removal", "err", err)
+		return 0
+	}
+	until := time.Now().Add(r.settleTimeout)
+	last := r.free(info)
+	// base is the reading that the quiet ones are compared with, so that a
+	// slow growth counts as one too.
+	base, quiet := last, 0
+	for quiet < settleQuiet && time.Now().Before(until) {
+		select {
+		case <-r.ctx.Done():
+			return last
+		case <-time.After(r.settleEvery):
+		}
+		last = r.free(info)
+		if last > base+settleGrowth {
+			base, quiet = last, 0
+		} else {
+			quiet++
+		}
+	}
+	return last
+}
+
 // freeAt is the free space of the filesystem of p, or of its nearest
 // parent the runner can see; 0 when it cannot be read.
 func (r *Runs) freeAt(p string) int64 {
