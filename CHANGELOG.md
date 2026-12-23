@@ -23,7 +23,7 @@ v0.11.1-rc.1 and rc.2, which fixes what the lab test of rc.1 found (`internal/ru
 - A restore test no longer fails with a full disk while its runner has room. Its server got only the backup's size
   × 4 (× 3 and × 1.5 for ClickHouse) plus 10%, at least 1 GiB, whatever the runner had free, and a backup that
   compresses well restores to far more. The server now gets the disk the runner can give: its free disk less a
-  reserve (a tenth, at least 5 GiB), within `cap_disk_bytes`, shared by the tests `restoreTests.perRunner` allows.
+  reserve (a tenth, at least 5 GiB), within `cap_disk_bytes`.
   The estimate only decides where a test fits. The error of a server that still runs out of disk says what the
   runner could give. The upgrade adds a column (migration 00067); runners need no upgrade for this.
 - A restore test that starts right after another gets the disk that the first one's removal gave back. A runner reports
