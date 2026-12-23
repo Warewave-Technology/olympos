@@ -517,8 +517,9 @@ paths:
       summary: >-
         Run test now (docs/design/restore-tests.md): queue a restore test of the job, with operate on its cluster, as the
         scheduler queues one. The test restores the job's latest original run that has a succeeded copy (a repair's copy
-        included; a dry run never counts). Its disk estimate is that copy's size (for a native ClickHouse incremental, the
-        size of its whole chain on that destination) × the engine's factor. Activity: restore_test.run_now.
+        included; a dry run never counts). The disk it needs comes from what the backup's databases held
+        when they were backed up or, for a backup without that size, from the copy's size (for a native ClickHouse
+        incremental, the size of its whole chain on that destination) × the engine's factor. Activity: restore_test.run_now.
       responses:
         "202": {description: Queued, content: {application/json: {schema: {$ref: "#/components/schemas/RestoreTestRun"}}}}
         "403": {description: Read but not operate on the job's cluster}

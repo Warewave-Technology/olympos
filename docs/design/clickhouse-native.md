@@ -385,7 +385,10 @@ Found in v0.11.1 with a restore of a large backup; measured on 24.8 and 25.8.
   1 MiB/s breaks off at ClickHouse's 500 ms. The read goes on, and only its first try has that limit.
 - **A first read that was wrong.** When the destination gives a wrong block once and the right one later, the
   session keeps to the first: the restore fails, and a new one starts afresh.
-- **What it does not cover.** A destination that fails after its own retries stops the run, as before, and a server
+- **A destination that cuts its answer.** The storage clients retry a request until its answer begins, not a body
+  that breaks off. A read of the destination now goes on with a request for the rest, of the same version of the object
+  (its ETag), up to three requests in all. Every restore from Azure and S3 has it, not only a native one.
+- **What it does not cover.** A destination that fails after these retries stops the run, as before, and a server
   restart ends the session.
 
 ### 7. Incrementals

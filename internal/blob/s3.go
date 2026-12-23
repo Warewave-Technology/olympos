@@ -464,6 +464,7 @@ func (s *S3) Open(ctx context.Context, path string) (Object, error) {
 		return nil, errors.New(DescribeS3(err))
 	}
 	return &rangeObject{ctx: ctx, size: st.Size, scrub: scrubS3,
+		answered: func(err error) bool { return minio.ToErrorResponse(err).StatusCode != 0 },
 		fetch: func(ctx context.Context, off, n int64) (io.ReadCloser, error) {
 			opts := minio.GetObjectOptions{}
 			if err := opts.SetRange(off, off+n-1); err != nil {

@@ -155,6 +155,7 @@ type fakeS3 struct {
 	data     []byte
 	etag     string
 	hang     chan struct{} // when set, GETs signal here and wait for the client to go away
+	cuts     int           // how many GETs are cut in the middle of their body
 	requests []string      // "METHOD Range"
 	srv      *httptest.Server
 }
@@ -180,11 +181,64 @@ func newFakeS3(t *testing.T, bucket, key string, data []byte) *fakeS3 {
 			return
 		}
 		w.Header().Set("ETag", etag)
+		if r.Method == http.MethodGet && f.cut() {
+			w = &cutWriter{ResponseWriter: w}
+		}
 		// ServeContent answers HEAD and Range (206 + Content-Range).
 		http.ServeContent(w, r, "", time.Unix(1_700_000_000, 0), bytes.NewReader(f.data))
 	}))
 	t.Cleanup(f.srv.Close)
 	return f
+}
+
+// cut reports whether this GET is one of the next cuts.
+func (f *fakeS3) cut() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cuts--
+	return f.cuts >= 0
+}
+
+// cutWriter cuts the connection after the first half of the first write.
+type cutWriter struct{ http.ResponseWriter }
+
+func (w *cutWriter) Write(p []byte) (int, error) {
+	_, _ = w.ResponseWriter.Write(p[:len(p)/2])
+	_ = http.NewResponseController(w.ResponseWriter).Flush()
+	panic(http.ErrAbortHandler)
+}
+
+// Storage that cuts the connection in the middle of an answer: the read goes
+// on from there, a few times, and never mixes in another version.
+func TestS3ReaderGoesOnAfterACut(t *testing.T) {
+	payload := readerPayload(100_000)
+	f := newFakeS3(t, "bkt", "k", payload)
+	o := newFakeS3Reader(t, f, "k", context.Background())
+	gets := func(cuts int) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.cuts, f.requests = cuts, nil
+	}
+	for cuts := range 3 {
+		gets(cuts)
+		got := make([]byte, 20_000)
+		if n, err := o.ReadAt(got, 1000); n != len(got) || err != nil || !bytes.Equal(got, payload[1000:21_000]) {
+			t.Fatalf("%d cuts: %d bytes, %v", cuts, n, err)
+		}
+		if len(f.requests) != cuts+1 || cuts > 0 && f.requests[1] != "GET bytes=11000-20999" {
+			t.Fatalf("%d cuts: %q", cuts, f.requests)
+		}
+	}
+	gets(100)
+	if _, err := o.ReadAt(make([]byte, 20_000), 1000); err == nil || len(f.requests) != 3 {
+		t.Fatalf("always cut: %v after %q", err, f.requests)
+	}
+	// An answer is not asked for again.
+	gets(0)
+	f.etag = `"changed"`
+	if _, err := o.ReadAt(make([]byte, 10), 0); !errors.Is(err, blob.ErrObjectChanged) || len(f.requests) != 1 {
+		t.Fatalf("changed: %v after %q", err, f.requests)
+	}
 }
 
 func TestS3Reader(t *testing.T) {

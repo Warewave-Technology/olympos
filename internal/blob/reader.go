@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -105,8 +107,20 @@ func (e *scrubbedError) Unwrap() error { return e.err }
 // (n > 0, off+n <= size).
 type rangeFetch func(ctx context.Context, off, n int64) (io.ReadCloser, error)
 
+const (
+	// readTries is how often one ReadAt asks the storage for its bytes. The
+	// storage clients retry a request until its answer begins, and not a body
+	// that breaks off; a restore of a large backup reads many thousands.
+	readTries = 3
+	// readRetryWait is the wait before the third try; the second is at once,
+	// as ClickHouse gives up a read after half a second without a byte.
+	readRetryWait = 250 * time.Millisecond
+)
+
 // rangeObject is an Object over a ranged-GET function: one request per
-// ReadAt, never more than len(p) bytes, nothing buffered.
+// ReadAt, never more than len(p) bytes, nothing buffered. When a body breaks
+// off, the read goes on with a request for the rest, of the same version of
+// the object (the fetch pins it).
 type rangeObject struct {
 	ctx   context.Context
 	size  int64
@@ -114,6 +128,10 @@ type rangeObject struct {
 	// scrub turns a storage or transport error (from the request or from
 	// reading the body) into one that is safe to show.
 	scrub func(error) error
+	// answered reports that an error of reading the body is the storage's
+	// answer to the request (S3's client asks at the first Read), which
+	// asking again does not change; nil: none is.
+	answered func(error) bool
 }
 
 func (o *rangeObject) Size() int64  { return o.size }
@@ -136,22 +154,60 @@ func (o *rangeObject) ReadAt(p []byte, off int64) (int, error) {
 	if rest := o.size - off; rest < want {
 		want = rest
 	}
-	rc, err := o.fetch(o.ctx, off, want)
-	if err != nil {
-		return 0, o.scrub(err)
-	}
-	defer rc.Close()
-	n, err := io.ReadFull(rc, p[:want])
-	if err != nil {
-		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-			return n, io.ErrUnexpectedEOF // the service sent fewer bytes than the range
+	n := 0
+	for try := 1; ; try++ {
+		m, again, err := o.read(p[n:want], off+int64(n))
+		n += m
+		if err == nil {
+			break
 		}
-		return n, o.scrub(err)
+		if !again || try == readTries {
+			return n, err
+		}
+		if !o.wait(time.Duration(try-1) * readRetryWait) {
+			// The reader went away: that, not the storage, ended the read.
+			return n, o.ctx.Err()
+		}
+		slog.Default().Info("storage: an answer broke off; asking for the rest", "try", try, "read_bytes", n, "of_bytes", want, "err", err)
 	}
 	if int(want) < len(p) {
 		return n, io.EOF
 	}
 	return n, nil
+}
+
+// read fills p from off with one request. again reports that the body broke
+// off, so that another request may give the rest.
+func (o *rangeObject) read(p []byte, off int64) (n int, again bool, err error) {
+	rc, err := o.fetch(o.ctx, off, int64(len(p)))
+	if err != nil {
+		return 0, false, o.scrub(err)
+	}
+	defer rc.Close()
+	n, err = io.ReadFull(rc, p)
+	switch {
+	case err == nil:
+		return n, false, nil
+	case errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF):
+		return n, true, io.ErrUnexpectedEOF // the service sent fewer bytes than the range
+	default:
+		return n, o.answered == nil || !o.answered(err), o.scrub(err)
+	}
+}
+
+// wait waits for d; false when the object's context ended.
+func (o *rangeObject) wait(d time.Duration) bool {
+	if d <= 0 {
+		return o.ctx.Err() == nil
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-o.ctx.Done():
+		return false
+	case <-t.C:
+		return o.ctx.Err() == nil
+	}
 }
 
 // fsObject is an Object over an open file.

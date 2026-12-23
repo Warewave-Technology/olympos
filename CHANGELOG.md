@@ -38,6 +38,8 @@ and restore code and `docs/security-model.md` are on the security-model list).
   need no upgrade for this.
 - A native restore asks its destination for 512 KiB at a time, not 32 KiB: a sixteenth of the requests. A run reads
   at most 128 objects at once; ClickHouse is told to send one more again later.
+- A restore from Azure or S3 no longer fails when the storage cuts the connection in the middle of an answer: Olympos asks for
+  the rest, up to three requests for one read. Before, only a request that got no answer was tried again.
 - The server log says why a read of a backup's object by ClickHouse broke off (`broke_off`), how much was sent, and the
   longest wait for the destination.
 
