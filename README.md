@@ -17,21 +17,21 @@ stolen agent token could read values ([trade-offs](docs/security-review-v0.1.md#
 
 ![Fleet overview](docs/images/dashboard.png)
 
-> **Status:** v0.11.0 is the latest release: Metrics, ready dashboards on each cluster's own Prometheus, read-only
-> through the agent, with Explore for free PromQL, a war room across clusters and displays for a screen on a wall. It
-> comes on top of v0.10's Clouds, a read-only view of your Azure subscriptions next to the clusters, with their
-> inventory, posture, risky changes and cost, read with an Azure identity of Olympos's own through an allowlist of
-> reads, v0.9's Queues, a read-only view of NATS streams, consumers and connections in your clusters, with alerts, read
-> through the agent from NATS's monitoring port only, and a refresh control on every data page, v0.8's Vaults v2, where
-> one change request changes one secret, all of its keys written as one new version, v0.7's restore tests, which restore
-> a job's latest backup on a schedule into a throwaway PostgreSQL or ClickHouse server on a restore runner and check
-> what came back, v0.6's scheduled reports for leadership, v0.5's local accounts and runtime detection with Falco,
-> v0.4's native ClickHouse backups, v0.3's synthetic monitoring and v0.2's restore from the UI, on one server
+> **Status:** v0.11.1 is the latest release. It fixes restore tests that ran out of disk on a runner with room, and
+> counts what native ClickHouse backups send. v0.11 brought Metrics, ready dashboards on each cluster's own Prometheus,
+> read-only through the agent, with Explore for free PromQL, a war room across clusters and displays for a screen on a
+> wall. It comes on top of v0.10's Clouds, a read-only view of your Azure subscriptions next to the clusters, with
+> their inventory, posture, risky changes and cost, read with an Azure identity of Olympos's own through an allowlist
+> of reads, v0.9's Queues, a read-only view of NATS streams, consumers and connections in your clusters, with alerts,
+> read through the agent from NATS's monitoring port only, and a refresh control on every data page, v0.8's Vaults v2,
+> where one change request changes one secret, all of its keys written as one new version, v0.7's restore tests, which
+> restore a job's latest backup on a schedule into a throwaway PostgreSQL or ClickHouse server on a restore runner and
+> check what came back, v0.6's scheduled reports for leadership, v0.5's local accounts and runtime detection with
+> Falco, v0.4's native ClickHouse backups, v0.3's synthetic monitoring and v0.2's restore from the UI, on one server
 > instance with Azure Key Vault.
 > v0.11.0 went through two independent security reviews and five release candidates tested against a real Prometheus
 > ([security review v0.11](docs/security-review-v0.11.md)).
-> v0.11.1-rc.2 is the release candidate for v0.11.1: a restore test gets the disk its runner can give, a runner reports
-> the free disk of Docker's data root, and the transfer of native ClickHouse backups is counted.
+> v0.11.1 went through one more review and two release candidates ([security review v0.11.1](docs/security-review-v0.11.1.md)).
 > Changes are in [CHANGELOG.md](CHANGELOG.md), what comes next under [Roadmap](#roadmap).
 
 ## Is it for you?

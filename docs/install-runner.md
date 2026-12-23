@@ -396,13 +396,18 @@ Upgrade the runner to the version of your server:
 sudo apt install ./olympos-runner_0.7.1-1_amd64.deb          # or dnf
 ```
 
-The package restarts the service and keeps `runner.yaml` and the identity. The restore servers that exist keep
-running while the process restarts; the new process adopts them or, when Olympos's list says they are gone,
+**Upgrade while no restore test runs.** The package restarts the service, and a restart cuts the connection of the
+restore in progress: that test fails with a connection error (such as *server closed the connection unexpectedly*),
+although the backup is sound. The next test, or *Run test now*, passes.
+
+The package keeps `runner.yaml` and the identity. The restore servers that exist keep running while the process
+restarts; the new process adopts them, so that they are removed as usual, or, when Olympos's list says they are gone,
 removes them (it removes **nothing** before that list arrives).
 
 Upgrade the runners with the server. An older runner keeps working but says less: one built before `disk_full` and
 `oom_killed` reports a test server that ran out of disk or memory as `container_exited`, so the test fails with
-*the test server stopped: its container exited (container_exited)* instead of naming the disk or the memory it had.
+*the test server stopped: its container exited (container_exited)* instead of naming the disk or the memory it had. One older than v0.11.1 does not say its free disk when a
+test's server is removed, so a test that starts right after another can get too little disk.
 
 ## 9. Revoke and wipe a runner
 

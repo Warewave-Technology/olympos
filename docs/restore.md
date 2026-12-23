@@ -676,8 +676,8 @@ tests of every job you can see.
 - five steps, each done, failed, skipped or still to come: *Server started*, *Backup verified*, *Restored*, *Rows
   match* (ClickHouse) or *Tables readable* (PostgreSQL), and *Server removed*. The failed step is the one the
   test records it failed in, kept when its server is removed afterwards: a damaged copy fails *Backup verified*.
-  Once a database is restored, a later failure of the restore shows on the checks' step. The error says what
-  failed;
+  Once the restore began, its failure can show on the checks' step, with *Restored* marked as done, also when no
+  database was restored. The error says what failed;
 - the error, as a restore shows it, or for a partly tested test the reason, as a warning. This is the only place
   with the whole error: the events, the backups report and the server log carry its safe reason
   ([Events](#events));
