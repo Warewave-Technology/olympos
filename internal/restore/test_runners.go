@@ -505,7 +505,7 @@ type runnerRow struct {
 	CapDiskBytes   *int64
 	CapMemoryBytes *int64
 	// Running counts its starting and running tests; Booked is their disk
-	// (each one's diskNeed, the quota it got).
+	// (the quota each one got, disk_bytes).
 	Running int
 	Booked  int64
 	// Placed orders the runners by when this server instance last placed a
@@ -521,6 +521,25 @@ func (r *runnerRow) room() int64 {
 		avail = *r.CapDiskBytes
 	}
 	return avail - r.Booked
+}
+
+// testDiskReserve is what a test's quota leaves of a runner's free disk: a
+// tenth, at least 5 GiB. It holds what is written next to the volume (the
+// container's writable layer, an image pulled for the test), the GiB the
+// runner itself keeps, and what changed since the runner's last report.
+func testDiskReserve(free int64) int64 { return max(free/10, 5<<30) }
+
+// quota is the disk of a test placed on the runner: all it can give, not
+// the estimate, which a backup that compresses well outgrows many times.
+// That is its free disk less the reserve, within the admin cap, less the
+// bookings, shared by the tests that can still start there; never less
+// than need, which the caller checked against room.
+func (r *runnerRow) quota(need int64, perRunner int) int64 {
+	avail := r.FreeDiskBytes - testDiskReserve(r.FreeDiskBytes)
+	if r.CapDiskBytes != nil && *r.CapDiskBytes < avail {
+		avail = *r.CapDiskBytes
+	}
+	return max(need, (avail-r.Booked)/int64(max(perRunner-r.Running, 1)))
 }
 
 // pickRunner chooses the runner a test that needs need bytes of disk runs
@@ -591,7 +610,7 @@ func pickRunner(ctx context.Context, q store.Querier, r Runners, need int64, per
 		}
 	}
 	rows, err = q.Query(ctx, `SELECT runner_id, count(*) FILTER (WHERE status IN ('starting', 'running')),
-			COALESCE(sum(GREATEST(estimate_bytes + estimate_bytes / 10, $2)) FILTER (WHERE status IN ('starting', 'running')), 0)::bigint,
+			COALESCE(sum(GREATEST(disk_bytes, estimate_bytes + estimate_bytes / 10, $2)) FILTER (WHERE status IN ('starting', 'running')), 0)::bigint,
 			bool_or(cleanup_state = 'pending')
 		FROM restore_test_runs WHERE runner_id = ANY($1) AND (status IN ('starting', 'running') OR cleanup_state = 'pending')
 		GROUP BY runner_id`, ids, int64(minTestDisk))
