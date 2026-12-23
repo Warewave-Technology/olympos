@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.11.2] - unreleased
+
+A native ClickHouse restore of a large backup no longer fails when a read breaks off: it goes on from there and still
+checks every byte. And a backup records what its databases held on disk, so a restore test is placed by that size and not
+by a guess from the compressed backup. Release candidate: v0.11.2-rc.1 (`internal/ingest/`, the native ClickHouse backup
+and restore code and `docs/security-model.md` are on the security-model list).
+
 ### Added
 - A PostgreSQL or ClickHouse backup records what its databases held on disk. The run's details show it as *Database size*
   next to the size of the backup, the manifest has it by database (`details.source_sizes`), and the API as `source_bytes`.
@@ -37,6 +44,9 @@ All notable changes to this project are documented here. The format follows
 ### Upgrade notes
 - Migrations 00068 and 00069 add columns to the backup runs and the restore tests. They run when the server starts.
 - A job's restore tests use the size of its databases from its next backup on.
+- Only the server needs the upgrade: agents, restore runners and probes of v0.11.1 work with it as before.
+- While it restores a native ClickHouse backup, the server uses more memory: up to 64 MiB for what ClickHouse reads at once,
+  and about 64 MiB per TiB of the backup.
 
 ## [0.11.1] - 2026-12-23
 
