@@ -21,7 +21,8 @@ All notable changes to this project are documented here. The format follows
   ClickHouse got are the signed file, those from before the break too. An incremental backup whose base lists some
   thousands of files could fail the same way while it read that list. Restore tests are fixed with it; runners and agents
   need no upgrade for this.
-- A native restore asks its destination for 512 KiB at a time, not 32 KiB: a sixteenth of the requests.
+- A native restore asks its destination for 512 KiB at a time, not 32 KiB: a sixteenth of the requests. A run reads
+  at most 128 objects at once; ClickHouse is told to send one more again later.
 - The server log says why a read of a backup's object by ClickHouse broke off (`broke_off`), how much was sent, and the
   longest wait for the destination.
 
