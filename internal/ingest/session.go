@@ -115,12 +115,33 @@ type Source interface {
 // (fs.ErrNotExist) is 404 NoSuchKey.
 var ErrNotServed = errors.New("ingest: the key is not served")
 
-// WholeSource is a Source that serves whole objects only: it checks each
-// object against its signed digest when the object ends, so a range would
-// reach the client unchecked. The handler refuses a ranged GET of it.
+// WholeSource is a Source that checks each object against its signed digest
+// when the object ends, so a range of its own would reach the client
+// unchecked. The handler refuses a ranged GET of it, except one that a
+// ResumeSource goes on with.
 type WholeSource interface {
 	Source
 	WholeObjects()
+}
+
+// ErrNotResumable is wrapped by OpenAt for an offset past what the source
+// gave of the object before: the request is refused 403 AccessDenied and the
+// run goes on.
+var ErrNotResumable = errors.New("ingest: the object was not read that far")
+
+// ResumeSource is a WholeSource that can go on with a read that broke off.
+// ClickHouse does so with "Range: bytes=<offset>-" when no byte of a body
+// came for 500 ms (the first try of a GET, s3_use_adaptive_timeouts), or
+// when the connection was cut. OpenAt opens the object from start, which
+// lies within what earlier reads of the same source gave of it (or anywhere
+// in an object that the source checks whole before it gives any of it); else
+// it returns ErrNotResumable, or Open's errors. The source must bind the two
+// reads: what it gave before and what it gives now are together the signed
+// object, or the read fails before its last bytes. Checking the second read
+// alone is not enough, as the client keeps the first one's bytes.
+type ResumeSource interface {
+	WholeSource
+	OpenAt(ctx context.Context, key string, start int64) (io.ReadCloser, ObjectRecord, error)
 }
 
 // OpenOptions describe the run a session is opened for.
@@ -428,6 +449,8 @@ type Session struct {
 	requested    atomic.Bool
 	// transferred is Transferred. The handler counts it.
 	transferred atomic.Int64
+	// reads is how many objects of the source are being read now (maxReads).
+	reads atomic.Int64
 
 	mu         sync.Mutex
 	secret     string // dropped on Revoke

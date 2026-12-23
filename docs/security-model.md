@@ -732,7 +732,8 @@ ClickHouse's trace log of S3 requests) could replay them, onto a key the run has
 of the same MD5, which for a body they did not choose takes an MD5 second preimage ([spec-changes](spec-changes.md)
 #28). The port serves HTTPS (TLS 1.2 or later, HTTP/1.1 only), plain HTTP only in a dev build with `devMode`.
 Limits per run bound what a misbehaving client can do: bytes written ([configuration](configuration.md#ingest)),
-200 requests a second (30 seconds over it stops the run), the run's duration, and `ingest.maxRuns` runs at once.
+200 requests a second (30 seconds over it stops the run), 128 reads of a base or a copy at once, the run's
+duration, and `ingest.maxRuns` runs at once.
 
 **A credential that enters the cluster** (the third exception to [Cluster ↛ credentials](#trust-boundaries),
 SPEC §0's second).
@@ -834,9 +835,12 @@ a statement on the restored side can reach the source. So:
   test's server has a Keeper of its own. The paths of the restore's own objects are not checked against each
   other: a backup whose table path lies inside one of its own databases' nodes can only harm the restored copy.
 
-The `RESTORE` reads only the objects of the verified manifests it needs, each
-checked against its SHA-256 while it streams (and served whole: a ranged read is refused), and ClickHouse's
-server-side S3 copy is off (`allow_s3_native_copy = 0`), so nothing reaches the target past that check. It runs
+The `RESTORE` reads only the objects of the verified manifests it needs, each checked against its SHA-256 while
+it streams, and ClickHouse's server-side S3 copy is off (`allow_s3_native_copy = 0`), so nothing reaches the target past that check. An
+object is served whole; the one range the endpoint takes goes on with a read that broke off, from inside what this
+session read of the object. The server keeps a SHA-256 of every block it read, so that the bytes from before
+the break and those after it are together the signed object, or its last block is never sent
+([design](design/clickhouse-native.md#a-read-that-breaks-off)). The `RESTORE` runs
 with the first restored database as its session's database (as in the backup, an empty database of its own,
 `_olympos_restore_<request id>`, dropped after), which held nothing before the restore, so a name without its
 database could only reach what the restore creates. After the `RESTORE` (also one that failed or was

@@ -38,7 +38,8 @@ The same on both versions:
 | `DeleteObject <run>/.lock` | end of every successful backup |
 | `DeleteObjects` (bulk), `DeleteObject <run>/.backup` | cleanup after a failed or killed backup |
 
-Never seen: `HeadObject`, `CopyObject`, `UploadPartCopy`, ranged `GetObject` and `ListObjectsV2`. ClickHouse
+Never seen: `HeadObject`, `CopyObject`, `UploadPartCopy`, ranged `GetObject` and `ListObjectsV2`. (Later: a ranged
+`GetObject` does come when a read breaks off, [the design](clickhouse-native.md#a-read-that-breaks-off).) ClickHouse
 uses server-side copies only when the source table lives on an S3 disk. Statements from Olympos can set
 `allow_s3_native_copy = 0`, so that every byte passes through Olympos.
 

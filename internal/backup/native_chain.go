@@ -28,6 +28,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -385,6 +386,7 @@ type chainSource struct {
 	r       blob.Reader
 	objects map[string]chainObject
 	log     *slog.Logger
+	given   givenObjects
 }
 
 // chainObject is an object of the chain and where it is stored.
@@ -393,10 +395,9 @@ type chainObject struct {
 	path string
 }
 
-// chainSource checks an object when it ends, so it serves whole objects
-// only and the endpoint refuses a ranged GET of it (ClickHouse sends none,
-// spike §1). Task 16's restore source revisits this.
-var _ ingest.WholeSource = (*chainSource)(nil)
+// ClickHouse reads the base's .backup through it, and goes on with a read of
+// it that broke off (ingest.ResumeSource).
+var _ ingest.ResumeSource = (*chainSource)(nil)
 
 // WholeObjects implements ingest.WholeSource.
 func (*chainSource) WholeObjects() {}
@@ -437,9 +438,18 @@ func newChainSourceOn(r blob.Reader, dirs []string, ms []NativeChainManifest, lo
 
 // Open implements ingest.Source.
 func (s *chainSource) Open(ctx context.Context, key string) (io.ReadCloser, ingest.ObjectRecord, error) {
+	return s.OpenAt(ctx, key, 0)
+}
+
+// OpenAt implements ingest.ResumeSource.
+func (s *chainSource) OpenAt(ctx context.Context, key string, start int64) (io.ReadCloser, ingest.ObjectRecord, error) {
 	obj, ok := s.objects[key]
 	if !ok {
 		return nil, ingest.ObjectRecord{}, fmt.Errorf("%s is not an object of the base chain: %w", key, fs.ErrNotExist)
+	}
+	given, err := s.given.from(key, obj.rec.Size, start)
+	if err != nil {
+		return nil, ingest.ObjectRecord{}, err
 	}
 	o, err := s.r.Open(ctx, obj.path)
 	if err != nil {
@@ -458,7 +468,7 @@ func (s *chainSource) Open(ctx context.Context, key string) (io.ReadCloser, inge
 			"stored_bytes", o.Size(), "signed_bytes", obj.rec.Size)
 		return nil, ingest.ObjectRecord{}, fmt.Errorf("%s: %w (%d bytes stored, %d signed)", key, errChainObject, o.Size(), obj.rec.Size)
 	}
-	return &checkedObject{o: o, key: key, size: obj.rec.Size, want: obj.rec.SHA256, h: sha256.New(), log: s.log}, obj.rec, nil
+	return newCheckedObject(o, obj.rec, start, given, s.log, nil), obj.rec, nil
 }
 
 // List implements ingest.Source: the chain's objects under prefix.
@@ -491,58 +501,181 @@ func (s *chainSource) read(ctx context.Context, key string, limit int64) ([]byte
 	return b.Bytes(), nil
 }
 
-// checkedObject streams a stored object and checks its SHA-256 against the
-// signed one. It holds back the object's last bytes until the whole object
+// nativeBlock is how much of a stored object a source reads and checks at
+// once. Each is one request to the destination, and nothing of the block goes
+// to ClickHouse before all of it is there: larger means fewer requests,
+// smaller a shorter silence on a slow destination.
+const nativeBlock = 512 << 10
+
+// givenObjects is what a source, which lives as long as its ingest session,
+// gave of its objects so far. It lets a read that broke off go on: ClickHouse
+// keeps the bytes it got and asks for the rest, so the rest must come from
+// the same object as those bytes, and that object must be the signed one.
+// Checking the second read alone would miss an object that was altered only
+// while it was read the first time.
+//
+// An object of one block is not in it: each read of it is checked whole
+// before any of it is given.
+type givenObjects struct {
+	mu      sync.Mutex
+	objects map[string]*givenObject
+}
+
+// givenObject is the one version of an object that every read of it gives:
+// the SHA-256 of each block given so far, from the first on (64 bytes per MiB
+// of the object), and the SHA-256 of all of them, which must be the signed
+// one before the last block is given.
+type givenObject struct {
+	mu     sync.Mutex
+	blocks [][sha256.Size]byte
+	all    hash.Hash
+	signed bool // the last block was read, and all is the signed SHA-256
+}
+
+// from returns what was given of the object key when a read of it may begin
+// at start: at 0, or where an earlier read got to. Else the error wraps
+// ingest.ErrNotResumable. It is nil for an object of one block.
+func (g *givenObjects) from(key string, size, start int64) (*givenObject, error) {
+	if start < 0 || start > 0 && start >= size {
+		return nil, fmt.Errorf("%s from byte %d of %d: %w", clipKey(key), start, size, ingest.ErrNotResumable)
+	}
+	if size <= nativeBlock {
+		return nil, nil
+	}
+	g.mu.Lock()
+	o := g.objects[key]
+	if o == nil && start == 0 {
+		if g.objects == nil {
+			g.objects = map[string]*givenObject{}
+		}
+		o = &givenObject{all: sha256.New()}
+		g.objects[key] = o
+	}
+	g.mu.Unlock()
+	if o == nil || start > o.end() {
+		return nil, fmt.Errorf("%s from byte %d: %w", clipKey(key), start, ingest.ErrNotResumable)
+	}
+	return o, nil
+}
+
+// end is how far reads of the object got, in whole blocks.
+func (o *givenObject) end() int64 {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return int64(len(o.blocks)) * nativeBlock
+}
+
+// give reports whether block i may be given: it is the block i given before,
+// or the next one; and, for the last block, all of them are the object whose
+// SHA-256 is want.
+func (o *givenObject) give(i int, block []byte, last bool, want string) bool {
+	sum := sha256.Sum256(block)
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	switch {
+	case i < len(o.blocks):
+		if o.blocks[i] != sum {
+			return false
+		}
+	case i == len(o.blocks):
+		o.blocks = append(o.blocks, sum)
+		_, _ = o.all.Write(block)
+		if last {
+			o.signed = hex.EncodeToString(o.all.Sum(nil)) == want
+		}
+	default:
+		return false
+	}
+	return !last || o.signed
+}
+
+// checkedObject streams a stored object, from its start or from where an
+// earlier read of it broke off, and checks it against the signed SHA-256. It
+// reads block by block and holds the last block back until the whole object
 // is checked: on a mismatch the read fails, so the reader never gets all of
-// an object that is not the signed one.
+// an object that is not the signed one (givenObjects).
 type checkedObject struct {
 	o         blob.Object
 	key, want string
-	off, size int64
-	h         hash.Hash
+	size      int64
+	next      int64 // where the next block begins
+	skip      int64 // bytes of the next block that were not asked for
+	buf       []byte
+	rest      []byte       // what of the block in buf is not given yet
+	given     *givenObject // nil for an object of one block
 	log       *slog.Logger
-	failed    error
+	err       error
 	// onFail, when set, is told the key of an object that did not match.
 	onFail func(key string)
 }
 
+// newCheckedObject reads the object rec from o, from start on. given is what
+// givenObjects.from returned for it.
+func newCheckedObject(o blob.Object, rec ingest.ObjectRecord, start int64, given *givenObject, log *slog.Logger, onFail func(string)) *checkedObject {
+	skip := start % nativeBlock
+	return &checkedObject{o: o, key: rec.Key, want: rec.SHA256, size: rec.Size, next: start - skip, skip: skip, given: given, log: log, onFail: onFail}
+}
+
 func (c *checkedObject) Read(p []byte) (int, error) {
-	if c.failed != nil {
-		return 0, c.failed
+	if len(p) == 0 {
+		return 0, nil
 	}
-	if c.off >= c.size {
-		if c.size == 0 && hex.EncodeToString(c.h.Sum(nil)) != c.want {
-			return 0, c.fail()
+	if len(c.rest) == 0 {
+		if c.err == nil {
+			c.err = c.block()
 		}
-		return 0, io.EOF
+		if c.err != nil {
+			return 0, c.err
+		}
 	}
-	if rest := c.size - c.off; int64(len(p)) > rest {
-		p = p[:rest]
+	n := copy(p, c.rest)
+	c.rest = c.rest[n:]
+	return n, nil
+}
+
+// block reads and checks the next block into rest; io.EOF after the last.
+func (c *checkedObject) block() error {
+	if c.next >= c.size && c.size > 0 {
+		return io.EOF
 	}
-	n, err := c.o.ReadAt(p, c.off)
+	n := min(c.size-c.next, nativeBlock)
+	if c.buf == nil {
+		c.buf = make([]byte, n)
+	}
+	b := c.buf[:n]
 	if n > 0 {
-		_, _ = c.h.Write(p[:n])
-		if c.off+int64(n) == c.size && hex.EncodeToString(c.h.Sum(nil)) != c.want {
-			return 0, c.fail()
+		if got, err := c.o.ReadAt(b, c.next); int64(got) < n {
+			if err == nil || errors.Is(err, io.EOF) {
+				err = io.ErrUnexpectedEOF
+			}
+			return err
 		}
-		c.off += int64(n)
 	}
-	switch {
-	case errors.Is(err, io.EOF) && c.off < c.size:
-		return n, io.ErrUnexpectedEOF
-	case errors.Is(err, io.EOF):
-		return n, nil
+	last := c.next+n == c.size
+	var ok bool
+	if c.given == nil {
+		sum := sha256.Sum256(b)
+		ok = hex.EncodeToString(sum[:]) == c.want
+	} else {
+		ok = c.given.give(int(c.next/nativeBlock), b, last, c.want)
 	}
-	return n, err
+	if !ok {
+		return c.fail()
+	}
+	if n == 0 {
+		return io.EOF
+	}
+	c.next += n
+	c.rest, c.skip = b[c.skip:], 0
+	return nil
 }
 
 func (c *checkedObject) fail() error {
-	c.failed = fmt.Errorf("%s: %w", c.key, errChainObject)
 	c.log.Error("native: an object of the chain does not match its signed manifest", "key", c.key)
 	if c.onFail != nil {
 		c.onFail(c.key)
 	}
-	return c.failed
+	return fmt.Errorf("%s: %w", c.key, errChainObject)
 }
 
 func (c *checkedObject) Close() error { return c.o.Close() }

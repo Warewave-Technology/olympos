@@ -619,7 +619,9 @@ func NativeRestoreKillQuery(requestID string) string {
 // Its memory bound: it keeps one entry per object it serves (the key, the
 // size, the SHA-256 as 32 bytes and the run), none of the parsed manifests,
 // definitions or decisions, and refuses a chain past maxServedObjects or
-// maxServedKeyBytes. A server runs at most the executor's Global restores at
+// maxServedKeyBytes. While it serves, it also keeps 64 bytes per MiB of the
+// objects over one block that were read (givenObjects), which no limit
+// bounds but the size of the backup: 64 MiB for 1 TiB. A server runs at most the executor's Global restores at
 // once.
 //
 // A manifest key that the endpoint would not serve (ingest.ValidKey: a
@@ -726,12 +728,14 @@ func servedBound(ms []NativeChainManifest) (int, error) {
 // checked against its size and SHA-256 while it streams (the last read of an
 // object that does not match fails, so the endpoint aborts the connection
 // and the reader never gets all of it). Any other key, of the manifests or
-// not, is refused (ingest.ErrNotServed, 403). It serves whole objects only.
+// not, is refused (ingest.ErrNotServed, 403). It serves an object whole, or
+// goes on with a read of it that broke off (ingest.ResumeSource).
 type NativeRestoreSource struct {
 	r          blob.Reader
 	runs, dirs []string // "<run-id>/" and "<dir>/", the full first
 	objects    map[string]servedObject
 	log        *slog.Logger
+	given      givenObjects
 
 	mu     sync.Mutex
 	failed string
@@ -745,19 +749,28 @@ type servedObject struct {
 	run  uint8
 }
 
-var _ ingest.WholeSource = (*NativeRestoreSource)(nil)
+var _ ingest.ResumeSource = (*NativeRestoreSource)(nil)
 
 // WholeObjects implements ingest.WholeSource: each object is checked when
-// it ends, so a range would reach the client unchecked.
+// it ends, so a range of its own would reach the client unchecked.
 func (*NativeRestoreSource) WholeObjects() {}
 
 // Open implements ingest.Source.
 func (s *NativeRestoreSource) Open(ctx context.Context, key string) (io.ReadCloser, ingest.ObjectRecord, error) {
+	return s.OpenAt(ctx, key, 0)
+}
+
+// OpenAt implements ingest.ResumeSource.
+func (s *NativeRestoreSource) OpenAt(ctx context.Context, key string, start int64) (io.ReadCloser, ingest.ObjectRecord, error) {
 	obj, ok := s.objects[key]
 	if !ok {
 		return nil, ingest.ObjectRecord{}, fmt.Errorf("%s is not an object of the backup that this restore reads: %w", clipKey(key), ingest.ErrNotServed)
 	}
 	rec := ingest.ObjectRecord{Key: key, Size: obj.size, SHA256: hex.EncodeToString(obj.sha[:])}
+	given, err := s.given.from(key, obj.size, start)
+	if err != nil {
+		return nil, ingest.ObjectRecord{}, err
+	}
 	o, err := s.r.Open(ctx, s.dirs[obj.run]+strings.TrimPrefix(key, s.runs[obj.run]))
 	if err != nil {
 		if cerr := ctx.Err(); cerr != nil {
@@ -776,7 +789,7 @@ func (s *NativeRestoreSource) Open(ctx context.Context, key string) (io.ReadClos
 		s.fail(key)
 		return nil, ingest.ObjectRecord{}, fmt.Errorf("%s: %w (%d bytes stored, %d signed)", key, errChainObject, o.Size(), obj.size)
 	}
-	return &checkedObject{o: o, key: key, size: obj.size, want: rec.SHA256, h: sha256.New(), log: s.log, onFail: s.fail}, rec, nil
+	return newCheckedObject(o, rec, start, given, s.log, s.fail), rec, nil
 }
 
 // List implements ingest.Source: the objects it serves under prefix.

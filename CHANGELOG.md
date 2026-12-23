@@ -23,6 +23,16 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 - The byte limit of a native ClickHouse backup counted the data of materialized views twice. It was only higher than meant.
+- A native ClickHouse restore of a large backup no longer fails with *Objects of this run are served whole only*. ClickHouse
+  gives up a read when no byte comes for half a second, or when the connection is cut, and asks for the rest of the file;
+  the ingest endpoint refused that. It now goes on from where the read broke off, and still checks that all the bytes
+  ClickHouse got are the signed file, those from before the break too. An incremental backup whose base lists some
+  thousands of files could fail the same way while it read that list. Restore tests are fixed with it; runners and agents
+  need no upgrade for this.
+- A native restore asks its destination for 512 KiB at a time, not 32 KiB: a sixteenth of the requests. A run reads
+  at most 128 objects at once; ClickHouse is told to send one more again later.
+- The server log says why a read of a backup's object by ClickHouse broke off (`broke_off`), how much was sent, and the
+  longest wait for the destination.
 
 ### Upgrade notes
 - Migrations 00068 and 00069 add columns to the backup runs and the restore tests. They run when the server starts.

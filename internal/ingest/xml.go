@@ -34,7 +34,10 @@ var (
 	errNoSuchKey    = &s3Error{http.StatusNotFound, "NoSuchKey", "The specified key does not exist."}
 	errNoSuchUpload = refused("NoSuchUpload", "The specified multipart upload does not exist.")
 	errStopped      = denied("The run was stopped.")
-	errSHA256       = &s3Error{http.StatusBadRequest, "XAmzContentSHA256Mismatch",
+	// errWholeOnly refuses a range of an object that is checked as a whole
+	// (WholeSource, ErrNotResumable).
+	errWholeOnly = denied("Objects of this run are served whole, or from where a broken read of them may go on.")
+	errSHA256    = &s3Error{http.StatusBadRequest, "XAmzContentSHA256Mismatch",
 		"The provided 'x-amz-content-sha256' header does not match what was computed."}
 	errBadDigest  = &s3Error{http.StatusBadRequest, "BadDigest", "The Content-MD5 you specified did not match what we received."}
 	errIncomplete = &s3Error{http.StatusBadRequest, "IncompleteBody", "The body ended before its declared length."}
@@ -42,7 +45,7 @@ var (
 	// object was stored (clientGone): nobody reads it, and a client that
 	// sends the PUT again writes the object.
 	errClientGone = &s3Error{http.StatusBadRequest, "RequestTimeout", "The connection closed before the object was stored; send it again."}
-	// The two back-pressure answers (R17, R18): 503 SlowDown, which
+	// The back-pressure answers (R17, R18, maxReads): 503 SlowDown, which
 	// ClickHouse retries with backoff. Nothing of the request was read.
 	errSlowDown  = &s3Error{http.StatusServiceUnavailable, "SlowDown", "Too many requests for this run; send it again later."}
 	errSpillFull = &s3Error{http.StatusServiceUnavailable, "SlowDown",
