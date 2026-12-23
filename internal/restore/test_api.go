@@ -376,20 +376,23 @@ func (a *API) getTestRun(w http.ResponseWriter, r *http.Request) {
 // the server could not even initialize its data directory.
 const minTestDisk = 1 << 30
 
-// diskNeed is the least disk a test with this estimate is placed with: the
-// estimate + 10%, and at least minTestDisk. Its quota is what the runner
+// diskNeed is the disk a test is placed with for what it needs (testNeed's
+// expected or least): that + 10%, and at least minTestDisk. Its quota is what the runner
 // can give (runnerRow.quota).
-func diskNeed(estimate int64) int64 { return max(estimate+estimate/10, minTestDisk) }
+func diskNeed(need int64) int64 { return max(need+need/10, minTestDisk) }
 
 // Fit says whether a job's latest backup fits on a restore runner, without
 // naming runners (the runner list is admin-only).
 type Fit struct {
 	Fits bool `json:"fits"`
-	// EstimateBytes is the disk the restore of the latest backup needs,
-	// before the 10% margin; 0 without a backup.
+	// EstimateBytes is the disk the restore of the latest backup is thought
+	// to need, before the 10% margin; 0 without a backup.
 	EstimateBytes int64 `json:"estimate_bytes"`
 	// Reason says why it does not fit; "" when it fits.
 	Reason string `json:"reason"`
+	// Hint says that it fits, but may need more than the largest runner has:
+	// the test runs all the same; "" otherwise.
+	Hint string `json:"hint"`
 }
 
 // testFit answers whether the latest backup of the job fits on a runner
@@ -398,19 +401,15 @@ type Fit struct {
 // hint, from what runners last reported: placement books runners by the
 // estimates of the tests on them.
 func testFit(ctx context.Context, q store.Querier, jobID uuid.UUID, engine string) (Fit, error) {
-	src, copyBytes, err := latestRestorableCopy(ctx, q, jobID)
+	_, n, err := latestTestNeed(ctx, q, jobID, engine)
 	if errors.Is(err, ErrNoBackupToTest) {
 		return Fit{Reason: "no backup to test: a test restores the job's latest successful backup"}, nil
 	}
 	if err != nil {
 		return Fit{}, err
 	}
-	native, err := copyIsNative(ctx, q, src.RunID)
-	if err != nil {
-		return Fit{}, err
-	}
-	f := Fit{EstimateBytes: estimateBytes(engine, native, copyBytes)}
-	need := diskNeed(f.EstimateBytes)
+	f := Fit{EstimateBytes: n.expected}
+	expected, least := diskNeed(n.expected), diskNeed(n.least)
 	var total, ready int
 	var largest *int64
 	if err := q.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE ready),
@@ -424,14 +423,26 @@ func testFit(ctx context.Context, q store.Querier, jobID uuid.UUID, engine strin
 		f.Reason = "no restore runner: tests fail until an admin adds one (Settings › Restore runners)"
 	case ready == 0:
 		f.Reason = "no restore runner can run tests yet: an admin must finish enrolling one, with its disk quota and user namespaces working"
-	case largest == nil || *largest < need:
+	case largest == nil || *largest < least:
 		var free int64
 		if largest != nil {
 			free = *largest
 		}
-		f.Reason = fmt.Sprintf("the latest backup needs about %s of disk on a runner; the largest has %s", backup.HumanBytes(need), backup.HumanBytes(free))
+		about := "about"
+		if least < expected {
+			about = "at least"
+		}
+		f.Reason = fmt.Sprintf("the latest backup needs %s %s of disk on a runner; the largest has %s", about, backup.HumanBytes(least), backup.HumanBytes(free))
 	default:
 		f.Fits = true
+		if *largest < expected && n.source != nil {
+			held := "its database"
+			if n.databases > 1 {
+				held = "its databases"
+			}
+			f.Hint = fmt.Sprintf("the latest backup may not fit: a test may need %s of disk (%s held %s when it was backed up), and the largest runner has %s. "+
+				"The test runs anyway", backup.HumanBytes(expected), held, backup.HumanBytes(*n.source), backup.HumanBytes(*largest))
+		}
 	}
 	return f, nil
 }

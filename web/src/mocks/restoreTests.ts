@@ -372,16 +372,24 @@ const FACTOR: Record<string, number> = { postgresql: 4, clickhouse: 3 };
 
 function fitOf(j: BackupJob) {
   const b = latestBackup(j);
-  if (!b) return { fits: false, estimate_bytes: 0, reason: 'no backup to test: a test restores the job\'s latest successful backup' };
+  if (!b) return { fits: false, estimate_bytes: 0, hint: '', reason: 'no backup to test: a test restores the job\'s latest successful backup' };
   const factor = j.engine_options?.method === 'native' ? 1.5 : (FACTOR[j.engine] ?? 3);
   const last = latest(j.id);
-  const estimate = last?.estimate_bytes || Math.round(b.bytes * factor);
-  const need = Math.ceil(estimate * 1.1);
+  // orders-pg holds far more on disk than its dump: it may not fit, and its test runs anyway.
+  const source = j.id === jOrders.id ? 420 * GiB : 0;
+  const guess = last?.estimate_bytes || Math.round(b.bytes * factor);
+  const estimate = source ? source + 2 * GiB : guess;
+  const expected = Math.ceil(estimate * 1.1);
+  const need = Math.ceil(Math.min(estimate, guess) * 1.1);
   const largest = Math.max(0, ...runners.filter((r) => r.status !== 'revoked' && r.quota_ok && r.docker_userns).map((r) => r.free_disk_bytes ?? 0));
   const human = (n: number) => `${(n / GiB).toFixed(n >= 10 * GiB ? 0 : 1)} GiB`;
+  const hint =
+    source && largest < expected
+      ? `the latest backup may not fit: a test may need ${human(expected)} of disk (its database held ${human(source)} when it was backed up), and the largest runner has ${human(largest)}. The test runs anyway`
+      : '';
   return largest >= need
-    ? { fits: true, estimate_bytes: estimate, reason: '' }
-    : { fits: false, estimate_bytes: estimate, reason: `the latest backup needs about ${human(need)} of disk on a runner; the largest has ${human(largest)}` };
+    ? { fits: true, estimate_bytes: estimate, reason: '', hint }
+    : { fits: false, estimate_bytes: estimate, hint: '', reason: `the latest backup needs about ${human(need)} of disk on a runner; the largest has ${human(largest)}` };
 }
 
 /** The version line of a job's latest backup: the line its latest test ran, else the target's detected version's. */

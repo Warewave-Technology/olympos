@@ -38,7 +38,7 @@ DETAIL:  Key (id)=(53100) already exists.`, gib, ""},
 		{"53100 in a check's value", "ERROR:  value 53100: out of range for column n", gib, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got := diskFullHint(c.msg, c.disk)
+			got := diskFullHint(c.msg, c.disk, nil)
 			if c.want == "" || strings.HasSuffix(c.want, tail) {
 				if got != c.want {
 					t.Fatalf("got  %q\nwant %q", got, c.want)
@@ -49,6 +49,21 @@ DETAIL:  Key (id)=(53100) already exists.`, gib, ""},
 				t.Fatalf("got %q, want it to start with %q", got, c.want)
 			}
 		})
+	}
+}
+
+// It also says what the databases held when they were backed up, when the
+// backup recorded it; the whole sentence may leave the test's result.
+func TestDiskFullSaysTheDatabasesSize(t *testing.T) {
+	source := 200 * gib
+	got := diskFullHint("No space left on device", 90*gib, &source)
+	want := "The test server ran out of disk: it had 90.0 GiB, what the runner could give this test (its free disk, within cap_disk_bytes). " +
+		"What it restores held 200.0 GiB when it was backed up. Give the runner a larger Docker data disk."
+	if got != want {
+		t.Fatalf("got  %q\nwant %q", got, want)
+	}
+	if safe := SafeReason(got); safe != want {
+		t.Fatalf("safe reason %q", safe)
 	}
 }
 

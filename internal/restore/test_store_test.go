@@ -32,6 +32,111 @@ func TestEstimateBytes(t *testing.T) {
 	}
 }
 
+// What a test needs comes from what its databases held on disk; without
+// that, from the copy's size, as before.
+func TestNeedOf(t *testing.T) {
+	size := func(n int64) *int64 { return &n }
+	for _, c := range []struct {
+		name            string
+		engine          string
+		native          bool
+		copy            int64
+		source          *int64
+		expected, least int64
+	}{
+		{"postgresql, unknown", "postgresql", false, gib, nil, 4 * gib, 4 * gib},
+		{"postgresql", "postgresql", false, 10 * gib, size(30 * gib), 32 * gib, 32 * gib},
+		{"postgresql, compresses well", "postgresql", false, gib, size(30 * gib), 32 * gib, 4 * gib},
+		{"clickhouse, unknown", "clickhouse", false, gib, nil, 3 * gib, 3 * gib},
+		{"clickhouse", "clickhouse", false, gib, size(10 * gib), 20 * gib, 10 * gib},
+		{"clickhouse, native, unknown", "clickhouse", true, 2 * gib, nil, 3 * gib, 3 * gib},
+		{"clickhouse, native", "clickhouse", true, 40 * gib, size(10 * gib), 10 * gib, 10 * gib},
+		{"a database that holds nothing", "clickhouse", false, gib, size(0), 0, 0},
+	} {
+		got := needOf(c.engine, c.native, c.copy, c.source)
+		if got.expected != c.expected || got.least != c.least || got.source != c.source {
+			t.Errorf("%s: %+v, want %d and %d", c.name, got, c.expected, c.least)
+		}
+		if got.least > got.expected {
+			t.Errorf("%s: least above expected", c.name)
+		}
+	}
+}
+
+// The size is that of the databases the job tests, and is known only when
+// the backup recorded each of them.
+func TestSourceOf(t *testing.T) {
+	sizes := map[string]int64{"shop": 5, "crm": 7, "empty": 0}
+	for _, c := range []struct {
+		name   string
+		sizes  map[string]int64
+		tested []string
+		want   int64 // -1: not known
+		n      int
+	}{
+		{"all", sizes, nil, 12, 3},
+		{"one", sizes, []string{"crm"}, 7, 1},
+		{"one that holds nothing", sizes, []string{"empty"}, 0, 1},
+		{"one the backup does not have", sizes, []string{"crm", "new"}, -1, 0},
+		{"not recorded", nil, []string{"crm"}, -1, 0},
+	} {
+		got, n := sourceOf(c.sizes, c.tested)
+		if (got == nil) != (c.want < 0) || got != nil && *got != c.want || n != c.n {
+			t.Errorf("%s: %v %d, want %d %d", c.name, got, n, c.want, c.n)
+		}
+	}
+}
+
+// A queued test records what it needs from the size of the databases its
+// job tests, read from the run that wrote the copy: a repair's own.
+func TestQueueUsesTheDatabasesSize(t *testing.T) {
+	f := newTestFixture(t)
+	ctx := context.Background()
+	queue := func() (estimate int64, least, source *int64) {
+		t.Helper()
+		f.exec(`UPDATE restore_test_runs SET status = 'cancelled', finished_at = now() WHERE status = 'queued'`)
+		var id uuid.UUID
+		if err := store.Tx(ctx, f.db, func(tx pgx.Tx) error {
+			var err error
+			id, err = QueueTestRun(ctx, tx, f.job, TestTriggerManual, nil, nil)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.db.QueryRow(ctx, `SELECT estimate_bytes, least_bytes, source_bytes FROM restore_test_runs WHERE id = $1`, id).
+			Scan(&estimate, &least, &source); err != nil {
+			t.Fatal(err)
+		}
+		return estimate, least, source
+	}
+	f.sizes = map[string]int64{"shop": 30 * gib, "crm": 3 * gib}
+	f.run(4*time.Hour, "succeeded", "manual", nil, testCopy{f.a, "succeeded", 2 * gib})
+	if est, least, source := queue(); est != 35*gib || least == nil || *least != 8*gib || source == nil || *source != 33*gib {
+		t.Fatalf("all databases: %d %v %v", est, least, source)
+	}
+	f.exec(`UPDATE backup_jobs SET restore_test = jsonb_set(restore_test, '{databases}', '["crm"]') WHERE id = $1`, f.job)
+	if est, least, source := queue(); est != 5*gib || least != nil || source == nil || *source != 3*gib {
+		t.Fatalf("one database: %d %v %v, want its own size, and no other least", est, least, source)
+	}
+	repaired := f.run(3*time.Hour, "partial", "manual", nil, testCopy{f.a, "failed", 0})
+	f.sizes = map[string]int64{"shop": 30 * gib, "crm": 4 * gib}
+	f.run(2*time.Hour, "succeeded", "manual", &repaired, testCopy{f.a, "succeeded", 2 * gib})
+	if est, _, source := queue(); est != 6*gib || source == nil || *source != 4*gib {
+		t.Fatalf("a repair's copy: %d %v", est, source)
+	}
+	f.exec(`UPDATE backup_jobs SET restore_test = jsonb_set(restore_test, '{databases}', '["new"]') WHERE id = $1`, f.job)
+	if est, least, source := queue(); est != 8*gib || least != nil || source != nil {
+		t.Fatalf("a database the backup did not record: %d %v %v, want the copy × 4", est, least, source)
+	}
+	// A backup from before the sizes were recorded, and an option that is off.
+	f.sizes = nil
+	f.run(time.Hour, "succeeded", "manual", nil, testCopy{f.a, "succeeded", gib})
+	f.exec(`UPDATE backup_jobs SET restore_test = NULL WHERE id = $1`, f.job)
+	if est, least, source := queue(); est != 4*gib || least != nil || source != nil {
+		t.Fatalf("an old backup: %d %v %v", est, least, source)
+	}
+}
+
 // testFixture is a PostgreSQL job on a prod cluster writing to two
 // destinations.
 type testFixture struct {
@@ -42,6 +147,8 @@ type testFixture struct {
 	channel uuid.UUID
 	// objects, when set, makes the runs run inserts native ones.
 	objects *int
+	// sizes, when set, is the source_sizes of the runs run inserts.
+	sizes map[string]int64
 }
 
 func newTestFixture(t *testing.T) *testFixture {
@@ -88,8 +195,8 @@ func (f *testFixture) run(ago time.Duration, status, trigger string, repairOf *u
 		dests = append(dests, c.dest)
 	}
 	started := time.Now().Add(-ago)
-	f.exec(`INSERT INTO backup_runs (id, job_id, trigger, status, started_at, finished_at, blob_path, sha256, bytes, repair_of, destination_ids, objects)
-		VALUES ($1, $2, $3, $4, $5, $5, '', '', 1, $6, $7, $8)`, id, f.job, trigger, status, started, repairOf, dests, f.objects)
+	f.exec(`INSERT INTO backup_runs (id, job_id, trigger, status, started_at, finished_at, blob_path, sha256, bytes, repair_of, destination_ids, objects, source_sizes)
+		VALUES ($1, $2, $3, $4, $5, $5, '', '', 1, $6, $7, $8, $9)`, id, f.job, trigger, status, started, repairOf, dests, f.objects, f.sizes)
 	for _, c := range copies {
 		blob := ""
 		if c.status == "succeeded" {
@@ -291,5 +398,13 @@ func TestNativeChainEstimate(t *testing.T) {
 	f.scan(&estimate, `SELECT estimate_bytes FROM restore_test_runs WHERE id = $1`, id)
 	if estimate != 1800 {
 		t.Fatalf("estimate = %d, want 1200 × 1.5", estimate)
+	}
+	// An incremental that recorded its size: its own, whatever its chain is.
+	f.sizes = map[string]int64{"events": 900}
+	last := f.run(time.Hour, "succeeded", "schedule", nil, testCopy{f.a, "succeeded", 50})
+	cred(last, []string{full.String() + "/", incr.String() + "/"})
+	src, need, err := latestTestNeed(ctx, f.db, f.job, "clickhouse")
+	if err != nil || src.CopyRunID != last || need.expected != 900 || need.least != 900 || need.databases != 1 {
+		t.Fatalf("an incremental with its size: %+v %+v %v", src, need, err)
 	}
 }
