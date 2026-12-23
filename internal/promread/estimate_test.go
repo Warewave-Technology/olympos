@@ -135,8 +135,13 @@ func TestExploreRefusesWhatPrometheusCannotHold(t *testing.T) {
 	c := uuid.New()
 	var p countingProm
 	r, _ := newTestReader(t, map[uuid.UUID]*fakeProm{c: p.prom(t, func(float64) int { return 63412 })})
+	// One range for all: it is aligned to the step, 1 s here, and a wall
+	// clock that reached the next second between the queries made the
+	// third's count another query than the first's.
+	q := exploreRange(c, "", 5*time.Minute, 0)
 	for _, expr := range []string{`{__name__=~"[a-oq-z].+"}`, `{__name__=~".*[a-z]_.+[^1l]"}`, `count({__name__=~"[a-oq-z].+"})`} {
-		_, err := r.Do(context.Background(), exploreRange(c, expr, 5*time.Minute, 0))
+		q.Expr = expr
+		_, err := r.Do(context.Background(), q)
 		ref, ok := AsRefusal(err)
 		if !ok || ref.Limit != LimitSamples || ref.Max != 2_000_000 || ref.Got < 63412*300 {
 			t.Errorf("%s: %v", expr, err)

@@ -300,6 +300,10 @@ func TestCapsRefuseNeverCut(t *testing.T) {
 		}
 	})
 	r, _ := newTestReader(t, map[uuid.UUID]*fakeProm{c: prom})
+	// The clock stands still: an instant query's time is aligned to 15 s,
+	// and the cached refusal below is of the same instant only.
+	now := time.Now()
+	r.Now = func() time.Time { return now }
 	_, err := r.Do(context.Background(), instant(c, "many", "user:1"))
 	if ref, ok := AsRefusal(err); !ok || ref.Limit != LimitSeries || ref.Max != 500 {
 		t.Fatalf("501 series on a dashboard: %v", err)
