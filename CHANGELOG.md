@@ -12,6 +12,12 @@ All notable changes to this project are documented here. The format follows
   cost was near zero. Runs already recorded are not changed: they are shown with the size of what they stored added. The
   estimate averages the last week's runs (at least 5), so that the weekly full of an incremental job is in it, and
   *Backups › Runs* says what *Size* and *On the wire* are.
+- A restore test no longer fails with a full disk while its runner has room. Its server got only the backup's size
+  × 4 (× 3 and × 1.5 for ClickHouse) plus 10%, at least 1 GiB, whatever the runner had free, and a backup that
+  compresses well restores to far more. The server now gets the disk the runner can give: its free disk less a
+  reserve (a tenth, at least 5 GiB), within `cap_disk_bytes`, shared by the tests `restoreTests.perRunner` allows.
+  The estimate only decides where a test fits. The error of a server that still runs out of disk says what the
+  runner could give. The upgrade adds a column (migration 00067); runners need no upgrade for this.
 
 ## [0.11.0] - 2026-12-23
 

@@ -487,7 +487,8 @@ func (w *TestWorker) ClaimTest(ctx context.Context) (uuid.UUID, error) {
 				return err
 			}
 			tag, err := tx.Exec(ctx, `UPDATE restore_test_runs SET status = 'starting', runner_id = $2, runner_name = $3, started_at = $4,
-				heartbeat_at = now() WHERE id = $1 AND status = 'queued'`, c.id, r.ID, r.Name, now)
+				disk_bytes = $5, heartbeat_at = now() WHERE id = $1 AND status = 'queued'`, c.id, r.ID, r.Name, now,
+				r.quota(diskNeed(c.estimate), w.PerRunner))
 			if err != nil {
 				return err
 			}
@@ -549,7 +550,7 @@ func (w *TestWorker) nativeHeadroom(native bool) string {
 // started: the endpoint or the native check slot it needs was taken.
 func (w *TestWorker) requeue(ctx context.Context, id uuid.UUID) error {
 	_, err := w.DB.Exec(ctx, `UPDATE restore_test_runs SET status = 'queued', runner_id = NULL, runner_name = '', started_at = NULL,
-		heartbeat_at = NULL, image = '', server_version = '', line = '', progress = NULL, cleanup_state = 'none', cleanup = NULL
+		disk_bytes = 0, heartbeat_at = NULL, image = '', server_version = '', line = '', progress = NULL, cleanup_state = 'none', cleanup = NULL
 		WHERE id = $1 AND status IN ('starting', 'running')`, id)
 	return err
 }
@@ -558,10 +559,12 @@ func (w *TestWorker) requeue(ctx context.Context, id uuid.UUID) error {
 
 // testRun is a claimed test as the worker reads it.
 type testRun struct {
-	id, jobID, runnerID                uuid.UUID
-	status                             string
-	backupRunID, destID                uuid.UUID
-	estimate                           int64
+	id, jobID, runnerID uuid.UUID
+	status              string
+	backupRunID, destID uuid.UUID
+	// estimate is the disk the restore is thought to need; disk the quota
+	// the claim booked for it (runnerRow.quota).
+	estimate, disk                     int64
 	startedAt                          time.Time
 	engine, targetID, ns, svc, cluster string
 	opt                                backup.RestoreTestOption
@@ -586,11 +589,11 @@ func (w *TestWorker) loadRun(ctx context.Context, id uuid.UUID) (*testRun, error
 	var runner, backupRun, dest *uuid.UUID
 	var started *time.Time
 	var opt []byte
-	err := w.DB.QueryRow(ctx, `SELECT x.status, x.job_id, x.runner_id, x.backup_run_id, x.destination_id, x.estimate_bytes, x.started_at,
+	err := w.DB.QueryRow(ctx, `SELECT x.status, x.job_id, x.runner_id, x.backup_run_id, x.destination_id, x.estimate_bytes, x.disk_bytes, x.started_at,
 			t.engine, t.id, t.namespace, t.service, c.name, j.restore_test, COALESCE(b.objects IS NOT NULL, false)
 		FROM restore_test_runs x JOIN backup_jobs j ON j.id = x.job_id JOIN targets t ON t.id = j.target_id JOIN clusters c ON c.id = t.cluster_id
 		LEFT JOIN backup_runs b ON b.id = x.backup_run_id WHERE x.id = $1`, id).
-		Scan(&r.status, &r.jobID, &runner, &backupRun, &dest, &r.estimate, &started, &r.engine, &r.targetID, &r.ns, &r.svc, &r.cluster,
+		Scan(&r.status, &r.jobID, &runner, &backupRun, &dest, &r.estimate, &r.disk, &started, &r.engine, &r.targetID, &r.ns, &r.svc, &r.cluster,
 			&opt, &r.native)
 	if err != nil {
 		return nil, err
@@ -867,7 +870,7 @@ func stoppedSentence(code string, r *testRun) string {
 		return "The image declares a volume outside the test's disk, where the restore would have no disk limit (the runner's log " +
 			"names it): approve an image that keeps its data at " + runnerwire.DataPath(r.engine) + " (Settings › Restore runners)."
 	case "disk_full":
-		return diskFullSentence(r.diskBytes, r.engine, r.native)
+		return diskFullSentence(r.diskBytes)
 	case "oom_killed":
 		return fmt.Sprintf("The test server ran out of memory: it had %s, half the runner's memory divided by restoreTests.perRunner "+
 			"(at most 8 GiB, within cap_memory_bytes).", backup.HumanBytes(r.memoryBytes))
@@ -1269,7 +1272,8 @@ func (w *TestWorker) startServer(ctx context.Context, r *testRun, image string, 
 
 // limits are a test server's limits (the global constraints): half the
 // runner's memory, at most 8 GiB and within its admin cap; half its CPUs;
-// the disk of the estimate + 10%, within its free disk and cap. The half
+// the disk the claim booked (runnerRow.quota), less when the runner has
+// less free by now, within its cap. The half
 // of the memory and the CPUs is shared by the PerRunner tests a runner may
 // run at once (ruling P26).
 func (w *TestWorker) limits(ctx context.Context, r *testRun) (*pb.ServerLimits, error) {
@@ -1285,12 +1289,15 @@ func (w *TestWorker) limits(ctx context.Context, r *testRun) (*pb.ServerLimits, 
 	if capMem != nil && *capMem < mem {
 		mem = *capMem
 	}
-	disk := diskNeed(r.estimate)
-	if capDisk != nil && *capDisk < free {
-		free = *capDisk
-	}
-	if free > 0 && disk > free {
-		disk = free
+	need := diskNeed(r.estimate)
+	disk := max(r.disk, need)
+	if free > 0 {
+		most := free - testDiskReserve(free)
+		if capDisk != nil {
+			most, free = min(most, *capDisk), min(free, *capDisk)
+		}
+		// The need may use the reserve: placement let it.
+		disk = min(disk, max(most, min(need, free)))
 	}
 	return &pb.ServerLimits{MemoryBytes: mem, NanoCpus: int64(cpus) * 500_000_000 / per, DiskBytes: disk}, nil
 }

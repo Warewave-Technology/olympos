@@ -532,7 +532,7 @@ paths:
         Whether the job's latest backup fits on a restore runner, with read on the job's cluster. It names no runner (the
         runner list is admin-only). A hint from what the runners last reported: an enrolled runner that is not revoked,
         with its disk quota and user namespaces working, and free disk (within its admin cap) for the estimate + 10%,
-        at least 1 GiB (the disk a test server gets).
+        at least 1 GiB (what a test needs; its server gets what the runner can give).
       responses:
         "200": {description: OK, content: {application/json: {schema: {$ref: "#/components/schemas/RestoreTestFit"}}}}
         "404": {description: Missing, deleted, or outside read scope}

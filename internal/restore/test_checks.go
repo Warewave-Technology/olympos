@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -140,10 +139,10 @@ func (w *TestWorker) checkRestored(ctx context.Context, r *testRun, restorer bac
 	// A server that ran out of disk: its sentence comes first in the
 	// error, and no superuser hint follows, since a full disk explains a
 	// later permission error, not the reverse.
-	disk := diskFullHint(restoreErr, r.diskBytes, r.engine, r.native)
+	disk := diskFullHint(restoreErr, r.diskBytes)
 	for _, it := range res.Items {
 		if disk == "" && it.Status == "failed" {
-			disk = diskFullHint(it.Error, r.diskBytes, r.engine, r.native)
+			disk = diskFullHint(it.Error, r.diskBytes)
 		}
 	}
 	hint := func(msg string) string {
@@ -310,20 +309,19 @@ var diskFull = regexp.MustCompile(`(?is)sqlstate[^0-9a-z]{0,3}53100\b|\b(?:error
 // diskFullHint is the sentence that replaces the first line of the error
 // of a test whose server ran out of disk ("" when msg is not about a full
 // disk): the quota the server had (diskBytes, what limits() asked the
-// runner for) and how Olympos estimated it (estimateBytes and diskNeed).
-func diskFullHint(msg string, diskBytes int64, engine string, native bool) string {
+// runner for) and what set it (runnerRow.quota).
+func diskFullHint(msg string, diskBytes int64) string {
 	if !diskFull.MatchString(msg) {
 		return ""
 	}
-	return diskFullSentence(diskBytes, engine, native)
+	return diskFullSentence(diskBytes)
 }
 
 // diskFullSentence says that the test server ran out of disk, with the
-// quota it had and how Olympos estimated it.
-func diskFullSentence(diskBytes int64, engine string, native bool) string {
-	factor := strconv.FormatFloat(float64(estimateBytes(engine, native, 1000))/1000, 'f', -1, 64)
-	return fmt.Sprintf("The test server ran out of disk: it had %s, the backup's size × %s plus 10%% (at least 1 GiB). "+
-		"This backup restores larger than Olympos estimates.", backup.HumanBytes(diskBytes), factor)
+// quota it had and what set it.
+func diskFullSentence(diskBytes int64) string {
+	return fmt.Sprintf("The test server ran out of disk: it had %s, what the runner could give this test (its free disk, "+
+		"within cap_disk_bytes, shared by restoreTests.perRunner tests). Give the runner a larger Docker data disk.", backup.HumanBytes(diskBytes))
 }
 
 // notTestableHint is what to do to test what a test server could not.

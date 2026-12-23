@@ -12,6 +12,7 @@ import (
 	"io"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -584,10 +585,10 @@ func TestTestWorkerHappyPath(t *testing.T) {
 		t.Fatalf("starts: %d", len(starts))
 	}
 	m := starts[0].msg
-	var estimate int64
-	e.scan(&estimate, `SELECT estimate_bytes FROM restore_test_runs ORDER BY created_at LIMIT 1`)
+	var booked int64
+	e.scan(&booked, `SELECT disk_bytes FROM restore_test_runs ORDER BY created_at LIMIT 1`)
 	if m.GetEngine() != "postgresql" || m.GetImage() != own16 || m.GetLimits().GetMemoryBytes() != 4*gib ||
-		m.GetLimits().GetNanoCpus() != 2_000_000_000 || m.GetLimits().GetDiskBytes() != diskNeed(estimate) || len(m.GetIngestCaPem()) != 0 {
+		m.GetLimits().GetNanoCpus() != 2_000_000_000 || m.GetLimits().GetDiskBytes() != 90*gib || booked != 90*gib || len(m.GetIngestCaPem()) != 0 {
 		t.Fatalf("StartServer: %+v", m)
 	}
 	if starts[0].password != canaryAdmin {
@@ -706,6 +707,11 @@ func TestServerFailedCode(t *testing.T) {
 	}
 }
 
+// diskFull90 is the error of a test whose server ran out of disk on the
+// worker environment's runner: 100 GiB free, less the tenth it keeps.
+const diskFull90 = "The test server ran out of disk: it had 90.0 GiB, what the runner could give this test (its free disk, " +
+	"within cap_disk_bytes, shared by restoreTests.perRunner tests). Give the runner a larger Docker data disk."
+
 // A server that stops while it starts, out of disk or memory, fails the
 // test with the same sentences as one that stops after it was ready, not
 // the runner's code. An image the runner refuses because it declares a
@@ -720,8 +726,7 @@ func TestServerFailedWhileStarting(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := "The test server ran out of disk: it had " + backup.HumanBytes(l.GetDiskBytes()) +
-				", the backup's size × 4 plus 10% (at least 1 GiB). This backup restores larger than Olympos estimates."
+			want := diskFull90
 			switch code {
 			case "oom_killed":
 				want = fmt.Sprintf("The test server ran out of memory: it had %s, half the runner's memory divided by restoreTests.perRunner "+
@@ -994,12 +999,15 @@ func TestNativeWaitsForHeadroom(t *testing.T) {
 	if id, err := e.w.ClaimTest(ctx); err != nil || id != run {
 		t.Fatalf("not claimed with two free: %v %v", id, err)
 	}
+	if got := e.str(`SELECT disk_bytes::text FROM restore_test_runs WHERE id = $1`, run); got != strconv.FormatInt(90*gib, 10) {
+		t.Fatalf("the claim booked %s", got)
+	}
 	// Back to queued, as when the ingest endpoint refuses the session.
 	if err := e.w.requeue(ctx, run); err != nil {
 		t.Fatal(err)
 	}
-	if got := e.str(`SELECT status || '|' || (runner_id IS NULL)::text || '|' || (started_at IS NULL)::text || '|' || runner_name FROM restore_test_runs WHERE id = $1`,
-		run); got != "queued|true|true|" {
+	if got := e.str(`SELECT status || '|' || (runner_id IS NULL)::text || '|' || (started_at IS NULL)::text || '|' || disk_bytes || '|' || runner_name FROM restore_test_runs WHERE id = $1`,
+		run); got != "queued|true|true|0|" {
 		t.Fatalf("requeued: %s", got)
 	}
 }
@@ -1249,8 +1257,19 @@ func TestServerLimitsObeyCaps(t *testing.T) {
 	if err != nil || l.GetMemoryBytes() != 4*gib || l.GetNanoCpus() != 2e9 || l.GetDiskBytes() != 11*gib {
 		t.Fatalf("%+v %v", l, err)
 	}
-	// Ruling P26: two tests per runner share that half (the disk is each
-	// test's own estimate).
+	// The disk the claim booked, when it is more than the estimate; what
+	// the runner has free now, less its reserve, when that shrank since.
+	r.disk = 90 * gib
+	if l, err := e.w.limits(ctx, r); err != nil || l.GetDiskBytes() != 90*gib {
+		t.Fatalf("booked: %+v %v", l, err)
+	}
+	e.exec(`UPDATE restore_runners SET free_disk_bytes = $2 WHERE id = $1`, e.runner, 40*gib)
+	if l, err := e.w.limits(ctx, r); err != nil || l.GetDiskBytes() != 35*gib {
+		t.Fatalf("less free disk than booked: %+v %v", l, err)
+	}
+	e.exec(`UPDATE restore_runners SET free_disk_bytes = $2 WHERE id = $1`, e.runner, 100*gib)
+	r.disk = 0
+	// Ruling P26: two tests per runner share that half.
 	e.w.PerRunner = 2
 	if l, err := e.w.limits(ctx, r); err != nil || l.GetMemoryBytes() != 2*gib || l.GetNanoCpus() != 1e9 || l.GetDiskBytes() != 11*gib {
 		t.Fatalf("two per runner: %+v %v", l, err)
@@ -1953,8 +1972,6 @@ func TestSuperuserHintOnPermissionError(t *testing.T) {
 // notes.
 func TestServerStoppedMidRestore(t *testing.T) {
 	const lost = "pg_restore: error: error returned by PQputCopyData: server closed the connection unexpectedly"
-	const disk = "The test server ran out of disk: it had 1.0 GiB, the backup's size × 4 plus 10% (at least 1 GiB). " +
-		"This backup restores larger than Olympos estimates."
 	for _, c := range []struct {
 		name  string
 		after time.Duration // when the runner reports, or goes away, after the restore's failure
@@ -1965,7 +1982,7 @@ func TestServerStoppedMidRestore(t *testing.T) {
 		{"reported before the restore failed", 0, "container_exited", "the test server stopped: its container exited (container_exited)", true},
 		{"reported after the restore failed", 300 * time.Millisecond, "container_exited",
 			"the test server stopped: its container exited (container_exited)", true},
-		{"the disk is full", 300 * time.Millisecond, "disk_full", disk, true},
+		{"the disk is full", 300 * time.Millisecond, "disk_full", diskFull90, true},
 		{"out of memory", 0, "oom_killed", "memory", true},
 		{"the runner went away after the restore failed", 300 * time.Millisecond, "", testRunnerLostMessage, false},
 	} {
