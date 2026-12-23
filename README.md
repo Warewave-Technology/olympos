@@ -30,6 +30,8 @@ stolen agent token could read values ([trade-offs](docs/security-review-v0.1.md#
 > instance with Azure Key Vault.
 > v0.11.0 went through two independent security reviews and five release candidates tested against a real Prometheus
 > ([security review v0.11](docs/security-review-v0.11.md)).
+> v0.11.1-rc.1 is the release candidate for v0.11.1: a restore test gets the disk its runner can give, a runner reports
+> the free disk of Docker's data root, and the transfer of native ClickHouse backups is counted.
 > Changes are in [CHANGELOG.md](CHANGELOG.md), what comes next under [Roadmap](#roadmap).
 
 ## Is it for you?
