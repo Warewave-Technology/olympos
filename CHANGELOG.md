@@ -6,13 +6,20 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-## [0.11.1] - unreleased
+## [0.11.1] - 2026-12-23
 
 Fixes for backups and restore tests. A restore test gets the disk its runner can give, so a sound backup no longer fails
 its test with a full disk while the runner has room; a runner reports the free disk of Docker's data root; and what a
-native ClickHouse backup sends is counted in *On the wire* and in the estimated monthly transfer. Release candidates:
-v0.11.1-rc.1 and rc.2, which fixes what the lab test of rc.1 found (`internal/runner/`, `internal/ingest/` and
-`internal/backup/native.go` are on the security-model list).
+native ClickHouse backup sends is counted in *On the wire* and in the estimated monthly transfer. The release went
+through an independent security review, with a second look at its fixes, and two release candidates tested in the lab
+([docs/security-review-v0.11.1.md](docs/security-review-v0.11.1.md)). v0.11.1 has rc.2's code.
+
+Open for a later release (all Low, and in v0.11.0 too):
+- A restore runner whose service restarts during a test, as an upgrade of its package does, fails that test with a
+  connection error, although the backup is sound. Upgrade runners while no test runs.
+- When Docker stops on a connected runner, tests are still placed there and fail with *the runner could not start the test
+  server: internal*.
+- A PostgreSQL restore that failed is shown as *Restored* done and *Tables readable* failed. The error is right.
 
 ### Fixed
 - Backups: *On the wire* and the estimated monthly transfer of a native ClickHouse backup count what ClickHouse sends to
@@ -23,9 +30,9 @@ v0.11.1-rc.1 and rc.2, which fixes what the lab test of rc.1 found (`internal/ru
 - A restore test no longer fails with a full disk while its runner has room. Its server got only the backup's size
   × 4 (× 3 and × 1.5 for ClickHouse) plus 10%, at least 1 GiB, whatever the runner had free, and a backup that
   compresses well restores to far more. The server now gets the disk the runner can give: its free disk less a
-  reserve (a tenth, at least 5 GiB), within `cap_disk_bytes`.
-  The estimate only decides where a test fits. The error of a server that still runs out of disk says what the
-  runner could give. The upgrade adds a column (migration 00067); runners need no upgrade for this.
+  reserve (a tenth, at least 5 GiB), within `cap_disk_bytes`. The
+  estimate only decides where a test fits. The error of a server that still runs out of disk says what the runner
+  could give. The upgrade adds a column (migration 00067); runners need no upgrade for this.
 - A restore test that starts right after another gets the disk that the first one's removal gave back. A runner reports
   its free disk once a minute, and a report made while the first test's data was still there left the next test too
   little. The runner now says its free disk with the removal. Upgrade the server and the runner's package for this.
@@ -41,6 +48,7 @@ v0.11.1-rc.1 and rc.2, which fixes what the lab test of rc.1 found (`internal/ru
 - Migration 00067 adds a column to the restore test runs. It runs when the server starts.
 - Upgrade the server and the runner's package (`olympos-runner`): the server decides a restore test's disk, from the free
   disk that the runner reports. Either can go first; the fixes are complete once both are upgraded.
+  Upgrade a runner while no restore test runs: the package restarts its service, and the test in progress fails.
 - The estimated monthly transfer and cost of native ClickHouse jobs go up. The backups do not send more: what they sent
   was not counted.
 
@@ -2067,7 +2075,8 @@ For anyone testing the release candidates. Nothing here needs action when upgrad
   referenceable.
 - Findings of the independent review fixed or accepted: [docs/security-review-v0.1.md](docs/security-review-v0.1.md).
 
-[Unreleased]: https://github.com/Warewave-Technology/olympos/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/Warewave-Technology/olympos/compare/v0.11.1...HEAD
+[0.11.1]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.11.1
 [0.11.0]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.11.0
 [0.10.0]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.10.0
 [0.9.2]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.9.2
