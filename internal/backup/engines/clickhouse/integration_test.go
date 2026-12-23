@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -469,9 +470,13 @@ func testConnection(t *testing.T, env *chEnv) {
 		t.Fatalf("restricted user with tables allow-list: %+v", ct)
 	}
 	// It cannot read system.parts: partitions come from _partition_id.
-	z, _ := runBackup(t, ro)
+	z, res := runBackup(t, ro)
 	if z.manifest.RowsSource != "count()" {
 		t.Fatalf("rows_source: %q", z.manifest.RowsSource)
+	}
+	// Nor the size of the databases: it is unknown, not 0.
+	if res.SourceSizes != nil {
+		t.Fatalf("source sizes without system.parts: %v", res.SourceSizes)
 	}
 	if ev := z.table(t, "shop", "events"); len(ev.Partitions) != 5 || ev.Rows != 3000 || ev.RowsExpected != 3000 {
 		t.Fatalf("restricted events: %+v", ev)
@@ -580,6 +585,12 @@ func testBackupRestore(t *testing.T, env *chEnv) {
 	}
 	if len(m.Databases) != 1 || m.Databases[0].Name != "shop" {
 		t.Fatalf("databases: %+v", m.Databases)
+	}
+	// The size on disk of what the backup reads: the active parts, and little
+	// more for the tables that have none.
+	parts, err := strconv.ParseInt(chq(t, "SELECT toString(sum(bytes_on_disk)) FROM system.parts WHERE active AND database = 'shop'"), 10, 64)
+	if err != nil || len(res.SourceSizes) != 1 || res.SourceSizes["shop"] < parts*9/10 || res.SourceSizes["shop"] > parts*3/2 {
+		t.Fatalf("source sizes %v, active parts %d, %v", res.SourceSizes, parts, err)
 	}
 	if len(m.Warnings) != 0 {
 		t.Fatalf("warnings: %v", m.Warnings)

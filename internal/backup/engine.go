@@ -71,6 +71,34 @@ type RunResult struct {
 	// false opens the tls.missing finding (SPEC §7, §13.4).
 	TLS     *bool          `json:"tls,omitempty"`
 	Details map[string]any `json:"details,omitempty"`
+	// SourceSizes is what each database of the backup held on disk just
+	// before it was read, by name; nil when it is not known (a dry run, a
+	// target that did not say it). It never fails a run. It is recorded with
+	// the run (backup_runs.source_sizes) and in its manifest
+	// (SourceSizesDetail).
+	SourceSizes map[string]int64 `json:"source_sizes,omitempty"`
+}
+
+// SourceSizesDetail is the manifest detail that holds RunResult.SourceSizes.
+const SourceSizesDetail = "source_sizes"
+
+// MaxSourceBytes is the most a run's databases are believed to hold, in all:
+// 1 EiB. The sizes are the target's word, and a sum past int64 would break
+// what reads them. An engine reports no size past it.
+const MaxSourceBytes = 1 << 60
+
+// manifestDetails is what the manifest's details get from the engine: its
+// Details, and the source's sizes when they are known. The map is the
+// caller's: each copy of a run writes its own manifest.
+func (r *RunResult) manifestDetails() map[string]any {
+	m := make(map[string]any, len(r.Details)+1)
+	for k, v := range r.Details {
+		m[k] = v
+	}
+	if len(r.SourceSizes) > 0 {
+		m[SourceSizesDetail] = r.SourceSizes
+	}
+	return m
 }
 
 // Privilege is one line of the connection test.

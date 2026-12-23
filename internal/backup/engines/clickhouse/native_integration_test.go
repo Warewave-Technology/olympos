@@ -134,8 +134,11 @@ INSERT INTO parts.p SELECT number FROM numbers(%d) SETTINGS max_partitions_per_i
 		}
 		// R39: the size on disk of the databases, before the BACKUP; big.blob
 		// alone is 64 MiB of random strings.
-		if target.Bytes < 64<<20 || target.Bytes > 128<<20 {
-			t.Fatalf("the databases hold %d bytes on disk", target.Bytes)
+		if target.Bytes() < 64<<20 || target.Bytes() > 128<<20 {
+			t.Fatalf("the databases hold %d bytes on disk", target.Bytes())
+		}
+		if len(target.Sizes) != 2 || target.Sizes["big"] < 64<<20 {
+			t.Fatalf("the sizes by database: %v", target.Sizes)
 		}
 		chc.wantStatus(t, r.id, statusCreated)
 		r.s.Revoke("run ended")

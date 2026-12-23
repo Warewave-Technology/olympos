@@ -57,7 +57,7 @@ bytes. The estimated monthly transfer and its cost come from *On the wire*.
   `system.backups` on the target. Every user can read these by default. When the server sets
   `select_from_system_db_requires_grant`, grant `SELECT` on the last four (`system.tables` stays readable and
   lists the tables the user may back up): without `system.parts` the run fails with
-  `clickhouse: size of the databases: …`, without `system.clusters` with `clickhouse: read system.clusters: …`,
+  `clickhouse: size of the databases: …` (with `ingest.maxRunBytes` set it only does not record their size), without `system.clusters` with `clickhouse: read system.clusters: …`,
   without `system.backups` with `clickhouse: the native backup may still be running on the target …`, and
   without `system.processes` it cannot end a backup an earlier run left running. For the database `shop`:
 

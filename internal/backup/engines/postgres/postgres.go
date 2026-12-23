@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"os/exec"
@@ -342,8 +343,8 @@ func (e *Engine) Run(ctx context.Context, ec backup.EngineContext, w io.Writer) 
 	if err != nil {
 		return res, fmt.Errorf("connect: %w", err)
 	}
+	defer conn.Close(context.Background())
 	si, err := inspect(ctx, conn)
-	conn.Close(context.Background())
 	if err != nil {
 		return res, err
 	}
@@ -354,7 +355,10 @@ func (e *Engine) Run(ctx context.Context, ec backup.EngineContext, w io.Writer) 
 	}
 	if ec.Test {
 		dbs = dbs[:1]
+	} else {
+		res.SourceSizes = sourceSizes(ctx, conn, dbs)
 	}
+	conn.Close(context.Background()) // not held while pg_dump runs
 	tool, err := FindTool(ctx, e.dir(), si.major())
 	if err != nil {
 		return res, err
@@ -427,6 +431,39 @@ func (e *Engine) Run(ctx context.Context, ec backup.EngineContext, w io.Writer) 
 	res.Details["restore"] = "unzip; psql -f globals.sql postgres; for each <db>.dump: pg_restore --create -d postgres <db>.dump (the new server's pg_restore, major >= " +
 		strconv.Itoa(tool.Major) + ")"
 	return res, nil
+}
+
+// sizeTimeout bounds reading the databases' sizes: pg_database_size looks at
+// every file of a database.
+const sizeTimeout = 30 * time.Second
+
+// sourceSizes is what each database holds on disk (pg_database_size), by
+// name: its tables and indexes, and the space its old row versions take,
+// which a dump leaves out. It needs CONNECT, as a dump does. It is not worth
+// a failed backup: an error is logged, and the sizes are unknown. A timeout
+// closes c.
+func sourceSizes(ctx context.Context, c *pgx.Conn, dbs []string) map[string]int64 {
+	ctx, cancel := context.WithTimeout(ctx, sizeTimeout)
+	defer cancel()
+	rows, err := c.Query(ctx, `SELECT datname, pg_database_size(oid) FROM pg_database WHERE datname = ANY($1)`, dbs)
+	sizes := map[string]int64{}
+	if err == nil {
+		var name string
+		var n, total int64
+		_, err = pgx.ForEachRow(rows, []any{&name, &n}, func() error {
+			if n < 0 || n > backup.MaxSourceBytes-total {
+				return fmt.Errorf("%d bytes is not the size of a database", n)
+			}
+			total += n
+			sizes[name] = n
+			return nil
+		})
+	}
+	if err != nil {
+		slog.Default().Warn("postgresql: cannot read the size of the databases; the run does not record it", "err", err)
+		return nil
+	}
+	return sizes
 }
 
 // entryName maps a database name to a zip entry name.

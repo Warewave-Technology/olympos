@@ -316,6 +316,10 @@ func TestRunPlainAllDatabases(t *testing.T) {
 	if !strings.Contains(list, "TABLE DATA public orders") {
 		t.Fatalf("pg_restore --list: %s", list)
 	}
+	// The size of each dumped database, as the backup user reads it.
+	if len(res.SourceSizes) != 2 || res.SourceSizes["shop"] < 1<<20 || res.SourceSizes["postgres"] < 1<<20 {
+		t.Fatalf("source sizes: %v", res.SourceSizes)
+	}
 	// pg_read_all_data includes SELECT on pg_authid, so role passwords are kept.
 	if res.Details["globals"] != "full" {
 		t.Fatalf("globals=%v", res.Details["globals"])
@@ -361,8 +365,12 @@ func TestRunDryRunSchemaOnly(t *testing.T) {
 	e := &postgres.Engine{DumpDir: dumpDir(t)}
 	ectx, _ := engineContext(t, "backup", backupPW, false, map[string]any{"databases": []string{"shop", "postgres"}, "globals": true}, true)
 	var buf bytes.Buffer
-	if _, err := e.Run(context.Background(), ectx, &buf); err != nil {
+	res, err := e.Run(context.Background(), ectx, &buf)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if res.SourceSizes != nil {
+		t.Fatalf("a dry run holds no data, sizes %v", res.SourceSizes)
 	}
 	files := readZip(t, buf.Bytes())
 	if len(files) != 2 || files["shop.dump"] == nil || files["globals.sql"] == nil {

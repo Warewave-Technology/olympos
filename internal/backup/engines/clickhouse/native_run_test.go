@@ -409,14 +409,31 @@ func TestNativeEngine(t *testing.T) {
 	}
 }
 
+// databaseSizes counts the wanted tables of the wanted databases, and says
+// nothing when it sees nothing: a user that sees no table must not make a
+// large database look empty.
+func TestDatabaseSizes(t *testing.T) {
+	rows := map[string][][]string{"system.parts": {{"shop", "orders", "100"}, {"shop", "skipped", "7"}, {"other", "x", "9"}}}
+	want := func(_, table string) bool { return table != "skipped" }
+	got, err := databaseSizes(context.Background(), &fakeQuerier{answers: rows}, []string{"shop", "empty"}, want)
+	if err != nil || len(got) != 2 || got["shop"] != 100 || got["empty"] != 0 {
+		t.Fatalf("sizes %v, %v", got, err)
+	}
+	for name, answers := range map[string]map[string][][]string{"no table seen": nil, "all empty": {"system.parts": {{"shop", "orders", "0"}}}} {
+		if got, err := databaseSizes(context.Background(), &fakeQuerier{answers: answers}, []string{"shop"}, nil); err != nil || got != nil {
+			t.Errorf("%s: %v, %v", name, got, err)
+		}
+	}
+}
+
 // nativeTargetState reads what the worker needs before the BACKUP: the
 // bytes on disk of the run's databases' active parts (R39).
 func TestNativeTargetState(t *testing.T) {
-	q := &fakeQuerier{answers: map[string][][]string{"system.parts": {{"214748364800"}},
+	q := &fakeQuerier{answers: map[string][][]string{"system.parts": {{"db1", "t", "214748364000"}, {"db1", "log", "800"}},
 		// R41: the native backups that run on the server, by their query id.
 		"system.processes": {{"olympos-backup-" + nrBaseID}, {"olympos-backup-" + nrRunID}, {"olympos-backup-NOT-A-RUN"}}}}
 	got, err := nativeTargetState(context.Background(), q, []string{"db1", "web-shop"}, nrRunID, false)
-	if err != nil || got.Bytes != 200<<30 || !slices.Equal(got.Running, []string{nrBaseID}) {
+	if err != nil || got.Bytes() != 200<<30 || len(got.Sizes) != 2 || got.Sizes["web-shop"] != 0 || !slices.Equal(got.Running, []string{nrBaseID}) {
 		t.Fatalf("state %+v, %v", got, err)
 	}
 	if len(q.asked) != 2 || !strings.Contains(q.asked[0], "active") || !strings.Contains(q.asked[0], "database IN ('db1', 'web-shop')") ||
@@ -426,20 +443,22 @@ func TestNativeTargetState(t *testing.T) {
 	// R44: the size counts the tables system.parts does not hold (Log,
 	// StripeLog, Memory) from system.tables.
 	if !strings.Contains(q.asked[0], "system.tables") || !strings.Contains(q.asked[0], "total_bytes") ||
-		!strings.Contains(q.asked[0], "MergeTree") {
+		!strings.Contains(q.asked[0], "MergeTree") || !strings.Contains(q.asked[0], "engine != 'MaterializedView'") {
 		t.Fatalf("the size leaves out the other tables: %s", q.asked[0])
 	}
-	// With ingest.maxRunBytes set the size is not needed, and not read: a
-	// backup user without SELECT on system.parts can still back up.
+	// With ingest.maxRunBytes set the size is not needed: a backup user
+	// without SELECT on system.parts can still back up.
 	q = &fakeQuerier{answers: map[string][][]string{"system.processes": {{"olympos-backup-" + nrBaseID}}},
 		fail: map[string]error{"system.parts": errors.New("ACCESS_DENIED")}}
-	if got, err := nativeTargetState(context.Background(), q, []string{"db1"}, nrRunID, true); err != nil || got.Bytes != 0 ||
-		!slices.Equal(got.Running, []string{nrBaseID}) || len(q.asked) != 1 {
-		t.Fatalf("size skipped: %+v %v, asked %q", got, err, q.asked)
+	if got, err := nativeTargetState(context.Background(), q, []string{"db1"}, nrRunID, true); err != nil || got.Sizes != nil ||
+		!slices.Equal(got.Running, []string{nrBaseID}) {
+		t.Fatalf("size not readable: %+v %v, asked %q", got, err, q.asked)
 	}
 	for name, q := range map[string]*fakeQuerier{
-		"unreadable": {answers: map[string][][]string{"system.parts": {{"lots"}}}},
-		"no row":     {answers: map[string][][]string{}},
+		"unreadable": {answers: map[string][][]string{"system.parts": {{"db1", "t", "lots"}}}},
+		"negative":   {answers: map[string][][]string{"system.parts": {{"db1", "t", "-1"}}}},
+		"past 1 EiB": {answers: map[string][][]string{"system.parts": {{"db1", "t", "1152921504606846976"}, {"db1", "u", "1"}}}},
+		"short row":  {answers: map[string][][]string{"system.parts": {{"1"}}}},
 		"refused":    {fail: map[string]error{"system.parts": errors.New("ACCESS_DENIED")}},
 	} {
 		if _, err := nativeTargetState(context.Background(), q, []string{"db1"}, nrRunID, false); err == nil || !strings.Contains(err.Error(), "size of the databases") {
@@ -448,8 +467,8 @@ func TestNativeTargetState(t *testing.T) {
 	}
 	// Ending orphans is a clean-up: a process list that cannot be read does
 	// not hold up the backup.
-	q = &fakeQuerier{answers: map[string][][]string{"system.parts": {{"1"}}}, fail: map[string]error{"system.processes": errors.New("ACCESS_DENIED")}}
-	if got, err := nativeTargetState(context.Background(), q, []string{"db1"}, nrRunID, false); err != nil || got.Bytes != 1 || len(got.Running) != 0 {
+	q = &fakeQuerier{answers: map[string][][]string{"system.parts": {{"db1", "t", "1"}}}, fail: map[string]error{"system.processes": errors.New("ACCESS_DENIED")}}
+	if got, err := nativeTargetState(context.Background(), q, []string{"db1"}, nrRunID, false); err != nil || got.Bytes() != 1 || len(got.Running) != 0 {
 		t.Errorf("processes refused: %+v %v", got, err)
 	}
 }

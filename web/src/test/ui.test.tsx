@@ -137,6 +137,32 @@ const partialRun = (over: Partial<BackupRunDetail> = {}) => ({
   ...over,
 });
 
+describe('the database size of a run', () => {
+  const row = () => screen.getByText('Database size', { selector: 'dt' }).nextElementSibling;
+
+  it('is next to the backup size, when the run recorded it', async () => {
+    await renderRunDialog(partialRun({ source_bytes: 11.4e9 }));
+    await screen.findByText('Size', { selector: 'dt' });
+    expect(row()).toHaveTextContent('11.4 GB on disk when it was backed up');
+  });
+
+  it('is not recorded for an older run, and is never shown as 0', async () => {
+    await renderRunDialog(partialRun({ source_bytes: null }));
+    await screen.findByText('Size', { selector: 'dt' });
+    expect(row()).toHaveTextContent('not recorded');
+  });
+
+  it.each([
+    ['a Vault snapshot', { engine: 'vault' }],
+    ['a dry run', { trigger: 'test' }],
+    ['a failed run', { status: 'failed' }],
+  ])('is left out for %s', async (_, over) => {
+    await renderRunDialog(partialRun(over as Partial<BackupRunDetail>));
+    await screen.findByText('Size', { selector: 'dt' });
+    expect(screen.queryByText('Database size')).not.toBeInTheDocument();
+  });
+});
+
 describe('repair note of a partial run', () => {
   it('says when the queued repair starts', async () => {
     const at = new Date(Date.now() + 5 * 60_000).toISOString();

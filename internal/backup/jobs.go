@@ -205,6 +205,9 @@ type Run struct {
 	Method string `json:"method"`
 	// Objects: how many objects a native run stored; nil for other runs.
 	Objects *int `json:"objects"`
+	// SourceBytes: what the run's databases held on disk when it read them,
+	// in all; nil when it is not known (backup_runs.source_sizes).
+	SourceBytes *int64 `json:"source_bytes"`
 	// KeptAs: the tier a native run's copies are kept as since an
 	// incremental based on it succeeded, when that is longer than the tier
 	// it was written with (R45: "weekly" for a daily member of a chain); ""
@@ -229,9 +232,12 @@ type RunCopy struct {
 	Error           string    `json:"error"`
 }
 
+// sourceBytesSQL is the sum of a run's source_sizes; NULL without them.
+const sourceBytesSQL = `(SELECT sum(z.value::bigint)::bigint FROM jsonb_each_text(r.source_sizes) z)`
+
 const runSelect = `SELECT r.id, r.job_id, t.service, c.name, t.engine, r.trigger, r.status, r.scheduled_for, r.tier,
 	r.started_at, r.finished_at, r.bytes, ` + wireBytesSQL + `, r.blob_path, r.sha256, r.error, r.created_at, r.attempt, r.steps, c.id, c.labels,
-	r.repair_of, r.destination_ids, COALESCE(d.name, g.name, ''), r.not_before, r.objects,
+	r.repair_of, r.destination_ids, COALESCE(d.name, g.name, ''), r.not_before, r.objects, ` + sourceBytesSQL + `,
 	CASE WHEN r.objects IS NOT NULL OR r.finished_at IS NULL AND j.engine_options->>'method' = 'native' THEN 'native' ELSE 'logical' END
 	FROM backup_runs r JOIN backup_jobs j ON j.id = r.job_id JOIN targets t ON t.id = j.target_id JOIN clusters c ON c.id = t.cluster_id
 	LEFT JOIN destinations d ON d.id = j.destination_id LEFT JOIN destination_groups g ON g.id = j.destination_group_id`
@@ -240,7 +246,7 @@ func scanRun(row pgx.Row) (*Run, error) {
 	var r Run
 	err := row.Scan(&r.ID, &r.JobID, &r.TargetService, &r.ClusterName, &r.Engine, &r.Trigger, &r.Status, &r.ScheduledFor, &r.Tier,
 		&r.StartedAt, &r.FinishedAt, &r.Bytes, &r.WireBytes, &r.BlobPath, &r.SHA256, &r.Error, &r.CreatedAt, &r.Attempt, &r.Steps, &r.clusterID, &r.clusterLabels,
-		&r.RepairOf, &r.destIDs, &r.DestinationName, &r.NotBefore, &r.Objects, &r.Method)
+		&r.RepairOf, &r.destIDs, &r.DestinationName, &r.NotBefore, &r.Objects, &r.SourceBytes, &r.Method)
 	if err != nil {
 		return nil, err
 	}
