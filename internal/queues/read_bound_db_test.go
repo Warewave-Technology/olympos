@@ -166,8 +166,16 @@ func TestStalledLookupsFreeTheirSlots(t *testing.T) {
 	if n := queues.SnapshotReadsTaken(); n != 0 {
 		t.Fatalf("%d slots taken before the lookup", n)
 	}
+	// The client gets the answer's status and then reads nothing: closing
+	// the body would hang up, and the server's write would fail instead of
+	// stalling.
 	start := time.Now()
-	done := make(chan string, 1)
+	type reply struct {
+		status int
+		err    error
+	}
+	done, hangUp := make(chan reply, 1), make(chan struct{})
+	defer close(hangUp)
 	go func() {
 		req, _ := http.NewRequest("POST", srv.URL+r.path("/subject-lookup"), strings.NewReader(`{"subject":"orders.created","account":"APP"}`))
 		req.Header.Set("Content-Type", "application/json")
@@ -175,23 +183,27 @@ func TestStalledLookupsFreeTheirSlots(t *testing.T) {
 		c := &http.Client{Jar: viewer.HTTP.Jar, Transport: &http.Transport{DisableKeepAlives: true}}
 		resp, err := c.Do(req)
 		if err != nil {
-			done <- err.Error()
+			done <- reply{err: err}
 			return
 		}
-		done <- resp.Status
+		done <- reply{status: resp.StatusCode}
+		<-hangUp
 		_ = resp.Body.Close()
 	}()
 	// The lookup reads the cluster in a slot it frees at once, asks the
 	// pods without one, then takes one to write its answer, which stalls.
-	// How long each part takes does not matter.
+	// How long each part takes does not matter: the status reaches the
+	// client with the answer's first bytes, so it may come before the stall,
+	// which must then follow.
+	stallBy := start.Add(2 * time.Minute)
 	var takenAt time.Time
 	for takenAt.IsZero() {
 		select {
 		case got := <-done:
-			if ln.blocked.Load() == 0 {
-				t.Fatalf("the lookup answered %s without stalling", got)
+			if got.err != nil || got.status != http.StatusOK {
+				t.Fatalf("the lookup answered %d (%v), want 200 and a stalled answer", got.status, got.err)
 			}
-			done <- got
+			stallBy = time.Now().Add(30 * time.Second)
 		default:
 		}
 		if ln.blocked.Load() == 1 {
@@ -199,7 +211,7 @@ func TestStalledLookupsFreeTheirSlots(t *testing.T) {
 				t.Fatalf("the stalled lookup holds %d slots, want 1", n)
 			}
 			takenAt = time.Now()
-		} else if time.Since(start) > 2*time.Minute {
+		} else if time.Now().After(stallBy) {
 			t.Fatal("the lookup's answer never stalled")
 		} else {
 			time.Sleep(5 * time.Millisecond)
