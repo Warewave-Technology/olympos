@@ -6,39 +6,39 @@ import (
 )
 
 // A restore test whose server ran out of disk says so first, with the quota
-// it had and how Olympos estimated it; the original error follows.
+// it had and what set it; the original error follows.
 func TestDiskFullHint(t *testing.T) {
-	const tail = " This backup restores larger than Olympos estimates."
+	const tail = ", what the runner could give this test (its free disk, within cap_disk_bytes, shared by restoreTests.perRunner tests). " +
+		"Give the runner a larger Docker data disk."
 	for _, c := range []struct {
-		name, msg, engine string
-		native            bool
-		disk              int64
-		want              string
+		name, msg string
+		disk      int64
+		want      string
 	}{
 		{"postgresql 53100", `pg_restore: error: could not execute query: ERROR:  53100: could not extend file "base/16384/16385": No space left on device`,
-			"postgresql", false, gib,
-			"The test server ran out of disk: it had 1.0 GiB, the backup's size × 4 plus 10% (at least 1 GiB)." + tail},
+			gib,
+			"The test server ran out of disk: it had 1.0 GiB" + tail},
 		{"clickhouse logical", "Code: 243. DB::Exception: Cannot reserve 1.00 MiB, not enough space. (NOT_ENOUGH_SPACE)",
-			"clickhouse", false, 3 * gib,
-			"The test server ran out of disk: it had 3.0 GiB, the backup's size × 3 plus 10% (at least 1 GiB)." + tail},
-		{"clickhouse native", "RESTORE failed: Disk quota exceeded", "clickhouse", true, 5 * gib / 2,
-			"The test server ran out of disk: it had 2.5 GiB, the backup's size × 1.5 plus 10% (at least 1 GiB)." + tail},
-		{"no space, any case", "write: NO SPACE LEFT ON DEVICE", "postgresql", false, gib, "The test server ran out of disk: it had 1.0 GiB"},
-		{"code 243 alone", "Code: 243. DB::Exception: something", "clickhouse", false, gib, "The test server ran out of disk"},
-		{"cannot reserve, not enough space", "Cannot reserve 10.00 MiB on disk default: not enough space", "clickhouse", false, gib,
+			3 * gib,
+			"The test server ran out of disk: it had 3.0 GiB" + tail},
+		{"clickhouse native", "RESTORE failed: Disk quota exceeded", 5 * gib / 2,
+			"The test server ran out of disk: it had 2.5 GiB" + tail},
+		{"no space, any case", "write: NO SPACE LEFT ON DEVICE", gib, "The test server ran out of disk: it had 1.0 GiB"},
+		{"code 243 alone", "Code: 243. DB::Exception: something", gib, "The test server ran out of disk"},
+		{"cannot reserve, not enough space", "Cannot reserve 10.00 MiB on disk default: not enough space", gib,
 			"The test server ran out of disk"},
-		{"a permission", "permission denied for schema public", "postgresql", false, gib, ""},
-		{"cannot reserve alone", "Cannot reserve a slot", "clickhouse", false, gib, ""},
-		{"a longer code", "Code: 2430. DB::Exception: other", "clickhouse", false, gib, ""},
-		{"pgx 53100", "ERROR: could not extend file (SQLSTATE 53100)", "postgresql", false, gib, "The test server ran out of disk"},
+		{"a permission", "permission denied for schema public", gib, ""},
+		{"cannot reserve alone", "Cannot reserve a slot", gib, ""},
+		{"a longer code", "Code: 2430. DB::Exception: other", gib, ""},
+		{"pgx 53100", "ERROR: could not extend file (SQLSTATE 53100)", gib, "The test server ran out of disk"},
 		{"53100 in the data", `pg_restore: error: COPY failed for table "t": ERROR:  duplicate key value violates unique constraint "t_pkey"
-DETAIL:  Key (id)=(53100) already exists.`, "postgresql", false, gib, ""},
+DETAIL:  Key (id)=(53100) already exists.`, gib, ""},
 		{"53100 in the data, pgx", `ERROR: duplicate key value violates unique constraint "t_pkey" (SQLSTATE 23505): Key (id)=(53100) already exists`,
-			"postgresql", false, gib, ""},
-		{"53100 in a check's value", "ERROR:  value 53100: out of range for column n", "postgresql", false, gib, ""},
+			gib, ""},
+		{"53100 in a check's value", "ERROR:  value 53100: out of range for column n", gib, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got := diskFullHint(c.msg, c.disk, c.engine, c.native)
+			got := diskFullHint(c.msg, c.disk)
 			if c.want == "" || strings.HasSuffix(c.want, tail) {
 				if got != c.want {
 					t.Fatalf("got  %q\nwant %q", got, c.want)
@@ -64,8 +64,7 @@ func TestDiskFullFailsWithTheQuota(t *testing.T) {
 	run := e.queue()
 	e.claimAndRun(run)
 	st, _, msg, partly := e.status(run)
-	want := "The test server ran out of disk: it had 1.0 GiB, the backup's size × 4 plus 10% (at least 1 GiB). " +
-		"This backup restores larger than Olympos estimates.\n"
+	want := diskFull90 + "\n"
 	if st != "failed" || partly || !strings.HasPrefix(msg, want) {
 		t.Fatalf("%s partly=%v %q", st, partly, msg)
 	}

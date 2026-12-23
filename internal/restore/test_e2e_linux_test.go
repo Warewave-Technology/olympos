@@ -486,9 +486,11 @@ CREATE TABLE public.kept (id int); INSERT INTO public.kept SELECT generate_serie
 	})
 
 	t.Run("over_quota_postgres", func(t *testing.T) {
-		// About 1.5 GB of rows whose dump compresses to a few MB: the
-		// estimate is under the 1 GiB floor, so the test server gets 1 GiB
-		// and runs out of disk in the restore. The error says so first.
+		// About 1.5 GB of rows whose dump compresses to a few MB. With the
+		// runner's disk capped at 1 GiB the test server gets 1 GiB and runs
+		// out of disk in the restore: the error says so first. Without the
+		// cap it gets the disk the runner has free, not the estimate, and
+		// the same backup passes.
 		l.obs.set(nil)
 		pg.psql("postgres", `CREATE DATABASE huge;`)
 		pg.psql("huge", `CREATE TABLE filler AS SELECT g AS id, repeat('x', 1000) AS t FROM generate_series(1, 1500000) g;`)
@@ -496,6 +498,8 @@ CREATE TABLE public.kept (id int); INSERT INTO public.kept SELECT generate_serie
 		jobHuge := l.job("pg-huge", "postgresql", 5432, pg.addr, "postgres", pg.password, `{"databases":["huge"]}`)
 		l.backup(jobHuge)
 		l.enable(t, jobHuge, map[string]any{"databases": []string{}})
+		l.str(`UPDATE restore_runners SET cap_disk_bytes = 1073741824 WHERE id = $1 RETURNING name`, l.runnerID)
+		defer l.str(`UPDATE restore_runners SET cap_disk_bytes = NULL WHERE id = $1 RETURNING name`, l.runnerID)
 		run := l.waitDone(t, l.runNow(t, jobHuge), 15*time.Minute)
 		res := l.wantStatus(t, run, "failed", false)
 		if !strings.HasPrefix(run.Error, "The test server ran out of disk: it had 1.0 GiB") {
@@ -506,6 +510,14 @@ CREATE TABLE public.kept (id int); INSERT INTO public.kept SELECT generate_serie
 			t.Errorf("cleanup %s, want done", run.CleanupState)
 		}
 		t.Logf("over the quota: %q", run.Error)
+
+		l.str(`UPDATE restore_runners SET cap_disk_bytes = NULL WHERE id = $1 RETURNING name`, l.runnerID)
+		run = l.waitDone(t, l.runNow(t, jobHuge), 15*time.Minute)
+		l.wantStatus(t, run, "succeeded", false)
+		if l.str(`SELECT (disk_bytes > 2 * 1073741824::bigint)::text FROM restore_test_runs WHERE id = $1`, run.ID) != "true" {
+			t.Error("without the cap the test server did not get the runner's free disk")
+		}
+		l.wantRemoved(t, run)
 	})
 
 	t.Run("clickhouse_dictionary_reaches_out", func(t *testing.T) {

@@ -446,6 +446,55 @@ func TestPickRunnerBooksEstimates(t *testing.T) {
 	_ = second
 }
 
+// A test gets the disk its runner can give, not the estimate: its free disk
+// less a reserve, within the admin cap, less what the other tests got,
+// shared by the tests that can still start there. Never less than it needs.
+func TestRunnerQuota(t *testing.T) {
+	limit := func(n int64) *int64 { return &n }
+	need := diskNeed(gib / 4)
+	for _, c := range []struct {
+		name      string
+		r         runnerRow
+		need      int64
+		perRunner int
+		want      int64
+	}{
+		{"a tenth of a large disk is kept", runnerRow{FreeDiskBytes: 120 * gib}, need, 1, 108 * gib},
+		{"5 GiB of a small one", runnerRow{FreeDiskBytes: 20 * gib}, need, 1, 15 * gib},
+		{"the admin cap", runnerRow{FreeDiskBytes: 120 * gib, CapDiskBytes: limit(30 * gib)}, need, 1, 30 * gib},
+		{"a cap above the free disk", runnerRow{FreeDiskBytes: 20 * gib, CapDiskBytes: limit(300 * gib)}, need, 1, 15 * gib},
+		{"the first of two", runnerRow{FreeDiskBytes: 120 * gib}, need, 2, 54 * gib},
+		{"the second of two", runnerRow{FreeDiskBytes: 120 * gib, Running: 1, Booked: 54 * gib}, need, 2, 54 * gib},
+		{"it needs more than its share", runnerRow{FreeDiskBytes: 120 * gib}, 80 * gib, 2, 80 * gib},
+		{"it needs the reserve too", runnerRow{FreeDiskBytes: 4 * gib}, 3 * gib, 1, 3 * gib},
+		{"perRunner unset", runnerRow{FreeDiskBytes: 120 * gib}, need, 0, 108 * gib},
+	} {
+		if got := c.r.quota(c.need, c.perRunner); got != c.want {
+			t.Errorf("%s: %s, want %s", c.name, backup.HumanBytes(got), backup.HumanBytes(c.want))
+		}
+	}
+}
+
+// Placement books the disk a test got, which can be more than it needs; a
+// test an older server placed recorded none, and books its estimate.
+func TestPickRunnerBooksTheGrantedDisk(t *testing.T) {
+	f := newTestFixture(t)
+	ctx := context.Background()
+	r := f.testRunner("runner-a", 120*gib)
+	runners := &fakeRunners{connected: map[uuid.UUID]bool{r: true}}
+	run := f.testRun(f.job, "running", &r, gib)
+	if got, err := pickRunner(ctx, f.db, runners, gib, 2, nil); err != nil || got.Booked != diskNeed(gib) {
+		t.Fatalf("no disk recorded: %+v %v", got, err)
+	}
+	f.exec(`UPDATE restore_test_runs SET disk_bytes = $2 WHERE id = $1`, run, 54*gib)
+	if got, err := pickRunner(ctx, f.db, runners, gib, 2, nil); err != nil || got.Booked != 54*gib {
+		t.Fatalf("booked: %+v %v", got, err)
+	}
+	if got, err := pickRunner(ctx, f.db, runners, 70*gib, 2, nil); !errors.Is(err, ErrNoRunner) {
+		t.Fatalf("a test the rest does not hold: %+v %v", got, err)
+	}
+}
+
 // A runner without its disk quota or user namespaces working never takes a
 // test, nor one revoked, connected elsewhere, with a cleanup pending, at
 // its limit of tests, or whose admin cap leaves too little.

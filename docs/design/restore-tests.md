@@ -280,6 +280,20 @@ A **restore test** gives that proof on a schedule. On a backup job, the user tur
 When a backup stops restoring, people learn it from a red Slack message on a quiet weekday. They do not learn
 it in the middle of an outage.
 
+## Changes after v0.11.0
+
+1. **A test's disk quota is what its runner can give, not the estimate.** A sound PostgreSQL
+   backup could fail its test with a full disk while the runner had plenty of room, and no setting raised the quota.
+   No factor fits: measured on PostgreSQL 16 with generated data, a restore needed 3 to 57 times the dump's size, because a dump is
+   compressed, holds an index only as its definition, and the restore writes up to about 1 GB of WAL. The estimate
+   now only places the test (*needs*: the estimate + 10%, at least 1 GiB). The quota is the runner's last reported
+   free disk less a reserve (a tenth, at least 5 GiB, for the containers' writable layers, image pulls and what
+   changed since the report), within `cap_disk_bytes`, less the quotas of the tests on it, divided by the tests
+   `restoreTests.perRunner` still lets start there; never less than the need. `restore_test_runs.disk_bytes`
+   (migration 00067) records it and placement books it, so two tests are never promised the same disk. The sentence
+   of a full disk says what the runner could give. A runner that lies about its free disk changes only the quota it
+   enforces on itself; its report still only rules it out of placement.
+
 ## Decisions taken with the owner
 
 1. **A restore test is an option of the backup job** (2026-12-09). Turning it on or changing it needs
@@ -585,7 +599,7 @@ database's user, so they are removed with a one-off container from the same imag
      backups and restore requests. It never takes the single native check slot while a restore request needs
      it.
    - **A runner with room.**
-     - The server books runners by the estimates of the tests it has assigned to them, against each runner's
+     - The server books runners by the disk it gave the tests it has assigned to them, against each runner's
        last reported free disk and memory, and an admin cap per runner. It does not rely on the reports
        alone.
      - The runner's stream must be on this replica.

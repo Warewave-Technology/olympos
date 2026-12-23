@@ -376,8 +376,9 @@ func (a *API) getTestRun(w http.ResponseWriter, r *http.Request) {
 // the server could not even initialize its data directory.
 const minTestDisk = 1 << 30
 
-// diskNeed is the disk quota of a test with this estimate: the estimate +
-// 10%, and at least minTestDisk.
+// diskNeed is the least disk a test with this estimate is placed with: the
+// estimate + 10%, and at least minTestDisk. Its quota is what the runner
+// can give (runnerRow.quota).
 func diskNeed(estimate int64) int64 { return max(estimate+estimate/10, minTestDisk) }
 
 // Fit says whether a job's latest backup fits on a restore runner, without
