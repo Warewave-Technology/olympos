@@ -50,7 +50,8 @@ describe('Refresh on a page', () => {
     expect(window.location.pathname + window.location.search).toBe(path);
     expect(screen.getByRole('progressbar', { name: 'Backup read' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /^All/, pressed: true })).toBeInTheDocument();
-    expect(within(head).getByText(/^updated \d+ s ago$/)).toBeInTheDocument();
+    // the main query may still be on its way: another of the page's queries can answer first
+    expect(await within(head).findByText(/^updated \d+ s ago$/, {}, T)).toBeInTheDocument();
   });
 
   it('keeps what was typed in the page and shows each page its own control once', async () => {

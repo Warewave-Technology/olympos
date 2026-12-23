@@ -17,8 +17,9 @@ describe('Security › Scan now', () => {
     const { RouterProvider } = await import('@tanstack/react-router');
     const { ToastProvider } = await import('../ui/kit');
     const user = userEvent.setup();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
-      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <QueryClientProvider client={client}>
         <ToastProvider>
           <RouterProvider router={router} />
         </ToastProvider>
@@ -26,6 +27,8 @@ describe('Security › Scan now', () => {
     );
     const button = await screen.findByRole('button', { name: 'Scan now' }, { timeout: 5000 });
     await waitFor(() => expect(screen.getAllByText(/payments-api|harbor|ghcr|acr/).length).toBeGreaterThan(0), { timeout: 5000 });
+    // A read of the images still on its way would find none after the next step, and disable the button before the click.
+    await waitFor(() => expect(client.isFetching()).toBe(0), { timeout: 5000 });
     expect(button).toBeEnabled();
 
     // The clusters went away between page load and the click: the server answers 409.
