@@ -34,7 +34,10 @@ var (
 	errNoSuchKey    = &s3Error{http.StatusNotFound, "NoSuchKey", "The specified key does not exist."}
 	errNoSuchUpload = refused("NoSuchUpload", "The specified multipart upload does not exist.")
 	errStopped      = denied("The run was stopped.")
-	errSHA256       = &s3Error{http.StatusBadRequest, "XAmzContentSHA256Mismatch",
+	// errWholeOnly refuses a range of an object that is checked as a whole
+	// (WholeSource, ErrNotResumable).
+	errWholeOnly = denied("Objects of this run are served whole, or from where a broken read of them may go on.")
+	errSHA256    = &s3Error{http.StatusBadRequest, "XAmzContentSHA256Mismatch",
 		"The provided 'x-amz-content-sha256' header does not match what was computed."}
 	errBadDigest  = &s3Error{http.StatusBadRequest, "BadDigest", "The Content-MD5 you specified did not match what we received."}
 	errIncomplete = &s3Error{http.StatusBadRequest, "IncompleteBody", "The body ended before its declared length."}

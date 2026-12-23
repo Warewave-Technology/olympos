@@ -53,8 +53,8 @@ import (
 // when RESTORE creates the holder anyway, the restore drops it and fails (1);
 // a view reading a table without its database is left out, and RESTORE
 // resolves such a name in the restored database, never in system (4).
-// Whether ClickHouse sends a ranged GET is logged per version (the source
-// refuses one).
+// Whether ClickHouse sends a ranged GET is logged per version: it does only
+// when a read breaks off (TestNativeReadGoesOn).
 func TestRestoreNativeAgainstIngest(t *testing.T) {
 	requireDocker(t)
 	db := testutil.DB(t)
@@ -280,9 +280,6 @@ func testRestoreNative(t *testing.T, db *store.DB, image, wantServer string) {
 		t.Logf("ClickHouse %s: the restore sent %d GetObjects, %d with a Range; requests %s", wantServer, gets, withRange, kinds)
 		if r.err != nil {
 			t.Fatalf("RestoreNative: %v\nsystem.backups: %s", r.err, dst.backupError(t, r.id))
-		}
-		if withRange > 0 {
-			t.Errorf("ClickHouse %s sent %d ranged GETs, which the source refuses", wantServer, withRange)
 		}
 		if st := dst.query(t, "SELECT status FROM system.backups WHERE id = "+quoteString(r.id)); st != statusRestored {
 			t.Fatalf("system.backups: %s", st)

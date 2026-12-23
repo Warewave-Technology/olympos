@@ -66,7 +66,7 @@ nothing was deleted, was rejected.
   |---|---|
   | `ListObjects` v1 (bucket level, `prefix`, `max-keys`, `marker`) | `prefix` lies inside a prefix the credential may read or write |
   | `PutObject`, `CreateMultipartUpload`, `UploadPart`, `CompleteMultipartUpload`, `AbortMultipartUpload` | write credential, key inside its own run prefix |
-  | `GetObject` (no `Range` seen, spike §1 and Task 17; the base chain's and the restore's sources refuse one, as they check each object's SHA-256 when the object ends) | read: a credential that may read that prefix, of an object a verified manifest lists (the restore's source answers `403` for another key); a backup also reads back its own `.lock` and `.backup` |
+  | `GetObject` (whole, or `Range: bytes=<offset>-` to go on with a read that broke off, [below](#a-read-that-breaks-off); the base chain's and the restore's sources refuse any other range, as they check each object's SHA-256 when the object ends) | read: a credential that may read that prefix, of an object a verified manifest lists (the restore's source answers `403` for another key); a backup also reads back its own `.lock` and `.backup` |
   | `DeleteObject <run-id>/.lock` | write credential of that run (memory only, see below) |
 
   Never allowed: other deletes, `DeleteObjects`, `CopyObject`, `UploadPartCopy`, `HeadBucket` and other bucket
@@ -354,9 +354,32 @@ The existing flow, with these changes for a native source:
     the allowed materialized views): an object left out that is there, one no one decided, or an allowed one
     that is missing fails the request, named. Then every allowed table's row count must be the manifest's; a
     table that differs fails the request, named.
-  - Seen on 24.8 and 25.8 through the endpoint: `RESTORE` sends `GetObject` without `Range` (the source
-    refuses one) and two `ListObjects`; a dictionary whose ClickHouse source names a `TABLE` and no `DB` reads
+  - Seen on 24.8 and 25.8 through the endpoint: `RESTORE` sends `GetObject` without `Range`, unless
+    a read breaks off ([below](#a-read-that-breaks-off)), and two `ListObjects`; a dictionary whose ClickHouse source names a `TABLE` and no `DB` reads
     that table in its own database; `EXCEPT TABLES` leaves out an object listed as `other` by its name.
+
+#### A read that breaks off
+
+Found in v0.11.1 with a restore of a large backup; measured on 24.8 and 25.8.
+
+- **What ClickHouse does.** On the first try of a GET it waits 500 ms for the next bytes of the body
+  (`s3_use_adaptive_timeouts`, on by default and read from the server's default profile, so a `SETTINGS` of the
+  statement does not change it); later tries wait an hour. After a timeout or a cut connection it asks for the
+  rest with `Range: bytes=<offset>-`, where the offset is what it has read in full buffers of 1 MiB; a break before
+  the first one is read again from the start, without a `Range`. A `403` ends the `RESTORE` (or the `BACKUP`, when
+  the object is the base's `.backup`). One slow answer of the destination among many thousands was enough.
+- **What the endpoint serves.** Only `bytes=<offset>-`, with the offset inside what the source gave of that object
+  in this session. A source that checks whole objects implements `ingest.ResumeSource` for it.
+- **What is checked.** ClickHouse keeps the bytes it got before the break, so checking the second read alone would
+  pass an object that was altered only during the first one. The source keeps the SHA-256 of each 512 KiB block it
+  gave and of all of them in order. A block that is read again must be the same one, or nothing of it is sent; the
+  last block is sent only when all of the blocks together have the signed SHA-256. So every read of an object in a
+  session gives one version of it, and only the signed one is given to its end. An object of one block is checked
+  before any of it is sent.
+- **What it costs.** 64 bytes of server memory per MiB of the objects over 512 KiB, until the session ends: 64 MiB
+  for 1 TiB. A block is one request to the destination, where it was one per 32 KiB.
+- **What it does not cover.** A destination that fails after its own retries stops the run, as before, and a server
+  restart ends the session.
 
 ### 7. Incrementals
 
@@ -399,8 +422,8 @@ The existing flow, with these changes for a native source:
     and that copy. A copy whose re-tag fails fails. The copy rows keep the tier each run was written with,
     which is what the re-tag compares: every incremental is a daily copy, so a member's tags only go from its
     copy's tier to weekly.
-  - The chain's source serves whole objects only: it checks an object when it ends, so the endpoint refuses
-    a ranged GET of it (ClickHouse sends none). Task 16's restore source revisits this.
+  - The chain's source serves whole objects, or goes on with a read that broke off: it checks an object when it
+    ends, so the endpoint refuses any other ranged GET of it. The restore's source does the same.
   - An incremental's manifest is bound to its verified base: its `.backup` names the base URL the run gave
     ClickHouse and the base `.backup`'s `<uuid>`, and every file it takes from the base is a file of the base's
     `.backup` of that size and checksum.

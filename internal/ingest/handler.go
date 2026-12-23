@@ -293,8 +293,35 @@ type request struct {
 	payloadHash string
 	failed      *s3Error
 	aborted     bool
+	// read is what a GET of a source's object did, for the log.
+	read *sourceRead
 	// unwatch stops watchEnd, when it runs.
 	unwatch func()
+}
+
+// sourceRead is a GET of an object of the run's source. When it breaks off,
+// the log says how far it got and why: the client reports only what came of
+// its next request.
+type sourceRead struct {
+	began      time.Time
+	from, sent int64
+	size       int64
+	// wait is the longest the source took to open the object or to give the
+	// next bytes. ClickHouse gives up a first try after 500 ms of silence.
+	wait time.Duration
+	err  error
+}
+
+// waited takes the time since a call to the source began.
+func (r *sourceRead) waited(since time.Time) { r.wait = max(r.wait, time.Since(since)) }
+
+func (r *sourceRead) attrs() []slog.Attr {
+	out := []slog.Attr{slog.Int64("from_byte", r.from), slog.Int64("sent_bytes", r.sent), slog.Int64("object_bytes", r.size),
+		slog.Int64("took_ms", time.Since(r.began).Milliseconds()), slog.Int64("source_wait_ms", r.wait.Milliseconds())}
+	if r.err != nil {
+		out = append(out, slog.String("broke_off", r.err.Error()))
+	}
+	return out
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -353,6 +380,9 @@ func (q *request) finish() {
 		slog.String("request_id", q.id)}
 	if q.s != nil {
 		attrs = append(attrs, slog.String("run", q.s.RunID().String()))
+	}
+	if q.read != nil {
+		attrs = append(attrs, q.read.attrs()...)
 	}
 	level := slog.LevelDebug
 	if q.failed != nil {
@@ -956,11 +986,27 @@ func (q *request) serveBytes(b []byte) *s3Error {
 
 func (q *request) serveSource() *s3Error {
 	s := q.s
-	if _, whole := s.Source().(WholeSource); whole && q.r.Header.Get("Range") != "" {
-		return denied("Objects of this run are served whole only.")
+	rng := q.r.Header.Get("Range")
+	// positioned: the source opened the object at the range's start.
+	open, positioned := s.Source().Open, false
+	if _, whole := s.Source().(WholeSource); whole && rng != "" {
+		// Such a source checks whole objects. One that can go on with a
+		// broken read does, from where that read got to; any other range is
+		// refused, before the object is opened.
+		rs, resumes := s.Source().(ResumeSource)
+		start, rest := restFrom(rng)
+		if !resumes || !rest {
+			return errWholeOnly
+		}
+		open, positioned = func(ctx context.Context, key string) (io.ReadCloser, ObjectRecord, error) {
+			return rs.OpenAt(ctx, key, start)
+		}, true
 	}
-	rc, rec, err := s.Source().Open(q.r.Context(), q.key)
+	began := time.Now()
+	rc, rec, err := open(q.r.Context(), q.key)
 	switch {
+	case errors.Is(err, ErrNotResumable):
+		return errWholeOnly
 	case errors.Is(err, ErrNotServed):
 		// A key the source does not serve, such as one its signed
 		// manifests do not list: refused, and the run goes on.
@@ -975,11 +1021,14 @@ func (q *request) serveSource() *s3Error {
 		return denied("The object could not be read.")
 	}
 	defer func() { _ = rc.Close() }()
-	start, end, partial, e := parseRange(q.r.Header.Get("Range"), rec.Size)
+	start, end, partial, e := parseRange(rng, rec.Size)
 	if e != nil {
 		return e
 	}
-	if start > 0 {
+	read := &sourceRead{began: began, from: start, size: rec.Size}
+	read.waited(began)
+	q.read = read
+	if start > 0 && !positioned {
 		if _, err := io.CopyN(io.Discard, rc, start); err != nil {
 			q.stop(ReasonSource)
 			return denied("The object could not be read.")
@@ -995,22 +1044,29 @@ func (q *request) serveSource() *s3Error {
 	left := end - start + 1
 	buf := make([]byte, chunkSize)
 	for left > 0 {
+		asked := time.Now()
 		n, rerr := rc.Read(buf[:min(int64(len(buf)), left)])
+		read.waited(asked)
 		if n > 0 {
 			if !s.live(q.h.reg.now()) {
+				read.err = errRunStopped
 				q.abort()
 			}
 			_ = wc.SetWriteDeadline(time.Now().Add(q.h.writeTimeout))
 			s.transferred.Add(int64(n))
-			if _, err := q.w.Write(buf[:n]); err != nil {
+			wrote, err := q.w.Write(buf[:n])
+			read.sent += int64(wrote)
+			if err != nil {
 				// The client went away, or stopped reading for longer than
-				// the write timeout.
+				// the write timeout. It may go on with another GET.
+				read.err = err
 				q.aborted = true
 				return nil
 			}
 			left -= int64(n)
 		}
 		if rerr != nil && left > 0 {
+			read.err = rerr
 			q.abortIfGone(rerr)
 		}
 		if rerr != nil && left > 0 {
@@ -1085,6 +1141,21 @@ func parseRange(h string, size int64) (start, end int64, partial bool, e *s3Erro
 		return 0, 0, false, &s3Error{http.StatusRequestedRangeNotSatisfiable, "InvalidRange", "The requested range is not satisfiable."}
 	}
 	return start, end, true, nil
+}
+
+// restFrom reads a Range header of the form "bytes=<start>-", what a client
+// sends to go on with a read that broke off.
+func restFrom(h string) (start int64, ok bool) {
+	spec, ok := strings.CutPrefix(h, "bytes=")
+	if !ok {
+		return 0, false
+	}
+	a, ok := strings.CutSuffix(spec, "-")
+	if !ok || !digits(a) {
+		return 0, false
+	}
+	start, err := strconv.ParseInt(a, 10, 64)
+	return start, err == nil
 }
 
 func digits(s string) bool {

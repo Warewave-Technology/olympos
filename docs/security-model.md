@@ -833,9 +833,12 @@ a statement on the restored side can reach the source. So:
   test's server has a Keeper of its own. The paths of the restore's own objects are not checked against each
   other: a backup whose table path lies inside one of its own databases' nodes can only harm the restored copy.
 
-The `RESTORE` reads only the objects of the verified manifests it needs, each
-checked against its SHA-256 while it streams (and served whole: a ranged read is refused), and ClickHouse's
-server-side S3 copy is off (`allow_s3_native_copy = 0`), so nothing reaches the target past that check. It runs
+The `RESTORE` reads only the objects of the verified manifests it needs, each checked against its SHA-256 while
+it streams, and ClickHouse's server-side S3 copy is off (`allow_s3_native_copy = 0`), so nothing reaches the target past that check. An
+object is served whole; the one range the endpoint takes goes on with a read that broke off, from inside what this
+session was sent of the object. The server keeps a SHA-256 of every block it sent, so that the bytes from before
+the break and those after it are together the signed object, or its last block is never sent
+([design](design/clickhouse-native.md#a-read-that-breaks-off)). The `RESTORE` runs
 with the first restored database as its session's database (as in the backup, an empty database of its own,
 `_olympos_restore_<request id>`, dropped after), which held nothing before the restore, so a name without its
 database could only reach what the restore creates. After the `RESTORE` (also one that failed or was
