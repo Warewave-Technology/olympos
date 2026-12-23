@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.11.1] - unreleased
+
+Fixes for backups and restore tests. A restore test gets the disk its runner can give, so a sound backup no longer fails
+its test with a full disk while the runner has room; a runner reports the free disk of Docker's data root; and what a
+native ClickHouse backup sends is counted in *On the wire* and in the estimated monthly transfer. Release candidate:
+v0.11.1-rc.1 (`internal/runner/`, `internal/ingest/` and `internal/backup/native.go` are on the security-model list).
+
 ### Fixed
 - Backups: *On the wire* and the estimated monthly transfer of a native ClickHouse backup count what ClickHouse sends to
   the ingest endpoint. They had only the agent tunnel's bytes, about 100 KB for a backup of any size, so the estimated
@@ -22,6 +29,13 @@ All notable changes to this project are documented here. The format follows
   that and the free disk of its own data directory, usually the root filesystem, which holds only small files: a small
   root disk kept large tests off a runner with a large Docker disk. Upgrade the runner's package for this. A start
   still needs 64 MiB free in the runner's data directory (`no_space`).
+
+### Upgrade notes
+- Migration 00067 adds a column to the restore test runs. It runs when the server starts.
+- Upgrade the server for the restore tests' disk, and the runner's package (`olympos-runner`) for the free disk it reports.
+  Either can go first.
+- The estimated monthly transfer and cost of native ClickHouse jobs go up. The backups do not send more: what they sent
+  was not counted.
 
 ## [0.11.0] - 2026-12-23
 
