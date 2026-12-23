@@ -109,7 +109,7 @@ disk decides **how much** it gets.
 - **A backup run's details:** one line, *Database size: 2.6 GB (the backup is 71 MB)*, or *not recorded*. The runs table gets no column.
 - **The job form:** *needs about …* from the real size. When only *least* fits: *The latest backup may not fit: a test
   may need 222.2 GiB of disk (its database held 200.0 GiB when it was backed up), and the largest runner can give 99.0 GiB. The
-  test runs anyway.*
+  test runs anyway.* The size it names is the runner's room; the test itself gets that less the reserve.
 - **A test that ran out of disk** also says the database's size at the backup.
 
 ## Not in this change
