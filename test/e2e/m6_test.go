@@ -15,8 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob"
-
 	"github.com/Warewave-Technology/olympos/internal/backup"
 )
 
@@ -89,12 +87,7 @@ func TestM6SelfBackupRestore(t *testing.T) {
 	setMarker(t, admin, "after")
 
 	// docs/restore-olympos.md §1: download and verify the dump.
-	azPort := portForward(t, "olympos", "azurite", 10000)
-	cred, _ := azblob.NewSharedKeyCredential(azAccount, azKey)
-	az, err := azblob.NewClientWithSharedKeyCredential(fmt.Sprintf("http://127.0.0.1:%d/%s", azPort, azAccount), cred, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	az, _ := azuriteClient(t)
 	if !strings.Contains(done.BlobPath, "/olympos/olympos/olympos-db/postgresql/") {
 		t.Fatalf("blob path: %s", done.BlobPath)
 	}

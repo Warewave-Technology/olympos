@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/sas"
 
 	"github.com/Warewave-Technology/olympos/internal/backup"
@@ -44,12 +43,7 @@ func TestM2GroupPartialAndRepair(t *testing.T) {
 	}
 	admin := login(t, devAdminOID, "Lab Admin")
 
-	azPort := portForward(t, "olympos", "azurite", 10000)
-	cred, _ := azblob.NewSharedKeyCredential(azAccount, azKey)
-	az, err := azblob.NewClientWithSharedKeyCredential(fmt.Sprintf("http://127.0.0.1:%d/%s", azPort, azAccount), cred, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	az, cred := azuriteClient(t)
 	if _, err := az.CreateContainer(context.Background(), "backups", nil); err != nil && !strings.Contains(err.Error(), "ContainerAlreadyExists") {
 		t.Fatalf("create container: %v", err)
 	}
