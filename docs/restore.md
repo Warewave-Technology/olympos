@@ -642,6 +642,8 @@ then reads *the runner could not start the test server: \<code\>*.
 A backup records what each of its databases held on disk (*Database size* in the run's details). A test uses the size of
 the databases it restores: all of them, or those the job's option names. An incremental counts its own run's size.
 
+![A backup run's details with its database size](images/backup-run-database-size.png)
+
 | Backup | Expected | Least |
 |---|---|---|
 | PostgreSQL | the databases' size + 2 GiB, for WAL and sort files | the smaller of *expected* and the copy's size × 4 |
@@ -653,6 +655,7 @@ Both get 10% more, and are at least 1 GiB. They decide **where** a test runs, no
 all the runner can give (step 3 above):
 
 - A runner with room for *expected* comes first.
+  The test gets at least that much, from the reserve too when the disk is short.
 - When no connected runner could hold *expected*, even with no other test on it, the roomiest with room for *least* takes
   the test. It can fail with a full disk.
 - When one could but is busy, the test waits for it for half of `restoreTests.startWindow` (1 hour by default), then takes a

@@ -10,8 +10,17 @@ All notable changes to this project are documented here. The format follows
 
 A native ClickHouse restore of a large backup no longer fails when a read breaks off: it goes on from there and still
 checks every byte. And a backup records what its databases held on disk, so a restore test is placed by that size and not
-by a guess from the compressed backup. Release candidate: v0.11.2-rc.1 (`internal/ingest/`, the native ClickHouse backup
-and restore code and `docs/security-model.md` are on the security-model list).
+by a guess from the compressed backup. Release candidates: v0.11.2-rc.1, and v0.11.2-rc.2 with the
+fixes from its lab test and its independent security review (`internal/ingest/`, the native ClickHouse backup and
+restore code and `docs/security-model.md` are on the security-model list).
+
+Open for a later release (both Low):
+- A native ClickHouse backup with files over 1 GB can be slow: the endpoint takes a file's parts in order, holds up to 1 GiB
+  of those that come early, and tells ClickHouse to send the others again later. In the lab, 20 GB took 15 minutes. v0.11.1
+  does the same.
+- Twenty queued restore tests that fit on no runner keep the tests queued after them waiting, for up to
+  `restoreTests.startWindow`. That took really large backups before; now a database server that reports false, huge sizes
+  is enough.
 
 ### Added
 - A PostgreSQL or ClickHouse backup records what its databases held on disk. The run's details show it as *Database size*

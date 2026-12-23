@@ -135,6 +135,10 @@ incrementals of earlier weeks name the old one.
   files is: 250,000 files take at least about 28 minutes. A client that stays over 200 a second for 30 seconds
   in a row is stopped (`rate`); a shorter burst is told to slow down and the run goes on. A restore has the
   same limits the other way round: 150 reads and 40 write and list requests a second.
+- **Large files.** ClickHouse sends the parts of a file of more than about 1 GB at the same time, and Olympos stores
+  them in order. Parts that come early wait on the server's disk, up to 1 GiB per run; for the others the server log has
+  `503 SlowDown`, and ClickHouse sends them again later. The backup is complete, but slower: 20 GB in files of 4 to 8 GB
+  took 15 minutes in the lab.
 - **Memory of a restore.** While a native backup is restored, the server keeps a digest of each 512 KiB of the files
   over that size that ClickHouse read: 64 MiB for 1 TiB of very large files, up to about 300 MiB for 1 TiB of files just over 512 KiB.
   It gives the memory back when the restore ends. Nothing but the size of the backup limits it: before you restore

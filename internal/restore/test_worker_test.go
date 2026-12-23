@@ -1267,6 +1267,16 @@ func TestServerLimitsObeyCaps(t *testing.T) {
 	if l, err := e.w.limits(ctx, r); err != nil || l.GetDiskBytes() != 35*gib {
 		t.Fatalf("less free disk than booked: %+v %v", l, err)
 	}
+	// Placed for the expected need, which only the reserve makes room for:
+	// the test gets that much, not the least it may need. Placed for the
+	// least: what the runner has less its reserve.
+	e.exec(`UPDATE restore_runners SET free_disk_bytes = $2 WHERE id = $1`, e.runner, 13*gib)
+	if l, err := e.w.limits(ctx, &testRun{runnerID: e.runner, expected: 10 * gib, least: gib / 10, disk: 11 * gib}); err != nil || l.GetDiskBytes() != 11*gib {
+		t.Fatalf("placed for the expected need: %+v %v", l, err)
+	}
+	if l, err := e.w.limits(ctx, &testRun{runnerID: e.runner, expected: 20 * gib, least: gib / 10, disk: 8 * gib}); err != nil || l.GetDiskBytes() != 8*gib {
+		t.Fatalf("placed for the least: %+v %v", l, err)
+	}
 	e.exec(`UPDATE restore_runners SET free_disk_bytes = $2 WHERE id = $1`, e.runner, 100*gib)
 	r.disk = 0
 	// Ruling P26: two tests per runner share that half.
