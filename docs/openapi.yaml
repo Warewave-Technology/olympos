@@ -3944,7 +3944,7 @@ components:
           type: array
           description: "Per current destination of the job (its destination, or its group's members in position order): when the job last wrote a successful copy there. Repairs count, dry runs do not. A succeeded run from before destination groups counts for the job's destination."
           items: {$ref: "#/components/schemas/DestinationLastSuccess"}
-        estimated_monthly_bytes: {type: integer, description: wire bytes of recent runs × frequency}
+        estimated_monthly_bytes: {type: integer, description: "average wire_bytes of the succeeded runs in the week up to the latest one (at least the last 5) × frequency"}
         estimated_monthly_cost: {type: [number, "null"], description: "estimated_monthly_bytes / GiB x cluster egress_rate_per_gb (when set)"}
         restore_test: {oneOf: [{$ref: "#/components/schemas/RestoreTestOption"}, {type: "null"}], description: "The job's restore test option; null: off"}
         last_restore_test: {oneOf: [{$ref: "#/components/schemas/RestoreTestRunSummary"}, {type: "null"}], description: "The job's latest restore test, also after the option was turned off"}
@@ -4018,7 +4018,7 @@ components:
         started_at: {type: [string, "null"], format: date-time}
         finished_at: {type: [string, "null"], format: date-time}
         bytes: {type: integer}
-        wire_bytes: {type: integer}
+        wire_bytes: {type: integer, description: "Bytes that crossed the cluster's network for the run: the agent tunnel after compression, both ways, and for a native ClickHouse run also what ClickHouse exchanged with the ingest endpoint. For a native run from before that was counted, the size of what it stored is added."}
         blob_path: {type: string}
         sha256: {type: string}
         error: {type: string, description: "Secrets scrubbed; agent_disconnected: … when the agent was gone (retried after the reconnect, see attempt)"}

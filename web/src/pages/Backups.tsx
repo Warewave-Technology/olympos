@@ -572,10 +572,14 @@ function JobsTab({ jobsQ, canOperate, inCluster }: { jobsQ: Q<ItemList<BackupJob
         }
         columns={jobColumns}
       />
-      <div className="card-foot">Estimated transfer = wire bytes of recent runs × runs per month. Cost is shown where the cluster has an egress rate (Settings › Clusters & agents).</div>
+      <div className="card-foot">Estimated transfer = what the last week’s runs (at least 5) sent on the wire, on average × runs per month. Cost is shown where the cluster has an egress rate (Settings › Clusters & agents).</div>
     </section>
   );
 }
+
+/** What the runs table's two sizes are: under the table, and on hover of the column. */
+const WIRE_NOTE =
+  'Size is the backup as stored. On the wire is what crossed the cluster’s network to make it: the agent tunnel, and what ClickHouse sent directly for a native backup.';
 
 function RunsTab({ clusterName }: { clusterName?: string }) {
   const [status, setStatus] = useState('');
@@ -592,7 +596,10 @@ function RunsTab({ clusterName }: { clusterName?: string }) {
         </div>
       </div>
       <RunsTable limit={500} status={status} clusterName={clusterName} showCluster={!clusterName} />
-      <div className="card-foot">Runs are append-only. Backups are never deleted by Olympos; retention is enforced by Blob lifecycle rules.</div>
+      <div className="card-foot">
+        <div>{WIRE_NOTE}</div>
+        <div>Runs are append-only. Backups are never deleted by Olympos; retention is enforced by Blob lifecycle rules.</div>
+      </div>
     </section>
   );
 }
@@ -655,7 +662,7 @@ function RunsTable({ limit, status = '', compact, clusterName, show, showCluster
       cell: (r) => (!r.destination_name ? <span className="muted">—</span> : isGroupRun(r) ? <GroupName name={r.destination_name} mono={false} /> : r.destination_name),
     },
     { id: 'size', header: 'Size', align: 'num', sortValue: (r) => r.bytes || null, defaultDir: 'desc', cell: (r) => (r.bytes ? bytes(r.bytes) : '—') },
-    { id: 'wire', header: 'On the wire', align: 'num', hidden: compact, sortValue: (r) => r.wire_bytes || null, defaultDir: 'desc', cell: (r) => (r.wire_bytes ? bytes(r.wire_bytes) : '—') },
+    { id: 'wire', header: <span title={WIRE_NOTE}>On the wire</span>, headerText: 'On the wire', align: 'num', hidden: compact, sortValue: (r) => r.wire_bytes || null, defaultDir: 'desc', cell: (r) => (r.wire_bytes ? bytes(r.wire_bytes) : '—') },
     {
       id: 'dur',
       header: 'Duration',

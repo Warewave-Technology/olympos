@@ -635,6 +635,7 @@ func (q *request) copyBody(dst io.Writer, charge bool) (bodyDigest, error) {
 	for {
 		n, rerr := q.r.Body.Read(buf)
 		if n > 0 {
+			q.s.transferred.Add(int64(n))
 			if !q.s.live(q.h.reg.now()) {
 				return d, errRunStopped
 			}
@@ -948,6 +949,7 @@ func (q *request) serveBytes(b []byte) *s3Error {
 		return e
 	}
 	q.objectHeaders(start, end, int64(len(b)), partial)
+	q.s.transferred.Add(end - start + 1)
 	_, _ = q.w.Write(b[start : end+1])
 	return nil
 }
@@ -999,6 +1001,7 @@ func (q *request) serveSource() *s3Error {
 				q.abort()
 			}
 			_ = wc.SetWriteDeadline(time.Now().Add(q.h.writeTimeout))
+			s.transferred.Add(int64(n))
 			if _, err := q.w.Write(buf[:n]); err != nil {
 				// The client went away, or stopped reading for longer than
 				// the write timeout.
