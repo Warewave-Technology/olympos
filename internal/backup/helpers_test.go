@@ -42,6 +42,9 @@ type fakeOpts struct {
 	FailAfterWrite bool `json:"fail_after_write"`
 	// SourceSizes is what the engine says its databases hold on disk.
 	SourceSizes map[string]int64 `json:"source_sizes"`
+	// NULDatabase adds a database of size 0 whose name holds a NUL, which
+	// the job's options cannot (jsonb).
+	NULDatabase bool `json:"nul_database"`
 }
 
 var fakePayload = bytes.Repeat([]byte("olympos-backup-"), 1000)
@@ -100,6 +103,9 @@ func (fakeEngine) Run(ctx context.Context, ec backup.EngineContext, w io.Writer)
 		return nil, errors.New(msg)
 	}
 	tls := !o.NoTLS && ec.UseTLS
+	if o.NULDatabase {
+		o.SourceSizes["a\x00b"] = 0
+	}
 	return &backup.RunResult{ServerVersion: "fake 1.0", ToolVersion: "fakedump 2", TLS: &tls, Details: map[string]any{"restore": "cat"},
 		SourceSizes: o.SourceSizes}, nil
 }

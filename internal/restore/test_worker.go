@@ -566,10 +566,10 @@ type testRun struct {
 	id, jobID, runnerID uuid.UUID
 	status              string
 	backupRunID, destID uuid.UUID
-	// least is the disk the restore certainly needs (testNeed); disk the
+	// expected and least are the disk the restore needs (testNeed); disk the
 	// quota the claim booked for it (runnerRow.quota); source what its
 	// databases held when they were backed up (nil: not known).
-	least, disk                        int64
+	expected, least, disk              int64
 	source                             *int64
 	startedAt                          time.Time
 	engine, targetID, ns, svc, cluster string
@@ -595,12 +595,12 @@ func (w *TestWorker) loadRun(ctx context.Context, id uuid.UUID) (*testRun, error
 	var runner, backupRun, dest *uuid.UUID
 	var started *time.Time
 	var opt []byte
-	err := w.DB.QueryRow(ctx, `SELECT x.status, x.job_id, x.runner_id, x.backup_run_id, x.destination_id, COALESCE(x.least_bytes, x.estimate_bytes),
+	err := w.DB.QueryRow(ctx, `SELECT x.status, x.job_id, x.runner_id, x.backup_run_id, x.destination_id, x.estimate_bytes, COALESCE(x.least_bytes, x.estimate_bytes),
 			x.disk_bytes, x.source_bytes, x.started_at,
 			t.engine, t.id, t.namespace, t.service, c.name, j.restore_test, COALESCE(b.objects IS NOT NULL, false)
 		FROM restore_test_runs x JOIN backup_jobs j ON j.id = x.job_id JOIN targets t ON t.id = j.target_id JOIN clusters c ON c.id = t.cluster_id
 		LEFT JOIN backup_runs b ON b.id = x.backup_run_id WHERE x.id = $1`, id).
-		Scan(&r.status, &r.jobID, &runner, &backupRun, &dest, &r.least, &r.disk, &r.source, &started, &r.engine, &r.targetID, &r.ns, &r.svc, &r.cluster,
+		Scan(&r.status, &r.jobID, &runner, &backupRun, &dest, &r.expected, &r.least, &r.disk, &r.source, &started, &r.engine, &r.targetID, &r.ns, &r.svc, &r.cluster,
 			&opt, &r.native)
 	if err != nil {
 		return nil, err
@@ -1308,15 +1308,22 @@ func (w *TestWorker) limits(ctx context.Context, r *testRun) (*pb.ServerLimits, 
 	if capMem != nil && *capMem < mem {
 		mem = *capMem
 	}
+	// The need the test was placed for: a quota with room for expected was
+	// booked for that (pickRunner), a smaller one for least.
 	need := diskNeed(r.least)
+	if e := diskNeed(r.expected); r.disk >= e {
+		need = max(need, e)
+	}
 	disk := max(r.disk, need)
 	if free > 0 {
-		most := free - testDiskReserve(free)
+		// The need may use the reserve, but for what the runner keeps:
+		// placement let it. When not even the smallest server has room any
+		// more, the runner says so (no_space).
+		most, usable := free-testDiskReserve(free), max(usableDisk(free), minTestDisk)
 		if capDisk != nil {
-			most, free = min(most, *capDisk), min(free, *capDisk)
+			most, usable = min(most, *capDisk), min(usable, *capDisk)
 		}
-		// The need may use the reserve: placement let it.
-		disk = min(disk, max(most, min(need, free)))
+		disk = min(disk, max(most, min(need, usable)))
 	}
 	return &pb.ServerLimits{MemoryBytes: mem, NanoCpus: int64(cpus) * 500_000_000 / per, DiskBytes: disk}, nil
 }

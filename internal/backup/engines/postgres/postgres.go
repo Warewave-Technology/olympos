@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -451,6 +452,9 @@ func sourceSizes(ctx context.Context, c *pgx.Conn, dbs []string) map[string]int6
 		var name string
 		var n, total int64
 		_, err = pgx.ForEachRow(rows, []any{&name, &n}, func() error {
+			if !slices.Contains(dbs, name) {
+				return errors.New("the server names a database that was not asked for")
+			}
 			if n < 0 || n > backup.MaxSourceBytes-total {
 				return fmt.Errorf("%d bytes is not the size of a database", n)
 			}
@@ -458,6 +462,11 @@ func sourceSizes(ctx context.Context, c *pgx.Conn, dbs []string) map[string]int6
 			sizes[name] = n
 			return nil
 		})
+	}
+	for _, db := range dbs {
+		if _, ok := sizes[db]; !ok && err == nil {
+			err = errors.New("the server gave no size for one of the databases")
+		}
 	}
 	if err != nil {
 		slog.Default().Warn("postgresql: cannot read the size of the databases; the run does not record it", "err", err)

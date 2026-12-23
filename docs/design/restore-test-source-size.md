@@ -54,7 +54,8 @@ Throwaway containers, generated data, 2026-12-23. MB are decimal; *peak* is the 
 | ClickHouse, logical | `sum(bytes_on_disk)` of the active parts of the tables in the backup, and `total_bytes` of the other tables | unknown (`system.parts` is an optional grant) |
 | ClickHouse, native | the same, for the whole databases. The run already reads this sum for its byte limit; it is now read per database, and also when `ingest.maxRunBytes` is set | with `ingest.maxRunBytes`: unknown. Without it the run fails, as today |
 
-- **Reading the size never fails a backup that works today.** An error is logged, and the size is unknown. PostgreSQL
+- **Reading the size never fails a backup that works today.** An error is logged, and the size is unknown. So it is when
+  the name of a database cannot be stored: `jsonb` takes no NUL, which ClickHouse allows in a name. PostgreSQL
   gets 30 seconds for it, because `pg_database_size` looks at every file of a database. ClickHouse gets no limit of its
   own: the query reads the same in-memory tables a run already reads, and a user with `readonly = 1` may not set one.
 - **A materialized view is not counted.** ClickHouse gives it the bytes of its inner table, which is counted itself. The
@@ -107,7 +108,7 @@ disk decides **how much** it gets.
 
 - **A backup run's details:** one line, *Database size: 2.6 GB (the backup is 71 MB)*, or *not recorded*. The runs table gets no column.
 - **The job form:** *needs about …* from the real size. When only *least* fits: *The latest backup may not fit: a test
-  may need 222.2 GiB of disk (its database held 200.0 GiB when it was backed up), and the largest runner has 100.0 GiB. The
+  may need 222.2 GiB of disk (its database held 200.0 GiB when it was backed up), and the largest runner can give 99.0 GiB. The
   test runs anyway.*
 - **A test that ran out of disk** also says the database's size at the backup.
 

@@ -362,7 +362,9 @@ type outcome struct {
 // withResult adds what the engine's result says about the run.
 func (o outcome) withResult(rr *RunResult) outcome {
 	if rr != nil {
-		o.sourceSizes = rr.SourceSizes
+		if o.sourceSizes = rr.knownSizes(); o.sourceSizes == nil && len(rr.SourceSizes) > 0 {
+			slog.Default().Warn("backup: the name of a database cannot be stored; the run does not record the databases' size")
+		}
 	}
 	return o
 }

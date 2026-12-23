@@ -32,7 +32,7 @@ stolen agent token could read values ([trade-offs](docs/security-review-v0.1.md#
 > v0.11.0 went through two independent security reviews and five release candidates tested against a real Prometheus
 > ([security review v0.11](docs/security-review-v0.11.md)).
 > v0.11.1 went through one more review and two release candidates ([security review v0.11.1](docs/security-review-v0.11.1.md)).
-> v0.11.2-rc.1 is the release candidate for v0.11.2: a native ClickHouse restore goes on when a read breaks off, and a
+> v0.11.2-rc.2 is the release candidate for v0.11.2: a native ClickHouse restore goes on when a read breaks off, and a
 > restore test is placed by the size its databases had when they were backed up.
 > Changes are in [CHANGELOG.md](CHANGELOG.md), what comes next under [Roadmap](#roadmap).
 

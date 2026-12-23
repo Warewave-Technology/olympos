@@ -16,6 +16,7 @@ import (
 	"github.com/Warewave-Technology/olympos/internal/backup"
 	"github.com/Warewave-Technology/olympos/internal/httpx"
 	"github.com/Warewave-Technology/olympos/internal/restorerunner"
+	"github.com/Warewave-Technology/olympos/internal/runnerwire"
 	"github.com/Warewave-Technology/olympos/internal/store"
 )
 
@@ -413,9 +414,9 @@ func testFit(ctx context.Context, q store.Querier, jobID uuid.UUID, engine strin
 	var total, ready int
 	var largest *int64
 	if err := q.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE ready),
-		max(LEAST(COALESCE(free_disk_bytes, 0), COALESCE(cap_disk_bytes, COALESCE(free_disk_bytes, 0)))) FILTER (WHERE ready)
+		max(LEAST(GREATEST(COALESCE(free_disk_bytes, 0) - $1, 0), cap_disk_bytes)) FILTER (WHERE ready)
 		FROM (SELECT free_disk_bytes, cap_disk_bytes, status IN ('online', 'offline') AND quota_ok AND docker_userns AS ready
-			FROM restore_runners WHERE status <> 'revoked') r`).Scan(&total, &ready, &largest); err != nil {
+			FROM restore_runners WHERE status <> 'revoked') r`, int64(runnerwire.DiskReserve)).Scan(&total, &ready, &largest); err != nil {
 		return Fit{}, err
 	}
 	switch {
@@ -432,7 +433,7 @@ func testFit(ctx context.Context, q store.Querier, jobID uuid.UUID, engine strin
 		if least < expected {
 			about = "at least"
 		}
-		f.Reason = fmt.Sprintf("the latest backup needs %s %s of disk on a runner; the largest has %s", about, backup.HumanBytes(least), backup.HumanBytes(free))
+		f.Reason = fmt.Sprintf("the latest backup needs %s %s of disk on a runner; the largest can give %s", about, backup.HumanBytes(least), backup.HumanBytes(free))
 	default:
 		f.Fits = true
 		if *largest < expected && n.source != nil {
@@ -440,7 +441,7 @@ func testFit(ctx context.Context, q store.Querier, jobID uuid.UUID, engine strin
 			if n.databases > 1 {
 				held = "its databases"
 			}
-			f.Hint = fmt.Sprintf("the latest backup may not fit: a test may need %s of disk (%s held %s when it was backed up), and the largest runner has %s. "+
+			f.Hint = fmt.Sprintf("the latest backup may not fit: a test may need %s of disk (%s held %s when it was backed up), and the largest runner can give %s. "+
 				"The test runs anyway", backup.HumanBytes(expected), held, backup.HumanBytes(*n.source), backup.HumanBytes(*largest))
 		}
 	}

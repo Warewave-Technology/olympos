@@ -911,7 +911,7 @@ func TestCleanupNotConfirmed(t *testing.T) {
 func TestNotStartedExpires(t *testing.T) {
 	e := newWorkerEnv(t)
 	ctx := context.Background()
-	e.exec(`UPDATE restore_runners SET free_disk_bytes = $2 WHERE id = $1`, e.runner, gib)
+	e.exec(`UPDATE restore_runners SET free_disk_bytes = $2 WHERE id = $1`, e.runner, 2*gib)
 	e.backupWith([]byte("x"), "", gib, nil, "shop") // the estimate: 4 GiB
 	run := e.queue()
 	if id, err := e.w.ClaimTest(ctx); err != nil || id != uuid.Nil {
@@ -1245,6 +1245,37 @@ func TestRequestsWaiting(t *testing.T) {
 	}
 }
 
+// Whatever the free disk, a runner that takes a test starts its server: the
+// server's disk and what the runner keeps (runner.StartServer's condition)
+// fit in it. One with room for the expected need gives that much.
+func TestPlacedTestCanStart(t *testing.T) {
+	e := newWorkerEnv(t)
+	ctx := context.Background()
+	const keeps = runnerwire.DiskReserve
+	want := diskWant{expected: diskNeed(10 * gib), least: diskNeed(gib / 10)}
+	for _, free := range []int64{2*gib - 1, 2 * gib, 3 * gib, 6 * gib, 7 * gib, 11 * gib, 11*gib + gib/2, 12*gib - 1, 12 * gib, 13 * gib, 30 * gib} {
+		e.exec(`UPDATE restore_runners SET free_disk_bytes = $2 WHERE id = $1`, e.runner, free)
+		r, err := pickRunner(ctx, e.w.DB, e.w.Runners, want, 1, nil)
+		if free < want.least+keeps {
+			if !errors.Is(err, ErrNoRunner) {
+				t.Errorf("%d bytes free: %v %v", free, r, err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("%d bytes free: %v", free, err)
+		}
+		l, err := e.w.limits(ctx, &testRun{runnerID: e.runner, expected: 10 * gib, least: gib / 10, disk: r.quota(r.Need, 1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := l.GetDiskBytes()
+		if got+keeps > free || got < want.least || free >= want.expected+keeps && got < want.expected {
+			t.Errorf("%d bytes free: placed for %d, given %d", free, r.Need, got)
+		}
+	}
+}
+
 // The test server's limits follow the global constraints and the runner's
 // admin caps.
 func TestServerLimitsObeyCaps(t *testing.T) {
@@ -1266,6 +1297,16 @@ func TestServerLimitsObeyCaps(t *testing.T) {
 	e.exec(`UPDATE restore_runners SET free_disk_bytes = $2 WHERE id = $1`, e.runner, 40*gib)
 	if l, err := e.w.limits(ctx, r); err != nil || l.GetDiskBytes() != 35*gib {
 		t.Fatalf("less free disk than booked: %+v %v", l, err)
+	}
+	// Placed for the expected need, which only the reserve makes room for:
+	// the test gets that much, not the least it may need. Placed for the
+	// least: what the runner has less its reserve.
+	e.exec(`UPDATE restore_runners SET free_disk_bytes = $2 WHERE id = $1`, e.runner, 13*gib)
+	if l, err := e.w.limits(ctx, &testRun{runnerID: e.runner, expected: 10 * gib, least: gib / 10, disk: 11 * gib}); err != nil || l.GetDiskBytes() != 11*gib {
+		t.Fatalf("placed for the expected need: %+v %v", l, err)
+	}
+	if l, err := e.w.limits(ctx, &testRun{runnerID: e.runner, expected: 20 * gib, least: gib / 10, disk: 8 * gib}); err != nil || l.GetDiskBytes() != 8*gib {
+		t.Fatalf("placed for the least: %+v %v", l, err)
 	}
 	e.exec(`UPDATE restore_runners SET free_disk_bytes = $2 WHERE id = $1`, e.runner, 100*gib)
 	r.disk = 0

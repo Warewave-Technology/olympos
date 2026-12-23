@@ -620,9 +620,11 @@ func NativeRestoreKillQuery(requestID string) string {
 // size, the SHA-256 as 32 bytes and the run), none of the parsed manifests,
 // definitions or decisions, and refuses a chain past maxServedObjects or
 // maxServedKeyBytes. While it serves, it also keeps 64 bytes per MiB of the
-// objects over one block that were read (givenObjects), which no limit
-// bounds but the size of the backup: 64 MiB for 1 TiB. A server runs at most the executor's Global restores at
-// once.
+// objects over one block that were read, and about 230 bytes for each of
+// them (givenObjects). No limit bounds that but the size of the backup: 64
+// MiB for 1 TiB of very large objects, about 300 MiB for 1 TiB of objects
+// just over a block. A server runs at most the executor's Global restores
+// at once.
 //
 // A manifest key that the endpoint would not serve (ingest.ValidKey: a
 // backslash, a control character, an empty, "." or ".." segment), or that

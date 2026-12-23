@@ -100,7 +100,7 @@ describe('Backup wizard · Test restores', () => {
     expect(fit.fits).toBe(true);
     const hint = await within(s).findByText(/^The latest backup may not fit: a test may need 464 GiB of disk/, {}, T);
     expect(hint).toHaveTextContent('its database held 420 GiB when it was backed up');
-    expect(hint).toHaveTextContent('the largest runner has 412 GiB. The test runs anyway.');
+    expect(hint).toHaveTextContent('the largest runner can give 412 GiB. The test runs anyway.');
     expect(within(s).queryByText(/fits on a restore runner/)).toBeNull();
   });
 

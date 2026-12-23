@@ -9,8 +9,10 @@ import (
 	"io"
 	"net"
 	"slices"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Warewave-Technology/olympos/internal/blob"
 )
@@ -87,6 +89,20 @@ const SourceSizesDetail = "source_sizes"
 // what reads them. An engine reports no size past it.
 const MaxSourceBytes = 1 << 60
 
+// knownSizes is SourceSizes, or nil when a name of them cannot be stored as
+// it is: jsonb takes no NUL, which ClickHouse allows in a name, and a name
+// that is not UTF-8 would become another one. The run's copies are stored by
+// then, so the sizes must not fail what records them; and without one of the
+// databases the rest would be too little for a restore test.
+func (r *RunResult) knownSizes() map[string]int64 {
+	for name := range r.SourceSizes {
+		if strings.Contains(name, "\x00") || !utf8.ValidString(name) {
+			return nil
+		}
+	}
+	return r.SourceSizes
+}
+
 // manifestDetails is what the manifest's details get from the engine: its
 // Details, and the source's sizes when they are known. The map is the
 // caller's: each copy of a run writes its own manifest.
@@ -95,8 +111,8 @@ func (r *RunResult) manifestDetails() map[string]any {
 	for k, v := range r.Details {
 		m[k] = v
 	}
-	if len(r.SourceSizes) > 0 {
-		m[SourceSizesDetail] = r.SourceSizes
+	if sizes := r.knownSizes(); len(sizes) > 0 {
+		m[SourceSizesDetail] = sizes
 	}
 	return m
 }

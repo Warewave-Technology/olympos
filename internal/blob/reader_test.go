@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -155,6 +156,9 @@ type fakeS3 struct {
 	data     []byte
 	etag     string
 	hang     chan struct{} // when set, GETs signal here and wait for the client to go away
+	cuts     int           // how many GETs are cut in the middle of their body
+	deaf     bool          // GETs get no answer: the connection is closed
+	whole    bool          // Range is ignored, as some proxies do
 	requests []string      // "METHOD Range"
 	srv      *httptest.Server
 }
@@ -172,19 +176,109 @@ func newFakeS3(t *testing.T, bucket, key string, data []byte) *fakeS3 {
 			return
 		}
 		f.mu.Lock()
-		etag, hang := f.etag, f.hang
+		etag, hang, deaf, whole := f.etag, f.hang, f.deaf && r.Method == http.MethodGet, f.whole
 		f.mu.Unlock()
 		if hang != nil && r.Method == http.MethodGet {
 			hang <- struct{}{}
 			<-r.Context().Done()
 			return
 		}
-		w.Header().Set("ETag", etag)
+		if deaf {
+			panic(http.ErrAbortHandler)
+		}
+		if whole {
+			r.Header.Del("Range")
+		}
+		if etag != "" {
+			w.Header().Set("ETag", etag)
+		}
+		if r.Method == http.MethodGet && f.cut() {
+			w = &cutWriter{ResponseWriter: w}
+		}
 		// ServeContent answers HEAD and Range (206 + Content-Range).
 		http.ServeContent(w, r, "", time.Unix(1_700_000_000, 0), bytes.NewReader(f.data))
 	}))
 	t.Cleanup(f.srv.Close)
 	return f
+}
+
+// cut reports whether this GET is one of the next cuts.
+func (f *fakeS3) cut() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cuts--
+	return f.cuts >= 0
+}
+
+// cutWriter cuts the connection after the first half of the first write.
+type cutWriter struct{ http.ResponseWriter }
+
+func (w *cutWriter) Write(p []byte) (int, error) {
+	_, _ = w.ResponseWriter.Write(p[:len(p)/2])
+	_ = http.NewResponseController(w.ResponseWriter).Flush()
+	panic(http.ErrAbortHandler)
+}
+
+// Storage that cuts the connection in the middle of an answer: the read goes
+// on from there, a few times, and never mixes in another version.
+func TestS3ReaderGoesOnAfterACut(t *testing.T) {
+	payload := readerPayload(100_000)
+	f := newFakeS3(t, "bkt", "k", payload)
+	o := newFakeS3Reader(t, f, "k", context.Background())
+	gets := func(cuts int) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.cuts, f.requests = cuts, nil
+	}
+	for cuts := range 3 {
+		gets(cuts)
+		got := make([]byte, 20_000)
+		if n, err := o.ReadAt(got, 1000); n != len(got) || err != nil || !bytes.Equal(got, payload[1000:21_000]) {
+			t.Fatalf("%d cuts: %d bytes, %v", cuts, n, err)
+		}
+		if len(f.requests) != cuts+1 || cuts > 0 && f.requests[1] != "GET bytes=11000-20999" {
+			t.Fatalf("%d cuts: %q", cuts, f.requests)
+		}
+	}
+	gets(100)
+	if _, err := o.ReadAt(make([]byte, 20_000), 1000); err == nil || len(f.requests) != 3 {
+		t.Fatalf("always cut: %v after %q", err, f.requests)
+	}
+	// An answer is not asked for again.
+	gets(0)
+	f.etag = `"changed"`
+	if _, err := o.ReadAt(make([]byte, 10), 0); !errors.Is(err, blob.ErrObjectChanged) || len(f.requests) != 1 {
+		t.Fatalf("changed: %v after %q", err, f.requests)
+	}
+}
+
+// What the retry must not do: repeat the client's own tries when there is no
+// answer, take the object's start for its rest, or mix two versions.
+func TestS3ReaderCutsItDoesNotGoOnFrom(t *testing.T) {
+	payload := readerPayload(100_000)
+	read := func(f *fakeS3, off int64) (int, error) {
+		n, err := newFakeS3Reader(t, f, "k", context.Background()).ReadAt(make([]byte, 20_000), off)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.requests = slices.DeleteFunc(f.requests, func(r string) bool { return !strings.HasPrefix(r, "GET") })
+		return n, err
+	}
+	f := newFakeS3(t, "bkt", "k", payload)
+	f.deaf = true
+	// The client's 4 tries, and one that Go's transport may repeat itself.
+	if n, err := read(f, 0); n != 0 || err == nil || len(f.requests) > 5 {
+		t.Fatalf("no answer: %d bytes, %v after %q", n, err, f.requests)
+	}
+	f = newFakeS3(t, "bkt", "k", payload)
+	f.whole = true
+	if n, err := read(f, 1000); n != 0 || err == nil || !strings.Contains(err.Error(), "did not answer with the part") {
+		t.Fatalf("Range ignored: %d bytes, %v", n, err)
+	}
+	f = newFakeS3(t, "bkt", "k", payload)
+	f.etag, f.cuts = "", 1
+	if n, err := read(f, 0); n != 10_000 || !errors.Is(err, io.ErrUnexpectedEOF) || len(f.requests) != 1 {
+		t.Fatalf("no ETag: %d bytes, %v after %q", n, err, f.requests)
+	}
 }
 
 func TestS3Reader(t *testing.T) {

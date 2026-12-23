@@ -511,7 +511,9 @@ type runnerRow struct {
 	ID   uuid.UUID
 	Name string
 	// What the runner last reported (hello and capacity): hints only. The
-	// free disk is an upper bound on its room, never a reason to prefer it.
+	// free disk is an upper bound on its room. It is a reason to prefer the
+	// runner only when none has room for what the test is expected to need
+	// (the roomiest gets it).
 	CPUs          int32
 	MemoryBytes   int64
 	FreeDiskBytes int64
@@ -530,10 +532,14 @@ type runnerRow struct {
 	Need int64
 }
 
-// room is the disk the server has not booked on the runner: its free disk,
-// within the admin cap, less the bookings.
+// usableDisk is what a test server can get of a runner's free disk at most:
+// all but what the runner keeps.
+func usableDisk(free int64) int64 { return max(free-runnerwire.DiskReserve, 0) }
+
+// room is the disk the server has not booked on the runner: the usable part
+// of its free disk, within the admin cap, less the bookings.
 func (r *runnerRow) room() int64 {
-	avail := r.FreeDiskBytes
+	avail := usableDisk(r.FreeDiskBytes)
 	if r.CapDiskBytes != nil && *r.CapDiskBytes < avail {
 		avail = *r.CapDiskBytes
 	}
@@ -560,10 +566,10 @@ func (r *runnerRow) quota(need int64, perRunner int) int64 {
 }
 
 // capacity is about what the runner could give one test with nothing else on
-// it: the free disk it reports, or the quota of a test on it, which was
+// it: the usable part of the free disk it reports, or the quota of a test on it, which was
 // taken from the free disk it had then.
 func (r *runnerRow) capacity() int64 {
-	most := max(r.FreeDiskBytes, r.Booked)
+	most := max(usableDisk(r.FreeDiskBytes), r.Booked)
 	if r.CapDiskBytes != nil && *r.CapDiskBytes < most {
 		most = *r.CapDiskBytes
 	}
@@ -582,8 +588,8 @@ type diskWant struct {
 // pickRunner chooses the runner a test runs on, among those whose stream is
 // on this replica (r.Connected): not revoked, with its disk quota and user
 // namespaces working, no pending cleanup, fewer than perRunner tests
-// starting or running, and room for the test: its last reported free disk,
-// and the admin cap when set, less the disk of its starting and running
+// starting or running, and room for the test: its last reported free disk
+// (usableDisk), and the admin cap when set, less the disk of its starting and running
 // tests (the server's own bookings, not what the runner says it has left).
 //
 // Among those with room for want.expected it places by the server's own
@@ -609,8 +615,8 @@ func pickRunner(ctx context.Context, q store.Querier, r Runners, want diskWant, 
 	if perRunner < 1 {
 		perRunner = 1
 	}
-	rows, err := q.Query(ctx, `SELECT id, status = 'online', LEAST(COALESCE(free_disk_bytes, 0), COALESCE(cap_disk_bytes, free_disk_bytes, 0))
-		FROM restore_runners WHERE status <> 'revoked' AND quota_ok AND docker_userns ORDER BY id`)
+	rows, err := q.Query(ctx, `SELECT id, status = 'online', LEAST(GREATEST(COALESCE(free_disk_bytes, 0) - $1, 0), cap_disk_bytes)
+		FROM restore_runners WHERE status <> 'revoked' AND quota_ok AND docker_userns ORDER BY id`, int64(runnerwire.DiskReserve))
 	if err != nil {
 		return nil, err
 	}

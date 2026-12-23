@@ -10,8 +10,19 @@ All notable changes to this project are documented here. The format follows
 
 A native ClickHouse restore of a large backup no longer fails when a read breaks off: it goes on from there and still
 checks every byte. And a backup records what its databases held on disk, so a restore test is placed by that size and not
-by a guess from the compressed backup. Release candidate: v0.11.2-rc.1 (`internal/ingest/`, the native ClickHouse backup
-and restore code and `docs/security-model.md` are on the security-model list).
+by a guess from the compressed backup. Release candidates: v0.11.2-rc.1, and v0.11.2-rc.2 with the
+fixes from its lab test and its independent security review (`internal/ingest/`, the native ClickHouse backup and
+restore code and `docs/security-model.md` are on the security-model list).
+
+Open for a later release (all Low):
+- A native ClickHouse backup with files over 1 GB can be slow: the endpoint takes a file's parts in order, holds up to 1 GiB
+  of those that come early, and tells ClickHouse to send the others again later. In the lab, 20 GB took 15 minutes. v0.11.1
+  does the same.
+- A NUL or invalid UTF-8 in an error message of a database server leaves the failed backup *running*. After five minutes it
+  is marked failed as *interrupted*, and the real error is only in the server log.
+- Twenty queued restore tests that fit on no runner keep the tests queued after them waiting, for up to
+  `restoreTests.startWindow`. That took really large backups before; now a database server that reports false, huge sizes
+  is enough.
 
 ### Added
 - A PostgreSQL or ClickHouse backup records what its databases held on disk. The run's details show it as *Database size*
@@ -38,6 +49,10 @@ and restore code and `docs/security-model.md` are on the security-model list).
   need no upgrade for this.
 - A native restore asks its destination for 512 KiB at a time, not 32 KiB: a sixteenth of the requests. A run reads
   at most 128 objects at once; ClickHouse is told to send one more again later.
+- A restore from Azure or S3 no longer fails when the storage cuts the connection in the middle of an answer: Olympos asks for
+  the rest, until three answers of one read broke off. Before, only a request that got no answer was tried again.
+- A restore test is no longer placed on a runner whose free disk is within 1 GiB of what the test needs: the runner keeps
+  that much for itself, and refused to start the test (*no_space*).
 - The server log says why a read of a backup's object by ClickHouse broke off (`broke_off`), how much was sent, and the
   longest wait for the destination.
 
@@ -46,7 +61,8 @@ and restore code and `docs/security-model.md` are on the security-model list).
 - A job's restore tests use the size of its databases from its next backup on.
 - Only the server needs the upgrade: agents, restore runners and probes of v0.11.1 work with it as before.
 - While it restores a native ClickHouse backup, the server uses more memory: up to 64 MiB for what ClickHouse reads at once,
-  and about 64 MiB per TiB of the backup.
+  and 64 to 300 MiB per TiB of the backup, the more the smaller its files. Before you restore several TiB, raise the
+  server's memory limit ([limits](docs/clickhouse-backups.md#limits)).
 
 ## [0.11.1] - 2026-12-23
 

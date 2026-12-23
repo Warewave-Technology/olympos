@@ -215,8 +215,9 @@ grew is backed up after its growth, as far as ClickHouse reports their size: a t
 ClickHouse does not know counts as empty, so a database made mostly of such tables can go over the limit on its
 first run. Reading the size needs `SELECT` on `system.parts` and `system.tables` when the server sets
 `select_from_system_db_requires_grant`; without it the run fails with `clickhouse: size of the databases: …`
-([ClickHouse backups](clickhouse-backups.md#what-a-native-backup-needs)). When `ingest.maxRunBytes` is set, the
-server does not read the databases' size at all. A file that ClickHouse sends again whole (a retry) is not
+([ClickHouse backups](clickhouse-backups.md#what-a-native-backup-needs)). When `ingest.maxRunBytes` is set, it
+is the limit, and the run goes on without the size: the server still asks for it, to record it with the run, and only logs
+a failure. A file that ClickHouse sends again whole (a retry) is not
 counted twice.
 
 The limit stops a client that writes far more than the database holds; it is not a retention or cost control.

@@ -37,7 +37,7 @@ const (
 	settleQuiet   = 4
 	settleGrowth  = 16 << 20
 	// diskReserve is the free space a run leaves on top of its disk bound.
-	diskReserve = 1 << 30
+	diskReserve = runnerwire.DiskReserve
 	// dataDirReserve is the free space a start needs in the data dir, for
 	// the run's sockets, secrets and templates.
 	dataDirReserve = 64 << 20

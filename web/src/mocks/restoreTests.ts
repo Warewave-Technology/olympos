@@ -385,11 +385,11 @@ function fitOf(j: BackupJob) {
   const human = (n: number) => `${(n / GiB).toFixed(n >= 10 * GiB ? 0 : 1)} GiB`;
   const hint =
     source && largest < expected
-      ? `the latest backup may not fit: a test may need ${human(expected)} of disk (its database held ${human(source)} when it was backed up), and the largest runner has ${human(largest)}. The test runs anyway`
+      ? `the latest backup may not fit: a test may need ${human(expected)} of disk (its database held ${human(source)} when it was backed up), and the largest runner can give ${human(largest)}. The test runs anyway`
       : '';
   return largest >= need
     ? { fits: true, estimate_bytes: estimate, reason: '', hint }
-    : { fits: false, estimate_bytes: estimate, hint: '', reason: `the latest backup needs about ${human(need)} of disk on a runner; the largest has ${human(largest)}` };
+    : { fits: false, estimate_bytes: estimate, hint: '', reason: `the latest backup needs about ${human(need)} of disk on a runner; the largest can give ${human(largest)}` };
 }
 
 /** The version line of a job's latest backup: the line its latest test ran, else the target's detected version's. */
