@@ -13,6 +13,10 @@ All notable changes to this project are documented here. The format follows
   reserve (a tenth, at least 5 GiB), within `cap_disk_bytes`, shared by the tests `restoreTests.perRunner` allows.
   The estimate only decides where a test fits. The error of a server that still runs out of disk says what the
   runner could give. The upgrade adds a column (migration 00067); runners need no upgrade for this.
+- A restore runner reports the free disk of Docker's data root, where the tests' data is. It reported the lesser of
+  that and the free disk of its own data directory, usually the root filesystem, which holds only small files: a small
+  root disk kept large tests off a runner with a large Docker disk. Upgrade the runner's package for this. A start
+  still needs 64 MiB free in the runner's data directory (`no_space`).
 
 ## [0.11.0] - 2026-12-23
 

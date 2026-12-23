@@ -1400,6 +1400,50 @@ func TestHelloAndCapacity(t *testing.T) {
 	}
 }
 
+// The free disk is that of Docker's data root, where the tests' volumes
+// are. The data dir holds small files, usually on the root filesystem: its
+// size is no limit of a test's disk.
+func TestFreeDiskIsDockersDataRoot(t *testing.T) {
+	fd := newFakeDocker()
+	fd.info.RootDir = t.TempDir()
+	tr := newTestRuns(t, fd, nil)
+	tr.freeDisk = func(p string) (int64, error) {
+		if p == fd.info.RootDir {
+			return 126 << 30, nil
+		}
+		return 3 << 30, nil
+	}
+	if h := tr.hello(t); h.FreeDiskBytes != 126<<30 {
+		t.Errorf("hello: %d GiB free", h.FreeDiskBytes>>30)
+	}
+	c, err := tr.Capacity(context.Background())
+	if err != nil || c.FreeDiskBytes != 126<<30 {
+		t.Fatalf("capacity: %v %v", c, err)
+	}
+	// Without the data root (Docker does not answer) nothing is known.
+	tr.freeDisk = func(string) (int64, error) { return 0, errors.New("no such filesystem") }
+	if c, err := tr.Capacity(context.Background()); err != nil || c.FreeDiskBytes != 0 {
+		t.Fatalf("unreadable data root: %v %v", c, err)
+	}
+}
+
+// A start needs room for the run's small files in the data dir too.
+func TestStartServerNeedsRoomInTheDataDir(t *testing.T) {
+	fd := newFakeDocker()
+	fd.info.RootDir = t.TempDir()
+	tr := newTestRuns(t, fd, nil)
+	tr.freeDisk = func(p string) (int64, error) {
+		if p == fd.info.RootDir {
+			return 126 << 30, nil
+		}
+		return 1 << 20, nil
+	}
+	tr.hello(t)
+	id := uuid.NewString()
+	tr.handle(tr.start(t, id, 1, "postgresql", "pw"))
+	wantFailed(t, tr.next(t), id, "no_space")
+}
+
 func TestQuotaSelfTest(t *testing.T) {
 	for _, tc := range []struct {
 		exit  int

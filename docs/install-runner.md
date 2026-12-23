@@ -259,7 +259,8 @@ Things to know about the command:
   membership is root on the VM, which is why the VM is the runner's alone.
 
 In *Settings › Restore runners* the runner turns **Online** within a few seconds, with its version, Docker version,
-CPUs, memory and free disk.
+CPUs, memory and free disk: the free space of Docker's data root (`/var/lib/docker`), where the tests' data is. Up to
+v0.11.0 a runner reported the free space of its root filesystem when that was less.
 
 ## 5. `runner.yaml`
 
@@ -314,7 +315,7 @@ version and Docker version, its CPUs, memory and free disk, and the tests it is 
 | `cannot reach Docker: permission denied` in the log | The runner's user is not in the `docker` group: `sudo usermod -aG docker olympos-runner && sudo systemctl restart olympos-runner`. |
 | `docker_not_isolated` when a server starts | Docker runs without `userns-remap`. Set it in `/etc/docker/daemon.json`, restart Docker. Existing images and volumes move to a new data root directory, so do this before the runner has data. |
 | `docker_no_quota` | The data root is not XFS with `pquota` ([set it up](#the-docker-data-root-on-xfs-with-pquota)); `findmnt` shows what is mounted. The same symptom appears when the quota self-test could not pull its PostgreSQL 16 image (the log says *the disk quota self-test did not finish*): allow the registry or pull the image on the VM. The runner tries again every 15 minutes; `sudo systemctl restart olympos-runner` tries at once. |
-| `no_space` | Less free space than the run's disk limit plus 1 GiB. |
+| `no_space` | Docker's data root has less free space than the run's disk limit plus 1 GiB, or the runner's `dataDir` less than 64 MiB. The log line says which. |
 | `disk_full` | A restore server stopped with its volume at its disk quota (less than 1 % of the quota, or 64 MiB, left): the restored data does not fit in the disk the runner could give. Give Docker's data root a larger disk ([Results](restore.md#results)). The runner checks the volume with a short-lived container of the quota self-test's image that mounts it read-only. |
 | `oom_killed` | The kernel killed a restore server for memory. A server gets half the VM's memory divided by `restoreTests.perRunner`, at most 8 GiB and within the runner's memory cap. |
 | `container_exited` | A restore server's container stopped for another reason. |
