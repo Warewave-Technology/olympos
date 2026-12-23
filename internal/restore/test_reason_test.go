@@ -73,7 +73,9 @@ func TestSafeReasonKeepsOwnSentences(t *testing.T) {
 		stoppedSentence("disk_full", r),
 		stoppedSentence("oom_killed", r),
 		stoppedSentence("image_unsupported", r),
-		diskFullSentence(5<<30, "clickhouse", true),
+		diskFullSentence(5 << 30),
+		// Up to v0.11.0; stored results keep it.
+		"The test server ran out of disk: it had 1.1 GiB, the backup's size × 4 plus 10% (at least 1 GiB). This backup restores larger than Olympos estimates.",
 		classifyOutcome("x", true, errTookTooLong, true, false, time.Hour),
 		testReapedMessage, testRunnerLostMessage, testInterruptedMessage, leaseMessage(3 * time.Minute),
 		"interrupted: the runner went away, and the test server's removal was not confirmed",
@@ -117,7 +119,7 @@ func TestSafeReasonKeepsOwnSentences(t *testing.T) {
 	}
 	// A full disk's sentence is the first line; what failed follows on the
 	// next, which a reason does not carry.
-	disk := diskFullSentence(3<<30, "postgresql", false)
+	disk := diskFullSentence(3 << 30)
 	if got := SafeReason(disk + "\nthe restore failed for shop: pg_restore failed: exit status 1: x"); got != disk {
 		t.Errorf("disk full: %q", got)
 	}
@@ -196,7 +198,7 @@ func TestSafeReasonSkipsPgRestoreContext(t *testing.T) {
 		"the restore failed for shop: pg_restore failed: exit status 1: pg_restore: from TOC entry 3411; 0 16388 TABLE DATA cards postgres": "the restore failed for shop",
 		"the restore failed: pg_restore failed: exit status 1: pg_restore: while PROCESSING TOC:":                                           "the restore failed",
 		// Olympos's own first line stays first.
-		diskFullSentence(3<<30, "postgresql", false) + "\nthe restore failed for shop: " + capturedCopyFailed: diskFullSentence(3<<30, "postgresql", false),
+		diskFullSentence(3<<30) + "\nthe restore failed for shop: " + capturedCopyFailed: diskFullSentence(3 << 30),
 	} {
 		got := SafeReason(in)
 		if got != want {

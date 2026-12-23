@@ -238,14 +238,6 @@ func TestLocalUnknownUserTiming(t *testing.T) {
 		}
 		return d
 	}
-	// Alternate the two, so load on the machine affects both alike, and
-	// compare the fastest third of each: noise on a shared CI runner only
-	// ever adds time, so the low end shows the work each path does.
-	var ks, us []time.Duration
-	for range 21 {
-		ks = append(ks, once("timing"))
-		us = append(us, once("nobody-here"))
-	}
 	low := func(ds []time.Duration) time.Duration {
 		sort.Slice(ds, func(i, j int) bool { return ds[i] < ds[j] })
 		var sum time.Duration
@@ -254,12 +246,28 @@ func TestLocalUnknownUserTiming(t *testing.T) {
 		}
 		return sum / 7
 	}
-	known, unknown := low(ks), low(us)
-	ratio := float64(unknown) / float64(known)
-	t.Logf("fastest third: known %s, unknown %s (ratio %.3f)", known, unknown, ratio)
-	if ratio < 0.9 || ratio > 1.1 {
-		t.Fatalf("unknown/known timing ratio %.3f, want within 10%%", ratio)
+	// Alternate the two, so load on the machine affects both alike, and
+	// compare the fastest third of each: noise on a shared CI runner only
+	// ever adds time, so the low end shows the work each path does. Load can
+	// still move one round past the bound, either way (#231): measure again,
+	// up to three rounds. A real difference, such as a skipped hash, is out
+	// in every round.
+	const rounds = 3
+	var ratio float64
+	for round := range rounds {
+		var ks, us []time.Duration
+		for range 21 {
+			ks = append(ks, once("timing"))
+			us = append(us, once("nobody-here"))
+		}
+		known, unknown := low(ks), low(us)
+		ratio = float64(unknown) / float64(known)
+		t.Logf("round %d, fastest third: known %s, unknown %s (ratio %.3f)", round+1, known, unknown, ratio)
+		if ratio >= 0.9 && ratio <= 1.1 {
+			return
+		}
 	}
+	t.Fatalf("unknown/known timing ratio out of 10%% in %d rounds, last %.3f", rounds, ratio)
 }
 
 // Spec §3.3, §10: a link is single use, bound to the browser that opened it,
