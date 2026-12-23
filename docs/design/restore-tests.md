@@ -298,10 +298,14 @@ it in the middle of an outage.
    last report was made while the previous test's volume was full, and tests follow each other by default (every job's
    schedule is the same). A report sent right after the removal would not do: the gateway drops one that comes within
    30 seconds of the last, and the next claim could come first. So `ServerRemoved` carries the free disk, read once it
-   no longer grows (XFS gives removed space back a moment later), and the server stores it in the transaction that
-   records the cleanup, before the runner can get another test. A runner older than v0.11.1 does not say it. The
+   stood still for a second (XFS gives removed space back in the background: measured on the lab, within 60 ms for a
+   few large files, 1.3 seconds for 4.5 GB in very many extents, with pauses of at most 42 ms), and the server stores
+   it before it records the cleanup: until then the run keeps the runner from another test. It does so in a statement
+   of its own, because a transaction that holds the runner's row and waits for the run's can deadlock with the finish
+   of the test, which locks them the other way round. A runner older than v0.11.1 does not say it. The
    share of the disk, the memory and the CPUs also follows the restore slots: with two, one test runs at a time, so
-   `restoreTests.perRunner` above 1 no longer makes a test's server smaller.
+   `restoreTests.perRunner` above 1 no longer makes a test's server smaller, and the errors of a server out of disk or
+   memory no longer name it.
 
 ## Decisions taken with the owner
 

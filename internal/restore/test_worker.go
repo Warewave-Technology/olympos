@@ -873,7 +873,7 @@ func stoppedSentence(code string, r *testRun) string {
 	case "disk_full":
 		return diskFullSentence(r.diskBytes)
 	case "oom_killed":
-		return fmt.Sprintf("The test server ran out of memory: it had %s, half the runner's memory divided by restoreTests.perRunner "+
+		return fmt.Sprintf("The test server ran out of memory: it had %s, half the runner's memory "+
 			"(at most 8 GiB, within cap_memory_bytes).", backup.HumanBytes(r.memoryBytes))
 	}
 	return ""

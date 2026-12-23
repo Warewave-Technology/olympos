@@ -3,8 +3,10 @@ package restorerunner_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -165,6 +167,23 @@ func TestSeenAndCapacity(t *testing.T) {
 	a.Capacity(ctx, id, &pb.RunnerCapacity{FreeDiskBytes: 5 << 30, MemoryBytes: 6 << 30})
 	if got := e.str(`SELECT free_disk_bytes || '|' || memory_bytes || '|' || quota_ok FROM restore_runners WHERE id = $1`, id); got != "5368709120|6442450944|false" {
 		t.Fatalf("capacity %s", got)
+	}
+	// Sizes no machine has are held to runnerwire's bounds, here and in the
+	// hello: sums of them must not overflow the placement query.
+	bounds := fmt.Sprintf("%d|0", int64(runnerwire.MaxBytes))
+	sizes := `SELECT free_disk_bytes || '|' || memory_bytes FROM restore_runners WHERE id = $1`
+	a.Capacity(ctx, id, &pb.RunnerCapacity{FreeDiskBytes: math.MaxInt64, MemoryBytes: math.MinInt64})
+	if got := e.str(sizes, id); got != bounds {
+		t.Fatalf("absurd capacity stored as %s, want %s", got, bounds)
+	}
+	liar := e.runner("r2", "pending")
+	h := hello()
+	h.FreeDiskBytes, h.MemoryBytes = math.MaxInt64, math.MinInt64
+	if err := a.Connected(ctx, liar, h, "10.0.0.6:40000"); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.str(sizes, liar); got != bounds {
+		t.Fatalf("absurd hello stored as %s, want %s", got, bounds)
 	}
 	// The quota self-test runs after the hello: its result comes with a
 	// capacity report.

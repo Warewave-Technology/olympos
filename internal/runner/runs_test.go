@@ -785,11 +785,15 @@ func TestRemovedReportsTheFreeDisk(t *testing.T) {
 						return full, nil
 					}
 				}
-				switch after.Add(1) {
-				case 1:
-					return full, nil // removed, not given back yet
-				case 2:
+				// Removed, not given back yet; then a part, with a pause; then
+				// the rest, slowly.
+				switch n := after.Add(1); {
+				case n <= 3:
+					return full, nil
+				case n <= 6:
 					return (full + empty) / 2, nil
+				case n <= 16:
+					return empty - (17-n)*(10<<20), nil
 				}
 				return empty, nil
 			}
@@ -825,6 +829,39 @@ func TestRemovedDoesNotWaitForever(t *testing.T) {
 	wantRemoved(t, m, id, "")
 	if m.GetRemoved().GetFreeDiskBytes() == 0 || time.Since(start) > 3*time.Second {
 		t.Fatalf("%v after %v", m, time.Since(start))
+	}
+}
+
+// After a restart the runner adopts the listed runs before it removes the
+// leftovers: their tunnels wait for it, and each removal takes a while.
+func TestSweepAdoptsBeforeItRemoves(t *testing.T) {
+	fd := newFakeDocker()
+	tr := newTestRuns(t, fd, nil)
+	tr.hello(t)
+	leftover, keep := "00000000-0000-4000-8000-000000000000", "ffffffff-0000-4000-8000-000000000000"
+	if err := os.MkdirAll(filepath.Join(tr.cfg.DataDir, leftover), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fd.mu.Lock()
+	for _, name := range []string{dbName(keep), relayName(keep)} {
+		fd.containers[name] = docker.Listed{Name: name, Labels: map[string]string{labelRun: keep}}
+		fd.state[name] = docker.State{Running: true}
+	}
+	fd.mu.Unlock()
+	var first atomic.Value
+	tr.freeDisk = func(string) (int64, error) { // read after the leftover's removal
+		first.CompareAndSwap(nil, tr.state(keep) != "")
+		return 1 << 40, nil
+	}
+	tr.handle(&pb.ServerRunnerMessage{Msg: &pb.ServerRunnerMessage_Reconcile{Reconcile: &pb.ReconcileList{Seq: 1, RunIds: []string{keep}}}})
+	for range 2 {
+		if m := tr.next(t); m.GetRemoved() != nil {
+			wantRemoved(t, m, leftover, "")
+			break
+		}
+	}
+	if first.Load() != true {
+		t.Fatal("the leftover was removed before the listed run was adopted")
 	}
 }
 

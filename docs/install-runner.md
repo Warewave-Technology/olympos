@@ -281,7 +281,7 @@ change: `sudo systemctl restart olympos-runner`.
 | `dataDir` | path | `/var/lib/olympos-runner/runs` | Sockets, secrets and templates of the runs: small files, any filesystem. **Not** the volume of the data: that is in Docker's data root. The service may write only below `/var/lib/olympos-runner`. |
 | `identityDir` | path | `/var/lib/olympos-runner/identity` | Holds `identity.pem`. |
 | `dockerSocket` | path | `/var/run/docker.sock` | The Docker Engine API socket. |
-| `limits.share` | number, above 0 and at most 1 | `0.75` | The part of the VM's memory and CPUs one server may ask for. A start asking for more is refused (`invalid_request`). Olympos asks for half of each, divided by `restoreTests.perRunner`, so its test servers together stay within half the VM. |
+| `limits.share` | number, above 0 and at most 1 | `0.75` | The part of the VM's memory and CPUs one server may ask for. A start asking for more is refused (`invalid_request`). Olympos asks for at most half of each. |
 | `limits.rootfsBytes` | integer, above 0 | `2147483648` (2 GiB) | What a database container may write outside its volume (its writable layer: temporary files, anything the image writes to `/`). An XFS project quota on Docker's data root; a write past it fails with *No space left on device*. |
 | `ingest.host` | string | — | Where a restored **native** ClickHouse reaches Olympos's ingest endpoint: a host name (not an IP address). Set it together with `ingest.port`. |
 | `ingest.port` | integer, 1 to 65535 | — | The ingest endpoint's port (`9444` by default on the server). Not one of ClickHouse's own ports. |
@@ -322,7 +322,7 @@ version and Docker version, its CPUs, memory and free disk, and the tests it is 
 | `docker_no_quota` | The data root is not XFS with `pquota` ([set it up](#the-docker-data-root-on-xfs-with-pquota)); `findmnt` shows what is mounted. The same symptom appears when the quota self-test could not pull its PostgreSQL 16 image (the log says *the disk quota self-test did not finish*): allow the registry or pull the image on the VM. The runner tries again every 15 minutes; `sudo systemctl restart olympos-runner` tries at once. |
 | `no_space` | Docker's data root has less free space than the run's disk limit plus 1 GiB, or the runner's `dataDir` less than 64 MiB. The log line says which. |
 | `disk_full` | A restore server stopped with its volume at its disk quota (less than 1 % of the quota, or 64 MiB, left): the restored data does not fit in the disk the runner could give. Give Docker's data root a larger disk ([Results](restore.md#results)). The runner checks the volume with a short-lived container of the quota self-test's image that mounts it read-only. |
-| `oom_killed` | The kernel killed a restore server for memory. A server gets half the VM's memory divided by `restoreTests.perRunner`, at most 8 GiB and within the runner's memory cap. |
+| `oom_killed` | The kernel killed a restore server for memory. A server gets half the VM's memory, at most 8 GiB and within the runner's memory cap. |
 | `container_exited` | A restore server's container stopped for another reason. |
 | `image_pull` | The VM cannot pull the image within 10 minutes: check the network rules for the registry. |
 | `image_unsupported` | The image declares a volume (`VOLUME`) other than exactly the path where the runner mounts the test's disk (one under it counts too), so its data would go to a volume with no size limit. The log line names the volume. Approve an image that keeps its data at that path ([Images](#7-images)). |

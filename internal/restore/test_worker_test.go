@@ -710,7 +710,7 @@ func TestServerFailedCode(t *testing.T) {
 // diskFull90 is the error of a test whose server ran out of disk on the
 // worker environment's runner: 100 GiB free, less the tenth it keeps.
 const diskFull90 = "The test server ran out of disk: it had 90.0 GiB, what the runner could give this test (its free disk, " +
-	"within cap_disk_bytes, shared by restoreTests.perRunner tests). Give the runner a larger Docker data disk."
+	"within cap_disk_bytes). Give the runner a larger Docker data disk."
 
 // A server that stops while it starts, out of disk or memory, fails the
 // test with the same sentences as one that stops after it was ready, not
@@ -729,7 +729,7 @@ func TestServerFailedWhileStarting(t *testing.T) {
 			want := diskFull90
 			switch code {
 			case "oom_killed":
-				want = fmt.Sprintf("The test server ran out of memory: it had %s, half the runner's memory divided by restoreTests.perRunner "+
+				want = fmt.Sprintf("The test server ran out of memory: it had %s, half the runner's memory "+
 					"(at most 8 GiB, within cap_memory_bytes).", backup.HumanBytes(l.GetMemoryBytes()))
 			case "image_unsupported":
 				want = "The image declares a volume outside the test's disk, where the restore would have no disk limit (the runner's log " +
@@ -2000,7 +2000,7 @@ func TestServerStoppedMidRestore(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				want = fmt.Sprintf("The test server ran out of memory: it had %s, half the runner's memory divided by restoreTests.perRunner "+
+				want = fmt.Sprintf("The test server ran out of memory: it had %s, half the runner's memory "+
 					"(at most 8 GiB, within cap_memory_bytes).", backup.HumanBytes(l.GetMemoryBytes()))
 			}
 			run := e.queue()

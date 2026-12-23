@@ -8,7 +8,7 @@ import (
 // A restore test whose server ran out of disk says so first, with the quota
 // it had and what set it; the original error follows.
 func TestDiskFullHint(t *testing.T) {
-	const tail = ", what the runner could give this test (its free disk, within cap_disk_bytes, shared by restoreTests.perRunner tests). " +
+	const tail = ", what the runner could give this test (its free disk, within cap_disk_bytes). " +
 		"Give the runner a larger Docker data disk."
 	for _, c := range []struct {
 		name, msg string

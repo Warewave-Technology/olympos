@@ -629,8 +629,7 @@ found when it stopped, and the restore's own error is then in `result.notes`:
 
 - its volume at its disk quota: *The test server ran out of disk: …* ([Results](#results));
 - the kernel killed it for memory: *The test server ran out of memory: it had 2.0 GiB, half the runner's memory
-  divided by restoreTests.perRunner (at most 8 GiB, within cap_memory_bytes).* Give the runner more memory, or
-  lower `restoreTests.perRunner`;
+  (at most 8 GiB, within cap_memory_bytes).* Give the runner more memory, or raise its `cap_memory_bytes`;
 - else *the test server stopped: its container exited (container_exited)*, or what else the runner said.
 
 A server that stops while it starts fails the test with the same two sentences for disk and memory; any other code
@@ -732,7 +731,7 @@ event.
 **A test whose server ran out of disk fails** with an error whose first line says so, for example:
 
 > The test server ran out of disk: it had 90.0 GiB, what the runner could give this test (its free disk, within
-> cap_disk_bytes, shared by restoreTests.perRunner tests). Give the runner a larger Docker data disk.
+> cap_disk_bytes). Give the runner a larger Docker data disk.
 
 When the server stopped for lack of disk (PostgreSQL usually does: it stops when it cannot write its WAL), the
 runner finds the run's volume at its quota, and the sentence is the whole error; the restore's own error, often

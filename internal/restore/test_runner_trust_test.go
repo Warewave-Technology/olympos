@@ -8,8 +8,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	pb "github.com/Warewave-Technology/olympos/internal/gen/olympos/v1"
 	"github.com/Warewave-Technology/olympos/internal/notify"
@@ -243,6 +245,90 @@ func TestRemovalUpdatesTheFreeDisk(t *testing.T) {
 	h.Removed(ctx, r, &pb.ServerRemoved{RunId: third, FreeDiskBytes: math.MaxInt64})
 	if n := free(r); n != runnerwire.MaxBytes {
 		t.Fatalf("free %d after an absurd report, want %d", n, int64(runnerwire.MaxBytes))
+	}
+	// A revoked runner's row stays as it was.
+	gone := f.testRunner("lab-3", 20*gib)
+	last := f.testRun(f.otherJob("pg-4"), "failed", &gone, gib).String()
+	f.exec(`UPDATE restore_runners SET status = 'revoked' WHERE id = $1`, gone)
+	h.Removed(ctx, gone, &pb.ServerRemoved{RunId: last, FreeDiskBytes: 90 * gib})
+	if n := free(gone); n != 20*gib {
+		t.Fatalf("free %d of a revoked runner, want 20 GiB", n)
+	}
+}
+
+// A removal that arrives while the test's finish records its cleanup as
+// pending, with a claim waiting for the runner's row, does not deadlock:
+// PostgreSQL would end the finish, and the test's outcome would be lost
+// (found by the review of v0.11.1-rc.2). The finish locks the run's row,
+// then the runner's (the foreign key, checked at the run's second update),
+// so the removal must not hold the runner's row while it waits for the run.
+func TestRemovalDoesNotDeadlockWithTheFinish(t *testing.T) {
+	f := newTestFixture(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	h, _ := f.hooks(slog.New(slog.DiscardHandler))
+	r := f.testRunner("lab-1", 400*gib)
+	w := f.placementWorker(2, r)
+	run := f.testRun(f.job, "running", &r, gib)
+	f.testRun(f.otherJob("next"), "queued", nil, gib)
+	waiting := func(n string) {
+		t.Helper()
+		for range 400 {
+			if f.str(`SELECT count(*)::text FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`) == n {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatalf("not %s transactions wait for a lock", n)
+	}
+	begin := func(sql string, id uuid.UUID) pgx.Tx {
+		t.Helper()
+		tx, err := f.db.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, sql, id); err != nil {
+			t.Fatal(err)
+		}
+		return tx
+	}
+	// The finish's first step, and something that has the runner's row for a
+	// moment, so that the others queue behind it.
+	finish := begin(`UPDATE restore_test_runs SET status = 'succeeded', finished_at = now() WHERE id = $1`, run)
+	defer finish.Rollback(ctx) //nolint:errcheck
+	first := begin(`SELECT 1 FROM restore_runners WHERE id = $1 FOR UPDATE`, r)
+	defer first.Rollback(ctx) //nolint:errcheck
+
+	removed, claimed, finished := make(chan struct{}), make(chan error, 1), make(chan error, 1)
+	go func() {
+		h.Removed(ctx, r, &pb.ServerRemoved{RunId: run.String(), FreeDiskBytes: 90 * gib})
+		close(removed)
+	}()
+	waiting("1")
+	go func() { _, err := w.ClaimTest(ctx); claimed <- err }()
+	waiting("2")
+	go func() {
+		err := markCleanupTx(ctx, finish, run)
+		if err == nil {
+			err = finish.Commit(ctx)
+		} else {
+			_ = finish.Rollback(ctx)
+		}
+		finished <- err
+	}()
+	waiting("3")
+	if err := first.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-finished; err != nil {
+		t.Errorf("the finish: %v", err)
+	}
+	if err := <-claimed; err != nil {
+		t.Errorf("the claim: %v", err)
+	}
+	<-removed
+	if got := f.str(`SELECT status || '|' || cleanup_state FROM restore_test_runs WHERE id = $1`, run); got != "succeeded|done" {
+		t.Errorf("the run is %s, want succeeded|done", got)
 	}
 }
 

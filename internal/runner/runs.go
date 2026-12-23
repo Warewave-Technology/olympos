@@ -29,11 +29,12 @@ const (
 	readyEvery    = 500 * time.Millisecond
 	removeTimeout = 2 * time.Minute
 	dockerTimeout = 10 * time.Second
-	// settleEvery, settleTimeout and settleGrowth say when the free disk
-	// after a removal is read as final: when it grew no more than
-	// settleGrowth since the reading before.
+	// The free disk after a removal is final when settleQuiet readings in a
+	// row, settleEvery apart, grew it by no more than settleGrowth in all,
+	// or after settleTimeout.
 	settleEvery   = 250 * time.Millisecond
 	settleTimeout = 10 * time.Second
+	settleQuiet   = 4
 	settleGrowth  = 16 << 20
 	// diskReserve is the free space a run leaves on top of its disk bound.
 	diskReserve = 1 << 30
@@ -715,7 +716,17 @@ func (r *Runs) sweep(gen uint64, keep map[string]bool, send func(*pb.RunnerMessa
 	for id := range found {
 		ids = append(ids, id)
 	}
-	slices.Sort(ids)
+	// The listed runs first: their tunnels wait for it, and a removal takes
+	// a while.
+	slices.SortFunc(ids, func(a, b string) int {
+		if ka, kb := keep[a] && found[a], keep[b] && found[b]; ka != kb {
+			if ka {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a, b)
+	})
 	for _, id := range ids {
 		r.mu.Lock()
 		_, known := r.runs[id]
