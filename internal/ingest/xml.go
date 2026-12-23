@@ -45,7 +45,7 @@ var (
 	// object was stored (clientGone): nobody reads it, and a client that
 	// sends the PUT again writes the object.
 	errClientGone = &s3Error{http.StatusBadRequest, "RequestTimeout", "The connection closed before the object was stored; send it again."}
-	// The two back-pressure answers (R17, R18): 503 SlowDown, which
+	// The back-pressure answers (R17, R18, maxReads): 503 SlowDown, which
 	// ClickHouse retries with backoff. Nothing of the request was read.
 	errSlowDown  = &s3Error{http.StatusServiceUnavailable, "SlowDown", "Too many requests for this run; send it again later."}
 	errSpillFull = &s3Error{http.StatusServiceUnavailable, "SlowDown",

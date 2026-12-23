@@ -64,6 +64,11 @@ const (
 	bucket = "olympos"
 	// maxRate is the requests a session may send per second, and its burst.
 	maxRate = 200
+	// maxReads is the objects of its source a session may read at once. Each
+	// holds a buffer (512 KiB for a source that checks what it gives), so a
+	// run holds at most 64 MiB of them. ClickHouse reads with 16 threads
+	// (restore_threads) unless its server is set otherwise.
+	maxReads = 128
 	// rateStorm is how long a session may stay over its rate before it is
 	// stopped with ReasonRate.
 	rateStorm = 30 * time.Second
@@ -224,6 +229,8 @@ type handler struct {
 
 	spillDir   string // "" is the system's temporary directory
 	spillLimit int64
+	// maxReads is WithMaxReads.
+	maxReads int64
 	// rate is the requests a session may send per second (maxRate; a test
 	// changes it).
 	rate float64
@@ -250,6 +257,10 @@ func WithSpillLimit(n int64) HandlerOption { return func(h *handler) { h.spillLi
 // GET then no longer holds the handler. The default is 2 minutes.
 func WithWriteTimeout(d time.Duration) HandlerOption { return func(h *handler) { h.writeTimeout = d } }
 
+// WithMaxReads sets how many objects of its source a session may read at
+// once; one more is answered 503 SlowDown. The default is 128.
+func WithMaxReads(n int64) HandlerOption { return func(h *handler) { h.maxReads = n } }
+
 // NewHandler returns the ingest endpoint for the sessions of reg. A nil log
 // is slog.Default and nil metrics are not exported.
 func NewHandler(reg *Registry, log *slog.Logger, m *Metrics, opts ...HandlerOption) http.Handler {
@@ -260,7 +271,7 @@ func NewHandler(reg *Registry, log *slog.Logger, m *Metrics, opts ...HandlerOpti
 		m = NewMetrics()
 	}
 	m.attach(reg)
-	h := &handler{reg: reg, log: log, m: m, spillLimit: defaultSpillLimit, rate: maxRate, writeTimeout: defaultWriteTimeout,
+	h := &handler{reg: reg, log: log, m: m, spillLimit: defaultSpillLimit, rate: maxRate, maxReads: maxReads, writeTimeout: defaultWriteTimeout,
 		uploads: map[string]*upload{}}
 	for _, o := range opts {
 		o(h)
@@ -1001,6 +1012,10 @@ func (q *request) serveSource() *s3Error {
 		open, positioned = func(ctx context.Context, key string) (io.ReadCloser, ObjectRecord, error) {
 			return rs.OpenAt(ctx, key, start)
 		}, true
+	}
+	defer s.reads.Add(-1)
+	if s.reads.Add(1) > q.h.maxReads {
+		return errSlowDown
 	}
 	began := time.Now()
 	rc, rec, err := open(q.r.Context(), q.key)

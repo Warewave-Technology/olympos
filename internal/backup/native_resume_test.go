@@ -112,7 +112,7 @@ func (f *resumeFixture) readN(t *testing.T, n int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rc.Close()
+	defer func() { _ = rc.Close() }()
 	got := make([]byte, n)
 	if _, err := io.ReadFull(rc, got); err != nil {
 		t.Fatalf("read %d bytes: %v", n, err)
@@ -126,7 +126,7 @@ func (f *resumeFixture) from(t *testing.T, start int) ([]byte, error) {
 	if err != nil {
 		t.Fatalf("OpenAt(%d): %v", start, err)
 	}
-	defer rc.Close()
+	defer func() { _ = rc.Close() }()
 	if rec.Size != int64(len(f.body)) || rec.Key != f.key {
 		t.Fatalf("OpenAt(%d): %+v", start, rec)
 	}
@@ -186,6 +186,35 @@ func TestSourcesResumeBindsTheFirstRead(t *testing.T) {
 	})
 }
 
+// A read from the start does not begin a new version of the object: the
+// altered bytes of the first read still cannot be joined to the good rest.
+func TestSourcesResumeAfterAFreshRead(t *testing.T) {
+	eachResumeSource(t, 4*nativeBlock+10, func(t *testing.T, f *resumeFixture) {
+		f.store(f.altered(0))
+		f.readN(t, 2*nativeBlock)
+		f.store(f.body)
+		if got, err := f.from(t, 0); !errors.Is(err, errChainObject) || len(got) != 0 {
+			t.Fatalf("from the start: %d bytes, %v", len(got), err)
+		}
+		if got, err := f.from(t, 2*nativeBlock); !errors.Is(err, errChainObject) || len(got) > 2*nativeBlock {
+			t.Fatalf("the rest: %d bytes, %v", len(got), err)
+		}
+	})
+}
+
+// An altered object is not given to its end by any read of it, not only by
+// the first one that got there.
+func TestSourcesFailEveryReadOfAnAlteredObject(t *testing.T) {
+	eachResumeSource(t, 4*nativeBlock+10, func(t *testing.T, f *resumeFixture) {
+		f.store(f.altered(4))
+		for i := range 3 {
+			if got, err := f.from(t, 0); !errors.Is(err, errChainObject) || len(got) != 4*nativeBlock {
+				t.Fatalf("read %d: %d bytes, %v", i, len(got), err)
+			}
+		}
+	})
+}
+
 // An object altered after the break: nothing of a block that differs from
 // the one given before is given, and an altered later block fails the read
 // before its last bytes.
@@ -233,7 +262,7 @@ func TestSourcesReadersAtOnce(t *testing.T) {
 					errs <- err
 					return
 				}
-				defer rc.Close()
+				defer func() { _ = rc.Close() }()
 				got, err := io.ReadAll(rc)
 				if err == nil && !bytes.Equal(got, f.body) {
 					err = fmt.Errorf("%d bytes that are not the object's", len(got))
@@ -257,7 +286,7 @@ func TestSourcesReadBlocks(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer rc.Close()
+		defer func() { _ = rc.Close() }()
 		if n, err := io.CopyBuffer(struct{ io.Writer }{io.Discard}, struct{ io.Reader }{rc}, make([]byte, 32<<10)); err != nil || n != int64(len(f.body)) {
 			t.Fatalf("%d bytes, %v", n, err)
 		}

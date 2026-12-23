@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -91,7 +92,7 @@ func TestHandlerLogsBrokenRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	line := func(status string) string {
 		for _, l := range strings.Split(e.logs.String(), "\n") {
 			if strings.Contains(l, `"ingest request"`) && strings.Contains(l, `"status":"`+status+`"`) {
@@ -114,4 +115,60 @@ func TestHandlerLogsBrokenRead(t *testing.T) {
 	if l := line("200"); !strings.Contains(l, `"sent_bytes":10`) || strings.Contains(l, `"broke_off"`) {
 		t.Errorf("the log of a served read: %s", l)
 	}
+}
+
+// heldSource is a fakeSource whose Open waits until release is closed.
+type heldSource struct {
+	*fakeSource
+	opened  chan struct{}
+	release chan struct{}
+}
+
+func (h *heldSource) Open(ctx context.Context, key string) (io.ReadCloser, ingest.ObjectRecord, error) {
+	h.opened <- struct{}{}
+	<-h.release
+	return h.fakeSource.Open(ctx, key)
+}
+
+// TestHandlerReadsAtOnce: each GET of a source's object holds a buffer of
+// the server, so a run has only so many at once. One more is told to come
+// again (503 SlowDown, which ClickHouse does), and the run goes on.
+func TestHandlerReadsAtOnce(t *testing.T) {
+	const most = 3
+	e := newEnv(t, ingest.WithMaxReads(most))
+	base := uuid.NewString() + "/"
+	target := "/olympos/" + base + "data/x.bin"
+	src := &heldSource{fakeSource: &fakeSource{objects: map[string]string{base + "data/x.bin": "0123456789"}},
+		opened: make(chan struct{}, most+1), release: make(chan struct{})}
+	ro := e.restore(t, src, base)
+	var wg sync.WaitGroup
+	for range most {
+		wg.Go(func() {
+			if r := e.do(t, ro.cred, http.MethodGet, target, ""); r.status != http.StatusOK || r.body != "0123456789" {
+				t.Errorf("a read within the limit: %s", r)
+			}
+		})
+	}
+	for range most {
+		select {
+		case <-src.opened:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the reads within the limit did not all reach the source")
+		}
+	}
+	over := make(chan reply, 1)
+	go func() { over <- e.do(t, ro.cred, http.MethodGet, target, "") }()
+	select {
+	case r := <-over:
+		wantRefused(t, r, http.StatusServiceUnavailable, "SlowDown")
+	case <-src.opened:
+		t.Error("a read over the limit reached the source")
+	case <-time.After(10 * time.Second):
+		t.Error("a read over the limit was not answered")
+	}
+	close(src.release)
+	wg.Wait()
+	// The places are free again.
+	wantStatus(t, e.do(t, ro.cred, http.MethodGet, target, ""), http.StatusOK)
+	notStopped(t, ro.s)
 }

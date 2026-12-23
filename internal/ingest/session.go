@@ -449,6 +449,8 @@ type Session struct {
 	requested    atomic.Bool
 	// transferred is Transferred. The handler counts it.
 	transferred atomic.Int64
+	// reads is how many objects of the source are being read now (maxReads).
+	reads atomic.Int64
 
 	mu         sync.Mutex
 	secret     string // dropped on Revoke

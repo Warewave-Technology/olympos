@@ -124,6 +124,8 @@ func TestNativeReadGoesOn(t *testing.T) {
 CREATE DATABASE goon;
 CREATE TABLE goon.big (id UInt64, v String CODEC(NONE)) ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0;
 INSERT INTO goon.big SELECT number, randomString(4000) FROM numbers(6000) SETTINGS max_threads = 1;
+CREATE TABLE goon.parts (id UInt64) ENGINE = MergeTree PARTITION BY id ORDER BY id;
+INSERT INTO goon.parts SELECT number FROM numbers(12);
 `)
 			want := chc.query(t, content)
 			in := newIngest(t, db)
@@ -211,6 +213,26 @@ INSERT INTO goon.big SELECT number, randomString(4000) FROM numbers(6000) SETTIN
 				if !strings.HasSuffix(src.Failed(), "/v.bin") {
 					t.Errorf("Failed() = %q (%v)", src.Failed(), err)
 				}
+			})
+
+			// One read at a time, while the restore reads its parts at once: the
+			// endpoint tells the others to come again, and ClickHouse does.
+			t.Run("too many reads at once", func(t *testing.T) {
+				in.rec.h = ingest.NewHandler(in.reg, nil, nil, ingest.WithMaxReads(1))
+				defer func() { in.rec.h = handler }()
+				from := len(in.rec.all())
+				src, err := restore(t, &faultyReader{dirReader: dirReader{st.root}, suffix: "/v.bin", at: half, stall: 300 * time.Millisecond})
+				same(t, src, err)
+				refused := 0
+				for _, r := range in.rec.all()[from:] {
+					if r.method == http.MethodGet && r.status == http.StatusServiceUnavailable {
+						refused++
+					}
+				}
+				if refused == 0 {
+					t.Error("no read was refused: the limit was not reached")
+				}
+				t.Logf("%d reads were told to come again", refused)
 			})
 
 			t.Run("an incremental's base", func(t *testing.T) {
