@@ -85,6 +85,10 @@ message ServerFailed {
 message ServerRemoved {
   string run_id = 1;
   string error_code = 2;
+  // The free disk after the removal, as in RunnerCapacity: the next test may
+  // start before the next report. 0 when it is not known (or the runner is
+  // older than v0.11.1).
+  int64 free_disk_bytes = 3;
 }
 
 message RunnerMessage {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -199,5 +200,66 @@ func TestRepeatedReportsCount(t *testing.T) {
 	}
 	if h.Removed(ctx, r, &pb.ServerRemoved{RunId: strings.ToUpper(unknown)}) {
 		t.Fatal("a removal with an id that is not one is expected")
+	}
+}
+
+// The runner's row has the free disk a removal reports, with the cleanup,
+// so that the next claim does not use the report made while the removed
+// test's volume was full. Only the first removal of a run the runner holds
+// counts: the capacity reports are throttled, and this must not be a way
+// round that.
+func TestRemovalUpdatesTheFreeDisk(t *testing.T) {
+	f := newTestFixture(t)
+	ctx := context.Background()
+	h, _ := f.hooks(slog.New(slog.DiscardHandler))
+	r := f.testRunner("lab-1", 20*gib)
+	other := f.testRunner("lab-2", 20*gib)
+	free := func(id uuid.UUID) (n int64) {
+		f.scan(&n, `SELECT free_disk_bytes FROM restore_runners WHERE id = $1`, id)
+		return n
+	}
+	run := f.testRun(f.job, "failed", &r, gib).String()
+	h.Removed(ctx, other, &pb.ServerRemoved{RunId: run, FreeDiskBytes: 90 * gib})
+	h.Removed(ctx, r, &pb.ServerRemoved{RunId: uuid.NewString(), FreeDiskBytes: 90 * gib})
+	h.Removed(ctx, r, &pb.ServerRemoved{RunId: run, ErrorCode: "remove_failed", FreeDiskBytes: 90 * gib})
+	if a, b := free(r), free(other); a != 20*gib || b != 20*gib {
+		t.Fatalf("free %d and %d after messages that must not count", a, b)
+	}
+	h.Removed(ctx, r, &pb.ServerRemoved{RunId: run, FreeDiskBytes: 90 * gib})
+	if n := free(r); n != 90*gib {
+		t.Fatalf("free %d after the removal, want 90 GiB", n)
+	}
+	h.Removed(ctx, r, &pb.ServerRemoved{RunId: run, FreeDiskBytes: 70 * gib})
+	if n := free(r); n != 90*gib {
+		t.Fatalf("free %d after a repeated removal, want 90 GiB", n)
+	}
+	// An older runner does not say; a lying one is held to a sane number.
+	second := f.testRun(f.otherJob("pg-2"), "failed", &r, gib).String()
+	h.Removed(ctx, r, &pb.ServerRemoved{RunId: second})
+	if n := free(r); n != 90*gib {
+		t.Fatalf("free %d after a removal without a free disk, want 90 GiB", n)
+	}
+	third := f.testRun(f.otherJob("pg-3"), "failed", &r, gib).String()
+	h.Removed(ctx, r, &pb.ServerRemoved{RunId: third, FreeDiskBytes: math.MaxInt64})
+	if n := free(r); n != runnerwire.MaxBytes {
+		t.Fatalf("free %d after an absurd report, want %d", n, int64(runnerwire.MaxBytes))
+	}
+}
+
+// restoreTests.perRunner above what the restore slots allow does not
+// divide the runner: a test takes a slot only while two are free, so with
+// the server's two slots one test runs at a time (found by the review and
+// the lab test of v0.11.1-rc.1).
+func TestPerRunnerWithinTheSlots(t *testing.T) {
+	for _, tc := range []struct{ slots, perRunner, want int }{
+		{2, 0, 1}, {2, 1, 1}, {2, 2, 1}, {2, 4, 1}, {4, 2, 2}, {4, 9, 3}, {1, 3, 1},
+	} {
+		w := &TestWorker{Slots: NewSlots(tc.slots), PerRunner: tc.perRunner}
+		if got := w.perRunner(); got != tc.want {
+			t.Errorf("%d slots, perRunner %d: %d tests, want %d", tc.slots, tc.perRunner, got, tc.want)
+		}
+	}
+	if got := (&TestWorker{PerRunner: 3}).perRunner(); got != 3 {
+		t.Errorf("no slots: %d, want 3", got)
 	}
 }

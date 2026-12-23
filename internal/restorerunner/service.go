@@ -23,6 +23,7 @@ import (
 	"github.com/Warewave-Technology/olympos/internal/gateway"
 	pb "github.com/Warewave-Technology/olympos/internal/gen/olympos/v1"
 	"github.com/Warewave-Technology/olympos/internal/notify"
+	"github.com/Warewave-Technology/olympos/internal/runnerwire"
 	"github.com/Warewave-Technology/olympos/internal/schedule"
 	"github.com/Warewave-Technology/olympos/internal/store"
 )
@@ -145,7 +146,8 @@ func (s *Service) connected(ctx context.Context, runnerID uuid.UUID, h *pb.Runne
 				last_seen_at = now(), last_peer = $3, version = $4, docker_version = $5, arch = $6, docker_userns = $7, quota_ok = $8,
 				cpus = $9, memory_bytes = $10, free_disk_bytes = $11
 			WHERE id = $1`, runnerID, s.replicaID(), peer, clip(h.GetVersion(), 64), clip(h.GetDockerVersion(), 64), clip(h.GetArch(), 32),
-			h.GetDockerUserns(), h.GetQuotaOk(), h.GetCpus(), h.GetMemoryBytes(), h.GetFreeDiskBytes()); err != nil {
+			h.GetDockerUserns(), h.GetQuotaOk(), h.GetCpus(),
+			runnerwire.ClampBytes(h.GetMemoryBytes()), runnerwire.ClampBytes(h.GetFreeDiskBytes())); err != nil {
 			return err
 		}
 		if prev == "pending" {
@@ -240,7 +242,7 @@ func (s *Service) seen(ctx context.Context, runnerID uuid.UUID, certSerial strin
 func (s *Service) capacity(ctx context.Context, runnerID uuid.UUID, c *pb.RunnerCapacity) {
 	if _, err := s.DB.Exec(ctx, `UPDATE restore_runners SET free_disk_bytes = $2, memory_bytes = $3, quota_ok = $4
 		WHERE id = $1 AND status <> 'revoked'`,
-		runnerID, c.GetFreeDiskBytes(), c.GetMemoryBytes(), c.GetQuotaOk()); err != nil && ctx.Err() == nil {
+		runnerID, runnerwire.ClampBytes(c.GetFreeDiskBytes()), runnerwire.ClampBytes(c.GetMemoryBytes()), c.GetQuotaOk()); err != nil && ctx.Err() == nil {
 		s.Log.Warn("update restore runner capacity", "runner_id", runnerID, "err", err)
 	}
 }

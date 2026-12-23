@@ -576,7 +576,7 @@ part of the job (`restore_test`).
 | Key | Type | Default | Required | Description |
 |---|---|---|---|---|
 | `restoreTests.startWindow` | duration | `2h` | no | A queued test that has not started within this time fails with `did not start: <reason>` and sends `restore_test.failed`. The reason is what kept it waiting: no runner that can run tests is connected (or those connected to other Olympos servers did not take it), every runner is busy or has a cleanup pending, no runner has the disk, the restore slots were taken by restore requests, or (native ClickHouse) no ingest session to spare. |
-| `restoreTests.perRunner` | int | `1` | no | Tests one restore runner runs at once. They share the disk it can give to tests, half its memory and half its CPUs: a test's disk is that disk divided by the tests that can still start there, and each test server gets that half divided by this value (memory at most 8 GiB, within the runner's `cap_memory_bytes`). Raising it gives each test less memory and disk: raise it only on a runner sized for it. |
+| `restoreTests.perRunner` | int | `1` | no | The most tests one restore runner runs at once. **A value above 1 changes nothing today:** an Olympos server runs one restore test at a time (a test starts only while both of the server's restore slots are free), so a test gets all the disk its runner can give to tests, half its memory (at most 8 GiB, within the runner's `cap_memory_bytes`) and half its CPUs. |
 
 ### `reports`
 

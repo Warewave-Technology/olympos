@@ -26,8 +26,8 @@ add a runner: **a runner holds production data, and Docker access on it is root.
 - Each test server gets **half the VM's memory** (at most 8 GiB, and within the runner's `cap_memory_bytes`),
   **half its CPUs**, and the disk the runner can give: its free disk less a reserve (a tenth, at least 5 GiB),
   within `cap_disk_bytes`. A test starts only where its estimate + 10%, at least 1 GiB, fits. The estimate is the backup copy's size × 4 for PostgreSQL, × 3 for a logical ClickHouse
-  backup and × 1.5 for a native one. By default one test runs on a runner at a time (`restoreTests.perRunner` on
-  the server); with more, they share that half of the memory and the CPUs.
+  backup and × 1.5 for a native one. One test runs on a runner at a time, because the
+  Olympos server runs one restore test at a time.
 - The runner receives, per run, the database's **admin password**, sealed to a key that exists only in the
   runner's memory for that stream. For a native ClickHouse restore it also receives the CA of the ingest endpoint
   and the container gets a short-lived ingest credential. It never receives a storage credential.
@@ -42,7 +42,7 @@ Because of this, give the runner **a VM of its own that runs nothing else**, wit
 | **Docker Engine** | Installed from your distribution or Docker's repository, with **user namespace remapping**: `"userns-remap": "default"` in `/etc/docker/daemon.json` ([how](#user-namespace-remapping)). Without it the runner refuses to start a server (`docker_not_isolated`): a container's root would be the VM's root. |
 | **XFS data root** | **Docker's data root (`/var/lib/docker`) on an XFS filesystem mounted with `pquota`.** The disk bound of a run is XFS project quotas that Docker applies: to the run's volume (the run's disk limit) and to the database container's writable layer (`limits.rootfsBytes`, 2 GiB by default). The containers' logs are bounded too (Docker's `local` driver, 3 files of 10 MB). Any other filesystem gives no bound, and the runner refuses to start a server (`docker_no_quota`). [Set it up once](#the-docker-data-root-on-xfs-with-pquota) before you start the runner. |
 | **`overlay2` storage driver** | Docker must use the `overlay2` graph driver on that XFS data root. The containerd image store (the `containerd-snapshotter` feature, on by default in some new installs) does not support `StorageOpt size`, so every database start fails there; turn it off with `"features": {"containerd-snapshotter": false}` in `/etc/docker/daemon.json` before Docker has data. Check it with `docker info --format '{{.Driver}}'`: it must print `overlay2` ([see below](#check-the-data-root)). |
-| **Data disk** | A disk of its own for the data root, **encrypted at rest** (Azure disk encryption, LUKS or what your platform offers), with room for your largest database as it is on its server, not as its backup: at least the test's estimate + 10% ([§1](#1-what-a-runner-is-and-what-it-holds)), plus the images and the reserve of a tenth, at least 5 GiB, that a test does not get. A start fails with `no_space` when the free space is less than the run's disk limit plus 1 GiB. |
+| **Data disk** | A disk of its own for the data root, **encrypted at rest** (Azure disk encryption, LUKS or what your platform offers), with room for your largest database as it is on its server, not as its backup, plus about 2 GB for what PostgreSQL writes while it restores (WAL, index builds): at least the test's estimate + 10% ([§1](#1-what-a-runner-is-and-what-it-holds)), plus the images and the reserve of a tenth, at least 5 GiB, that a test does not get. A start fails with `no_space` when the free space is less than the run's disk limit plus 1 GiB. |
 | **Core dumps** | Nothing to set: the runner starts every container with a core limit of 0, and its ClickHouse config sets ClickHouse's own `core_dump.size_limit` to 0 (ClickHouse otherwise raises its limit to 1 GiB). A core dump holds a process's memory: restored rows and the test server's admin password. The kernel's `core_pattern` applies to containers too, and on Rocky and Alma 9 it hands cores to `systemd-coredump`, which keeps them under `/var/lib/systemd/coredump` on the VM, outside any run's cleanup; it honours the limit of 0. Do not raise the limit in Docker's or the containers' settings. [Revoke and wipe](#9-revoke-and-wipe-a-runner) removes what `systemd-coredump` or `apport` (`/var/crash`) kept anyway. |
 | **`acl` package** | The runner runs `setfacl` on its run directories. The package depends on it. |
 | **`jq`** | For the setup below only: it merges the `userns-remap` setting into `/etc/docker/daemon.json` (`apt install jq`, `dnf install jq`). |
@@ -94,6 +94,10 @@ empty disk `/dev/sdc` here (use `lsblk` to find yours; the command **erases** th
 below move it aside, and you copy it back after mounting: stop Docker, `sudo mv /var/lib/docker /var/lib/docker.old`,
 do the steps, then `sudo rsync -aHAX /var/lib/docker.old/ /var/lib/docker/` before you start Docker. On a VM
 that only just got Docker, skip the copy (a runner VM should have nothing else anyway).
+
+**If the data root is not `/var/lib/docker`,** every directory above it must let other users pass (`chmod o+x`). The
+runner's user cannot see a mount below a directory it may not enter: it would then report the free disk of the
+filesystem above, and a test could get more disk than there is.
 
 ```bash
 sudo systemctl stop docker docker.socket
@@ -259,7 +263,8 @@ Things to know about the command:
   membership is root on the VM, which is why the VM is the runner's alone.
 
 In *Settings › Restore runners* the runner turns **Online** within a few seconds, with its version, Docker version,
-CPUs, memory and free disk: the free space of Docker's data root (`/var/lib/docker`), where the tests' data is. Up to
+CPUs, memory and free disk: the free space of Docker's data root (`/var/lib/docker`), where the tests' data is. The
+runner reports it every minute, and as soon as a test's server and data are removed (from v0.11.1). Up to
 v0.11.0 a runner reported the free space of its root filesystem when that was less.
 
 ## 5. `runner.yaml`

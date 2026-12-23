@@ -81,7 +81,8 @@ type TestWorker struct {
 	// trusts for it (sent only for native tests).
 	Native   *backup.NativeRestoreConfig
 	IngestCA []byte
-	// PerRunner is restoreTests.perRunner (default 1).
+	// PerRunner is restoreTests.perRunner (default 1); perRunner is the
+	// number to use.
 	PerRunner int
 	// Agents, when set, says which clusters' agents are connected here: an
 	// approved restore request this replica can start comes before a
@@ -478,7 +479,7 @@ func (w *TestWorker) ClaimTest(ctx context.Context) (uuid.UUID, error) {
 				reasons[c.id] = msg
 				continue
 			}
-			r, err := pickRunner(ctx, tx, w.Runners, diskNeed(c.estimate), w.PerRunner, w.placedOrder)
+			r, err := pickRunner(ctx, tx, w.Runners, diskNeed(c.estimate), w.perRunner(), w.placedOrder)
 			if errors.Is(err, ErrNoRunner) {
 				reasons[c.id] = err.Error()
 				continue
@@ -488,7 +489,7 @@ func (w *TestWorker) ClaimTest(ctx context.Context) (uuid.UUID, error) {
 			}
 			tag, err := tx.Exec(ctx, `UPDATE restore_test_runs SET status = 'starting', runner_id = $2, runner_name = $3, started_at = $4,
 				disk_bytes = $5, heartbeat_at = now() WHERE id = $1 AND status = 'queued'`, c.id, r.ID, r.Name, now,
-				r.quota(diskNeed(c.estimate), w.PerRunner))
+				r.quota(diskNeed(c.estimate), w.perRunner()))
 			if err != nil {
 				return err
 			}
@@ -1270,12 +1271,24 @@ func (w *TestWorker) startServer(ctx context.Context, r *testRun, image string, 
 	return true, false, ""
 }
 
+// perRunner is how many tests a runner may run at once: PerRunner, at
+// least 1, and no more than the restore slots let this server run. A
+// runner's disk, memory and CPUs are not divided for a test that cannot
+// start.
+func (w *TestWorker) perRunner() int {
+	n := max(w.PerRunner, 1)
+	if w.Slots != nil {
+		n = min(n, w.Slots.MaxTests())
+	}
+	return n
+}
+
 // limits are a test server's limits (the global constraints): half the
 // runner's memory, at most 8 GiB and within its admin cap; half its CPUs;
 // the disk the claim booked (runnerRow.quota), less when the runner has
 // less free by now, within its cap. The half
-// of the memory and the CPUs is shared by the PerRunner tests a runner may
-// run at once (ruling P26).
+// of the memory and the CPUs is shared by the tests a runner may run at
+// once (perRunner; ruling P26).
 func (w *TestWorker) limits(ctx context.Context, r *testRun) (*pb.ServerLimits, error) {
 	var cpus int32
 	var memory, free int64
@@ -1284,7 +1297,7 @@ func (w *TestWorker) limits(ctx context.Context, r *testRun) (*pb.ServerLimits, 
 		FROM restore_runners WHERE id = $1`, r.runnerID).Scan(&cpus, &memory, &free, &capMem, &capDisk); err != nil {
 		return nil, err
 	}
-	per := int64(max(w.PerRunner, 1))
+	per := int64(w.perRunner())
 	mem := min(memory/2/per, 8<<30)
 	if capMem != nil && *capMem < mem {
 		mem = *capMem
@@ -1672,7 +1685,7 @@ func (w *TestWorker) notStartedReason(ctx context.Context, tx pgx.Tx, id uuid.UU
 	if msg := w.nativeHeadroom(native); msg != "" {
 		return msg, nil
 	}
-	_, err := pickRunner(ctx, tx, w.Runners, diskNeed(estimate), w.PerRunner, w.placedOrder)
+	_, err := pickRunner(ctx, tx, w.Runners, diskNeed(estimate), w.perRunner(), w.placedOrder)
 	switch {
 	case errors.Is(err, ErrNoRunner):
 		// This replica never tried the test: its runners may be connected to

@@ -327,6 +327,18 @@ func (t *testHooks) removed(ctx context.Context, runnerID uuid.UUID, m *pb.Serve
 		var ns, svc, cluster, runner string
 		var job uuid.UUID
 		var channel *uuid.UUID
+		// The free disk after the removal, with the cleanup: the next claim
+		// sees both or neither (its quota came from a report made while the
+		// removed volume was full; v0.11.1-rc.1 lab test). Once per run, as
+		// the capacity reports are throttled. The runner's row comes before
+		// the run's, as in a revocation, so that the two cannot deadlock.
+		if free := runnerwire.ClampBytes(m.GetFreeDiskBytes()); code == "" && free > 0 {
+			if _, err := tx.Exec(ctx, `UPDATE restore_runners SET free_disk_bytes = $2 WHERE id = $1 AND status <> 'revoked'
+				AND EXISTS (SELECT 1 FROM restore_test_runs WHERE id = $3 AND runner_id = $1 AND cleanup_state IN ('none', 'pending'))`,
+				runnerID, free, id); err != nil {
+				return err
+			}
+		}
 		err := tx.QueryRow(ctx, `SELECT x.cleanup_state, x.job_id, j.notify_channel_id, t.namespace, t.service, c.name,
 				COALESCE(NULLIF(x.runner_name, ''), r.name, '')
 			FROM restore_test_runs x JOIN backup_jobs j ON j.id = x.job_id JOIN targets t ON t.id = j.target_id

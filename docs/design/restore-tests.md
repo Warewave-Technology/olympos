@@ -293,6 +293,15 @@ it in the middle of an outage.
    (migration 00067) records it and placement books it, so two tests are never promised the same disk. The sentence
    of a full disk says what the runner could give. A runner that lies about its free disk changes only the quota it
    enforces on itself; its report still only rules it out of placement.
+2. **The free disk comes with the removal, and nothing is divided for a test that cannot run** (v0.11.1-rc.2). The
+   lab test of rc.1 found a sound backup that failed at 3.4 GiB with 12 GiB free: a runner reports once a minute, the
+   last report was made while the previous test's volume was full, and tests follow each other by default (every job's
+   schedule is the same). A report sent right after the removal would not do: the gateway drops one that comes within
+   30 seconds of the last, and the next claim could come first. So `ServerRemoved` carries the free disk, read once it
+   no longer grows (XFS gives removed space back a moment later), and the server stores it in the transaction that
+   records the cleanup, before the runner can get another test. A runner older than v0.11.1 does not say it. The
+   share of the disk, the memory and the CPUs also follows the restore slots: with two, one test runs at a time, so
+   `restoreTests.perRunner` above 1 no longer makes a test's server smaller.
 
 ## Decisions taken with the owner
 
@@ -476,7 +485,8 @@ service RunnerGateway {
 // Runner → server: RunnerHello { version, docker_version, arch, cpu, memory, free_disk, hpke_public_key,
 //                                containers: [run_id] }
 //                  Capacity { free_disk, memory }                       (every minute)
-//                  ServerReady { run_id } | ServerFailed { run_id, code } | ServerRemoved { run_id, error_code }
+//                  ServerReady { run_id } | ServerFailed { run_id, code } | ServerRemoved { run_id, error_code,
+//                  free_disk_bytes }
 //                  TunnelAccepted / TunnelRejected, Pong
 // Server → runner: ReconcileList { seq, run_ids }                       (after the hello, then every 15 min)
 //                  StartServer { run_id, seq, engine, image@digest, limits, SealedCredentials, native: { ca_pem } }

@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -387,6 +388,7 @@ func newTestRuns(t *testing.T, fd *fakeDocker, log *slog.Logger) *testRuns {
 	r.relayBinary = "/usr/bin/olympos-runner"
 	r.pollEvery = 20 * time.Millisecond
 	r.readyEvery = 5 * time.Millisecond
+	r.settleEvery = 5 * time.Millisecond
 	tr.Runs = r
 	t.Cleanup(r.Close)
 	return tr
@@ -745,6 +747,84 @@ func TestHelloDoesNotWaitForQuotaTest(t *testing.T) {
 	}
 	if !tr.hello(t).QuotaOk {
 		t.Fatal("hello after the test")
+	}
+}
+
+// The removal says the free disk after it: the next test may start before
+// the next capacity report (found in the v0.11.1-rc.1 lab test: a second
+// test got its disk from a report made while the first one's volume was
+// full). XFS gives the space of a removed volume back a moment later, so
+// the first reading after the removal may still be the old one.
+func TestRemovedReportsTheFreeDisk(t *testing.T) {
+	const full, empty = int64(20) << 30, int64(90) << 30
+	for name, tc := range map[string]struct {
+		inMemory bool
+		removeOK bool
+		want     int64
+	}{
+		"a run it holds":         {true, true, empty},
+		"a run it does not hold": {false, true, empty},
+		"a failed removal":       {true, false, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fd := newFakeDocker()
+			tr := newTestRuns(t, fd, nil)
+			tr.hello(t)
+			id := uuid.NewString()
+			if tc.inMemory {
+				tr.handle(tr.start(t, id, 1, "postgresql", "pw"))
+				wantReady(t, tr.next(t), id)
+			}
+			var after atomic.Int64
+			tr.freeDisk = func(string) (int64, error) {
+				if tc.inMemory {
+					fd.mu.Lock()
+					n := len(fd.volumes)
+					fd.mu.Unlock()
+					if n > 0 {
+						return full, nil
+					}
+				}
+				switch after.Add(1) {
+				case 1:
+					return full, nil // removed, not given back yet
+				case 2:
+					return (full + empty) / 2, nil
+				}
+				return empty, nil
+			}
+			code := ""
+			if !tc.removeOK {
+				fd.mu.Lock()
+				fd.volumeRemoveFails = 100
+				fd.mu.Unlock()
+				code = "remove_failed"
+			}
+			tr.handle(&pb.ServerRunnerMessage{Msg: &pb.ServerRunnerMessage_Stop{Stop: &pb.StopServer{RunId: id}}})
+			m := tr.next(t)
+			wantRemoved(t, m, id, code)
+			if got := m.GetRemoved().GetFreeDiskBytes(); got != tc.want {
+				t.Fatalf("free disk %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+// A disk that never settles (something else frees space all the time) does
+// not hold the removal's report back.
+func TestRemovedDoesNotWaitForever(t *testing.T) {
+	tr := newTestRuns(t, newFakeDocker(), nil)
+	tr.hello(t)
+	tr.settleTimeout = 50 * time.Millisecond
+	var n atomic.Int64
+	tr.freeDisk = func(string) (int64, error) { return n.Add(1) << 30, nil }
+	id := uuid.NewString()
+	start := time.Now()
+	tr.handle(&pb.ServerRunnerMessage{Msg: &pb.ServerRunnerMessage_Stop{Stop: &pb.StopServer{RunId: id}}})
+	m := tr.next(t)
+	wantRemoved(t, m, id, "")
+	if m.GetRemoved().GetFreeDiskBytes() == 0 || time.Since(start) > 3*time.Second {
+		t.Fatalf("%v after %v", m, time.Since(start))
 	}
 }
 

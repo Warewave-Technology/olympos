@@ -19,6 +19,13 @@ const (
 // a version) where the server logs it.
 const MaxLogString = 128
 
+// MaxBytes is the most memory or disk the server believes of a runner (1
+// EiB): sums of what runners report stay far from the end of a bigint.
+const MaxBytes = 1 << 60
+
+// ClampBytes is a size a runner reported, within 0 and MaxBytes.
+func ClampBytes(n int64) int64 { return min(max(n, 0), MaxBytes) }
+
 // Clip cuts s to at most MaxLogString bytes, not inside a rune.
 func Clip(s string) string {
 	if len(s) <= MaxLogString {

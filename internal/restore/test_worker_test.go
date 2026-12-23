@@ -1270,9 +1270,13 @@ func TestServerLimitsObeyCaps(t *testing.T) {
 	e.exec(`UPDATE restore_runners SET free_disk_bytes = $2 WHERE id = $1`, e.runner, 100*gib)
 	r.disk = 0
 	// Ruling P26: two tests per runner share that half.
-	e.w.PerRunner = 2
+	e.w.PerRunner, e.w.Slots = 2, NewSlots(3)
 	if l, err := e.w.limits(ctx, r); err != nil || l.GetMemoryBytes() != 2*gib || l.GetNanoCpus() != 1e9 || l.GetDiskBytes() != 11*gib {
 		t.Fatalf("two per runner: %+v %v", l, err)
+	}
+	e.w.Slots = NewSlots(2) // two slots: one test at a time, whatever PerRunner says
+	if l, err := e.w.limits(ctx, r); err != nil || l.GetMemoryBytes() != 4*gib || l.GetNanoCpus() != 2e9 {
+		t.Fatalf("two per runner with two slots: %+v %v", l, err)
 	}
 	e.w.PerRunner = 0 // unset: one
 	if l, err := e.w.limits(ctx, r); err != nil || l.GetMemoryBytes() != 4*gib || l.GetNanoCpus() != 2e9 {
