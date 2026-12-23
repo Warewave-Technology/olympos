@@ -31,8 +31,11 @@ const (
 	dockerTimeout = 10 * time.Second
 	// diskReserve is the free space a run leaves on top of its disk bound.
 	diskReserve = 1 << 30
-	labelRun    = "olympos.run"
-	labelRunner = "olympos.runner"
+	// dataDirReserve is the free space a start needs in the data dir, for
+	// the run's sockets, secrets and templates.
+	dataDirReserve = 64 << 20
+	labelRun       = "olympos.run"
+	labelRunner    = "olympos.runner"
 	// volumeFile is the file in a run's dir that records the name of its
 	// start's volume: a later process finds the volume by it.
 	volumeFile = "volume"
@@ -362,6 +365,9 @@ func (r *Runs) startRun(ctx context.Context, rn *run, priv hpke.PrivateKey, st *
 	}
 	if free := r.free(info); free < lim.DiskBytes+diskReserve {
 		return fail("no_space", fmt.Sprintf("free %d bytes, need %d", free, lim.DiskBytes+diskReserve), nil)
+	}
+	if free := r.freeAt(r.cfg.DataDir); free < dataDirReserve {
+		return fail("no_space", fmt.Sprintf("free %d bytes in the data dir, need %d", free, dataDirReserve), nil)
 	}
 	base, err := remapBase(info)
 	if err != nil {

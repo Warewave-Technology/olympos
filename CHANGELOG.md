@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- A restore runner reports the free disk of Docker's data root, where the tests' data is. It reported the lesser of
+  that and the free disk of its own data directory, usually the root filesystem, which holds only small files: a small
+  root disk kept large tests off a runner with a large Docker disk. Upgrade the runner's package for this. A start
+  still needs 64 MiB free in the runner's data directory (`no_space`).
+
 ## [0.11.0] - 2026-12-23
 
 Metrics ([#287](https://github.com/Warewave-Technology/olympos/issues/287), [design](docs/design/metrics-prometheus.md),

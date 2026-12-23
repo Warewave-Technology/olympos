@@ -365,23 +365,28 @@ func (r *Runs) latestVolume(ctx context.Context, runID string) (string, error) {
 	return vols[0], nil
 }
 
-// free is the free space for runs: the least of the data dir's and the
-// Docker data root's, where the volumes live.
+// free is the free space for the runs' data: the Docker data root's, where
+// the volumes live. 0 when it is not known (Docker does not answer). The
+// data dir, usually on the root filesystem, holds only small files
+// (dataDirReserve), so its free space does not bound a run's disk.
 func (r *Runs) free(info docker.Info) int64 {
-	var best int64 = -1
-	for _, p := range []string{r.cfg.DataDir, info.RootDir} {
-		if p == "" {
-			continue
-		}
-		// The data dir may not exist yet: its nearest parent counts.
-		for !exists(p) && filepath.Dir(p) != p {
-			p = filepath.Dir(p)
-		}
-		if n, err := r.freeDisk(p); err == nil && (best < 0 || n < best) {
-			best = n
-		}
+	if info.RootDir == "" {
+		return 0
 	}
-	return max(best, 0)
+	return r.freeAt(info.RootDir)
+}
+
+// freeAt is the free space of the filesystem of p, or of its nearest
+// parent the runner can see; 0 when it cannot be read.
+func (r *Runs) freeAt(p string) int64 {
+	for !exists(p) && filepath.Dir(p) != p {
+		p = filepath.Dir(p)
+	}
+	n, err := r.freeDisk(p)
+	if err != nil {
+		return 0
+	}
+	return max(n, 0)
 }
 
 func statfsFree(path string) (int64, error) {
