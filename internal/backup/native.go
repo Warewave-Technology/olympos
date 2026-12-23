@@ -519,7 +519,8 @@ type nativeJob struct {
 	ec    EngineContext
 	dests []destRef
 	tiers map[uuid.UUID]string
-	// envelope builds a copy's sidecar; wire is the tunnel bytes so far.
+	// envelope builds a copy's sidecar; wire is the tunnel bytes so far, to
+	// which runNative adds what the run moved on the ingest endpoint.
 	envelope func(destRef, ManifestBlob, string) Manifest
 	wire     func() int64
 	scrub    func(string) string
@@ -637,6 +638,10 @@ func (w *Worker) runNative(ctx context.Context, r *runRow, job *Job, n nativeJob
 		sink.close()
 		return fail("open the ingest session: " + err.Error()), nil
 	}
+	// ClickHouse sends the backup to the ingest endpoint itself, past the
+	// tunnel: those bytes cross the cluster's network as well.
+	tunnel := n.wire
+	n.wire = func() int64 { return tunnel() + sess.Transferred() }
 	// Revoked below as soon as the engine returns; this covers a panic.
 	defer sink.close()
 	defer sess.Revoke(nativeRunEnded)
@@ -754,7 +759,7 @@ func (w *Worker) runNative(ctx context.Context, r *runRow, job *Job, n nativeJob
 			if chain != nil {
 				dc = chain.on(d)
 			}
-			err := w.completeNative(cctx, d, r.id, objects, total, version, res, dc, n.envelope)
+			err := w.completeNative(cctx, d, r.id, objects, total, version, res, dc, n.wire(), n.envelope)
 			c.FinishedAt = time.Now().UTC()
 			c.BlobPath, c.Bytes, c.SHA256 = d.dir, total, res.SHA256
 			if err != nil {
@@ -858,9 +863,9 @@ func nativeCopyError(d *nativeDest, scrub func(string) string, msg string) strin
 // complete manifest over objects the lifecycle rule is going to delete, and
 // an incremental is never complete over a base kept for less long.
 func (w *Worker) completeNative(ctx context.Context, d *nativeDest, runID uuid.UUID, objects []ingest.ObjectRecord, total int64,
-	version string, res *NativeManifestResult, chain *nativeChain, envelope func(destRef, ManifestBlob, string) Manifest) error {
+	version string, res *NativeManifestResult, chain *nativeChain, wire int64, envelope func(destRef, ManifestBlob, string) Manifest) error {
 	m := envelope(d.ref, ManifestBlob{Path: d.dir, Size: total, SHA256: res.SHA256}, d.tier)
-	m.ServerVersion = version
+	m.ServerVersion, m.WireBytes = version, wire
 	m.Details = map[string]any{NativeManifestDetail: res.Signed}
 	b, err := nativeSidecar(m)
 	if err != nil {

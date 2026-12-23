@@ -1440,3 +1440,46 @@ func TestJobDeletedCancelsQueuedTest(t *testing.T) {
 		t.Fatalf("cancelled counter moved by %v", got)
 	}
 }
+
+// The estimate of a native job with a weekly full of 70 GiB and small
+// incrementals: the full is in the average though it is not in the last 5
+// runs, and last week's is not, though it finished less than 7 days before
+// the latest run. The runs are from before the bytes sent past the tunnel
+// were counted: 7 bytes of tunnel each, to which their size is added.
+func TestJobsAPINativeWireBytes(t *testing.T) {
+	a := newAPI(t)
+	e, ctx := a.e, context.Background()
+	op := e.Login(e.Principal("ada", "Member", "operator@env=prod"))
+	var job backup.JobView
+	if code := op.Do("POST", "/api/v1/backup/jobs", map[string]any{"target_id": a.prod.TargetID, "destination_id": a.prod.DestID, "cron": "0 2 * * *",
+		"credential": map[string]any{"source": "stored", "username": "backup", "password": "pw"}}, &job); code != http.StatusCreated {
+		t.Fatalf("create: %d", code)
+	}
+	const run = `INSERT INTO backup_runs (job_id, trigger, status, scheduled_for, started_at, finished_at, wire_bytes, bytes, objects)
+		SELECT $1, 'schedule', 'succeeded', at, at, at + make_interval(mins => $2), $3, $4, 12
+		FROM (SELECT date_trunc('day', now()) - make_interval(days => $2) AS at) x`
+	for day, size := range []int64{8, 8, 8, 8, 8, 8, 70 << 30, 700 << 30, 8} {
+		if _, err := e.DB.Exec(ctx, run, job.ID, day, 7, size); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := "/api/v1/backup/jobs/" + job.ID.String()
+	op.Do("GET", path, nil, &job)
+	if want := int64(70<<30+6*8+7*7) * 30 / 7; job.EstimatedMonthlyBytes != want {
+		t.Fatalf("estimate over a week: %d, want %d", job.EstimatedMonthlyBytes, want)
+	}
+
+	// The runs read the same way; one that counted them is left as it is.
+	if _, err := e.DB.Exec(ctx, run, job.ID, 30, 107, 100); err != nil {
+		t.Fatal(err)
+	}
+	var runs struct{ Items []backup.Run }
+	op.Do("GET", "/api/v1/backup/runs?job_id="+job.ID.String(), nil, &runs)
+	wires := map[int64]int64{}
+	for _, r := range runs.Items {
+		wires[r.Bytes] = r.WireBytes
+	}
+	if len(runs.Items) != 10 || wires[100] != 107 || wires[8] != 15 || wires[70<<30] != 70<<30+7 {
+		t.Fatalf("wire bytes by size: %v", wires)
+	}
+}

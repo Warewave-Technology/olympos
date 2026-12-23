@@ -2297,6 +2297,33 @@ func TestHandlerRepeatNotCharged(t *testing.T) {
 	if n := len(a.s.Objects()); n != 2 {
 		t.Fatalf("%d objects", n)
 	}
+	// They crossed the network all the same: with the bodies that complete
+	// the uploads, each object three times.
+	if n := a.s.Transferred(); n <= 6*size || n > 6*size+4<<10 {
+		t.Fatalf("transferred %d bytes, want a little over %d", n, 6*size)
+	}
+}
+
+// Transferred counts what the run reads as well: the bytes sent for a
+// range, not the object's size, and nothing for a refused request.
+func TestHandlerTransferredReads(t *testing.T) {
+	e := newEnv(t)
+	base := uuid.NewString() + "/"
+	ro := e.restore(t, &fakeSource{objects: map[string]string{base + "data/x.bin": "0123456789"}}, base)
+	target := "/olympos/" + base + "data/x.bin"
+	wantStatus(t, e.do(t, ro.cred, http.MethodGet, target, ""), http.StatusOK)
+	wantStatus(t, e.do(t, ro.cred, http.MethodGet, target, "", withHeader("Range", "bytes=2-4")), http.StatusPartialContent)
+	wantRefused(t, e.do(t, ro.cred, http.MethodGet, target, "", withHeader("Range", "bytes=-3")), http.StatusForbidden, "AccessDenied")
+	if n := ro.s.Transferred(); n != 13 {
+		t.Fatalf("transferred %d bytes, want 13", n)
+	}
+
+	a := e.backup(t)
+	wantStatus(t, e.do(t, a.cred, http.MethodPut, "/olympos/"+a.prefix+".backup", "abcdef"), http.StatusOK)
+	wantStatus(t, e.do(t, a.cred, http.MethodGet, "/olympos/"+a.prefix+".backup", "", withHeader("Range", "bytes=1-2")), http.StatusPartialContent)
+	if n := a.s.Transferred(); n != 8 {
+		t.Fatalf("transferred %d bytes, want 8", n)
+	}
 }
 
 // wholeSource is a fakeSource that serves whole objects only.

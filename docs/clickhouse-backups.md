@@ -29,6 +29,10 @@ A job created before native backups existed stays logical until you change its
 method. A job that backs up only some tables (`tables`, set through the API) cannot be native: the API refuses
 the combination, because a native run takes whole databases.
 
+In *Backups › Runs*, *Size* is what the run stored and *On the wire* is what crossed the cluster's network for it: for a
+native backup what ClickHouse sent to the endpoint and the little that used the tunnel, for a logical one the tunnel's
+bytes. The estimated monthly transfer and its cost come from *On the wire*.
+
 ## What a native backup needs
 
 - **The ingest endpoint.** `ingest.url` turns it on; without it the server opens no ingest port and the wizard

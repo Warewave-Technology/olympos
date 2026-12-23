@@ -427,6 +427,9 @@ func TestNativeRunSucceeds(t *testing.T) {
 		dir := runDir(t, db, []string{"a", "b"}[i], run)
 		c := cs[i]
 		env, m := readSidecar(t, b, e.kv, dir, run)
+		if env.WireBytes != r.Wire {
+			t.Fatalf("copy %d: the sidecar's wire bytes %d, the run's %d", i, env.WireBytes, r.Wire)
+		}
 		if c.Status != "succeeded" || c.BlobPath != dir || c.SHA != m.SHA256() || c.Bytes != total || c.Tier != "daily" {
 			t.Fatalf("copy %d: %+v (dir %s, manifest %s)", i, c, dir, m.SHA256())
 		}
@@ -460,6 +463,11 @@ func TestNativeRunSucceeds(t *testing.T) {
 	}
 	if r.BlobPath != cs[0].BlobPath || r.SHA != cs[0].SHA || r.Bytes != total {
 		t.Fatalf("run columns: %+v", r)
+	}
+	// On the wire: the backup, which does not use the tunnel, and its .lock,
+	// once however many destinations store it.
+	if want := total + int64(len("lock")); r.Wire != want {
+		t.Fatalf("wire %d, want %d", r.Wire, want)
 	}
 	cred := credentialOf(t, db, run)
 	if cred.Revoked == nil || cred.Reason == nil || *cred.Reason != "run ended" || cred.Scope != `{"write": "`+run.String()+`/"}` ||

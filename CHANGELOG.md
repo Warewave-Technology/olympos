@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- Backups: *On the wire* and the estimated monthly transfer of a native ClickHouse backup count what ClickHouse sends to
+  the ingest endpoint. They had only the agent tunnel's bytes, about 100 KB for a backup of any size, so the estimated
+  cost was near zero. Runs already recorded are not changed: they are shown with the size of what they stored added. The
+  estimate averages the last week's runs (at least 5), so that the weekly full of an incremental job is in it, and
+  *Backups › Runs* says what *Size* and *On the wire* are.
+
 ## [0.11.0] - 2026-12-23
 
 Metrics ([#287](https://github.com/Warewave-Technology/olympos/issues/287), [design](docs/design/metrics-prometheus.md),

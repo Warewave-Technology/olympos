@@ -230,7 +230,7 @@ type RunCopy struct {
 }
 
 const runSelect = `SELECT r.id, r.job_id, t.service, c.name, t.engine, r.trigger, r.status, r.scheduled_for, r.tier,
-	r.started_at, r.finished_at, r.bytes, r.wire_bytes, r.blob_path, r.sha256, r.error, r.created_at, r.attempt, r.steps, c.id, c.labels,
+	r.started_at, r.finished_at, r.bytes, ` + wireBytesSQL + `, r.blob_path, r.sha256, r.error, r.created_at, r.attempt, r.steps, c.id, c.labels,
 	r.repair_of, r.destination_ids, COALESCE(d.name, g.name, ''), r.not_before, r.objects,
 	CASE WHEN r.objects IS NOT NULL OR r.finished_at IS NULL AND j.engine_options->>'method' = 'native' THEN 'native' ELSE 'logical' END
 	FROM backup_runs r JOIN backup_jobs j ON j.id = r.job_id JOIN targets t ON t.id = j.target_id JOIN clusters c ON c.id = t.cluster_id
@@ -399,8 +399,22 @@ type JobView struct {
 	CreatedAt       time.Time              `json:"created_at"`
 }
 
-// estimateRuns is how many recent runs the transfer estimate averages.
-const estimateRuns = 5
+// wireBytesSQL reads a run's (r) wire bytes. A native run (objects is set)
+// from before they had what ClickHouse sends past the tunnel has the
+// tunnel's bytes only, and a finished run is append-only: the size of what
+// it stored is added here. A run that counted it is never under its size.
+const wireBytesSQL = `(CASE WHEN r.objects IS NOT NULL AND r.wire_bytes < r.bytes THEN r.wire_bytes + r.bytes ELSE r.wire_bytes END)`
+
+// The transfer estimate averages the runs of the estimateWindow that ends
+// with the latest one, and at least the last estimateRuns. A job of native
+// incrementals makes a full backup each week: the last few runs alone would
+// often leave it out. The window goes by when the runs were due, and is two
+// hours short of a week: the run of the same time a week before, another
+// full, stays out also when the clocks changed in between.
+const (
+	estimateRuns   = 5
+	estimateWindow = 7*24*time.Hour - 2*time.Hour
+)
 
 // bytesPerGB is the unit of clusters.egress_rate_per_gb (GiB, as cloud
 // egress price sheets bill).
@@ -467,8 +481,11 @@ func (j *Job) View(ctx context.Context, q store.Querier, creds *Credentials, now
 		return nil, fmt.Errorf("destinations last success: %w", err)
 	}
 	var avg *float64
-	if err := q.QueryRow(ctx, `SELECT avg(wire_bytes)::float8 FROM (SELECT wire_bytes FROM backup_runs
-		WHERE job_id = $1 AND status = 'succeeded' AND trigger <> 'test' ORDER BY finished_at DESC LIMIT $2) x`, j.ID, estimateRuns).Scan(&avg); err != nil {
+	if err := q.QueryRow(ctx, `SELECT avg(wire_bytes)::float8 FROM (
+		SELECT `+wireBytesSQL+` AS wire_bytes, COALESCE(r.scheduled_for, r.started_at) AS due,
+			max(COALESCE(r.scheduled_for, r.started_at)) OVER () AS latest, row_number() OVER (ORDER BY r.finished_at DESC) AS n
+		FROM backup_runs r WHERE r.job_id = $1 AND r.status = 'succeeded' AND r.trigger <> 'test') x
+		WHERE n <= $2 OR due > latest - $3::interval`, j.ID, estimateRuns, estimateWindow).Scan(&avg); err != nil {
 		return nil, err
 	}
 	if avg != nil && specErr == nil {

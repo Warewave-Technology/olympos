@@ -426,6 +426,8 @@ type Session struct {
 	firstRequest time.Duration
 	stopFirst    func() bool
 	requested    atomic.Bool
+	// transferred is Transferred. The handler counts it.
+	transferred atomic.Int64
 
 	mu         sync.Mutex
 	secret     string // dropped on Revoke
@@ -632,6 +634,12 @@ func (s *Session) AddBytes(n int64) error {
 	}
 	return nil
 }
+
+// Transferred is how many body bytes the run's requests moved so far, sent
+// and read together: what the target's network carried for the run. Unlike
+// the bytes AddBytes counts it bounds nothing, and it has the bytes sent
+// again. Headers and TLS are not in it.
+func (s *Session) Transferred() int64 { return s.transferred.Load() }
 
 // MaxBytes is how many bytes the run may write in all.
 func (s *Session) MaxBytes() int64 {
