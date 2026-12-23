@@ -437,22 +437,24 @@ func (w *TestWorker) ClaimTest(ctx context.Context) (uuid.UUID, error) {
 	cancelled := 0
 	err := store.Tx(ctx, w.DB, func(tx pgx.Tx) error {
 		claimed, placedOn, reasons, cancelled, gone = uuid.Nil, uuid.Nil, map[uuid.UUID]string{}, 0, nil
-		rows, err := tx.Query(ctx, `SELECT x.id, x.estimate_bytes, COALESCE(b.objects IS NOT NULL, false), `+testGoneReason+`
+		rows, err := tx.Query(ctx, `SELECT x.id, x.estimate_bytes, COALESCE(x.least_bytes, x.estimate_bytes),
+				x.created_at < now() - make_interval(secs => $2::double precision), COALESCE(b.objects IS NOT NULL, false), `+testGoneReason+`
 			FROM restore_test_runs x JOIN backup_jobs j ON j.id = x.job_id JOIN targets t ON t.id = j.target_id JOIN clusters c ON c.id = t.cluster_id
 			LEFT JOIN backup_runs b ON b.id = x.backup_run_id
-			WHERE x.status = 'queued' ORDER BY x.created_at, x.id LIMIT $1 FOR UPDATE OF x SKIP LOCKED`, testClaimCandidates)
+			WHERE x.status = 'queued' ORDER BY x.created_at, x.id LIMIT $1 FOR UPDATE OF x SKIP LOCKED`, testClaimCandidates,
+			w.startWindow().Seconds()/2)
 		if err != nil {
 			return err
 		}
 		type cand struct {
-			id       uuid.UUID
-			estimate int64
-			native   bool
-			gone     string
+			id              uuid.UUID
+			expected, least int64
+			waited, native  bool
+			gone            string
 		}
 		cands, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (cand, error) {
 			var c cand
-			err := row.Scan(&c.id, &c.estimate, &c.native, &c.gone)
+			err := row.Scan(&c.id, &c.expected, &c.least, &c.waited, &c.native, &c.gone)
 			return c, err
 		})
 		if err != nil {
@@ -479,7 +481,8 @@ func (w *TestWorker) ClaimTest(ctx context.Context) (uuid.UUID, error) {
 				reasons[c.id] = msg
 				continue
 			}
-			r, err := pickRunner(ctx, tx, w.Runners, diskNeed(c.estimate), w.perRunner(), w.placedOrder)
+			r, err := pickRunner(ctx, tx, w.Runners, diskWant{expected: diskNeed(c.expected), least: diskNeed(c.least), settle: c.waited},
+				w.perRunner(), w.placedOrder)
 			if errors.Is(err, ErrNoRunner) {
 				reasons[c.id] = err.Error()
 				continue
@@ -489,7 +492,7 @@ func (w *TestWorker) ClaimTest(ctx context.Context) (uuid.UUID, error) {
 			}
 			tag, err := tx.Exec(ctx, `UPDATE restore_test_runs SET status = 'starting', runner_id = $2, runner_name = $3, started_at = $4,
 				disk_bytes = $5, heartbeat_at = now() WHERE id = $1 AND status = 'queued'`, c.id, r.ID, r.Name, now,
-				r.quota(diskNeed(c.estimate), w.perRunner()))
+				r.quota(r.Need, w.perRunner()))
 			if err != nil {
 				return err
 			}
@@ -563,9 +566,11 @@ type testRun struct {
 	id, jobID, runnerID uuid.UUID
 	status              string
 	backupRunID, destID uuid.UUID
-	// estimate is the disk the restore is thought to need; disk the quota
-	// the claim booked for it (runnerRow.quota).
-	estimate, disk                     int64
+	// least is the disk the restore certainly needs (testNeed); disk the
+	// quota the claim booked for it (runnerRow.quota); source what its
+	// databases held when they were backed up (nil: not known).
+	least, disk                        int64
+	source                             *int64
 	startedAt                          time.Time
 	engine, targetID, ns, svc, cluster string
 	opt                                backup.RestoreTestOption
@@ -590,11 +595,12 @@ func (w *TestWorker) loadRun(ctx context.Context, id uuid.UUID) (*testRun, error
 	var runner, backupRun, dest *uuid.UUID
 	var started *time.Time
 	var opt []byte
-	err := w.DB.QueryRow(ctx, `SELECT x.status, x.job_id, x.runner_id, x.backup_run_id, x.destination_id, x.estimate_bytes, x.disk_bytes, x.started_at,
+	err := w.DB.QueryRow(ctx, `SELECT x.status, x.job_id, x.runner_id, x.backup_run_id, x.destination_id, COALESCE(x.least_bytes, x.estimate_bytes),
+			x.disk_bytes, x.source_bytes, x.started_at,
 			t.engine, t.id, t.namespace, t.service, c.name, j.restore_test, COALESCE(b.objects IS NOT NULL, false)
 		FROM restore_test_runs x JOIN backup_jobs j ON j.id = x.job_id JOIN targets t ON t.id = j.target_id JOIN clusters c ON c.id = t.cluster_id
 		LEFT JOIN backup_runs b ON b.id = x.backup_run_id WHERE x.id = $1`, id).
-		Scan(&r.status, &r.jobID, &runner, &backupRun, &dest, &r.estimate, &r.disk, &started, &r.engine, &r.targetID, &r.ns, &r.svc, &r.cluster,
+		Scan(&r.status, &r.jobID, &runner, &backupRun, &dest, &r.least, &r.disk, &r.source, &started, &r.engine, &r.targetID, &r.ns, &r.svc, &r.cluster,
 			&opt, &r.native)
 	if err != nil {
 		return nil, err
@@ -871,7 +877,7 @@ func stoppedSentence(code string, r *testRun) string {
 		return "The image declares a volume outside the test's disk, where the restore would have no disk limit (the runner's log " +
 			"names it): approve an image that keeps its data at " + runnerwire.DataPath(r.engine) + " (Settings › Restore runners)."
 	case "disk_full":
-		return diskFullSentence(r.diskBytes)
+		return diskFullSentence(r.diskBytes, r.source)
 	case "oom_killed":
 		return fmt.Sprintf("The test server ran out of memory: it had %s, half the runner's memory "+
 			"(at most 8 GiB, within cap_memory_bytes).", backup.HumanBytes(r.memoryBytes))
@@ -1302,7 +1308,7 @@ func (w *TestWorker) limits(ctx context.Context, r *testRun) (*pb.ServerLimits, 
 	if capMem != nil && *capMem < mem {
 		mem = *capMem
 	}
-	need := diskNeed(r.estimate)
+	need := diskNeed(r.least)
 	disk := max(r.disk, need)
 	if free > 0 {
 		most := free - testDiskReserve(free)
@@ -1610,17 +1616,20 @@ func (w *TestWorker) RetryCleanups(ctx context.Context) error {
 	return nil
 }
 
+// startWindow is StartWindow, or its default.
+func (w *TestWorker) startWindow() time.Duration { return dflt(w.StartWindow, 2*time.Hour) }
+
 // ExpireNotStarted fails the tests queued for longer than StartWindow:
 // "did not start: <reason>", the reason this replica's last claim found
 // (kept in memory), or else worked out again now (the runners connected
 // here, the ingest sessions, the restore slots). It sends
 // restore_test.failed.
 func (w *TestWorker) ExpireNotStarted(ctx context.Context) error {
-	window := dflt(w.StartWindow, 2*time.Hour)
+	window := w.startWindow()
 	n := 0
 	err := store.Tx(ctx, w.DB, func(tx pgx.Tx) error {
 		n = 0
-		rows, err := tx.Query(ctx, `SELECT x.id, x.estimate_bytes, COALESCE(b.objects IS NOT NULL, false)
+		rows, err := tx.Query(ctx, `SELECT x.id, x.estimate_bytes, COALESCE(x.least_bytes, x.estimate_bytes), COALESCE(b.objects IS NOT NULL, false)
 			FROM restore_test_runs x LEFT JOIN backup_runs b ON b.id = x.backup_run_id
 			WHERE x.status = 'queued' AND x.created_at < now() - make_interval(secs => $1::double precision)
 			ORDER BY x.created_at LIMIT 100 FOR UPDATE OF x SKIP LOCKED`, window.Seconds())
@@ -1628,20 +1637,20 @@ func (w *TestWorker) ExpireNotStarted(ctx context.Context) error {
 			return err
 		}
 		type expired struct {
-			id       uuid.UUID
-			estimate int64
-			native   bool
+			id              uuid.UUID
+			expected, least int64
+			native          bool
 		}
 		ex, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (expired, error) {
 			var e expired
-			err := row.Scan(&e.id, &e.estimate, &e.native)
+			err := row.Scan(&e.id, &e.expected, &e.least, &e.native)
 			return e, err
 		})
 		if err != nil {
 			return err
 		}
 		for _, e := range ex {
-			reason, err := w.notStartedReason(ctx, tx, e.id, e.estimate, e.native, window)
+			reason, err := w.notStartedReason(ctx, tx, e.id, diskWant{expected: diskNeed(e.expected), least: diskNeed(e.least), settle: true}, e.native, window)
 			if err != nil {
 				return err
 			}
@@ -1673,7 +1682,7 @@ func (w *TestWorker) ExpireNotStarted(ctx context.Context) error {
 }
 
 // notStartedReason is why a queued test did not start.
-func (w *TestWorker) notStartedReason(ctx context.Context, tx pgx.Tx, id uuid.UUID, estimate int64, native bool, window time.Duration) (string, error) {
+func (w *TestWorker) notStartedReason(ctx context.Context, tx pgx.Tx, id uuid.UUID, want diskWant, native bool, window time.Duration) (string, error) {
 	w.mu.Lock()
 	reason := w.waiting[id]
 	delete(w.waiting, id)
@@ -1685,7 +1694,7 @@ func (w *TestWorker) notStartedReason(ctx context.Context, tx pgx.Tx, id uuid.UU
 	if msg := w.nativeHeadroom(native); msg != "" {
 		return msg, nil
 	}
-	_, err := pickRunner(ctx, tx, w.Runners, diskNeed(estimate), w.perRunner(), w.placedOrder)
+	_, err := pickRunner(ctx, tx, w.Runners, want, w.perRunner(), w.placedOrder)
 	switch {
 	case errors.Is(err, ErrNoRunner):
 		// This replica never tried the test: its runners may be connected to

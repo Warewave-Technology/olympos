@@ -13,6 +13,14 @@ All notable changes to this project are documented here. The format follows
   ClickHouse user of the logical method that cannot read `system.parts` leaves it *not recorded*, and so do backups taken
   before the upgrade ([design](docs/design/restore-test-source-size.md)).
 
+### Changed
+- A restore test is placed by what its databases held on disk when they were backed up, not by a guess from the size of the
+  compressed backup. It goes to a runner with room for that and a margin. When no runner has it, the roomiest still takes
+  the test, because a bloated PostgreSQL database restores to less than it held; when the runner that has it is busy, the test
+  waits for it for half of `restoreTests.startWindow`. The job form says when the latest backup may not fit, and the error of a
+  test that ran out of disk says how much the databases held. A test of some of the databases counts only those. Backups
+  taken before the upgrade are placed as before ([how much disk a test needs](docs/restore.md#how-much-disk-a-test-needs)).
+
 ### Fixed
 - The byte limit of a native ClickHouse backup counted the data of materialized views twice. It was only higher than meant.
 - A native ClickHouse restore of a large backup no longer fails with *Objects of this run are served whole only*. ClickHouse
@@ -27,7 +35,8 @@ All notable changes to this project are documented here. The format follows
   longest wait for the destination.
 
 ### Upgrade notes
-- Migration 00068 adds a column to the backup runs. It runs when the server starts.
+- Migrations 00068 and 00069 add columns to the backup runs and the restore tests. They run when the server starts.
+- A job's restore tests use the size of its databases from its next backup on.
 
 ## [0.11.1] - 2026-12-23
 

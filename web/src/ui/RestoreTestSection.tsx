@@ -283,6 +283,8 @@ export function RestoreTestSection({
             <p className="muted small" style={{ margin: 0 }}>
               Whether the latest backup fits on a restore runner could not be checked: {sentence(errorMessage(fitQ.error))}
             </p>
+          ) : fitQ.data.fits && fitQ.data.hint ? (
+            <div className="note warn">{sentence(fitQ.data.hint)}</div>
           ) : fitQ.data.fits ? (
             <div className="note">The latest backup fits on a restore runner: a test needs about {ibytes(testDiskBytes(fitQ.data.estimate_bytes))} of disk.</div>
           ) : (

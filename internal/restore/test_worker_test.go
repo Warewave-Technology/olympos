@@ -722,7 +722,7 @@ func TestServerFailedWhileStarting(t *testing.T) {
 			e := newWorkerEnv(t)
 			e.backupOf([]byte("pg-dump-bytes"), "", "shop")
 			e.runners.onStart = "failed:" + code
-			l, err := e.w.limits(context.Background(), &testRun{runnerID: e.runner, estimate: 13 * 4})
+			l, err := e.w.limits(context.Background(), &testRun{runnerID: e.runner, least: 13 * 4})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1250,7 +1250,7 @@ func TestRequestsWaiting(t *testing.T) {
 func TestServerLimitsObeyCaps(t *testing.T) {
 	e := newWorkerEnv(t)
 	ctx := context.Background()
-	r := &testRun{runnerID: e.runner, estimate: 10 * gib}
+	r := &testRun{runnerID: e.runner, least: 10 * gib}
 	// 8 GiB of memory, 4 CPUs, 100 GiB free: half the memory, half the CPUs,
 	// the estimate + 10%.
 	l, err := e.w.limits(ctx, r)
@@ -1285,7 +1285,7 @@ func TestServerLimitsObeyCaps(t *testing.T) {
 	e.w.PerRunner = 1
 	// A small backup still gets the server's own disk (found in the lab: a
 	// 10 KB dump's 48 KB quota left PostgreSQL unable to run initdb).
-	if l, err := e.w.limits(ctx, &testRun{runnerID: e.runner, estimate: 43584}); err != nil || l.GetDiskBytes() != gib {
+	if l, err := e.w.limits(ctx, &testRun{runnerID: e.runner, least: 43584}); err != nil || l.GetDiskBytes() != gib {
 		t.Fatalf("a small backup: %+v %v", l, err)
 	}
 	// 64 GiB: at most 8 GiB; the admin's memory cap wins; the disk is
@@ -1384,7 +1384,7 @@ func TestCleanupRetried(t *testing.T) {
 	ctx := context.Background()
 	run := e.testRun(e.job, "failed", &e.runner, gib)
 	e.exec(`UPDATE restore_test_runs SET cleanup_state = 'pending', finished_at = now() WHERE id = $1`, run)
-	if _, err := pickRunner(ctx, e.db, e.runners, gib, 1, nil); !errors.Is(err, ErrNoRunner) {
+	if _, err := pickRunner(ctx, e.db, e.runners, exactly(gib), 1, nil); !errors.Is(err, ErrNoRunner) {
 		t.Fatalf("a runner with a pending cleanup was picked: %v", err)
 	}
 	if err := e.w.RetryCleanups(ctx); err != nil {
@@ -1403,7 +1403,7 @@ func TestCleanupRetried(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if r, err := pickRunner(ctx, e.db, e.runners, gib, 1, nil); err != nil || r.ID != e.runner {
+	if r, err := pickRunner(ctx, e.db, e.runners, exactly(gib), 1, nil); err != nil || r.ID != e.runner {
 		t.Fatalf("not picked again: %v %v", r, err)
 	}
 	// Throttled: another pending cleanup on the same run is not sent again
@@ -1996,7 +1996,7 @@ func TestServerStoppedMidRestore(t *testing.T) {
 			e.backupOf([]byte("pg-dump-bytes"), "", "shop")
 			want := c.want
 			if want == "memory" {
-				l, err := e.w.limits(context.Background(), &testRun{runnerID: e.runner, estimate: 13 * 4})
+				l, err := e.w.limits(context.Background(), &testRun{runnerID: e.runner, least: 13 * 4})
 				if err != nil {
 					t.Fatal(err)
 				}

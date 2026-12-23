@@ -525,6 +525,9 @@ type runnerRow struct {
 	// Placed orders the runners by when this server instance last placed a
 	// test on them: 0 never, larger later.
 	Placed uint64
+	// Need is the disk pickRunner placed the test with: want.expected or
+	// want.least.
+	Need int64
 }
 
 // room is the disk the server has not booked on the runner: its free disk,
@@ -556,18 +559,43 @@ func (r *runnerRow) quota(need int64, perRunner int) int64 {
 	return max(need, (avail-r.Booked)/int64(max(perRunner-r.Running, 1)))
 }
 
-// pickRunner chooses the runner a test that needs need bytes of disk runs
-// on, among those whose stream is on this replica (r.Connected): not
-// revoked, with its disk quota and user namespaces working, no pending
-// cleanup, fewer than perRunner tests starting or running, and room for
-// need: its last reported free disk, and the admin cap when set, less the
-// disk of its starting and running tests (the server's own bookings, not
-// what the runner says it has left). Among those it places by the server's
-// own bookings: the fewest tests starting or running, then the runner
-// placed least recently (placed, by this server instance; nil: none), then
-// the name. What a runner reports only rules it out: a runner that reports
-// a huge disk does not draw tests (finding 9 of the v0.7 security review).
-// With none, ErrNoRunner says why.
+// capacity is about what the runner could give one test with nothing else on
+// it: the free disk it reports, or the quota of a test on it, which was
+// taken from the free disk it had then.
+func (r *runnerRow) capacity() int64 {
+	most := max(r.FreeDiskBytes, r.Booked)
+	if r.CapDiskBytes != nil && *r.CapDiskBytes < most {
+		most = *r.CapDiskBytes
+	}
+	return most
+}
+
+// diskWant is the disk a test is placed by (diskNeed of a testNeed): a
+// runner with room for expected comes first, and one with room for least
+// takes the test when none could ever hold expected, or once settle is set
+// (the test waited half its start window for one that is busy).
+type diskWant struct {
+	expected, least int64
+	settle          bool
+}
+
+// pickRunner chooses the runner a test runs on, among those whose stream is
+// on this replica (r.Connected): not revoked, with its disk quota and user
+// namespaces working, no pending cleanup, fewer than perRunner tests
+// starting or running, and room for the test: its last reported free disk,
+// and the admin cap when set, less the disk of its starting and running
+// tests (the server's own bookings, not what the runner says it has left).
+//
+// Among those with room for want.expected it places by the server's own
+// bookings: the fewest tests starting or running, then the runner placed
+// least recently (placed, by this server instance; nil: none), then the
+// name. What a runner reports only rules it out: one that reports a huge
+// disk does not draw tests that another could hold (finding 9 of the v0.7
+// security review). With no such runner, and none busy, disconnected from
+// this replica only, or waiting for a cleanup that could hold
+// want.expected, the roomiest with room for want.least takes the test. The
+// runner's Need is the one it was picked for. With none, ErrNoRunner says
+// why.
 //
 // Call it in the transaction that books the run (writes runner_id and
 // starting): it locks the runners it considers, so that two placements on
@@ -577,23 +605,31 @@ func (r *runnerRow) quota(need int64, perRunner int) int64 {
 // removes the live server (RunningRuns cannot see the uncommitted row), its
 // ServerReady is dropped by the hooks' ownership check, and the runner
 // rows stay locked.
-func pickRunner(ctx context.Context, q store.Querier, r Runners, need int64, perRunner int, placed func(uuid.UUID) uint64) (*runnerRow, error) {
+func pickRunner(ctx context.Context, q store.Querier, r Runners, want diskWant, perRunner int, placed func(uuid.UUID) uint64) (*runnerRow, error) {
 	if perRunner < 1 {
 		perRunner = 1
 	}
-	rows, err := q.Query(ctx, `SELECT id FROM restore_runners WHERE status <> 'revoked' AND quota_ok AND docker_userns ORDER BY id`)
-	if err != nil {
-		return nil, err
-	}
-	all, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	rows, err := q.Query(ctx, `SELECT id, status = 'online', LEAST(COALESCE(free_disk_bytes, 0), COALESCE(cap_disk_bytes, free_disk_bytes, 0))
+		FROM restore_runners WHERE status <> 'revoked' AND quota_ok AND docker_userns ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
 	var here []uuid.UUID
-	for _, id := range all {
+	// couldHold: a runner could hold want.expected with nothing else on it.
+	// One that is connected to another replica counts by its free disk.
+	couldHold := false
+	var id uuid.UUID
+	var online bool
+	var free int64
+	if _, err := pgx.ForEachRow(rows, []any{&id, &online, &free}, func() error {
 		if r.Connected(id) {
 			here = append(here, id)
+		} else if online && free >= want.expected {
+			couldHold = true
 		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	if len(here) == 0 {
 		return nil, fmt.Errorf("%w (no runner that can run tests is connected to this server)", ErrNoRunner)
@@ -624,7 +660,8 @@ func pickRunner(ctx context.Context, q store.Querier, r Runners, need int64, per
 		}
 	}
 	rows, err = q.Query(ctx, `SELECT runner_id, count(*) FILTER (WHERE status IN ('starting', 'running')),
-			COALESCE(sum(GREATEST(disk_bytes, estimate_bytes + estimate_bytes / 10, $2)) FILTER (WHERE status IN ('starting', 'running')), 0)::bigint,
+			COALESCE(sum(CASE WHEN disk_bytes > 0 THEN disk_bytes ELSE GREATEST(estimate_bytes + estimate_bytes / 10, $2) END)
+				FILTER (WHERE status IN ('starting', 'running')), 0)::bigint,
 			bool_or(cleanup_state = 'pending')
 		FROM restore_test_runs WHERE runner_id = ANY($1) AND (status IN ('starting', 'running') OR cleanup_state = 'pending')
 		GROUP BY runner_id`, ids, int64(minTestDisk))
@@ -650,31 +687,43 @@ func pickRunner(ctx context.Context, q store.Querier, r Runners, need int64, per
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	var best *runnerRow
+	var best, roomiest *runnerRow
 	var largest int64
 	idle := 0
 	for _, c := range cands {
+		couldHold = couldHold || c.capacity() >= want.expected
 		if pending[c.ID] || c.Running >= perRunner {
 			continue
 		}
 		idle++
 		room := c.room()
 		largest = max(largest, room)
-		if room < need {
-			continue
-		}
-		if best == nil || placesBefore(c, best) {
-			best = c
+		switch {
+		case room >= want.expected:
+			if best == nil || placesBefore(c, best) {
+				best = c
+			}
+		case room >= want.least:
+			if roomiest == nil || room > roomiest.room() || room == roomiest.room() && placesBefore(c, roomiest) {
+				roomiest = c
+			}
 		}
 	}
 	switch {
 	case best != nil:
+		best.Need = want.expected
 		return best, nil
+	case roomiest != nil && (want.settle || !couldHold):
+		roomiest.Need = want.least
+		return roomiest, nil
 	case len(cands) == 0:
 		return nil, fmt.Errorf("%w (no runner that can run tests is connected to this server)", ErrNoRunner)
 	case idle == 0:
 		return nil, fmt.Errorf("%w (every runner is busy with a test or has a cleanup pending)", ErrNoRunner)
+	case roomiest != nil:
+		return nil, fmt.Errorf("%w (needs %s; a runner that could hold it is busy, largest free %s)", ErrNoRunner, backup.HumanBytes(want.expected),
+			backup.HumanBytes(largest))
 	default:
-		return nil, fmt.Errorf("%w (needs %s, largest free %s)", ErrNoRunner, backup.HumanBytes(need), backup.HumanBytes(largest))
+		return nil, fmt.Errorf("%w (needs %s, largest free %s)", ErrNoRunner, backup.HumanBytes(want.least), backup.HumanBytes(largest))
 	}
 }

@@ -88,6 +88,10 @@ today's minimum of 1 GiB.
   nothing else on it, one with room for *least* takes the test, the roomiest first. When one could but is busy, the test
   waits for it for half of `restoreTests.startWindow`, then takes a runner with room for *least*. With no room for *least*
   the test waits, and fails as *did not start*, as today.
+- **What a runner reports counts for a little more.** A runner that reports a huge disk still cannot draw a test that another
+  runner has room for, but it gets the tests that no other runner has the expected room for, and more tests are such ones
+  now. A busy runner counts by the quota of the test on it, since its free disk is low then. A runner on another Olympos server
+  counts by its free disk.
 
 *Least* is there because of bloat. A 200 GB PostgreSQL database may restore to 60 GB, and its test passes today on a
 runner with 100 GB. Refusing it for its 200 GB would break a working test, so no PostgreSQL test that is placed today is
@@ -102,8 +106,9 @@ disk decides **how much** it gets.
 ### What people see
 
 - **A backup run's details:** one line, *Database size: 2.6 GB (the backup is 71 MB)*, or *not recorded*. The runs table gets no column.
-- **The job form:** *needs about …* from the real size. When only *least* fits: *The latest backup may not fit: the
-  database is 200 GB, and the largest runner has 100 GB. The test runs anyway.*
+- **The job form:** *needs about …* from the real size. When only *least* fits: *The latest backup may not fit: a test
+  may need 222.2 GiB of disk (its database held 200.0 GiB when it was backed up), and the largest runner has 100.0 GiB. The
+  test runs anyway.*
 - **A test that ran out of disk** also says the database's size at the backup.
 
 ## Not in this change

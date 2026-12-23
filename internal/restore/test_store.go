@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -99,8 +101,96 @@ func latestRestorableCopy(ctx context.Context, q store.Querier, jobID uuid.UUID)
 	return nil, 0, ErrNoBackupToTest
 }
 
-// estimateBytes is the disk a restore of a copy of copyBytes needs on a
-// runner: the copy's size × 4 for PostgreSQL (a compressed dump restores
+// testNeed is the disk a test needs on its runner, before the margin
+// (diskNeed; docs/design/restore-test-source-size.md › Using it).
+type testNeed struct {
+	// expected is what the test is thought to need: it is placed on a
+	// runner with room for it when there is one.
+	expected int64
+	// least is what the test certainly needs, never more than expected: no
+	// runner with less takes it.
+	least int64
+	// source is what the databases the test restores held on disk when they
+	// were backed up; nil when the backup did not record it. databases is
+	// how many they are.
+	source    *int64
+	databases int
+}
+
+// needOf is what a test needs that restores a copy of copyBytes, of
+// databases that held source bytes on disk. PostgreSQL writes WAL and sort
+// files next to the data, and its size counts bloat, which a dump leaves
+// out: so a runner that has the old estimate still takes the test. A
+// logical ClickHouse restore merges the parts it inserts and keeps the old
+// ones for a while, so it can hold the data twice; a native one restores
+// the parts as they are. Without the size, both are the old estimate.
+func needOf(engine string, native bool, copyBytes int64, source *int64) testNeed {
+	guess := estimateBytes(engine, native, copyBytes)
+	switch {
+	case source == nil:
+		return testNeed{expected: guess, least: guess}
+	case engine == "clickhouse" && native:
+		return testNeed{expected: *source, least: *source, source: source}
+	case engine == "clickhouse":
+		return testNeed{expected: *source * 2, least: *source, source: source}
+	default:
+		expected := *source + postgresWorkBytes
+		return testNeed{expected: expected, least: min(expected, guess), source: source}
+	}
+}
+
+// postgresWorkBytes is what a PostgreSQL restore writes on top of the data:
+// WAL and sort files (0.7 to 1.6 GB when it was measured).
+const postgresWorkBytes = 2 << 30
+
+// latestTestNeed picks the copy a test of the job restores
+// (latestRestorableCopy) and says what the test needs. The size is that of
+// the databases the job's option tests (all of them by default), from the
+// run that wrote the copy: an incremental's own, not its chain's.
+func latestTestNeed(ctx context.Context, q store.Querier, jobID uuid.UUID, engine string) (*backup.RestoreSource, testNeed, error) {
+	src, copyBytes, err := latestRestorableCopy(ctx, q, jobID)
+	if err != nil {
+		return nil, testNeed{}, err
+	}
+	native, err := copyIsNative(ctx, q, src.RunID)
+	if err != nil {
+		return nil, testNeed{}, err
+	}
+	var sizes map[string]int64
+	var tested []string
+	if err := q.QueryRow(ctx, `SELECT r.source_sizes, ARRAY(SELECT jsonb_array_elements_text(
+			CASE WHEN jsonb_typeof(j.restore_test->'databases') = 'array' THEN j.restore_test->'databases' ELSE '[]' END))
+		FROM backup_runs r, backup_jobs j WHERE r.id = $1 AND j.id = $2`, src.CopyRunID, jobID).Scan(&sizes, &tested); err != nil {
+		return nil, testNeed{}, fmt.Errorf("read the size of the databases: %w", err)
+	}
+	source, n := sourceOf(sizes, tested)
+	need := needOf(engine, native, copyBytes, source)
+	need.databases = n
+	return src, need, nil
+}
+
+// sourceOf is what the tested databases (none: all) held on disk, and how
+// many they are; nil when the backup did not record it for each of them.
+func sourceOf(sizes map[string]int64, tested []string) (*int64, int) {
+	if len(sizes) == 0 {
+		return nil, 0
+	}
+	if len(tested) == 0 {
+		tested = slices.Collect(maps.Keys(sizes))
+	}
+	var sum int64
+	for _, db := range tested {
+		n, ok := sizes[db]
+		if !ok {
+			return nil, 0
+		}
+		sum += n
+	}
+	return &sum, len(tested)
+}
+
+// estimateBytes is the disk a restore of a copy of copyBytes is thought to
+// need when the backup did not record what its databases held: the copy's size × 4 for PostgreSQL (a compressed dump restores
 // into tables and indexes), × 3 for a logical ClickHouse backup, × 1.5 for
 // a native one (its parts restore as they are).
 func estimateBytes(engine string, native bool, copyBytes int64) int64 {
@@ -138,7 +228,7 @@ func QueueTestRun(ctx context.Context, q store.Querier, jobID uuid.UUID, trigger
 		Scan(&engine, &cluster, &ns, &svc, &channel); err != nil {
 		return uuid.Nil, store.NotFound(err)
 	}
-	src, copyBytes, err := latestRestorableCopy(ctx, q, jobID)
+	src, need, err := latestTestNeed(ctx, q, jobID, engine)
 	if errors.Is(err, ErrNoBackupToTest) && trigger == TestTriggerManual {
 		return uuid.Nil, ErrNoBackupToTest
 	}
@@ -161,14 +251,14 @@ func QueueTestRun(ctx context.Context, q store.Querier, jobID uuid.UUID, trigger
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("pick the copy to test: %w", err)
 	}
-	native, err := copyIsNative(ctx, q, src.RunID)
-	if err != nil {
-		return uuid.Nil, err
+	var least *int64
+	if need.least != need.expected {
+		least = &need.least
 	}
 	var id uuid.UUID
 	if err := q.QueryRow(ctx, `INSERT INTO restore_test_runs (job_id, backup_run_id, copy_run_id, destination_id, scheduled_for, trigger,
-		triggered_by, estimate_bytes) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
-		jobID, src.RunID, src.CopyRunID, src.DestinationID, scheduledFor, trigger, by, estimateBytes(engine, native, copyBytes)).Scan(&id); err != nil {
+		triggered_by, estimate_bytes, least_bytes, source_bytes) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
+		jobID, src.RunID, src.CopyRunID, src.DestinationID, scheduledFor, trigger, by, need.expected, least, need.source).Scan(&id); err != nil {
 		return uuid.Nil, activeErr(err)
 	}
 	return id, nil

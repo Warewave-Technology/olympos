@@ -47,6 +47,9 @@ func (f *fakeRunners) EngineContext(uuid.UUID, string, func(context.Context) (ba
 	return backup.EngineContext{}
 }
 
+// exactly is a want whose expected and least are the same.
+func exactly(need int64) diskWant { return diskWant{expected: need, least: need} }
+
 // testRunner inserts a runner that can run tests: online, with its quota
 // and user namespaces working, and free disk.
 func (f *testFixture) testRunner(name string, free int64) uuid.UUID {
@@ -416,12 +419,12 @@ func TestPickRunnerBooksEstimates(t *testing.T) {
 	first := f.testRun(f.job, "queued", nil, 300*gib)
 	second := f.testRun(f.otherJob("pg-2"), "queued", nil, 300*gib)
 
-	got, err := pickRunner(ctx, f.db, runners, diskNeed(300*gib), 2, nil)
+	got, err := pickRunner(ctx, f.db, runners, exactly(diskNeed(300*gib)), 2, nil)
 	if err != nil || got.ID != r || got.Name != "runner-a" || got.FreeDiskBytes != 412*gib || got.Booked != 0 {
 		t.Fatalf("first: %+v %v", got, err)
 	}
 	f.exec(`UPDATE restore_test_runs SET status = 'starting', runner_id = $2 WHERE id = $1`, first, r)
-	got, err = pickRunner(ctx, f.db, runners, diskNeed(300*gib), 2, nil)
+	got, err = pickRunner(ctx, f.db, runners, exactly(diskNeed(300*gib)), 2, nil)
 	if !errors.Is(err, ErrNoRunner) || got != nil {
 		t.Fatalf("second: %+v %v, want ErrNoRunner", got, err)
 	}
@@ -429,18 +432,18 @@ func TestPickRunnerBooksEstimates(t *testing.T) {
 		t.Fatalf("reason %q", err)
 	}
 	// A smaller test still fits beside it.
-	if got, err := pickRunner(ctx, f.db, runners, 50*gib, 2, nil); err != nil || got.ID != r || got.Booked != diskNeed(300*gib) || got.Running != 1 {
+	if got, err := pickRunner(ctx, f.db, runners, exactly(50*gib), 2, nil); err != nil || got.ID != r || got.Booked != diskNeed(300*gib) || got.Running != 1 {
 		t.Fatalf("small: %+v %v", got, err)
 	}
 	// The first one finished: its booking is released.
 	f.exec(`UPDATE restore_test_runs SET status = 'succeeded', cleanup_state = 'done' WHERE id = $1`, first)
-	if got, err := pickRunner(ctx, f.db, runners, diskNeed(300*gib), 2, nil); err != nil || got.ID != r {
+	if got, err := pickRunner(ctx, f.db, runners, exactly(diskNeed(300*gib)), 2, nil); err != nil || got.ID != r {
 		t.Fatalf("after the first: %+v %v", got, err)
 	}
 	// A small test books the server's own disk, as its quota is.
 	small := f.testRun(f.otherJob("pg-3"), "queued", nil, 1000)
 	f.exec(`UPDATE restore_test_runs SET status = 'starting', runner_id = $2 WHERE id = $1`, small, r)
-	if got, err := pickRunner(ctx, f.db, runners, gib, 2, nil); err != nil || got.Booked != diskNeed(1000) || got.Booked != gib {
+	if got, err := pickRunner(ctx, f.db, runners, exactly(gib), 2, nil); err != nil || got.Booked != diskNeed(1000) || got.Booked != gib {
 		t.Fatalf("a small test's booking: %+v %v", got, err)
 	}
 	_ = second
@@ -483,15 +486,116 @@ func TestPickRunnerBooksTheGrantedDisk(t *testing.T) {
 	r := f.testRunner("runner-a", 120*gib)
 	runners := &fakeRunners{connected: map[uuid.UUID]bool{r: true}}
 	run := f.testRun(f.job, "running", &r, gib)
-	if got, err := pickRunner(ctx, f.db, runners, gib, 2, nil); err != nil || got.Booked != diskNeed(gib) {
+	if got, err := pickRunner(ctx, f.db, runners, exactly(gib), 2, nil); err != nil || got.Booked != diskNeed(gib) {
 		t.Fatalf("no disk recorded: %+v %v", got, err)
 	}
 	f.exec(`UPDATE restore_test_runs SET disk_bytes = $2 WHERE id = $1`, run, 54*gib)
-	if got, err := pickRunner(ctx, f.db, runners, gib, 2, nil); err != nil || got.Booked != 54*gib {
+	if got, err := pickRunner(ctx, f.db, runners, exactly(gib), 2, nil); err != nil || got.Booked != 54*gib {
 		t.Fatalf("booked: %+v %v", got, err)
 	}
-	if got, err := pickRunner(ctx, f.db, runners, 70*gib, 2, nil); !errors.Is(err, ErrNoRunner) {
+	if got, err := pickRunner(ctx, f.db, runners, exactly(70*gib), 2, nil); !errors.Is(err, ErrNoRunner) {
 		t.Fatalf("a test the rest does not hold: %+v %v", got, err)
+	}
+}
+
+// A test goes to a runner with room for what it is expected to need. When
+// none could hold that, the roomiest with room for the least it needs takes
+// it; when one could but is busy, the test waits for it, until it has waited
+// half its start window.
+func TestPickRunnerExpectedThenLeast(t *testing.T) {
+	f := newTestFixture(t)
+	ctx := context.Background()
+	small, medium := f.testRunner("a-small", 100*gib), f.testRunner("b-medium", 150*gib)
+	runners := &fakeRunners{connected: map[uuid.UUID]bool{small: true, medium: true}}
+	want := diskWant{expected: 200 * gib, least: 60 * gib}
+	pick := func(w diskWant) (*runnerRow, error) { return pickRunner(ctx, f.db, runners, w, 1, nil) }
+
+	if got, err := pick(want); err != nil || got.ID != medium || got.Need != want.least {
+		t.Fatalf("no runner could hold it: %+v %v, want the roomiest", got, err)
+	}
+	if got, err := pick(diskWant{expected: 90 * gib, least: 10 * gib}); err != nil || got.ID != small || got.Need != 90*gib {
+		t.Fatalf("both hold it: %+v %v, want the first by name, not the roomiest", got, err)
+	}
+	if got, err := pick(diskWant{expected: 200 * gib, least: 160 * gib, settle: true}); !errors.Is(err, ErrNoRunner) ||
+		!strings.Contains(err.Error(), "needs 160.0 GiB, largest free 150.0 GiB") {
+		t.Fatalf("no room for the least: %+v %v", got, err)
+	}
+
+	large := f.testRunner("c-large", 300*gib)
+	// Connected to another server, it is another replica's to place on: the
+	// test waits here. Offline, it is not waited for.
+	if got, err := pick(want); !errors.Is(err, ErrNoRunner) || !strings.Contains(err.Error(), "a runner that could hold it is busy") {
+		t.Fatalf("a larger runner on another server: %+v %v", got, err)
+	}
+	f.exec(`UPDATE restore_runners SET status = 'offline' WHERE id = $1`, large)
+	if got, err := pick(want); err != nil || got.ID != medium {
+		t.Fatalf("the larger runner is offline: %+v %v", got, err)
+	}
+	f.exec(`UPDATE restore_runners SET status = 'online' WHERE id = $1`, large)
+	runners.connected[large] = true
+	if got, err := pick(want); err != nil || got.ID != large || got.Need != want.expected {
+		t.Fatalf("one runner holds it: %+v %v", got, err)
+	}
+
+	// Busy, and half full with its test: its quota says what it had.
+	busy := f.testRun(f.otherJob("pg-2"), "running", &large, gib)
+	f.exec(`UPDATE restore_test_runs SET disk_bytes = $2 WHERE id = $1`, busy, 270*gib)
+	f.exec(`UPDATE restore_runners SET free_disk_bytes = $2 WHERE id = $1`, large, 120*gib)
+	if got, err := pick(want); !errors.Is(err, ErrNoRunner) || !strings.Contains(err.Error(), "a runner that could hold it is busy") {
+		t.Fatalf("the larger runner is busy: %+v %v", got, err)
+	}
+	settled := want
+	settled.settle = true
+	if got, err := pick(settled); err != nil || got.ID != medium || got.Need != want.least {
+		t.Fatalf("waited half the start window: %+v %v", got, err)
+	}
+	// An admin cap below it: the busy runner could never hold the test.
+	f.exec(`UPDATE restore_runners SET cap_disk_bytes = $2 WHERE id = $1`, large, 180*gib)
+	if got, err := pick(want); err != nil || got.ID != medium {
+		t.Fatalf("the larger runner's cap: %+v %v", got, err)
+	}
+}
+
+// The claim waits half the start window for a busy runner that could hold
+// the test, then takes one with room for the least it needs, and books what
+// that runner can give.
+func TestClaimSettlesForLeast(t *testing.T) {
+	f := newTestFixture(t)
+	ctx := context.Background()
+	small, large := f.testRunner("a-small", 100*gib), f.testRunner("b-large", 300*gib)
+	w := f.placementWorker(1, small, large)
+	busy := f.testRun(f.otherJob("pg-2"), "running", &large, 10*gib)
+	f.exec(`UPDATE restore_test_runs SET disk_bytes = $2 WHERE id = $1`, busy, 270*gib)
+	run := f.testRun(f.job, "queued", nil, 180*gib)
+	f.exec(`UPDATE restore_test_runs SET least_bytes = $2 WHERE id = $1`, run, 20*gib)
+
+	f.exec(`UPDATE restore_test_runs SET created_at = now() - interval '55 minutes' WHERE id = $1`, run)
+	if got, err := w.ClaimTest(ctx); err != nil || got != uuid.Nil {
+		t.Fatalf("before half the window: %v %v, want none", got, err)
+	}
+	f.exec(`UPDATE restore_test_runs SET created_at = now() - interval '65 minutes' WHERE id = $1`, run)
+	if got, err := w.ClaimTest(ctx); err != nil || got != run {
+		t.Fatalf("after half the window: %v %v", got, err)
+	}
+	var runner uuid.UUID
+	var disk int64
+	if err := f.db.QueryRow(ctx, `SELECT runner_id, disk_bytes FROM restore_test_runs WHERE id = $1`, run).Scan(&runner, &disk); err != nil {
+		t.Fatal(err)
+	}
+	if runner != small || disk != 90*gib {
+		t.Fatalf("placed on %v with %s, want the small runner with the 90 GiB it can give", runner, backup.HumanBytes(disk))
+	}
+	// It books what it got, not the 198 GiB it was expected to need, and its
+	// server is asked for that disk.
+	r, err := w.loadRun(ctx, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l, err := w.limits(ctx, r); err != nil || l.GetDiskBytes() != 90*gib {
+		t.Fatalf("limits: %v %v", l, err)
+	}
+	if got, err := pickRunner(ctx, f.db, w.Runners, exactly(5*gib), 2, nil); err != nil || got.ID != small || got.Booked != 90*gib {
+		t.Fatalf("booked: %+v %v", got, err)
 	}
 }
 
@@ -505,7 +609,7 @@ func TestPickRunnerSkipsUnisolated(t *testing.T) {
 	f.exec(`UPDATE restore_runners SET quota_ok = false WHERE id = $1`, noQuota)
 	f.exec(`UPDATE restore_runners SET docker_userns = false WHERE id = $1`, noUserns)
 	runners := &fakeRunners{connected: map[uuid.UUID]bool{noQuota: true, noUserns: true}}
-	if got, err := pickRunner(ctx, f.db, runners, gib, 1, nil); !errors.Is(err, ErrNoRunner) {
+	if got, err := pickRunner(ctx, f.db, runners, exactly(gib), 1, nil); !errors.Is(err, ErrNoRunner) {
 		t.Fatalf("unisolated runners: %+v %v", got, err)
 	}
 
@@ -520,20 +624,20 @@ func TestPickRunnerSkipsUnisolated(t *testing.T) {
 	runners.connected[small], runners.connected[large] = true, true
 
 	// Equally busy and never placed: ties go by name, not by free disk.
-	got, err := pickRunner(ctx, f.db, runners, 150*gib, 1, nil)
+	got, err := pickRunner(ctx, f.db, runners, exactly(150*gib), 1, nil)
 	if err != nil || got.ID != large {
 		t.Fatalf("picked %+v %v, want large", got, err)
 	}
 	runners.connected[large] = false
-	if got, err := pickRunner(ctx, f.db, runners, 150*gib, 1, nil); err != nil || got.ID != small {
+	if got, err := pickRunner(ctx, f.db, runners, exactly(150*gib), 1, nil); err != nil || got.ID != small {
 		t.Fatalf("picked %+v %v, want small", got, err)
 	}
 	runners.connected[small] = false
-	if got, err := pickRunner(ctx, f.db, runners, 150*gib, 1, nil); !errors.Is(err, ErrNoRunner) {
+	if got, err := pickRunner(ctx, f.db, runners, exactly(150*gib), 1, nil); !errors.Is(err, ErrNoRunner) {
 		t.Fatalf("none left: %+v %v", got, err)
 	}
 	// Within the admin cap, the capped one takes a small test.
-	if got, err := pickRunner(ctx, f.db, runners, 50*gib, 1, nil); err != nil || got.ID != capped {
+	if got, err := pickRunner(ctx, f.db, runners, exactly(50*gib), 1, nil); err != nil || got.ID != capped {
 		t.Fatalf("within the cap: %+v %v", got, err)
 	}
 	_ = elsewhere

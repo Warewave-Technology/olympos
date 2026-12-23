@@ -3892,7 +3892,7 @@ components:
         image: {type: string, description: "The image it ran, by digest (set when it starts)"}
         server_version: {type: string, description: "The version of the server the backup was taken from (the backup's manifest)"}
         line: {type: string, description: "The version line the test ran (set when it starts): server_version's, or for PostgreSQL the major of the pg_dump that wrote the backup when that is newer, since a dump restores only into its pg_dump's major or newer"}
-        estimate_bytes: {type: integer, description: "The disk estimate: the copy's size × 4 (PostgreSQL), × 3 (ClickHouse logical), × 1.5 (ClickHouse native, whose size is that of the copy's whole chain on its destination: the full and every incremental up to it)"}
+        estimate_bytes: {type: integer, description: "The disk the test is expected to need, before the 10% margin. From what the databases it restores held on disk when they were backed up (the run's source_bytes, or the part of the databases the job tests): that + 2 GiB (PostgreSQL), × 2 (ClickHouse logical), × 1 (ClickHouse native). When the backup did not record it: the copy's size × 4, × 3 and × 1.5 (native: the size of the copy's whole chain on its destination, the full and every incremental up to it)"}
         started_at: {type: [string, "null"], format: date-time}
         finished_at: {type: [string, "null"], format: date-time}
         progress: {type: [object, "null"]}
@@ -3905,8 +3905,9 @@ components:
       type: object
       properties:
         fits: {type: boolean}
-        estimate_bytes: {type: integer, description: "The disk the restore of the latest backup needs, before the 10% margin; 0 without a backup"}
+        estimate_bytes: {type: integer, description: "The disk a test of the latest backup is expected to need, before the 10% margin; 0 without a backup"}
         reason: {type: string, description: "Why it does not fit; empty when it fits"}
+        hint: {type: string, description: "It fits, but may need more disk than the largest runner has: the test runs anyway, and can fail with a full disk. Empty otherwise"}
     RestoreTestImages:
       type: object
       properties:
