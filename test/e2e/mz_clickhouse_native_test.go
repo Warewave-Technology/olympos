@@ -364,12 +364,7 @@ func TestM10ClickHouseNative(t *testing.T) {
 	}
 
 	// Destinations: Azurite and MinIO in a group.
-	azPort := portForward(t, "olympos", "azurite", 10000)
-	cred, _ := azblob.NewSharedKeyCredential(azAccount, azKey)
-	az, err := azblob.NewClientWithSharedKeyCredential(fmt.Sprintf("http://127.0.0.1:%d/%s", azPort, azAccount), cred, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	az, cred := azuriteClient(t)
 	if _, err := az.CreateContainer(context.Background(), "backups", nil); err != nil && !strings.Contains(err.Error(), "ContainerAlreadyExists") {
 		t.Fatalf("create container: %v", err)
 	}

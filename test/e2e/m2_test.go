@@ -10,11 +10,13 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os/exec"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/sas"
 
@@ -29,7 +31,9 @@ const (
 	azInCluster = "http://azurite.olympos.svc:10000/devstoreaccount1"
 )
 
-// portForward forwards a local port to a Service in the lab.
+// portForward forwards a local port to a Service in the lab. kubectl ends the
+// whole forward when the pod resets one of its connections, so a client that
+// keeps idle connections must not reuse one the pod may be closing.
 func portForward(t *testing.T, ns, svc string, port int) int {
 	t.Helper()
 	l, _ := net.Listen("tcp", "127.0.0.1:0")
@@ -37,10 +41,22 @@ func portForward(t *testing.T, ns, svc string, port int) int {
 	l.Close()
 	cmd := exec.Command("kubectl", "-n", ns, "port-forward", "svc/"+svc, fmt.Sprintf("%d:%d", local, port))
 	cmd.Env = append(cmd.Environ(), "KUBECONFIG="+kubeconfig(t))
+	var stderr bytes.Buffer // read once kubectl has ended
+	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	done := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(done) }()
+	t.Cleanup(func() {
+		select {
+		case <-done:
+			t.Logf("the %s port-forward stopped before the test's end: %s", svc, strings.TrimSpace(stderr.String()))
+		default:
+			_ = cmd.Process.Kill()
+			<-done
+		}
+	})
 	eventually(t, 30*time.Second, "port-forward "+svc, func() (bool, string) {
 		c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", local), time.Second)
 		if err != nil {
@@ -50,6 +66,27 @@ func portForward(t *testing.T, ns, svc string, port int) int {
 		return true, ""
 	})
 	return local
+}
+
+// azuriteClient returns a client of the lab's Azurite with the account's key,
+// through a port-forward. Each request opens its own connection: Azurite
+// closes one after 6 s without a request, and a request sent on it at that
+// moment is reset, which ends the port-forward. eventually sleeps 2 s at a
+// time, so a third wait lands there.
+func azuriteClient(t *testing.T) (*azblob.Client, *azblob.SharedKeyCredential) {
+	t.Helper()
+	cred, err := azblob.NewSharedKeyCredential(azAccount, azKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	url := fmt.Sprintf("http://127.0.0.1:%d/%s", portForward(t, "olympos", "azurite", 10000), azAccount)
+	az, err := azblob.NewClientWithSharedKeyCredential(url, cred, &azblob.ClientOptions{ClientOptions: azcore.ClientOptions{
+		Transport: &http.Client{Transport: &http.Transport{DisableKeepAlives: true}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return az, cred
 }
 
 func labTarget(t *testing.T, c *client, service string) inventory.Target {
@@ -94,13 +131,7 @@ func TestM2BackupsPostgresAndClickHouse(t *testing.T) {
 	ctx := context.Background()
 
 	// Prepare the container and a container SAS from the host.
-	azPort := portForward(t, "olympos", "azurite", 10000)
-	cred, _ := azblob.NewSharedKeyCredential(azAccount, azKey)
-	svcURL := fmt.Sprintf("http://127.0.0.1:%d/%s", azPort, azAccount)
-	az, err := azblob.NewClientWithSharedKeyCredential(svcURL, cred, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	az, cred := azuriteClient(t)
 	if _, err := az.CreateContainer(ctx, "backups", nil); err != nil && !strings.Contains(err.Error(), "ContainerAlreadyExists") {
 		t.Fatalf("create container: %v", err)
 	}
