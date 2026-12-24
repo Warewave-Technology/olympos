@@ -86,7 +86,7 @@ It **ends**, with a reason:
 | `normal` | 2 or 3 fails at two checks in a row |
 | `gone` | its signal is answered, but the object is not in the answer at two checks in a row: a deleted namespace or volume, a service without requests under *Errors* |
 | `lasted_a_day` | 24 hours after it opened. By then it is the new usual, or known. It does not open again until 2 or 3 has failed at two checks in a row |
-| `not_known` | its signal was not answered for an hour: the cluster or Prometheus cannot be read, *None* was chosen, more than 500 objects, the job was turned off |
+| `not_known` | its signal was not answered for an hour: the cluster or Prometheus cannot be read, *None* was chosen, more than 500 objects, the job was turned off, or the answer is empty, which is an exporter or a Traefik that is not scraped rather than every object gone at once |
 
 *Usually* shows the lowest and highest of the days' medians.
 

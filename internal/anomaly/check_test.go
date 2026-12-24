@@ -285,7 +285,7 @@ func TestEnds(t *testing.T) {
 		l.want("cpu search lasted_a_day")
 		l.check(15 * 6)
 		l.want("cpu search lasted_a_day") // it goes on, and is known
-		l.check(13) // an hour as usual, then further off than ever
+		l.check(13)                       // an hour as usual, then further off than ever
 		l.want("cpu search lasted_a_day", "cpu search open")
 	})
 }
