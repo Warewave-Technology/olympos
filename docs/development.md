@@ -82,6 +82,25 @@ OLYMPOS_REQUIRE_DB=1 OLYMPOS_REQUIRE_CHART_PG=1 \
 API with dev login: `e := apitest.New(t, apitest.Options{Modules: ...}); c := e.Login(e.Principal("ada", "Member", "operator@env=prod"))`.
 `e.LogBuf` holds redacted logs for canary-secret checks.
 
+### Replaying the anomaly check
+
+[*What is unusual now*](design/metrics-anomalies.md) rests on numbers that only real metrics can judge.
+`internal/anomaly/replay` runs the same check over days that have passed and prints what would have been listed. It
+reads one Prometheus directly, with `GET` and one query at a time, and stores nothing:
+
+```bash
+kubectl -n monitoring port-forward svc/kube-prometheus-stack-prometheus 9090:9090
+```
+
+```bash
+go run ./internal/anomaly/replay -url http://127.0.0.1:9090 -days 3
+```
+
+Each day is compared with the 7 before it, so Prometheus must keep 7 days more than `-days`; with 4 to 6 days more, the
+first checks know less of the past, and what lies further back is not judged: *DAYS JUDGED* says how much was, and
+*A WEEK* counts only that. A replayed day is some 2,300 small queries.
+The output names namespaces, services and volumes: use `-hide-names` for one that leaves your computer.
+
 ### Fake secrets in tests
 
 CI runs gitleaks over the full history (`.gitleaks.toml`, job `hygiene`). A test that needs a value that
