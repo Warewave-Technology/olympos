@@ -6,20 +6,28 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-## [0.11.2] - unreleased
+## [0.11.2] - 2026-12-24
 
 A native ClickHouse restore of a large backup no longer fails when a read breaks off: it goes on from there and still
 checks every byte. And a backup records what its databases held on disk, so a restore test is placed by that size and not
-by a guess from the compressed backup. Release candidates: v0.11.2-rc.1, and v0.11.2-rc.2 with the
-fixes from its lab test and its independent security review (`internal/ingest/`, the native ClickHouse backup and
-restore code and `docs/security-model.md` are on the security-model list).
+by a guess from the compressed backup. The release went through an independent security review, with a second look at its
+fixes, and two release candidates tested in the lab, with native restores of up to 20 GB
+([docs/security-review-v0.11.2.md](docs/security-review-v0.11.2.md)). v0.11.2 has rc.2's code.
 
 Open for a later release (all Low):
 - A native ClickHouse backup with files over 1 GB can be slow: the endpoint takes a file's parts in order, holds up to 1 GiB
   of those that come early, and tells ClickHouse to send the others again later. In the lab, 20 GB took 15 minutes. v0.11.1
   does the same.
 - A NUL or invalid UTF-8 in an error message of a database server leaves the failed backup *running*. After five minutes it
-  is marked failed as *interrupted*, and the real error is only in the server log.
+  is marked failed as *interrupted*, and the real error is only in the server log. A server version with such bytes does the
+  same, and the stored copy is then not recorded.
+- A backup of a ClickHouse server with a NUL in a database name succeeds, but its restore test ends as *interrupted*, and a
+  restore of that database gets an internal error. The other databases can be restored.
+- When a restore test may not fit, the job form says how much the largest runner *can give*. The test itself gets less: a tenth
+  of the runner's free disk, at least 5 GiB, stays free.
+- When the destination of a native restore fails for good, the error says only *source failed*; the reason is in the server log.
+  A restore test can say that the manifest does not verify when the destination could not be read.
+- The log lines about an answer that broke off and a database name that cannot be stored are plain text, not JSON.
 - Twenty queued restore tests that fit on no runner keep the tests queued after them waiting, for up to
   `restoreTests.startWindow`. That took really large backups before; now a database server that reports false, huge sizes
   is enough.
@@ -51,8 +59,8 @@ Open for a later release (all Low):
   at most 128 objects at once; ClickHouse is told to send one more again later.
 - A restore from Azure or S3 no longer fails when the storage cuts the connection in the middle of an answer: Olympos asks for
   the rest, until three answers of one read broke off. Before, only a request that got no answer was tried again.
-- A restore test is no longer placed on a runner whose free disk is within 1 GiB of what the test needs: the runner keeps
-  that much for itself, and refused to start the test (*no_space*).
+- A runner keeps 1 GiB of its free disk for itself. Placement did not count it, so a test that just fitted was refused by its
+  runner (*no_space*). Such a runner now takes the test only for the least it needs, and starts it.
 - The server log says why a read of a backup's object by ClickHouse broke off (`broke_off`), how much was sent, and the
   longest wait for the destination.
 
@@ -2133,7 +2141,8 @@ For anyone testing the release candidates. Nothing here needs action when upgrad
   referenceable.
 - Findings of the independent review fixed or accepted: [docs/security-review-v0.1.md](docs/security-review-v0.1.md).
 
-[Unreleased]: https://github.com/Warewave-Technology/olympos/compare/v0.11.1...HEAD
+[Unreleased]: https://github.com/Warewave-Technology/olympos/compare/v0.11.2...HEAD
+[0.11.2]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.11.2
 [0.11.1]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.11.1
 [0.11.0]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.11.0
 [0.10.0]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.10.0

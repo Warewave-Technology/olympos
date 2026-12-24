@@ -46,6 +46,7 @@ screenshot, no Azure account needed.
 | [Security review v0.10](security-review-v0.10.md) | The review of Clouds (the Azure allowlist, the identity and its certificate, scope by subscription), how each finding was resolved, and what the lab tests against a real Azure subscription showed |
 | [Security review v0.11](security-review-v0.11.md) | The review of Metrics (the Prometheus tunnel and its allowlist, the guard, Explore, display tokens), the second review of its fixes, how each finding was resolved, and what the lab tests of five release candidates against a real Prometheus showed |
 | [Security review v0.11.1](security-review-v0.11.1.md) | The review of the fixes for restore tests, restore runners and the transfer of native backups, how each finding was resolved, and what the lab tests of two release candidates showed |
+| [Security review v0.11.2](security-review-v0.11.2.md) | The review of native restores that go on after a break and of the databases' size, how each finding was resolved, the check of the fixes, and what the lab tests of two release candidates showed |
 | [SPEC.md](../SPEC.md) | The specification: what Olympos must do, and why |
 | [Changes to the specification](spec-changes.md) | Decisions that changed or extended a requirement |
 | [REST API](openapi.yaml) | OpenAPI description of `/api/v1` |
