@@ -51,15 +51,6 @@
    "dashboard": "k8s-coredns"
   },
   {
-   "name": "k8s-ingress-nginx",
-   "dashboard": "k8s-ingress-nginx",
-   "variables": {
-    "ingress": [
-     "$__all"
-    ]
-   }
-  },
-  {
    "name": "prometheus",
    "dashboard": "prometheus"
   }

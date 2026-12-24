@@ -1,0 +1,6 @@
+# On top of ../kps-96/setup/kube-prometheus-stack-values.yaml: podmonitor.yaml's PodMonitor is for the second
+# Prometheus only, or this one would read Traefik twice.
+prometheus:
+  prometheusSpec:
+    podMonitorSelector:
+      matchExpressions: [{key: read-by, operator: DoesNotExist}]

@@ -1730,25 +1730,25 @@
    ]
   },
   {
-   "id": "k8s-ingress-nginx",
+   "id": "k8s-traefik",
    "version": 1,
-   "title": "Ingress NGINX",
+   "title": "Traefik",
    "group": "kubernetes",
-   "description": "Requests, 4xx and 5xx rate, p95 and p99 latency by ingress",
-   "sources": "ingress-nginx controller metrics, scraped by kube-prometheus-stack",
+   "description": "Requests, 4xx and 5xx rate, p95 and p99 latency by service, open connections, certificates",
+   "sources": "Traefik's own metrics, scraped by kube-prometheus-stack",
    "layout": "grid",
    "requires": [
     {
      "any": [
-      "nginx_ingress_controller_requests"
+      "traefik_service_requests_total"
      ]
     }
    ],
    "variables": [
     {
-     "name": "ingress",
-     "label": "Ingress",
-     "query": "label_values(nginx_ingress_controller_requests, ingress)",
+     "name": "service",
+     "label": "Service",
+     "query": "label_values(traefik_service_requests_total, exported_service)",
      "all": true,
      "multi": true
     }
@@ -1765,8 +1765,8 @@
      "thresholds": null,
      "queries": [
       {
-       "expr": "sum by (exported_namespace, ingress) (rate(nginx_ingress_controller_requests{ingress=~\"$ingress\"}[5m]))",
-       "legend": "{{exported_namespace}}/{{ingress}}"
+       "expr": "sum by (exported_service) (rate(traefik_service_requests_total{exported_service=~\"$service\", exported_service!=\"\"}[5m]) or label_join(rate(traefik_service_requests_total{exported_service=~\"$service\", exported_service=\"\"}[5m]), \"exported_service\", \"\", \"service\"))",
+       "legend": "{{exported_service}}"
       }
      ],
      "sparkline": false,
@@ -1777,9 +1777,9 @@
      "sort": "",
      "limit": 0,
      "expects": [
-      "nginx_ingress_controller_requests"
+      "traefik_service_requests_total"
      ],
-     "hint": "",
+     "hint": "Traefik's Helm chart has Prometheus scrape it only with metrics.prometheus.service.enabled and metrics.prometheus.serviceMonitor.enabled",
      "text": "",
      "links": null
     },
@@ -1787,7 +1787,7 @@
      "id": "errors",
      "type": "timeseries",
      "title": "Error rate",
-     "subtitle": "share of 4xx and 5xx answers",
+     "subtitle": "share of 4xx and 5xx answers of each service",
      "span": 6,
      "rows": 1,
      "unit": "percentunit",
@@ -1799,12 +1799,12 @@
      ],
      "queries": [
       {
-       "expr": "sum by (exported_namespace, ingress) (rate(nginx_ingress_controller_requests{ingress=~\"$ingress\", status=~\"5..\"}[5m])) / sum by (exported_namespace, ingress) (rate(nginx_ingress_controller_requests{ingress=~\"$ingress\"}[5m]))",
-       "legend": "{{exported_namespace}}/{{ingress}} 5xx"
+       "expr": "sum by (exported_service) (rate(traefik_service_requests_total{exported_service=~\"$service\", exported_service!=\"\", code=~\"5..|2|4|12|13|14|15\"}[5m]) or label_join(rate(traefik_service_requests_total{exported_service=~\"$service\", exported_service=\"\", code=~\"5..|2|4|12|13|14|15\"}[5m]), \"exported_service\", \"\", \"service\")) / sum by (exported_service) (rate(traefik_service_requests_total{exported_service=~\"$service\", exported_service!=\"\"}[5m]) or label_join(rate(traefik_service_requests_total{exported_service=~\"$service\", exported_service=\"\"}[5m]), \"exported_service\", \"\", \"service\"))",
+       "legend": "{{exported_service}} 5xx"
       },
       {
-       "expr": "sum by (exported_namespace, ingress) (rate(nginx_ingress_controller_requests{ingress=~\"$ingress\", status=~\"4..\"}[5m])) / sum by (exported_namespace, ingress) (rate(nginx_ingress_controller_requests{ingress=~\"$ingress\"}[5m]))",
-       "legend": "{{exported_namespace}}/{{ingress}} 4xx"
+       "expr": "sum by (exported_service) (rate(traefik_service_requests_total{exported_service=~\"$service\", exported_service!=\"\", code=~\"4..|1|3|5|6|7|8|9|10|11|16\"}[5m]) or label_join(rate(traefik_service_requests_total{exported_service=~\"$service\", exported_service=\"\", code=~\"4..|1|3|5|6|7|8|9|10|11|16\"}[5m]), \"exported_service\", \"\", \"service\")) / sum by (exported_service) (rate(traefik_service_requests_total{exported_service=~\"$service\", exported_service!=\"\"}[5m]) or label_join(rate(traefik_service_requests_total{exported_service=~\"$service\", exported_service=\"\"}[5m]), \"exported_service\", \"\", \"service\"))",
+       "legend": "{{exported_service}} 4xx"
       }
      ],
      "sparkline": false,
@@ -1815,9 +1815,10 @@
      "sort": "",
      "limit": 0,
      "expects": [
-      "nginx_ingress_controller_requests"
+      "traefik_service_requests_total"
      ],
      "hint": "",
+     "none": "No 4xx or 5xx answers in this range",
      "text": "",
      "links": null
     },
@@ -1825,19 +1826,19 @@
      "id": "latency",
      "type": "timeseries",
      "title": "Latency",
-     "subtitle": "",
+     "subtitle": "estimated from Traefik's buckets, without WebSocket and SSE",
      "span": 6,
      "rows": 1,
      "unit": "seconds",
      "thresholds": null,
      "queries": [
       {
-       "expr": "histogram_quantile(0.95, sum by (le, exported_namespace, ingress) (rate(nginx_ingress_controller_request_duration_seconds_bucket{ingress=~\"$ingress\"}[5m])))",
-       "legend": "{{exported_namespace}}/{{ingress}} p95"
+       "expr": "histogram_quantile(0.95, sum by (le, exported_service) (rate(traefik_service_request_duration_seconds_bucket{exported_service=~\"$service\", exported_service!=\"\", protocol!~\"websocket|sse\"}[5m]) or label_join(rate(traefik_service_request_duration_seconds_bucket{exported_service=~\"$service\", exported_service=\"\", protocol!~\"websocket|sse\"}[5m]), \"exported_service\", \"\", \"service\")))",
+       "legend": "{{exported_service}} p95"
       },
       {
-       "expr": "histogram_quantile(0.99, sum by (le, exported_namespace, ingress) (rate(nginx_ingress_controller_request_duration_seconds_bucket{ingress=~\"$ingress\"}[5m])))",
-       "legend": "{{exported_namespace}}/{{ingress}} p99"
+       "expr": "histogram_quantile(0.99, sum by (le, exported_service) (rate(traefik_service_request_duration_seconds_bucket{exported_service=~\"$service\", exported_service!=\"\", protocol!~\"websocket|sse\"}[5m]) or label_join(rate(traefik_service_request_duration_seconds_bucket{exported_service=~\"$service\", exported_service=\"\", protocol!~\"websocket|sse\"}[5m]), \"exported_service\", \"\", \"service\")))",
+       "legend": "{{exported_service}} p99"
       }
      ],
      "sparkline": false,
@@ -1848,7 +1849,7 @@
      "sort": "",
      "limit": 0,
      "expects": [
-      "nginx_ingress_controller_request_duration_seconds_bucket"
+      "traefik_service_request_duration_seconds_bucket"
      ],
      "hint": "",
      "text": "",
@@ -1865,7 +1866,7 @@
      "thresholds": null,
      "queries": [
       {
-       "expr": "sum by (exported_namespace, ingress, status) (rate(nginx_ingress_controller_requests{ingress=~\"$ingress\"}[5m])) \u003e 0",
+       "expr": "sum by (exported_service, code) (rate(traefik_service_requests_total{exported_service=~\"$service\", exported_service!=\"\"}[5m]) or label_join(rate(traefik_service_requests_total{exported_service=~\"$service\", exported_service=\"\"}[5m]), \"exported_service\", \"\", \"service\")) \u003e 0",
        "legend": ""
       }
      ],
@@ -1873,9 +1874,8 @@
      "stack": false,
      "area": false,
      "row_labels": [
-      "exported_namespace",
-      "ingress",
-      "status"
+      "exported_service",
+      "code"
      ],
      "columns": [
       {
@@ -1887,9 +1887,114 @@
      "sort": "desc",
      "limit": 30,
      "expects": [
-      "nginx_ingress_controller_requests"
+      "traefik_service_requests_total"
      ],
      "hint": "",
+     "text": "",
+     "links": null
+    },
+    {
+     "id": "entrypoint-errors",
+     "type": "timeseries",
+     "title": "Errors at the entry points",
+     "subtitle": "also Traefik's own 404 and 503",
+     "span": 4,
+     "rows": 1,
+     "unit": "percentunit",
+     "thresholds": [
+      {
+       "value": 0.05,
+       "state": "warn"
+      }
+     ],
+     "queries": [
+      {
+       "expr": "sum by (entrypoint) (rate(traefik_entrypoint_requests_total{code=~\"5..|2|4|12|13|14|15\"}[5m])) / sum by (entrypoint) (rate(traefik_entrypoint_requests_total[5m]))",
+       "legend": "{{entrypoint}} 5xx"
+      },
+      {
+       "expr": "sum by (entrypoint) (rate(traefik_entrypoint_requests_total{code=~\"4..|1|3|5|6|7|8|9|10|11|16\"}[5m])) / sum by (entrypoint) (rate(traefik_entrypoint_requests_total[5m]))",
+       "legend": "{{entrypoint}} 4xx"
+      }
+     ],
+     "sparkline": false,
+     "stack": false,
+     "area": false,
+     "row_labels": null,
+     "columns": null,
+     "sort": "",
+     "limit": 0,
+     "expects": [
+      "traefik_entrypoint_requests_total"
+     ],
+     "hint": "",
+     "none": "No 4xx or 5xx answers in this range",
+     "text": "",
+     "links": null
+    },
+    {
+     "id": "open-connections",
+     "type": "timeseries",
+     "title": "Open connections",
+     "subtitle": "by entry point",
+     "span": 4,
+     "rows": 1,
+     "unit": "count",
+     "thresholds": null,
+     "queries": [
+      {
+       "expr": "sum by (entrypoint, protocol) (traefik_open_connections)",
+       "legend": "{{entrypoint}} {{protocol}}"
+      }
+     ],
+     "sparkline": false,
+     "stack": false,
+     "area": false,
+     "row_labels": null,
+     "columns": null,
+     "sort": "",
+     "limit": 0,
+     "expects": [
+      "traefik_open_connections"
+     ],
+     "hint": "",
+     "text": "",
+     "links": null
+    },
+    {
+     "id": "certificates",
+     "type": "table",
+     "title": "Certificates",
+     "subtitle": "first to expire first",
+     "span": 4,
+     "rows": 1,
+     "unit": "",
+     "thresholds": null,
+     "queries": [
+      {
+       "expr": "(min by (names) (max by (names, instance) (label_join(traefik_tls_certs_not_after{sans!=\"\"}, \"names\", \"\", \"sans\") or label_join(traefik_tls_certs_not_after{sans=\"\"}, \"names\", \"\", \"cn\"))) - time()) / 86400",
+       "legend": ""
+      }
+     ],
+     "sparkline": false,
+     "stack": false,
+     "area": false,
+     "row_labels": [
+      "names"
+     ],
+     "columns": [
+      {
+       "label": "Days left",
+       "query": 0,
+       "unit": "days"
+      }
+     ],
+     "sort": "asc",
+     "limit": 30,
+     "expects": [
+      "traefik_tls_certs_not_after"
+     ],
+     "hint": "Only certificates Traefik holds itself; one that a load balancer in front of it serves is not here",
      "text": "",
      "links": null
     }
@@ -4487,7 +4592,7 @@
      ],
      "queries": [
       {
-       "expr": "sum(rate(nginx_ingress_controller_requests{status=~\"5..\"}[5m])) / sum(rate(nginx_ingress_controller_requests[5m]))",
+       "expr": "(sum(rate(traefik_entrypoint_requests_total{code=~\"5..|2|4|12|13|14|15\"}[5m])) or on () (0 * sum(rate(traefik_entrypoint_requests_total[5m])))) / sum(rate(traefik_entrypoint_requests_total[5m]))",
        "legend": "{{olympos_cluster}}"
       }
      ],
@@ -4499,7 +4604,7 @@
      "sort": "",
      "limit": 0,
      "expects": [
-      "nginx_ingress_controller_requests"
+      "traefik_entrypoint_requests_total"
      ],
      "hint": "",
      "text": "",
@@ -14952,2166 +15057,6 @@
     ]
    }
   },
-  "k8s-ingress-nginx": {
-   "by-status": {
-    "status": "ok",
-    "from": "2026-12-19T07:31:00Z",
-    "to": "2026-12-19T13:31:00Z",
-    "cached": false,
-    "series": [
-     {
-      "query": 0,
-      "labels": {
-       "exported_namespace": "payments",
-       "ingress": "api",
-       "status": "200"
-      },
-      "legend": "{exported_namespace=\"payments\", ingress=\"api\", status=\"200\"}",
-      "values": [
-       [
-        1797687060,
-        7.674074074074074
-       ]
-      ]
-     },
-     {
-      "query": 0,
-      "labels": {
-       "exported_namespace": "payments",
-       "ingress": "api",
-       "status": "404"
-      },
-      "legend": "{exported_namespace=\"payments\", ingress=\"api\", status=\"404\"}",
-      "values": [
-       [
-        1797687060,
-        1.9185185185185185
-       ]
-      ]
-     },
-     {
-      "query": 0,
-      "labels": {
-       "exported_namespace": "payments",
-       "ingress": "legacy",
-       "status": "503"
-      },
-      "legend": "{exported_namespace=\"payments\", ingress=\"legacy\", status=\"503\"}",
-      "values": [
-       [
-        1797687060,
-        1.9185185185185185
-       ]
-      ]
-     }
-    ],
-    "rows": [
-     {
-      "labels": {
-       "exported_namespace": "payments",
-       "ingress": "api",
-       "status": "200"
-      },
-      "values": [
-       7.674074074074074
-      ]
-     },
-     {
-      "labels": {
-       "exported_namespace": "payments",
-       "ingress": "api",
-       "status": "404"
-      },
-      "values": [
-       1.9185185185185185
-      ]
-     },
-     {
-      "labels": {
-       "exported_namespace": "payments",
-       "ingress": "legacy",
-       "status": "503"
-      },
-      "values": [
-       1.9185185185185185
-      ]
-     }
-    ],
-    "queries": [
-     "sum by (exported_namespace, ingress, status) (rate(nginx_ingress_controller_requests{ingress=~\".*\"}[5m])) \u003e 0"
-    ]
-   },
-   "errors": {
-    "status": "ok",
-    "step_seconds": 20,
-    "from": "2026-12-19T07:31:00Z",
-    "to": "2026-12-19T13:31:00Z",
-    "cached": false,
-    "series": [
-     {
-      "query": 0,
-      "labels": {
-       "exported_namespace": "payments",
-       "ingress": "legacy"
-      },
-      "legend": "payments/legacy 5xx",
-      "values": [
-       [
-        1797685860,
-        1
-       ],
-       [
-        1797685880,
-        1
-       ],
-       [
-        1797685900,
-        1
-       ],
-       [
-        1797685920,
-        1
-       ],
-       [
-        1797685940,
-        1
-       ],
-       [
-        1797685960,
-        1
-       ],
-       [
-        1797685980,
-        1
-       ],
-       [
-        1797686000,
-        1
-       ],
-       [
-        1797686020,
-        1
-       ],
-       [
-        1797686040,
-        1
-       ],
-       [
-        1797686060,
-        1
-       ],
-       [
-        1797686080,
-        1
-       ],
-       [
-        1797686100,
-        1
-       ],
-       [
-        1797686120,
-        1
-       ],
-       [
-        1797686140,
-        1
-       ],
-       [
-        1797686160,
-        1
-       ],
-       [
-        1797686180,
-        1
-       ],
-       [
-        1797686200,
-        1
-       ],
-       [
-        1797686220,
-        1
-       ],
-       [
-        1797686240,
-        1
-       ],
-       [
-        1797686260,
-        1
-       ],
-       [
-        1797686280,
-        1
-       ],
-       [
-        1797686300,
-        1
-       ],
-       [
-        1797686320,
-        1
-       ],
-       [
-        1797686340,
-        1
-       ],
-       [
-        1797686360,
-        1
-       ],
-       [
-        1797686380,
-        1
-       ],
-       [
-        1797686400,
-        1
-       ],
-       [
-        1797686420,
-        1
-       ],
-       [
-        1797686440,
-        1
-       ],
-       [
-        1797686460,
-        1
-       ],
-       [
-        1797686480,
-        1
-       ],
-       [
-        1797686500,
-        1
-       ],
-       [
-        1797686520,
-        1
-       ],
-       [
-        1797686540,
-        1
-       ],
-       [
-        1797686560,
-        1
-       ],
-       [
-        1797686580,
-        1
-       ],
-       [
-        1797686600,
-        1
-       ],
-       [
-        1797686620,
-        1
-       ],
-       [
-        1797686640,
-        1
-       ],
-       [
-        1797686660,
-        1
-       ],
-       [
-        1797686680,
-        1
-       ],
-       [
-        1797686700,
-        1
-       ],
-       [
-        1797686720,
-        1
-       ],
-       [
-        1797686740,
-        1
-       ],
-       [
-        1797686760,
-        1
-       ],
-       [
-        1797686780,
-        1
-       ],
-       [
-        1797686800,
-        1
-       ],
-       [
-        1797686820,
-        1
-       ],
-       [
-        1797686840,
-        1
-       ],
-       [
-        1797686860,
-        1
-       ],
-       [
-        1797686880,
-        1
-       ],
-       [
-        1797686900,
-        1
-       ],
-       [
-        1797686920,
-        1
-       ],
-       [
-        1797686940,
-        1
-       ],
-       [
-        1797686960,
-        1
-       ],
-       [
-        1797686980,
-        1
-       ],
-       [
-        1797687000,
-        1
-       ],
-       [
-        1797687020,
-        1
-       ],
-       [
-        1797687040,
-        1
-       ],
-       [
-        1797687060,
-        1
-       ]
-      ]
-     },
-     {
-      "query": 1,
-      "labels": {
-       "exported_namespace": "payments",
-       "ingress": "api"
-      },
-      "legend": "payments/api 4xx",
-      "values": [
-       [
-        1797685860,
-        0.19999999999999998
-       ],
-       [
-        1797685880,
-        0.2
-       ],
-       [
-        1797685900,
-        0.2
-       ],
-       [
-        1797685920,
-        0.19999999999999998
-       ],
-       [
-        1797685940,
-        0.2
-       ],
-       [
-        1797685960,
-        0.19999999999999998
-       ],
-       [
-        1797685980,
-        0.2
-       ],
-       [
-        1797686000,
-        0.2
-       ],
-       [
-        1797686020,
-        0.19999999999999998
-       ],
-       [
-        1797686040,
-        0.2
-       ],
-       [
-        1797686060,
-        0.19999999999999998
-       ],
-       [
-        1797686080,
-        0.2
-       ],
-       [
-        1797686100,
-        0.2
-       ],
-       [
-        1797686120,
-        0.2
-       ],
-       [
-        1797686140,
-        0.2
-       ],
-       [
-        1797686160,
-        0.19999999999999998
-       ],
-       [
-        1797686180,
-        0.2
-       ],
-       [
-        1797686200,
-        0.2
-       ],
-       [
-        1797686220,
-        0.2
-       ],
-       [
-        1797686240,
-        0.2
-       ],
-       [
-        1797686260,
-        0.2
-       ],
-       [
-        1797686280,
-        0.2
-       ],
-       [
-        1797686300,
-        0.2
-       ],
-       [
-        1797686320,
-        0.2
-       ],
-       [
-        1797686340,
-        0.19992266047950502
-       ],
-       [
-        1797686360,
-        0.2
-       ],
-       [
-        1797686380,
-        0.2
-       ],
-       [
-        1797686400,
-        0.19999999999999998
-       ],
-       [
-        1797686420,
-        0.2
-       ],
-       [
-        1797686440,
-        0.2
-       ],
-       [
-        1797686460,
-        0.2
-       ],
-       [
-        1797686480,
-        0.2
-       ],
-       [
-        1797686500,
-        0.2
-       ],
-       [
-        1797686520,
-        0.2
-       ],
-       [
-        1797686540,
-        0.2
-       ],
-       [
-        1797686560,
-        0.2
-       ],
-       [
-        1797686580,
-        0.2
-       ],
-       [
-        1797686600,
-        0.20007695267410544
-       ],
-       [
-        1797686620,
-        0.20007695267410544
-       ],
-       [
-        1797686640,
-        0.2
-       ],
-       [
-        1797686660,
-        0.19999999999999998
-       ],
-       [
-        1797686680,
-        0.19999999999999998
-       ],
-       [
-        1797686700,
-        0.2
-       ],
-       [
-        1797686720,
-        0.2
-       ],
-       [
-        1797686740,
-        0.2
-       ],
-       [
-        1797686760,
-        0.2
-       ],
-       [
-        1797686780,
-        0.2
-       ],
-       [
-        1797686800,
-        0.2
-       ],
-       [
-        1797686820,
-        0.2002323780015492
-       ],
-       [
-        1797686840,
-        0.2
-       ],
-       [
-        1797686860,
-        0.2
-       ],
-       [
-        1797686880,
-        0.19999999999999998
-       ],
-       [
-        1797686900,
-        0.2
-       ],
-       [
-        1797686920,
-        0.2
-       ],
-       [
-        1797686940,
-        0.19999999999999998
-       ],
-       [
-        1797686960,
-        0.2
-       ],
-       [
-        1797686980,
-        0.2
-       ],
-       [
-        1797687000,
-        0.2
-       ],
-       [
-        1797687020,
-        0.2
-       ],
-       [
-        1797687040,
-        0.2
-       ],
-       [
-        1797687060,
-        0.2
-       ]
-      ]
-     }
-    ],
-    "queries": [
-     "sum by (exported_namespace, ingress) (rate(nginx_ingress_controller_requests{ingress=~\".*\", status=~\"5..\"}[5m])) / sum by (exported_namespace, ingress) (rate(nginx_ingress_controller_requests{ingress=~\".*\"}[5m]))",
-     "sum by (exported_namespace, ingress) (rate(nginx_ingress_controller_requests{ingress=~\".*\", status=~\"4..\"}[5m])) / sum by (exported_namespace, ingress) (rate(nginx_ingress_controller_requests{ingress=~\".*\"}[5m]))"
-    ]
-   },
-   "latency": {
-    "status": "ok",
-    "step_seconds": 20,
-    "from": "2026-12-19T07:31:00Z",
-    "to": "2026-12-19T13:31:00Z",
-    "cached": false,
-    "series": [
-     {
-      "query": 0,
-      "labels": {
-       "exported_namespace": "payments",
-       "ingress": "api"
-      },
-      "legend": "payments/api p95",
-      "values": [
-       [
-        1797685860,
-        0.00475
-       ],
-       [
-        1797685880,
-        0.00475
-       ],
-       [
-        1797685900,
-        0.00475
-       ],
-       [
-        1797685920,
-        0.00475
-       ],
-       [
-        1797685940,
-        0.00475
-       ],
-       [
-        1797685960,
-        0.00475
-       ],
-       [
-        1797685980,
-        0.00475
-       ],
-       [
-        1797686000,
-        0.004750000000000001
-       ],
-       [
-        1797686020,
-        0.00475
-       ],
-       [
-        1797686040,
-        0.00475
-       ],
-       [
-        1797686060,
-        0.00475
-       ],
-       [
-        1797686080,
-        0.004749999999999999
-       ],
-       [
-        1797686100,
-        0.004749999999999999
-       ],
-       [
-        1797686120,
-        0.00475
-       ],
-       [
-        1797686140,
-        0.00475
-       ],
-       [
-        1797686160,
-        0.00475
-       ],
-       [
-        1797686180,
-        0.00475
-       ],
-       [
-        1797686200,
-        0.00475
-       ],
-       [
-        1797686220,
-        0.00475
-       ],
-       [
-        1797686240,
-        0.00475
-       ],
-       [
-        1797686260,
-        0.00475
-       ],
-       [
-        1797686280,
-        0.00475
-       ],
-       [
-        1797686300,
-        0.00475
-       ],
-       [
-        1797686320,
-        0.00475
-       ],
-       [
-        1797686340,
-        0.004750000000000001
-       ],
-       [
-        1797686360,
-        0.00475
-       ],
-       [
-        1797686380,
-        0.00475
-       ],
-       [
-        1797686400,
-        0.00475
-       ],
-       [
-        1797686420,
-        0.004750000000000001
-       ],
-       [
-        1797686440,
-        0.004750000000000001
-       ],
-       [
-        1797686460,
-        0.00475
-       ],
-       [
-        1797686480,
-        0.00475
-       ],
-       [
-        1797686500,
-        0.00475
-       ],
-       [
-        1797686520,
-        0.004749999999999999
-       ],
-       [
-        1797686540,
-        0.004749999999999999
-       ],
-       [
-        1797686560,
-        0.004749999999999999
-       ],
-       [
-        1797686580,
-        0.00475
-       ],
-       [
-        1797686600,
-        0.00475
-       ],
-       [
-        1797686620,
-        0.00475
-       ],
-       [
-        1797686640,
-        0.00475
-       ],
-       [
-        1797686660,
-        0.00475
-       ],
-       [
-        1797686680,
-        0.00475
-       ],
-       [
-        1797686700,
-        0.004750000000000001
-       ],
-       [
-        1797686720,
-        0.00475
-       ],
-       [
-        1797686740,
-        0.00475
-       ],
-       [
-        1797686760,
-        0.00475
-       ],
-       [
-        1797686780,
-        0.004750000000000001
-       ],
-       [
-        1797686800,
-        0.004750000000000001
-       ],
-       [
-        1797686820,
-        0.004750000000000001
-       ],
-       [
-        1797686840,
-        0.00475
-       ],
-       [
-        1797686860,
-        0.00475
-       ],
-       [
-        1797686880,
-        0.00475
-       ],
-       [
-        1797686900,
-        0.00475
-       ],
-       [
-        1797686920,
-        0.00475
-       ],
-       [
-        1797686940,
-        0.00475
-       ],
-       [
-        1797686960,
-        0.004750000000000001
-       ],
-       [
-        1797686980,
-        0.004750000000000001
-       ],
-       [
-        1797687000,
-        0.004750000000000001
-       ],
-       [
-        1797687020,
-        0.00475
-       ],
-       [
-        1797687040,
-        0.00475
-       ],
-       [
-        1797687060,
-        0.004750000000000001
-       ]
-      ]
-     },
-     {
-      "query": 0,
-      "labels": {
-       "exported_namespace": "payments",
-       "ingress": "legacy"
-      },
-      "legend": "payments/legacy p95",
-      "values": [
-       [
-        1797685860,
-        0.004749999999999999
-       ],
-       [
-        1797685880,
-        0.00475
-       ],
-       [
-        1797685900,
-        0.00475
-       ],
-       [
-        1797685920,
-        0.00475
-       ],
-       [
-        1797685940,
-        0.004750000000000001
-       ],
-       [
-        1797685960,
-        0.00475
-       ],
-       [
-        1797685980,
-        0.00475
-       ],
-       [
-        1797686000,
-        0.00475
-       ],
-       [
-        1797686020,
-        0.00475
-       ],
-       [
-        1797686040,
-        0.00475
-       ],
-       [
-        1797686060,
-        0.00475
-       ],
-       [
-        1797686080,
-        0.00475
-       ],
-       [
-        1797686100,
-        0.00475
-       ],
-       [
-        1797686120,
-        0.00475
-       ],
-       [
-        1797686140,
-        0.00475
-       ],
-       [
-        1797686160,
-        0.00475
-       ],
-       [
-        1797686180,
-        0.00475
-       ],
-       [
-        1797686200,
-        0.00475
-       ],
-       [
-        1797686220,
-        0.00475
-       ],
-       [
-        1797686240,
-        0.00475
-       ],
-       [
-        1797686260,
-        0.00475
-       ],
-       [
-        1797686280,
-        0.00475
-       ],
-       [
-        1797686300,
-        0.00475
-       ],
-       [
-        1797686320,
-        0.00475
-       ],
-       [
-        1797686340,
-        0.00475
-       ],
-       [
-        1797686360,
-        0.00475
-       ],
-       [
-        1797686380,
-        0.00475
-       ],
-       [
-        1797686400,
-        0.00475
-       ],
-       [
-        1797686420,
-        0.00475
-       ],
-       [
-        1797686440,
-        0.00475
-       ],
-       [
-        1797686460,
-        0.00475
-       ],
-       [
-        1797686480,
-        0.00475
-       ],
-       [
-        1797686500,
-        0.00475
-       ],
-       [
-        1797686520,
-        0.00475
-       ],
-       [
-        1797686540,
-        0.00475
-       ],
-       [
-        1797686560,
-        0.00475
-       ],
-       [
-        1797686580,
-        0.00475
-       ],
-       [
-        1797686600,
-        0.00475
-       ],
-       [
-        1797686620,
-        0.00475
-       ],
-       [
-        1797686640,
-        0.00475
-       ],
-       [
-        1797686660,
-        0.00475
-       ],
-       [
-        1797686680,
-        0.00475
-       ],
-       [
-        1797686700,
-        0.00475
-       ],
-       [
-        1797686720,
-        0.00475
-       ],
-       [
-        1797686740,
-        0.00475
-       ],
-       [
-        1797686760,
-        0.00475
-       ],
-       [
-        1797686780,
-        0.00475
-       ],
-       [
-        1797686800,
-        0.00475
-       ],
-       [
-        1797686820,
-        0.00475
-       ],
-       [
-        1797686840,
-        0.00475
-       ],
-       [
-        1797686860,
-        0.00475
-       ],
-       [
-        1797686880,
-        0.00475
-       ],
-       [
-        1797686900,
-        0.00475
-       ],
-       [
-        1797686920,
-        0.00475
-       ],
-       [
-        1797686940,
-        0.00475
-       ],
-       [
-        1797686960,
-        0.00475
-       ],
-       [
-        1797686980,
-        0.00475
-       ],
-       [
-        1797687000,
-        0.00475
-       ],
-       [
-        1797687020,
-        0.00475
-       ],
-       [
-        1797687040,
-        0.00475
-       ],
-       [
-        1797687060,
-        0.00475
-       ]
-      ]
-     },
-     {
-      "query": 1,
-      "labels": {
-       "exported_namespace": "payments",
-       "ingress": "api"
-      },
-      "legend": "payments/api p99",
-      "values": [
-       [
-        1797685860,
-        0.00495
-       ],
-       [
-        1797685880,
-        0.00495
-       ],
-       [
-        1797685900,
-        0.00495
-       ],
-       [
-        1797685920,
-        0.00495
-       ],
-       [
-        1797685940,
-        0.00495
-       ],
-       [
-        1797685960,
-        0.0049499999999999995
-       ],
-       [
-        1797685980,
-        0.00495
-       ],
-       [
-        1797686000,
-        0.00495
-       ],
-       [
-        1797686020,
-        0.00495
-       ],
-       [
-        1797686040,
-        0.00495
-       ],
-       [
-        1797686060,
-        0.00495
-       ],
-       [
-        1797686080,
-        0.00495
-       ],
-       [
-        1797686100,
-        0.00495
-       ],
-       [
-        1797686120,
-        0.0049499999999999995
-       ],
-       [
-        1797686140,
-        0.0049499999999999995
-       ],
-       [
-        1797686160,
-        0.0049499999999999995
-       ],
-       [
-        1797686180,
-        0.00495
-       ],
-       [
-        1797686200,
-        0.00495
-       ],
-       [
-        1797686220,
-        0.00495
-       ],
-       [
-        1797686240,
-        0.00495
-       ],
-       [
-        1797686260,
-        0.00495
-       ],
-       [
-        1797686280,
-        0.00495
-       ],
-       [
-        1797686300,
-        0.00495
-       ],
-       [
-        1797686320,
-        0.00495
-       ],
-       [
-        1797686340,
-        0.00495
-       ],
-       [
-        1797686360,
-        0.00495
-       ],
-       [
-        1797686380,
-        0.00495
-       ],
-       [
-        1797686400,
-        0.00495
-       ],
-       [
-        1797686420,
-        0.00495
-       ],
-       [
-        1797686440,
-        0.00495
-       ],
-       [
-        1797686460,
-        0.00495
-       ],
-       [
-        1797686480,
-        0.0049499999999999995
-       ],
-       [
-        1797686500,
-        0.0049499999999999995
-       ],
-       [
-        1797686520,
-        0.00495
-       ],
-       [
-        1797686540,
-        0.00495
-       ],
-       [
-        1797686560,
-        0.00495
-       ],
-       [
-        1797686580,
-        0.00495
-       ],
-       [
-        1797686600,
-        0.00495
-       ],
-       [
-        1797686620,
-        0.00495
-       ],
-       [
-        1797686640,
-        0.0049499999999999995
-       ],
-       [
-        1797686660,
-        0.0049499999999999995
-       ],
-       [
-        1797686680,
-        0.0049499999999999995
-       ],
-       [
-        1797686700,
-        0.00495
-       ],
-       [
-        1797686720,
-        0.0049499999999999995
-       ],
-       [
-        1797686740,
-        0.0049499999999999995
-       ],
-       [
-        1797686760,
-        0.00495
-       ],
-       [
-        1797686780,
-        0.00495
-       ],
-       [
-        1797686800,
-        0.00495
-       ],
-       [
-        1797686820,
-        0.0049499999999999995
-       ],
-       [
-        1797686840,
-        0.00495
-       ],
-       [
-        1797686860,
-        0.00495
-       ],
-       [
-        1797686880,
-        0.00495
-       ],
-       [
-        1797686900,
-        0.00495
-       ],
-       [
-        1797686920,
-        0.00495
-       ],
-       [
-        1797686940,
-        0.00495
-       ],
-       [
-        1797686960,
-        0.00495
-       ],
-       [
-        1797686980,
-        0.00495
-       ],
-       [
-        1797687000,
-        0.00495
-       ],
-       [
-        1797687020,
-        0.00495
-       ],
-       [
-        1797687040,
-        0.00495
-       ],
-       [
-        1797687060,
-        0.00495
-       ]
-      ]
-     },
-     {
-      "query": 1,
-      "labels": {
-       "exported_namespace": "payments",
-       "ingress": "legacy"
-      },
-      "legend": "payments/legacy p99",
-      "values": [
-       [
-        1797685860,
-        0.00495
-       ],
-       [
-        1797685880,
-        0.00495
-       ],
-       [
-        1797685900,
-        0.00495
-       ],
-       [
-        1797685920,
-        0.00495
-       ],
-       [
-        1797685940,
-        0.00495
-       ],
-       [
-        1797685960,
-        0.00495
-       ],
-       [
-        1797685980,
-        0.0049499999999999995
-       ],
-       [
-        1797686000,
-        0.00495
-       ],
-       [
-        1797686020,
-        0.00495
-       ],
-       [
-        1797686040,
-        0.00495
-       ],
-       [
-        1797686060,
-        0.00495
-       ],
-       [
-        1797686080,
-        0.00495
-       ],
-       [
-        1797686100,
-        0.00495
-       ],
-       [
-        1797686120,
-        0.00495
-       ],
-       [
-        1797686140,
-        0.00495
-       ],
-       [
-        1797686160,
-        0.00495
-       ],
-       [
-        1797686180,
-        0.00495
-       ],
-       [
-        1797686200,
-        0.00495
-       ],
-       [
-        1797686220,
-        0.00495
-       ],
-       [
-        1797686240,
-        0.00495
-       ],
-       [
-        1797686260,
-        0.00495
-       ],
-       [
-        1797686280,
-        0.00495
-       ],
-       [
-        1797686300,
-        0.00495
-       ],
-       [
-        1797686320,
-        0.00495
-       ],
-       [
-        1797686340,
-        0.00495
-       ],
-       [
-        1797686360,
-        0.00495
-       ],
-       [
-        1797686380,
-        0.00495
-       ],
-       [
-        1797686400,
-        0.00495
-       ],
-       [
-        1797686420,
-        0.00495
-       ],
-       [
-        1797686440,
-        0.00495
-       ],
-       [
-        1797686460,
-        0.00495
-       ],
-       [
-        1797686480,
-        0.00495
-       ],
-       [
-        1797686500,
-        0.00495
-       ],
-       [
-        1797686520,
-        0.00495
-       ],
-       [
-        1797686540,
-        0.00495
-       ],
-       [
-        1797686560,
-        0.00495
-       ],
-       [
-        1797686580,
-        0.00495
-       ],
-       [
-        1797686600,
-        0.00495
-       ],
-       [
-        1797686620,
-        0.00495
-       ],
-       [
-        1797686640,
-        0.00495
-       ],
-       [
-        1797686660,
-        0.00495
-       ],
-       [
-        1797686680,
-        0.00495
-       ],
-       [
-        1797686700,
-        0.00495
-       ],
-       [
-        1797686720,
-        0.00495
-       ],
-       [
-        1797686740,
-        0.00495
-       ],
-       [
-        1797686760,
-        0.00495
-       ],
-       [
-        1797686780,
-        0.00495
-       ],
-       [
-        1797686800,
-        0.00495
-       ],
-       [
-        1797686820,
-        0.00495
-       ],
-       [
-        1797686840,
-        0.00495
-       ],
-       [
-        1797686860,
-        0.00495
-       ],
-       [
-        1797686880,
-        0.00495
-       ],
-       [
-        1797686900,
-        0.00495
-       ],
-       [
-        1797686920,
-        0.00495
-       ],
-       [
-        1797686940,
-        0.00495
-       ],
-       [
-        1797686960,
-        0.00495
-       ],
-       [
-        1797686980,
-        0.00495
-       ],
-       [
-        1797687000,
-        0.00495
-       ],
-       [
-        1797687020,
-        0.00495
-       ],
-       [
-        1797687040,
-        0.00495
-       ],
-       [
-        1797687060,
-        0.00495
-       ]
-      ]
-     }
-    ],
-    "queries": [
-     "histogram_quantile(0.95, sum by (le, exported_namespace, ingress) (rate(nginx_ingress_controller_request_duration_seconds_bucket{ingress=~\".*\"}[5m])))",
-     "histogram_quantile(0.99, sum by (le, exported_namespace, ingress) (rate(nginx_ingress_controller_request_duration_seconds_bucket{ingress=~\".*\"}[5m])))"
-    ]
-   },
-   "requests": {
-    "status": "ok",
-    "step_seconds": 20,
-    "from": "2026-12-19T07:31:00Z",
-    "to": "2026-12-19T13:31:00Z",
-    "cached": false,
-    "series": [
-     {
-      "query": 0,
-      "labels": {
-       "exported_namespace": "payments",
-       "ingress": "api"
-      },
-      "legend": "payments/api",
-      "values": [
-       [
-        1797685860,
-        1.7368055555555557
-       ],
-       [
-        1797685880,
-        2.362950957190316
-       ],
-       [
-        1797685900,
-        3.0018185504927613
-       ],
-       [
-        1797685920,
-        3.6505787037037036
-       ],
-       [
-        1797685940,
-        4.2971354166666655
-       ],
-       [
-        1797685960,
-        4.938802083333334
-       ],
-       [
-        1797685980,
-        5.566666666666667
-       ],
-       [
-        1797686000,
-        6.213541666666666
-       ],
-       [
-        1797686020,
-        6.854282407407409
-       ],
-       [
-        1797686040,
-        7.500992063492063
-       ],
-       [
-        1797686060,
-        8.130012597117247
-       ],
-       [
-        1797686080,
-        8.770285039291338
-       ],
-       [
-        1797686100,
-        9.417143698403352
-       ],
-       [
-        1797686120,
-        9.61111111111111
-       ],
-       [
-        1797686140,
-        9.61111111111111
-       ],
-       [
-        1797686160,
-        9.611182305054113
-       ],
-       [
-        1797686180,
-        9.611004322174198
-       ],
-       [
-        1797686200,
-        9.611004322174198
-       ],
-       [
-        1797686220,
-        9.574074074074074
-       ],
-       [
-        1797686240,
-        9.574074074074074
-       ],
-       [
-        1797686260,
-        9.574074074074074
-       ],
-       [
-        1797686280,
-        9.574074074074074
-       ],
-       [
-        1797686300,
-        9.574074074074074
-       ],
-       [
-        1797686320,
-        9.574074074074074
-       ],
-       [
-        1797686340,
-        9.577742304658132
-       ],
-       [
-        1797686360,
-        9.574180453856894
-       ],
-       [
-        1797686380,
-        9.574180453856894
-       ],
-       [
-        1797686400,
-        9.574003155532182
-       ],
-       [
-        1797686420,
-        9.592592592592592
-       ],
-       [
-        1797686440,
-        9.592592592592592
-       ],
-       [
-        1797686460,
-        9.574180453856894
-       ],
-       [
-        1797686480,
-        9.61111111111111
-       ],
-       [
-        1797686500,
-        9.61111111111111
-       ],
-       [
-        1797686520,
-        9.62962962962963
-       ],
-       [
-        1797686540,
-        9.62962962962963
-       ],
-       [
-        1797686560,
-        9.62962962962963
-       ],
-       [
-        1797686580,
-        9.611004322174198
-       ],
-       [
-        1797686600,
-        9.626032881846834
-       ],
-       [
-        1797686620,
-        9.626032881846834
-       ],
-       [
-        1797686640,
-        9.61111111111111
-       ],
-       [
-        1797686660,
-        9.611182305054113
-       ],
-       [
-        1797686680,
-        9.611182305054113
-       ],
-       [
-        1797686700,
-        9.592592592592592
-       ],
-       [
-        1797686720,
-        9.61111111111111
-       ],
-       [
-        1797686740,
-        9.61111111111111
-       ],
-       [
-        1797686760,
-        9.611004322174198
-       ],
-       [
-        1797686780,
-        9.592592592592592
-       ],
-       [
-        1797686800,
-        9.592592592592592
-       ],
-       [
-        1797686820,
-        9.562892126724988
-       ],
-       [
-        1797686840,
-        9.574109533739012
-       ],
-       [
-        1797686860,
-        9.574109533739012
-       ],
-       [
-        1797686880,
-        9.574003155532182
-       ],
-       [
-        1797686900,
-        9.574074074074074
-       ],
-       [
-        1797686920,
-        9.574074074074074
-       ],
-       [
-        1797686940,
-        9.574003155532182
-       ],
-       [
-        1797686960,
-        9.592592592592592
-       ],
-       [
-        1797686980,
-        9.592592592592592
-       ],
-       [
-        1797687000,
-        9.592592592592592
-       ],
-       [
-        1797687020,
-        9.574074074074074
-       ],
-       [
-        1797687040,
-        9.574074074074074
-       ],
-       [
-        1797687060,
-        9.592592592592592
-       ]
-      ]
-     },
-     {
-      "query": 0,
-      "labels": {
-       "exported_namespace": "payments",
-       "ingress": "legacy"
-      },
-      "legend": "payments/legacy",
-      "values": [
-       [
-        1797685860,
-        0.3473611111111111
-       ],
-       [
-        1797685880,
-        0.47259019143806325
-       ],
-       [
-        1797685900,
-        0.6003637100985523
-       ],
-       [
-        1797685920,
-        0.7301157407407407
-       ],
-       [
-        1797685940,
-        0.8594270833333332
-       ],
-       [
-        1797685960,
-        0.9877604166666667
-       ],
-       [
-        1797685980,
-        1.1133333333333335
-       ],
-       [
-        1797686000,
-        1.2427083333333333
-       ],
-       [
-        1797686020,
-        1.3708564814814816
-       ],
-       [
-        1797686040,
-        1.5001984126984127
-       ],
-       [
-        1797686060,
-        1.6260025194234493
-       ],
-       [
-        1797686080,
-        1.7540570078582676
-       ],
-       [
-        1797686100,
-        1.8834287396806706
-       ],
-       [
-        1797686120,
-        1.9222222222222223
-       ],
-       [
-        1797686140,
-        1.9222222222222223
-       ],
-       [
-        1797686160,
-        1.9222364610108225
-       ],
-       [
-        1797686180,
-        1.9222008644348396
-       ],
-       [
-        1797686200,
-        1.9222008644348396
-       ],
-       [
-        1797686220,
-        1.914814814814815
-       ],
-       [
-        1797686240,
-        1.914814814814815
-       ],
-       [
-        1797686260,
-        1.914814814814815
-       ],
-       [
-        1797686280,
-        1.914814814814815
-       ],
-       [
-        1797686300,
-        1.914814814814815
-       ],
-       [
-        1797686320,
-        1.914814814814815
-       ],
-       [
-        1797686340,
-        1.9148077229343596
-       ],
-       [
-        1797686360,
-        1.9148360907713788
-       ],
-       [
-        1797686380,
-        1.9148360907713788
-       ],
-       [
-        1797686400,
-        1.9148006311064363
-       ],
-       [
-        1797686420,
-        1.9185185185185185
-       ],
-       [
-        1797686440,
-        1.9185185185185185
-       ],
-       [
-        1797686460,
-        1.9148360907713788
-       ],
-       [
-        1797686480,
-        1.9222222222222223
-       ],
-       [
-        1797686500,
-        1.9222222222222223
-       ],
-       [
-        1797686520,
-        1.925925925925926
-       ],
-       [
-        1797686540,
-        1.9222222222222223
-       ],
-       [
-        1797686560,
-        1.9222222222222223
-       ],
-       [
-        1797686580,
-        1.9222008644348396
-       ],
-       [
-        1797686600,
-        1.9259473253406518
-       ],
-       [
-        1797686620,
-        1.9259473253406518
-       ],
-       [
-        1797686640,
-        1.9222222222222223
-       ],
-       [
-        1797686660,
-        1.9222364610108225
-       ],
-       [
-        1797686680,
-        1.9222364610108225
-       ],
-       [
-        1797686700,
-        1.9185185185185185
-       ],
-       [
-        1797686720,
-        1.9222222222222223
-       ],
-       [
-        1797686740,
-        1.9222222222222223
-       ],
-       [
-        1797686760,
-        1.9222008644348396
-       ],
-       [
-        1797686780,
-        1.9185185185185185
-       ],
-       [
-        1797686800,
-        1.9185185185185185
-       ],
-       [
-        1797686820,
-        1.9148006311064363
-       ],
-       [
-        1797686840,
-        1.9148219067478025
-       ],
-       [
-        1797686860,
-        1.9148219067478025
-       ],
-       [
-        1797686880,
-        1.9148006311064363
-       ],
-       [
-        1797686900,
-        1.914814814814815
-       ],
-       [
-        1797686920,
-        1.914814814814815
-       ],
-       [
-        1797686940,
-        1.9148006311064363
-       ],
-       [
-        1797686960,
-        1.9185185185185185
-       ],
-       [
-        1797686980,
-        1.9185185185185185
-       ],
-       [
-        1797687000,
-        1.9185185185185185
-       ],
-       [
-        1797687020,
-        1.914814814814815
-       ],
-       [
-        1797687040,
-        1.914814814814815
-       ],
-       [
-        1797687060,
-        1.9185185185185185
-       ]
-      ]
-     }
-    ],
-    "queries": [
-     "sum by (exported_namespace, ingress) (rate(nginx_ingress_controller_requests{ingress=~\".*\"}[5m]))"
-    ]
-   }
-  },
   "k8s-nodes": {
    "conditions": {
     "status": "ok",
@@ -20536,6 +18481,5640 @@
     "hint": "only containers with a CPU limit are throttled",
     "queries": [
      "sum by (container) (rate(container_cpu_cfs_throttled_periods_total{namespace=\"payments\", pod=\"refund-worker-768ff44d55-r5hhv\", container!=\"\"}[5m])) / sum by (container) (rate(container_cpu_cfs_periods_total{namespace=\"payments\", pod=\"refund-worker-768ff44d55-r5hhv\", container!=\"\"}[5m]))"
+    ]
+   }
+  },
+  "k8s-traefik": {
+   "by-status": {
+    "status": "ok",
+    "from": "2026-12-24T06:29:00Z",
+    "to": "2026-12-24T12:29:00Z",
+    "cached": false,
+    "series": [
+     {
+      "query": 0,
+      "labels": {
+       "code": "200",
+       "exported_service": "payments-api-80@kubernetes"
+      },
+      "legend": "{code=\"200\", exported_service=\"payments-api-80@kubernetes\"}",
+      "values": [
+       [
+        1798115340,
+        4.277777777777778
+       ]
+      ]
+     },
+     {
+      "query": 0,
+      "labels": {
+       "code": "200",
+       "exported_service": "search-query-80@kubernetes"
+      },
+      "legend": "{code=\"200\", exported_service=\"search-query-80@kubernetes\"}",
+      "values": [
+       [
+        1798115340,
+        3.425925925925926
+       ]
+      ]
+     },
+     {
+      "query": 0,
+      "labels": {
+       "code": "404",
+       "exported_service": "payments-api-80@kubernetes"
+      },
+      "legend": "{code=\"404\", exported_service=\"payments-api-80@kubernetes\"}",
+      "values": [
+       [
+        1798115340,
+        0.8555555555555556
+       ]
+      ]
+     },
+     {
+      "query": 0,
+      "labels": {
+       "code": "500",
+       "exported_service": "search-query-80@kubernetes"
+      },
+      "legend": "{code=\"500\", exported_service=\"search-query-80@kubernetes\"}",
+      "values": [
+       [
+        1798115340,
+        0.8592592592592593
+       ]
+      ]
+     },
+     {
+      "query": 0,
+      "labels": {
+       "code": "2",
+       "exported_service": "payments-api-80@kubernetes"
+      },
+      "legend": "{code=\"2\", exported_service=\"payments-api-80@kubernetes\"}",
+      "values": [
+       [
+        1798115340,
+        0.8592592592592593
+       ]
+      ]
+     }
+    ],
+    "rows": [
+     {
+      "labels": {
+       "code": "200",
+       "exported_service": "payments-api-80@kubernetes"
+      },
+      "values": [
+       4.277777777777778
+      ]
+     },
+     {
+      "labels": {
+       "code": "200",
+       "exported_service": "search-query-80@kubernetes"
+      },
+      "values": [
+       3.425925925925926
+      ]
+     },
+     {
+      "labels": {
+       "code": "2",
+       "exported_service": "payments-api-80@kubernetes"
+      },
+      "values": [
+       0.8592592592592593
+      ]
+     },
+     {
+      "labels": {
+       "code": "500",
+       "exported_service": "search-query-80@kubernetes"
+      },
+      "values": [
+       0.8592592592592593
+      ]
+     },
+     {
+      "labels": {
+       "code": "404",
+       "exported_service": "payments-api-80@kubernetes"
+      },
+      "values": [
+       0.8555555555555556
+      ]
+     }
+    ],
+    "queries": [
+     "sum by (exported_service, code) (rate(traefik_service_requests_total{exported_service=~\".*\", exported_service!=\"\"}[5m]) or label_join(rate(traefik_service_requests_total{exported_service=~\".*\", exported_service=\"\"}[5m]), \"exported_service\", \"\", \"service\")) \u003e 0"
+    ]
+   },
+   "certificates": {
+    "status": "ok",
+    "from": "2026-12-24T06:29:00Z",
+    "to": "2026-12-24T12:29:00Z",
+    "cached": false,
+    "series": [
+     {
+      "query": 0,
+      "labels": {
+       "names": "api.payments.test"
+      },
+      "legend": "{names=\"api.payments.test\"}",
+      "values": [
+       [
+        1798115340,
+        89.98504629629629
+       ]
+      ]
+     }
+    ],
+    "rows": [
+     {
+      "labels": {
+       "names": "api.payments.test"
+      },
+      "values": [
+       89.98504629629629
+      ]
+     }
+    ],
+    "queries": [
+     "(min by (names) (max by (names, instance) (label_join(traefik_tls_certs_not_after{sans!=\"\"}, \"names\", \"\", \"sans\") or label_join(traefik_tls_certs_not_after{sans=\"\"}, \"names\", \"\", \"cn\"))) - time()) / 86400"
+    ]
+   },
+   "entrypoint-errors": {
+    "status": "ok",
+    "step_seconds": 20,
+    "from": "2026-12-24T06:29:00Z",
+    "to": "2026-12-24T12:29:00Z",
+    "cached": false,
+    "series": [
+     {
+      "query": 0,
+      "labels": {
+       "entrypoint": "web"
+      },
+      "legend": "web 5xx",
+      "values": [
+       [
+        1798113480,
+        0.1
+       ],
+       [
+        1798113500,
+        0.1
+       ],
+       [
+        1798113520,
+        0.10076045627376426
+       ],
+       [
+        1798113540,
+        0.09936305732484076
+       ],
+       [
+        1798113560,
+        0.09936305732484077
+       ],
+       [
+        1798113580,
+        0.1
+       ],
+       [
+        1798113600,
+        0.1
+       ],
+       [
+        1798113620,
+        0.1
+       ],
+       [
+        1798113640,
+        0.10028169014084506
+       ],
+       [
+        1798113660,
+        0.11786705635548056
+       ],
+       [
+        1798113680,
+        0.12241767573843569
+       ],
+       [
+        1798113700,
+        0.12633131411957532
+       ],
+       [
+        1798113720,
+        0.12955686131901253
+       ],
+       [
+        1798113740,
+        0.1345338760594293
+       ],
+       [
+        1798113760,
+        0.13935459244614862
+       ],
+       [
+        1798113780,
+        0.14409916572509934
+       ],
+       [
+        1798113800,
+        0.14889474081332352
+       ],
+       [
+        1798113820,
+        0.15423029746130862
+       ],
+       [
+        1798113840,
+        0.15861855171020847
+       ],
+       [
+        1798113860,
+        0.16326641558431607
+       ],
+       [
+        1798113880,
+        0.16797591543960028
+       ],
+       [
+        1798113900,
+        0.18018720748829953
+       ],
+       [
+        1798113920,
+        0.18018720748829953
+       ],
+       [
+        1798113960,
+        0.18192722910835665
+       ],
+       [
+        1798113980,
+        0.18192722910835665
+       ],
+       [
+        1798114000,
+        0.1817453963170536
+       ],
+       [
+        1798114020,
+        0.18181818181818182
+       ],
+       [
+        1798114040,
+        0.18181818181818182
+       ],
+       [
+        1798114060,
+        0.18200080353555648
+       ],
+       [
+        1798114080,
+        0.18134715025906736
+       ],
+       [
+        1798114100,
+        0.18134715025906736
+       ],
+       [
+        1798114120,
+        0.1957214793053359
+       ],
+       [
+        1798114140,
+        0.1999750457466786
+       ],
+       [
+        1798114160,
+        0.2041839570112803
+       ],
+       [
+        1798114180,
+        0.20852393995599702
+       ],
+       [
+        1798114200,
+        0.21248255724007784
+       ],
+       [
+        1798114220,
+        0.21655456736465584
+       ],
+       [
+        1798114240,
+        0.2203191336408308
+       ],
+       [
+        1798114260,
+        0.22454645574821164
+       ],
+       [
+        1798114280,
+        0.2285066465498295
+       ],
+       [
+        1798114300,
+        0.2325100919651707
+       ],
+       [
+        1798114320,
+        0.23671085885876517
+       ],
+       [
+        1798114340,
+        0.24179093574296745
+       ],
+       [
+        1798114360,
+        0.24875267284390595
+       ],
+       [
+        1798114380,
+        0.25045637093829864
+       ],
+       [
+        1798114420,
+        0.25
+       ],
+       [
+        1798114440,
+        0.24954857349223544
+       ],
+       [
+        1798114460,
+        0.24954857349223544
+       ],
+       [
+        1798114480,
+        0.24955245255997138
+       ],
+       [
+        1798114500,
+        0.25044851094366705
+       ],
+       [
+        1798114520,
+        0.25044851094366705
+       ],
+       [
+        1798114540,
+        0.25044851094366705
+       ],
+       [
+        1798114560,
+        0.2503586800573888
+       ],
+       [
+        1798114580,
+        0.2503586800573888
+       ],
+       [
+        1798114600,
+        0.24955245255997136
+       ],
+       [
+        1798114620,
+        0.24955245255997136
+       ],
+       [
+        1798114640,
+        0.24955245255997136
+       ],
+       [
+        1798114660,
+        0.24964183381088823
+       ],
+       [
+        1798114680,
+        0.2501789549033644
+       ],
+       [
+        1798114700,
+        0.2501789549033644
+       ],
+       [
+        1798114720,
+        0.2503586800573888
+       ],
+       [
+        1798114740,
+        0.25044851094366705
+       ],
+       [
+        1798114760,
+        0.25044851094366705
+       ],
+       [
+        1798114780,
+        0.25
+       ],
+       [
+        1798114800,
+        0.25
+       ],
+       [
+        1798114820,
+        0.25
+       ],
+       [
+        1798114840,
+        0.24946313528990696
+       ],
+       [
+        1798114880,
+        0.25
+       ],
+       [
+        1798114900,
+        0.25
+       ],
+       [
+        1798114920,
+        0.25
+       ],
+       [
+        1798114940,
+        0.25
+       ],
+       [
+        1798114960,
+        0.2502689135891001
+       ],
+       [
+        1798114980,
+        0.25008944543828265
+       ],
+       [
+        1798115000,
+        0.25008944543828265
+       ],
+       [
+        1798115020,
+        0.25
+       ],
+       [
+        1798115040,
+        0.24955245255997136
+       ],
+       [
+        1798115060,
+        0.24955245255997136
+       ],
+       [
+        1798115080,
+        0.24955245255997136
+       ],
+       [
+        1798115100,
+        0.2502685284640172
+       ],
+       [
+        1798115120,
+        0.2502685284640172
+       ],
+       [
+        1798115140,
+        0.25044851094366705
+       ],
+       [
+        1798115160,
+        0.25
+       ],
+       [
+        1798115180,
+        0.25
+       ],
+       [
+        1798115200,
+        0.24991023339317775
+       ],
+       [
+        1798115220,
+        0.25
+       ],
+       [
+        1798115240,
+        0.25
+       ],
+       [
+        1798115260,
+        0.25
+       ],
+       [
+        1798115280,
+        0.24955052139518158
+       ],
+       [
+        1798115300,
+        0.24955052139518158
+       ],
+       [
+        1798115340,
+        0.25045045045045045
+       ]
+      ]
+     },
+     {
+      "query": 1,
+      "labels": {
+       "entrypoint": "web"
+      },
+      "legend": "web 4xx",
+      "values": [
+       [
+        1798113480,
+        0.1
+       ],
+       [
+        1798113500,
+        0.1
+       ],
+       [
+        1798113520,
+        0.10076045627376426
+       ],
+       [
+        1798113540,
+        0.10063694267515921
+       ],
+       [
+        1798113560,
+        0.10063694267515924
+       ],
+       [
+        1798113580,
+        0.1
+       ],
+       [
+        1798113600,
+        0.1
+       ],
+       [
+        1798113620,
+        0.1
+       ],
+       [
+        1798113640,
+        0.10028169014084506
+       ],
+       [
+        1798113660,
+        0.09801477151605771
+       ],
+       [
+        1798113680,
+        0.09750914714017381
+       ],
+       [
+        1798113700,
+        0.09721277817214427
+       ],
+       [
+        1798113720,
+        0.0967159042978875
+       ],
+       [
+        1798113740,
+        0.0961629026600634
+       ],
+       [
+        1798113760,
+        0.0956272675059835
+       ],
+       [
+        1798113780,
+        0.09501793278991337
+       ],
+       [
+        1798113800,
+        0.09448555145182543
+       ],
+       [
+        1798113820,
+        0.09381154412907496
+       ],
+       [
+        1798113840,
+        0.09356773353979941
+       ],
+       [
+        1798113860,
+        0.09305085728897912
+       ],
+       [
+        1798113880,
+        0.09252743946457964
+       ],
+       [
+        1798113900,
+        0.09087363494539782
+       ],
+       [
+        1798113920,
+        0.09087363494539782
+       ],
+       [
+        1798113960,
+        0.09076369452219113
+       ],
+       [
+        1798113980,
+        0.09076369452219113
+       ],
+       [
+        1798114000,
+        0.0908726981585268
+       ],
+       [
+        1798114020,
+        0.09090909090909091
+       ],
+       [
+        1798114040,
+        0.09090909090909091
+       ],
+       [
+        1798114060,
+        0.09079951787866614
+       ],
+       [
+        1798114080,
+        0.09104367135455217
+       ],
+       [
+        1798114100,
+        0.09104367135455217
+       ],
+       [
+        1798114120,
+        0.08932489520275688
+       ],
+       [
+        1798114140,
+        0.08885248500301322
+       ],
+       [
+        1798114160,
+        0.08838503430284592
+       ],
+       [
+        1798114180,
+        0.08794178444933366
+       ],
+       [
+        1798114200,
+        0.08750193808443579
+       ],
+       [
+        1798114220,
+        0.08704949251503824
+       ],
+       [
+        1798114240,
+        0.0866695737184019
+       ],
+       [
+        1798114260,
+        0.08623755214097559
+       ],
+       [
+        1798114280,
+        0.08579714257256972
+       ],
+       [
+        1798114300,
+        0.0853516249374997
+       ],
+       [
+        1798114320,
+        0.0848099045712483
+       ],
+       [
+        1798114340,
+        0.08424545158411473
+       ],
+       [
+        1798114360,
+        0.08339272986457591
+       ],
+       [
+        1798114380,
+        0.08324205914567359
+       ],
+       [
+        1798114420,
+        0.08333333333333333
+       ],
+       [
+        1798114440,
+        0.08342361863488623
+       ],
+       [
+        1798114460,
+        0.08342361863488623
+       ],
+       [
+        1798114480,
+        0.08342284282133906
+       ],
+       [
+        1798114500,
+        0.08324363114459993
+       ],
+       [
+        1798114520,
+        0.08324363114459993
+       ],
+       [
+        1798114540,
+        0.08324363114459993
+       ],
+       [
+        1798114560,
+        0.08321377331420372
+       ],
+       [
+        1798114580,
+        0.08321377331420372
+       ],
+       [
+        1798114600,
+        0.08342284282133906
+       ],
+       [
+        1798114620,
+        0.08342284282133906
+       ],
+       [
+        1798114640,
+        0.08342284282133906
+       ],
+       [
+        1798114660,
+        0.08345272206303725
+       ],
+       [
+        1798114680,
+        0.08339298496778813
+       ],
+       [
+        1798114700,
+        0.08339298496778813
+       ],
+       [
+        1798114720,
+        0.08321377331420374
+       ],
+       [
+        1798114740,
+        0.08324363114459993
+       ],
+       [
+        1798114760,
+        0.08324363114459993
+       ],
+       [
+        1798114780,
+        0.08333333333333334
+       ],
+       [
+        1798114800,
+        0.08333333333333334
+       ],
+       [
+        1798114820,
+        0.08333333333333334
+       ],
+       [
+        1798114840,
+        0.08339298496778812
+       ],
+       [
+        1798114880,
+        0.08333333333333334
+       ],
+       [
+        1798114900,
+        0.08333333333333334
+       ],
+       [
+        1798114920,
+        0.08333333333333334
+       ],
+       [
+        1798114940,
+        0.08333333333333334
+       ],
+       [
+        1798114960,
+        0.08318393689494442
+       ],
+       [
+        1798114980,
+        0.08336314847942755
+       ],
+       [
+        1798115000,
+        0.08336314847942755
+       ],
+       [
+        1798115020,
+        0.08333333333333334
+       ],
+       [
+        1798115040,
+        0.08342284282133906
+       ],
+       [
+        1798115060,
+        0.08342284282133906
+       ],
+       [
+        1798115080,
+        0.08342284282133906
+       ],
+       [
+        1798115100,
+        0.08342284282133906
+       ],
+       [
+        1798115120,
+        0.08342284282133906
+       ],
+       [
+        1798115140,
+        0.08324363114459993
+       ],
+       [
+        1798115160,
+        0.08333333333333333
+       ],
+       [
+        1798115180,
+        0.08333333333333333
+       ],
+       [
+        1798115200,
+        0.08330341113105924
+       ],
+       [
+        1798115220,
+        0.08333333333333333
+       ],
+       [
+        1798115240,
+        0.08333333333333333
+       ],
+       [
+        1798115260,
+        0.08333333333333333
+       ],
+       [
+        1798115280,
+        0.08342322905429701
+       ],
+       [
+        1798115300,
+        0.08342322905429701
+       ],
+       [
+        1798115340,
+        0.08324324324324324
+       ]
+      ]
+     }
+    ],
+    "queries": [
+     "sum by (entrypoint) (rate(traefik_entrypoint_requests_total{code=~\"5..|2|4|12|13|14|15\"}[5m])) / sum by (entrypoint) (rate(traefik_entrypoint_requests_total[5m]))",
+     "sum by (entrypoint) (rate(traefik_entrypoint_requests_total{code=~\"4..|1|3|5|6|7|8|9|10|11|16\"}[5m])) / sum by (entrypoint) (rate(traefik_entrypoint_requests_total[5m]))"
+    ]
+   },
+   "errors": {
+    "status": "ok",
+    "step_seconds": 20,
+    "from": "2026-12-24T06:29:00Z",
+    "to": "2026-12-24T12:29:00Z",
+    "cached": false,
+    "series": [
+     {
+      "query": 0,
+      "labels": {
+       "exported_service": "payments-api-80@kubernetes"
+      },
+      "legend": "payments-api-80@kubernetes 5xx",
+      "values": [
+       [
+        1798114120,
+        0.030869871205682485
+       ],
+       [
+        1798114140,
+        0.04009844758447725
+       ],
+       [
+        1798114160,
+        0.04915313627215078
+       ],
+       [
+        1798114180,
+        0.05825609643510988
+       ],
+       [
+        1798114200,
+        0.06662991421014168
+       ],
+       [
+        1798114220,
+        0.07517554950380698
+       ],
+       [
+        1798114240,
+        0.08341568715573677
+       ],
+       [
+        1798114260,
+        0.09203489196563763
+       ],
+       [
+        1798114280,
+        0.10014571500635977
+       ],
+       [
+        1798114300,
+        0.10821727965570117
+       ],
+       [
+        1798114320,
+        0.11648753213815376
+       ],
+       [
+        1798114340,
+        0.12664734747421613
+       ],
+       [
+        1798114360,
+        0.13970588235294115
+       ],
+       [
+        1798114380,
+        0.14339386349405137
+       ],
+       [
+        1798114400,
+        0.14339386349405137
+       ],
+       [
+        1798114420,
+        0.14285714285714288
+       ],
+       [
+        1798114440,
+        0.14232673267326734
+       ],
+       [
+        1798114460,
+        0.14232673267326734
+       ],
+       [
+        1798114480,
+        0.1423312883435583
+       ],
+       [
+        1798114500,
+        0.1433846153846154
+       ],
+       [
+        1798114520,
+        0.1433846153846154
+       ],
+       [
+        1798114540,
+        0.1433846153846154
+       ],
+       [
+        1798114560,
+        0.1433846153846154
+       ],
+       [
+        1798114580,
+        0.1433846153846154
+       ],
+       [
+        1798114600,
+        0.1423312883435583
+       ],
+       [
+        1798114620,
+        0.1423312883435583
+       ],
+       [
+        1798114640,
+        0.1423312883435583
+       ],
+       [
+        1798114660,
+        0.1423312883435583
+       ],
+       [
+        1798114680,
+        0.14285714285714285
+       ],
+       [
+        1798114700,
+        0.14285714285714285
+       ],
+       [
+        1798114720,
+        0.14329643296432965
+       ],
+       [
+        1798114740,
+        0.1433846153846154
+       ],
+       [
+        1798114760,
+        0.1433846153846154
+       ],
+       [
+        1798114780,
+        0.14285714285714285
+       ],
+       [
+        1798114800,
+        0.14285714285714285
+       ],
+       [
+        1798114820,
+        0.14285714285714285
+       ],
+       [
+        1798114840,
+        0.1423312883435583
+       ],
+       [
+        1798114860,
+        0.14285714285714285
+       ],
+       [
+        1798114880,
+        0.14285714285714285
+       ],
+       [
+        1798114900,
+        0.14285714285714285
+       ],
+       [
+        1798114920,
+        0.14285714285714285
+       ],
+       [
+        1798114940,
+        0.14285714285714285
+       ],
+       [
+        1798114960,
+        0.1433846153846154
+       ],
+       [
+        1798114980,
+        0.14294478527607363
+       ],
+       [
+        1798115000,
+        0.14294478527607363
+       ],
+       [
+        1798115020,
+        0.14285714285714285
+       ],
+       [
+        1798115040,
+        0.1423312883435583
+       ],
+       [
+        1798115060,
+        0.1423312883435583
+       ],
+       [
+        1798115080,
+        0.1423312883435583
+       ],
+       [
+        1798115100,
+        0.14285714285714285
+       ],
+       [
+        1798115120,
+        0.14285714285714285
+       ],
+       [
+        1798115140,
+        0.1433846153846154
+       ],
+       [
+        1798115160,
+        0.14285714285714285
+       ],
+       [
+        1798115180,
+        0.14285714285714285
+       ],
+       [
+        1798115200,
+        0.14285714285714285
+       ],
+       [
+        1798115220,
+        0.14285714285714285
+       ],
+       [
+        1798115240,
+        0.14285714285714285
+       ],
+       [
+        1798115260,
+        0.14285714285714288
+       ],
+       [
+        1798115280,
+        0.1423290203327172
+       ],
+       [
+        1798115300,
+        0.1423290203327172
+       ],
+       [
+        1798115320,
+        0.14285714285714288
+       ],
+       [
+        1798115340,
+        0.1433868974042027
+       ]
+      ]
+     },
+     {
+      "query": 0,
+      "labels": {
+       "exported_service": "search-query-80@kubernetes"
+      },
+      "legend": "search-query-80@kubernetes 5xx",
+      "values": [
+       [
+        1798113660,
+        0.04819552515841159
+       ],
+       [
+        1798113680,
+        0.060028489475440525
+       ],
+       [
+        1798113700,
+        0.06987498367286644
+       ],
+       [
+        1798113720,
+        0.07848340058825656
+       ],
+       [
+        1798113740,
+        0.09070667819421227
+       ],
+       [
+        1798113760,
+        0.10258937401121784
+       ],
+       [
+        1798113780,
+        0.11417097060317713
+       ],
+       [
+        1798113800,
+        0.1256311737485018
+       ],
+       [
+        1798113820,
+        0.1374936188791035
+       ],
+       [
+        1798113840,
+        0.14831684355207972
+       ],
+       [
+        1798113860,
+        0.15896847631169023
+       ],
+       [
+        1798113880,
+        0.16960988764504945
+       ],
+       [
+        1798113900,
+        0.19639794168096056
+       ],
+       [
+        1798113920,
+        0.19639794168096056
+       ],
+       [
+        1798113940,
+        0.19999999999999998
+       ],
+       [
+        1798113960,
+        0.20017559262510976
+       ],
+       [
+        1798113980,
+        0.20017559262510976
+       ],
+       [
+        1798114000,
+        0.19999999999999998
+       ],
+       [
+        1798114020,
+        0.19999999999999998
+       ],
+       [
+        1798114040,
+        0.19999999999999998
+       ],
+       [
+        1798114060,
+        0.20035304501323917
+       ],
+       [
+        1798114080,
+        0.19902120717781402
+       ],
+       [
+        1798114100,
+        0.19902120717781402
+       ],
+       [
+        1798114120,
+        0.19984139571768436
+       ],
+       [
+        1798114140,
+        0.1998413957176844
+       ],
+       [
+        1798114160,
+        0.1998413957176844
+       ],
+       [
+        1798114180,
+        0.19999999999999998
+       ],
+       [
+        1798114200,
+        0.19999999999999998
+       ],
+       [
+        1798114220,
+        0.19999999999999998
+       ],
+       [
+        1798114240,
+        0.19952114924181963
+       ],
+       [
+        1798114260,
+        0.1995230524642289
+       ],
+       [
+        1798114280,
+        0.1995230524642289
+       ],
+       [
+        1798114300,
+        0.19968304278922344
+       ],
+       [
+        1798114320,
+        0.2
+       ],
+       [
+        1798114340,
+        0.2
+       ],
+       [
+        1798114360,
+        0.20102214650766612
+       ],
+       [
+        1798114380,
+        0.20052539404553413
+       ],
+       [
+        1798114400,
+        0.20052539404553413
+       ],
+       [
+        1798114420,
+        0.19999999999999998
+       ],
+       [
+        1798114440,
+        0.19947961838681702
+       ],
+       [
+        1798114460,
+        0.19947961838681702
+       ],
+       [
+        1798114480,
+        0.19948409286328464
+       ],
+       [
+        1798114500,
+        0.20051635111876076
+       ],
+       [
+        1798114520,
+        0.20051635111876076
+       ],
+       [
+        1798114540,
+        0.20051635111876076
+       ],
+       [
+        1798114560,
+        0.20034393809114362
+       ],
+       [
+        1798114580,
+        0.20034393809114362
+       ],
+       [
+        1798114600,
+        0.19948409286328458
+       ],
+       [
+        1798114620,
+        0.19948409286328458
+       ],
+       [
+        1798114640,
+        0.19948409286328458
+       ],
+       [
+        1798114660,
+        0.19965576592082615
+       ],
+       [
+        1798114680,
+        0.2003439380911436
+       ],
+       [
+        1798114700,
+        0.2003439380911436
+       ],
+       [
+        1798114720,
+        0.20051635111876073
+       ],
+       [
+        1798114740,
+        0.20051635111876076
+       ],
+       [
+        1798114760,
+        0.20051635111876076
+       ],
+       [
+        1798114780,
+        0.2
+       ],
+       [
+        1798114800,
+        0.2
+       ],
+       [
+        1798114820,
+        0.2
+       ],
+       [
+        1798114840,
+        0.1993127147766323
+       ],
+       [
+        1798114860,
+        0.19999999999999998
+       ],
+       [
+        1798114880,
+        0.19999999999999998
+       ],
+       [
+        1798114900,
+        0.19999999999999998
+       ],
+       [
+        1798114920,
+        0.2
+       ],
+       [
+        1798114940,
+        0.2
+       ],
+       [
+        1798114960,
+        0.20017182130584196
+       ],
+       [
+        1798114980,
+        0.2
+       ],
+       [
+        1798115000,
+        0.2
+       ],
+       [
+        1798115020,
+        0.2
+       ],
+       [
+        1798115040,
+        0.19948409286328458
+       ],
+       [
+        1798115060,
+        0.19948409286328458
+       ],
+       [
+        1798115080,
+        0.19948409286328458
+       ],
+       [
+        1798115100,
+        0.20051635111876076
+       ],
+       [
+        1798115120,
+        0.20051635111876076
+       ],
+       [
+        1798115140,
+        0.20051635111876076
+       ],
+       [
+        1798115160,
+        0.19999999999999998
+       ],
+       [
+        1798115180,
+        0.19999999999999998
+       ],
+       [
+        1798115200,
+        0.19982773471145565
+       ],
+       [
+        1798115220,
+        0.19999999999999998
+       ],
+       [
+        1798115240,
+        0.19999999999999998
+       ],
+       [
+        1798115260,
+        0.2
+       ],
+       [
+        1798115280,
+        0.19948186528497408
+       ],
+       [
+        1798115300,
+        0.19948186528497408
+       ],
+       [
+        1798115320,
+        0.2001725625539258
+       ],
+       [
+        1798115340,
+        0.20051858254105442
+       ]
+      ]
+     },
+     {
+      "query": 1,
+      "labels": {
+       "exported_service": "payments-api-80@kubernetes"
+      },
+      "legend": "payments-api-80@kubernetes 4xx",
+      "values": [
+       [
+        1798113480,
+        0.16666666666666669
+       ],
+       [
+        1798113500,
+        0.16666666666666666
+       ],
+       [
+        1798113520,
+        0.16666666666666669
+       ],
+       [
+        1798113540,
+        0.16701902748414377
+       ],
+       [
+        1798113560,
+        0.16701902748414374
+       ],
+       [
+        1798113580,
+        0.16666666666666666
+       ],
+       [
+        1798113600,
+        0.16666666666666669
+       ],
+       [
+        1798113620,
+        0.16666666666666666
+       ],
+       [
+        1798113640,
+        0.16666666666666669
+       ],
+       [
+        1798113660,
+        0.16666666666666666
+       ],
+       [
+        1798113680,
+        0.16666666666666669
+       ],
+       [
+        1798113700,
+        0.16666666666666669
+       ],
+       [
+        1798113720,
+        0.16666666666666663
+       ],
+       [
+        1798113740,
+        0.16666666666666663
+       ],
+       [
+        1798113760,
+        0.16666666666666669
+       ],
+       [
+        1798113780,
+        0.16666666666666666
+       ],
+       [
+        1798113800,
+        0.16666666666666666
+       ],
+       [
+        1798113820,
+        0.16655823031880285
+       ],
+       [
+        1798113840,
+        0.16666666666666666
+       ],
+       [
+        1798113860,
+        0.16666666666666666
+       ],
+       [
+        1798113880,
+        0.16666666666666669
+       ],
+       [
+        1798113900,
+        0.16666666666666669
+       ],
+       [
+        1798113920,
+        0.16666666666666669
+       ],
+       [
+        1798113960,
+        0.16666666666666666
+       ],
+       [
+        1798113980,
+        0.16666666666666666
+       ],
+       [
+        1798114000,
+        0.16654438738077768
+       ],
+       [
+        1798114020,
+        0.16666666666666666
+       ],
+       [
+        1798114040,
+        0.16666666666666666
+       ],
+       [
+        1798114060,
+        0.16666666666666666
+       ],
+       [
+        1798114080,
+        0.16666666666666666
+       ],
+       [
+        1798114100,
+        0.16666666666666666
+       ],
+       [
+        1798114120,
+        0.16152168813238624
+       ],
+       [
+        1798114140,
+        0.1599835920692538
+       ],
+       [
+        1798114160,
+        0.1584744772879749
+       ],
+       [
+        1798114180,
+        0.15695731726081502
+       ],
+       [
+        1798114200,
+        0.15556168096497638
+       ],
+       [
+        1798114220,
+        0.15413740841603218
+       ],
+       [
+        1798114240,
+        0.15276405214071057
+       ],
+       [
+        1798114260,
+        0.1514276685801849
+       ],
+       [
+        1798114280,
+        0.15007497009821136
+       ],
+       [
+        1798114300,
+        0.14863045339071645
+       ],
+       [
+        1798114320,
+        0.14725207797697437
+       ],
+       [
+        1798114340,
+        0.145558775420964
+       ],
+       [
+        1798114360,
+        0.14338235294117646
+       ],
+       [
+        1798114380,
+        0.1427676894176581
+       ],
+       [
+        1798114420,
+        0.14285714285714288
+       ],
+       [
+        1798114440,
+        0.14294554455445546
+       ],
+       [
+        1798114460,
+        0.14294554455445546
+       ],
+       [
+        1798114480,
+        0.14294478527607363
+       ],
+       [
+        1798114500,
+        0.14276923076923076
+       ],
+       [
+        1798114520,
+        0.14276923076923076
+       ],
+       [
+        1798114540,
+        0.14276923076923076
+       ],
+       [
+        1798114560,
+        0.14276923076923076
+       ],
+       [
+        1798114580,
+        0.14276923076923076
+       ],
+       [
+        1798114600,
+        0.14294478527607363
+       ],
+       [
+        1798114620,
+        0.14294478527607363
+       ],
+       [
+        1798114640,
+        0.14294478527607363
+       ],
+       [
+        1798114660,
+        0.14294478527607363
+       ],
+       [
+        1798114680,
+        0.14285714285714285
+       ],
+       [
+        1798114700,
+        0.14285714285714285
+       ],
+       [
+        1798114720,
+        0.14268142681426815
+       ],
+       [
+        1798114740,
+        0.14276923076923076
+       ],
+       [
+        1798114760,
+        0.14276923076923076
+       ],
+       [
+        1798114780,
+        0.14285714285714285
+       ],
+       [
+        1798114800,
+        0.14285714285714285
+       ],
+       [
+        1798114820,
+        0.14285714285714285
+       ],
+       [
+        1798114840,
+        0.14294478527607363
+       ],
+       [
+        1798114880,
+        0.14285714285714285
+       ],
+       [
+        1798114900,
+        0.14285714285714285
+       ],
+       [
+        1798114920,
+        0.14285714285714285
+       ],
+       [
+        1798114940,
+        0.14285714285714285
+       ],
+       [
+        1798114960,
+        0.14276923076923076
+       ],
+       [
+        1798114980,
+        0.14294478527607363
+       ],
+       [
+        1798115000,
+        0.14294478527607363
+       ],
+       [
+        1798115020,
+        0.14285714285714285
+       ],
+       [
+        1798115040,
+        0.14294478527607363
+       ],
+       [
+        1798115060,
+        0.14294478527607363
+       ],
+       [
+        1798115080,
+        0.14294478527607363
+       ],
+       [
+        1798115100,
+        0.14285714285714285
+       ],
+       [
+        1798115120,
+        0.14285714285714285
+       ],
+       [
+        1798115140,
+        0.14276923076923076
+       ],
+       [
+        1798115160,
+        0.14285714285714285
+       ],
+       [
+        1798115180,
+        0.14285714285714285
+       ],
+       [
+        1798115200,
+        0.14285714285714285
+       ],
+       [
+        1798115220,
+        0.14285714285714285
+       ],
+       [
+        1798115240,
+        0.14285714285714285
+       ],
+       [
+        1798115260,
+        0.14285714285714288
+       ],
+       [
+        1798115280,
+        0.14294516327788045
+       ],
+       [
+        1798115300,
+        0.14294516327788045
+       ],
+       [
+        1798115340,
+        0.14276885043263288
+       ]
+      ]
+     }
+    ],
+    "queries": [
+     "sum by (exported_service) (rate(traefik_service_requests_total{exported_service=~\".*\", exported_service!=\"\", code=~\"5..|2|4|12|13|14|15\"}[5m]) or label_join(rate(traefik_service_requests_total{exported_service=~\".*\", exported_service=\"\", code=~\"5..|2|4|12|13|14|15\"}[5m]), \"exported_service\", \"\", \"service\")) / sum by (exported_service) (rate(traefik_service_requests_total{exported_service=~\".*\", exported_service!=\"\"}[5m]) or label_join(rate(traefik_service_requests_total{exported_service=~\".*\", exported_service=\"\"}[5m]), \"exported_service\", \"\", \"service\"))",
+     "sum by (exported_service) (rate(traefik_service_requests_total{exported_service=~\".*\", exported_service!=\"\", code=~\"4..|1|3|5|6|7|8|9|10|11|16\"}[5m]) or label_join(rate(traefik_service_requests_total{exported_service=~\".*\", exported_service=\"\", code=~\"4..|1|3|5|6|7|8|9|10|11|16\"}[5m]), \"exported_service\", \"\", \"service\")) / sum by (exported_service) (rate(traefik_service_requests_total{exported_service=~\".*\", exported_service!=\"\"}[5m]) or label_join(rate(traefik_service_requests_total{exported_service=~\".*\", exported_service=\"\"}[5m]), \"exported_service\", \"\", \"service\"))"
+    ]
+   },
+   "latency": {
+    "status": "ok",
+    "step_seconds": 20,
+    "from": "2026-12-24T06:29:00Z",
+    "to": "2026-12-24T12:29:00Z",
+    "cached": false,
+    "series": [
+     {
+      "query": 0,
+      "labels": {
+       "exported_service": "payments-api-80@kubernetes"
+      },
+      "legend": "payments-api-80@kubernetes p95",
+      "values": [
+       [
+        1798113480,
+        0.095
+       ],
+       [
+        1798113500,
+        0.095
+       ],
+       [
+        1798113520,
+        0.095
+       ],
+       [
+        1798113540,
+        0.095
+       ],
+       [
+        1798113560,
+        0.095
+       ],
+       [
+        1798113580,
+        0.095
+       ],
+       [
+        1798113600,
+        0.09499999999999999
+       ],
+       [
+        1798113620,
+        0.095
+       ],
+       [
+        1798113640,
+        0.095
+       ],
+       [
+        1798113660,
+        0.09500000000000001
+       ],
+       [
+        1798113680,
+        0.095
+       ],
+       [
+        1798113700,
+        0.095
+       ],
+       [
+        1798113720,
+        0.095
+       ],
+       [
+        1798113740,
+        0.095
+       ],
+       [
+        1798113760,
+        0.095
+       ],
+       [
+        1798113780,
+        0.095
+       ],
+       [
+        1798113800,
+        0.095
+       ],
+       [
+        1798113820,
+        0.095
+       ],
+       [
+        1798113840,
+        0.095
+       ],
+       [
+        1798113860,
+        0.095
+       ],
+       [
+        1798113880,
+        0.095
+       ],
+       [
+        1798113900,
+        0.095
+       ],
+       [
+        1798113920,
+        0.095
+       ],
+       [
+        1798113960,
+        0.095
+       ],
+       [
+        1798113980,
+        0.095
+       ],
+       [
+        1798114000,
+        0.095
+       ],
+       [
+        1798114020,
+        0.095
+       ],
+       [
+        1798114040,
+        0.095
+       ],
+       [
+        1798114060,
+        0.09499999999999999
+       ],
+       [
+        1798114080,
+        0.095
+       ],
+       [
+        1798114100,
+        0.095
+       ],
+       [
+        1798114120,
+        0.095
+       ],
+       [
+        1798114140,
+        0.095
+       ],
+       [
+        1798114160,
+        0.09500000000000001
+       ],
+       [
+        1798114180,
+        0.095
+       ],
+       [
+        1798114200,
+        0.09505915024481276
+       ],
+       [
+        1798114220,
+        0.09505860835015492
+       ],
+       [
+        1798114240,
+        0.09505785427492763
+       ],
+       [
+        1798114260,
+        0.09505712015113663
+       ],
+       [
+        1798114280,
+        0.09505660959461328
+       ],
+       [
+        1798114300,
+        0.09505584266004742
+       ],
+       [
+        1798114320,
+        0.09505532448242218
+       ],
+       [
+        1798114340,
+        0.09505468792083704
+       ],
+       [
+        1798114360,
+        0.09505824647455549
+       ],
+       [
+        1798114380,
+        0.0950595238095238
+       ],
+       [
+        1798114420,
+        0.0950593008739076
+       ],
+       [
+        1798114440,
+        0.09505882352941175
+       ],
+       [
+        1798114460,
+        0.09505882352941175
+       ],
+       [
+        1798114480,
+        0.095
+       ],
+       [
+        1798114500,
+        0.095
+       ],
+       [
+        1798114520,
+        0.095
+       ],
+       [
+        1798114540,
+        0.095
+       ],
+       [
+        1798114560,
+        0.095
+       ],
+       [
+        1798114580,
+        0.095
+       ],
+       [
+        1798114600,
+        0.095
+       ],
+       [
+        1798114620,
+        0.095
+       ],
+       [
+        1798114640,
+        0.095
+       ],
+       [
+        1798114660,
+        0.095
+       ],
+       [
+        1798114680,
+        0.09499999999999999
+       ],
+       [
+        1798114700,
+        0.09499999999999999
+       ],
+       [
+        1798114720,
+        0.095
+       ],
+       [
+        1798114740,
+        0.095
+       ],
+       [
+        1798114760,
+        0.095
+       ],
+       [
+        1798114780,
+        0.09499999999999999
+       ],
+       [
+        1798114800,
+        0.09499999999999999
+       ],
+       [
+        1798114820,
+        0.09499999999999999
+       ],
+       [
+        1798114840,
+        0.095
+       ],
+       [
+        1798114880,
+        0.095
+       ],
+       [
+        1798114900,
+        0.095
+       ],
+       [
+        1798114920,
+        0.09499999999999999
+       ],
+       [
+        1798114940,
+        0.09499999999999999
+       ],
+       [
+        1798114960,
+        0.095
+       ],
+       [
+        1798114980,
+        0.095
+       ],
+       [
+        1798115000,
+        0.095
+       ],
+       [
+        1798115020,
+        0.09499999999999999
+       ],
+       [
+        1798115040,
+        0.095
+       ],
+       [
+        1798115060,
+        0.095
+       ],
+       [
+        1798115080,
+        0.095
+       ],
+       [
+        1798115100,
+        0.095
+       ],
+       [
+        1798115120,
+        0.095
+       ],
+       [
+        1798115140,
+        0.095
+       ],
+       [
+        1798115160,
+        0.095
+       ],
+       [
+        1798115180,
+        0.095
+       ],
+       [
+        1798115200,
+        0.095
+       ],
+       [
+        1798115220,
+        0.095
+       ],
+       [
+        1798115240,
+        0.095
+       ],
+       [
+        1798115260,
+        0.095
+       ],
+       [
+        1798115280,
+        0.09500000000000001
+       ],
+       [
+        1798115300,
+        0.09500000000000001
+       ],
+       [
+        1798115340,
+        0.095
+       ]
+      ]
+     },
+     {
+      "query": 0,
+      "labels": {
+       "exported_service": "search-query-80@kubernetes"
+      },
+      "legend": "search-query-80@kubernetes p95",
+      "values": [
+       [
+        1798113480,
+        1.0199999999999996
+       ],
+       [
+        1798113500,
+        1.0199999999999998
+       ],
+       [
+        1798113520,
+        1.0199999999999998
+       ],
+       [
+        1798113540,
+        1.0199999999999998
+       ],
+       [
+        1798113560,
+        1.0199999999999998
+       ],
+       [
+        1798113580,
+        1.0199999999999998
+       ],
+       [
+        1798113600,
+        1.0199999999999998
+       ],
+       [
+        1798113620,
+        1.0199999999999998
+       ],
+       [
+        1798113640,
+        1.0192329545454544
+       ],
+       [
+        1798113660,
+        1.0108855287426988
+       ],
+       [
+        1798113680,
+        1.0085048344714729
+       ],
+       [
+        1798113700,
+        1.0062699853415888
+       ],
+       [
+        1798113720,
+        1.0046698235116933
+       ],
+       [
+        1798113740,
+        1.0020440756756754
+       ],
+       [
+        1798113760,
+        0.9994229232558136
+       ],
+       [
+        1798113780,
+        0.9964051881712059
+       ],
+       [
+        1798113800,
+        0.9937367056809335
+       ],
+       [
+        1798113820,
+        0.9913058918287935
+       ],
+       [
+        1798113840,
+        0.9882410129464282
+       ],
+       [
+        1798113860,
+        0.9855590933035712
+       ],
+       [
+        1798113880,
+        0.9828093826105447
+       ],
+       [
+        1798113900,
+        0.9767234042553188
+       ],
+       [
+        1798113920,
+        0.9767234042553188
+       ],
+       [
+        1798113960,
+        0.9751973684210523
+       ],
+       [
+        1798113980,
+        0.9751973684210523
+       ],
+       [
+        1798114000,
+        0.9749999999999999
+       ],
+       [
+        1798114020,
+        0.9749999999999999
+       ],
+       [
+        1798114040,
+        0.9749999999999999
+       ],
+       [
+        1798114060,
+        0.9753964757709249
+       ],
+       [
+        1798114080,
+        0.9738934426229505
+       ],
+       [
+        1798114100,
+        0.9738934426229505
+       ],
+       [
+        1798114120,
+        0.9748214285714283
+       ],
+       [
+        1798114140,
+        0.9748214285714283
+       ],
+       [
+        1798114160,
+        0.9748214285714283
+       ],
+       [
+        1798114180,
+        0.9749999999999999
+       ],
+       [
+        1798114200,
+        0.9749999999999998
+       ],
+       [
+        1798114220,
+        0.9749999999999998
+       ],
+       [
+        1798114240,
+        0.9744599999999995
+       ],
+       [
+        1798114260,
+        0.974462151394422
+       ],
+       [
+        1798114280,
+        0.974462151394422
+       ],
+       [
+        1798114300,
+        0.974642857142857
+       ],
+       [
+        1798114320,
+        0.9749999999999998
+       ],
+       [
+        1798114340,
+        0.9749999999999998
+       ],
+       [
+        1798114360,
+        0.9761440677966099
+       ],
+       [
+        1798114380,
+        0.9755895196506549
+       ],
+       [
+        1798114420,
+        0.9749999999999999
+       ],
+       [
+        1798114440,
+        0.9744130434782605
+       ],
+       [
+        1798114460,
+        0.9744130434782605
+       ],
+       [
+        1798114480,
+        0.9744181034482755
+       ],
+       [
+        1798114500,
+        0.9755793991416306
+       ],
+       [
+        1798114520,
+        0.9755793991416306
+       ],
+       [
+        1798114540,
+        0.9755793991416306
+       ],
+       [
+        1798114560,
+        0.9753862660944201
+       ],
+       [
+        1798114580,
+        0.9753862660944201
+       ],
+       [
+        1798114600,
+        0.9744181034482756
+       ],
+       [
+        1798114620,
+        0.9744181034482756
+       ],
+       [
+        1798114640,
+        0.9744181034482756
+       ],
+       [
+        1798114660,
+        0.974612068965517
+       ],
+       [
+        1798114680,
+        0.9753862660944204
+       ],
+       [
+        1798114700,
+        0.9753862660944204
+       ],
+       [
+        1798114720,
+        0.9755793991416307
+       ],
+       [
+        1798114740,
+        0.9755793991416306
+       ],
+       [
+        1798114760,
+        0.9755793991416306
+       ],
+       [
+        1798114780,
+        0.9749999999999998
+       ],
+       [
+        1798114800,
+        0.9749999999999998
+       ],
+       [
+        1798114820,
+        0.9749999999999998
+       ],
+       [
+        1798114840,
+        0.9751931330472102
+       ],
+       [
+        1798114880,
+        0.9749999999999999
+       ],
+       [
+        1798114900,
+        0.9749999999999999
+       ],
+       [
+        1798114920,
+        0.9749999999999998
+       ],
+       [
+        1798114940,
+        0.9749999999999998
+       ],
+       [
+        1798114960,
+        0.9751931330472098
+       ],
+       [
+        1798114980,
+        0.9749999999999998
+       ],
+       [
+        1798115000,
+        0.9749999999999998
+       ],
+       [
+        1798115020,
+        0.9749999999999998
+       ],
+       [
+        1798115040,
+        0.9744181034482756
+       ],
+       [
+        1798115060,
+        0.9744181034482756
+       ],
+       [
+        1798115080,
+        0.9744181034482756
+       ],
+       [
+        1798115100,
+        0.974612068965517
+       ],
+       [
+        1798115120,
+        0.974612068965517
+       ],
+       [
+        1798115140,
+        0.9755793991416306
+       ],
+       [
+        1798115160,
+        0.9749999999999999
+       ],
+       [
+        1798115180,
+        0.9749999999999999
+       ],
+       [
+        1798115200,
+        0.9748060344827583
+       ],
+       [
+        1798115220,
+        0.9749999999999999
+       ],
+       [
+        1798115240,
+        0.9749999999999999
+       ],
+       [
+        1798115260,
+        0.9749999999999999
+       ],
+       [
+        1798115280,
+        0.9744155844155842
+       ],
+       [
+        1798115300,
+        0.9744155844155842
+       ],
+       [
+        1798115340,
+        0.9755818965517239
+       ]
+      ]
+     },
+     {
+      "query": 1,
+      "labels": {
+       "exported_service": "payments-api-80@kubernetes"
+      },
+      "legend": "payments-api-80@kubernetes p99",
+      "values": [
+       [
+        1798113480,
+        0.099
+       ],
+       [
+        1798113500,
+        0.09900000000000002
+       ],
+       [
+        1798113520,
+        0.09899999999999999
+       ],
+       [
+        1798113540,
+        0.099
+       ],
+       [
+        1798113560,
+        0.09899999999999999
+       ],
+       [
+        1798113580,
+        0.09899999999999999
+       ],
+       [
+        1798113600,
+        0.09899999999999999
+       ],
+       [
+        1798113620,
+        0.099
+       ],
+       [
+        1798113640,
+        0.099
+       ],
+       [
+        1798113660,
+        0.099
+       ],
+       [
+        1798113680,
+        0.099
+       ],
+       [
+        1798113700,
+        0.09899999999999999
+       ],
+       [
+        1798113720,
+        0.09899999999999999
+       ],
+       [
+        1798113740,
+        0.09899999999999999
+       ],
+       [
+        1798113760,
+        0.099
+       ],
+       [
+        1798113780,
+        0.099
+       ],
+       [
+        1798113800,
+        0.099
+       ],
+       [
+        1798113820,
+        0.099
+       ],
+       [
+        1798113840,
+        0.099
+       ],
+       [
+        1798113860,
+        0.099
+       ],
+       [
+        1798113880,
+        0.099
+       ],
+       [
+        1798113900,
+        0.099
+       ],
+       [
+        1798113920,
+        0.099
+       ],
+       [
+        1798113960,
+        0.099
+       ],
+       [
+        1798113980,
+        0.099
+       ],
+       [
+        1798114000,
+        0.09899999999999999
+       ],
+       [
+        1798114020,
+        0.099
+       ],
+       [
+        1798114040,
+        0.099
+       ],
+       [
+        1798114060,
+        0.09899999999999999
+       ],
+       [
+        1798114080,
+        0.099
+       ],
+       [
+        1798114100,
+        0.099
+       ],
+       [
+        1798114120,
+        0.099
+       ],
+       [
+        1798114140,
+        0.099
+       ],
+       [
+        1798114160,
+        0.099
+       ],
+       [
+        1798114180,
+        0.099
+       ],
+       [
+        1798114200,
+        0.09906164078143645
+       ],
+       [
+        1798114220,
+        0.09906107607016146
+       ],
+       [
+        1798114240,
+        0.09906029024439827
+       ],
+       [
+        1798114260,
+        0.09905952521013187
+       ],
+       [
+        1798114280,
+        0.09905899315649175
+       ],
+       [
+        1798114300,
+        0.09905819392994417
+       ],
+       [
+        1798114320,
+        0.09905765393431364
+       ],
+       [
+        1798114340,
+        0.09905699057013546
+       ],
+       [
+        1798114360,
+        0.09906069895769468
+       ],
+       [
+        1798114380,
+        0.09906203007518796
+       ],
+       [
+        1798114420,
+        0.09906179775280899
+       ],
+       [
+        1798114440,
+        0.09906130030959753
+       ],
+       [
+        1798114460,
+        0.09906130030959753
+       ],
+       [
+        1798114480,
+        0.09899999999999999
+       ],
+       [
+        1798114500,
+        0.099
+       ],
+       [
+        1798114520,
+        0.099
+       ],
+       [
+        1798114540,
+        0.099
+       ],
+       [
+        1798114560,
+        0.099
+       ],
+       [
+        1798114580,
+        0.099
+       ],
+       [
+        1798114600,
+        0.099
+       ],
+       [
+        1798114620,
+        0.099
+       ],
+       [
+        1798114640,
+        0.099
+       ],
+       [
+        1798114660,
+        0.099
+       ],
+       [
+        1798114680,
+        0.09899999999999999
+       ],
+       [
+        1798114700,
+        0.09899999999999999
+       ],
+       [
+        1798114720,
+        0.099
+       ],
+       [
+        1798114740,
+        0.099
+       ],
+       [
+        1798114760,
+        0.099
+       ],
+       [
+        1798114780,
+        0.09899999999999999
+       ],
+       [
+        1798114800,
+        0.09899999999999999
+       ],
+       [
+        1798114820,
+        0.09899999999999999
+       ],
+       [
+        1798114840,
+        0.099
+       ],
+       [
+        1798114880,
+        0.099
+       ],
+       [
+        1798114900,
+        0.099
+       ],
+       [
+        1798114920,
+        0.09899999999999999
+       ],
+       [
+        1798114940,
+        0.09899999999999999
+       ],
+       [
+        1798114960,
+        0.099
+       ],
+       [
+        1798114980,
+        0.09899999999999999
+       ],
+       [
+        1798115000,
+        0.09899999999999999
+       ],
+       [
+        1798115020,
+        0.09899999999999999
+       ],
+       [
+        1798115040,
+        0.099
+       ],
+       [
+        1798115060,
+        0.099
+       ],
+       [
+        1798115080,
+        0.099
+       ],
+       [
+        1798115100,
+        0.09900000000000002
+       ],
+       [
+        1798115120,
+        0.09900000000000002
+       ],
+       [
+        1798115140,
+        0.099
+       ],
+       [
+        1798115160,
+        0.09900000000000002
+       ],
+       [
+        1798115180,
+        0.09900000000000002
+       ],
+       [
+        1798115200,
+        0.09900000000000002
+       ],
+       [
+        1798115220,
+        0.09900000000000002
+       ],
+       [
+        1798115240,
+        0.09900000000000002
+       ],
+       [
+        1798115260,
+        0.099
+       ],
+       [
+        1798115280,
+        0.099
+       ],
+       [
+        1798115300,
+        0.099
+       ],
+       [
+        1798115340,
+        0.099
+       ]
+      ]
+     },
+     {
+      "query": 1,
+      "labels": {
+       "exported_service": "search-query-80@kubernetes"
+      },
+      "legend": "search-query-80@kubernetes p99",
+      "values": [
+       [
+        1798113480,
+        1.1639999999999997
+       ],
+       [
+        1798113500,
+        1.164
+       ],
+       [
+        1798113520,
+        1.164
+       ],
+       [
+        1798113540,
+        1.164
+       ],
+       [
+        1798113560,
+        1.164
+       ],
+       [
+        1798113580,
+        1.164
+       ],
+       [
+        1798113600,
+        1.164
+       ],
+       [
+        1798113620,
+        1.1639999999999997
+       ],
+       [
+        1798113640,
+        1.163846590909091
+       ],
+       [
+        1798113660,
+        1.1621771057485397
+       ],
+       [
+        1798113680,
+        1.1617009668942944
+       ],
+       [
+        1798113700,
+        1.1612539970683178
+       ],
+       [
+        1798113720,
+        1.1609339647023387
+       ],
+       [
+        1798113740,
+        1.160408815135135
+       ],
+       [
+        1798113760,
+        1.1598845846511625
+       ],
+       [
+        1798113780,
+        1.159281037634241
+       ],
+       [
+        1798113800,
+        1.1587473411361866
+       ],
+       [
+        1798113820,
+        1.1582611783657586
+       ],
+       [
+        1798113840,
+        1.1576482025892856
+       ],
+       [
+        1798113860,
+        1.157111818660714
+       ],
+       [
+        1798113880,
+        1.1565618765221088
+       ],
+       [
+        1798113900,
+        1.1553446808510637
+       ],
+       [
+        1798113920,
+        1.1553446808510637
+       ],
+       [
+        1798113960,
+        1.1550394736842104
+       ],
+       [
+        1798113980,
+        1.1550394736842104
+       ],
+       [
+        1798114000,
+        1.1549999999999998
+       ],
+       [
+        1798114020,
+        1.1549999999999998
+       ],
+       [
+        1798114040,
+        1.1549999999999998
+       ],
+       [
+        1798114060,
+        1.1550792951541848
+       ],
+       [
+        1798114080,
+        1.15477868852459
+       ],
+       [
+        1798114100,
+        1.15477868852459
+       ],
+       [
+        1798114120,
+        1.1549642857142857
+       ],
+       [
+        1798114140,
+        1.1549642857142857
+       ],
+       [
+        1798114160,
+        1.1549642857142857
+       ],
+       [
+        1798114180,
+        1.1549999999999998
+       ],
+       [
+        1798114200,
+        1.1549999999999998
+       ],
+       [
+        1798114220,
+        1.1549999999999998
+       ],
+       [
+        1798114240,
+        1.1548919999999998
+       ],
+       [
+        1798114260,
+        1.1548924302788843
+       ],
+       [
+        1798114280,
+        1.1548924302788843
+       ],
+       [
+        1798114300,
+        1.1549285714285713
+       ],
+       [
+        1798114320,
+        1.1549999999999998
+       ],
+       [
+        1798114340,
+        1.1549999999999998
+       ],
+       [
+        1798114360,
+        1.1552288135593218
+       ],
+       [
+        1798114380,
+        1.155117903930131
+       ],
+       [
+        1798114420,
+        1.1549999999999998
+       ],
+       [
+        1798114440,
+        1.154882608695652
+       ],
+       [
+        1798114460,
+        1.154882608695652
+       ],
+       [
+        1798114480,
+        1.154883620689655
+       ],
+       [
+        1798114500,
+        1.155115879828326
+       ],
+       [
+        1798114520,
+        1.155115879828326
+       ],
+       [
+        1798114540,
+        1.155115879828326
+       ],
+       [
+        1798114560,
+        1.155077253218884
+       ],
+       [
+        1798114580,
+        1.155077253218884
+       ],
+       [
+        1798114600,
+        1.1548836206896549
+       ],
+       [
+        1798114620,
+        1.1548836206896549
+       ],
+       [
+        1798114640,
+        1.1548836206896549
+       ],
+       [
+        1798114660,
+        1.1549224137931033
+       ],
+       [
+        1798114680,
+        1.155077253218884
+       ],
+       [
+        1798114700,
+        1.155077253218884
+       ],
+       [
+        1798114720,
+        1.155115879828326
+       ],
+       [
+        1798114740,
+        1.155115879828326
+       ],
+       [
+        1798114760,
+        1.155115879828326
+       ],
+       [
+        1798114780,
+        1.1549999999999998
+       ],
+       [
+        1798114800,
+        1.1549999999999998
+       ],
+       [
+        1798114820,
+        1.1549999999999998
+       ],
+       [
+        1798114840,
+        1.1550386266094421
+       ],
+       [
+        1798114880,
+        1.1549999999999998
+       ],
+       [
+        1798114900,
+        1.1549999999999998
+       ],
+       [
+        1798114920,
+        1.1549999999999998
+       ],
+       [
+        1798114940,
+        1.1549999999999998
+       ],
+       [
+        1798114960,
+        1.155038626609442
+       ],
+       [
+        1798114980,
+        1.1549999999999998
+       ],
+       [
+        1798115000,
+        1.1549999999999998
+       ],
+       [
+        1798115020,
+        1.1549999999999998
+       ],
+       [
+        1798115040,
+        1.1548836206896549
+       ],
+       [
+        1798115060,
+        1.1548836206896549
+       ],
+       [
+        1798115080,
+        1.1548836206896549
+       ],
+       [
+        1798115100,
+        1.1549224137931033
+       ],
+       [
+        1798115120,
+        1.1549224137931033
+       ],
+       [
+        1798115140,
+        1.155115879828326
+       ],
+       [
+        1798115160,
+        1.1549999999999998
+       ],
+       [
+        1798115180,
+        1.1549999999999998
+       ],
+       [
+        1798115200,
+        1.1549612068965516
+       ],
+       [
+        1798115220,
+        1.1549999999999998
+       ],
+       [
+        1798115240,
+        1.1549999999999998
+       ],
+       [
+        1798115260,
+        1.1549999999999998
+       ],
+       [
+        1798115280,
+        1.1548831168831166
+       ],
+       [
+        1798115300,
+        1.1548831168831166
+       ],
+       [
+        1798115340,
+        1.1551163793103447
+       ]
+      ]
+     }
+    ],
+    "queries": [
+     "histogram_quantile(0.95, sum by (le, exported_service) (rate(traefik_service_request_duration_seconds_bucket{exported_service=~\".*\", exported_service!=\"\", protocol!~\"websocket|sse\"}[5m]) or label_join(rate(traefik_service_request_duration_seconds_bucket{exported_service=~\".*\", exported_service=\"\", protocol!~\"websocket|sse\"}[5m]), \"exported_service\", \"\", \"service\")))",
+     "histogram_quantile(0.99, sum by (le, exported_service) (rate(traefik_service_request_duration_seconds_bucket{exported_service=~\".*\", exported_service!=\"\", protocol!~\"websocket|sse\"}[5m]) or label_join(rate(traefik_service_request_duration_seconds_bucket{exported_service=~\".*\", exported_service=\"\", protocol!~\"websocket|sse\"}[5m]), \"exported_service\", \"\", \"service\")))"
+    ]
+   },
+   "open-connections": {
+    "status": "ok",
+    "step_seconds": 20,
+    "from": "2026-12-24T06:29:00Z",
+    "to": "2026-12-24T12:29:00Z",
+    "cached": false,
+    "series": [
+     {
+      "query": 0,
+      "labels": {
+       "entrypoint": "metrics",
+       "protocol": "TCP"
+      },
+      "legend": "metrics TCP",
+      "values": [
+       [
+        1798113460,
+        1
+       ],
+       [
+        1798113480,
+        2
+       ],
+       [
+        1798113500,
+        2
+       ],
+       [
+        1798113520,
+        2
+       ],
+       [
+        1798113540,
+        2
+       ],
+       [
+        1798113560,
+        2
+       ],
+       [
+        1798113580,
+        2
+       ],
+       [
+        1798113600,
+        2
+       ],
+       [
+        1798113620,
+        2
+       ],
+       [
+        1798113640,
+        2
+       ],
+       [
+        1798113660,
+        2
+       ],
+       [
+        1798113680,
+        2
+       ],
+       [
+        1798113700,
+        2
+       ],
+       [
+        1798113720,
+        2
+       ],
+       [
+        1798113740,
+        2
+       ],
+       [
+        1798113760,
+        2
+       ],
+       [
+        1798113780,
+        2
+       ],
+       [
+        1798113800,
+        2
+       ],
+       [
+        1798113840,
+        2
+       ],
+       [
+        1798113860,
+        2
+       ],
+       [
+        1798113880,
+        2
+       ],
+       [
+        1798113900,
+        2
+       ],
+       [
+        1798113920,
+        2
+       ],
+       [
+        1798113940,
+        2
+       ],
+       [
+        1798113960,
+        2
+       ],
+       [
+        1798113980,
+        2
+       ],
+       [
+        1798114000,
+        2
+       ],
+       [
+        1798114020,
+        2
+       ],
+       [
+        1798114040,
+        2
+       ],
+       [
+        1798114060,
+        2
+       ],
+       [
+        1798114080,
+        2
+       ],
+       [
+        1798114100,
+        2
+       ],
+       [
+        1798114120,
+        2
+       ],
+       [
+        1798114140,
+        2
+       ],
+       [
+        1798114160,
+        2
+       ],
+       [
+        1798114180,
+        2
+       ],
+       [
+        1798114220,
+        2
+       ],
+       [
+        1798114240,
+        2
+       ],
+       [
+        1798114260,
+        2
+       ],
+       [
+        1798114280,
+        2
+       ],
+       [
+        1798114300,
+        2
+       ],
+       [
+        1798114320,
+        2
+       ],
+       [
+        1798114340,
+        2
+       ],
+       [
+        1798114360,
+        2
+       ],
+       [
+        1798114380,
+        2
+       ],
+       [
+        1798114400,
+        2
+       ],
+       [
+        1798114420,
+        2
+       ],
+       [
+        1798114440,
+        2
+       ],
+       [
+        1798114460,
+        2
+       ],
+       [
+        1798114480,
+        2
+       ],
+       [
+        1798114500,
+        2
+       ],
+       [
+        1798114520,
+        2
+       ],
+       [
+        1798114540,
+        2
+       ],
+       [
+        1798114560,
+        2
+       ],
+       [
+        1798114600,
+        2
+       ],
+       [
+        1798114620,
+        2
+       ],
+       [
+        1798114640,
+        2
+       ],
+       [
+        1798114660,
+        2
+       ],
+       [
+        1798114680,
+        2
+       ],
+       [
+        1798114700,
+        2
+       ],
+       [
+        1798114720,
+        2
+       ],
+       [
+        1798114740,
+        2
+       ],
+       [
+        1798114760,
+        2
+       ],
+       [
+        1798114780,
+        2
+       ],
+       [
+        1798114800,
+        2
+       ],
+       [
+        1798114820,
+        2
+       ],
+       [
+        1798114840,
+        2
+       ],
+       [
+        1798114860,
+        2
+       ],
+       [
+        1798114880,
+        2
+       ],
+       [
+        1798114900,
+        2
+       ],
+       [
+        1798114920,
+        2
+       ],
+       [
+        1798114940,
+        2
+       ],
+       [
+        1798114980,
+        2
+       ],
+       [
+        1798115000,
+        2
+       ],
+       [
+        1798115020,
+        2
+       ],
+       [
+        1798115040,
+        2
+       ],
+       [
+        1798115060,
+        2
+       ],
+       [
+        1798115080,
+        2
+       ],
+       [
+        1798115100,
+        2
+       ],
+       [
+        1798115120,
+        2
+       ],
+       [
+        1798115140,
+        2
+       ],
+       [
+        1798115160,
+        2
+       ],
+       [
+        1798115180,
+        2
+       ],
+       [
+        1798115200,
+        2
+       ],
+       [
+        1798115220,
+        2
+       ],
+       [
+        1798115240,
+        2
+       ],
+       [
+        1798115260,
+        2
+       ],
+       [
+        1798115280,
+        2
+       ],
+       [
+        1798115300,
+        2
+       ],
+       [
+        1798115340,
+        2
+       ]
+      ]
+     },
+     {
+      "query": 0,
+      "labels": {
+       "entrypoint": "traefik",
+       "protocol": "TCP"
+      },
+      "legend": "traefik TCP",
+      "values": [
+       [
+        1798113460,
+        0
+       ],
+       [
+        1798113480,
+        0
+       ],
+       [
+        1798113500,
+        0
+       ],
+       [
+        1798113520,
+        0
+       ],
+       [
+        1798113540,
+        0
+       ],
+       [
+        1798113560,
+        0
+       ],
+       [
+        1798113580,
+        0
+       ],
+       [
+        1798113600,
+        0
+       ],
+       [
+        1798113620,
+        0
+       ],
+       [
+        1798113640,
+        0
+       ],
+       [
+        1798113660,
+        0
+       ],
+       [
+        1798113680,
+        0
+       ],
+       [
+        1798113700,
+        0
+       ],
+       [
+        1798113720,
+        0
+       ],
+       [
+        1798113740,
+        0
+       ],
+       [
+        1798113760,
+        0
+       ],
+       [
+        1798113780,
+        0
+       ],
+       [
+        1798113800,
+        0
+       ],
+       [
+        1798113840,
+        0
+       ],
+       [
+        1798113860,
+        0
+       ],
+       [
+        1798113880,
+        0
+       ],
+       [
+        1798113900,
+        0
+       ],
+       [
+        1798113920,
+        0
+       ],
+       [
+        1798113940,
+        0
+       ],
+       [
+        1798113960,
+        0
+       ],
+       [
+        1798113980,
+        0
+       ],
+       [
+        1798114000,
+        0
+       ],
+       [
+        1798114020,
+        0
+       ],
+       [
+        1798114040,
+        0
+       ],
+       [
+        1798114060,
+        0
+       ],
+       [
+        1798114080,
+        0
+       ],
+       [
+        1798114100,
+        0
+       ],
+       [
+        1798114120,
+        0
+       ],
+       [
+        1798114140,
+        0
+       ],
+       [
+        1798114160,
+        0
+       ],
+       [
+        1798114180,
+        0
+       ],
+       [
+        1798114220,
+        0
+       ],
+       [
+        1798114240,
+        0
+       ],
+       [
+        1798114260,
+        0
+       ],
+       [
+        1798114280,
+        0
+       ],
+       [
+        1798114300,
+        0
+       ],
+       [
+        1798114320,
+        0
+       ],
+       [
+        1798114340,
+        0
+       ],
+       [
+        1798114360,
+        0
+       ],
+       [
+        1798114380,
+        0
+       ],
+       [
+        1798114400,
+        0
+       ],
+       [
+        1798114420,
+        0
+       ],
+       [
+        1798114440,
+        0
+       ],
+       [
+        1798114460,
+        0
+       ],
+       [
+        1798114480,
+        0
+       ],
+       [
+        1798114500,
+        0
+       ],
+       [
+        1798114520,
+        0
+       ],
+       [
+        1798114540,
+        0
+       ],
+       [
+        1798114560,
+        0
+       ],
+       [
+        1798114600,
+        0
+       ],
+       [
+        1798114620,
+        0
+       ],
+       [
+        1798114640,
+        0
+       ],
+       [
+        1798114660,
+        0
+       ],
+       [
+        1798114680,
+        0
+       ],
+       [
+        1798114700,
+        0
+       ],
+       [
+        1798114720,
+        0
+       ],
+       [
+        1798114740,
+        0
+       ],
+       [
+        1798114760,
+        0
+       ],
+       [
+        1798114780,
+        0
+       ],
+       [
+        1798114800,
+        0
+       ],
+       [
+        1798114820,
+        0
+       ],
+       [
+        1798114840,
+        0
+       ],
+       [
+        1798114860,
+        0
+       ],
+       [
+        1798114880,
+        0
+       ],
+       [
+        1798114900,
+        0
+       ],
+       [
+        1798114920,
+        0
+       ],
+       [
+        1798114940,
+        0
+       ],
+       [
+        1798114980,
+        0
+       ],
+       [
+        1798115000,
+        0
+       ],
+       [
+        1798115020,
+        0
+       ],
+       [
+        1798115040,
+        0
+       ],
+       [
+        1798115060,
+        0
+       ],
+       [
+        1798115080,
+        0
+       ],
+       [
+        1798115100,
+        0
+       ],
+       [
+        1798115120,
+        0
+       ],
+       [
+        1798115140,
+        0
+       ],
+       [
+        1798115160,
+        0
+       ],
+       [
+        1798115180,
+        0
+       ],
+       [
+        1798115200,
+        0
+       ],
+       [
+        1798115220,
+        0
+       ],
+       [
+        1798115240,
+        0
+       ],
+       [
+        1798115260,
+        0
+       ],
+       [
+        1798115280,
+        0
+       ],
+       [
+        1798115300,
+        0
+       ],
+       [
+        1798115340,
+        0
+       ]
+      ]
+     },
+     {
+      "query": 0,
+      "labels": {
+       "entrypoint": "web",
+       "protocol": "TCP"
+      },
+      "legend": "web TCP",
+      "values": [
+       [
+        1798113460,
+        0
+       ],
+       [
+        1798113480,
+        0
+       ],
+       [
+        1798113500,
+        0
+       ],
+       [
+        1798113520,
+        1
+       ],
+       [
+        1798113540,
+        0
+       ],
+       [
+        1798113560,
+        0
+       ],
+       [
+        1798113580,
+        0
+       ],
+       [
+        1798113600,
+        0
+       ],
+       [
+        1798113620,
+        0
+       ],
+       [
+        1798113640,
+        2
+       ],
+       [
+        1798113660,
+        0
+       ],
+       [
+        1798113680,
+        0
+       ],
+       [
+        1798113700,
+        1
+       ],
+       [
+        1798113720,
+        0
+       ],
+       [
+        1798113740,
+        0
+       ],
+       [
+        1798113760,
+        0
+       ],
+       [
+        1798113780,
+        1
+       ],
+       [
+        1798113800,
+        1
+       ],
+       [
+        1798113840,
+        1
+       ],
+       [
+        1798113860,
+        1
+       ],
+       [
+        1798113880,
+        1
+       ],
+       [
+        1798113900,
+        0
+       ],
+       [
+        1798113920,
+        0
+       ],
+       [
+        1798113940,
+        0
+       ],
+       [
+        1798113960,
+        0
+       ],
+       [
+        1798113980,
+        0
+       ],
+       [
+        1798114000,
+        0
+       ],
+       [
+        1798114020,
+        0
+       ],
+       [
+        1798114040,
+        0
+       ],
+       [
+        1798114060,
+        0
+       ],
+       [
+        1798114080,
+        2
+       ],
+       [
+        1798114100,
+        2
+       ],
+       [
+        1798114120,
+        1
+       ],
+       [
+        1798114140,
+        1
+       ],
+       [
+        1798114160,
+        1
+       ],
+       [
+        1798114180,
+        0
+       ],
+       [
+        1798114220,
+        0
+       ],
+       [
+        1798114240,
+        1
+       ],
+       [
+        1798114260,
+        1
+       ],
+       [
+        1798114280,
+        1
+       ],
+       [
+        1798114300,
+        1
+       ],
+       [
+        1798114320,
+        0
+       ],
+       [
+        1798114340,
+        0
+       ],
+       [
+        1798114360,
+        0
+       ],
+       [
+        1798114380,
+        0
+       ],
+       [
+        1798114400,
+        0
+       ],
+       [
+        1798114420,
+        1
+       ],
+       [
+        1798114440,
+        1
+       ],
+       [
+        1798114460,
+        1
+       ],
+       [
+        1798114480,
+        1
+       ],
+       [
+        1798114500,
+        0
+       ],
+       [
+        1798114520,
+        0
+       ],
+       [
+        1798114540,
+        0
+       ],
+       [
+        1798114560,
+        0
+       ],
+       [
+        1798114600,
+        1
+       ],
+       [
+        1798114620,
+        1
+       ],
+       [
+        1798114640,
+        1
+       ],
+       [
+        1798114660,
+        1
+       ],
+       [
+        1798114680,
+        1
+       ],
+       [
+        1798114700,
+        1
+       ],
+       [
+        1798114720,
+        0
+       ],
+       [
+        1798114740,
+        0
+       ],
+       [
+        1798114760,
+        0
+       ],
+       [
+        1798114780,
+        0
+       ],
+       [
+        1798114800,
+        0
+       ],
+       [
+        1798114820,
+        0
+       ],
+       [
+        1798114840,
+        0
+       ],
+       [
+        1798114860,
+        1
+       ],
+       [
+        1798114880,
+        1
+       ],
+       [
+        1798114900,
+        1
+       ],
+       [
+        1798114920,
+        1
+       ],
+       [
+        1798114940,
+        1
+       ],
+       [
+        1798114980,
+        0
+       ],
+       [
+        1798115000,
+        0
+       ],
+       [
+        1798115020,
+        0
+       ],
+       [
+        1798115040,
+        1
+       ],
+       [
+        1798115060,
+        1
+       ],
+       [
+        1798115080,
+        1
+       ],
+       [
+        1798115100,
+        1
+       ],
+       [
+        1798115120,
+        1
+       ],
+       [
+        1798115140,
+        0
+       ],
+       [
+        1798115160,
+        1
+       ],
+       [
+        1798115180,
+        1
+       ],
+       [
+        1798115200,
+        1
+       ],
+       [
+        1798115220,
+        0
+       ],
+       [
+        1798115240,
+        0
+       ],
+       [
+        1798115260,
+        0
+       ],
+       [
+        1798115280,
+        1
+       ],
+       [
+        1798115300,
+        1
+       ],
+       [
+        1798115340,
+        0
+       ]
+      ]
+     },
+     {
+      "query": 0,
+      "labels": {
+       "entrypoint": "websecure",
+       "protocol": "TCP"
+      },
+      "legend": "websecure TCP",
+      "values": [
+       [
+        1798113460,
+        0
+       ],
+       [
+        1798113480,
+        0
+       ],
+       [
+        1798113500,
+        0
+       ],
+       [
+        1798113520,
+        0
+       ],
+       [
+        1798113540,
+        0
+       ],
+       [
+        1798113560,
+        0
+       ],
+       [
+        1798113580,
+        0
+       ],
+       [
+        1798113600,
+        0
+       ],
+       [
+        1798113620,
+        0
+       ],
+       [
+        1798113640,
+        0
+       ],
+       [
+        1798113660,
+        0
+       ],
+       [
+        1798113680,
+        0
+       ],
+       [
+        1798113700,
+        0
+       ],
+       [
+        1798113720,
+        0
+       ],
+       [
+        1798113740,
+        0
+       ],
+       [
+        1798113760,
+        0
+       ],
+       [
+        1798113780,
+        0
+       ],
+       [
+        1798113800,
+        0
+       ],
+       [
+        1798113840,
+        0
+       ],
+       [
+        1798113860,
+        0
+       ],
+       [
+        1798113880,
+        0
+       ],
+       [
+        1798113900,
+        0
+       ],
+       [
+        1798113920,
+        0
+       ],
+       [
+        1798113940,
+        0
+       ],
+       [
+        1798113960,
+        0
+       ],
+       [
+        1798113980,
+        0
+       ],
+       [
+        1798114000,
+        0
+       ],
+       [
+        1798114020,
+        0
+       ],
+       [
+        1798114040,
+        0
+       ],
+       [
+        1798114060,
+        0
+       ],
+       [
+        1798114080,
+        0
+       ],
+       [
+        1798114100,
+        0
+       ],
+       [
+        1798114120,
+        0
+       ],
+       [
+        1798114140,
+        0
+       ],
+       [
+        1798114160,
+        0
+       ],
+       [
+        1798114180,
+        0
+       ],
+       [
+        1798114220,
+        0
+       ],
+       [
+        1798114240,
+        0
+       ],
+       [
+        1798114260,
+        0
+       ],
+       [
+        1798114280,
+        0
+       ],
+       [
+        1798114300,
+        0
+       ],
+       [
+        1798114320,
+        0
+       ],
+       [
+        1798114340,
+        0
+       ],
+       [
+        1798114360,
+        0
+       ],
+       [
+        1798114380,
+        0
+       ],
+       [
+        1798114400,
+        0
+       ],
+       [
+        1798114420,
+        0
+       ],
+       [
+        1798114440,
+        0
+       ],
+       [
+        1798114460,
+        0
+       ],
+       [
+        1798114480,
+        0
+       ],
+       [
+        1798114500,
+        0
+       ],
+       [
+        1798114520,
+        0
+       ],
+       [
+        1798114540,
+        0
+       ],
+       [
+        1798114560,
+        0
+       ],
+       [
+        1798114600,
+        0
+       ],
+       [
+        1798114620,
+        0
+       ],
+       [
+        1798114640,
+        0
+       ],
+       [
+        1798114660,
+        0
+       ],
+       [
+        1798114680,
+        0
+       ],
+       [
+        1798114700,
+        0
+       ],
+       [
+        1798114720,
+        0
+       ],
+       [
+        1798114740,
+        0
+       ],
+       [
+        1798114760,
+        0
+       ],
+       [
+        1798114780,
+        0
+       ],
+       [
+        1798114800,
+        0
+       ],
+       [
+        1798114820,
+        0
+       ],
+       [
+        1798114840,
+        0
+       ],
+       [
+        1798114860,
+        0
+       ],
+       [
+        1798114880,
+        0
+       ],
+       [
+        1798114900,
+        0
+       ],
+       [
+        1798114920,
+        0
+       ],
+       [
+        1798114940,
+        0
+       ],
+       [
+        1798114980,
+        0
+       ],
+       [
+        1798115000,
+        0
+       ],
+       [
+        1798115020,
+        0
+       ],
+       [
+        1798115040,
+        0
+       ],
+       [
+        1798115060,
+        0
+       ],
+       [
+        1798115080,
+        0
+       ],
+       [
+        1798115100,
+        0
+       ],
+       [
+        1798115120,
+        0
+       ],
+       [
+        1798115140,
+        0
+       ],
+       [
+        1798115160,
+        0
+       ],
+       [
+        1798115180,
+        0
+       ],
+       [
+        1798115200,
+        0
+       ],
+       [
+        1798115220,
+        0
+       ],
+       [
+        1798115240,
+        0
+       ],
+       [
+        1798115260,
+        0
+       ],
+       [
+        1798115280,
+        0
+       ],
+       [
+        1798115300,
+        0
+       ],
+       [
+        1798115340,
+        0
+       ]
+      ]
+     }
+    ],
+    "queries": [
+     "sum by (entrypoint, protocol) (traefik_open_connections)"
+    ]
+   },
+   "requests": {
+    "status": "ok",
+    "step_seconds": 20,
+    "from": "2026-12-24T06:29:00Z",
+    "to": "2026-12-24T12:29:00Z",
+    "cached": false,
+    "series": [
+     {
+      "query": 0,
+      "labels": {
+       "exported_service": "payments-api-80@kubernetes"
+      },
+      "legend": "payments-api-80@kubernetes",
+      "values": [
+       [
+        1798113480,
+        0.939744
+       ],
+       [
+        1798113500,
+        1.2864106666666668
+       ],
+       [
+        1798113520,
+        1.6644826666666668
+       ],
+       [
+        1798113540,
+        2.000895111111111
+       ],
+       [
+        1798113560,
+        2.3512654814814815
+       ],
+       [
+        1798113580,
+        2.6730773333333335
+       ],
+       [
+        1798113600,
+        3.0197439999999998
+       ],
+       [
+        1798113620,
+        3.366410666666667
+       ],
+       [
+        1798113640,
+        4.236716444444444
+       ],
+       [
+        1798113660,
+        4.639707428571429
+       ],
+       [
+        1798113680,
+        5.035897904761906
+       ],
+       [
+        1798113700,
+        5.347212
+       ],
+       [
+        1798113720,
+        5.755555555555556
+       ],
+       [
+        1798113740,
+        5.755555555555556
+       ],
+       [
+        1798113760,
+        5.733333333333333
+       ],
+       [
+        1798113780,
+        5.711111111111111
+       ],
+       [
+        1798113800,
+        5.711111111111111
+       ],
+       [
+        1798113820,
+        5.692592592592593
+       ],
+       [
+        1798113840,
+        5.711111111111111
+       ],
+       [
+        1798113860,
+        5.711111111111111
+       ],
+       [
+        1798113880,
+        5.688846749283338
+       ],
+       [
+        1798113900,
+        5.177777777777778
+       ],
+       [
+        1798113920,
+        5.177777777777778
+       ],
+       [
+        1798113960,
+        5.044444444444445
+       ],
+       [
+        1798113980,
+        5.044444444444445
+       ],
+       [
+        1798114000,
+        5.04811075473515
+       ],
+       [
+        1798114020,
+        5.044444444444445
+       ],
+       [
+        1798114040,
+        5.044444444444445
+       ],
+       [
+        1798114060,
+        5.022185020851698
+       ],
+       [
+        1798114080,
+        5.466666666666667
+       ],
+       [
+        1798114100,
+        5.466666666666667
+       ],
+       [
+        1798114120,
+        5.778377777777778
+       ],
+       [
+        1798114140,
+        5.833974815122088
+       ],
+       [
+        1798114160,
+        5.889530370677643
+       ],
+       [
+        1798114180,
+        5.922774164077261
+       ],
+       [
+        1798114200,
+        5.952102481295716
+       ],
+       [
+        1798114220,
+        6.007101564644326
+       ],
+       [
+        1798114240,
+        6.0853952
+       ],
+       [
+        1798114260,
+        6.163604417316671
+       ],
+       [
+        1798114280,
+        6.2191599728722275
+       ],
+       [
+        1798114300,
+        6.304428700154189
+       ],
+       [
+        1798114320,
+        6.363536535287916
+       ],
+       [
+        1798114340,
+        6.437564313065693
+       ],
+       [
+        1798114360,
+        6.044444444444445
+       ],
+       [
+        1798114380,
+        5.9148148148148145
+       ],
+       [
+        1798114420,
+        5.937037037037037
+       ],
+       [
+        1798114440,
+        5.985163017914749
+       ],
+       [
+        1798114460,
+        5.985163017914749
+       ],
+       [
+        1798114480,
+        6.037081756161157
+       ],
+       [
+        1798114500,
+        6.018518518518519
+       ],
+       [
+        1798114520,
+        6.018518518518519
+       ],
+       [
+        1798114540,
+        6.018518518518519
+       ],
+       [
+        1798114560,
+        6.018563100467412
+       ],
+       [
+        1798114580,
+        6.018563100467412
+       ],
+       [
+        1798114600,
+        6.037037037037037
+       ],
+       [
+        1798114620,
+        6.037037037037037
+       ],
+       [
+        1798114640,
+        6.037037037037037
+       ],
+       [
+        1798114660,
+        6.037037037037037
+       ],
+       [
+        1798114680,
+        6.040740740740741
+       ],
+       [
+        1798114700,
+        6.040740740740741
+       ],
+       [
+        1798114720,
+        6.02224452683158
+       ],
+       [
+        1798114740,
+        6.018518518518519
+       ],
+       [
+        1798114760,
+        6.018518518518519
+       ],
+       [
+        1798114780,
+        6.040740740740741
+       ],
+       [
+        1798114800,
+        6.040740740740741
+       ],
+       [
+        1798114820,
+        6.040740740740741
+       ],
+       [
+        1798114840,
+        6.036992318575418
+       ],
+       [
+        1798114880,
+        6.040695994844484
+       ],
+       [
+        1798114900,
+        6.040695994844484
+       ],
+       [
+        1798114920,
+        6.040740740740741
+       ],
+       [
+        1798114940,
+        6.040740740740741
+       ],
+       [
+        1798114960,
+        6.018518518518519
+       ],
+       [
+        1798114980,
+        6.037081756161157
+       ],
+       [
+        1798115000,
+        6.037081756161157
+       ],
+       [
+        1798115020,
+        6.040740740740741
+       ],
+       [
+        1798115040,
+        6.037037037037037
+       ],
+       [
+        1798115060,
+        6.037037037037037
+       ],
+       [
+        1798115080,
+        6.037037037037037
+       ],
+       [
+        1798115100,
+        6.040785487299907
+       ],
+       [
+        1798115120,
+        6.040785487299907
+       ],
+       [
+        1798115140,
+        6.018518518518519
+       ],
+       [
+        1798115160,
+        6.014814814814815
+       ],
+       [
+        1798115180,
+        6.014814814814815
+       ],
+       [
+        1798115200,
+        6.014814814814815
+       ],
+       [
+        1798115220,
+        6.014814814814815
+       ],
+       [
+        1798115240,
+        6.014814814814815
+       ],
+       [
+        1798115260,
+        6.01477026096103
+       ],
+       [
+        1798115280,
+        6.011111111111112
+       ],
+       [
+        1798115300,
+        6.011111111111112
+       ],
+       [
+        1798115340,
+        5.992592592592593
+       ]
+      ]
+     },
+     {
+      "query": 0,
+      "labels": {
+       "exported_service": "search-query-80@kubernetes"
+      },
+      "legend": "search-query-80@kubernetes",
+      "values": [
+       [
+        1798113480,
+        0.626496
+       ],
+       [
+        1798113500,
+        0.8576071111111111
+       ],
+       [
+        1798113520,
+        1.0887182222222223
+       ],
+       [
+        1798113540,
+        1.3198293333333333
+       ],
+       [
+        1798113560,
+        1.5509404444444443
+       ],
+       [
+        1798113580,
+        1.7820515555555556
+       ],
+       [
+        1798113600,
+        2.0131626666666667
+       ],
+       [
+        1798113620,
+        2.244273777777778
+       ],
+       [
+        1798113640,
+        2.8046428148148146
+       ],
+       [
+        1798113660,
+        3.2497622857142856
+       ],
+       [
+        1798113680,
+        3.5716670476190484
+       ],
+       [
+        1798113700,
+        3.8203276666666675
+       ],
+       [
+        1798113720,
+        4.150267555555557
+       ],
+       [
+        1798113740,
+        4.219801185185185
+       ],
+       [
+        1798113760,
+        4.259167555555556
+       ],
+       [
+        1798113780,
+        4.306491081481481
+       ],
+       [
+        1798113800,
+        4.362935525925926
+       ],
+       [
+        1798113820,
+        4.414352740740741
+       ],
+       [
+        1798113840,
+        4.461753142857143
+       ],
+       [
+        1798113860,
+        4.51826107936508
+       ],
+       [
+        1798113880,
+        4.558287834436701
+       ],
+       [
+        1798113900,
+        4.318518518518519
+       ],
+       [
+        1798113920,
+        4.318518518518519
+       ],
+       [
+        1798113960,
+        4.218518518518518
+       ],
+       [
+        1798113980,
+        4.218518518518518
+       ],
+       [
+        1798114000,
+        4.203672565388405
+       ],
+       [
+        1798114020,
+        4.203703703703704
+       ],
+       [
+        1798114040,
+        4.203703703703704
+       ],
+       [
+        1798114060,
+        4.1962652128502755
+       ],
+       [
+        1798114080,
+        4.540740740740741
+       ],
+       [
+        1798114100,
+        4.540740740740741
+       ],
+       [
+        1798114120,
+        4.670370370370371
+       ],
+       [
+        1798114140,
+        4.670404965962711
+       ],
+       [
+        1798114160,
+        4.670404965962711
+       ],
+       [
+        1798114180,
+        4.648113717676166
+       ],
+       [
+        1798114200,
+        4.629595336330842
+       ],
+       [
+        1798114220,
+        4.629595336330842
+       ],
+       [
+        1798114240,
+        4.640740740740741
+       ],
+       [
+        1798114260,
+        4.659293772546464
+       ],
+       [
+        1798114280,
+        4.659293772546464
+       ],
+       [
+        1798114300,
+        4.674039451559619
+       ],
+       [
+        1798114320,
+        4.685219890517708
+       ],
+       [
+        1798114340,
+        4.685219890517708
+       ],
+       [
+        1798114360,
+        4.348148148148148
+       ],
+       [
+        1798114380,
+        4.22962962962963
+       ],
+       [
+        1798114420,
+        4.240740740740741
+       ],
+       [
+        1798114440,
+        4.270354554242392
+       ],
+       [
+        1798114460,
+        4.270354554242392
+       ],
+       [
+        1798114480,
+        4.307439314365292
+       ],
+       [
+        1798114500,
+        4.303703703703704
+       ],
+       [
+        1798114520,
+        4.303703703703704
+       ],
+       [
+        1798114540,
+        4.303703703703704
+       ],
+       [
+        1798114560,
+        4.307439314365292
+       ],
+       [
+        1798114580,
+        4.307439314365292
+       ],
+       [
+        1798114600,
+        4.307407407407408
+       ],
+       [
+        1798114620,
+        4.307407407407408
+       ],
+       [
+        1798114640,
+        4.307407407407408
+       ],
+       [
+        1798114660,
+        4.303703703703704
+       ],
+       [
+        1798114680,
+        4.307407407407408
+       ],
+       [
+        1798114700,
+        4.307407407407408
+       ],
+       [
+        1798114720,
+        4.303719643406087
+       ],
+       [
+        1798114740,
+        4.303703703703704
+       ],
+       [
+        1798114760,
+        4.303703703703704
+       ],
+       [
+        1798114780,
+        4.314814814814815
+       ],
+       [
+        1798114800,
+        4.314814814814815
+       ],
+       [
+        1798114820,
+        4.314814814814815
+       ],
+       [
+        1798114840,
+        4.311079177191281
+       ],
+       [
+        1798114880,
+        4.314782853460345
+       ],
+       [
+        1798114900,
+        4.314782853460345
+       ],
+       [
+        1798114920,
+        4.314814814814815
+       ],
+       [
+        1798114940,
+        4.314814814814815
+       ],
+       [
+        1798114960,
+        4.311111111111111
+       ],
+       [
+        1798114980,
+        4.31484677664279
+       ],
+       [
+        1798115000,
+        4.31484677664279
+       ],
+       [
+        1798115020,
+        4.314814814814815
+       ],
+       [
+        1798115040,
+        4.307407407407408
+       ],
+       [
+        1798115060,
+        4.307407407407408
+       ],
+       [
+        1798115080,
+        4.307407407407408
+       ],
+       [
+        1798115100,
+        4.303735583226543
+       ],
+       [
+        1798115120,
+        4.303735583226543
+       ],
+       [
+        1798115140,
+        4.303703703703704
+       ],
+       [
+        1798115160,
+        4.296296296296297
+       ],
+       [
+        1798115180,
+        4.296296296296297
+       ],
+       [
+        1798115200,
+        4.3
+       ],
+       [
+        1798115220,
+        4.296296296296297
+       ],
+       [
+        1798115240,
+        4.296296296296297
+       ],
+       [
+        1798115260,
+        4.296264472115022
+       ],
+       [
+        1798115280,
+        4.28888888888889
+       ],
+       [
+        1798115300,
+        4.28888888888889
+       ],
+       [
+        1798115340,
+        4.285185185185186
+       ]
+      ]
+     }
+    ],
+    "queries": [
+     "sum by (exported_service) (rate(traefik_service_requests_total{exported_service=~\".*\", exported_service!=\"\"}[5m]) or label_join(rate(traefik_service_requests_total{exported_service=~\".*\", exported_service=\"\"}[5m]), \"exported_service\", \"\", \"service\"))"
     ]
    }
   },
@@ -42082,8 +45661,8 @@
   "war-room": {
    "cpu": {
     "status": "ok",
-    "from": "2026-12-19T07:57:00Z",
-    "to": "2026-12-19T13:57:00Z",
+    "from": "2026-12-24T06:29:00Z",
+    "to": "2026-12-24T12:29:00Z",
     "cached": false,
     "series": [
      {
@@ -42092,8 +45671,8 @@
       "legend": "",
       "values": [
        [
-        1797688620,
-        0.06904590127354726
+        1798115340,
+        0.013681028417640427
        ]
       ]
      }
@@ -42105,8 +45684,8 @@
    "ingress-5xx": {
     "status": "ok",
     "step_seconds": 20,
-    "from": "2026-12-19T07:57:00Z",
-    "to": "2026-12-19T13:57:00Z",
+    "from": "2026-12-24T06:29:00Z",
+    "to": "2026-12-24T12:29:00Z",
     "cached": false,
     "series": [
      {
@@ -42115,376 +45694,376 @@
       "legend": "",
       "values": [
        [
-        1797685860,
+        1798113480,
+        0.09090909090909091
+       ],
+       [
+        1798113500,
+        0.09090909090909091
+       ],
+       [
+        1798113520,
+        0.09153713298791019
+       ],
+       [
+        1798113540,
+        0.09038238702201622
+       ],
+       [
+        1798113560,
+        0.09038238702201623
+       ],
+       [
+        1798113580,
+        0.09090909090909091
+       ],
+       [
+        1798113600,
+        0.09090909090909091
+       ],
+       [
+        1798113620,
+        0.09090909090909091
+       ],
+       [
+        1798113640,
+        0.09114183307731695
+       ],
+       [
+        1798113660,
+        0.10734560172878042
+       ],
+       [
+        1798113680,
+        0.11154137171195759
+       ],
+       [
+        1798113700,
+        0.11513839123349592
+       ],
+       [
+        1798113720,
+        0.11813165178994488
+       ],
+       [
+        1798113740,
+        0.12273164484307518
+       ],
+       [
+        1798113760,
+        0.1271916066522939
+       ],
+       [
+        1798113780,
+        0.13159525648859463
+       ],
+       [
+        1798113800,
+        0.13604084641941225
+       ],
+       [
+        1798113820,
+        0.14095540040045343
+       ],
+       [
+        1798113840,
+        0.14504684698109346
+       ],
+       [
+        1798113860,
+        0.1493676295989144
+       ],
+       [
+        1798113880,
+        0.15374983672897136
+       ],
+       [
+        1798113900,
+        0.1651769753307115
+       ],
+       [
+        1798113920,
+        0.1651769753307115
+       ],
+       [
+        1798113960,
+        0.16678885630498533
+       ],
+       [
+        1798113980,
+        0.16678885630498533
+       ],
+       [
+        1798114000,
+        0.16660550458715598
+       ],
+       [
+        1798114020,
         0.16666666666666669
        ],
        [
-        1797685880,
-        0.16666666666666666
-       ],
-       [
-        1797685920,
+        1798114040,
         0.16666666666666669
        ],
        [
-        1797685940,
-        0.16666666666666669
+        1798114060,
+        0.16685082872928175
        ],
        [
-        1797685980,
-        0.16666666666666666
+        1798114080,
+        0.16621438263229307
        ],
        [
-        1797686000,
-        0.16666666666666666
+        1798114100,
+        0.16621438263229307
        ],
        [
-        1797686040,
-        0.16666666666666666
+        1798114120,
+        0.17967227240217082
        ],
        [
-        1797686060,
-        0.16666666666666669
+        1798114140,
+        0.1836566922526013
        ],
        [
-        1797686100,
-        0.16666666666666669
+        1798114160,
+        0.1876026870785377
        ],
        [
-        1797686120,
-        0.16666666666666669
+        1798114180,
+        0.19166828863140165
        ],
        [
-        1797686160,
-        0.16666666666666666
+        1798114200,
+        0.19538591132476701
        ],
        [
-        1797686200,
-        0.16666666666666666
+        1798114220,
+        0.19921316265336467
        ],
        [
-        1797686220,
-        0.16666666666666666
+        1798114240,
+        0.20274712660531713
        ],
        [
-        1797686260,
-        0.16666666666666666
+        1798114260,
+        0.20671947430433635
        ],
        [
-        1797686280,
-        0.16666666666666666
+        1798114280,
+        0.21045058749043186
        ],
        [
-        1797686320,
-        0.16666666666666666
+        1798114300,
+        0.21422558977470538
        ],
        [
-        1797686340,
-        0.16661295520464067
+        1798114320,
+        0.21820492038401965
        ],
        [
-        1797686380,
-        0.16666666666666669
+        1798114340,
+        0.2230038736982514
        ],
        [
-        1797686400,
-        0.16666666666666666
+        1798114360,
+        0.22960526315789476
        ],
        [
-        1797686440,
-        0.16666666666666666
+        1798114380,
+        0.23120997640714527
        ],
        [
-        1797686480,
-        0.16666666666666669
+        1798114420,
+        0.23076923076923078
        ],
        [
-        1797686500,
-        0.16666666666666669
+        1798114440,
+        0.23033333333333336
        ],
        [
-        1797686540,
-        0.16639948701506893
+        1798114460,
+        0.23033333333333336
        ],
        [
-        1797686560,
-        0.16639948701506893
+        1798114480,
+        0.2303370786516854
        ],
        [
-        1797686600,
-        0.16672010259698622
+        1798114500,
+        0.23120238489566083
        ],
        [
-        1797686620,
-        0.16672010259698622
+        1798114520,
+        0.23120238489566083
        ],
        [
-        1797686660,
-        0.16666666666666666
+        1798114540,
+        0.23120238489566083
        ],
        [
-        1797686680,
-        0.16666666666666666
+        1798114560,
+        0.23112582781456956
        ],
        [
-        1797686720,
-        0.16666666666666669
+        1798114580,
+        0.23112582781456956
        ],
        [
-        1797686740,
-        0.16666666666666669
+        1798114600,
+        0.2303370786516854
        ],
        [
-        1797686780,
-        0.16666666666666666
+        1798114620,
+        0.2303370786516854
        ],
        [
-        1797686820,
-        0.16682800903517264
+        1798114640,
+        0.2303370786516854
        ],
        [
-        1797686840,
-        0.16666666666666666
+        1798114660,
+        0.23041322314049587
        ],
        [
-        1797686880,
-        0.16666666666666666
+        1798114680,
+        0.2309217046580773
        ],
        [
-        1797686900,
-        0.16666666666666666
+        1798114700,
+        0.2309217046580773
        ],
        [
-        1797686940,
-        0.16666666666666666
+        1798114720,
+        0.23112582781456953
        ],
        [
-        1797686960,
-        0.16666666666666666
+        1798114740,
+        0.23120238489566083
        ],
        [
-        1797687000,
-        0.16666666666666666
+        1798114760,
+        0.23120238489566083
        ],
        [
-        1797687020,
-        0.16666666666666666
+        1798114780,
+        0.23076923076923075
        ],
        [
-        1797687060,
-        0.16666666666666666
+        1798114800,
+        0.23076923076923075
        ],
        [
-        1797687100,
-        0.16677357280307886
+        1798114820,
+        0.23076923076923075
        ],
        [
-        1797687120,
-        0.16666666666666666
+        1798114840,
+        0.23026098447307564
        ],
        [
-        1797687160,
-        0.16666666666666666
+        1798114880,
+        0.23076923076923075
        ],
        [
-        1797687180,
-        0.16666666666666666
+        1798114900,
+        0.23076923076923075
        ],
        [
-        1797687220,
-        0.16650625601539942
+        1798114920,
+        0.23076923076923075
        ],
        [
-        1797687240,
-        0.16666666666666669
+        1798114940,
+        0.23076923076923075
        ],
        [
-        1797687280,
-        0.16666666666666669
+        1798114960,
+        0.23104932141674941
        ],
        [
-        1797687300,
-        0.16666666666666669
+        1798114980,
+        0.23084544253632758
        ],
        [
-        1797687340,
-        0.16666666666666666
+        1798115000,
+        0.23084544253632758
        ],
        [
-        1797687360,
-        0.16645244215938304
+        1798115020,
+        0.23076923076923075
        ],
        [
-        1797687400,
-        0.16688102893890674
+        1798115040,
+        0.2303370786516854
        ],
        [
-        1797687440,
-        0.16666666666666669
+        1798115060,
+        0.2303370786516854
        ],
        [
-        1797687460,
-        0.16666666666666669
+        1798115080,
+        0.2303370786516854
        ],
        [
-        1797687500,
-        0.16666666666666666
+        1798115100,
+        0.23099801718440183
        ],
        [
-        1797687520,
-        0.16666666666666666
+        1798115120,
+        0.23099801718440183
        ],
        [
-        1797687560,
-        0.16666666666666666
+        1798115140,
+        0.23120238489566083
        ],
        [
-        1797687580,
-        0.16666666666666666
+        1798115160,
+        0.23076923076923078
        ],
        [
-        1797687620,
-        0.1668818592640413
+        1798115180,
+        0.23076923076923078
        ],
        [
-        1797687640,
-        0.1668818592640413
+        1798115200,
+        0.2306927411335764
        ],
        [
-        1797687680,
-        0.16677419354838707
+        1798115220,
+        0.23076923076923078
        ],
        [
-        1797687720,
-        0.16666666666666666
+        1798115240,
+        0.23076923076923078
        ],
        [
-        1797687740,
-        0.16666666666666666
+        1798115260,
+        0.23076923076923075
        ],
        [
-        1797687780,
-        0.16661178794863352
+        1798115280,
+        0.23033521407235313
        ],
        [
-        1797687800,
-        0.16666666666666666
+        1798115300,
+        0.23033521407235313
        ],
        [
-        1797687840,
-        0.16666666666666669
-       ],
-       [
-        1797687860,
-        0.1666106818945247
-       ],
-       [
-        1797687900,
-        0.1667794316644114
-       ],
-       [
-        1797687920,
-        0.1666098807495741
-       ],
-       [
-        1797687960,
-        0.16649537512846863
-       ],
-       [
-        1797687980,
-        0.1668956043956044
-       ],
-       [
-        1797688020,
-        0.16655243317340646
-       ],
-       [
-        1797688060,
-        0.16689655172413795
-       ],
-       [
-        1797688080,
-        0.16666666666666666
-       ],
-       [
-        1797688120,
-        0.16649537512846865
-       ],
-       [
-        1797688140,
-        0.1667236077895456
-       ],
-       [
-        1797688180,
-        0.1663265306122449
-       ],
-       [
-        1797688200,
-        0.166497461928934
-       ],
-       [
-        1797688240,
-        0.166610455311973
-       ],
-       [
-        1797688260,
-        0.16627477326167284
-       ],
-       [
-        1797688300,
-        0.16683417085427138
-       ],
-       [
-        1797688340,
-        0.16677740863787377
-       ],
-       [
-        1797688360,
-        0.16677740863787377
-       ],
-       [
-        1797688400,
-        0.16666666666666666
-       ],
-       [
-        1797688420,
-        0.16666666666666666
-       ],
-       [
-        1797688460,
-        0.16655473472128945
-       ],
-       [
-        1797688480,
-        0.16655473472128945
-       ],
-       [
-        1797688520,
-        0.16683518705763398
-       ],
-       [
-        1797688540,
-        0.16683518705763398
-       ],
-       [
-        1797688580,
-        0.16683450822423632
-       ],
-       [
-        1797688620,
-        0.16627556151525308
+        1798115340,
+        0.23120425815036597
        ]
       ]
      }
     ],
     "queries": [
-     "sum(rate(nginx_ingress_controller_requests{status=~\"5..\"}[5m])) / sum(rate(nginx_ingress_controller_requests[5m]))"
+     "(sum(rate(traefik_entrypoint_requests_total{code=~\"5..|2|4|12|13|14|15\"}[5m])) or on () (0 * sum(rate(traefik_entrypoint_requests_total[5m])))) / sum(rate(traefik_entrypoint_requests_total[5m]))"
     ]
    },
    "memory": {
     "status": "ok",
-    "from": "2026-12-19T07:57:00Z",
-    "to": "2026-12-19T13:57:00Z",
+    "from": "2026-12-24T06:29:00Z",
+    "to": "2026-12-24T12:29:00Z",
     "cached": false,
     "series": [
      {
@@ -42493,8 +46072,8 @@
       "legend": "",
       "values": [
        [
-        1797688620,
-        0.20753045603803832
+        1798115340,
+        0.10537528551393971
        ]
       ]
      }
@@ -42506,8 +46085,8 @@
    "nats-pending": {
     "status": "ok",
     "step_seconds": 20,
-    "from": "2026-12-19T07:57:00Z",
-    "to": "2026-12-19T13:57:00Z",
+    "from": "2026-12-24T06:29:00Z",
+    "to": "2026-12-24T12:29:00Z",
     "cached": false,
     "series": [
      {
@@ -42519,188 +46098,364 @@
       "legend": " ORDERS › orders-worker",
       "values": [
        [
-        1797687720,
-        90
+        1798113560,
+        60
        ],
        [
-        1797687740,
-        180
+        1798113580,
+        150
        ],
        [
-        1797687760,
-        180
+        1798113600,
+        150
        ],
        [
-        1797687780,
-        270
+        1798113620,
+        240
        ],
        [
-        1797687800,
-        360
+        1798113640,
+        330
        ],
        [
-        1797687820,
-        360
+        1798113660,
+        330
        ],
        [
-        1797687840,
-        450
+        1798113680,
+        420
        ],
        [
-        1797687860,
-        525
+        1798113700,
+        510
        ],
        [
-        1797687880,
-        525
+        1798113720,
+        510
        ],
        [
-        1797687900,
-        615
+        1798113740,
+        600
        ],
        [
-        1797687920,
-        705
+        1798113760,
+        690
        ],
        [
-        1797687940,
-        705
+        1798113780,
+        690
        ],
        [
-        1797687960,
-        795
+        1798113800,
+        780
        ],
        [
-        1797687980,
-        885
+        1798113820,
+        870
        ],
        [
-        1797688000,
-        885
+        1798113840,
+        870
        ],
        [
-        1797688020,
-        975
+        1798113860,
+        960
        ],
        [
-        1797688040,
-        1065
+        1798113880,
+        1050
        ],
        [
-        1797688060,
-        1065
+        1798113900,
+        1050
        ],
        [
-        1797688080,
-        1155
+        1798113920,
+        1140
        ],
        [
-        1797688100,
-        1245
+        1798113940,
+        1230
        ],
        [
-        1797688120,
-        1245
+        1798113960,
+        1230
        ],
        [
-        1797688140,
-        1335
+        1798113980,
+        1320
        ],
        [
-        1797688160,
-        1425
+        1798114000,
+        1410
        ],
        [
-        1797688180,
-        1425
+        1798114020,
+        1410
        ],
        [
-        1797688200,
-        1515
+        1798114040,
+        1485
        ],
        [
-        1797688220,
-        1605
+        1798114060,
+        1575
        ],
        [
-        1797688240,
-        1605
+        1798114080,
+        1575
        ],
        [
-        1797688260,
-        1695
+        1798114100,
+        1665
        ],
        [
-        1797688280,
-        1790
+        1798114120,
+        1755
        ],
        [
-        1797688300,
-        1790
+        1798114140,
+        1755
        ],
        [
-        1797688320,
-        1860
+        1798114160,
+        1845
        ],
        [
-        1797688340,
-        1950
+        1798114180,
+        1935
        ],
        [
-        1797688360,
-        1950
+        1798114200,
+        1935
        ],
        [
-        1797688380,
-        2040
+        1798114220,
+        2025
        ],
        [
-        1797688400,
-        2130
+        1798114240,
+        2115
        ],
        [
-        1797688420,
-        2130
+        1798114260,
+        2115
        ],
        [
-        1797688440,
-        2220
+        1798114280,
+        2205
        ],
        [
-        1797688460,
-        2310
+        1798114300,
+        2295
        ],
        [
-        1797688480,
-        2310
+        1798114320,
+        2295
        ],
        [
-        1797688500,
-        2400
+        1798114340,
+        2385
        ],
        [
-        1797688520,
-        2490
+        1798114360,
+        2475
        ],
        [
-        1797688540,
-        2490
+        1798114380,
+        2475
        ],
        [
-        1797688560,
-        2580
+        1798114400,
+        2565
        ],
        [
-        1797688580,
-        2670
+        1798114420,
+        2655
        ],
        [
-        1797688600,
-        2670
+        1798114440,
+        2655
        ],
        [
-        1797688620,
-        2760
+        1798114460,
+        2745
+       ],
+       [
+        1798114480,
+        2835
+       ],
+       [
+        1798114500,
+        2835
+       ],
+       [
+        1798114520,
+        2925
+       ],
+       [
+        1798114540,
+        3015
+       ],
+       [
+        1798114560,
+        3015
+       ],
+       [
+        1798114580,
+        3105
+       ],
+       [
+        1798114600,
+        3195
+       ],
+       [
+        1798114620,
+        3195
+       ],
+       [
+        1798114640,
+        3285
+       ],
+       [
+        1798114660,
+        3375
+       ],
+       [
+        1798114680,
+        3375
+       ],
+       [
+        1798114700,
+        3450
+       ],
+       [
+        1798114720,
+        3540
+       ],
+       [
+        1798114740,
+        3540
+       ],
+       [
+        1798114760,
+        3630
+       ],
+       [
+        1798114780,
+        3720
+       ],
+       [
+        1798114800,
+        3720
+       ],
+       [
+        1798114820,
+        3810
+       ],
+       [
+        1798114840,
+        3900
+       ],
+       [
+        1798114860,
+        3900
+       ],
+       [
+        1798114880,
+        3990
+       ],
+       [
+        1798114900,
+        4080
+       ],
+       [
+        1798114920,
+        4080
+       ],
+       [
+        1798114940,
+        4170
+       ],
+       [
+        1798114960,
+        4260
+       ],
+       [
+        1798114980,
+        4260
+       ],
+       [
+        1798115000,
+        4350
+       ],
+       [
+        1798115020,
+        4440
+       ],
+       [
+        1798115040,
+        4440
+       ],
+       [
+        1798115060,
+        4530
+       ],
+       [
+        1798115080,
+        4620
+       ],
+       [
+        1798115100,
+        4620
+       ],
+       [
+        1798115120,
+        4710
+       ],
+       [
+        1798115140,
+        4800
+       ],
+       [
+        1798115160,
+        4800
+       ],
+       [
+        1798115180,
+        4890
+       ],
+       [
+        1798115200,
+        4980
+       ],
+       [
+        1798115220,
+        4980
+       ],
+       [
+        1798115240,
+        5070
+       ],
+       [
+        1798115260,
+        5160
+       ],
+       [
+        1798115280,
+        5160
+       ],
+       [
+        1798115300,
+        5250
+       ],
+       [
+        1798115320,
+        5340
+       ],
+       [
+        1798115340,
+        5340
        ]
       ]
      }
@@ -42711,8 +46466,8 @@
    },
    "not-ready": {
     "status": "ok",
-    "from": "2026-12-19T07:57:00Z",
-    "to": "2026-12-19T13:57:00Z",
+    "from": "2026-12-24T06:29:00Z",
+    "to": "2026-12-24T12:29:00Z",
     "cached": false,
     "series": [
      {
@@ -42721,8 +46476,8 @@
       "legend": "",
       "values": [
        [
-        1797688620,
-        2
+        1798115340,
+        1
        ]
       ]
      }
@@ -42734,8 +46489,8 @@
    "pg-lag": {
     "status": "ok",
     "step_seconds": 20,
-    "from": "2026-12-19T07:57:00Z",
-    "to": "2026-12-19T13:57:00Z",
+    "from": "2026-12-24T06:29:00Z",
+    "to": "2026-12-24T12:29:00Z",
     "cached": false,
     "series": [
      {
@@ -42747,203 +46502,339 @@
       "legend": " billing/billing-pg-1",
       "values": [
        [
-        1797687640,
+        1798113680,
         0
        ],
        [
-        1797687660,
+        1798113700,
         0
        ],
        [
-        1797687680,
+        1798113720,
         0
        ],
        [
-        1797687700,
+        1798113740,
         0
        ],
        [
-        1797687720,
+        1798113760,
         0
        ],
        [
-        1797687740,
+        1798113780,
         0
        ],
        [
-        1797687760,
+        1798113800,
         0
        ],
        [
-        1797687780,
+        1798113820,
         0
        ],
        [
-        1797687800,
+        1798113840,
         0
        ],
        [
-        1797687820,
+        1798113860,
         0
        ],
        [
-        1797687840,
+        1798113880,
         0
        ],
        [
-        1797687860,
+        1798113900,
         0
        ],
        [
-        1797687880,
+        1798113920,
         0
        ],
        [
-        1797687900,
+        1798113940,
         0
        ],
        [
-        1797687920,
+        1798113960,
         0
        ],
        [
-        1797687940,
+        1798113980,
         0
        ],
        [
-        1797687960,
+        1798114000,
         0
        ],
        [
-        1797687980,
+        1798114020,
         0
        ],
        [
-        1797688000,
+        1798114040,
         0
        ],
        [
-        1797688020,
+        1798114060,
         0
        ],
        [
-        1797688040,
+        1798114080,
         0
        ],
        [
-        1797688060,
+        1798114100,
         0
        ],
        [
-        1797688080,
+        1798114120,
         0
        ],
        [
-        1797688100,
+        1798114140,
         0
        ],
        [
-        1797688120,
+        1798114160,
         0
        ],
        [
-        1797688140,
+        1798114180,
         0
        ],
        [
-        1797688160,
+        1798114200,
         0
        ],
        [
-        1797688180,
+        1798114220,
         0
        ],
        [
-        1797688200,
+        1798114240,
         0
        ],
        [
-        1797688220,
+        1798114260,
         0
        ],
        [
-        1797688240,
+        1798114280,
         0
        ],
        [
-        1797688260,
+        1798114300,
         0
        ],
        [
-        1797688280,
+        1798114320,
         0
        ],
        [
-        1797688300,
+        1798114340,
         0
        ],
        [
-        1797688320,
+        1798114360,
         0
        ],
        [
-        1797688340,
+        1798114380,
         0
        ],
        [
-        1797688360,
+        1798114400,
         0
        ],
        [
-        1797688380,
+        1798114420,
         0
        ],
        [
-        1797688400,
+        1798114440,
         0
        ],
        [
-        1797688420,
+        1798114460,
         0
        ],
        [
-        1797688440,
+        1798114480,
         0
        ],
        [
-        1797688460,
+        1798114500,
         0
        ],
        [
-        1797688480,
+        1798114520,
         0
        ],
        [
-        1797688500,
+        1798114540,
         0
        ],
        [
-        1797688520,
+        1798114560,
         0
        ],
        [
-        1797688540,
+        1798114580,
         0
        ],
        [
-        1797688560,
+        1798114600,
         0
        ],
        [
-        1797688580,
+        1798114620,
         0
        ],
        [
-        1797688600,
+        1798114640,
         0
        ],
        [
-        1797688620,
+        1798114660,
+        0
+       ],
+       [
+        1798114680,
+        0
+       ],
+       [
+        1798114700,
+        0
+       ],
+       [
+        1798114720,
+        0
+       ],
+       [
+        1798114740,
+        0
+       ],
+       [
+        1798114760,
+        0
+       ],
+       [
+        1798114780,
+        0
+       ],
+       [
+        1798114800,
+        0
+       ],
+       [
+        1798114820,
+        0
+       ],
+       [
+        1798114840,
+        0
+       ],
+       [
+        1798114860,
+        0
+       ],
+       [
+        1798114880,
+        0
+       ],
+       [
+        1798114900,
+        0
+       ],
+       [
+        1798114920,
+        0
+       ],
+       [
+        1798114940,
+        0
+       ],
+       [
+        1798114960,
+        0
+       ],
+       [
+        1798114980,
+        0
+       ],
+       [
+        1798115000,
+        0
+       ],
+       [
+        1798115020,
+        0
+       ],
+       [
+        1798115040,
+        0
+       ],
+       [
+        1798115060,
+        0
+       ],
+       [
+        1798115080,
+        0
+       ],
+       [
+        1798115100,
+        0
+       ],
+       [
+        1798115120,
+        0
+       ],
+       [
+        1798115140,
+        0
+       ],
+       [
+        1798115160,
+        0
+       ],
+       [
+        1798115180,
+        0
+       ],
+       [
+        1798115200,
+        0
+       ],
+       [
+        1798115220,
+        0
+       ],
+       [
+        1798115240,
+        0
+       ],
+       [
+        1798115260,
+        0
+       ],
+       [
+        1798115280,
+        0
+       ],
+       [
+        1798115300,
+        0
+       ],
+       [
+        1798115320,
+        0
+       ],
+       [
+        1798115340,
         0
        ]
       ]
@@ -42957,409 +46848,343 @@
       "legend": " billing/billing-pg-2",
       "values": [
        [
-        1797687680,
+        1798113660,
         0
        ],
        [
-        1797687700,
+        1798113680,
         0
        ],
        [
-        1797687720,
+        1798113700,
         0
        ],
        [
-        1797687740,
+        1798113720,
         0
        ],
        [
-        1797687760,
+        1798113740,
         0
        ],
        [
-        1797687780,
+        1798113760,
         0
        ],
        [
-        1797687800,
+        1798113780,
         0
        ],
        [
-        1797687820,
+        1798113800,
         0
        ],
        [
-        1797687840,
+        1798113820,
         0
        ],
        [
-        1797687860,
+        1798113840,
         0
        ],
        [
-        1797687880,
+        1798113860,
         0
        ],
        [
-        1797687900,
+        1798113880,
         0
        ],
        [
-        1797687920,
+        1798113900,
         0
        ],
        [
-        1797687940,
+        1798113920,
         0
        ],
        [
-        1797687960,
+        1798113940,
         0
        ],
        [
-        1797687980,
+        1798113960,
         0
        ],
        [
-        1797688000,
+        1798113980,
         0
        ],
        [
-        1797688020,
+        1798114000,
         0
        ],
        [
-        1797688040,
+        1798114020,
         0
        ],
        [
-        1797688060,
+        1798114040,
         0
        ],
        [
-        1797688080,
+        1798114060,
         0
        ],
        [
-        1797688100,
+        1798114080,
         0
        ],
        [
-        1797688120,
+        1798114100,
         0
        ],
        [
-        1797688140,
+        1798114120,
         0
        ],
        [
-        1797688160,
+        1798114140,
         0
        ],
        [
-        1797688180,
+        1798114160,
         0
        ],
        [
-        1797688200,
+        1798114180,
         0
        ],
        [
-        1797688220,
+        1798114200,
         0
        ],
        [
-        1797688240,
+        1798114220,
         0
        ],
        [
-        1797688260,
+        1798114240,
         0
        ],
        [
-        1797688280,
+        1798114260,
         0
        ],
        [
-        1797688300,
+        1798114280,
         0
        ],
        [
-        1797688320,
+        1798114300,
         0
        ],
        [
-        1797688340,
+        1798114320,
         0
        ],
        [
-        1797688360,
+        1798114340,
         0
        ],
        [
-        1797688380,
+        1798114360,
         0
        ],
        [
-        1797688400,
+        1798114380,
         0
        ],
        [
-        1797688420,
+        1798114400,
         0
        ],
        [
-        1797688440,
+        1798114420,
         0
        ],
        [
-        1797688460,
+        1798114440,
         0
        ],
        [
-        1797688480,
+        1798114460,
         0
        ],
        [
-        1797688500,
+        1798114480,
         0
        ],
        [
-        1797688520,
+        1798114500,
         0
        ],
        [
-        1797688540,
+        1798114520,
         0
        ],
        [
-        1797688560,
+        1798114540,
         0
        ],
        [
-        1797688580,
+        1798114560,
         0
        ],
        [
-        1797688600,
+        1798114580,
         0
        ],
        [
-        1797688620,
+        1798114600,
         0
-       ]
-      ]
-     },
-     {
-      "query": 0,
-      "labels": {
-       "namespace": "data",
-       "pod": "pg-main-exporter-prometheus-postgres-exporter-867697f448-kjrlc"
-      },
-      "legend": " data/pg-main-exporter-prometheus-postgres-exporter-867697f448-kjrlc",
-      "values": [
-       [
-        1797687620,
-        0
-       ],
-       [
-        1797687640,
-        0
-       ],
-       [
-        1797687660,
-        0
-       ],
-       [
-        1797687680,
-        0
-       ],
-       [
-        1797687700,
-        0
-       ],
-       [
-        1797687720,
-        0
-       ],
-       [
-        1797687740,
-        0
-       ],
-       [
-        1797687760,
-        0
-       ],
-       [
-        1797687780,
-        0
-       ],
-       [
-        1797687800,
-        0
-       ],
-       [
-        1797687820,
-        0
-       ],
-       [
-        1797687840,
-        0
-       ],
-       [
-        1797687860,
-        0
-       ],
-       [
-        1797687880,
-        0
        ],
        [
-        1797687900,
+        1798114620,
         0
        ],
        [
-        1797687920,
+        1798114640,
         0
        ],
        [
-        1797687940,
+        1798114660,
         0
        ],
        [
-        1797687960,
+        1798114680,
         0
        ],
        [
-        1797687980,
+        1798114700,
         0
        ],
        [
-        1797688000,
+        1798114720,
         0
        ],
        [
-        1797688020,
+        1798114740,
         0
        ],
        [
-        1797688040,
+        1798114760,
         0
        ],
        [
-        1797688060,
+        1798114780,
         0
        ],
        [
-        1797688080,
+        1798114800,
         0
        ],
        [
-        1797688100,
+        1798114820,
         0
        ],
        [
-        1797688120,
+        1798114840,
         0
        ],
        [
-        1797688140,
+        1798114860,
         0
        ],
        [
-        1797688160,
+        1798114880,
         0
        ],
        [
-        1797688180,
+        1798114900,
         0
        ],
        [
-        1797688200,
+        1798114920,
         0
        ],
        [
-        1797688220,
+        1798114940,
         0
        ],
        [
-        1797688240,
+        1798114960,
         0
        ],
        [
-        1797688260,
+        1798114980,
         0
        ],
        [
-        1797688280,
+        1798115000,
         0
        ],
        [
-        1797688300,
+        1798115020,
         0
        ],
        [
-        1797688320,
+        1798115040,
         0
        ],
        [
-        1797688340,
+        1798115060,
         0
        ],
        [
-        1797688360,
+        1798115080,
         0
        ],
        [
-        1797688380,
+        1798115100,
         0
        ],
        [
-        1797688400,
+        1798115120,
         0
        ],
        [
-        1797688420,
+        1798115140,
         0
        ],
        [
-        1797688440,
+        1798115160,
         0
        ],
        [
-        1797688460,
+        1798115180,
         0
        ],
        [
-        1797688480,
+        1798115200,
         0
        ],
        [
-        1797688500,
+        1798115220,
         0
        ],
        [
-        1797688520,
+        1798115240,
         0
        ],
        [
-        1797688540,
+        1798115260,
         0
        ],
        [
-        1797688560,
+        1798115280,
         0
        ],
        [
-        1797688580,
+        1798115300,
         0
        ],
        [
-        1797688600,
+        1798115320,
         0
        ],
        [
-        1797688620,
+        1798115340,
         0
        ]
       ]
@@ -43371,8 +47196,8 @@
    },
    "restarts-1h": {
     "status": "ok",
-    "from": "2026-12-19T07:57:00Z",
-    "to": "2026-12-19T13:57:00Z",
+    "from": "2026-12-24T06:29:00Z",
+    "to": "2026-12-24T12:29:00Z",
     "cached": false,
     "series": [
      {
@@ -43381,8 +47206,8 @@
       "legend": "",
       "values": [
        [
-        1797688620,
-        24
+        1798115340,
+        10
        ]
       ]
      }

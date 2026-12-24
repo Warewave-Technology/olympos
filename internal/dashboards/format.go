@@ -442,7 +442,7 @@ func Load(fsys fs.FS, dir string) (*Set, error) {
 // rank orders the dashboards as the design's table does.
 func rank(id string) int {
 	for i, x := range []string{"k8s-cluster", "k8s-nodes", "k8s-workloads", "k8s-pod", "k8s-volumes", "k8s-coredns",
-		"k8s-ingress-nginx", "prometheus", "postgresql", "vault", "clickhouse", "nats", "kyverno", "falco", "olympos", "war-room"} {
+		"k8s-traefik", "prometheus", "postgresql", "vault", "clickhouse", "nats", "kyverno", "falco", "olympos", "war-room"} {
 		if x == id {
 			return i
 		}

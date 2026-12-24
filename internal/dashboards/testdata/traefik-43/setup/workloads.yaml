@@ -1,0 +1,139 @@
+apiVersion: v1
+kind: Namespace
+metadata: {name: payments}
+---
+apiVersion: v1
+kind: Namespace
+metadata: {name: search}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: refund-worker, namespace: payments}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: refund-worker}}
+  template:
+    metadata: {labels: {app: refund-worker}}
+    spec:
+      containers:
+      - name: worker
+        image: busybox:1.37
+        command: ["sh", "-c", "echo starting; sleep 20; exit 1"]
+        resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {memory: 32Mi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: api, namespace: payments}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: api}}
+  template:
+    metadata: {labels: {app: api}}
+    spec:
+      containers:
+      - name: nginx
+        image: nginx:1.29-alpine
+        ports: [{containerPort: 80}]
+        resources: {requests: {cpu: 20m, memory: 32Mi}, limits: {cpu: 200m, memory: 128Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: api, namespace: payments}
+spec:
+  selector: {app: api}
+  ports: [{port: 80, targetPort: 80}]
+---
+# No endpoints: Traefik answers 503 itself, which it counts at the entry point and for no service.
+apiVersion: v1
+kind: Service
+metadata: {name: gone, namespace: payments}
+spec:
+  selector: {app: nothing-here}
+  ports: [{port: 80, targetPort: 80}]
+---
+# Answers after the ?wait= of the request; /health answers the status it was last sent.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: query, namespace: search}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: query}}
+  template:
+    metadata: {labels: {app: query}}
+    spec:
+      containers:
+      - name: whoami
+        image: traefik/whoami:v1.11.0
+        ports: [{containerPort: 80}]
+        resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {memory: 64Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: query, namespace: search}
+spec:
+  selector: {app: query}
+  ports: [{port: 80, targetPort: 80}]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: api, namespace: payments}
+spec:
+  ingressClassName: traefik
+  tls: [{hosts: [api.payments.test], secretName: api-tls}]
+  rules:
+  - host: api.payments.test
+    http:
+      paths:
+      - {path: /, pathType: Prefix, backend: {service: {name: api, port: {number: 80}}}}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: legacy, namespace: payments}
+spec:
+  ingressClassName: traefik
+  rules:
+  - host: legacy.payments.test
+    http:
+      paths:
+      - {path: /, pathType: Prefix, backend: {service: {name: gone, port: {number: 80}}}}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: query, namespace: search}
+spec:
+  ingressClassName: traefik
+  rules:
+  - host: query.search.test
+    http:
+      paths:
+      - {path: /, pathType: Prefix, backend: {service: {name: query, port: {number: 80}}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: traffic, namespace: payments}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: traffic}}
+  template:
+    metadata: {labels: {app: traffic}}
+    spec:
+      containers:
+      - name: curl
+        image: curlimages/curl:8.17.0
+        command:
+        - sh
+        - -c
+        - |
+          t=traefik.traefik.svc
+          while true; do
+            for p in / / / /index.html /missing; do curl -s -o /dev/null -H 'Host: api.payments.test' "http://$t$p"; done
+            curl -sk -o /dev/null --connect-to "api.payments.test:443:$t:443" https://api.payments.test/
+            curl -s -o /dev/null -H 'Host: legacy.payments.test' "http://$t/"
+            for w in 5ms 40ms 150ms 400ms; do curl -s -o /dev/null -H 'Host: query.search.test' "http://$t/?wait=$w"; done
+            curl -s -o /dev/null -d 500 http://query.search.svc/health
+            curl -s -o /dev/null -H 'Host: query.search.test' "http://$t/health"
+            # A gRPC request to a server that is none: Traefik counts gRPC status 2 (Unknown).
+            curl -s -o /dev/null -H 'Content-Type: application/grpc' -H 'Host: api.payments.test' "http://$t/"
+            sleep 0.5
+          done
+        resources: {requests: {cpu: 10m, memory: 16Mi}, limits: {memory: 64Mi}}

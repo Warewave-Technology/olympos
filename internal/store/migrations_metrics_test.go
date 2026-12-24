@@ -92,3 +92,68 @@ func TestMetricsRollupMigration(t *testing.T) {
 		t.Fatalf("tier after up: %s", got)
 	}
 }
+
+// Migration 00070: a display's Ingress NGINX items become Traefik's, in
+// their place and with their cluster and range; the other items and
+// displays stay as they are; down turns them back.
+func TestTraefikDashboardMigration(t *testing.T) {
+	db := testutil.DB(t)
+	ctx := context.Background()
+	scan := func(q string, args ...any) string {
+		t.Helper()
+		var s string
+		if err := db.QueryRow(ctx, q, args...).Scan(&s); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+		return s
+	}
+	goose.SetBaseFS(store.MigrationsFS)
+	goose.SetLogger(goose.NopLogger())
+	sqlDB := stdlib.OpenDBFromPool(db)
+	defer sqlDB.Close()
+	if err := goose.SetDialect("postgres"); err != nil {
+		t.Fatal(err)
+	}
+	if err := goose.DownToContext(ctx, sqlDB, "migrations", 69); err != nil {
+		t.Fatalf("down: %v", err)
+	}
+
+	owner := scan(`INSERT INTO principals (tenant_id, object_id, display_name_snapshot) VALUES ('tenant-a', 'oid-owner', 'Mia') RETURNING id::text`)
+	cluster := scan(`INSERT INTO clusters (name) VALUES ('c') RETURNING id::text`)
+	display := func(name, playlist string) string {
+		return scan(`INSERT INTO displays (name, playlist, rotation_seconds, scope, created_by, owner_id)
+			VALUES ($1, $2::jsonb, 30, 'all', $3, $3) RETURNING id::text`, name, playlist, owner)
+	}
+	const nodes = `{"dashboard": "k8s-nodes", "cluster": "3f0c8e2a-1d6b-4c7e-9a51-0b2f6d8e4c11", "variables": {"node": ["$__all"]}, "range": "1h"}`
+	const nginx = `{"dashboard": "k8s-ingress-nginx", "cluster": "3f0c8e2a-1d6b-4c7e-9a51-0b2f6d8e4c11", "variables": {"ingress": ["api"]}, "range": "24h"}`
+	const traefik = `{"dashboard": "k8s-traefik", "cluster": "3f0c8e2a-1d6b-4c7e-9a51-0b2f6d8e4c11", "variables": {"service": ["$__all"]}, "range": "24h"}`
+	const nginxAll = `{"dashboard": "k8s-ingress-nginx", "cluster": "3f0c8e2a-1d6b-4c7e-9a51-0b2f6d8e4c11", "variables": {"ingress": ["$__all"]}, "range": "24h"}`
+	mixed := display("mixed", `[`+nodes+`, `+nginx+`, {"dashboard": "war-room", "range": "1h"}]`)
+	other := display("other", `[`+nodes+`]`)
+	for _, d := range []string{"k8s-ingress-nginx", "k8s-nodes"} {
+		if _, err := db.Exec(ctx, `INSERT INTO metrics_dashboard_data (cluster_id, dashboard_id, checked_at, found, missing) VALUES ($1, $2, now(), '{}', '{}')`, cluster, d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	is := func(when, id, want string) {
+		t.Helper()
+		if got := scan(`SELECT (playlist = $2::jsonb)::text || ' ' || playlist::text FROM displays WHERE id = $1`, id, want); got[:4] != "true" {
+			t.Fatalf("%s: playlist %s, want %s", when, got, want)
+		}
+	}
+
+	if err := goose.UpToContext(ctx, sqlDB, "migrations", 70); err != nil {
+		t.Fatalf("up: %v", err)
+	}
+	is("up", mixed, `[`+nodes+`, `+traefik+`, {"dashboard": "war-room", "range": "1h"}]`)
+	is("up", other, `[`+nodes+`]`)
+	if got := scan(`SELECT string_agg(dashboard_id, ',') FROM metrics_dashboard_data`); got != "k8s-nodes" {
+		t.Fatalf("data checks after up: %s", got)
+	}
+
+	if err := goose.DownToContext(ctx, sqlDB, "migrations", 69); err != nil {
+		t.Fatalf("down: %v", err)
+	}
+	is("down", mixed, `[`+nodes+`, `+nginxAll+`, {"dashboard": "war-room", "range": "1h"}]`)
+	is("down", other, `[`+nodes+`]`)
+}

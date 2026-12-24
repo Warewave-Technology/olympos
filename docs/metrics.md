@@ -176,7 +176,7 @@ from that version. Other versions usually work: a metric that was renamed shows 
 | Pod | CPU, memory, throttling, restarts and network per container of one pod | kubelet/cAdvisor, kube-state-metrics (as above) |
 | Volumes | Each PVC's use, inodes and days until full | kubelet volume stats (as above); only volumes whose CSI driver reports them |
 | CoreDNS | Queries, response codes, latency, cache hits | CoreDNS's `prometheus` plugin (as above) |
-| Ingress NGINX | Requests, 4xx and 5xx share, p95 and p99 latency by ingress | ingress-nginx controller metrics (ingress-nginx 1.15.1, chart 4.15.1, `controller.metrics.enabled`) |
+| Traefik | Requests, 4xx and 5xx share, p95 and p99 latency by service, open connections, the days until each certificate expires | Traefik's metrics (v3.8.2, chart 43.3.1), which its chart does not have scraped by default: [below](#traefik) |
 | Prometheus | Targets up and down, scrape failures, head series, storage, rule evaluation | Prometheus's own metrics (v3.17.0) |
 
 **Components**
@@ -193,11 +193,48 @@ from that version. Other versions usually work: a metric that was renamed shows 
 
 The war room is a dashboard too ([below](#the-war-room-and-firing-now)).
 
+### Traefik
+
+Traefik's Helm chart opens the metrics endpoint but does not ask Prometheus to read it. Turn that on in the chart's
+values:
+
+```yaml
+metrics:
+  prometheus:
+    service:
+      enabled: true
+    serviceMonitor:
+      enabled: true
+      # The label your Prometheus selects ServiceMonitors by. For kube-prometheus-stack, its release name.
+      additionalLabels:
+        release: kube-prometheus-stack
+```
+
+- **Service** is Traefik's name for it, such as `payments-api-80@kubernetes`: namespace, Service, port, and where
+  Traefik read it from.
+- **Errors at the entry points** counts every answer, also those Traefik gives itself: 404 for a request that matches no
+  route, 503 for a service with no ready pod. Traefik counts those for no service, so *Error rate* does not have them.
+  *Service* does not change this panel, *Open connections* or *Certificates*. The war room's *Ingress 5xx rate* is this
+  count over all entry points.
+- **Latency is an estimate.** By default Traefik counts requests only as under 0.1, 0.3, 1.2 or 5 seconds, so a
+  service that always answers in 10 ms can show a p95 near 95 ms. Set `metrics.prometheus.buckets` in the chart for finer
+  steps, such as `"0.01,0.05,0.1,0.3,1.2,5.0"`. WebSocket and SSE connections are left out: they last as long as the
+  client stays.
+- **gRPC** requests count by their gRPC status: *Unknown*, *Deadline exceeded*, *Unimplemented*, *Internal*, *Unavailable*
+  and *Data loss* as 5xx, every other but *OK* as 4xx. *Answers by status* shows the status as Traefik does, 0 to 16.
+- **Certificates** lists those Traefik holds itself. One that a load balancer in front of it serves is not there. A
+  certificate you removed stays on the list until Traefik restarts.
+- With a PodMonitor instead of a ServiceMonitor the dashboard works the same, but *Service* offers only *All*.
+
+Up to v0.11.2 this place had an *Ingress NGINX* dashboard. The Kubernetes project
+[ended ingress-nginx](https://kubernetes.io/blog/2025/11/11/ingress-nginx-retirement/) in March 2026: it gets no more
+security fixes. The upgrade moves the displays that showed it to Traefik.
+
 ### Cluster, variables and range
 
 A dashboard shows one cluster at a time: choose it in **Cluster**. Clusters without a Prometheus Olympos reads are
 listed with *no Prometheus Olympos can read*. Some dashboards have more variables (*Namespace*, *Pod*, *Node*,
-*Ingress*, *Instance*, *Database*, *Server*), whose values come from the cluster's Prometheus. A variable that offers
+*Service*, *Instance*, *Database*, *Server*), whose values come from the cluster's Prometheus. A variable that offers
 *All* starts with it. A dashboard that shows one namespace or one pod at a time asks for it first (*Choose namespace
 and pod*). When no namespace has the dashboard's metrics, because the component is not scraped in that cluster, there
 is nothing to choose: the page says *No data* and names the metrics the dashboard expects.

@@ -4,10 +4,12 @@
   "resultType": "vector",
   "result": [
    {
-    "metric": {},
+    "metric": {
+     "names": "api.payments.test"
+    },
     "value": [
-     1797688620,
-     "2"
+     1798115340,
+     "89.98504629629629"
     ]
    }
   ]

@@ -1,0 +1,15 @@
+{
+ "now": "2026-12-24T12:29:00Z",
+ "cluster": "3f0c8e2a-1d6b-4c7e-9a51-0b2f6d8e4c11",
+ "goldens": [
+  {
+   "name": "k8s-traefik-podmonitor",
+   "dashboard": "k8s-traefik",
+   "variables": {
+    "service": [
+     "$__all"
+    ]
+   }
+  }
+ ]
+}

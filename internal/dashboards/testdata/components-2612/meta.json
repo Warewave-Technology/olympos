@@ -83,10 +83,6 @@
    "dashboard": "olympos",
    "variables": null,
    "shaped": "olympos"
-  },
-  {
-   "name": "war-room",
-   "dashboard": "war-room"
   }
  ]
 }

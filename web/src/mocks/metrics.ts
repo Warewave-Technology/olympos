@@ -127,7 +127,7 @@ const VARIABLE_VALUES: Record<string, string[]> = {
   namespace: ['ingress-nginx', 'kube-system', 'local-path-storage', 'monitoring', 'payments', 'search'],
   pod: ['api-6d9f7b5c4d-2xk8p', 'refund-worker-768ff44d55-r5hhv', 'traffic-5b7c9d8f6-q4wzt'],
   node: ['metrics-goldens-control-plane'],
-  ingress: ['api', 'legacy'],
+  service: ['payments-api-80@kubernetes', 'search-query-80@kubernetes'],
 };
 
 function firing(): MetricsAlert[] {

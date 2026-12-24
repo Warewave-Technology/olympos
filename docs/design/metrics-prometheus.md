@@ -44,7 +44,7 @@ A real monitoring area inside Olympos, simpler than Grafana: **ready dashboards*
 | Kubernetes · Pod | per container CPU, memory, throttling, restarts, network | cAdvisor, kube-state-metrics |
 | Kubernetes · Volumes | PVC used, inodes, days until full | kubelet volume stats |
 | Kubernetes · CoreDNS | queries, response codes, latency, cache hit | CoreDNS |
-| Kubernetes · Ingress NGINX | requests, 4xx/5xx rate, p95/p99 latency per ingress | ingress-nginx |
+| Kubernetes · Traefik | requests, 4xx/5xx rate, p95/p99 latency per service, open connections, days until certificates expire (in place of Ingress NGINX, a project retired in March 2026) | Traefik |
 | Prometheus | targets up, scrape failures, rule evaluation failures, TSDB head series, storage | Prometheus self |
 | PostgreSQL | up, connections by state vs max, TPS, rollbacks, replication lag, cache hit, locks, longest transaction, slow and most called queries | postgres_exporter, CloudNativePG |
 | Vault · OpenBao | sealed, active node, request latency, tokens, leases, raft commit time and peers | `/v1/sys/metrics` |

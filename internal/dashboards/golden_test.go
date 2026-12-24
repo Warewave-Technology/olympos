@@ -9,9 +9,10 @@ package dashboards_test
 // second pass answers every query with no series and expects each panel's
 // "No data" with its metric names (golden/<dashboard>.nodata.json).
 //
-// Record again (a Prometheus at METRICS_RECORD, port-forwarded):
+// Record one directory again (a Prometheus at METRICS_RECORD, port-forwarded;
+// its README has the setup):
 //
-//	METRICS_RECORD=http://127.0.0.1:19090 go test ./internal/dashboards -run TestGolden -update
+//	METRICS_RECORD=http://127.0.0.1:19090 METRICS_RECORD_DIR=kps-96 go test ./internal/dashboards -run TestGolden -update
 //
 // Update the goldens from the recorded answers:
 //
@@ -48,7 +49,7 @@ var update = flag.Bool("update", false, "rewrite the golden files (and, with MET
 
 // recordings are the directories of testdata, each one recording with its
 // meta.json.
-var recordings = []string{"testdata/kps-96", "testdata/components-2612"}
+var recordings = []string{"testdata/kps-96", "testdata/components-2612", "testdata/traefik-43", "testdata/traefik-43-podmonitor"}
 
 // golden is one dashboard read with one set of variables.
 type golden struct {

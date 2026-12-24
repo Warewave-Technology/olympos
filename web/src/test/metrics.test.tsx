@@ -26,7 +26,7 @@ describe('Monitoring › Metrics', () => {
     expect(within(tabs).getByRole('link', { name: 'Metrics' }).getAttribute('aria-current')).toBe('page');
     expect(screen.getByText(/Ready dashboards on each cluster’s own Prometheus/)).toBeTruthy();
     expect(await screen.findByRole('link', { name: 'Cluster' }, T)).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'Ingress NGINX' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Traefik' })).toBeTruthy();
     const firing = await screen.findByRole('table', { name: 'Alerts firing in Prometheus' }, T);
     expect((await within(firing).findAllByText('KubePodCrashLooping', {}, T)).length).toBeGreaterThan(0);
     expect(within(firing).queryByText('Watchdog')).toBeNull();
