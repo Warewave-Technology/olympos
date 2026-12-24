@@ -56,19 +56,21 @@ func run(ctx context.Context, args []string, out io.Writer, now time.Time) error
 		return errors.New("-days must be 1 to 30")
 	}
 	p := &prometheus{base: u, client: &http.Client{Timeout: 40 * time.Second}, slowest: map[string]time.Duration{}, errors: map[string]string{}}
-	kept := &memory{states: map[string]anomaly.SignalState{}}
+	kept := &memory{states: map[string]anomaly.SignalState{}, judged: map[string]time.Duration{}}
 	checker := &anomaly.Checker{Q: p, Store: kept}
 	end := now.UTC().Truncate(anomaly.CheckEvery)
+	var failed error
 	for t := end.Add(-time.Duration(*days) * 24 * time.Hour); !t.After(end); t = t.Add(anomaly.CheckEvery) {
 		kept.sweep(t)
 		if _, err := checker.Check(ctx, uuid.Nil, t); err != nil {
-			return err
+			failed, end = fmt.Errorf("stopped at %s: %w", t.Format(time.RFC3339), err), t
+			break
 		}
 	}
-	return report(out, kept, p, end, *days, *hide)
+	return errors.Join(report(out, kept, p, end, *hide), failed)
 }
 
-func report(out io.Writer, kept *memory, p *prometheus, end time.Time, days int, hide bool) error {
+func report(out io.Writer, kept *memory, p *prometheus, end time.Time, hide bool) error {
 	names := map[string]string{}
 	name := func(object string) string {
 		switch {
@@ -109,24 +111,33 @@ func report(out io.Writer, kept *memory, p *prometheus, end time.Time, days int,
 		return err
 	}
 	_, _ = fmt.Fprintln(out)
-	_, _ = fmt.Fprintln(w, "SIGNAL\tFINDINGS\tA WEEK\tLAST STATE\tSLOWEST QUERY")
+	_, _ = fmt.Fprintln(w, "SIGNAL\tFINDINGS\tDAYS JUDGED\tA WEEK\tLAST STATE\tSLOWEST QUERY")
+	total := 0.0
 	for _, s := range anomaly.Signals {
 		st := kept.states[s.ID]
 		state := strings.TrimSpace(st.State + " " + st.Reason)
 		if state == "" {
 			state = "not reached"
 		}
-		_, _ = fmt.Fprintf(w, "%s\t%d\t%.1f\t%s\t%s\n", s.ID, count[s.ID], float64(count[s.ID])/float64(days)*7, state, p.slowest[s.ID].Round(time.Millisecond))
+		// Only the time that could be judged counts: a Prometheus that keeps
+		// too little would else look like a quiet one.
+		judged, week := kept.judged[s.ID].Hours()/24, "–"
+		if judged > 0 {
+			rate := float64(count[s.ID]) / judged * 7
+			total += rate
+			week = fmt.Sprintf("%.1f", rate)
+		}
+		_, _ = fmt.Fprintf(w, "%s\t%d\t%.1f\t%s\t%s\t%s\n", s.ID, count[s.ID], judged, week, state, p.slowest[s.ID].Round(time.Millisecond))
 	}
 	if err := w.Flush(); err != nil {
 		return err
 	}
 	for _, s := range anomaly.Signals {
-		if e := p.errors[s.ID]; e != "" {
+		if e := p.errors[s.ID]; e != "" && !hide { // it can hold label values
 			_, _ = fmt.Fprintf(out, "\n%s: Prometheus answered %q\n", s.ID, e)
 		}
 	}
-	_, err := fmt.Fprintf(out, "\n%d findings in %d days, %.1f a week. %d queries.\n", len(kept.all), days, float64(len(kept.all))/float64(days)*7, p.asked)
+	_, err := fmt.Fprintf(out, "\n%d findings, %.1f a week. %d queries.\n", len(kept.all), total, p.asked)
 	return err
 }
 
@@ -157,6 +168,7 @@ func round(v float64) float64 { return math.Round(v*100) / 100 }
 type memory struct {
 	all    []anomaly.Finding
 	states map[string]anomaly.SignalState
+	judged map[string]time.Duration // how long each signal could be judged
 }
 
 func (m *memory) Live(context.Context, uuid.UUID) ([]anomaly.Finding, error) {
@@ -180,6 +192,9 @@ func (m *memory) Save(_ context.Context, _ uuid.UUID, changed []anomaly.Finding,
 	}
 	for _, s := range states {
 		m.states[s.Signal] = s
+		if s.State == anomaly.StateOK {
+			m.judged[s.Signal] += anomaly.CheckEvery
+		}
 	}
 	return nil
 }

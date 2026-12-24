@@ -530,3 +530,167 @@ func TestAReleasedFindingMakesNoRoom(t *testing.T) {
 		t.Errorf("one that ended made room for %v", got)
 	}
 }
+
+// strictStore refuses an expired context, as a database does.
+type strictStore struct{ *memStore }
+
+func (s strictStore) Save(ctx context.Context, c uuid.UUID, f []Finding, st []SignalState) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return s.memStore.Save(ctx, c, f, st)
+}
+
+// The check's own deadline ends the reading, not the keeping of what was
+// found before it.
+func TestWhatWasFoundIsKeptAtTheDeadline(t *testing.T) {
+	p := cpuOf(func(time.Time) (float64, bool) { return 3, true })
+	l := newLab(t, p)
+	l.checker.Store = strictStore{l.store}
+	for range 2 {
+		ctx, cancel := context.WithCancelCause(context.Background())
+		p.fail = func(s string) error {
+			if s == "volumes" {
+				cancel(context.DeadlineExceeded)
+				return context.DeadlineExceeded
+			}
+			return nil
+		}
+		if answered, err := l.checker.Check(ctx, l.cluster, l.now); err != nil || !answered {
+			t.Fatalf("%v %v", answered, err)
+		}
+		l.now = l.now.Add(CheckEvery)
+	}
+	l.want("cpu search open")
+}
+
+// One query that can never be read must not keep the others from their
+// turn, whatever its error is.
+func TestAFailingSignalGoesLast(t *testing.T) {
+	for name, fail := range map[string]error{
+		"unavailable": &promread.Unavailable{Reason: promread.ReasonUnreachable}, "deadline": context.DeadlineExceeded,
+		"timeout": promread.ErrTimeout,
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := cpuOf(func(time.Time) (float64, bool) { return 1, true })
+			p.fail = func(s string) error {
+				if s == "cpu" {
+					return fail
+				}
+				return nil
+			}
+			l := newLab(t, p)
+			l.check(2)
+			for _, s := range Signals[1:] {
+				if _, ok := l.store.states[s.ID]; !ok {
+					t.Errorf("%s was never reached", s.ID)
+				}
+			}
+		})
+	}
+	// A signal that fails while the others answer is paused, and says why.
+	p := cpuOf(func(time.Time) (float64, bool) { return 1, true })
+	p.fail = func(s string) error {
+		if s == "memory" {
+			return &promread.Unavailable{Reason: promread.ReasonUnreachable}
+		}
+		return nil
+	}
+	l := newLab(t, p)
+	l.check(3)
+	if s := l.store.states["memory"]; s.State != StateNotChecked || s.Reason != ReasonUnavailable {
+		t.Errorf("%+v", s)
+	}
+}
+
+// A Prometheus that is down for hours is not the signals' fault: they are
+// checked as soon as it is back.
+func TestAnOutagePausesNothing(t *testing.T) {
+	for _, down := range []error{promread.ErrTimeout, &promread.Unavailable{Reason: promread.ProblemAgentOffline}} {
+		p := cpuOf(func(time.Time) (float64, bool) { return 3, true })
+		p.fail = func(string) error { return down }
+		l := newLab(t, p)
+		l.check(6 * 6)
+		p.fail = nil
+		l.check(2)
+		l.want("cpu search open")
+	}
+}
+
+// Two checks in a row are 10 minutes apart: what was seen before a pause of
+// the checks says nothing about now.
+func TestAPauseStartsTheCountAgain(t *testing.T) {
+	l := newLab(t, cpuOf(func(t time.Time) (float64, bool) {
+		if t.Equal(t0) || !t.Before(t0.Add(6*time.Hour)) {
+			return 3, true
+		}
+		return 1, true
+	}))
+	l.check(1)
+	l.now = t0.Add(6 * time.Hour)
+	l.check(1)
+	l.want()
+	l.check(1)
+	l.want("cpu search open")
+	if !l.store.all[0].StartedAt.Equal(t0.Add(6 * time.Hour)) {
+		t.Errorf("started %v", l.store.all[0].StartedAt)
+	}
+}
+
+func TestSpikesApartDoNotOpen(t *testing.T) {
+	l := newLab(t, cpuOf(func(t time.Time) (float64, bool) {
+		return map[bool]float64{true: 3, false: 1}[int(t.Sub(t0)/CheckEvery)%2 == 0], true
+	}))
+	l.check(12)
+	l.want()
+}
+
+func TestAChangeOfSideStartsAgain(t *testing.T) {
+	l := newLab(t, &prom{objects: map[string][]string{"requests": {"shop@k"}}, value: func(_, _ string, t time.Time) (float64, bool) {
+		switch {
+		case t.Before(t0):
+			return 40, true
+		case t.Equal(t0):
+			return 100, true
+		}
+		return 0, true
+	}})
+	l.check(2)
+	l.want()
+	l.check(1)
+	l.want("requests shop@k open")
+	if f := l.store.all[0]; f.Direction != Below || !f.StartedAt.Equal(t0.Add(CheckEvery)) {
+		t.Errorf("%+v", f)
+	}
+}
+
+// A service that vanished two days ago had no requests since: that is not
+// new, though its own series ends there.
+func TestThePastOfAVanishedServiceIsZero(t *testing.T) {
+	l := newLab(t, &prom{objects: map[string][]string{"requests": {"shop@k", "steady@k"}}, value: func(_, o string, t time.Time) (float64, bool) {
+		return 40, o == "steady@k" || t.Before(t0.Add(-48*time.Hour))
+	}})
+	l.check(3)
+	l.want()
+}
+
+// Which day is yesterday matters: before a service's first point its past
+// is not known, after its last one it is 0.
+func TestTheOrderOfTheDays(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		has  func(time.Time) bool
+		want Usual
+	}{
+		{"new", func(t time.Time) bool { return !t.Before(t0.Add(-5*24*time.Hour - 2*time.Hour)) }, Usual{Low: 40, High: 40, Median: 40, Min: 40, Max: 40, Days: 5}},
+		{"gone", func(t time.Time) bool { return t.Before(t0.Add(-5*24*time.Hour + 3*time.Hour)) }, Usual{High: 40, Max: 40, Days: 7}},
+	} {
+		l := newLab(t, &prom{objects: map[string][]string{"requests": {"x@k", "steady@k"}}, value: func(_, o string, t time.Time) (float64, bool) {
+			return 40, o == "steady@k" || tc.has(t)
+		}})
+		l.check(1)
+		if u := l.checker.clusters[l.cluster].past["requests"].usual["x@k"]; u != tc.want {
+			t.Errorf("%s: %+v, want %+v", tc.name, u, tc.want)
+		}
+	}
+}

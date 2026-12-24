@@ -24,10 +24,15 @@ const (
 	ListedFor = 24 * time.Hour
 	// MaxOpen findings of a cluster are open at once.
 	MaxOpen = 50
-	// A signal whose query timed out PauseAfter times in a row is not asked
-	// again for PauseFor.
+	// A signal whose query ended PauseAfter checks in a row, in which others
+	// were answered, is not asked again for PauseFor.
 	PauseAfter = 3
 	PauseFor   = 6 * time.Hour
+	// inARow: a signal not answered for longer starts its counts again.
+	inARow = 3 * CheckEvery
+	// saveTimeout bounds the write at the end of a check, which the check's
+	// own deadline must not stop.
+	saveTimeout = 10 * time.Second
 )
 
 // Why a finding ended.
@@ -51,6 +56,9 @@ const (
 	ReasonSeries  = "series"  // the guard refused the query: more objects than metrics.dashboardMaxSeries, mostly
 	ReasonTimeout = "timeout" // PauseAfter timeouts in a row
 	ReasonQuery   = "query"   // Prometheus refused the query
+	// ReasonUnavailable: PauseAfter times in a row its query could not be
+	// read, while others were.
+	ReasonUnavailable = "unavailable"
 )
 
 // Finding is a value that was unusual, from the first check that saw it.
@@ -108,9 +116,15 @@ type clusterState struct {
 	hour   time.Time
 	past   map[string]*hourPast // by signal, of hour
 	tracks map[string]map[string]*track
-	// timeouts in a row, and until when a signal is not asked.
-	timeouts map[string]int
-	paused   map[string]time.Time
+	last   map[string]time.Time // when a signal was last answered
+	// failures in a row, and until when and why a signal is not asked.
+	failures map[string]int
+	paused   map[string]pause
+}
+
+type pause struct {
+	until  time.Time
+	reason string
 }
 
 // hourPast is a signal's past at the hour, read a day at a time.
@@ -135,7 +149,8 @@ func (c *Checker) state(cluster uuid.UUID) *clusterState {
 	}
 	st := c.clusters[cluster]
 	if st == nil {
-		st = &clusterState{order: slices.Clone(Signals), tracks: map[string]map[string]*track{}, timeouts: map[string]int{}, paused: map[string]time.Time{}}
+		st = &clusterState{order: slices.Clone(Signals), tracks: map[string]map[string]*track{}, last: map[string]time.Time{},
+			failures: map[string]int{}, paused: map[string]pause{}}
 		for _, s := range Signals {
 			st.tracks[s.ID] = map[string]*track{}
 		}
@@ -162,9 +177,10 @@ type candidate struct {
 }
 
 // Check checks a cluster as of t: each signal now against its past, one
-// query at a time. The first timeout, or a cluster that cannot be read,
-// ends it: three timeouts in a minute would stop the cluster's queries for
-// everyone. It returns false when nothing was answered at all.
+// query at a time. The first query that is not answered ends it: three
+// timeouts in a minute would stop the cluster's queries for everyone. Its
+// signal goes last, so that the next check reaches the others. It returns
+// false when the cluster could not be read at all.
 func (c *Checker) Check(ctx context.Context, cluster uuid.UUID, t time.Time) (bool, error) {
 	st := c.state(cluster)
 	if hour := t.UTC().Truncate(time.Hour); !hour.Equal(st.hour) {
@@ -179,13 +195,14 @@ func (c *Checker) Check(ctx context.Context, cluster uuid.UUID, t time.Time) (bo
 		candidates []candidate
 		states     []SignalState
 		answered   bool
+		read       int
 		stop       error
 	)
 	reached := map[string]bool{}
 	for _, s := range slices.Clone(st.order) {
 		state := SignalState{Signal: s.ID, State: StateOK, At: t}
-		if t.Before(st.paused[s.ID]) {
-			state.State, state.Reason = StateNotChecked, ReasonTimeout
+		if p := st.paused[s.ID]; t.Before(p.until) {
+			state.State, state.Reason = StateNotChecked, p.reason
 			states = append(states, state)
 			continue
 		}
@@ -197,16 +214,15 @@ func (c *Checker) Check(ctx context.Context, cluster uuid.UUID, t time.Time) (bo
 				continue
 			}
 			stop = err
-			if errors.Is(err, promread.ErrTimeout) {
-				answered = true
-				if st.timedOut(s, t) {
-					state.State, state.Reason = StateNotChecked, ReasonTimeout
-					states = append(states, state)
-				}
+			answered = answered || errors.Is(err, promread.ErrTimeout) || errors.Is(err, context.DeadlineExceeded)
+			if reason := st.failed(s, err, read > 0, t); reason != "" {
+				state.State, state.Reason = StateNotChecked, reason
+				states = append(states, state)
 			}
 			break
 		}
-		answered, st.timeouts[s.ID] = true, 0
+		answered, st.failures[s.ID] = true, 0
+		read++
 		usual := st.past[s.ID].usual
 		state.State = stateOf(seen, usual, known)
 		states = append(states, state)
@@ -228,7 +244,9 @@ func (c *Checker) Check(ctx context.Context, cluster uuid.UUID, t time.Time) (bo
 	}
 	opened := admit(candidates, live, changed, states, t)
 	if len(changed)+len(opened)+len(states) > 0 {
-		if err := c.Store.Save(ctx, cluster, append(changed, opened...), states); err != nil {
+		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), saveTimeout)
+		defer cancel()
+		if err := c.Store.Save(sctx, cluster, append(changed, opened...), states); err != nil {
 			return answered, err
 		}
 	}
@@ -320,16 +338,24 @@ func (st *clusterState) refusedBy(s Signal, err error) string {
 	return st.past[s.ID].refused
 }
 
-// timedOut puts the signal last, so that the next check reaches the others,
-// and says whether it is paused now.
-func (st *clusterState) timedOut(s Signal, t time.Time) bool {
+// failed puts a signal whose query was not answered last, and returns why
+// it is paused from now on, if it is. Only a check in which others were
+// answered counts: a Prometheus that is down is not the signal's fault. Nor
+// is the check's own deadline.
+func (st *clusterState) failed(s Signal, err error, othersAnswered bool, t time.Time) string {
 	st.order = append(slices.DeleteFunc(st.order, func(x Signal) bool { return x.ID == s.ID }), s)
-	st.timeouts[s.ID]++
-	if st.timeouts[s.ID] < PauseAfter {
-		return false
+	if !othersAnswered || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return ""
 	}
-	st.timeouts[s.ID], st.paused[s.ID] = 0, t.Add(PauseFor)
-	return true
+	if st.failures[s.ID]++; st.failures[s.ID] < PauseAfter {
+		return ""
+	}
+	p := pause{until: t.Add(PauseFor), reason: ReasonUnavailable}
+	if errors.Is(err, promread.ErrTimeout) {
+		p.reason = ReasonTimeout
+	}
+	st.failures[s.ID], st.paused[s.ID] = 0, p
+	return p.reason
 }
 
 func stateOf(seen map[string]float64, usual map[string]Usual, known bool) string {
@@ -347,6 +373,10 @@ func stateOf(seen map[string]float64, usual map[string]Usual, known bool) string
 // step moves every object of a signal that was answered: the findings it
 // changes, and those that would open.
 func (st *clusterState) step(s Signal, cluster uuid.UUID, t time.Time, seen map[string]float64, usual map[string]Usual, live []Finding) (changed []Finding, open []candidate) {
+	if t.Sub(st.last[s.ID]) > inARow {
+		clear(st.tracks[s.ID])
+	}
+	st.last[s.ID] = t
 	tracks := st.tracks[s.ID]
 	held := map[string]bool{}
 	for _, f := range live {

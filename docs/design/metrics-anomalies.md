@@ -52,12 +52,14 @@ All queries are fixed, in the code, and pass the same guard as a dashboard's.
 | | | | below | the median is at least 1 /s |
 | Errors | Traefik service | share of 5xx, over 5 min; 0 when it has requests and no 5xx | above | 2 % and 0.1 errors/s |
 | Errors of no service | cluster | share of 5xx that Traefik gave itself: entry points less services | above | 2 % and 0.1 errors/s |
-| Volume filling | PVC | share of the volume filled per day, at the speed of the last 6 hours, as *Days left* on the Volumes dashboard | above | full within 7 days at that speed |
+| Volume filling | PVC | share of the volume filled per day, at the speed of the last 6 hours, half of which must be known | above | full within 7 days at that speed |
 
 - *Errors of no service* exists because Traefik counts the 503 of a service with no ready pod only at the entry point
   (seen while the Traefik dashboard was recorded). What services count is subtracted, so a failing service is one row, not
   two. A 5xx includes the gRPC statuses the Traefik dashboard counts as such.
 - The Traefik service is read from `exported_service` or `service`, as the dashboard does.
+- A claim's speed is that of the claim, not of one node's series as in *Days left* on the Volumes dashboard: a pod that
+  moves to another node would else look as if its first minutes there went on for a day.
 - A drop is flagged for requests only. Less CPU, memory or restarts is rarely a problem by itself, and a drop in requests
   shows the ones that matter.
 
@@ -103,6 +105,8 @@ So a Prometheus or a Traefik that is not scraped makes no findings.
 
 - **A problem that lasts a day leaves the list,** though it may go on. The same event a second time within 7 days, at the
   same hour, is not flagged either: it was seen.
+- **A volume that is full** no longer fills: its finding ends as `normal` some hours later. *Used* on the Volumes
+  dashboard, and Prometheus's own alerts, show it.
 - **Slow growth**, such as a memory leak over weeks: each day is close to the one before.
 - **The first 4 days** of a namespace, a service or a cluster, and any Prometheus that keeps less than 4 days.
 - **Planned change looks the same as a fault:** a load test, a migration, a holiday, a service removed on purpose (requests
@@ -118,10 +122,12 @@ So a Prometheus or a Traefik that is not scraped makes no findings.
   queries of 9 points each. It stays in the leader's memory. A check then reads the present: 8 instant queries, the
   eighth being whether a Traefik is scraped. That is about 100 small queries an hour per cluster. On a small test cluster
   each took 2 to 15 ms; a large one is not measured yet.
-- **The first timeout or *Unavailable* ends the cluster's check.** Three timeouts of fixed queries in a minute stop a
-  cluster's queries for everyone for 30 seconds, and this job must never cause that. The query that timed out goes to the
-  end of the cluster's order, so the next check reaches the others. After three timeouts in a row its signal is *not
-  checked* for 6 hours, with the reason. A signal that was not reached keeps its state and the time of its last check.
+- **The first query that is not answered ends the cluster's check.** Three timeouts of fixed queries in a minute stop a
+  cluster's queries for everyone for 30 seconds, and this job must never cause that. That query goes to the end of the
+  cluster's order, so the next check reaches the others. After three checks in a row in which it failed and others were
+  answered, its signal is *not checked* for 6 hours, with the reason. A Prometheus that is down pauses nothing. A signal
+  that was not reached keeps its state and the time of its last check.
+- Two checks in a row are at most 30 minutes apart; after a longer gap the count starts again.
 - A signal with more than `metrics.dashboardMaxSeries` (500) objects is refused by the guard. It is *not checked*, with the
   reason, and the other signals go on.
 - At most 50 findings are open per cluster. When more would open, those furthest over their floor come first (the distance
@@ -178,7 +184,7 @@ The release needs a release candidate and a security review ([rc-rule.md](rc-rul
    median, a Monday peak, a new service, a service that vanishes, a value that wavers for a day.
 2. **Replay.** Everything is read *as of a time*, so the same code can run over days that have passed. A test tool runs it
    against a Prometheus URL and prints what it would have flagged, writing nothing. A Prometheus that keeps 10 days gives
-   3 days to replay (6 with 4 days of past). The numbers in the tables are first guesses; the replay is where they are tuned.
+   3 days to replay (6 with 4 days of past); the tool counts only the time it could judge. The numbers in the tables are first guesses; the replay is where they are tuned.
 3. **Lab test** with the RC: a CPU loop, a crash loop, a service scaled to 0 and a stopped Prometheus, each found or
    rightly not found, and the load on Prometheus measured.
 4. **In use:** after 3 weeks, the *Last 30 days* list is read with the owner against the target above.

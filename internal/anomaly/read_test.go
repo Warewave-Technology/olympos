@@ -2,7 +2,10 @@ package anomaly
 
 import (
 	"context"
+	"flag"
+	"fmt"
 	"math"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -160,5 +163,49 @@ func TestTraefikScraped(t *testing.T) {
 	r.series = []promread.Series{{Values: []promread.Sample{{V: 2}}}}
 	if ok, err := traefikScraped(context.Background(), r, uuid.New(), time.Now()); !ok || err != nil {
 		t.Errorf("two pods: %v %v", ok, err)
+	}
+}
+
+// The numbers of the design's table: a change here is a change there.
+func TestFloors(t *testing.T) {
+	const gib = 1 << 30
+	for _, tc := range []struct {
+		signal             string
+		usual, under, over float64
+	}{
+		{"cpu", 0.1, 0.59, 0.6}, {"memory", 0.5 * gib, 1.49 * gib, 1.5 * gib}, {"restarts", 0, 4, 5}, {"requests", 1, 10.9, 11},
+		{"errors", 0, 0.019, 0.02}, {"unserved", 0, 0.019, 0.02}, {"volumes", 0, 0, 0.01},
+	} {
+		s, u := signal(t, tc.signal), flat(tc.usual).Usual()
+		if _, ok := s.Rule.Unusual(tc.under, u); ok {
+			t.Errorf("%s: %v is under the floor", tc.signal, tc.under)
+		}
+		if _, ok := s.Rule.Unusual(tc.over, u); !ok {
+			t.Errorf("%s: %v is over the floor", tc.signal, tc.over)
+		}
+	}
+}
+
+var update = flag.Bool("update", false, "write testdata/queries.txt")
+
+// The queries, as they were tried on a real Prometheus. After a change, try
+// them again with the replay tool, then: go test ./internal/anomaly -run
+// TestQueries -update
+func TestQueries(t *testing.T) {
+	var b strings.Builder
+	for _, s := range Signals {
+		fmt.Fprintf(&b, "%s now\n%s\n\n%s past\n%s\n\n", s.ID, s.Now, s.ID, s.Past)
+	}
+	if *update {
+		if err := os.WriteFile("testdata/queries.txt", []byte(b.String()), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile("testdata/queries.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.String() != string(want) {
+		t.Errorf("the queries changed:\n%s", b.String())
 	}
 }

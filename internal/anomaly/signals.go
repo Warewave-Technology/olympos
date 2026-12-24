@@ -46,11 +46,15 @@ var (
 	unserved      = `clamp_min((sum(rate(traefik_entrypoint_requests_total{` + failed + `}[5m])) or 0 * ` + entered + `) - (sum(rate(traefik_service_requests_total{` + failed + `}[5m])) or vector(0)), 0)`
 	unservedShare = unserved + ` / ` + entered
 
-	// filled is how many bytes a day a volume loses, at the speed of the
-	// last 6 hours, as Days left on the Volumes dashboard.
-	filled      = `clamp_min(-deriv(kubelet_volume_stats_available_bytes[6h]), 0) * 86400`
-	filledShare = filled + ` / kubelet_volume_stats_capacity_bytes`
-	perClaim    = `max by (namespace, persistentvolumeclaim) `
+	// filled is how many bytes a day a claim loses, at the speed of the last
+	// 6 hours, as Days left on the Volumes dashboard. The nodes' series are
+	// joined first: a pod that moves starts a new one, and the speed of its
+	// first minutes says nothing about a day. For the same reason half of
+	// the 6 hours must be known.
+	available   = `max by (namespace, persistentvolumeclaim) (kubelet_volume_stats_available_bytes)`
+	filled      = `clamp_min(-deriv(` + available + `[6h:5m]), 0) * 86400`
+	filledShare = filled + ` / max by (namespace, persistentvolumeclaim) (kubelet_volume_stats_capacity_bytes)`
+	speedKnown  = ` and count_over_time(` + available + `[6h:5m]) >= 36`
 )
 
 // Signals are what is compared, in the order they are read. The numbers are
@@ -70,8 +74,8 @@ var Signals = []Signal{
 	{ID: "unserved", Unit: "percentunit", Now: `(` + unservedShare + `) * (` + unserved + ` >= bool 0.1)`, Past: unservedShare,
 		Rule: Rule{Least: 0.02, RankBy: 0.02}, Dashboard: "k8s-traefik"},
 	{ID: "volumes", Unit: "percentunit",
-		Now:    perClaim + `(` + filledShare + ` * (kubelet_volume_stats_available_bytes < bool 7 * ` + filled + `))`,
-		Past:   perClaim + `(` + filledShare + `)`,
+		Now:    filledShare + ` * (` + available + ` < bool 7 * ` + filled + `)` + speedKnown,
+		Past:   filledShare + speedKnown,
 		Labels: []string{"namespace", "persistentvolumeclaim"},
 		Rule:   Rule{RankBy: 1.0 / 7}, Dashboard: "k8s-volumes", Variable: "namespace"},
 }

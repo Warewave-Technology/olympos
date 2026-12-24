@@ -75,7 +75,7 @@ func TestReplay(t *testing.T) {
 	if f := strings.Join(strings.Fields(lines[1]), " "); f != "2026-03-09 13:10 50m cpu secret-customer 3.1 cores 1 cores normal" {
 		t.Errorf("finding %q", f)
 	}
-	if !strings.Contains(strings.Join(strings.Fields(summary), " "), "cpu 1 3.5 ok") || !strings.Contains(summary, "no_data") {
+	if !strings.Contains(strings.Join(strings.Fields(summary), " "), "cpu 1 2.0 3.5 ok") || !strings.Contains(summary, "no_data") {
 		t.Errorf("summary\n%s", summary)
 	}
 }
@@ -119,7 +119,68 @@ func TestReplayShowsWhatPrometheusRefused(t *testing.T) {
 	if err := run(context.Background(), []string{"-url", srv.URL, "-days", "1"}, &out, now); err != nil {
 		t.Fatal(err)
 	}
+	var hidden bytes.Buffer
+	if err := run(context.Background(), []string{"-url", srv.URL, "-days", "1", "-hide-names"}, &hidden, now); err != nil || strings.Contains(hidden.String(), "unexpected x") {
+		t.Errorf("an error's text can hold names: %v\n%s", err, hidden.String())
+	}
 	if !strings.Contains(out.String(), `cpu: Prometheus answered "parse error: unexpected x"`) || !strings.Contains(out.String(), "not_checked query") {
 		t.Errorf("%s", out.String())
+	}
+}
+
+// Days whose past Prometheus does not keep judge nothing: they must not
+// make the numbers look better.
+func TestReplayCountsTheDaysItCouldJudge(t *testing.T) {
+	full := fakeProm(t)
+	short := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rec := httptest.NewRecorder()
+		full.Config.Handler.ServeHTTP(rec, r)
+		var body struct {
+			Status string `json:"status"`
+			Data   struct {
+				Result []map[string]any `json:"result"`
+			} `json:"data"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &body)
+		keeps := float64(now.Add(-6 * 24 * time.Hour).Unix())
+		for _, x := range body.Data.Result {
+			if vals, ok := x["values"].([]any); ok {
+				kept := []any{}
+				for _, v := range vals {
+					if v.([]any)[0].(float64) >= keeps {
+						kept = append(kept, v)
+					}
+				}
+				x["values"] = kept
+			}
+		}
+		_ = json.NewEncoder(w).Encode(body)
+	}))
+	defer short.Close()
+	var out bytes.Buffer
+	if err := run(context.Background(), []string{"-url", short.URL + "/prom", "-days", "10"}, &out, now); err != nil {
+		t.Fatal(err)
+	}
+	// 6 days are kept: the last 2 of the 10 have 4 days of past.
+	if s := strings.Join(strings.Fields(out.String()), " "); !strings.Contains(s, "cpu 1 2.0 3.") {
+		t.Errorf("%s", out.String())
+	}
+}
+
+func TestReplayShowsWhatItHasWhenItFails(t *testing.T) {
+	full := fakeProm(t)
+	n := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if n++; n > 4000 { // after the finding, before the end
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		full.Config.Handler.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	var out bytes.Buffer
+	err := run(context.Background(), []string{"-url", srv.URL + "/prom", "-days", "2"}, &out, now)
+	if err == nil || !strings.Contains(err.Error(), "502") || !strings.Contains(out.String(), "secret-customer") {
+		t.Errorf("%v\n%s", err, out.String())
 	}
 }

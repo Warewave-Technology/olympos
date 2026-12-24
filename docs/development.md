@@ -97,7 +97,8 @@ go run ./internal/anomaly/replay -url http://127.0.0.1:9090 -days 3
 ```
 
 Each day is compared with the 7 before it, so Prometheus must keep 7 days more than `-days`; with 4 to 6 days more, the
-first checks know less of the past, and with fewer they say *learning*. A replayed day is some 2,300 small queries.
+first checks know less of the past, and what lies further back is not judged: *DAYS JUDGED* says how much was, and
+*A WEEK* counts only that. A replayed day is some 2,300 small queries.
 The output names namespaces, services and volumes: use `-hide-names` for one that leaves your computer.
 
 ### Fake secrets in tests
