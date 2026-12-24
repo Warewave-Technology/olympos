@@ -1,0 +1,8 @@
+# Traefik's Prometheus endpoint is on by default; the Service and the ServiceMonitor that make Prometheus scrape it
+# are not.
+metrics:
+  prometheus:
+    service: {enabled: true}
+    serviceMonitor: {enabled: true}
+service: {spec: {type: ClusterIP}}
+resources: {requests: {cpu: 20m, memory: 64Mi}, limits: {memory: 256Mi}}

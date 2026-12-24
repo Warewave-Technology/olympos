@@ -162,16 +162,22 @@ func TestServerRoleOwnsNoTable(t *testing.T) {
 	}
 	mustExec(`INSERT INTO later_table (v) VALUES ('x')`)
 
-	// A pending migration stops the server's start-up: it runs as the owner.
-	var last int64
-	if err := ownerDB.QueryRow(ctx, `DELETE FROM goose_db_version WHERE version_id = (SELECT max(version_id) FROM goose_db_version)
-		RETURNING version_id`).Scan(&last); err != nil {
+	// A pending migration that changes a table stops the server's start-up:
+	// it runs as the owner. 00069 is one. The latest is not always: 00070
+	// only changes rows, which the server's role may do.
+	const altersTable = 69
+	rows, err := ownerDB.Query(ctx, `DELETE FROM goose_db_version WHERE version_id >= $1 RETURNING version_id`, altersTable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Migrate(ctx, srv); err == nil || !strings.Contains(err.Error(), "SQLSTATE 42501") {
-		t.Fatalf("start-up migration with %d pending: %v, want SQLSTATE 42501", last, err)
+		t.Fatalf("start-up migration with %v pending: %v, want SQLSTATE 42501", pending, err)
 	}
-	if _, err := ownerDB.Exec(ctx, `INSERT INTO goose_db_version (version_id, is_applied) VALUES ($1, true)`, last); err != nil {
+	if _, err := ownerDB.Exec(ctx, `INSERT INTO goose_db_version (version_id, is_applied) SELECT v, true FROM unnest($1::bigint[]) AS v ORDER BY v`, pending); err != nil {
 		t.Fatal(err)
 	}
 

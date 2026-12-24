@@ -250,8 +250,8 @@ hardening splits the two. The migrations run as an owner role, `olympos`, and th
 
 It is not the default, because it adds a step to every upgrade: after a new version is installed, the server stops
 at start-up with a migration error (`must be owner of table …` or `permission denied for schema public`, SQLSTATE
-42501) until you run its migrations as the owner (step 4). It
-needs an external PostgreSQL (`postgresql.bundled: false`) or the local PostgreSQL of a systemd install. The
+42501) until you run its migrations as the owner (step 4). Only a version whose migrations change no table, just rows,
+starts without it. It needs an external PostgreSQL (`postgresql.bundled: false`) or the local PostgreSQL of a systemd install. The
 bundled database does not support it: there the server logs in as `olympos`, the superuser the chart creates.
 
 1. **Create the server's login role**, as an administrator of the PostgreSQL server:

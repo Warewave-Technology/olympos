@@ -6,6 +6,20 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Metrics has a *Traefik* dashboard: requests, 4xx and 5xx share and p95 and p99 latency by service, errors at the entry
+  points, open connections and the days until each certificate expires. Checked against Traefik v3.8.2. Its Helm chart does
+  not have Prometheus read it by default; [the docs](docs/metrics.md#traefik) have the values to set.
+
+### Changed
+- The war room's *Ingress 5xx rate* reads Traefik, not ingress-nginx. A cluster where Traefik answers and nothing has
+  failed shows 0, not *No data*.
+
+### Removed
+- The *Ingress NGINX* dashboard: Kubernetes ended ingress-nginx in March 2026. The upgrade moves the displays that showed it
+  to *Traefik*, with every service. A cluster that still runs ingress-nginx keeps its metrics in its Prometheus, for
+  [Explore](docs/metrics.md#explore).
+
 ## [0.11.2] - 2026-12-24
 
 A native ClickHouse restore of a large backup no longer fails when a read breaks off: it goes on from there and still

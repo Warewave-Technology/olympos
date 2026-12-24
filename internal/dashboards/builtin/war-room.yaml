@@ -1,7 +1,7 @@
 # War room
 # Checked against kube-prometheus-stack 96.8.2 (Prometheus v3.17.0, kube-state-metrics, kubelet/cAdvisor),
-# ingress-nginx 1.15.1, prometheus-nats-exporter 0.20.3, postgres_exporter v0.21.1 and CloudNativePG 1.31.0;
-# recorded answers in internal/dashboards/testdata/components-2612. A tv dashboard: every panel fans out to each
+# Traefik v3.8.2, prometheus-nats-exporter 0.20.3, postgres_exporter v0.21.1 and CloudNativePG 1.31.0;
+# recorded answers in internal/dashboards/testdata/traefik-43. A tv dashboard: every panel fans out to each
 # cluster in scope, its series labelled olympos_cluster (SPEC §23.7).
 id: war-room
 version: 1
@@ -57,9 +57,12 @@ panels:
     unit: percentunit
     thresholds: [{value: 0.05, state: warn}]
     queries:
-      - expr: sum(rate(nginx_ingress_controller_requests{status=~"5.."}[5m])) / sum(rate(nginx_ingress_controller_requests[5m]))
+      # Traefik, at its entry points: also the answers no service gave (a middleware's 5xx), and gRPC statuses
+      # as in k8s-traefik. 0 where Traefik answers
+      # and nothing has failed yet, for a 5xx series exists only after the first one.
+      - expr: (sum(rate(traefik_entrypoint_requests_total{code=~"5..|2|4|12|13|14|15"}[5m])) or on () (0 * sum(rate(traefik_entrypoint_requests_total[5m])))) / sum(rate(traefik_entrypoint_requests_total[5m]))
         legend: "{{olympos_cluster}}"
-    expects: [nginx_ingress_controller_requests]
+    expects: [traefik_entrypoint_requests_total]
   - id: nats-pending
     type: timeseries
     title: NATS consumer pending

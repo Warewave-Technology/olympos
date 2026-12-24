@@ -1,8 +1,8 @@
 {
  "cpu": {
   "status": "no_data",
-  "from": "2026-12-19T07:57:00Z",
-  "to": "2026-12-19T13:57:00Z",
+  "from": "2026-12-24T06:29:00Z",
+  "to": "2026-12-24T12:29:00Z",
   "cached": false,
   "series": [],
   "expects": [
@@ -16,21 +16,21 @@
  "ingress-5xx": {
   "status": "no_data",
   "step_seconds": 20,
-  "from": "2026-12-19T07:57:00Z",
-  "to": "2026-12-19T13:57:00Z",
+  "from": "2026-12-24T06:29:00Z",
+  "to": "2026-12-24T12:29:00Z",
   "cached": false,
   "series": [],
   "expects": [
-   "nginx_ingress_controller_requests"
+   "traefik_entrypoint_requests_total"
   ],
   "queries": [
-   "sum(rate(nginx_ingress_controller_requests{status=~\"5..\"}[5m])) / sum(rate(nginx_ingress_controller_requests[5m]))"
+   "(sum(rate(traefik_entrypoint_requests_total{code=~\"5..|2|4|12|13|14|15\"}[5m])) or on () (0 * sum(rate(traefik_entrypoint_requests_total[5m])))) / sum(rate(traefik_entrypoint_requests_total[5m]))"
   ]
  },
  "memory": {
   "status": "no_data",
-  "from": "2026-12-19T07:57:00Z",
-  "to": "2026-12-19T13:57:00Z",
+  "from": "2026-12-24T06:29:00Z",
+  "to": "2026-12-24T12:29:00Z",
   "cached": false,
   "series": [],
   "expects": [
@@ -44,8 +44,8 @@
  "nats-pending": {
   "status": "no_data",
   "step_seconds": 20,
-  "from": "2026-12-19T07:57:00Z",
-  "to": "2026-12-19T13:57:00Z",
+  "from": "2026-12-24T06:29:00Z",
+  "to": "2026-12-24T12:29:00Z",
   "cached": false,
   "series": [],
   "expects": [
@@ -57,8 +57,8 @@
  },
  "not-ready": {
   "status": "no_data",
-  "from": "2026-12-19T07:57:00Z",
-  "to": "2026-12-19T13:57:00Z",
+  "from": "2026-12-24T06:29:00Z",
+  "to": "2026-12-24T12:29:00Z",
   "cached": false,
   "series": [],
   "expects": [
@@ -71,8 +71,8 @@
  "pg-lag": {
   "status": "no_data",
   "step_seconds": 20,
-  "from": "2026-12-19T07:57:00Z",
-  "to": "2026-12-19T13:57:00Z",
+  "from": "2026-12-24T06:29:00Z",
+  "to": "2026-12-24T12:29:00Z",
   "cached": false,
   "series": [],
   "expects": [
@@ -85,8 +85,8 @@
  },
  "restarts-1h": {
   "status": "no_data",
-  "from": "2026-12-19T07:57:00Z",
-  "to": "2026-12-19T13:57:00Z",
+  "from": "2026-12-24T06:29:00Z",
+  "to": "2026-12-24T12:29:00Z",
   "cached": false,
   "series": [],
   "expects": [

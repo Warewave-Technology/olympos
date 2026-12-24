@@ -1,0 +1,21 @@
+# A second Prometheus that reads the same Traefik through a PodMonitor: without a Service in the scrape, Traefik's own
+# service label keeps its name (testdata/traefik-43-podmonitor).
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata: {name: traefik, namespace: traefik, labels: {read-by: podmonitor}}
+spec:
+  selector: {matchLabels: {app.kubernetes.io/name: traefik}}
+  podMetricsEndpoints: [{port: metrics}]
+---
+apiVersion: monitoring.coreos.com/v1
+kind: Prometheus
+metadata: {name: podmonitor, namespace: monitoring}
+spec:
+  replicas: 1
+  version: v3.17.0
+  retention: 6h
+  scrapeInterval: 30s
+  serviceAccountName: kube-prometheus-stack-prometheus
+  podMonitorSelector: {matchLabels: {read-by: podmonitor}}
+  podMonitorNamespaceSelector: {}
+  resources: {requests: {cpu: 50m, memory: 100Mi}, limits: {memory: 400Mi}}

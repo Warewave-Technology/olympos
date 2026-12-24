@@ -1,0 +1,114 @@
+# Kubernetes · Traefik
+# Checked against Traefik v3.8.2 (chart 43.3.1, metrics.prometheus.service and serviceMonitor enabled) scraped by
+# kube-prometheus-stack 96.8.2; recorded answers in internal/dashboards/testdata/traefik-43 and
+# traefik-43-podmonitor. By service, not by router: Traefik leaves router labels off by default.
+# Traefik names its service in the label service. Scraped through a Service (the chart's ServiceMonitor), that name
+# belongs to the scrape and Traefik's becomes exported_service; through a PodMonitor or with honorLabels it stays
+# service. Every query reads both: what has no exported_service gets it from service. The Service variable lists only
+# exported_service; without it, All is the one choice and shows every service.
+# For a gRPC request, code is the gRPC status (0 to 16), which counts here as the HTTP status it stands for: 2, 4 and 12
+# to 15 as 5xx, the others but 0 as 4xx.
+id: k8s-traefik
+version: 1
+title: Traefik
+group: kubernetes
+description: Requests, 4xx and 5xx rate, p95 and p99 latency by service, open connections, certificates
+sources: Traefik's own metrics, scraped by kube-prometheus-stack
+requires:
+  - any: [traefik_service_requests_total]
+variables:
+  - name: service
+    label: Service
+    query: label_values(traefik_service_requests_total, exported_service)
+    all: true
+    multi: true
+panels:
+  - id: requests
+    type: timeseries
+    title: Requests
+    span: 6
+    unit: reqps
+    queries:
+      - expr: sum by (exported_service) (rate(traefik_service_requests_total{exported_service=~"$service", exported_service!=""}[5m]) or label_join(rate(traefik_service_requests_total{exported_service=~"$service", exported_service=""}[5m]), "exported_service", "", "service"))
+        legend: "{{exported_service}}"
+    expects: [traefik_service_requests_total]
+    hint: Traefik's Helm chart has Prometheus scrape it only with metrics.prometheus.service.enabled and metrics.prometheus.serviceMonitor.enabled
+  - id: errors
+    type: timeseries
+    title: Error rate
+    subtitle: share of 4xx and 5xx answers of each service
+    span: 6
+    unit: percentunit
+    thresholds: [{value: 0.05, state: warn}]
+    queries:
+      - expr: sum by (exported_service) (rate(traefik_service_requests_total{exported_service=~"$service", exported_service!="", code=~"5..|2|4|12|13|14|15"}[5m]) or label_join(rate(traefik_service_requests_total{exported_service=~"$service", exported_service="", code=~"5..|2|4|12|13|14|15"}[5m]), "exported_service", "", "service")) / sum by (exported_service) (rate(traefik_service_requests_total{exported_service=~"$service", exported_service!=""}[5m]) or label_join(rate(traefik_service_requests_total{exported_service=~"$service", exported_service=""}[5m]), "exported_service", "", "service"))
+        legend: "{{exported_service}} 5xx"
+      - expr: sum by (exported_service) (rate(traefik_service_requests_total{exported_service=~"$service", exported_service!="", code=~"4..|1|3|5|6|7|8|9|10|11|16"}[5m]) or label_join(rate(traefik_service_requests_total{exported_service=~"$service", exported_service="", code=~"4..|1|3|5|6|7|8|9|10|11|16"}[5m]), "exported_service", "", "service")) / sum by (exported_service) (rate(traefik_service_requests_total{exported_service=~"$service", exported_service!=""}[5m]) or label_join(rate(traefik_service_requests_total{exported_service=~"$service", exported_service=""}[5m]), "exported_service", "", "service"))
+        legend: "{{exported_service}} 4xx"
+    expects: [traefik_service_requests_total]
+    none: No 4xx or 5xx answers in this range
+  - id: latency
+    type: timeseries
+    title: Latency
+    subtitle: estimated from Traefik's buckets, without WebSocket and SSE
+    span: 6
+    unit: seconds
+    queries:
+      - expr: histogram_quantile(0.95, sum by (le, exported_service) (rate(traefik_service_request_duration_seconds_bucket{exported_service=~"$service", exported_service!="", protocol!~"websocket|sse"}[5m]) or label_join(rate(traefik_service_request_duration_seconds_bucket{exported_service=~"$service", exported_service="", protocol!~"websocket|sse"}[5m]), "exported_service", "", "service")))
+        legend: "{{exported_service}} p95"
+      - expr: histogram_quantile(0.99, sum by (le, exported_service) (rate(traefik_service_request_duration_seconds_bucket{exported_service=~"$service", exported_service!="", protocol!~"websocket|sse"}[5m]) or label_join(rate(traefik_service_request_duration_seconds_bucket{exported_service=~"$service", exported_service="", protocol!~"websocket|sse"}[5m]), "exported_service", "", "service")))
+        legend: "{{exported_service}} p99"
+    expects: [traefik_service_request_duration_seconds_bucket]
+  - id: by-status
+    type: table
+    title: Answers by status
+    subtitle: per second, now
+    span: 6
+    rowLabels: [exported_service, code]
+    columns:
+      - {label: Rate, query: 0, unit: reqps}
+    sort: desc
+    limit: 30
+    queries:
+      - expr: sum by (exported_service, code) (rate(traefik_service_requests_total{exported_service=~"$service", exported_service!=""}[5m]) or label_join(rate(traefik_service_requests_total{exported_service=~"$service", exported_service=""}[5m]), "exported_service", "", "service")) > 0
+    expects: [traefik_service_requests_total]
+  - id: entrypoint-errors
+    type: timeseries
+    title: Errors at the entry points
+    subtitle: also Traefik's own 404 and 503
+    span: 4
+    unit: percentunit
+    thresholds: [{value: 0.05, state: warn}]
+    queries:
+      - expr: sum by (entrypoint) (rate(traefik_entrypoint_requests_total{code=~"5..|2|4|12|13|14|15"}[5m])) / sum by (entrypoint) (rate(traefik_entrypoint_requests_total[5m]))
+        legend: "{{entrypoint}} 5xx"
+      - expr: sum by (entrypoint) (rate(traefik_entrypoint_requests_total{code=~"4..|1|3|5|6|7|8|9|10|11|16"}[5m])) / sum by (entrypoint) (rate(traefik_entrypoint_requests_total[5m]))
+        legend: "{{entrypoint}} 4xx"
+    expects: [traefik_entrypoint_requests_total]
+    none: No 4xx or 5xx answers in this range
+  - id: open-connections
+    type: timeseries
+    title: Open connections
+    subtitle: by entry point
+    span: 4
+    unit: count
+    queries:
+      - expr: sum by (entrypoint, protocol) (traefik_open_connections)
+        legend: "{{entrypoint}} {{protocol}}"
+    expects: [traefik_open_connections]
+  - id: certificates
+    type: table
+    title: Certificates
+    subtitle: first to expire first
+    span: 4
+    rowLabels: [names]
+    columns:
+      - {label: Days left, query: 0, unit: days}
+    sort: asc
+    limit: 30
+    queries:
+      # The names a certificate is for; its common name where it lists none. Traefik keeps the series of a certificate
+      # that was renewed until it restarts, so the newest of each Traefik counts, and of several the one behind.
+      - expr: (min by (names) (max by (names, instance) (label_join(traefik_tls_certs_not_after{sans!=""}, "names", "", "sans") or label_join(traefik_tls_certs_not_after{sans=""}, "names", "", "cn"))) - time()) / 86400
+    expects: [traefik_tls_certs_not_after]
+    hint: Only certificates Traefik holds itself; one that a load balancer in front of it serves is not here

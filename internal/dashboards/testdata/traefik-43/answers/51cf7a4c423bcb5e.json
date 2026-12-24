@@ -1,0 +1,58 @@
+{
+ "status": "success",
+ "data": {
+  "resultType": "vector",
+  "result": [
+   {
+    "metric": {
+     "code": "200",
+     "exported_service": "payments-api-80@kubernetes"
+    },
+    "value": [
+     1798115340,
+     "4.277777777777778"
+    ]
+   },
+   {
+    "metric": {
+     "code": "200",
+     "exported_service": "search-query-80@kubernetes"
+    },
+    "value": [
+     1798115340,
+     "3.425925925925926"
+    ]
+   },
+   {
+    "metric": {
+     "code": "404",
+     "exported_service": "payments-api-80@kubernetes"
+    },
+    "value": [
+     1798115340,
+     "0.8555555555555556"
+    ]
+   },
+   {
+    "metric": {
+     "code": "500",
+     "exported_service": "search-query-80@kubernetes"
+    },
+    "value": [
+     1798115340,
+     "0.8592592592592593"
+    ]
+   },
+   {
+    "metric": {
+     "code": "2",
+     "exported_service": "payments-api-80@kubernetes"
+    },
+    "value": [
+     1798115340,
+     "0.8592592592592593"
+    ]
+   }
+  ]
+ }
+}
