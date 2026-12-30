@@ -1,0 +1,42 @@
+cpu now
+sum by (namespace) (rate(container_cpu_usage_seconds_total{container!=""}[5m]))
+
+cpu past
+sum by (namespace) (rate(container_cpu_usage_seconds_total{container!=""}[5m]))
+
+memory now
+sum by (namespace) (container_memory_working_set_bytes{container!=""})
+
+memory past
+sum by (namespace) (container_memory_working_set_bytes{container!=""})
+
+restarts now
+round(sum by (namespace) (increase(kube_pod_container_status_restarts_total[1h])))
+
+restarts past
+round(sum by (namespace) (increase(kube_pod_container_status_restarts_total[1h])))
+
+requests now
+sum by (exported_service) (rate(traefik_service_requests_total{exported_service!=""}[5m]) or label_join(rate(traefik_service_requests_total{exported_service=""}[5m]), "exported_service", "", "service"))
+
+requests past
+sum by (exported_service) (rate(traefik_service_requests_total{exported_service!=""}[5m]) or label_join(rate(traefik_service_requests_total{exported_service=""}[5m]), "exported_service", "", "service"))
+
+errors now
+((sum by (exported_service) (rate(traefik_service_requests_total{exported_service!="", code=~"5..|2|4|12|13|14|15"}[5m]) or label_join(rate(traefik_service_requests_total{exported_service="", code=~"5..|2|4|12|13|14|15"}[5m]), "exported_service", "", "service")) or 0 * sum by (exported_service) (rate(traefik_service_requests_total{exported_service!=""}[5m]) or label_join(rate(traefik_service_requests_total{exported_service=""}[5m]), "exported_service", "", "service"))) / sum by (exported_service) (rate(traefik_service_requests_total{exported_service!=""}[5m]) or label_join(rate(traefik_service_requests_total{exported_service=""}[5m]), "exported_service", "", "service"))) * ((sum by (exported_service) (rate(traefik_service_requests_total{exported_service!="", code=~"5..|2|4|12|13|14|15"}[5m]) or label_join(rate(traefik_service_requests_total{exported_service="", code=~"5..|2|4|12|13|14|15"}[5m]), "exported_service", "", "service")) or 0 * sum by (exported_service) (rate(traefik_service_requests_total{exported_service!=""}[5m]) or label_join(rate(traefik_service_requests_total{exported_service=""}[5m]), "exported_service", "", "service"))) >= bool 0.1)
+
+errors past
+(sum by (exported_service) (rate(traefik_service_requests_total{exported_service!="", code=~"5..|2|4|12|13|14|15"}[5m]) or label_join(rate(traefik_service_requests_total{exported_service="", code=~"5..|2|4|12|13|14|15"}[5m]), "exported_service", "", "service")) or 0 * sum by (exported_service) (rate(traefik_service_requests_total{exported_service!=""}[5m]) or label_join(rate(traefik_service_requests_total{exported_service=""}[5m]), "exported_service", "", "service"))) / sum by (exported_service) (rate(traefik_service_requests_total{exported_service!=""}[5m]) or label_join(rate(traefik_service_requests_total{exported_service=""}[5m]), "exported_service", "", "service"))
+
+unserved now
+(clamp_min((sum(rate(traefik_entrypoint_requests_total{code=~"5..|2|4|12|13|14|15"}[5m])) or 0 * sum(rate(traefik_entrypoint_requests_total[5m]))) - (sum(rate(traefik_service_requests_total{code=~"5..|2|4|12|13|14|15"}[5m])) or vector(0)), 0) / sum(rate(traefik_entrypoint_requests_total[5m]))) * (clamp_min((sum(rate(traefik_entrypoint_requests_total{code=~"5..|2|4|12|13|14|15"}[5m])) or 0 * sum(rate(traefik_entrypoint_requests_total[5m]))) - (sum(rate(traefik_service_requests_total{code=~"5..|2|4|12|13|14|15"}[5m])) or vector(0)), 0) >= bool 0.1)
+
+unserved past
+clamp_min((sum(rate(traefik_entrypoint_requests_total{code=~"5..|2|4|12|13|14|15"}[5m])) or 0 * sum(rate(traefik_entrypoint_requests_total[5m]))) - (sum(rate(traefik_service_requests_total{code=~"5..|2|4|12|13|14|15"}[5m])) or vector(0)), 0) / sum(rate(traefik_entrypoint_requests_total[5m]))
+
+volumes now
+clamp_min(-deriv(max by (namespace, persistentvolumeclaim) (kubelet_volume_stats_available_bytes)[6h:5m]), 0) * 86400 / max by (namespace, persistentvolumeclaim) (kubelet_volume_stats_capacity_bytes) * (max by (namespace, persistentvolumeclaim) (kubelet_volume_stats_available_bytes) < bool 7 * clamp_min(-deriv(max by (namespace, persistentvolumeclaim) (kubelet_volume_stats_available_bytes)[6h:5m]), 0) * 86400) and count_over_time(max by (namespace, persistentvolumeclaim) (kubelet_volume_stats_available_bytes)[6h:5m]) >= 36
+
+volumes past
+clamp_min(-deriv(max by (namespace, persistentvolumeclaim) (kubelet_volume_stats_available_bytes)[6h:5m]), 0) * 86400 / max by (namespace, persistentvolumeclaim) (kubelet_volume_stats_capacity_bytes) and count_over_time(max by (namespace, persistentvolumeclaim) (kubelet_volume_stats_available_bytes)[6h:5m]) >= 36
+
