@@ -736,9 +736,12 @@ of the same MD5, which for a body they did not choose takes an MD5 second preima
 Limits per run bound what a misbehaving client can do: bytes written ([configuration](configuration.md#ingest)),
 200 requests a second (30 seconds over it stops the run), 128 reads of a base or a copy at once, the run's
 duration, and `ingest.maxRuns` runs at once. A body that breaks off is dropped and may be sent again, ten times at
-most, and the bytes lost so are bounded by the run's byte limit too. When the start of a part has already gone to the
-destinations, the part sent again must begin with the same bytes (by SHA-256), or the run is stopped: what is stored
-is always one body that was signed.
+most. When the start of a part has already gone to the destinations, the part sent again must begin with the same
+bytes (by SHA-256), or the run is stopped: what is stored is always one body that was signed. The byte limit bounds
+what a destination may be left with, not what the endpoint receives: what is stored counts once, and dropped bodies,
+which a destination may keep for days, may add up to the limit once more. Bytes that are only compared with what is
+stored already, the start of such a part or a body sent again after it was stored, are read and hashed but not
+counted. They cost network and CPU, within the requests a second and the run's duration.
 
 **A credential that enters the cluster** (the third exception to [Cluster ↛ credentials](#trust-boundaries),
 SPEC §0's second).
