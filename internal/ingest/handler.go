@@ -14,6 +14,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -36,8 +37,9 @@ const (
 	// ReasonBadDigest: a body did not match its x-amz-content-sha256 or
 	// Content-MD5. The object had already streamed to the destinations.
 	ReasonBadDigest = "bad digest"
-	// ReasonIncompleteBody: a body ended before its length, mostly a dropped
-	// connection, while it streamed.
+	// ReasonIncompleteBody: the body of one PutObject or part ended before its
+	// length more than maxLostBodies times. A body lost less often does not
+	// stop a run: ClickHouse sends it again.
 	ReasonIncompleteBody = "incomplete body"
 	// ReasonDestination: no destination took an object.
 	ReasonDestination = "destination failed"
@@ -48,7 +50,8 @@ const (
 	// is refused 503 SlowDown and sent again (R18).
 	ReasonSpill = "spill failed"
 	// ReasonMultipart: a multipart upload broke the protocol: a part sent
-	// again with another body, or a part list that does not match.
+	// again with another body (or, after its body was lost, with another
+	// beginning), or a part list that does not match.
 	ReasonMultipart = "multipart"
 	// ReasonRewrite: the run sent another body for an object it had stored,
 	// or another part list for an upload it had completed. Objects are never
@@ -86,7 +89,15 @@ const (
 	defaultSpillLimit = 1 << 30
 	// maxUploads is how many multipart uploads a run may have open at once.
 	maxUploads = 256
-	chunkSize  = 32 << 10
+	// maxLostBodies is how often the body of one PutObject or part may end
+	// early before the run is stopped with ReasonIncompleteBody. ClickHouse
+	// gives up a first try after 1 s in which the endpoint took no byte
+	// (s3_use_adaptive_timeouts) and waits much longer in the next ones, so
+	// a slow destination loses a body once.
+	maxLostBodies = 10
+	// uncharged, as copyBody's chargeFrom, charges nothing.
+	uncharged = math.MaxInt64
+	chunkSize = 32 << 10
 	// defaultWriteTimeout bounds the write of one chunk of a served object
 	// (WithWriteTimeout).
 	defaultWriteTimeout = 2 * time.Minute
@@ -306,6 +317,8 @@ type request struct {
 	aborted     bool
 	// read is what a GET of a source's object did, for the log.
 	read *sourceRead
+	// lost is the request's body when it ended early, for the log.
+	lost *lostBody
 	// unwatch stops watchEnd, when it runs.
 	unwatch func()
 }
@@ -333,6 +346,24 @@ func (r *sourceRead) attrs() []slog.Attr {
 		out = append(out, slog.String("broke_off", r.err.Error()))
 	}
 	return out
+}
+
+// lostBody is a request body that ended before its length. The log says how
+// far it got and why it ended: the client only says that its request failed.
+type lostBody struct {
+	got, size int64
+	took      time.Duration
+	// unread is the longest time the endpoint did not read, since what it
+	// had read was not taken yet: the destinations were slow. A second or
+	// more is what makes ClickHouse give up a first try; much less means
+	// that the connection was cut.
+	unread time.Duration
+	err    error
+}
+
+func (b *lostBody) attrs() []slog.Attr {
+	return []slog.Attr{slog.Int64("got_bytes", b.got), slog.Int64("body_bytes", b.size), slog.Int64("took_ms", b.took.Milliseconds()),
+		slog.Int64("unread_ms", b.unread.Milliseconds()), slog.String("broke_off", b.err.Error())}
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -394,6 +425,9 @@ func (q *request) finish() {
 	}
 	if q.read != nil {
 		attrs = append(attrs, q.read.attrs()...)
+	}
+	if q.lost != nil {
+		attrs = append(attrs, q.lost.attrs()...)
 	}
 	level := slog.LevelDebug
 	if q.failed != nil {
@@ -667,24 +701,32 @@ type bodyDigest struct {
 }
 
 // copyBody copies the request body into dst in chunks while it hashes it.
-// Before every write it checks that the session is still live and, when
-// charge is set, counts the chunk against the run's quota. Errors:
-// errBodyLost, errRunStopped, ErrQuota, or errWrite wrapping dst's error.
-func (q *request) copyBody(dst io.Writer, charge bool) (bodyDigest, error) {
+// Before every write it checks that the session is still live and counts the
+// chunk's bytes from offset chargeFrom on (uncharged: none) against the run's
+// quota. Errors: errBodyLost, errRunStopped, ErrQuota, or errWrite wrapping
+// dst's error. errBodyLost comes without the read's own error, which only the
+// log has: that is io.ErrUnexpectedEOF for a cut connection, which a
+// destination's client takes for the end of a short object, and stores it.
+func (q *request) copyBody(dst io.Writer, chargeFrom int64) (bodyDigest, error) {
 	d := bodyDigest{sha: sha256.New(), md5: md5.New()}
 	buf := make([]byte, chunkSize)
+	began := time.Now()
+	var unread time.Duration
+	left := began // when the last read returned
 	for {
+		unread = max(unread, time.Since(left))
 		n, rerr := q.r.Body.Read(buf)
+		left = time.Now()
 		if n > 0 {
 			q.s.transferred.Add(int64(n))
 			if !q.s.live(q.h.reg.now()) {
 				return d, errRunStopped
 			}
-			if charge {
-				if err := q.s.AddBytes(int64(n)); err != nil {
+			if c := min(int64(n), d.n+int64(n)-chargeFrom); c > 0 {
+				if err := q.s.AddBytes(c); err != nil {
 					return d, err
 				}
-				q.h.m.bytes.Add(float64(n))
+				q.h.m.bytes.Add(float64(c))
 			}
 			d.sha.Write(buf[:n])
 			d.md5.Write(buf[:n])
@@ -701,9 +743,18 @@ func (q *request) copyBody(dst io.Writer, charge bool) (bodyDigest, error) {
 				// watchEnd cut the read.
 				return d, errRunStopped
 			}
+			q.lost = &lostBody{got: d.n, size: q.r.ContentLength, took: time.Since(began), unread: unread, err: rerr}
 			return d, errBodyLost
 		}
 	}
+}
+
+// resendable reports whether the run goes on although the body of the
+// request, a PutObject (part 0) or a part, was lost: ClickHouse then sends it
+// again. It counts the loss; a body lost too often stops the run (the
+// caller's part).
+func (q *request) resendable(part int) bool {
+	return q.s.loseBody(q.key, part) <= maxLostBodies
 }
 
 // checkDigest compares the body with x-amz-content-sha256 (unless it is
@@ -766,7 +817,7 @@ func (q *request) noBody() *s3Error {
 // readSmall reads a body of at most limit bytes into memory, uncharged.
 func (q *request) readSmall(limit int64) ([]byte, bodyDigest, error) {
 	var buf bytes.Buffer
-	d, err := q.copyBody(&limitWriter{w: &buf, left: limit}, false)
+	d, err := q.copyBody(&limitWriter{w: &buf, left: limit}, uncharged)
 	return buf.Bytes(), d, err
 }
 
@@ -864,7 +915,20 @@ func (q *request) put() *s3Error {
 	}
 	defer release()
 	obj := q.h.newObject(q.r.Context(), s, q.key, s.Sink(), nil)
-	d, err := q.copyBody(obj, true)
+	d, err := q.copyBody(obj, 0)
+	recorded := false
+	defer func() {
+		if !recorded {
+			// It was dropped: sent again, it counts anew.
+			s.unchargeBytes(d.n)
+		}
+	}()
+	if errors.Is(err, errBodyLost) && q.resendable(0) {
+		// No destination keeps any of it, so the PUT sent again writes the
+		// object whole.
+		_ = obj.abort(err)
+		return errIncomplete
+	}
 	if err != nil {
 		return q.objectFailed(err, obj.abort)
 	}
@@ -877,6 +941,7 @@ func (q *request) put() *s3Error {
 	if e != nil {
 		return e
 	}
+	recorded = true
 	if e := q.stored(rec, obj.kept); e != nil {
 		return e
 	}
@@ -891,12 +956,14 @@ func (q *request) put() *s3Error {
 // destination would refuse to overwrite), and the stored object is the
 // answer. Another body would overwrite a stored object: the run is stopped.
 func (q *request) repeatPut(stored ObjectRecord, wantMD5 []byte) *s3Error {
-	d, err := q.copyBody(io.Discard, false)
+	d, err := q.copyBody(io.Discard, uncharged)
 	switch {
 	case errors.Is(err, errRunStopped):
 		return errStopped
 	case err != nil:
-		q.stop(ReasonIncompleteBody)
+		if !q.resendable(0) {
+			q.stop(ReasonIncompleteBody)
+		}
 		return errIncomplete
 	}
 	if e := q.checkDigest(d, wantMD5); e != nil {

@@ -15,6 +15,15 @@ All notable changes to this project are documented here. The format follows
 - The war room's *Ingress 5xx rate* reads Traefik, not ingress-nginx. A cluster where Traefik answers and nothing has
   failed shows 0, not *No data*.
 
+### Fixed
+- A native ClickHouse backup no longer fails with `the ingest session stopped: incomplete body` when the upload of a file
+  breaks off once. ClickHouse gives up its first try when a destination takes nothing for a second, and sends the file
+  again; Olympos stopped the run instead of taking it. It now takes it, and checks that what it had already written is the
+  same. A file that breaks off more than ten times still stops the run. The server log says how far a broken upload got and
+  why it ended ([docs](docs/clickhouse-backups.md#when-a-native-run-fails)).
+- A part of a large file that ClickHouse sent again while Olympos still read the first try no longer stops the run
+  (`multipart`).
+
 ### Removed
 - The *Ingress NGINX* dashboard: Kubernetes ended ingress-nginx in March 2026. The upgrade moves the displays that showed it
   to *Traefik*, with every service. A cluster that still runs ingress-nginx keeps its metrics in its Prometheus, for

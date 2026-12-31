@@ -62,3 +62,6 @@ func ManualExpiry(reg *Registry) (fire func()) {
 		}
 	}
 }
+
+// MaxLostBodies is how often one body may be lost before the run is stopped.
+const MaxLostBodies = maxLostBodies

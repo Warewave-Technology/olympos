@@ -735,7 +735,10 @@ of the same MD5, which for a body they did not choose takes an MD5 second preima
 #28). The port serves HTTPS (TLS 1.2 or later, HTTP/1.1 only), plain HTTP only in a dev build with `devMode`.
 Limits per run bound what a misbehaving client can do: bytes written ([configuration](configuration.md#ingest)),
 200 requests a second (30 seconds over it stops the run), 128 reads of a base or a copy at once, the run's
-duration, and `ingest.maxRuns` runs at once.
+duration, and `ingest.maxRuns` runs at once. A body that breaks off is dropped and may be sent again, ten times at
+most, and the bytes lost so are bounded by the run's byte limit too. When the start of a part has already gone to the
+destinations, the part sent again must begin with the same bytes (by SHA-256), or the run is stopped: what is stored
+is always one body that was signed.
 
 **A credential that enters the cluster** (the third exception to [Cluster ↛ credentials](#trust-boundaries),
 SPEC §0's second).

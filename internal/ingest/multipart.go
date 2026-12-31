@@ -2,10 +2,12 @@ package ingest
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"io/fs"
 	"net/http"
@@ -24,6 +26,12 @@ import (
 // early part that does not fit is refused 503 SlowDown before its body is
 // read, and ClickHouse sends it again later. The part in order is always
 // taken, so the upload always moves on.
+//
+// A part whose body is lost (its connection dropped, or ClickHouse gave up a
+// first try that a slow destination held up) is forgotten, and ClickHouse
+// sends it again. What a part in order brought is in the object already and
+// cannot be taken back: the part sent again must begin with those bytes
+// (upload.head), and only the rest is written.
 
 // upload is one multipart upload of a session.
 type upload struct {
@@ -53,7 +61,52 @@ type upload struct {
 	idle  chan struct{}
 	next  int
 	parts map[int]*part
+	// head is what lost tries of part next already wrote into obj.
+	head partHead
 }
+
+// partHead is the beginning of a part: its first n bytes, by their SHA-256.
+type partHead struct {
+	n      int64
+	sha256 [sha256.Size]byte
+}
+
+// restWriter writes a part into the object from byte head.n on, once the
+// bytes before are those of head.
+type restWriter struct {
+	dst  io.Writer
+	head partHead
+	sha  hash.Hash
+	n    int64 // the bytes of head seen so far
+}
+
+func (h partHead) rest(dst io.Writer) *restWriter {
+	return &restWriter{dst: dst, head: h, sha: sha256.New()}
+}
+
+// whole reports whether all of head came, and so was compared.
+func (w *restWriter) whole() bool { return w.n == w.head.n }
+
+func (w *restWriter) Write(p []byte) (int, error) {
+	k := 0
+	if !w.whole() {
+		k = int(min(int64(len(p)), w.head.n-w.n))
+		w.sha.Write(p[:k])
+		w.n += int64(k)
+		if w.whole() && [sha256.Size]byte(w.sha.Sum(nil)) != w.head.sha256 {
+			return 0, errOtherHead
+		}
+		if k == len(p) {
+			return k, nil
+		}
+	}
+	n, err := w.dst.Write(p[k:])
+	return k + n, err
+}
+
+// errOtherHead: a part sent again does not begin with what its lost try
+// wrote.
+var errOtherHead = errors.New("ingest: the part sent again begins with other bytes")
 
 // unbusy gives up u.busy and wakes the Completes that wait for the parts
 // being written. Call it with u.mu held.
@@ -69,11 +122,34 @@ type part struct {
 	// sha256 is the part's SHA-256 in hex; its ETag is made from it.
 	sha256  string
 	pending bool
+	// ended is closed when the part is no longer pending (end): it arrived,
+	// or it was lost.
+	ended chan struct{}
 	// spill is the part's file while it waits for its turn.
 	spill string
 	// reserved is what the part holds of the run's spill budget (its
 	// Content-Length) from the time it is taken until it left the disk.
 	reserved int64
+}
+
+func newPart(reserved int64) *part {
+	return &part{pending: true, reserved: reserved, ended: make(chan struct{})}
+}
+
+// end ends the part's arrival, and wakes the requests that sent it again
+// meanwhile. Only the first call counts. Call it with the upload's mu held.
+func (p *part) end() {
+	if p.pending {
+		p.pending = false
+		close(p.ended)
+	}
+}
+
+// endPart is p.end for a caller that does not hold u.mu.
+func (u *upload) endPart(p *part) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	p.end()
 }
 
 func (q *request) createUpload() *s3Error {
@@ -271,21 +347,36 @@ func (q *request) uploadPart() *s3Error {
 	}
 
 	u.mu.Lock()
-	if u.closed {
+	for {
+		if u.closed {
+			u.mu.Unlock()
+			return errNoSuchUpload
+		}
+		p, ok := u.parts[n]
+		if !ok {
+			break
+		}
+		if !p.pending {
+			seen := *p
+			u.mu.Unlock()
+			return q.repeatPart(u, n, seen, wantMD5)
+		}
+		// ClickHouse gave up a try of the part that the endpoint still reads:
+		// how that one ends decides what is left to write.
 		u.mu.Unlock()
-		return errNoSuchUpload
-	}
-	if p, ok := u.parts[n]; ok {
-		seen := *p
-		u.mu.Unlock()
-		return q.repeatPart(u, n, seen, wantMD5)
+		select {
+		case <-p.ended:
+		case <-s.ended:
+			return errStopped
+		}
+		u.mu.Lock()
 	}
 	if n == u.next && !u.busy {
-		p := &part{pending: true}
+		p := newPart(0)
 		u.parts[n] = p
 		u.busy = true
 		u.mu.Unlock()
-		return q.streamPart(u, p, wantMD5)
+		return q.streamPart(u, n, p, wantMD5)
 	}
 	// The part waits on disk. An early part needs room in the run's budget,
 	// or it is refused unread and sent again later; the part in order (it
@@ -299,18 +390,41 @@ func (q *request) uploadPart() *s3Error {
 		u.mu.Unlock()
 		return errSpillFull
 	}
-	p := &part{pending: true, reserved: q.r.ContentLength}
+	p := newPart(q.r.ContentLength)
 	u.parts[n] = p
 	u.mu.Unlock()
 	return q.spillPart(u, n, p, wantMD5)
 }
 
-// streamPart writes the part the object waits for straight into it, then
-// the waiting parts after it. It runs with u.busy set.
-func (q *request) streamPart(u *upload, p *part, wantMD5 []byte) *s3Error {
-	// The parts of a repeat are drained, not stored, so not charged (R39).
-	d, err := q.copyBody(u.obj, u.repeat == nil)
-	if err != nil {
+// streamPart writes part n, the one the object waits for, straight into it,
+// then the waiting parts after it. It runs with u.busy set, which also guards
+// u.head.
+func (q *request) streamPart(u *upload, n int, p *part, wantMD5 []byte) *s3Error {
+	defer u.endPart(p)
+	head := u.head
+	rest := head.rest(u.obj)
+	// What lost tries wrote was charged with them. The parts of a repeat are
+	// drained, not stored, so not charged (R39).
+	chargeFrom := head.n
+	if u.repeat != nil {
+		chargeFrom = uncharged
+	}
+	d, err := q.copyBody(rest, chargeFrom)
+	switch {
+	case errors.Is(err, errOtherHead), err == nil && !rest.whole():
+		e := q.brokenUpload(u, fmt.Sprintf("Part %d was sent again with another body.", n))
+		q.release(u)
+		return e
+	case errors.Is(err, errBodyLost) && q.resendable(n):
+		u.mu.Lock()
+		if d.n > head.n {
+			u.head = partHead{n: d.n, sha256: [sha256.Size]byte(d.sha.Sum(nil))}
+		}
+		delete(u.parts, n)
+		u.unbusy()
+		u.mu.Unlock()
+		return errIncomplete
+	case err != nil:
 		e := q.partFailed(u, err)
 		q.release(u)
 		return e
@@ -322,8 +436,10 @@ func (q *request) streamPart(u *upload, p *part, wantMD5 []byte) *s3Error {
 		return e
 	}
 	u.mu.Lock()
-	p.size, p.sha256, p.pending = d.n, hex.EncodeToString(d.sha.Sum(nil)), false
+	p.size, p.sha256 = d.n, hex.EncodeToString(d.sha.Sum(nil))
+	p.end()
 	u.next++
+	u.head = partHead{}
 	u.mu.Unlock()
 	if e := q.drain(u); e != nil {
 		return e
@@ -407,6 +523,7 @@ const spillPattern = "olympos-ingest-*.part"
 // not stay. When its turn came meanwhile and no request is streaming, it
 // feeds the object itself.
 func (q *request) spillPart(u *upload, n int, p *part, wantMD5 []byte) *s3Error {
+	defer u.endPart(p)
 	f, err := os.CreateTemp(q.h.spillDir, spillPattern)
 	if err != nil {
 		q.s.releaseSpill(p.reserved)
@@ -415,7 +532,11 @@ func (q *request) spillPart(u *upload, n int, p *part, wantMD5 []byte) *s3Error 
 		q.stop(ReasonSpill)
 		return denied("The part could not be held until its turn.")
 	}
-	d, err := q.copyBody(f, u.repeat == nil)
+	chargeFrom := int64(0)
+	if u.repeat != nil {
+		chargeFrom = uncharged
+	}
+	d, err := q.copyBody(f, chargeFrom)
 	if cerr := f.Close(); err == nil && cerr != nil {
 		err = fmt.Errorf("%w: %w", errWrite, cerr)
 	}
@@ -430,6 +551,15 @@ func (q *request) spillPart(u *upload, n int, p *part, wantMD5 []byte) *s3Error 
 			q.h.failUpload(u, err)
 			q.stop(ReasonSpill)
 			return denied("The part could not be held until its turn.")
+		}
+		if errors.Is(err, errBodyLost) && q.resendable(n) {
+			if u.repeat == nil {
+				q.s.unchargeBytes(d.n)
+			}
+			u.mu.Lock()
+			delete(u.parts, n)
+			u.mu.Unlock()
+			return errIncomplete
 		}
 		return q.partFailed(u, err)
 	}
@@ -446,7 +576,8 @@ func (q *request) spillPart(u *upload, n int, p *part, wantMD5 []byte) *s3Error 
 		discard()
 		return errNoSuchUpload
 	}
-	p.size, p.sha256, p.pending, p.spill = d.n, hex.EncodeToString(d.sha.Sum(nil)), false, f.Name()
+	p.size, p.sha256, p.spill = d.n, hex.EncodeToString(d.sha.Sum(nil)), f.Name()
+	p.end()
 	turn := n == u.next && !u.busy
 	if turn {
 		u.busy = true
@@ -465,10 +596,7 @@ func (q *request) spillPart(u *upload, n int, p *part, wantMD5 []byte) *s3Error 
 // gets the same answer, and is not streamed twice; any other body fails the
 // upload.
 func (q *request) repeatPart(u *upload, n int, seen part, wantMD5 []byte) *s3Error {
-	if seen.pending {
-		return q.brokenUpload(u, fmt.Sprintf("Part %d is already arriving.", n))
-	}
-	d, err := q.copyBody(io.Discard, false)
+	d, err := q.copyBody(io.Discard, uncharged)
 	switch {
 	case errors.Is(err, errRunStopped):
 		return errStopped
