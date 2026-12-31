@@ -885,6 +885,7 @@ func newIngest(t *testing.T, db *store.DB, opts ...ingest.HandlerOption) *native
 	srv := httptest.NewUnstartedServer(rec)
 	_ = srv.Listener.Close()
 	srv.Listener = l
+	srv.Config.ConnContext = func(ctx context.Context, c net.Conn) context.Context { return context.WithValue(ctx, connKey{}, c) }
 	srv.Start()
 	t.Cleanup(srv.Close)
 	port := l.Addr().(*net.TCPAddr).Port
@@ -908,9 +909,20 @@ func (in *nativeIngest) open(t *testing.T, st *dirStore, read []string) *nativeT
 // openWith is open with src serving the read prefixes.
 func (in *nativeIngest) openWith(t *testing.T, st *dirStore, src ingest.Source, read []string) *nativeTestRun {
 	t.Helper()
+	return in.openRun(t, st, src, read)
+}
+
+// openSink is open with sink taking the run's objects.
+func (in *nativeIngest) openSink(t *testing.T, sink ingest.Sink) *nativeTestRun {
+	t.Helper()
+	return in.openRun(t, sink, nil, nil)
+}
+
+func (in *nativeIngest) openRun(t *testing.T, sink ingest.Sink, src ingest.Source, read []string) *nativeTestRun {
+	t.Helper()
 	id := uuid.New()
 	o := ingest.OpenOptions{RunID: id, Kind: ingest.KindBackup, Scope: ingest.Scope{Write: id.String() + "/", Read: read},
-		TTL: time.Hour, Sink: st, MaxBytes: 4 << 30}
+		TTL: time.Hour, Sink: sink, MaxBytes: 4 << 30}
 	if len(read) > 0 {
 		o.Source = src
 	}

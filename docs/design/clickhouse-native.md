@@ -88,16 +88,37 @@ nothing was deleted, was rejected.
 - **The `.lock`.** `PUT`, `GET` and `List` of `<run-id>/.lock` use a map in the run's session; `DELETE` removes
   it. It never reaches storage, and it is not in the manifest.
 - **Refusals.** Every deliberate refusal is a `403` with an S3 error body, because ClickHouse does not retry
-  those on `List`. A failure during the run is never handed back for ClickHouse to retry: a retried `PutObject`
-  would hit an object that already exists, and a streamed multipart cannot be resumed.
+  those on `List`. A failure during the run is never handed back for ClickHouse to retry, except a body that
+  broke off (*A body that breaks off*, below).
 - **A destination fails one object (my call).** Its copy is detached for the rest of the run, as `FanOut`
   detaches a failing destination today. The request still succeeds while at least one destination took the
   object. The run ends `partial` with that copy failed, and the copy's objects stay `incomplete`. When no
   destination is left, the request gets `403` and the run is ended (§4, step 6).
-- **A body does not match its hash** (`x-amz-content-sha256` or `Content-MD5`), or the connection drops in the
-  middle of a body. The object has already streamed to the destinations, so the run fails: `400 BadDigest` (or
-  nothing, on a dropped connection), then `KILL QUERY`. ClickHouse sends correct bodies over TLS, so either case
-  means a fault worth stopping for.
+- **A body does not match its hash** (`x-amz-content-sha256` or `Content-MD5`). The object has already streamed
+  to the destinations, so the run fails: `400 BadDigest`, then `KILL QUERY`. ClickHouse sends correct bodies over
+  TLS, so this means a fault worth stopping for.
+- **A body that breaks off.** Until v0.11.2 a connection that dropped in the middle of a body stopped the run as
+  well. That was wrong: it is not rare, and ClickHouse sends the body again. Measured on 24.8 and 25.8.
+  - **What ClickHouse does.** On the first try of a `PutObject` or `UploadPart` it waits 1 s for the endpoint to
+    take more bytes (`s3_use_adaptive_timeouts`, as for reads, §5); later tries wait an hour. The endpoint takes
+    bytes only as fast as the destinations do, so one second in which a destination takes nothing breaks the body
+    off. A file of up to 32 MiB is one `PutObject`; the Azure writer holds 24 MiB of an object before it stops
+    reading, so files of 24 to 32 MiB broke off at any speed we tried up to 60 MB/s in all.
+  - **A `PutObject`** is dropped at every destination, and the one sent again writes the object from the start. No
+    destination is taken for failed.
+  - **A part that waits on disk** is deleted there, and taken when it is sent again.
+  - **The part in order** has already streamed into the object, and that cannot be taken back. The endpoint keeps
+    how many bytes of it were written and their SHA-256. The part sent again must begin with exactly those bytes,
+    and only the rest is written; if it does not, or is shorter, the run is stopped (`multipart`). The signed hash
+    is checked over all of the second body, so the object is what ClickHouse signed. An upload cannot be completed
+    while the object holds the start of a part that was not sent again (`multipart`).
+  - **A part that is sent again while the first try is still being read** waits for that one to end.
+  - **Limits.** One body may break off ten times; the next time stops the run (`incomplete body`). The bytes of a
+    body count once against the run's limit (R39), however often it is sent, until the lost bytes of the run reach
+    that limit themselves: a destination can keep what a dropped object staged for days (Azure's uncommitted
+    blocks), so a client that loses bodies without end is stopped as well (`quota`).
+  - **The log.** The request's line has `got_bytes` of `body_bytes`, `unread_ms` (the longest time the endpoint
+    took nothing, because the destinations did not) and `broke_off`, the read's own error.
 - **Decided while building Milestone A.**
   - The endpoint is on only when `ingest.url` is set; `listen.ingest` is the address used then (R14). This
     replaces "empty `listen.ingest` turns the endpoint off" above.

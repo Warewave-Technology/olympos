@@ -316,7 +316,7 @@ func (r *Registry) open(ctx context.Context, o OpenOptions) (*Session, Credentia
 		maxBytes: o.MaxBytes, accessKey: cred.AccessKey, expires: now.Add(o.TTL),
 		secret: cred.Secret, stopped: make(chan string, 1), captured: map[string][]byte{},
 		ended: make(chan struct{}), stored: map[string]int{}, writing: map[string]*keyWriter{},
-		completed: map[string]completedUpload{},
+		completed: map[string]completedUpload{}, lost: map[bodyID]int{},
 	}
 	if err := insertCredential(ctx, r.db, cred.AccessKey, o.RunID, o.Kind, s.scope,
 		r.fp.Fingerprint([]byte(cred.Secret)), now, s.expires); err != nil {
@@ -465,6 +465,10 @@ type Session struct {
 	stored    map[string]int
 	writing   map[string]*keyWriter
 	completed map[string]completedUpload
+	// lost counts how often each body was lost (loseBody); lostBytes are the
+	// bytes of dropped bodies (unchargeBytes).
+	lostBytes int64
+	lost      map[bodyID]int
 	captured  map[string][]byte
 	// capturedBytes is the size of all captured bodies.
 	capturedBytes int64
@@ -656,6 +660,36 @@ func (s *Session) AddBytes(n int64) error {
 		return ErrQuota
 	}
 	return nil
+}
+
+// unchargeBytes takes back n bytes that AddBytes counted, of a body that was
+// lost and of which no destination stores anything: sent again, it is counted
+// again. It takes back at most MaxBytes in all, so that a client cannot send
+// lost bodies without end: a destination may keep what a dropped object
+// staged for days (Azure's uncommitted blocks).
+func (s *Session) unchargeBytes(n int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lostBytes += n
+	if s.lostBytes <= s.maxBytes {
+		s.written -= n
+	}
+}
+
+// bodyID names a body the run sends: a PutObject's (part 0), or a part's.
+type bodyID struct {
+	key  string
+	part int
+}
+
+// loseBody counts one more loss of the body of key's part (0 for a
+// PutObject), and returns how often it was lost so far.
+func (s *Session) loseBody(key string, part int) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id := bodyID{key, part}
+	s.lost[id]++
+	return s.lost[id]
 }
 
 // Transferred is how many body bytes the run's requests moved so far, sent
