@@ -100,8 +100,9 @@ nothing was deleted, was rejected.
 - **A body that breaks off.** Until v0.11.2 a connection that dropped in the middle of a body stopped the run as
   well. That was wrong: it is not rare, and ClickHouse sends the body again. Measured on 24.8 and 25.8.
   - **What ClickHouse does.** On the first try of a `PutObject` or `UploadPart` it waits 1 s for the endpoint to
-    take more bytes (`s3_use_adaptive_timeouts`, as for reads, §5); later tries wait an hour. The endpoint takes
-    bytes only as fast as the destinations do, so one second in which a destination takes nothing breaks the body
+    take more bytes (`s3_use_adaptive_timeouts`, as for reads, §5); later tries wait an hour. Over the endpoint's
+    TLS it took longer in the v0.11.3-rc.1 lab test: 3 s of silence broke nothing, 5 s did. The endpoint takes
+    bytes only as fast as the destinations do, so a few seconds in which a destination takes nothing break the body
     off. A file of up to 32 MiB is one `PutObject`; the Azure writer holds 24 MiB of an object before it stops
     reading, so files of 24 to 32 MiB broke off at any speed we tried up to 60 MB/s in all.
   - **A `PutObject`** is dropped at every destination, and the one sent again writes the object from the start. No

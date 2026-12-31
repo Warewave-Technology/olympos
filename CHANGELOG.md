@@ -6,12 +6,19 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-## [0.11.3] - unreleased
+## [0.11.3] - 2026-12-31
 
 A native ClickHouse backup no longer fails when the upload of a file breaks off: Olympos takes the file when ClickHouse
 sends it again, and still stores only bytes that ClickHouse signed. And Metrics has a dashboard for Traefik in place of the
-one for ingress-nginx, which Kubernetes has ended. Release candidate: v0.11.3-rc.1 (`internal/ingest/` and
-`docs/security-model.md` are on the security-model list).
+one for ingress-nginx, which Kubernetes has ended. The release went through an independent security review and a release
+candidate tested in the lab, with ClickHouse 24.8 and 25.8 and uploads that were cut, held or slowed on the way
+([docs/security-review-v0.11.3.md](docs/security-review-v0.11.3.md)). v0.11.3 has rc.1's code.
+
+Open for a later release (all Low), besides those of v0.11.2 below:
+- When a proxy or load balancer keeps the connection of a broken upload open without sending, the file sent again waits until
+  that connection ends, at most until `ingest.maxRunDuration` (6 hours), and nothing says so. The backup then goes on.
+- A part of a large file that arrives whole but changed stops the run, as it should, but the error can say *upload aborted*
+  instead of *bad digest*. The server log has both. v0.11.2 does the same.
 
 ### Added
 - Metrics has a *Traefik* dashboard: requests, 4xx and 5xx share and p95 and p99 latency by service, errors at the entry
@@ -24,7 +31,7 @@ one for ingress-nginx, which Kubernetes has ended. Release candidate: v0.11.3-rc
 
 ### Fixed
 - A native ClickHouse backup no longer fails with `the ingest session stopped: incomplete body` when the upload of a file
-  breaks off once. ClickHouse gives up its first try when a destination takes nothing for a second, and sends the file
+  breaks off once. ClickHouse gives up its first try when a destination takes nothing for some seconds, and sends the file
   again; Olympos stopped the run instead of taking it. It now takes it, and checks that what it had already written is the
   same. A file that breaks off more than ten times still stops the run. The server log says how far a broken upload got and
   why it ended ([docs](docs/clickhouse-backups.md#when-a-native-run-fails)).
@@ -42,7 +49,7 @@ one for ingress-nginx, which Kubernetes has ended. Release candidate: v0.11.3-rc
 - *Traefik* and the war room's *Ingress 5xx rate* show *No data* for a cluster until its Prometheus reads Traefik's metrics
   ([values for its chart](docs/metrics.md#traefik)). A cluster with ingress-nginx only stays at *No data*.
 - If you set `s3_use_adaptive_timeouts` to `0` in ClickHouse against `incomplete body`, you can take it out after the
-  upgrade. With a slow destination it still saves sending some files twice.
+  upgrade, with a restart of ClickHouse. With a slow destination it still saves sending some files twice.
 - Only the server needs the upgrade: agents, restore runners and probes of v0.11.2 work with it as before.
 
 ## [0.11.2] - 2026-12-24
@@ -2180,7 +2187,8 @@ For anyone testing the release candidates. Nothing here needs action when upgrad
   referenceable.
 - Findings of the independent review fixed or accepted: [docs/security-review-v0.1.md](docs/security-review-v0.1.md).
 
-[Unreleased]: https://github.com/Warewave-Technology/olympos/compare/v0.11.2...HEAD
+[Unreleased]: https://github.com/Warewave-Technology/olympos/compare/v0.11.3...HEAD
+[0.11.3]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.11.3
 [0.11.2]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.11.2
 [0.11.1]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.11.1
 [0.11.0]: https://github.com/Warewave-Technology/olympos/releases/tag/v0.11.0

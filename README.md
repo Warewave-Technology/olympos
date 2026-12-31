@@ -17,8 +17,8 @@ stolen agent token could read values ([trade-offs](docs/security-review-v0.1.md#
 
 ![Fleet overview](docs/images/dashboard.png)
 
-> **Status:** v0.11.2 is the latest release. A native ClickHouse restore of a large backup goes on when a read breaks
-> off, and a restore test is placed by the size its databases had when they were backed up. v0.11 brought Metrics,
+> **Status:** v0.11.3 is the latest release. A native ClickHouse backup goes on when the upload of a file breaks off,
+> and Metrics has a Traefik dashboard in place of Ingress NGINX. v0.11 brought Metrics,
 > ready dashboards on each cluster's own Prometheus, read-only through the agent, with Explore for free PromQL, a war
 > room across clusters and displays for a screen on a wall. It comes on top of v0.10's Clouds, a read-only view of your
 > Azure subscriptions next to the clusters, with their inventory, posture, risky changes and cost, read with an Azure
@@ -34,8 +34,7 @@ stolen agent token could read values ([trade-offs](docs/security-review-v0.1.md#
 > v0.11.1 went through one more review and two release candidates ([security review v0.11.1](docs/security-review-v0.11.1.md)).
 > v0.11.2 went through a review with a second look at its fixes, and two release candidates
 > ([security review v0.11.2](docs/security-review-v0.11.2.md)).
-> v0.11.3-rc.1 is the release candidate for v0.11.3: a native ClickHouse backup goes on when the upload of a file breaks
-> off, and Metrics has a Traefik dashboard in place of Ingress NGINX.
+> v0.11.3 went through a review and one release candidate ([security review v0.11.3](docs/security-review-v0.11.3.md)).
 > Changes are in [CHANGELOG.md](CHANGELOG.md), what comes next under [Roadmap](#roadmap).
 
 ## Is it for you?
