@@ -34,6 +34,8 @@ stolen agent token could read values ([trade-offs](docs/security-review-v0.1.md#
 > v0.11.1 went through one more review and two release candidates ([security review v0.11.1](docs/security-review-v0.11.1.md)).
 > v0.11.2 went through a review with a second look at its fixes, and two release candidates
 > ([security review v0.11.2](docs/security-review-v0.11.2.md)).
+> v0.11.3-rc.1 is the release candidate for v0.11.3: a native ClickHouse backup goes on when the upload of a file breaks
+> off, and Metrics has a Traefik dashboard in place of Ingress NGINX.
 > Changes are in [CHANGELOG.md](CHANGELOG.md), what comes next under [Roadmap](#roadmap).
 
 ## Is it for you?

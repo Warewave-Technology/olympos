@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.11.3] - unreleased
+
+A native ClickHouse backup no longer fails when the upload of a file breaks off: Olympos takes the file when ClickHouse
+sends it again, and still stores only bytes that ClickHouse signed. And Metrics has a dashboard for Traefik in place of the
+one for ingress-nginx, which Kubernetes has ended. Release candidate: v0.11.3-rc.1 (`internal/ingest/` and
+`docs/security-model.md` are on the security-model list).
+
 ### Added
 - Metrics has a *Traefik* dashboard: requests, 4xx and 5xx share and p95 and p99 latency by service, errors at the entry
   points, open connections and the days until each certificate expires. Checked against Traefik v3.8.2. Its Helm chart does
@@ -28,6 +35,15 @@ All notable changes to this project are documented here. The format follows
 - The *Ingress NGINX* dashboard: Kubernetes ended ingress-nginx in March 2026. The upgrade moves the displays that showed it
   to *Traefik*, with every service. A cluster that still runs ingress-nginx keeps its metrics in its Prometheus, for
   [Explore](docs/metrics.md#explore).
+
+### Upgrade notes
+- Migration 00070 moves the displays that showed *Ingress NGINX* to *Traefik*. It changes no table and runs when the server
+  starts.
+- *Traefik* and the war room's *Ingress 5xx rate* show *No data* for a cluster until its Prometheus reads Traefik's metrics
+  ([values for its chart](docs/metrics.md#traefik)). A cluster with ingress-nginx only stays at *No data*.
+- If you set `s3_use_adaptive_timeouts` to `0` in ClickHouse against `incomplete body`, you can take it out after the
+  upgrade. With a slow destination it still saves sending some files twice.
+- Only the server needs the upgrade: agents, restore runners and probes of v0.11.2 work with it as before.
 
 ## [0.11.2] - 2026-12-24
 
