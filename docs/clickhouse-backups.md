@@ -139,11 +139,16 @@ incrementals of earlier weeks name the old one.
   them in order. Parts that come early wait on the server's disk, up to 1 GiB per run; for the others the server log has
   `503 SlowDown`, and ClickHouse sends them again later. The backup is complete, but slower: 20 GB in files of 4 to 8 GB
   took 15 minutes in the lab.
-- **Slow destinations.** ClickHouse gives up its first try of an upload when Olympos takes no byte of it for a
-  second, which happens when a destination is slow, and sends that file, or that part of it, again. The backup goes
-  on and is complete, but it sends more bytes than it stores. The server log has a warning for each
-  (`ingest request` with `broke_off`). Setting `s3_use_adaptive_timeouts` to `0` in ClickHouse's `default` profile
-  avoids them.
+- **Slow destinations.** ClickHouse gives up its first try of an upload when Olympos takes no byte of it for some
+  seconds (in the lab 3 did no harm and 5 did), which happens when a destination is slow, and sends that file, or that
+  part of it, again. The backup goes on and is complete, but it sends more bytes than it stores. The server log has a
+  warning for each (`ingest request` with `broke_off`). Setting `s3_use_adaptive_timeouts` to `0` in ClickHouse's
+  `default` profile (a file in `users.d`) avoids them, once ClickHouse has been restarted: reloading its configuration
+  is not enough.
+- **Connections that go silent.** When something between ClickHouse and the endpoint, such as a proxy, keeps a broken
+  upload's connection open without sending, the file that ClickHouse sends again waits until that connection ends, and
+  the log says nothing meanwhile. The backup then goes on. A connection that the network just lost ended after about two
+  and a half minutes in the lab; one that a proxy keeps open can hold the run until `ingest.maxRunDuration`.
 - **Memory of a restore.** While a native backup is restored, the server keeps a digest of each 512 KiB of the files
   over that size that ClickHouse read: 64 MiB for 1 TiB of very large files, up to about 300 MiB for 1 TiB of files just over 512 KiB.
   It gives the memory back when the restore ends. Nothing but the size of the backup limits it: before you restore
@@ -163,8 +168,8 @@ The run's error names the cause; the most common ones:
 | `native backups need ClickHouse 24.8 or later, and this target runs …` | Use the logical method, or upgrade the target. |
 | `native backups of sharded targets are not supported: …` | Use the logical method. The error names the `Distributed` tables or the cluster. |
 | `clickhouse: size of the databases: …` | Grant `SELECT` on `system.parts` ([above](#what-a-native-backup-needs)), or set `ingest.maxRunBytes`: the run then goes on without the size. |
-| `native byte limit: the run wrote more than …` | Set `ingest.maxRunBytes` above the largest backup you expect ([configuration](configuration.md#ingest)). |
-| `the ingest session stopped: incomplete body` | The upload of a file broke off. **v0.11.2 and earlier:** once was enough, often because a destination took nothing for a second. Upgrade the server; until then, set `s3_use_adaptive_timeouts` to `0` in ClickHouse's `default` profile (a file in `users.d`) and restart ClickHouse, which helps with a slow destination but not with a connection that is cut. **Later versions:** the same file broke off more than ten times. Look at the server log's `ingest request` lines with `broke_off`: an `unread_ms` of about 1000 or more means that the destination is too slow, and a small one that something between ClickHouse and the endpoint (a proxy, a load balancer, a firewall) cuts the connection. |
+| `native byte limit: the run wrote more than …` | Set `ingest.maxRunBytes` above the largest backup you expect ([configuration](configuration.md#ingest)). When the server log has many `ingest request` lines with `broke_off`, uploads that broke off can be the cause: the limit holds for the bytes lost in them too. |
+| `the ingest session stopped: incomplete body` | The upload of a file broke off. **v0.11.2 and earlier:** once was enough, often because a destination took nothing for some seconds. Upgrade the server; until then, set `s3_use_adaptive_timeouts` to `0` in ClickHouse's `default` profile (a file in `users.d`) and restart ClickHouse, which helps with a slow destination but not with a connection that is cut. **Later versions:** the same file broke off more than ten times. Look at the server log's `ingest request` lines with `broke_off`: an `unread_ms` of several thousand means that the destination is too slow, and one near 0 that something between ClickHouse and the endpoint (a proxy, a load balancer, a firewall) cuts the connection. |
 | `no request from the target reached the ingest endpoint … within 5 minutes`, or a TLS or connection error from ClickHouse in `BACKUP` | ClickHouse cannot reach the endpoint or does not trust its certificate: check the egress and `openSSL.client` ([install](install.md#5-native-clickhouse-backups-optional)). The run is ended with `KILL QUERY` when no request comes within 5 minutes of the `BACKUP` statement; a restore fails the same way. |
 | `Objects of this run are served whole only` (a restore, or an incremental; v0.11.1 and earlier) | A read of a large file broke off, often because the destination was slow for half a second, and Olympos refused to go on with it. The backup is not at fault: upgrade the server, then restore again. |
 | `the ingest session stopped: source failed` (a restore) | The destination could not be read, also not when it was asked again. The server log names the object and the reason (*could not read an object*). The backup is not at fault: check the destination, then restore again. |

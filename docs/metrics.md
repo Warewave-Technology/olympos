@@ -210,6 +210,10 @@ metrics:
         release: kube-prometheus-stack
 ```
 
+The dashboard has data as soon as Prometheus reads Traefik. *data in* on Metrics home follows within a day.
+
+![The Traefik dashboard over the last hour: requests, error rate and latency by service, answers by status, errors at the entry points, open connections and a certificate with its days left](images/metrics-09-traefik.png)
+
 - **Service** is Traefik's name for it, such as `payments-api-80@kubernetes`: namespace, Service, port, and where
   Traefik read it from.
 - **Errors at the entry points** counts every answer, also those Traefik gives itself: 404 for a request that matches no
@@ -358,7 +362,7 @@ server's `/metrics` (`olympos_explore_rate_limited_total`), not logged, so that 
 
 ## The war room and Firing now
 
-![The war room with two clusters, one Healthy and one Warning, the charts across clusters, and Firing now with an Olympos alert and Prometheus's own](images/metrics-06-war-room.png)
+![The war room with two clusters, one Healthy and one Warning, the charts across clusters with Traefik's 5xx rate, and Firing now with an alert from Prometheus](images/metrics-06-war-room.png)
 
 The **war room** is a full-screen page made for a 1920×1080 screen and readable from across a room. Open it with
 **War room** in the Metrics header, or at `/war-room`. Anyone who can read clusters may open it in their own browser,

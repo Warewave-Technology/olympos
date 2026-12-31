@@ -1,6 +1,8 @@
 # Metrics: what is unusual now
 
-Status: **approved** by the owner on 2026-12-24. Nothing is built.
+Status: **approved** by the owner on 2026-12-24. Step 1 of the [order of work](#order-of-work) is built, in
+`internal/anomaly`: the rule, its queries and the replay tool. The server does not use them yet; the job, its tables
+and the page are not built.
 Builds on [metrics-prometheus.md](metrics-prometheus.md).
 
 ## Intent
