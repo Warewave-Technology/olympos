@@ -262,6 +262,28 @@ func TestHandlerLostPartOtherBody(t *testing.T) {
 	})
 }
 
+// TestHandlerCompleteAfterLostPart: a part list without the part that was
+// lost cannot complete the upload: the object already holds bytes of that
+// part, which no digest covers.
+func TestHandlerCompleteAfterLostPart(t *testing.T) {
+	e := newEnv(t)
+	a := e.backup(t)
+	m := e.createUpload(t, a, a.prefix+"data/big.bin")
+	body := pattern(200 << 10)
+	tag := etagOf(t, m.part(t, 1, body))
+	m.losePart(t, 2, body, 100_000)
+	wantRefused(t, m.complete(t, tag), http.StatusForbidden, "InvalidPart")
+	if got := stopReason(t, a.s); got != ingest.ReasonMultipart {
+		t.Errorf("stop reason %q", got)
+	}
+	if puts := a.sink.waitPuts(t, 1); puts[0].err == nil {
+		t.Error("the object was stored")
+	}
+	if n := len(a.s.Objects()); n != 0 {
+		t.Errorf("%d objects", n)
+	}
+}
+
 // TestHandlerLostSpilledPart: a part that came before its turn and lost its
 // body leaves nothing on disk nor in the budget, and is taken when it is
 // sent again.
@@ -337,6 +359,31 @@ func TestHandlerPartSentAgainInFlight(t *testing.T) {
 			wantOneObject(t, a, m.key, parts[0]+parts[1])
 		})
 	}
+	t.Run("the upload is replaced", func(t *testing.T) {
+		a := e.backup(t)
+		m := e.createUpload(t, a, a.prefix+"data/big.bin")
+		before := a.s.Transferred()
+		e.sendHalf(t, a.cred, m.target(1), parts[0], 100_000)
+		deadline := time.Now().Add(5 * time.Second)
+		for a.s.Transferred() < before+100_000 && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+		}
+		done := make(chan reply, 1)
+		go func() {
+			r, _ := e.tryDo(a.cred, http.MethodPut, m.target(1), parts[0])
+			done <- r
+		}()
+		time.Sleep(100 * time.Millisecond)
+		m2 := e.createUpload(t, a, m.key)
+		select {
+		case r := <-done:
+			wantRefused(t, r, http.StatusForbidden, "NoSuchUpload")
+		case <-time.After(5 * time.Second):
+			t.Fatal("the part of the replaced upload still waits")
+		}
+		wantStatus(t, m2.complete(t, etagOf(t, m2.part(t, 1, parts[0]))), http.StatusOK)
+		wantOneObject(t, a, m.key, parts[0])
+	})
 	t.Run("the session ends", func(t *testing.T) {
 		a := e.backup(t)
 		m := e.createUpload(t, a, a.prefix+"data/big.bin")
@@ -397,6 +444,12 @@ func TestHandlerLostBodyLimit(t *testing.T) {
 			}
 		})
 	}
+	t.Run("a part received already", func(t *testing.T) {
+		a := e.backup(t)
+		m := e.createUpload(t, a, a.prefix+"data/big.bin")
+		etagOf(t, m.part(t, 1, body))
+		check(t, a, func() reply { return e.losePut(t, a.cred, m.target(1), body, 10_000) })
+	})
 	t.Run("each body has its own count", func(t *testing.T) {
 		a := e.backup(t)
 		m := e.createUpload(t, a, a.prefix+"data/big.bin")

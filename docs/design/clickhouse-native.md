@@ -110,7 +110,8 @@ nothing was deleted, was rejected.
   - **The part in order** has already streamed into the object, and that cannot be taken back. The endpoint keeps
     how many bytes of it were written and their SHA-256. The part sent again must begin with exactly those bytes,
     and only the rest is written; if it does not, or is shorter, the run is stopped (`multipart`). The signed hash
-    is checked over all of the second body, so the object is what ClickHouse signed.
+    is checked over all of the second body, so the object is what ClickHouse signed. An upload cannot be completed
+    while the object holds the start of a part that was not sent again (`multipart`).
   - **A part that is sent again while the first try is still being read** waits for that one to end.
   - **Limits.** One body may break off ten times; the next time stops the run (`incomplete body`). The bytes of a
     body count once against the run's limit (R39), however often it is sent, until the lost bytes of the run reach

@@ -366,6 +366,8 @@ func (q *request) uploadPart() *s3Error {
 		u.mu.Unlock()
 		select {
 		case <-p.ended:
+		case <-u.finished:
+			return errNoSuchUpload
 		case <-s.ended:
 			return errStopped
 		}
@@ -601,6 +603,10 @@ func (q *request) repeatPart(u *upload, n int, seen part, wantMD5 []byte) *s3Err
 	case errors.Is(err, errRunStopped):
 		return errStopped
 	case err != nil:
+		if !q.resendable(n) {
+			q.h.failUpload(u, err)
+			q.stop(ReasonIncompleteBody)
+		}
 		return errIncomplete
 	}
 	if e := q.checkDigest(d, wantMD5); e != nil {
@@ -699,8 +705,9 @@ func (q *request) completeUpload() *s3Error {
 		}
 		u.mu.Lock()
 	}
-	// Every part from 1 was streamed, in order, and none waits.
-	if len(list.Parts) != u.next-1 {
+	// Every part from 1 was streamed, in order, and none waits. The object
+	// must hold nothing else: not the start of a part that was lost.
+	if len(list.Parts) != u.next-1 || u.head.n > 0 {
 		u.mu.Unlock()
 		return q.brokenUpload(u, "The part list does not match the parts received.")
 	}
